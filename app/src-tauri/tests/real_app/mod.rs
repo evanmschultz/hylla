@@ -50,6 +50,17 @@ pub fn wdio_bin(test: &str) -> String {
     })
 }
 
+/// The bundle id a launch runs as.
+enum As<'a> {
+    /// The next one this test mints.
+    Next,
+    /// One this test minted, claimed afresh.
+    Id(&'a str),
+    /// One an earlier launch handed over, its claim still held.
+    #[cfg(target_os = "macos")]
+    Held(background::HeldId),
+}
+
 /// One running app and one WebDriver session on it.
 pub struct RealApp {
     pub app: Reaped,
@@ -62,14 +73,14 @@ impl RealApp {
     /// Starts `bin` on `data_dir` and opens a session once its WebDriver answers.
     /// The app gets a home of its own, removed when it stops.
     pub async fn launch(bin: &str, data_dir: &Path) -> Self {
-        Self::start(bin, data_dir, None, None).await
+        Self::start(bin, data_dir, As::Next, None).await
     }
 
     /// [`Self::launch`] under the bundle id `id`, which must be one
     /// [`background::next_launch_id`] minted.
     #[cfg(target_os = "macos")]
     pub async fn launch_as(bin: &str, data_dir: &Path, id: &str) -> Self {
-        Self::start(bin, data_dir, Some(id), None).await
+        Self::start(bin, data_dir, As::Id(id), None).await
     }
 
     /// [`Self::launch`] with `home` as the app's HOME, which the caller owns
@@ -77,7 +88,7 @@ impl RealApp {
     /// the app restores its saved tabs, whose folders are in the first
     /// launch's home, and a home made per launch is gone by then.
     pub async fn launch_in_home(bin: &str, data_dir: &Path, home: &Path) -> Self {
-        Self::start(bin, data_dir, None, Some(home)).await
+        Self::start(bin, data_dir, As::Next, Some(home)).await
     }
 
     /// Starts `bin` again after `before` has exited by itself, on the same
@@ -86,15 +97,12 @@ impl RealApp {
     /// sees what the first launch's page stored.
     #[cfg(target_os = "macos")]
     pub async fn relaunch(bin: &str, data_dir: &Path, before: Reaped) -> Self {
-        let id = before
-            .bundle_id()
-            .expect("a background launch has a bundle id")
-            .to_owned();
-        let home = before.home().to_path_buf();
         // Not dropped: the drop removes what macOS keeps under the id, the
-        // web view's store among it. Its claim on the id goes, so this
-        // launch can take it; this launch's drop clears the id's state.
-        before.abandon();
+        // web view's store among it. Its claim on the id passes to this
+        // launch, whose drop clears the id's state.
+        let held = before.hand_over();
+        let id = held.id().to_owned();
+        let home = held.home().to_path_buf();
         // LaunchServices lists a quit app under its id, pid and all, for a
         // moment after the process is gone, and a launch under the id refuses
         // while it does.
@@ -106,10 +114,10 @@ impl RealApp {
             );
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
-        Self::start(bin, data_dir, Some(&id), Some(&home)).await
+        Self::start(bin, data_dir, As::Held(held), Some(&home)).await
     }
 
-    async fn start(bin: &str, data_dir: &Path, id: Option<&str>, home: Option<&Path>) -> Self {
+    async fn start(bin: &str, data_dir: &Path, id: As<'_>, home: Option<&Path>) -> Self {
         let port = free_port();
         let base = format!("http://127.0.0.1:{port}");
         let mut env = vec![
@@ -121,12 +129,22 @@ impl RealApp {
         }
         #[cfg(target_os = "macos")]
         let mut app = match id {
-            Some(id) => background::launch_as(Path::new(bin), &env, None, id),
-            None => background::launch(Path::new(bin), &env, None),
+            As::Held(held) => background::launch_held(
+                Path::new(bin),
+                &env,
+                None,
+                held,
+                background::FirstLook::AtOnce,
+            ),
+            As::Id(id) => background::launch_as(Path::new(bin), &env, None, id),
+            As::Next => background::launch(Path::new(bin), &env, None),
         };
         #[cfg(not(target_os = "macos"))]
         let mut app = {
-            assert!(id.is_none(), "only a macOS launch has a bundle id");
+            assert!(
+                matches!(id, As::Next),
+                "only a macOS launch has a bundle id"
+            );
             background::launch(Path::new(bin), &env, None)
         };
         let client = reqwest::Client::builder()

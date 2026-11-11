@@ -717,8 +717,9 @@ fn the_exit_reason_is_read_for_its_own_job_and_pid() {
     assert!(background::exit_lines(shown, "app.hylla.test.bg-62843", 10973).is_empty());
 }
 
-/// The daemons the app's log names: the one it started and the one it moved
-/// its terminals to, and nothing from a line that only looks like one.
+/// The daemons the app's log names: the one it started, the one it moved its
+/// terminals to, and the one a move finished in after the old one stopped,
+/// and nothing from a line that only looks like one.
 #[test]
 fn the_daemons_the_app_logged_are_read_from_its_own_lines() {
     let log = "\
@@ -726,8 +727,9 @@ fn the_daemons_the_app_logged_are_read_from_its_own_lines() {
 [INFO] terminal sessions: moved every terminal from pid 4101 to this version's terminal service, pid 4202
 [INFO] something about pid 999
 [INFO] terminal sessions: started daemon pid  on nothing
+[INFO] terminal sessions: the move to this version finished in pid 4303 after the old service stopped (gone)
 ";
-    assert_eq!(background::logged_daemon_pids(log), [4101, 4202]);
+    assert_eq!(background::logged_daemon_pids(log), [4101, 4202, 4303]);
 }
 
 /// Only a process running a file under one of the launch's own folders is

@@ -128,6 +128,27 @@ impl Watched {
             Some(self.identity)
         );
     }
+
+    /// Whether this exact process still runs, and what it is now: a kernel
+    /// exit seen, or the pid's current identity and parent.
+    fn report(&mut self) -> (bool, String) {
+        let exited = self.poll();
+        let now = identity(self.identity.pid);
+        let same = now.map(|i| i.0) == Some(self.identity);
+        let alive = !exited && same;
+        // SAFETY: getpgid reads only the group of a pid.
+        let group = unsafe { libc::getpgid(self.identity.pid) };
+        (
+            alive,
+            format!(
+                "{} {:?} kernel_exit={exited} now={:?} ppid={:?} pgid={group}",
+                if alive { "ALIVE" } else { "DEAD" },
+                self.identity,
+                now.map(|i| i.0),
+                now.map(|i| i.1),
+            ),
+        )
+    }
 }
 
 impl Drop for Watched {
@@ -152,10 +173,36 @@ struct Tree {
 }
 
 impl Tree {
-    fn preserved(&mut self) {
-        for process in &mut self.processes {
-            process.preserved();
+    /// Every process of the tree still runs. A failure names the step and
+    /// reports all three, and what the daemon says of the shell's session,
+    /// so a hang-up (shell gone, its job alive) reads apart from a kill.
+    fn preserved(&mut self, step: &str, socket: &Path) {
+        const ROLES: [&str; 3] = ["shell", "child", "grandchild"];
+        let reports: Vec<(bool, String)> = self.processes.iter_mut().map(Watched::report).collect();
+        if reports.iter().all(|(alive, _)| *alive) {
+            return;
         }
+        let shell = self.processes[0].identity.pid as u32;
+        let sessions = match hylla_sessions::list(socket, ASK) {
+            Ok(listed) => format!(
+                "{:?}",
+                listed
+                    .iter()
+                    .map(|s| (s.session.as_str(), s.pid, s.exited.as_ref(), s.pid == shell))
+                    .collect::<Vec<_>>()
+            ),
+            Err(e) => format!("<the daemon did not list: {e}>"),
+        };
+        let lines: Vec<String> = reports
+            .iter()
+            .enumerate()
+            .map(|(i, (_, line))| format!("  {}: {line}", ROLES.get(i).unwrap_or(&"?")))
+            .collect();
+        panic!(
+            "process tree not preserved at step `{step}`:\n{}\n  daemon sessions (name, pid, \
+             exited, is_kept_shell): {sessions}",
+            lines.join("\n")
+        );
     }
 
     async fn exited(&mut self) {
@@ -457,12 +504,13 @@ async fn close_tree(
     sibling: &str,
     shots: &Path,
     name: &str,
+    socket: &Path,
 ) {
     shot(app, shots, &format!("{name}-before")).await;
     click_x(app, tab).await;
     shot(app, shots, &format!("{name}-confirm")).await;
     dialog_button(app, "Cancel").await;
-    tree.preserved();
+    tree.preserved(&format!("{name}: after Cancel"), socket);
     let tabs = app.run("return [...document.querySelectorAll('[data-tab-activation]')].map(t=>t.dataset.tabActivation);").await;
     let tabs = tabs.as_array().expect("tabs");
     assert!(tabs.iter().any(|t| t == tab));
@@ -479,6 +527,72 @@ async fn close_tree(
     shot(app, shots, &format!("{name}-closed")).await;
 }
 
+/// Keeps the test's data dir, and with it the daemon's log, when the test
+/// fails or [`KEEP_DATA_ENV`] is set, and prints where it is and what the
+/// daemon and the apps said; removes it otherwise. Declared before the apps,
+/// so it drops after them, once their daemons are told to stop.
+struct Evidence {
+    data: PathBuf,
+}
+
+/// Set to `1` to keep the data dir of a run that passes too.
+const KEEP_DATA_ENV: &str = "HYLLA_REALAPP_KEEP_DATA";
+
+impl Evidence {
+    fn path(&self) -> &Path {
+        &self.data
+    }
+
+    fn save(&self, name: &str, text: &str) {
+        if let Err(e) = std::fs::write(self.data.join(name), text) {
+            eprintln!("evidence:could not keep {name}: {e}");
+        }
+    }
+}
+
+impl Drop for Evidence {
+    fn drop(&mut self) {
+        let failed = std::thread::panicking();
+        let keep = std::env::var(KEEP_DATA_ENV).is_ok_and(|v| v == "1");
+        let print = std::env::var(PRINT_LOGS_ENV).is_ok_and(|v| v == "1");
+        if failed || keep {
+            eprintln!(
+                "evidence:kept the test's data dir {} (failed={failed})",
+                self.data.display()
+            );
+        } else if !print {
+            // Best effort: a leftover temp folder is not a test result.
+            let _ = std::fs::remove_dir_all(&self.data);
+            return;
+        }
+        for name in ["sessions-daemon.log", "app-first.log", "app-second.log"] {
+            let path = self.data.join(name);
+            match std::fs::read_to_string(&path) {
+                Ok(text) => {
+                    let text = if name == "sessions-daemon.log" {
+                        text
+                    } else {
+                        text.lines()
+                            .filter(|l| l.contains("terminal sessions"))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    };
+                    eprintln!("evidence:---- {name} ----\n{text}\nevidence:---- end {name} ----");
+                }
+                Err(e) => eprintln!("evidence:{name} unreadable: {e}"),
+            }
+        }
+        if !failed && !keep {
+            // Best effort: a leftover temp folder is not a test result.
+            let _ = std::fs::remove_dir_all(&self.data);
+        }
+    }
+}
+
+/// Set to `1` to print the daemon's and the apps' logs of a run that passes,
+/// then remove its data dir as usual.
+const PRINT_LOGS_ENV: &str = "HYLLA_REALAPP_PRINT_LOGS";
+
 pub async fn check() {
     let bin = real_app::wdio_bin("tab X process tree");
     // Screenshots must outlive the throwaway app and must be read by the caller.
@@ -487,10 +601,14 @@ pub async fn check() {
             .expect("NOT RUN: set HYLLA_REALAPP_SHOT_DIR to durable evidence storage"),
     );
     std::fs::create_dir_all(&shots).expect("screenshot folder");
-    let data = tempfile::Builder::new()
-        .prefix("tx")
-        .tempdir()
-        .expect("short socket folder");
+    let evidence = Evidence {
+        data: tempfile::Builder::new()
+            .prefix("tx")
+            .tempdir()
+            .expect("short socket folder")
+            .keep(),
+    };
+    let data = &evidence;
     let home = tempfile::tempdir().expect("private HOME");
     let socket = data.path().join(hylla_config::TERMINAL_SESSIONS_SOCKET);
     let app = RealApp::launch_in_home(&bin, data.path(), home.path()).await;
@@ -499,7 +617,10 @@ pub async fn check() {
     let sibling = target.tab;
     let mut sibling_process = Watched::new(sibling_pid);
     let (mut fresh, fresh_tab) = fixture(&app, home.path(), &socket).await;
-    close_tree(&app, &mut fresh, &fresh_tab, &sibling, &shots, "fresh").await;
+    close_tree(
+        &app, &mut fresh, &fresh_tab, &sibling, &shots, "fresh", &socket,
+    )
+    .await;
     sibling_process.preserved();
     let (mut kept, kept_tab) = fixture(&app, home.path(), &socket).await;
     let shell = kept.processes[0].identity;
@@ -536,7 +657,9 @@ pub async fn check() {
         assert!(Instant::now() < deadline, "confirmed Quit did not exit");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    kept.preserved();
+    // The relaunch removes the first launch's own log before it starts.
+    data.save("app-first.log", &app.app.output());
+    kept.preserved("after Quit, before relaunch", &socket);
     assert!(hylla_sessions::list(&socket, ASK)
         .expect("sessions after Quit")
         .iter()
@@ -544,7 +667,8 @@ pub async fn check() {
     let mut before = app.end().await;
     before.pid = None;
     let again = RealApp::relaunch(&bin, data.path(), before).await;
-    kept.preserved();
+    data.save("app-second.log", &again.app.output());
+    kept.preserved("after relaunch", &socket);
     assert!(hylla_sessions::list(&socket, ASK)
         .expect("sessions after relaunch")
         .iter()
@@ -572,6 +696,16 @@ pub async fn check() {
             ),
         )
         .await;
-    close_tree(&again, &mut kept, &kept_tab, &sibling, &shots, "relaunched").await;
+    close_tree(
+        &again,
+        &mut kept,
+        &kept_tab,
+        &sibling,
+        &shots,
+        "relaunched",
+        &socket,
+    )
+    .await;
     sibling_process.preserved();
+    data.save("app-second.log", &again.app.output());
 }
