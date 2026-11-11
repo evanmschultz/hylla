@@ -2089,6 +2089,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             problems.join("\n  ")
         );
     }
+    let producer = if shell_out && paths.is_empty() && gate_stamp::clean_tree(root)?.is_ok() {
+        Some(gate_stamp::recipe_producer(root)?)
+    } else {
+        None
+    };
     let pkgs = Packages::load(root)?;
     let resolved_base = match base_arg.as_deref() {
         Some(rev) => {
@@ -2139,6 +2144,9 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         }
     }
     let mut scope = stamp_scope(&pkgs, &p, &resolved_base);
+    if let Some(producer) = producer {
+        scope["recipe_producer"] = producer;
+    }
     // Only the shell plan executes shared binaries from the base tip, not its merge-base.
     let backend_commit = if shell_out {
         let backend_ref = base_arg.as_deref().unwrap_or("origin/main");
@@ -2251,6 +2259,7 @@ pub(crate) fn stamp_scope(pkgs: &Packages, p: &Plan, merge_base: &str) -> serde_
         "arguments": args,
         "environment": config,
         "features": ["workspace:all-features", "tauri:default", "mobile:default", "real-app:wdio,tauri/custom-protocol"],
+        "frontend_static_commands": ci_job::frontend_static_commands(),
         "config": "tracked recipe and tier configuration are bound by the tree id",
     })
 }
