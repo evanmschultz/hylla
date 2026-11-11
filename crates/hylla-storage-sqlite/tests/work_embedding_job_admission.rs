@@ -13,9 +13,13 @@ fn scope() -> ArtifactRef {
 }
 
 async fn open(path: &std::path::Path) -> SqliteStorage {
-    let store = SqliteStorage::open_local(path)
-        .await
-        .expect("open actual store");
+    let store = SqliteStorage::open_local(
+        path,
+        hylla_model::GraphRole::Work,
+        Some(WriteContention::from_millis(5_000, 8, 5, 200).expect("policy")),
+    )
+    .await
+    .expect("open actual store");
     store
         .configure_write_contention(WriteContention::from_millis(5_000, 8, 5, 200).expect("policy"))
         .await
@@ -109,7 +113,9 @@ async fn declaration_scope_and_actual_store_are_distinct_keys() {
 
 #[tokio::test]
 async fn admission_refuses_non_work_handle_then_accepts_initialized_control() {
-    let store = SqliteStorage::open_in_memory().await.expect("open");
+    let store = SqliteStorage::open_in_memory(hylla_model::GraphRole::Work)
+        .await
+        .expect("open");
     store.ensure_schema().await.expect("corpus-only schema");
     let scope = scope();
     let declaration = declaration('a');
@@ -224,7 +230,9 @@ const OWNER_B: &str = "22222222-2222-4222-8222-222222222222";
 
 #[tokio::test]
 async fn every_fence_operation_refuses_an_uninitialized_work_handle() {
-    let store = SqliteStorage::open_in_memory().await.unwrap();
+    let store = SqliteStorage::open_in_memory(hylla_model::GraphRole::Work)
+        .await
+        .unwrap();
     store.ensure_schema().await.unwrap();
     let fence = hylla_storage::WorkEmbeddingJobFence {
         job_uuid: OWNER_A.into(),

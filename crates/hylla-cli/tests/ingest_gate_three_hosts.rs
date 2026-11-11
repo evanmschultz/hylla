@@ -228,9 +228,10 @@ fn mcp_ingest_from(s: &Setup, blob_root: Option<&Utf8PathBuf>, cwd: &std::path::
 }
 
 async fn fe_answer(s: &Setup) -> String {
-    let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-        .await
-        .expect("corpus");
+    let storage =
+        hylla_storage_sqlite::SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("corpus");
     storage.ensure_schema().await.expect("schema");
     let api = LiveFeApi::new(Arc::new(storage))
         .with_language_server_source(Arc::new(s.settings.clone()))

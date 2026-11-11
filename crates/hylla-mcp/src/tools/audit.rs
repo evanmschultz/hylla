@@ -384,7 +384,9 @@ mod tests {
     /// `audit.db` seeded with one promoted run (`r1`, workflow `wf1`, agent
     /// `a`) carrying a 3-call stream — the fixture every query test drills.
     async fn server_with_seeded_audit() -> HyllaServer {
-        let storage = SqliteStorage::open_in_memory().await.expect("open storage");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open storage");
         storage.ensure_schema().await.expect("ensure_schema");
         let audit = AuditDb::open_in_memory().await.expect("open audit");
         let calls: Vec<_> = (0..3).map(call).collect();
@@ -454,7 +456,9 @@ mod tests {
     /// tool-call path (run).
     #[tokio::test]
     async fn explicit_limit_reports_truncation_default_drains() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open storage");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open storage");
         storage.ensure_schema().await.expect("ensure_schema");
         let audit = AuditDb::open_in_memory().await.expect("open audit");
         // Three runs under wf1 (agent a), so a limit of 1 must truncate.
@@ -552,7 +556,9 @@ mod tests {
     /// fabricating an empty stream indistinguishable from "no runs yet".
     #[tokio::test]
     async fn no_audit_db_configured_is_typed_fail_loud() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open storage");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open storage");
         storage.ensure_schema().await.expect("ensure_schema");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
 
@@ -623,7 +629,9 @@ mod tests {
     /// these three tools.
     #[tokio::test]
     async fn denied_scope_rejects_each_audit_tool_before_touching_audit_db() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open storage");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open storage");
         storage.ensure_schema().await.expect("ensure_schema");
         let mut scope = ScopeBinding::unrestricted();
         scope.tools_deny = [

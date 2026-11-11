@@ -89,6 +89,8 @@ pub struct IngestDecl {
     pub artifact_id: String,
     /// `--type`.
     pub artifact_type: String,
+    /// Explicit `--release-scheme`, independent of the artifact type.
+    pub release_scheme: String,
     /// `--prompt-profile`.
     pub prompt_set: String,
     /// `structural` (no vectors) or `embeddings`.
@@ -468,6 +470,10 @@ impl Fusion {
                 },
                 artifact_id: ingest.artifact_id.clone(),
                 branch: BRANCH.to_owned(),
+                release_scheme: ingest
+                    .release_scheme
+                    .parse()
+                    .map_err(|error| invalid(format!("ingest release scheme: {error}")))?,
                 release_version: None,
                 release_label: None,
                 allow_dirty: false,

@@ -1203,7 +1203,9 @@ mod tests {
     /// Seeds a `doc.Doc` paper root at `committed(1)` with no veracity, binds
     /// `doi` to it, and returns the store.
     async fn seed(doi: &str) -> SqliteStorage {
-        let store = SqliteStorage::open_in_memory().await.expect("open");
+        let store = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         store.ensure_schema().await.expect("ensure_schema");
         let scope = Scope::Artifact(artifact());
         let node = Node {
@@ -2033,6 +2035,10 @@ mod tests {
 
     #[async_trait]
     impl Storage for DriftInjector<'_> {
+        fn graph_role(&self) -> hylla_model::GraphRole {
+            self.inner.graph_role()
+        }
+
         async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
             Storage::apply(self.inner, cs).await
         }
@@ -2300,7 +2306,9 @@ mod tests {
     #[tokio::test]
     async fn persistent_drift_exhausts_retries_and_reports_without_blocking_siblings() {
         // Seed two bound papers under the target artifact.
-        let store = SqliteStorage::open_in_memory().await.expect("open");
+        let store = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         store.ensure_schema().await.expect("schema");
         let scope = Scope::Artifact(artifact());
         let paper_a = NodeIdBuilder::new(&artifact())
@@ -2807,7 +2815,9 @@ mod tests {
     async fn concurrent_band_advances_never_regress_head() {
         use tokio::task::JoinSet;
 
-        let store = SqliteStorage::open_in_memory().await.expect("open");
+        let store = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         store.ensure_schema().await.expect("schema");
         let art = artifact();
 
@@ -2848,7 +2858,9 @@ mod tests {
     /// aborted, and each prior state stays readable `as_of` its own band.
     #[tokio::test]
     async fn heads_at_mixed_bands_all_derive_forward() {
-        let store = SqliteStorage::open_in_memory().await.expect("open");
+        let store = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         store.ensure_schema().await.expect("schema");
         let scope = Scope::Artifact(artifact());
         let paper_a = NodeIdBuilder::new(&artifact()).segment("A.pdf").build();
@@ -3152,7 +3164,9 @@ mod tests {
     /// flips both papers' veracity.
     #[tokio::test]
     async fn two_binding_doi_mints_one_notice_two_edges() {
-        let store = SqliteStorage::open_in_memory().await.expect("open");
+        let store = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         store.ensure_schema().await.expect("schema");
         let scope = Scope::Artifact(artifact());
         let p1 = NodeIdBuilder::new(&artifact()).segment("one.pdf").build();
@@ -3440,7 +3454,9 @@ mod tests {
         use hylla_model::{HashHex, Locator};
         use hylla_storage::WorkingAdvance;
 
-        let store = SqliteStorage::open_in_memory().await.expect("open");
+        let store = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         store.ensure_schema().await.expect("schema");
         let scope = Scope::Artifact(artifact());
         let region = HashHex::parse("ef46db3751d8e999").unwrap();
@@ -3640,7 +3656,9 @@ mod tests {
     /// (a DOI can be both skipped for one root and written for another).
     #[tokio::test]
     async fn mixed_binding_one_root_idempotent_other_writes() {
-        let store = SqliteStorage::open_in_memory().await.expect("open");
+        let store = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         store.ensure_schema().await.expect("schema");
         let art = artifact();
         let scope = Scope::Artifact(art.clone());

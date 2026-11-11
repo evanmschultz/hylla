@@ -73,7 +73,14 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, Sqli
 }
 
 /// Reject ambiguous persisted axes before any schema repair can change the file.
-fn require_temporal_shape(conn: &Connection) -> Result<(), SqliteError> {
+pub(crate) fn require_temporal_shape(conn: &Connection) -> Result<(), SqliteError> {
+    require_temporal_shape_for_classification(conn, false)
+}
+
+pub(crate) fn require_temporal_shape_for_classification(
+    conn: &Connection,
+    allow_missing_domain: bool,
+) -> Result<(), SqliteError> {
     let checkpoint_columns = table_columns(conn, "ingest_checkpoints")?;
     if !checkpoint_columns.is_empty()
         && !checkpoint_columns
@@ -102,6 +109,19 @@ fn require_temporal_shape(conn: &Connection) -> Result<(), SqliteError> {
             .collect::<Result<Vec<_>, _>>()?;
         if columns.is_empty() {
             continue;
+        }
+        let domain_absent = !columns.iter().any(|(name, ..)| name == "temporal_domain");
+        if !(allow_missing_domain && domain_absent)
+            && !columns.iter().any(|(name, kind, not_null, _)| {
+                name == "temporal_domain" && kind.eq_ignore_ascii_case("TEXT") && *not_null
+            })
+        {
+            return Err(SqliteError::IncompatibleTemporalSchema {
+                table: table.into(),
+                detail:
+                    "temporal_domain must be TEXT NOT NULL; historical domains cannot be inferred"
+                        .into(),
+            });
         }
         for name in [
             "version_start",
@@ -172,6 +192,7 @@ macro_rules! edges_columns {
     snapshot_end INTEGER NOT NULL DEFAULT 9223372036854775807
         CHECK (version_start <= version_end AND git_start <= git_end AND snapshot_start <= snapshot_end)
         CHECK (snapshot_end = 9223372036854775807 OR (version_end < 9223372036854775807 AND git_end < 9223372036854775807)),
+    temporal_domain TEXT NOT NULL CHECK (temporal_domain IN ('corpus', 'work_edit')),
     edit_start INTEGER NOT NULL,
     edit_end INTEGER,
     span_ordinal INTEGER,
@@ -214,6 +235,7 @@ macro_rules! nodes_columns {
     snapshot_end INTEGER NOT NULL DEFAULT 9223372036854775807
         CHECK (version_start <= version_end AND git_start <= git_end AND snapshot_start <= snapshot_end)
         CHECK (snapshot_end = 9223372036854775807 OR (version_end < 9223372036854775807 AND git_end < 9223372036854775807)),
+    temporal_domain TEXT NOT NULL CHECK (temporal_domain IN ('corpus', 'work_edit')),
     edit_start INTEGER NOT NULL,
     edit_end INTEGER,
     enrichment_json TEXT,
@@ -521,41 +543,80 @@ const WINDOWED_TABLES: [&str; 3] = ["nodes", "edges", "node_embeddings"];
 /// `INSERT OR REPLACE` would turn an ignore into a replace and re-date the
 /// snapshot. The probe has no conflict to resolve.
 pub(crate) fn snapshot_trigger_sql(table: &str) -> String {
+    date_trigger_sql(table, "snapshots", "snapshot", "snapshot", false)
+}
+
+fn ingest_date_trigger_sql(table: &str) -> String {
+    date_trigger_sql(table, "ingest_dates", "ingest_count", "ingest_date", true)
+}
+
+fn date_trigger_sql(table: &str, dates: &str, key: &str, trigger: &str, ingest: bool) -> String {
     let undated = |end: &str| {
         format!(
             "(NEW.{end} IS NOT NULL AND NEW.{end} < 9223372036854775807 AND NOT EXISTS (
-                 SELECT 1 FROM snapshots
+                 SELECT 1 FROM {dates}
                  WHERE scope_kind = NEW.scope_kind AND artifact_id = NEW.artifact_id
-                   AND branch = NEW.branch AND snapshot = NEW.{end}))"
+                   AND branch = NEW.branch AND {key} = NEW.{end}))"
         )
     };
     let record = |end: &str| {
         format!(
-            "INSERT INTO snapshots (scope_kind, artifact_id, branch, snapshot, created_at)
+            "INSERT INTO {dates} (scope_kind, artifact_id, branch, {key}, created_at)
                  SELECT NEW.scope_kind, NEW.artifact_id, NEW.branch, NEW.{end}, {now}
                  WHERE {undated};",
             now = hylla_sqlite::utc::SQL_NOW,
             undated = undated(end),
         )
     };
-    let (start, end) = if matches!(table, "nodes" | "edges") {
+    let (start, end) = if ingest {
         ("snapshot_start", "snapshot_end")
+    } else if matches!(table, "nodes" | "edges") {
+        ("edit_start", "edit_end")
     } else {
         ("version_start", "version_end")
     };
     let when = format!("{} OR {}", undated(start), undated(end));
     let body = format!("{}\n{}", record(start), record(end));
     format!(
-        "CREATE TRIGGER IF NOT EXISTS {table}_snapshot_ai AFTER INSERT ON {table}
+        "SAVEPOINT replace_{table}_{trigger};
+DROP TRIGGER IF EXISTS {table}_{trigger}_ai;
+DROP TRIGGER IF EXISTS {table}_{trigger}_au;
+CREATE TRIGGER {table}_{trigger}_ai AFTER INSERT ON {table}
     WHEN {when} BEGIN
 {body}
 END;
-CREATE TRIGGER IF NOT EXISTS {table}_snapshot_au
+CREATE TRIGGER {table}_{trigger}_au
     AFTER UPDATE OF {start}, {end} ON {table}
     WHEN {when} BEGIN
 {body}
-END;"
+END;
+RELEASE replace_{table}_{trigger};"
     )
+}
+
+/// Untagged dates written by ingest-clock triggers cannot be assigned to the
+/// edit clock. Refuse before DDL rather than guess from equal integer keys.
+fn require_unambiguous_snapshot_dates(conn: &Connection) -> Result<(), SqliteError> {
+    let mixed: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger'
+         AND name IN ('nodes_snapshot_ai','nodes_snapshot_au','edges_snapshot_ai','edges_snapshot_au')
+         AND (instr(sql, 'NEW.snapshot_start') > 0 OR instr(sql, 'NEW.snapshot_end') > 0))",
+        (),
+        |row| row.get(0),
+    )?;
+    if mixed && !table_columns(conn, "snapshots")?.is_empty() {
+        let populated: bool =
+            conn.query_row("SELECT EXISTS(SELECT 1 FROM snapshots)", (), |row| {
+                row.get(0)
+            })?;
+        if populated {
+            return Err(SqliteError::IncompatibleTemporalSchema {
+                table: "snapshots".into(),
+                detail: "untagged dates were written by mixed ingest/edit triggers; exact date provenance is required before repair".into(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// The span clause as stored in `sqlite_master`; its absence marks an `edges`
@@ -647,6 +708,19 @@ CREATE TABLE IF NOT EXISTS snapshots (
     PRIMARY KEY (scope_kind, artifact_id, branch, snapshot)
 );
 
+CREATE TABLE IF NOT EXISTS ingest_dates (
+    scope_kind TEXT NOT NULL,
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    ingest_count INTEGER NOT NULL CHECK (ingest_count >= 0 AND ingest_count < 9223372036854775807),
+    created_at TEXT NOT NULL CHECK (length(created_at) = 24),
+    backfilled INTEGER NOT NULL DEFAULT 0 CHECK (backfilled IN (0, 1)),
+    uuid TEXT NOT NULL UNIQUE "#,
+    hylla_sqlite::uuid_v4_default!(),
+    r#",
+    PRIMARY KEY (scope_kind, artifact_id, branch, ingest_count)
+);
+
 CREATE TABLE IF NOT EXISTS external_facts "#,
     external_facts_columns!(),
     r#";
@@ -688,6 +762,18 @@ CREATE TABLE IF NOT EXISTS ingest_producer_state (
     r#",
     CHECK ((git_hash IS NULL AND git_ordinal IS NULL) OR (git_hash IS NOT NULL AND length(git_hash)>0 AND git_ordinal IS NOT NULL AND git_ordinal>=0 AND git_ordinal<9223372036854775807)),
     PRIMARY KEY (artifact_id, branch)
+);
+
+-- Publication evidence only: existing heads are never backfilled.
+CREATE TABLE IF NOT EXISTS committed_head_positions (
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    head INTEGER NOT NULL CHECK(head >= 0 AND (head < 1000000 OR head % 1000000 = 0)),
+    position TEXT NOT NULL,
+    uuid TEXT NOT NULL UNIQUE "#,
+    hylla_sqlite::uuid_v4_default!(),
+    r#",
+    PRIMARY KEY (artifact_id, branch, head)
 );
 
 CREATE TABLE IF NOT EXISTS summary_replacements_due (
@@ -850,7 +936,9 @@ impl SqliteStorage {
             .with_conn(move |conn| {
                 // Before any DDL: a newer build's file is refused untouched.
                 read_schema_version(conn)?;
+                crate::role::validate_stamp(conn, this.role)?;
                 require_temporal_shape(conn)?;
+                require_unambiguous_snapshot_dates(conn)?;
                 conn.execute_batch(SCHEMA_SQL)?;
                 ensure_enrichment_columns(conn)?;
                 ensure_snapshot_version_scheme_column(conn)?;
@@ -869,6 +957,7 @@ impl SqliteStorage {
                 // A refused rebuild must retain the indexes it can retry with.
                 // Replace owned indexes atomically only after every rebuild commits.
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                crate::role::install_graph_guards(&tx, this.role)?;
                 crate::temporal::ensure_indexes(&tx)?;
                 tx.execute_batch(HIGH_WATER_INDEX_SQL)?;
                 tx.execute_batch(SUPERSEDED_EDIT_INDEX_DROP_SQL)?;
@@ -883,9 +972,27 @@ impl SqliteStorage {
                 tx.commit()?;
                 Self::ensure_search_schema_ungated(conn)?;
                 this.ensure_vector_schema_ungated(conn)?;
+                let dates_tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 for table in ["nodes", "edges"] {
-                    conn.execute_batch(&snapshot_trigger_sql(table))?;
+                    dates_tx.execute_batch(&snapshot_trigger_sql(table))?;
+                    dates_tx.execute_batch(&ingest_date_trigger_sql(table))?;
                 }
+                let dates_ready: bool = dates_tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='date_clock_namespaces_ready')",
+                    (), |row| row.get(0),
+                )?;
+                if !dates_ready {
+                    backfill_snapshot_times(&dates_tx, &hylla_sqlite::utc::now()?)?;
+                    backfill_ingest_dates(&dates_tx)?;
+                    // A durable completion marker prevents a whole-graph scan on
+                    // every open. It commits with both namespaces' coverage.
+                    dates_tx.execute_batch(concat!(
+                        "CREATE TABLE date_clock_namespaces_ready (version INTEGER PRIMARY KEY CHECK(version=1), uuid TEXT NOT NULL UNIQUE ",
+                        hylla_sqlite::uuid_v4_default!(),
+                        "); INSERT INTO date_clock_namespaces_ready(version) VALUES(1)",
+                    ))?;
+                }
+                dates_tx.commit()?;
                 stamp_schema_version(conn)?;
                 // A write sweeps only what it closed, so an orphan an older
                 // build left is retired here, once per open. After the stamp,
@@ -911,6 +1018,13 @@ impl SqliteStorage {
 
 impl SqliteStorage {
     pub async fn ensure_work_receipt_schema(&self) -> Result<(), SqliteError> {
+        if self.role != hylla_model::GraphRole::Work {
+            return Err(hylla_model::GraphRoleError::Mismatch {
+                declared: hylla_model::GraphRole::Work,
+                stored: self.role,
+            }
+            .into());
+        }
         self.conn
             .with_conn(|conn| {
                 ensure_work_receipt_projection(conn)?;
@@ -1103,7 +1217,7 @@ fn ensure_work_receipt_projection(conn: &mut Connection) -> Result<(), SqliteErr
 }
 
 /// Reads `PRAGMA user_version`, refusing a file stamped by a newer build.
-fn read_schema_version(conn: &Connection) -> Result<i64, SqliteError> {
+pub(crate) fn read_schema_version(conn: &Connection) -> Result<i64, SqliteError> {
     let found: i64 = conn.query_row("PRAGMA user_version", (), |row| row.get(0))?;
     if found > CORPUS_SCHEMA_VERSION {
         return Err(SqliteError::SchemaTooNew {
@@ -1148,6 +1262,30 @@ fn stamp_schema_version(conn: &mut Connection) -> Result<(), SqliteError> {
     Ok(tx.commit()?)
 }
 
+/// Only graph rows carry ingest windows. Older ingest dates are first-seen
+/// bounds, never copied from the untagged edit-date namespace.
+fn backfill_ingest_dates(tx: &Connection) -> Result<(), SqliteError> {
+    let seen = hylla_sqlite::utc::now()?;
+    for table in ["nodes", "edges"] {
+        tx.execute(
+            &format!(
+                "INSERT INTO ingest_dates
+                 (scope_kind, artifact_id, branch, ingest_count, created_at, backfilled)
+                 SELECT scope_kind, artifact_id, branch, ingest_count, ?1, 1 FROM (
+                   SELECT scope_kind, artifact_id, branch, snapshot_start AS ingest_count FROM {table}
+                   UNION SELECT scope_kind, artifact_id, branch, snapshot_end FROM {table}
+                   WHERE snapshot_end < 9223372036854775807
+                 ) AS named WHERE NOT EXISTS (
+                   SELECT 1 FROM ingest_dates d WHERE d.scope_kind=named.scope_kind
+                   AND d.artifact_id=named.artifact_id AND d.branch=named.branch
+                   AND d.ingest_count=named.ingest_count)"
+            ),
+            [seen.as_str()],
+        )?;
+    }
+    Ok(())
+}
+
 /// Dates every snapshot a window already names, as `backfilled`, at
 /// [`backfilled_time`] of the upgrade running at `upgraded_at`.
 fn backfill_snapshot_times(tx: &Connection, upgraded_at: &str) -> Result<(), SqliteError> {
@@ -1162,7 +1300,7 @@ fn backfill_snapshot_times(tx: &Connection, upgraded_at: &str) -> Result<(), Sql
             continue;
         }
         let (start, end) = if matches!(table, "nodes" | "edges") {
-            ("snapshot_start", "snapshot_end")
+            ("edit_start", "edit_end")
         } else {
             ("version_start", "version_end")
         };
@@ -1650,17 +1788,22 @@ fn ensure_enrichment_columns(conn: &Connection) -> Result<(), SqliteError> {
 mod tests {
     use super::*;
 
-    /// Each full index's columns in order. Unnamed expression keys stay `None`,
-    /// so the prefix check conservatively flags potentially repeated expressions.
-    async fn full_indexes(
+    /// Index keys in order. Axis probes also admit indexes whose only predicate
+    /// is the declared corpus domain; other partial predicates are not coverage.
+    /// Unnamed expression keys stay `None` for conservative prefix checks.
+    async fn index_keys(
         storage: &SqliteStorage,
         table: &str,
+        include_corpus_domain: bool,
     ) -> Vec<(String, Vec<Option<String>>)> {
         let mut names = storage
             .conn
             .query(
-                "SELECT name FROM pragma_index_list(?1) WHERE partial = 0 ORDER BY name",
-                [table],
+                "SELECT i.name FROM pragma_index_list(?1) i
+                 LEFT JOIN sqlite_master m ON m.type = 'index' AND m.name = i.name
+                 WHERE i.partial = 0 OR (?2 AND substr(m.sql, instr(m.sql, ' WHERE ')) = ' WHERE temporal_domain=''corpus''')
+                 ORDER BY i.name",
+                (table, include_corpus_domain),
             )
             .await
             .expect("index list");
@@ -1690,7 +1833,9 @@ mod tests {
     /// that duplicated the primary keys' leading columns sheds them on open.
     #[tokio::test]
     async fn no_graph_index_repeats_the_leading_columns_of_another() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .conn
@@ -1706,7 +1851,7 @@ mod tests {
         storage.ensure_schema().await.expect("reopen");
 
         for table in ["nodes", "edges"] {
-            let indexes = full_indexes(&storage, table).await;
+            let indexes = index_keys(&storage, table, false).await;
             assert!(
                 indexes
                     .iter()
@@ -1729,7 +1874,7 @@ mod tests {
         use hylla_model::{ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Scope, Snapshot};
         use hylla_test_support::fixtures::{make_changeset, make_node};
 
-        let storage = SqliteStorage::open_in_memory()
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
             .await
             .expect("open real SQLite");
         storage.ensure_schema().await.expect("fresh schema");
@@ -1764,7 +1909,7 @@ mod tests {
             defects.push(format!("schema version is {schema_version}, expected 2"));
         }
         for (table, expected_rows) in [("nodes", 2_i64), ("edges", 1_i64)] {
-            let indexes = full_indexes(&storage, table).await;
+            let indexes = index_keys(&storage, table, true).await;
             let table_defects = storage.conn.with_read(move |conn| {
                 let mut defects = Vec::new();
                 let columns: Vec<(String, String, bool)> = conn
@@ -1815,8 +1960,15 @@ mod tests {
                         columns.iter().any(|(name, ..)| name == endpoint)
                     }) {
                         conn.execute_batch("SAVEPOINT axis_constraint_probe")?;
+                        // A closed snapshot axis is a retirement, which also ends the
+                        // other two; that rule is not what this probe tests.
+                        let retire = if axis == "snapshot" {
+                            ", version_end = version_start, git_end = git_start"
+                        } else {
+                            ""
+                        };
                         conn.execute(
-                            &format!("UPDATE {table} SET {start} = 0, {end} = 0"), (),
+                            &format!("UPDATE {table} SET {start} = 0, {end} = 0{retire}"), (),
                         )?;
                         let reversed = conn.execute(
                             &format!("UPDATE {table} SET {start} = 1, {end} = 0"), (),
@@ -1842,7 +1994,9 @@ mod tests {
 
     #[tokio::test]
     async fn ensure_schema_is_idempotent() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("first ensure_schema");
         // Calling it again must not error (every statement is IF NOT EXISTS).
         storage.ensure_schema().await.expect("second ensure_schema");
@@ -1874,7 +2028,9 @@ mod tests {
 
     #[tokio::test]
     async fn edit_read_indexes_match_their_seek_and_order_columns() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         assert_edit_read_indexes(&storage).await;
     }
@@ -1944,7 +2100,9 @@ mod tests {
     async fn ensure_schema_replaces_superseded_edit_indexes_on_existing_database() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("hylla.db");
-        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
             .conn
@@ -1955,7 +2113,9 @@ mod tests {
         assert_eq!(old.len(), 3);
         drop(storage);
 
-        let storage = SqliteStorage::open_local(&path).await.expect("reopen");
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("reopen");
         storage.ensure_schema().await.expect("repair indexes");
         assert_edit_read_indexes(&storage).await;
         let repaired = edit_index_schema(&storage).await;
@@ -1990,10 +2150,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn corpus_endpoint_indexes_replace_atomically_and_preserve_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("partial-axes.db");
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        storage.conn.with_conn(|conn| {
+            for table in ["nodes", "edges"] {
+                for axis in ["version", "git", "snapshot"] {
+                    for endpoint in ["start", "end"] {
+                        let name = format!("idx_{table}_axis_{axis}_{endpoint}");
+                        conn.execute_batch(&format!("DROP INDEX {name}; CREATE INDEX {name} ON {table}(scope_kind,artifact_id,branch,{axis}_{endpoint});"))?;
+                    }
+                }
+            }
+            conn.execute_batch("INSERT INTO nodes(scope_kind,artifact_id,branch,node_id,kind,name,version_start,git_start,snapshot_start,edit_start,temporal_domain)
+                VALUES('artifact','partial','main','n','work.card','n',0,0,1,1000000,'corpus');
+                INSERT INTO edges(scope_kind,artifact_id,branch,from_id,to_id,edge_family,algo_provenance,confidence,confidence_tier,version_start,git_start,snapshot_start,edit_start,temporal_domain)
+                VALUES('artifact','partial','main','n','n','depends_on','test',1,'extracted',0,0,1,1000000,'corpus');")?;
+            Ok(())
+        }).await.unwrap();
+        let snapshot = |storage: SqliteStorage| async move {
+            storage.conn.with_read(|conn| {
+                let mut stmt = conn.prepare("SELECT 'index',name,sql FROM sqlite_master WHERE name GLOB 'idx_*_axis_*' UNION ALL SELECT 'node',uuid,temporal_domain FROM nodes UNION ALL SELECT 'edge',uuid,temporal_domain FROM edges ORDER BY 1,2")?;
+                let rows = stmt.query_map((), |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?)))?.collect::<Result<Vec<_>,_>>()?;
+                Ok(rows)
+            }).await.unwrap()
+        };
+        let before = snapshot(storage.clone()).await;
+        storage
+            .ensure_schema_inner(true)
+            .await
+            .expect_err("fault rolls back all endpoint replacements");
+        drop(storage);
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .unwrap();
+        assert_eq!(snapshot(storage.clone()).await, before);
+        storage.ensure_schema().await.unwrap();
+        let after = snapshot(storage.clone()).await;
+        assert_eq!(
+            after.iter().filter(|(kind, _, _)| kind == "index").count(),
+            12
+        );
+        for (kind, _, sql) in &after {
+            if kind == "index" {
+                assert!(sql.ends_with("WHERE temporal_domain='corpus'"), "{sql}");
+            }
+        }
+        assert_eq!(
+            before
+                .iter()
+                .filter(|(kind, _, _)| kind != "index")
+                .collect::<Vec<_>>(),
+            after
+                .iter()
+                .filter(|(kind, _, _)| kind != "index")
+                .collect::<Vec<_>>()
+        );
+        storage.ensure_schema().await.unwrap();
+        assert_eq!(snapshot(storage.clone()).await, after);
+        drop(storage);
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        assert_eq!(snapshot(storage).await, after);
+    }
+
+    #[tokio::test]
     async fn index_replacement_failure_restores_old_ddl_after_reopen() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("hylla.db");
-        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
             .conn
@@ -2005,15 +2238,15 @@ mod tests {
             .execute_batch(
                 "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
                  version_start, version_end, git_start, git_end, snapshot_start, snapshot_end,
-                 edit_start, edit_end)
+                 edit_start, edit_end, temporal_domain)
              VALUES ('artifact', 'rollback', 'main', 'a', 'code.Function', 'a',
-                 1, 2, 1, 2, 1, 2, 1000000, 2000000);
+                 1, 2, 1, 2, 1, 2, 1000000, 2000000, 'corpus');
              INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id,
                  edge_family, algo_provenance, confidence, confidence_tier,
                  version_start, version_end, git_start, git_end, snapshot_start, snapshot_end,
-                 edit_start, edit_end)
+                 edit_start, edit_end, temporal_domain)
              VALUES ('artifact', 'rollback', 'main', 'a', 'b', 'depends_on', 'test', 1,
-                 'extracted', 1, 2, 1, 2, 1, 2, 1000000, 2000000);",
+                 'extracted', 1, 2, 1, 2, 1, 2, 1000000, 2000000, 'corpus');",
             )
             .await
             .expect("populated old-index queries");
@@ -2032,7 +2265,7 @@ mod tests {
         );
         drop(storage);
 
-        let storage = SqliteStorage::open_local(&path)
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
             .await
             .expect("reopen after rollback");
         assert_eq!(
@@ -2061,7 +2294,9 @@ mod tests {
     async fn closed_keyset_upgrade_replaces_v2_indexes_atomically() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("hylla.db");
-        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
             .conn
@@ -2089,7 +2324,9 @@ mod tests {
         );
         drop(storage);
 
-        let storage = SqliteStorage::open_local(&path).await.expect("reopen");
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("reopen");
         assert_eq!(
             edit_index_schema(&storage).await,
             before,
@@ -2114,7 +2351,9 @@ mod tests {
 
     #[tokio::test]
     async fn span_rebuild_failure_preserves_superseded_edit_indexes() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
             .conn
@@ -2197,7 +2436,9 @@ mod tests {
     async fn ensure_schema_adds_high_water_indexes_to_an_existing_database() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("hylla.db");
-        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
             .conn
@@ -2205,14 +2446,16 @@ mod tests {
                 "DROP INDEX idx_nodes_high_water;
                  DROP INDEX idx_edges_high_water;
                  INSERT INTO nodes
-                     (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end, git_start, git_end, snapshot_start, snapshot_end, edit_start, edit_end)
-                 VALUES ('artifact', 'history', 'main', 'n', 'code.Function', 'n', 4398046511104, 4398046511104, 17, 17, 37, 37, 1, 7);",
+                     (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end, git_start, git_end, snapshot_start, snapshot_end, edit_start, edit_end, temporal_domain)
+                 VALUES ('artifact', 'history', 'main', 'n', 'code.Function', 'n', 4398046511104, 4398046511104, 17, 17, 37, 37, 1, 7, 'corpus');",
             )
             .await
             .expect("database without high-water indexes");
         drop(storage);
 
-        let reopened = SqliteStorage::open_local(&path).await.expect("reopen");
+        let reopened = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("reopen");
         reopened.ensure_schema().await.expect("upgrade");
         assert_high_water_indexes(&reopened).await;
         reopened
@@ -2280,21 +2523,23 @@ mod tests {
         const CLOSED: i64 = 40;
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("hylla.db");
-        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let mut seed = String::from("DROP INDEX idx_nodes_open;\n");
         for start in 1..=CLOSED {
             seed.push_str(&format!(
                 "INSERT INTO nodes
-                     (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end, git_start, git_end, snapshot_start, snapshot_end, edit_start, edit_end)
-                 VALUES ('artifact', 'history', 'main', 'n', 'work.column', 'n', 4398046511104, 4398046511104, 17, 17, 37, 37, {start}, {});\n",
+                     (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end, git_start, git_end, snapshot_start, snapshot_end, edit_start, edit_end, temporal_domain)
+                 VALUES ('artifact', 'history', 'main', 'n', 'work.column', 'n', 4398046511104, 4398046511104, 17, 17, 37, 37, {start}, {}, 'corpus');\n",
                 start + 1
             ));
         }
         seed.push_str(&format!(
             "INSERT INTO nodes
-                 (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end, git_start, git_end, snapshot_start, snapshot_end, edit_start, edit_end)
-             VALUES ('artifact', 'history', 'main', 'n', 'work.column', 'n', 4398046511104, 9223372036854775807, 17, 9223372036854775807, 37, 9223372036854775807, {}, NULL);",
+                 (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end, git_start, git_end, snapshot_start, snapshot_end, edit_start, edit_end, temporal_domain)
+             VALUES ('artifact', 'history', 'main', 'n', 'work.column', 'n', 4398046511104, 9223372036854775807, 17, 9223372036854775807, 37, 9223372036854775807, {}, NULL, 'corpus');",
             CLOSED + 1
         ));
         storage
@@ -2304,7 +2549,9 @@ mod tests {
             .expect("a database without the open-window index");
         drop(storage);
 
-        let reopened = SqliteStorage::open_local(&path).await.expect("reopen");
+        let reopened = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("reopen");
         reopened.ensure_schema().await.expect("upgrade");
         assert_open_node_index(&reopened).await;
         reopened
@@ -2331,7 +2578,9 @@ mod tests {
 
     #[tokio::test]
     async fn fresh_receipt_routes_are_keyed_by_the_projection_edit_clock() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Work)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
             .ensure_work_receipt_schema()
@@ -2368,7 +2617,9 @@ mod tests {
 
     #[tokio::test]
     async fn receipt_projection_schema_invalidates_on_graph_mutation() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Work)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
             .ensure_work_receipt_schema()
@@ -2381,8 +2632,8 @@ mod tests {
                 [],
             )?;
             conn.execute_batch(
-                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,version_end,git_start,git_end,snapshot_start,snapshot_end,edit_start,content)
-                 VALUES ('artifact','hylla.work','main','hylla.work@main/receipt/r','work.receipt','r',4398046511104,9223372036854775807,17,9223372036854775807,37,9223372036854775807,1000000,'{}');"
+                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,version_end,git_start,git_end,snapshot_start,snapshot_end,edit_start,content,temporal_domain)
+                 VALUES ('artifact','hylla.work','main','hylla.work@main/receipt/r','work.receipt','r',4398046511104,9223372036854775807,17,9223372036854775807,37,9223372036854775807,1000000,'{}','work_edit');"
             )?;
             let state: (i64, Option<i64>) = conn.query_row(
                 "SELECT generation,validated_generation FROM work_receipt_projection_state WHERE artifact_id='hylla.work' AND branch='main'",
@@ -2391,7 +2642,7 @@ mod tests {
             assert_eq!(state, (1, None));
             conn.execute("UPDATE work_receipt_projection_state SET validated_generation=generation", [])?;
             for index in 0..32 {
-                conn.execute("INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,version_end,git_start,git_end,snapshot_start,snapshot_end,edit_start,content) VALUES ('artifact','hylla.work','main',?,'work.comment','comment',4398046511104,9223372036854775807,17,9223372036854775807,37,9223372036854775807,1000000,'{}')", [format!("ordinary-{index}")])?;
+                conn.execute("INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,version_end,git_start,git_end,snapshot_start,snapshot_end,edit_start,content,temporal_domain) VALUES ('artifact','hylla.work','main',?,'work.comment','comment',4398046511104,9223372036854775807,17,9223372036854775807,37,9223372036854775807,1000000,'{}','work_edit')", [format!("ordinary-{index}")])?;
                 conn.execute("UPDATE nodes SET content='moved' WHERE node_id=?", [format!("ordinary-{index}")])?;
             }
             let unchanged: (i64, Option<i64>) = conn.query_row(
@@ -2409,7 +2660,7 @@ mod tests {
             assert_eq!(state, (1, Some(1)), "rollback restores projection readiness");
             for (sql, expected) in [
                 ("UPDATE nodes SET content='changed' WHERE node_id='hylla.work@main/receipt/r'", 2),
-                ("INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start,version_end,git_start,git_end,snapshot_start,snapshot_end,edit_start) VALUES ('artifact','hylla.work','main','hylla.work@main/receipt/r','hylla.work@main/card/c','depends_on','receipt_of','fixture',1,'extracted',4398046511104,9223372036854775807,17,9223372036854775807,37,9223372036854775807,1000000)", 3),
+                ("INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start,version_end,git_start,git_end,snapshot_start,snapshot_end,edit_start,temporal_domain) VALUES ('artifact','hylla.work','main','hylla.work@main/receipt/r','hylla.work@main/card/c','depends_on','receipt_of','fixture',1,'extracted',4398046511104,9223372036854775807,17,9223372036854775807,37,9223372036854775807,1000000,'work_edit')", 3),
                 ("UPDATE edges SET confidence=0.5 WHERE relation_kind='receipt_of'", 4),
                 ("DELETE FROM edges WHERE relation_kind='receipt_of'", 5),
                 ("DELETE FROM nodes WHERE node_id='hylla.work@main/receipt/r'", 6),
@@ -2428,14 +2679,16 @@ mod tests {
 
     #[tokio::test]
     async fn addressed_projection_tracks_item_kind_scope_and_trigger_repair() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Work)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
             .ensure_work_receipt_schema()
             .await
             .expect("work schema");
         storage.conn.with_conn(|conn| {
-            conn.execute_batch("INSERT INTO nodes(scope_kind,artifact_id,branch,node_id,kind,name,version_start,version_end,git_start,git_end,snapshot_start,snapshot_end,edit_start,content) VALUES('artifact','hylla.work','main','item','work.receipt','item',4398046511104,9223372036854775807,17,9223372036854775807,37,9223372036854775807,1000000,'{}');")?;
+            conn.execute_batch("INSERT INTO nodes(scope_kind,artifact_id,branch,node_id,kind,name,version_start,version_end,git_start,git_end,snapshot_start,snapshot_end,edit_start,content,temporal_domain) VALUES('artifact','hylla.work','main','item','work.receipt','item',4398046511104,9223372036854775807,17,9223372036854775807,37,9223372036854775807,1000000,'{}','work_edit');")?;
             for (sql,branches) in [
                 ("UPDATE nodes SET kind='work.comment' WHERE node_id='item'",vec!["main"]),
                 ("UPDATE nodes SET kind='work.receipt' WHERE node_id='item'",vec!["main"]),
@@ -2443,10 +2696,16 @@ mod tests {
                 ("UPDATE nodes SET kind='work.answer' WHERE node_id='item'",vec!["main"]),
                 ("UPDATE nodes SET content='answer changed' WHERE node_id='item'",vec!["main"]),
                 ("UPDATE nodes SET kind='work.card' WHERE node_id='item'",vec!["main"]),
-                ("UPDATE nodes SET branch='other' WHERE node_id='item'",vec!["main","other"]),
-                ("DELETE FROM nodes WHERE node_id='item'",vec!["other"]),
+                ("DELETE FROM nodes WHERE node_id='item'",vec!["main"]),
             ] {
                 conn.execute("DELETE FROM work_addressed_projection_state",[])?;
+                if sql.starts_with("DELETE FROM nodes") {
+                    assert!(conn.execute("UPDATE nodes SET branch='other' WHERE node_id='item'", []).is_err());
+                    let unchanged: bool = conn.query_row("SELECT branch='main' FROM nodes WHERE node_id='item'", [], |row| row.get(0))?;
+                    assert!(unchanged, "a refused scope change must retain the source");
+                    let invalidations: i64 = conn.query_row("SELECT count(*) FROM work_addressed_projection_state", [], |row| row.get(0))?;
+                    assert_eq!(invalidations, 0, "a refused scope change must not invalidate projections");
+                }
                 conn.execute(sql,[])?;
                 let actual=conn.prepare("SELECT branch FROM work_addressed_projection_state ORDER BY branch")?.query_map([],|row|row.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
                 assert_eq!(actual,branches,"{sql}");
@@ -2477,7 +2736,9 @@ mod tests {
 
     #[tokio::test]
     async fn receipt_projection_relevance_tracks_old_new_sources_and_scopes() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Work)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
             .ensure_work_receipt_schema()
@@ -2485,23 +2746,32 @@ mod tests {
             .expect("work schema");
         storage.conn.with_conn(|conn| {
             conn.execute_batch(
-                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,version_end,git_start,git_end,snapshot_start,snapshot_end,edit_start,content)
-                 VALUES ('artifact','hylla.work','main','source','work.comment','source',4398046511104,9223372036854775807,17,9223372036854775807,37,9223372036854775807,1000000,'{}');
-                 INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start,version_end,git_start,git_end,snapshot_start,snapshot_end,edit_start)
-                 VALUES ('artifact','hylla.work','main','source','target','depends_on','on','fixture',1,'extracted',4398046511104,9223372036854775807,17,9223372036854775807,37,9223372036854775807,1000000);"
+                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,version_end,git_start,git_end,snapshot_start,snapshot_end,edit_start,content,temporal_domain)
+                 VALUES ('artifact','hylla.work','main','source','work.comment','source',4398046511104,9223372036854775807,17,9223372036854775807,37,9223372036854775807,1000000,'{}','work_edit');
+                 INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start,version_end,git_start,git_end,snapshot_start,snapshot_end,edit_start,temporal_domain)
+                 VALUES ('artifact','hylla.work','main','source','target','depends_on','on','fixture',1,'extracted',4398046511104,9223372036854775807,17,9223372036854775807,37,9223372036854775807,1000000,'work_edit');"
             )?;
+            for sql in [
+                "UPDATE nodes SET branch='other' WHERE node_id='source'",
+                "UPDATE edges SET branch='other'",
+            ] {
+                conn.execute("DELETE FROM work_receipt_projection_state", [])?;
+                assert!(conn.execute(sql, []).is_err(), "foreign WORK branch must refuse: {sql}");
+                let sources: i64 = conn.query_row("SELECT count(*) FROM nodes WHERE node_id='source' AND branch='main'", [], |row| row.get(0))?;
+                let edges: i64 = conn.query_row("SELECT count(*) FROM edges WHERE from_id='source' AND branch='main'", [], |row| row.get(0))?;
+                assert_eq!((sources, edges), (1, 1), "refusal must retain both sources");
+                let invalidations: i64 = conn.query_row("SELECT count(*) FROM work_receipt_projection_state", [], |row| row.get(0))?;
+                assert_eq!(invalidations, 0, "refusal must not invalidate projections");
+            }
             for (sql, branches) in [
                 ("UPDATE nodes SET kind='work.receipt' WHERE node_id='source'", vec!["main"]),
                 ("UPDATE nodes SET kind='work.comment' WHERE node_id='source'", vec!["main"]),
                 ("UPDATE edges SET relation_kind='receipt_of'", vec!["main"]),
                 ("UPDATE nodes SET content='changed' WHERE node_id='source'", vec!["main"]),
-                ("UPDATE nodes SET branch='other' WHERE node_id='source'", vec!["main", "other"]),
-                ("UPDATE nodes SET branch='main' WHERE node_id='source'", vec!["main", "other"]),
-                ("UPDATE edges SET branch='other'", vec!["main", "other"]),
-                ("UPDATE edges SET relation_kind='on'", vec!["other"]),
-                ("UPDATE edges SET branch='main', relation_kind='receipt_of'", vec!["main", "other"]),
+                ("UPDATE edges SET relation_kind='on'", vec!["main"]),
+                ("UPDATE edges SET relation_kind='receipt_of'", vec!["main"]),
                 ("DELETE FROM nodes WHERE node_id='source'", vec!["main"]),
-                ("INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,version_end,git_start,git_end,snapshot_start,snapshot_end,edit_start,content) VALUES ('artifact','hylla.work','main','source','work.comment','source',4398046511104,9223372036854775807,17,9223372036854775807,37,9223372036854775807,1000000,'{}')", vec!["main"]),
+                ("INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,version_end,git_start,git_end,snapshot_start,snapshot_end,edit_start,content,temporal_domain) VALUES ('artifact','hylla.work','main','source','work.comment','source',4398046511104,9223372036854775807,17,9223372036854775807,37,9223372036854775807,1000000,'{}','work_edit')", vec!["main"]),
             ] {
                 conn.execute("DELETE FROM work_receipt_projection_state", [])?;
                 conn.execute(sql, [])?;
@@ -2516,7 +2786,9 @@ mod tests {
 
     #[tokio::test]
     async fn receipt_projection_schema_repairs_each_missing_trigger() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Work)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
             .ensure_work_receipt_schema()
@@ -2558,7 +2830,9 @@ mod tests {
 
     #[tokio::test]
     async fn corpus_schema_does_not_create_receipt_projection() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage.conn.with_read(|conn| {
             let present: bool = conn.query_row(
@@ -2572,7 +2846,9 @@ mod tests {
 
     #[tokio::test]
     async fn schema_creates_core_and_checkpoint_tables() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
 
         for table in ["artifacts", "nodes", "edges", "ingest_checkpoints"] {
@@ -2598,7 +2874,9 @@ mod tests {
     /// additively, and a second migration remains an idempotent no-op.
     #[tokio::test]
     async fn legacy_schema_upgrades_with_ingest_checkpoints_idempotently() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .conn
             .execute_batch(
@@ -2656,7 +2934,9 @@ mod tests {
 
     #[tokio::test]
     async fn ingest_checkpoint_schema_rejects_invalid_digest_state_and_payload_cardinality() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
 
         let invalid_rows = [
@@ -2751,11 +3031,24 @@ mod tests {
     /// `sql`, a positional checkpoint insert, with the columns its values fill
     /// named, so a column the table gains later takes its default rather than
     /// failing every such insert for a reason the test does not mean.
+    ///
+    /// Every checkpoint carries the exact provenance of its candidate; these rows
+    /// carry a valid first-ingest one, since what they test is the other columns.
     fn naming_checkpoint_columns(sql: &str) -> String {
         const POSITIONAL: &str = "INSERT INTO ingest_checkpoints VALUES";
-        assert!(sql.starts_with(POSITIONAL), "{sql}");
-        sql.replacen(
-            POSITIONAL,
+        let tuple = sql
+            .strip_prefix(POSITIONAL)
+            .unwrap_or_else(|| panic!("{sql}"));
+        let request = hylla_storage::IngestPositionRequest {
+            scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+            release: None,
+            git: hylla_storage::IngestGit::Gitless,
+        };
+        let provenance = hylla_storage::IngestProducerState::FreshScope
+            .resolve(&request)
+            .expect("first ingest provenance");
+        let provenance = serde_json::to_string(&provenance).expect("provenance JSON");
+        format!(
             "INSERT INTO ingest_checkpoints (
                 artifact_id, branch, candidate_snapshot, base_snapshot,
                 publication_mapping_present, publication_mapping_snapshot,
@@ -2763,9 +3056,10 @@ mod tests {
                 publication_mapping_label, publication_mapping_git_hash,
                 request_digest, write_digest, state, payload_version, receipt_seed,
                 nodes_written, edges_written, windows_closed, files_evicted,
-                embeddings_written, embeddings_rejected_over_cap, result_receipt
-            ) VALUES",
-            1,
+                embeddings_written, embeddings_rejected_over_cap, result_receipt,
+                ingest_provenance
+            ) SELECT *, '{}' FROM (VALUES {tuple})",
+            provenance.replace('\'', "''")
         )
     }
 
@@ -2782,7 +3076,9 @@ mod tests {
     /// over-tightens into rejecting real writes, fails here.
     #[tokio::test]
     async fn ingest_checkpoint_publication_mapping_check_is_null_safe() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
 
         // Only the six `publication_mapping_*` columns vary; everything else is
@@ -2852,7 +3148,9 @@ mod tests {
     /// dot-syntax call path the bug lived in.
     #[tokio::test]
     async fn inherent_dot_syntax_ensure_schema_also_creates_the_fts_table() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         // Deliberately dot-syntax, not `Storage::ensure_schema(&storage)` —
         // this is the call shape the historical bug hid behind.
         storage.ensure_schema().await.expect("ensure_schema");
@@ -2886,11 +3184,12 @@ mod tests {
     async fn ensure_schema_backfills_promoted_columns_on_upgrade() {
         use hylla_model::{Enrichment, EnrichmentStatus};
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
 
-        // Pre-upgrade `nodes` shape: the base columns WITHOUT
-        // enrichment_status/review_due/review_pass (exactly the DDL a database
-        // created before those columns landed carries).
+        // Authored current-axis corpus fixture without the promoted columns.
+        // Its declared domain is fixture input, not a guess for historical files.
         storage
             .conn
             .execute_batch(
@@ -2910,6 +3209,7 @@ mod tests {
                     git_end INTEGER NOT NULL DEFAULT 9223372036854775807,
                     snapshot_start INTEGER NOT NULL,
                     snapshot_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+                    temporal_domain TEXT NOT NULL DEFAULT 'corpus' CHECK (temporal_domain IN ('corpus', 'work_edit')),
                     edit_start INTEGER NOT NULL,
                     edit_end INTEGER,
                     enrichment_json TEXT,
@@ -2940,7 +3240,7 @@ mod tests {
                 "INSERT INTO nodes
                     (scope_kind, artifact_id, branch, node_id, kind, name,
                      version_start, git_start, snapshot_start, edit_start, enrichment_json)
-                 VALUES ('CORPUS', 'a', 'main', 'n1', 'code.Function', 'f',
+                 VALUES ('artifact', 'a', 'main', 'n1', 'code.Function', 'f',
                      1, 1, 1, 1, ?1)",
                 [blob],
             )
@@ -2994,7 +3294,9 @@ mod tests {
 
         use hylla_model::{ArtifactRef, EdgeQuery, NodeIdBuilder, NodeQuery, Scope};
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
 
         // Real stored identity shapes: an artifact scope keyed by
         // (artifact_id, branch), plus a corpus row the adapter writes with the
@@ -3017,6 +3319,7 @@ mod tests {
                     version_start INTEGER NOT NULL, version_end INTEGER NOT NULL DEFAULT 9223372036854775807,
                     git_start INTEGER NOT NULL, git_end INTEGER NOT NULL DEFAULT 9223372036854775807,
                     snapshot_start INTEGER NOT NULL, snapshot_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+                    temporal_domain TEXT NOT NULL DEFAULT 'corpus' CHECK (temporal_domain IN ('corpus', 'work_edit')),
                     edit_start INTEGER NOT NULL, edit_end INTEGER,
                     enrichment_json TEXT, content TEXT,
                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, edit_start)
@@ -3029,6 +3332,7 @@ mod tests {
                     version_start INTEGER NOT NULL, version_end INTEGER NOT NULL DEFAULT 9223372036854775807,
                     git_start INTEGER NOT NULL, git_end INTEGER NOT NULL DEFAULT 9223372036854775807,
                     snapshot_start INTEGER NOT NULL, snapshot_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+                    temporal_domain TEXT NOT NULL DEFAULT 'corpus' CHECK (temporal_domain IN ('corpus', 'work_edit')),
                     edit_start INTEGER NOT NULL, edit_end INTEGER,
                     PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, edit_start)
                 );
@@ -3163,14 +3467,15 @@ mod tests {
 
         use hylla_model::{ArtifactRef, NodeIdBuilder, NodeQuery, Scope};
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
 
         let artifact = ArtifactRef::new("github.com/me/foo", "main").expect("valid ref");
         let node_id = NodeIdBuilder::new(&artifact).segment("f").build();
 
-        // Pre-embedding_rejected `nodes` shape: the base columns WITHOUT
-        // embedding_rejected (exactly the DDL a database created before that
-        // column landed carries).
+        // Authored current-axis corpus fixture without embedding_rejected.
+        // The fixture declares its domain; no historical domain is inferred.
         storage
             .conn
             .execute_batch(
@@ -3182,6 +3487,7 @@ mod tests {
                     version_start INTEGER NOT NULL, version_end INTEGER NOT NULL DEFAULT 9223372036854775807,
                     git_start INTEGER NOT NULL, git_end INTEGER NOT NULL DEFAULT 9223372036854775807,
                     snapshot_start INTEGER NOT NULL, snapshot_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+                    temporal_domain TEXT NOT NULL DEFAULT 'corpus' CHECK (temporal_domain IN ('corpus', 'work_edit')),
                     edit_start INTEGER NOT NULL, edit_end INTEGER,
                     enrichment_json TEXT, content TEXT,
                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, edit_start)
@@ -3265,7 +3571,9 @@ mod tests {
 
         use hylla_model::{ArtifactRef, NodeIdBuilder, NodeQuery, Scope};
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         let artifact = ArtifactRef::new("github.com/me/foo", "main").expect("valid ref");
         let node_id = NodeIdBuilder::new(&artifact).segment("f").build();
         storage
@@ -3285,6 +3593,7 @@ mod tests {
                     version_start INTEGER NOT NULL, version_end INTEGER NOT NULL DEFAULT 9223372036854775807,
                     git_start INTEGER NOT NULL, git_end INTEGER NOT NULL DEFAULT 9223372036854775807,
                     snapshot_start INTEGER NOT NULL, snapshot_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+                    temporal_domain TEXT NOT NULL DEFAULT 'corpus' CHECK (temporal_domain IN ('corpus', 'work_edit')),
                     edit_start INTEGER NOT NULL, edit_end INTEGER,
                     enrichment_json TEXT, content TEXT,
                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, edit_start)
@@ -3349,8 +3658,8 @@ mod tests {
         }
     }
 
-    /// `edges` and its indexes exactly as a database created before the span
-    /// columns carried them.
+    /// Authored corpus fixture with current axes but no span columns.
+    /// Its declared domain isolates the span migration from pre-axis refusal.
     const PRE_SPAN_EDGES_SQL: &str = r#"
         CREATE TABLE edges (
             scope_kind TEXT NOT NULL,
@@ -3370,6 +3679,7 @@ mod tests {
             git_end INTEGER NOT NULL DEFAULT 9223372036854775807,
             snapshot_start INTEGER NOT NULL,
             snapshot_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+            temporal_domain TEXT NOT NULL DEFAULT 'corpus' CHECK (temporal_domain IN ('corpus', 'work_edit')),
             edit_start INTEGER NOT NULL,
             edit_end INTEGER,
             PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, edit_start)
@@ -3547,7 +3857,9 @@ mod tests {
     /// its indexes, a partial span is refused on write, and reopening is a no-op.
     #[tokio::test]
     async fn pre_span_edges_table_is_rebuilt_with_the_span_check() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         let edge = seed_legacy_edge(&storage, false).await;
         assert!(
             !edges_table_sql(&storage)
@@ -3608,7 +3920,9 @@ mod tests {
     /// the open fails naming the row, and the legacy table is left as it was.
     #[tokio::test]
     async fn pre_span_edges_rebuild_refuses_a_stored_partial_span() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         let edge = seed_legacy_edge(&storage, true).await;
         insert_partial_span(&storage, &edge)
             .await
@@ -3648,7 +3962,9 @@ mod tests {
     /// so the rebuild refuses naming it and leaves the table as it was.
     #[tokio::test]
     async fn pre_span_edges_rebuild_refuses_an_undeclared_column() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         seed_legacy_edge(&storage, true).await;
         storage
             .conn
@@ -3679,7 +3995,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("hylla.db");
         let edge = {
-            let storage = SqliteStorage::open_local(&path).await.expect("open");
+            let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+                .await
+                .expect("open");
             let edge = seed_legacy_edge(&storage, true).await;
             // RENAME re-parses every view, so one naming a missing table fails
             // the rebuild after DROP TABLE has already run.
@@ -3747,7 +4065,9 @@ mod tests {
             edge
         };
 
-        let storage = SqliteStorage::open_local(&path).await.expect("reopen");
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("reopen");
         storage.ensure_schema().await.expect("next open completes");
         assert!(
             edges_table_sql(&storage)
@@ -3758,7 +4078,8 @@ mod tests {
         assert!(insert_partial_span(&storage, &edge).await.is_err());
     }
 
-    /// The `nodes` shape every database had before node rows carried a uuid.
+    /// Authored corpus fixture with current axes but no node UUID.
+    /// Its declared domain is not a backfill for real historical files.
     const PRE_UUID_NODES_SQL: &str = r#"
         CREATE TABLE nodes (
             scope_kind TEXT NOT NULL,
@@ -3775,6 +4096,7 @@ mod tests {
             git_end INTEGER NOT NULL DEFAULT 9223372036854775807,
             snapshot_start INTEGER NOT NULL,
             snapshot_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+            temporal_domain TEXT NOT NULL DEFAULT 'corpus' CHECK (temporal_domain IN ('corpus', 'work_edit')),
             edit_start INTEGER NOT NULL,
             edit_end INTEGER,
             enrichment_json TEXT,
@@ -3958,7 +4280,9 @@ mod tests {
     async fn a_legacy_graph_gains_uuids_dated_snapshots_and_a_schema_version_once() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("hylla.db");
-        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("open");
         seed_legacy_graph(&storage).await;
         let before = node_rows(&storage).await;
         assert_eq!(
@@ -4040,7 +4364,9 @@ mod tests {
 
         let snapshots_before = scalar(&storage, "SELECT count(*) FROM snapshots").await;
         drop(storage);
-        let reopened = SqliteStorage::open_local(&path).await.expect("reopen");
+        let reopened = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("reopen");
         reopened.ensure_schema().await.expect("reopen is a no-op");
         assert_eq!(node_rows(&reopened).await, after, "uuids minted once");
         assert_eq!(
@@ -4056,7 +4382,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("hylla.db");
         {
-            let storage = SqliteStorage::open_local(&path).await.expect("open");
+            let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+                .await
+                .expect("open");
             seed_legacy_graph(&storage).await;
             // RENAME re-parses every view, so one naming a missing table fails
             // the rebuild after DROP TABLE has already run.
@@ -4091,7 +4419,9 @@ mod tests {
                 .await
                 .expect("clear fault");
         }
-        let storage = SqliteStorage::open_local(&path).await.expect("reopen");
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("reopen");
         storage.ensure_schema().await.expect("next open completes");
         assert!(
             node_rows(&storage)
@@ -4117,30 +4447,31 @@ mod tests {
             .execute_batch(&format!("PRAGMA user_version = {newer}"))
             .expect("stamp newer");
 
-        let storage = SqliteStorage::open_local(&path).await.expect("open");
-        let err = storage
-            .ensure_schema()
+        let before_bytes = std::fs::read(&path).expect("bytes before open");
+        let err = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
             .await
-            .expect_err("a newer file is refused");
+            .err()
+            .expect("a newer file is refused at open");
         assert!(
             matches!(err, SqliteError::SchemaTooNew { found, supported }
                 if found == newer && supported == CORPUS_SCHEMA_VERSION),
             "{err:?}"
         );
-        assert!(matches!(
-            storage.schema_version().await,
-            Err(SqliteError::SchemaTooNew { .. })
-        ));
+        let conn = rusqlite::Connection::open(&path).expect("inspect refused file");
         assert_eq!(
-            scalar(&storage, "SELECT count(*) FROM sqlite_master").await,
+            conn.query_row("SELECT count(*) FROM sqlite_master", (), |row| row
+                .get::<_, i64>(0))
+                .expect("schema count"),
             0,
             "nothing created"
         );
         assert_eq!(
-            scalar(&storage, "PRAGMA user_version").await,
+            conn.query_row("PRAGMA user_version", (), |row| row.get::<_, i64>(0))
+                .expect("stamp"),
             newer,
             "stamp left as found"
         );
+        assert_eq!(std::fs::read(&path).expect("refused bytes"), before_bytes);
     }
 
     #[test]
@@ -4183,6 +4514,35 @@ mod tests {
         }
     }
 
+    #[test]
+    fn axis_tables_without_declared_domain_are_refused_without_backfill() {
+        for (table, ddl) in [("nodes", nodes_columns!()), ("edges", edges_columns!())] {
+            let conn = rusqlite::Connection::open_in_memory().unwrap();
+            let old = ddl.replace("    temporal_domain TEXT NOT NULL CHECK (temporal_domain IN ('corpus', 'work_edit')),\n", "");
+            assert_ne!(old, ddl);
+            conn.execute_batch(&format!("CREATE TABLE {table} {old}"))
+                .unwrap();
+            let before: String = conn
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name=?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(
+                matches!(require_temporal_shape(&conn), Err(SqliteError::IncompatibleTemporalSchema { table: found, .. }) if found == table)
+            );
+            let after: String = conn
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name=?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(before, after);
+        }
+    }
+
     #[tokio::test]
     async fn a_pre_axis_version_2_file_is_refused_before_any_schema_mutation() {
         for table in ["nodes", "edges"] {
@@ -4198,12 +4558,11 @@ mod tests {
             let before_schema = dependents(&conn, table);
             let before_rows = rows_without_uuid(&conn, table);
             drop(conn);
-            let storage = SqliteStorage::open_local(&path).await.expect("open");
-            let before_bytes = std::fs::read(&path).expect("bytes before schema entry");
-            let err = storage
-                .ensure_schema()
+            let before_bytes = std::fs::read(&path).expect("bytes before open");
+            let err = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
                 .await
-                .expect_err("pre-axis file refused");
+                .err()
+                .expect("pre-axis file refused at open");
             assert!(
                 matches!(&err, SqliteError::IncompatibleTemporalSchema { table: found, .. } if found == table),
                 "{err:?}"
@@ -4215,16 +4574,21 @@ mod tests {
                 message.contains("automatic conversion is not supported"),
                 "{message}"
             );
-            assert_eq!(storage.schema_version().await.expect("stamp"), 2);
+            let conn = rusqlite::Connection::open(&path).expect("inspect refused file");
             assert_eq!(
-                scalar(
-                    &storage,
-                    "SELECT count(*) FROM sqlite_master WHERE type = 'table'"
+                conn.query_row("PRAGMA user_version", (), |row| row.get::<_, i64>(0))
+                    .expect("stamp"),
+                2
+            );
+            assert_eq!(
+                conn.query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type = 'table'",
+                    (),
+                    |row| row.get::<_, i64>(0)
                 )
-                .await,
+                .expect("table count"),
                 1
             );
-            let conn = rusqlite::Connection::open(&path).expect("inspect refused file");
             assert_eq!(dependents(&conn, table), before_schema);
             assert_eq!(rows_without_uuid(&conn, table), before_rows);
             assert_eq!(std::fs::read(&path).expect("refused bytes"), before_bytes);
@@ -4234,7 +4598,9 @@ mod tests {
     /// A fresh file is stamped at the current version on its first open.
     #[tokio::test]
     async fn a_fresh_file_is_stamped_at_the_current_version() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         assert_eq!(
             storage.schema_version().await.expect("version"),
@@ -4404,7 +4770,9 @@ mod tests {
             "every table seeded"
         );
 
-        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("open");
         storage
             .configure_embedding_dim(std::num::NonZeroU32::new(8).expect("dim"))
             .expect("configure");
@@ -4446,7 +4814,9 @@ mod tests {
         let minted = uuids(&conn);
         drop(conn);
 
-        let reopened = SqliteStorage::open_local(&path).await.expect("reopen");
+        let reopened = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("reopen");
         reopened.ensure_schema().await.expect("reopen is a no-op");
         drop(reopened);
         let conn = rusqlite::Connection::open(&path).expect("plain open");
@@ -4467,7 +4837,9 @@ mod tests {
             .execute_batch(&format!("ALTER TABLE {last} ADD COLUMN stray_note TEXT"))
             .expect("a column the full shape has no place for");
 
-        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("open");
         let error = storage
             .ensure_schema()
             .await
@@ -4498,7 +4870,9 @@ mod tests {
                 .expect("clear the stray column");
         }
 
-        let storage = SqliteStorage::open_local(&path).await.expect("reopen");
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("reopen");
         storage.ensure_schema().await.expect("next open completes");
         assert_eq!(storage.schema_version().await.expect("version"), 2);
         drop(storage);
@@ -4526,7 +4900,9 @@ mod tests {
             )
             .expect("a row past its CHECK");
 
-        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("open");
         let error = storage
             .ensure_schema()
             .await
@@ -4561,7 +4937,9 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("hylla.db");
-        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let artifact = ArtifactRef::new("github.com/me/fresh", "main").expect("ref");
         let c1 = Snapshot::committed(1).expect("c1").value();

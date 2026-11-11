@@ -2635,7 +2635,9 @@ mod tests {
     /// A schema-ready store CONFIGURED at `dim` before schema creation — the
     /// activation order every real caller uses (configure → ensure).
     async fn store_with_dim(dim: usize) -> SqliteStorage {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .configure_embedding_dim(NonZeroU32::new(dim as u32).expect("dim > 0"))
             .expect("configure_embedding_dim");
@@ -2655,22 +2657,28 @@ mod tests {
     /// re-seeding the same identity (re-embed tests) is a no-op.
     async fn seed_node(storage: &SqliteStorage, scope: &Scope, id: &NodeId) {
         let (sk, aid, br) = scope_columns(scope);
+        let axes = hylla_test_support::fixtures::fixture_axes().endpoints();
         storage
             .conn
             .execute(
                 "INSERT OR IGNORE INTO nodes
                     (scope_kind, artifact_id, branch, node_id, kind, name,
-                     version_start, version_end, git_start, git_end, snapshot_start, snapshot_end,
-                     edit_start, edit_end)
-                 VALUES (?1, ?2, ?3, ?4, 'fn', 'thing',
-                         4398046511104, 9223372036854775807, 17, 9223372036854775807,
-                         37, 9223372036854775807, ?5, NULL)",
+                     temporal_domain, version_start, version_end, git_start, git_end,
+                     snapshot_start, snapshot_end, edit_start, edit_end)
+                 VALUES (?1, ?2, ?3, ?4, 'fn', 'thing', 'corpus',
+                         ?6, ?7, ?8, ?9, ?10, ?11, ?5, NULL)",
                 (
                     sk,
                     aid,
                     br,
                     id.as_str(),
-                    Snapshot::committed(1).expect("committed(1)").value(),
+                    s1().value(),
+                    axes.version_start,
+                    axes.version_end,
+                    axes.git_start,
+                    axes.git_end,
+                    axes.snapshot_start,
+                    axes.snapshot_end,
                 ),
             )
             .await
@@ -2841,7 +2849,9 @@ mod tests {
     async fn the_open_time_sweep_returns_a_real_writer_lock_instead_of_a_warning() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("sweep-lock.sqlite3");
-        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("open");
         storage
             .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).expect("dim"))
             .expect("configure");
@@ -2949,14 +2959,20 @@ mod tests {
                 .await;
             }
             insert_raw_vector_head(&storage, &scope, &node.core.id, s1().value()).await;
-            let request = hylla_storage::PromoteWorking {
-                position: hylla_test_support::fixtures::fixture_publication_position(),
-                artifact: artifact.clone(),
-                band: 1,
-                version: None,
-                label: None,
-                git_hash: Some("deadbeef".into()),
-            };
+            crate::promote::fixture::publish_fixture_ingest(&storage, &artifact).await;
+            let request = crate::promote::fixture::promotion(
+                &storage,
+                hylla_storage::PromoteWorking {
+                    position: hylla_test_support::fixtures::fixture_publication_position(),
+                    artifact: artifact.clone(),
+                    band: 1,
+                    version: None,
+                    label: None,
+                    git_hash: Some("deadbeef".into()),
+                    source_git_hash: None,
+                },
+            )
+            .await;
             let error = storage
                 .promote_working(request.clone())
                 .await
@@ -3471,7 +3487,10 @@ mod tests {
         let open = || {
             let path = path.clone();
             async move {
-                let storage = SqliteStorage::open_local(&path).await.expect("open");
+                let storage =
+                    SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+                        .await
+                        .expect("open");
                 storage
                     .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).expect("> 0"))
                     .expect("dim");
@@ -3480,6 +3499,16 @@ mod tests {
         };
 
         let fresh = open().await;
+        let before_objects = fresh
+            .conn
+            .with_conn_once(|conn| {
+                conn.query_row("SELECT count(name) FROM sqlite_master", (), |row| {
+                    row.get::<_, i64>(0)
+                })
+                .map_err(SqliteError::from)
+            })
+            .await
+            .expect("role-stamped schema before the declaration");
         let err = fresh
             .configure_vector_index(VectorIndexDeclaration::Approximate(ann_params()))
             .expect_err("an approximate index cannot be declared");
@@ -3493,7 +3522,10 @@ mod tests {
             .await
             .expect("schema");
         let objects: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
-        assert_eq!(objects, 0, "a refused declaration created schema");
+        assert_eq!(
+            objects, before_objects,
+            "a refused declaration changed schema"
+        );
 
         fresh
             .configure_vector_index(VectorIndexDeclaration::Exact)
@@ -3645,7 +3677,9 @@ mod tests {
     async fn unconfigured_store_is_vector_less() {
         use hylla_storage::Storage;
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         Storage::ensure_schema(&storage)
             .await
             .expect("ensure_schema succeeds on a vector-less store");
@@ -3674,7 +3708,9 @@ mod tests {
     /// returns `None` — but the inherent methods still guard.)
     #[tokio::test]
     async fn top_k_on_unconfigured_store_fails_loud() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         let k = NonZeroU32::new(1).unwrap();
         let err = storage.top_k(&[0.0_f32; 4], k, None).await.unwrap_err();
         assert!(matches!(err, StorageError::Backend(_)));
@@ -3686,7 +3722,9 @@ mod tests {
     /// SPEC §6.3.2.5).
     #[tokio::test]
     async fn preexisting_table_of_wrong_width_fails_loud_on_ensure() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         // A real `node_embeddings` table built at width 8 (as a prior open at a
         // different configured width would have left it).
         storage
@@ -3715,7 +3753,9 @@ mod tests {
     /// fixed once set); the SAME width is idempotent `Ok`.
     #[tokio::test]
     async fn reconfigure_to_a_different_width_fails_loud() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .configure_embedding_dim(NonZeroU32::new(8).unwrap())
             .expect("first configure");
@@ -3863,7 +3903,9 @@ mod tests {
     /// at a DIFFERENT width still fails LOUD on ensure, naming both widths.
     #[tokio::test]
     async fn lowercase_preexisting_table_of_wrong_width_fails_loud_on_ensure() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .conn
             .execute_batch(
@@ -3905,7 +3947,9 @@ mod tests {
     async fn configure_after_ensure_top_k_fails_typed_vector_schema_missing() {
         use hylla_storage::Storage;
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         // ensure_schema FIRST, while vector-less → no node_embeddings table.
         Storage::ensure_schema(&storage)
             .await
@@ -3942,7 +3986,9 @@ mod tests {
     async fn configure_after_ensure_upsert_fails_typed_vector_schema_missing() {
         use hylla_storage::Storage;
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         Storage::ensure_schema(&storage)
             .await
             .expect("ensure_schema (vector-less)");
@@ -4027,7 +4073,9 @@ mod tests {
     /// compare the real `embedding` width (16) and fail LOUD.
     #[tokio::test]
     async fn preexisting_aux_column_before_embedding_uses_embedding_width_on_ensure() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .conn
             .execute_batch(
@@ -4067,7 +4115,9 @@ mod tests {
     /// [`SqliteError::VectorSchemaUnparseable`], never be treated as absent.
     #[tokio::test]
     async fn preexisting_table_with_unparseable_embedding_width_fails_loud_not_absent() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .conn
             .execute_batch(
@@ -4097,8 +4147,12 @@ mod tests {
     async fn racing_handles_both_observing_absent_only_one_width_survives() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("race.db");
-        let a = SqliteStorage::open_local(&path).await.expect("open a");
-        let b = SqliteStorage::open_local(&path).await.expect("open b");
+        let a = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("open a");
+        let b = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("open b");
         a.configure_embedding_dim(NonZeroU32::new(8).unwrap())
             .expect("configure a @ 8");
         b.configure_embedding_dim(NonZeroU32::new(16).unwrap())
@@ -4165,8 +4219,12 @@ mod tests {
     async fn second_full_ensure_at_different_width_fails_loud_on_shared_file() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("shared.db");
-        let a = SqliteStorage::open_local(&path).await.expect("open a");
-        let b = SqliteStorage::open_local(&path).await.expect("open b");
+        let a = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("open a");
+        let b = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("open b");
         a.configure_embedding_dim(NonZeroU32::new(8).unwrap())
             .expect("configure a @ 8");
         b.configure_embedding_dim(NonZeroU32::new(16).unwrap())
@@ -4389,7 +4447,9 @@ mod tests {
     /// through `top_k`. Idempotent: a second `ensure_vector_schema` is a no-op.
     #[tokio::test]
     async fn pre_wg6_table_migrates_additively_and_is_idempotent() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         // Pre-WG6 shape: identity-only PK, NO version columns.
         storage
             .conn
@@ -4462,7 +4522,9 @@ mod tests {
     /// last-writer-wins drop.
     #[tokio::test]
     async fn migration_fails_loud_on_impossible_backfill_duplicate_identities() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         // Drifted/foreign shape: NO PK, so duplicate identities are possible.
         storage
             .conn
@@ -4543,7 +4605,9 @@ mod tests {
     /// missing piece.
     #[tokio::test]
     async fn partial_wg6_table_missing_version_end_fails_loud_on_ensure() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         // version_start IN the PK, but NO version_end column — a drifted/partial
         // migration.
         storage
@@ -4575,7 +4639,9 @@ mod tests {
     /// second row per identity). Rejected loud, never accepted as versioned.
     #[tokio::test]
     async fn version_start_outside_pk_fails_loud_on_ensure() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .conn
             .execute_batch(&format!(
@@ -4610,8 +4676,12 @@ mod tests {
     async fn interleaved_migration_race_preserves_winners_v2_row() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("migrate-race.db");
-        let a = SqliteStorage::open_local(&path).await.expect("open a");
-        let b = SqliteStorage::open_local(&path).await.expect("open b");
+        let a = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("open a");
+        let b = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("open b");
         // Full base schema (nodes table needed for the AF8 upsert guard).
         a.ensure_schema().await.expect("a base schema");
         // Replace the (vector-less) state with a PRE-WG6 node_embeddings table +
@@ -4812,6 +4882,7 @@ mod tests {
         working_a.version = hylla_model::SnapshotWindow::open(Snapshot::working(3, 1).unwrap());
         let mut restated_b = b.clone();
         restated_b.version = hylla_model::SnapshotWindow::open(two).close(three).unwrap();
+        restated_b.axes = hylla_test_support::fixtures::fixture_axes_for(restated_b.version);
         storage
             .apply_cas(
                 hylla_model::ChangeSet {
@@ -4973,12 +5044,12 @@ mod tests {
                      locator_json, edit_start, edit_end, enrichment_json,
                      enrichment_status, review_due, review_pass, content, veracity,
                      embedding_rejected, version_start, version_end, git_start, git_end,
-                     snapshot_start, snapshot_end)
+                     snapshot_start, snapshot_end, temporal_domain)
                  SELECT scope_kind, artifact_id, branch, node_id, kind, name, file_path,
                         locator_json, ?5, NULL, enrichment_json,
                         enrichment_status, review_due, review_pass, content, veracity,
                         embedding_rejected, version_start, version_end, git_start, git_end,
-                        snapshot_start, snapshot_end
+                        snapshot_start, snapshot_end, temporal_domain
                  FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                    AND snapshot_end = 9223372036854775807 AND edit_end IS NULL
@@ -5889,7 +5960,9 @@ mod tests {
             if declared {
                 SqliteStorage::open_local_waiting(path).await
             } else {
-                SqliteStorage::open_local(path).await.expect("open")
+                SqliteStorage::open_local(path, hylla_model::GraphRole::Corpus, None)
+                    .await
+                    .expect("open")
             }
         };
         (
@@ -6035,7 +6108,9 @@ mod tests {
     /// and commits the ordinary structural change without requiring capability.
     #[tokio::test]
     async fn structural_eviction_succeeds_when_vector_table_is_absent() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure graph schema");
         let artifact = ArtifactRef::new("github.com/hylla-io/vectorless-eviction", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
@@ -6180,12 +6255,14 @@ mod tests {
     async fn unconfigured_handle_still_closes_existing_physical_vector_history() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("physical-vector-eviction.db");
-        let configured = SqliteStorage::open_local(&path).await.expect("configured");
+        let configured = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("configured");
         configured
             .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).expect("dim"))
             .expect("configure");
         configured.ensure_schema().await.expect("schema");
-        let unconfigured = SqliteStorage::open_local(&path)
+        let unconfigured = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
             .await
             .expect("unconfigured");
         let artifact =
@@ -6260,15 +6337,31 @@ mod tests {
     /// Inserts an OPEN `nodes` row DIRECTLY in `tx`.
     fn insert_open_node_raw(tx: &Connection, scope: &Scope, id: &NodeId, start: i64) {
         let (sk, aid, br) = scope_columns(scope);
+        let axes = hylla_model::AxisWindows::open(
+            hylla_test_support::fixtures::fixture_publication_position(),
+        )
+        .expect("publication axes")
+        .endpoints();
         tx.execute(
             "INSERT INTO nodes
                 (scope_kind, artifact_id, branch, node_id, kind, name,
-                 version_start, version_end, git_start, git_end, snapshot_start, snapshot_end,
-                 edit_start, edit_end)
-             VALUES (?1, ?2, ?3, ?4, 'fn', 'marker',
-                     4398046511104, 9223372036854775807, 17, 9223372036854775807,
-                     37, 9223372036854775807, ?5, NULL)",
-            (sk, aid, br, id.as_str(), start),
+                 temporal_domain, version_start, version_end, git_start, git_end,
+                 snapshot_start, snapshot_end, edit_start, edit_end)
+             VALUES (?1, ?2, ?3, ?4, 'fn', 'marker', 'corpus',
+                     ?6, ?7, ?8, ?9, ?10, ?11, ?5, NULL)",
+            rusqlite::params![
+                sk,
+                aid,
+                br,
+                id.as_str(),
+                start,
+                axes.version_start,
+                axes.version_end,
+                axes.git_start,
+                axes.git_end,
+                axes.snapshot_start,
+                axes.snapshot_end,
+            ],
         )
         .expect("open node insert");
     }
@@ -6645,7 +6738,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("open-time-sweep.sqlite3");
         let dim = NonZeroU32::new(TEST_DIM as u32).expect("dim > 0");
-        let first_open = SqliteStorage::open_local(&path).await.expect("open");
+        let first_open = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("open");
         first_open.configure_embedding_dim(dim).expect("configure");
         first_open.ensure_schema().await.expect("schema");
 
@@ -6698,7 +6793,9 @@ mod tests {
             "SCOPE: a write reads only the identities it closed, never the whole scope"
         );
 
-        let reopened = SqliteStorage::open_local(&path).await.expect("reopen");
+        let reopened = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("reopen");
         reopened.configure_embedding_dim(dim).expect("configure");
         reopened
             .ensure_schema()
@@ -7079,19 +7176,34 @@ mod tests {
         let storage = store().await;
         let (sk, aid, br) = scope_columns(&scope);
         let c2 = Snapshot::committed(2).expect("c2");
+        let node = located_eligible_node(&artifact, "legacy", s1(), "src/legacy.rs");
+        apply_nodes(&storage, scope.clone(), vec![node.clone()]).await;
+        let publication = hylla_test_support::fixtures::fixture_publication_position();
+        let axes = node
+            .axes
+            .close(publication, true)
+            .expect("closed publication axes")
+            .endpoints();
         storage
             .conn
             .execute(
-                "INSERT INTO nodes
-                    (scope_kind, artifact_id, branch, node_id, kind, name,
-                     version_start, version_end, git_start, git_end, snapshot_start, snapshot_end,
-                     edit_start, edit_end)
-                 VALUES (?1, ?2, ?3, 'legacy/one', 'fn', 'legacy',
-                         4398046511104, 4398046511104, 17, 17, 37, 38, ?4, ?5)",
-                (sk, aid, br, s1().value(), c2.value()),
+                "UPDATE nodes SET node_id = 'legacy/one', edit_end = ?5,
+                     version_end = ?6, git_end = ?7, snapshot_end = ?8
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                   AND node_id = ?4 AND edit_end IS NULL",
+                (
+                    sk,
+                    aid,
+                    br,
+                    node.core.id.as_str(),
+                    c2.value(),
+                    axes.version_end,
+                    axes.git_end,
+                    axes.snapshot_end,
+                ),
             )
             .await
-            .expect("a closed legacy node");
+            .expect("a closed node with an unparseable legacy identity");
         storage
             .conn
             .execute(
@@ -7862,7 +7974,9 @@ mod tests {
     /// `content` and keeps its window.
     #[tokio::test]
     async fn pre_facet_table_migrates_every_row_to_the_content_facet() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .conn
             .execute_batch(&format!(
@@ -7999,7 +8113,9 @@ mod tests {
         for configured in [true, false] {
             let dir = tempfile::tempdir().expect("tempdir");
             let path = dir.path().join("hylla.db");
-            let storage = SqliteStorage::open_local(&path).await.expect("open");
+            let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+                .await
+                .expect("open");
             seed_pre_uuid_faceted_table(&storage).await;
             let before = embedding_rows(&storage).await;
             assert!(before.iter().all(|(.., uuid)| uuid.is_none()));
@@ -8052,7 +8168,9 @@ mod tests {
             }
 
             drop(storage);
-            let reopened = SqliteStorage::open_local(&path).await.expect("reopen");
+            let reopened = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+                .await
+                .expect("reopen");
             reopened.ensure_schema().await.expect("reopen is a no-op");
             assert_eq!(embedding_rows(&reopened).await, after, "uuids minted once");
         }
@@ -8065,7 +8183,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("hylla.db");
         {
-            let storage = SqliteStorage::open_local(&path).await.expect("open");
+            let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+                .await
+                .expect("open");
             seed_pre_uuid_faceted_table(&storage).await;
             storage
                 .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).expect("dim"))
@@ -8093,7 +8213,9 @@ mod tests {
                 .await
                 .expect("clear fault");
         }
-        let storage = SqliteStorage::open_local(&path).await.expect("reopen");
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("reopen");
         storage
             .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).expect("dim"))
             .expect("configure");

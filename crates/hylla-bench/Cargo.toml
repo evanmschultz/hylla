@@ -19,6 +19,7 @@ hylla-config = { path = "../hylla-config" }
 hylla-ingest = { path = "../hylla-ingest" }
 hylla-model = { path = "../hylla-model" }
 hylla-search = { path = "../hylla-search" }
+hylla-settings = { path = "../hylla-settings" }
 hylla-storage = { path = "../hylla-storage" }
 hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 tokio = { workspace = true }

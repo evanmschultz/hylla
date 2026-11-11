@@ -25,6 +25,7 @@ use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::publication_position::PublicationPosition;
 use crate::HyllaServer;
 
 /// Every tool method in this module ultimately fails with one of these — see
@@ -32,6 +33,9 @@ use crate::HyllaServer;
 /// rather than a shared one.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ConceptToolError {
+    /// The caller's explicit corpus operation clocks are invalid.
+    #[error(transparent)]
+    CorpusPosition(#[from] hylla_model::TemporalError),
     /// A storage read/write failed.
     #[error(transparent)]
     Storage(#[from] hylla_storage::StorageError),
@@ -318,6 +322,9 @@ impl From<ConceptToolError> for rmcp::ErrorData {
             // Reuse `ToolError`'s own conversion so the scope/authority typed
             // tags reach the client exactly as `McpError` defines them
             // (`authority-missing`/`artifact-out-of-scope`/…), never flattened.
+            ConceptToolError::CorpusPosition(error) => {
+                caller_submit_error(error.to_string(), "invalid-corpus-position")
+            }
             ConceptToolError::Authority(inner) => inner.into(),
             ConceptToolError::EmbeddingUnavailable(unavailable) => unavailable.error_data(),
             ConceptToolError::Submit(inner) => submit_error_data(inner),
@@ -878,6 +885,10 @@ pub struct ConceptRequestParam {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SubmitConceptsParams {
+    /// Explicit corpus operation provenance, independent of the artifact's
+    /// stored published position and the committed edge band. All coordinates
+    /// are required; gitless corpus operations supply git_ordinal: null.
+    pub corpus_position: PublicationPosition,
     /// The artifact submitting these concepts.
     pub artifact_id: String,
     /// The artifact's branch.
@@ -1013,6 +1024,9 @@ pub struct PromptKeyParam {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LinkCorpusParams {
+    /// Explicit corpus operation clocks, never taken from a triggering artifact.
+    /// All coordinates are required, including explicit null for gitless git.
+    pub corpus_position: PublicationPosition,
     /// The concepts to run prefilter + judge over.
     pub concepts: Vec<ConceptCardParam>,
     /// Id of the `providers.<id>` settings row serving embeddings. That row
@@ -1163,6 +1177,8 @@ pub struct ConceptExtractReadyOutput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConceptExtractMarkDoneParams {
+    /// Explicit corpus marker provenance. Never the artifact's published clock.
+    pub corpus_position: PublicationPosition,
     /// The artifact to mark extract-done.
     pub artifact_id: String,
     /// The artifact's branch.
@@ -1185,7 +1201,7 @@ impl HyllaServer {
     /// writes artifact-scoped `expresses` edges (SPEC §1.1.18).
     #[tool(
         name = "hylla_submit_concepts",
-        description = "Submits concepts with auto, exact, or caller-keyed new sense selection and returns each canonical exact sense id."
+        description = "Submits concepts with auto, exact, or caller-keyed new sense selection and returns each canonical exact sense id. Requires explicit corpus_position for corpus nodes, markers and candidate pairs; expresses edges use the artifact's stored published position, never its clock for corpus writes."
     )]
     async fn hylla_submit_concepts_tool(
         &self,
@@ -1203,7 +1219,7 @@ impl HyllaServer {
     /// (SPEC §4.3.2).
     #[tool(
         name = "hylla_link_corpus",
-        description = "Runs the embeddings-prefilter + LLM-pairwise-verdict analogy pipeline and mints analogous-to edges, using the models, providers, per-model thresholds and pair budget the user declared in settings."
+        description = "Runs the embeddings-prefilter + LLM-pairwise-verdict analogy pipeline and mints analogous-to edges, using the models, providers, per-model thresholds and pair budget the user declared in settings. Requires all corpus_position coordinates; no artifact clock or default is substituted."
     )]
     async fn hylla_link_corpus_tool(
         &self,
@@ -1260,9 +1276,11 @@ impl HyllaServer {
         match self.storage().ingest_producer_state(artifact).await? {
             hylla_storage::IngestProducerState::Published(provenance) => Ok(provenance.position),
             hylla_storage::IngestProducerState::FreshScope => {
-                Err(hylla_storage::StorageError::Validation(format!(
-                    "artifact {artifact} has no authoritative published ingest position"
-                ))
+                Err(hylla_storage::StorageError::IngestPosition(
+                    hylla_storage::IngestPositionError::MissingRequired(
+                        "authoritative published concept artifact position",
+                    ),
+                )
                 .into())
             }
         }
@@ -1272,6 +1290,7 @@ impl HyllaServer {
         &self,
         params: SubmitConceptsParams,
     ) -> Result<SubmitConceptsOutput, ConceptToolError> {
+        let corpus_position = params.corpus_position.resolve()?;
         // Before anything: the prefilter that runs after the concepts land
         // embeds them, so refusing there would leave the write half done.
         self.content_embedding()?;
@@ -1399,6 +1418,7 @@ impl HyllaServer {
             &artifact,
             edge_snapshot,
             self.concept_artifact_position(&artifact).await?,
+            corpus_position,
             requests,
         )
         .await?;
@@ -1410,7 +1430,11 @@ impl HyllaServer {
         let focus: Vec<hylla_concept::ConceptSenseId> =
             outcomes.iter().map(|o| o.sense_id.clone()).collect();
         let prefilter = self
-            .queue_analogy_candidates(format!("hylla_submit_concepts:{artifact}"), &focus)
+            .queue_analogy_candidates(
+                format!("hylla_submit_concepts:{artifact}"),
+                &focus,
+                corpus_position,
+            )
             .await?;
 
         // Last, so a container is marked only once its concepts and their
@@ -1423,7 +1447,7 @@ impl HyllaServer {
                     self.storage(),
                     grounding,
                     prefilter.considered - prefilter.queued,
-                    self.concept_artifact_position(&artifact).await?,
+                    corpus_position,
                 )
                 .await?,
             ),
@@ -1455,6 +1479,7 @@ impl HyllaServer {
         &self,
         run_id: String,
         focus: &[hylla_concept::ConceptSenseId],
+        corpus_position: hylla_model::IngestPosition,
     ) -> Result<PrefilterReportDto, ConceptToolError> {
         let plan = hylla_concept::handlers::plan_candidates(self.storage(), focus).await?;
         if plan.is_empty() {
@@ -1490,6 +1515,7 @@ impl HyllaServer {
                     budget: usize::try_from(policy.budget.get()).unwrap_or(usize::MAX),
                     guard: &guard,
                 },
+                corpus_position,
             )
             .await?;
         Ok(PrefilterReportDto {
@@ -1626,6 +1652,7 @@ impl HyllaServer {
         &self,
         mut params: LinkCorpusParams,
     ) -> Result<LinkCorpusOutput, ConceptToolError> {
+        let corpus_position = params.corpus_position.resolve()?;
         if params.resummarize_attempt == 0 {
             // 1-based domain (finding S4/S5): a 0 attempt cannot measure the
             // terminal-reject boundary; fail loud rather than coerce to "try 1".
@@ -1721,6 +1748,7 @@ impl HyllaServer {
             &policy.thresholds,
             usize::try_from(policy.budget.get()).unwrap_or(usize::MAX),
             &guard,
+            corpus_position,
         )
         .await?;
 
@@ -1799,8 +1827,7 @@ impl HyllaServer {
         let outcome = hylla_concept::handlers::mark_extract_done(
             self.storage(),
             &bounded.artifact_ref,
-            self.concept_artifact_position(&bounded.artifact_ref)
-                .await?,
+            params.corpus_position.resolve()?,
         )
         .await?;
         Ok(ConceptExtractMarkDoneOutput {
@@ -1994,6 +2021,115 @@ fn fallback_event_dto(ev: &hylla_llm::FallbackEvent) -> FallbackEventDto {
 }
 
 #[cfg(test)]
+pub(crate) fn corpus_position_fixture() -> PublicationPosition {
+    let position: PublicationPosition = serde_json::from_value(serde_json::json!({
+        "release_value": 1,
+        "release_scheme": "release_draft",
+        "draft": true,
+        "git_ordinal": null,
+        "ingest_count": 1,
+    }))
+    .expect("explicit corpus operation fixture");
+    let resolved = position
+        .resolve()
+        .expect("valid corpus release/draft coordinates");
+    assert_eq!(
+        resolved.release,
+        hylla_model::ReleasePosition::release_draft(0, 1).unwrap()
+    );
+    assert_ne!(resolved, artifact_position_fixture());
+    position
+}
+
+#[cfg(test)]
+pub(crate) fn artifact_position_fixture() -> hylla_model::IngestPosition {
+    let mut position = hylla_test_support::fixtures::fixture_position();
+    position.snapshot = hylla_model::IngestCount::try_from(1).expect("first full ingest");
+    position
+}
+
+/// Publish fixture graph bytes through the same candidate and finalize boundary
+/// that makes an artifact's provenance authoritative for concept writes.
+#[cfg(test)]
+pub(crate) async fn publish_concept_artifact_fixture(
+    storage: &dyn hylla_storage::Storage,
+    artifact: &hylla_model::ArtifactRef,
+    mut changes: hylla_model::ChangeSet,
+) {
+    use hylla_storage::{IngestCandidateApply, IngestDigest, IngestFinalize};
+
+    let position_request = hylla_storage::IngestPositionRequest {
+        scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+        release: Some(1 << 42),
+        git: hylla_storage::IngestGit::Tip {
+            hash: "concept-fixture-tip".into(),
+            ordinal: 17,
+        },
+    };
+    let state = storage
+        .ingest_producer_state(artifact)
+        .await
+        .expect("producer state");
+    let provenance = state
+        .resolve(&position_request)
+        .expect("fixture provenance");
+    assert_eq!(provenance.position, artifact_position_fixture());
+    changes.position = provenance.position;
+    let axes = hylla_model::AxisWindows::open(provenance.position).expect("artifact axes");
+    for node in &mut changes.nodes {
+        node.axes = axes;
+    }
+    for edge in &mut changes.edges {
+        edge.axes = axes;
+    }
+    let candidate = hylla_model::Snapshot::committed(1).expect("candidate band");
+    let digest =
+        IngestDigest::new("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            .expect("fixture digest");
+    let applied = storage
+        .apply_ingest_candidate(IngestCandidateApply {
+            position_request,
+            artifact: artifact.clone(),
+            expected_base: None,
+            expected_mutation_epoch: storage
+                .artifact_mutation_epoch(artifact)
+                .await
+                .expect("epoch"),
+            candidate,
+            publication_mapping: None,
+            request_digest: digest.clone(),
+            write_digest: digest.clone(),
+            changes,
+            retained_summary_invalidations: Vec::new(),
+            embeddings: Vec::new(),
+            payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+            receipt_seed: vec![1],
+        })
+        .await
+        .expect("apply real artifact candidate");
+    assert!(applied.newly_applied);
+    let finalized = storage
+        .finalize_ingest_candidate(IngestFinalize {
+            artifact: artifact.clone(),
+            candidate,
+            publication_mapping: None,
+            request_digest: digest,
+            payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+            result_receipt: vec![1],
+            split_label: None,
+            structural_only: false,
+        })
+        .await
+        .expect("publish real artifact candidate");
+    assert!(finalized.newly_finalized);
+    assert!(matches!(
+        storage.ingest_producer_state(artifact).await.expect("published state"),
+        hylla_storage::IngestProducerState::Published(published)
+            if published.position == provenance.position
+    ));
+}
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
@@ -2010,6 +2146,30 @@ mod tests {
 
     use super::*;
     use crate::ScopeBinding;
+
+    #[tokio::test]
+    async fn invalid_corpus_position_is_refused_at_the_tool_before_write() {
+        let server = server().await;
+        let mut position = corpus_position_fixture();
+        position.ingest_count = -1;
+        let error = server
+            .hylla_submit_concepts_tool(Parameters(SubmitConceptsParams {
+                corpus_position: position,
+                artifact_id: artifact().artifact_id.to_string(),
+                branch: "main".into(),
+                edge_version: 1,
+                concepts: Vec::new(),
+                node_id: None,
+            }))
+            .await
+            .err()
+            .expect("invalid corpus clocks must refuse");
+        assert_eq!(
+            error.data.unwrap()["hylla_error"],
+            "invalid-corpus-position"
+        );
+        assert_eq!(concept_node_count(&server).await, 0);
+    }
 
     #[test]
     fn conversation_errors_preserve_protocol_tags_and_safe_context() {
@@ -2104,6 +2264,7 @@ mod tests {
         .await;
         let Json(output) = server
             .hylla_submit_concepts_tool(Parameters(SubmitConceptsParams {
+                corpus_position: corpus_position_fixture(),
                 artifact_id: artifact().artifact_id.to_string(),
                 branch: "main".into(),
                 edge_version: 1,
@@ -2132,22 +2293,26 @@ mod tests {
         let first = artifact();
         let second = ArtifactRef::new("github.com/hylla-io/other-concepts", "main").unwrap();
         let server = server_seeded(&first, vec![seed_node(&first, "source", true)]).await;
-        server
-            .storage()
-            .apply(ChangeSet {
+        publish_concept_artifact_fixture(
+            server.storage(),
+            &second,
+            ChangeSet {
+                position: artifact_position_fixture(),
                 scope: Scope::Artifact(second.clone()),
                 evict_file_paths: Vec::new(),
                 nodes: vec![seed_node(&second, "source", true)],
                 edges: Vec::new(),
-            })
-            .await
-            .expect("seed the second real artifact");
+            },
+        )
+        .await;
         let mut senses = Vec::new();
         for (artifact, name) in [(&first, "Interval search"), (&second, "Interval halving")] {
             let outcome = hylla_concept::handlers::submit_selected_concepts(
                 server.storage(),
                 artifact,
                 Snapshot::committed(1).unwrap(),
+                artifact_position_fixture(),
+                corpus_position_fixture().resolve().unwrap(),
                 vec![hylla_concept::handlers::SelectedSubmitConceptRequest {
                     name: name.into(),
                     summary: format!("The grounded meaning of {name}").into(),
@@ -2170,6 +2335,7 @@ mod tests {
         server
             .storage()
             .apply(ChangeSet {
+                position: corpus_position_fixture().resolve().unwrap(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: Vec::new(),
@@ -2184,6 +2350,10 @@ mod tests {
                     confidence_tier: ConfidenceTier::Inferred,
                     veracity: None,
                     span: None,
+                    axes: hylla_model::AxisWindows::open(
+                        corpus_position_fixture().resolve().unwrap(),
+                    )
+                    .unwrap(),
                     version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                 }],
             })
@@ -2191,6 +2361,7 @@ mod tests {
             .expect("persist the already queued pair");
         let Json(output) = server
             .hylla_submit_concepts_tool(Parameters(SubmitConceptsParams {
+                corpus_position: corpus_position_fixture(),
                 artifact_id: first.artifact_id.to_string(),
                 branch: first.branch.to_string(),
                 edge_version: 1,
@@ -2275,8 +2446,23 @@ mod tests {
     }
 
     async fn server() -> HyllaServer {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
+        let artifact = artifact();
+        publish_concept_artifact_fixture(
+            &storage,
+            &artifact,
+            ChangeSet {
+                position: artifact_position_fixture(),
+                scope: Scope::Artifact(artifact.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: Vec::new(),
+                edges: Vec::new(),
+            },
+        )
+        .await;
         HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_settings(seeded_settings().await)
     }
@@ -2297,6 +2483,7 @@ mod tests {
                 split_label: None,
                 structural_only: false,
             },
+            axes: hylla_model::AxisWindows::open(artifact_position_fixture()).unwrap(),
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: enriched.then(|| Enrichment {
                 algo_provenance: "summarize@0.1.0".into(),
@@ -2313,17 +2500,22 @@ mod tests {
     /// An unrestricted server over a store seeded (in the artifact scope) with
     /// `nodes`.
     async fn server_seeded(artifact: &ArtifactRef, nodes: Vec<Node>) -> HyllaServer {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
-        storage
-            .apply(ChangeSet {
+        publish_concept_artifact_fixture(
+            &storage,
+            artifact,
+            ChangeSet {
+                position: artifact_position_fixture(),
                 scope: Scope::Artifact(artifact.clone()),
                 evict_file_paths: Vec::new(),
                 nodes,
                 edges: Vec::new(),
-            })
-            .await
-            .expect("apply fixture");
+            },
+        )
+        .await;
         HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
     }
 
@@ -2338,6 +2530,7 @@ mod tests {
 
     fn mark_done_params(artifact: &ArtifactRef) -> ConceptExtractMarkDoneParams {
         ConceptExtractMarkDoneParams {
+            corpus_position: corpus_position_fixture(),
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
         }
@@ -2363,6 +2556,7 @@ mod tests {
         concepts: Vec<ConceptRequestParam>,
     ) -> SubmitConceptsParams {
         SubmitConceptsParams {
+            corpus_position: corpus_position_fixture(),
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
             edge_version,
@@ -2392,6 +2586,7 @@ mod tests {
             from: None,
             to: None,
             snapshot: None,
+            axes: None,
         });
         let mut count = 0;
         while let Some(edge) = edges.next().await {
@@ -2505,6 +2700,10 @@ mod tests {
             serde_json::from_value::<SubmitConceptsParams>(serde_json::json!({
                 "artifact_id": "github.com/me/repo",
                 "branch": "main",
+                "corpus_position": {
+                    "release_value": 1, "release_scheme": "release_draft",
+                    "draft": true, "git_ordinal": null, "ingest_count": 1
+                },
                 "edge_version": 1,
                 "concepts": [],
                 "extra": true
@@ -2516,6 +2715,10 @@ mod tests {
             serde_json::from_value::<SubmitConceptsParams>(serde_json::json!({
                 "artifact_id": "github.com/me/repo",
                 "branch": "main",
+                "corpus_position": {
+                    "release_value": 1, "release_scheme": "release_draft",
+                    "draft": true, "git_ordinal": null, "ingest_count": 1
+                },
                 "edge_version": 1,
                 "concepts": [{
                     "name": "Closure",
@@ -3046,7 +3249,9 @@ mod tests {
         let artifact = artifact();
         let mut binding = ScopeBinding::unrestricted();
         binding.kinds_deny.insert("concept.Concept".to_owned());
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let server = HyllaServer::new(binding, Arc::new(storage));
         let corpus_source = super::super::search::parse_node_id("__corpus__@concepts/not-a-source");
@@ -3129,7 +3334,9 @@ mod tests {
         // pre-storage in `resolve_bounded_read`, so no seeding of B is needed.
         let artifact_a = ArtifactRef::new("github.com/hylla-io/bound-artifact-a", "main").unwrap();
         let artifact_b = artifact(); // the divergent target
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let binding = AuthorityBinding {
             artifact: artifact_a.clone(),
@@ -3176,7 +3383,9 @@ mod tests {
         let artifact_main = artifact(); // ...mcp-concepts-fixture @ main
         let artifact_dev =
             ArtifactRef::new("github.com/hylla-io/mcp-concepts-fixture", "dev").unwrap();
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let binding = AuthorityBinding {
             artifact: artifact_main.clone(),
@@ -3223,7 +3432,9 @@ mod tests {
         binding.kinds_deny = std::collections::HashSet::from([String::from(
             hylla_concept::handlers::EXTRACT_DONE_KIND,
         )]);
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let server = HyllaServer::new(binding, Arc::new(storage));
 
@@ -3262,7 +3473,9 @@ mod tests {
         // seeding.
         let artifact_a = ArtifactRef::new("github.com/hylla-io/bound-artifact-a", "main").unwrap();
         let artifact_b = artifact(); // the divergent target
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let binding = AuthorityBinding {
             artifact: artifact_a.clone(),
@@ -3280,6 +3493,7 @@ mod tests {
             .build();
         let err = server
             .run_submit_concepts(SubmitConceptsParams {
+                corpus_position: corpus_position_fixture(),
                 artifact_id: artifact_b.artifact_id.to_string(),
                 branch: artifact_b.branch.to_string(),
                 edge_version: 1,
@@ -3372,6 +3586,7 @@ mod tests {
 
         let out = server
             .run_submit_concepts(SubmitConceptsParams {
+                corpus_position: corpus_position_fixture(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 edge_version: 1,
@@ -3511,6 +3726,7 @@ mod tests {
         server
             .storage()
             .apply(ChangeSet {
+                position: corpus_position_fixture().resolve().unwrap(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![Node {
@@ -3527,6 +3743,10 @@ mod tests {
                         split_label: None,
                         structural_only: false,
                     },
+                    axes: hylla_model::AxisWindows::open(
+                        corpus_position_fixture().resolve().unwrap(),
+                    )
+                    .unwrap(),
                     version: SnapshotWindow::open(Snapshot::committed(2).unwrap()),
                     enrichment: None,
                 }],
@@ -3541,6 +3761,10 @@ mod tests {
                     confidence_tier: ConfidenceTier::Extracted,
                     veracity: None,
                     span: None,
+                    axes: hylla_model::AxisWindows::open(
+                        corpus_position_fixture().resolve().unwrap(),
+                    )
+                    .unwrap(),
                     version: SnapshotWindow::open(Snapshot::committed(2).unwrap()),
                 }],
             })
@@ -3596,6 +3820,7 @@ mod tests {
 
         server
             .run_submit_concepts(SubmitConceptsParams {
+                corpus_position: corpus_position_fixture(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 edge_version: 1,
@@ -3617,6 +3842,7 @@ mod tests {
             from: None,
             to: None,
             snapshot: None,
+            axes: None,
         });
         let mut seen = 0u64;
         while let Some(edge) = edges.next().await {
@@ -3689,17 +3915,22 @@ mod tests {
         // ceiling. Seed one committed band-1 node so `@LATEST` resolves the authority
         // ceiling to `committed(1)`, then bind the spawn to that same pin.
         let artifact = artifact();
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
-        storage
-            .apply(ChangeSet {
+        publish_concept_artifact_fixture(
+            &storage,
+            &artifact,
+            ChangeSet {
+                position: artifact_position_fixture(),
                 scope: Scope::Artifact(artifact.clone()),
                 evict_file_paths: Vec::new(),
                 nodes: vec![seed_node(&artifact, "f.rs", false)],
                 edges: Vec::new(),
-            })
-            .await
-            .expect("seed head");
+            },
+        )
+        .await;
         let binding = AuthorityBinding {
             artifact: artifact.clone(),
             version_pin: VersionPin::Snapshot(Snapshot::committed(1).unwrap()),
@@ -3712,6 +3943,7 @@ mod tests {
         );
         let node_id = NodeIdBuilder::new(&artifact).segment("f.rs").build();
         let req = |edge_version: i64| SubmitConceptsParams {
+            corpus_position: corpus_position_fixture(),
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
             edge_version,
@@ -3786,6 +4018,7 @@ mod tests {
 
         let out = server
             .run_submit_concepts(SubmitConceptsParams {
+                corpus_position: corpus_position_fixture(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 edge_version: 5,
@@ -3818,6 +4051,7 @@ mod tests {
         .await;
 
         let request = |name: &str, node_id: String| SubmitConceptsParams {
+            corpus_position: corpus_position_fixture(),
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
             edge_version: 1,
@@ -3945,7 +4179,9 @@ mod tests {
     /// knows which declaration the server could not reach.
     #[tokio::test]
     async fn an_unwired_settings_store_refuses_rather_than_compiling_a_body_in() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let bare = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
 
@@ -4434,6 +4670,8 @@ mod tests {
             server.storage(),
             &ArtifactRef::new("github.com/me/link-senses", "main").unwrap(),
             Snapshot::new(Snapshot::SCALE),
+            artifact_position_fixture(),
+            corpus_position_fixture().resolve().unwrap(),
             vec![hylla_concept::handlers::SelectedSubmitConceptRequest {
                 name: name.into(),
                 summary: format!("grounded meaning of {name}").into(),
@@ -4594,6 +4832,7 @@ mod tests {
     /// cards. Names rows only: no model, provider or threshold rides along.
     fn linkable_params() -> LinkCorpusParams {
         LinkCorpusParams {
+            corpus_position: corpus_position_fixture(),
             judge_prompt: shipped_judge_key(),
             concepts: two_linkable_concepts(),
             embed_provider: "embed".into(),
@@ -5078,6 +5317,10 @@ mod tests {
         );
 
         let params = serde_json::json!({
+            "corpus_position": {
+                "release_value": 1, "release_scheme": "release_draft",
+                "draft": true, "git_ordinal": null, "ingest_count": 1
+            },
             "concepts": [],
             "embed_provider": "embed",
             "embed_model": "embed-model",

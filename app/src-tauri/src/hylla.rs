@@ -763,10 +763,12 @@ async fn open_corpus(
     embedding_dim: Option<&hylla_config::Resolved<std::num::NonZeroU32>>,
     write_contention: hylla_storage_sqlite::WriteContention,
 ) -> Result<SqliteStorage, Box<dyn std::error::Error>> {
-    let storage = SqliteStorage::open_local(&dirs.corpus_db.path).await?;
-    // The CLI and devserver may hold the same file; `ensure_schema` below is
-    // already a write that can meet their lock.
-    storage.configure_write_contention(write_contention).await?;
+    let storage = SqliteStorage::open_local(
+        &dirs.corpus_db.path,
+        hylla_model::GraphRole::Corpus,
+        Some(write_contention),
+    )
+    .await?;
     // Width BEFORE schema: `ensure_vector_schema` (run by `ensure_schema`)
     // renders the vector column from the configured width, so configuring after
     // it would leave the store in the typed configure-after-ensure state.
@@ -834,6 +836,8 @@ async fn seed_and_capture_donor(
     settings.seed_default_board_recipients().await?;
     // Insert-if-absent: how long a session stays in the recipient picker.
     settings.seed_default_board_sessions().await?;
+    // Insert-if-absent: without it a person's move hands no agent its work.
+    settings.seed_default_board_queue().await?;
     settings.seed_default_notices().await?;
     settings.seed_default_terminal_sessions().await?;
     // Insert-if-absent: board embeddings ship off; a person's choice survives.
@@ -1100,7 +1104,9 @@ fn loopback_embedding_runtime() -> hylla_fe_api::ContentEmbeddingRuntime {
 /// state.
 #[cfg(test)]
 pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<SqliteStorage>) {
-    let storage = SqliteStorage::open_in_memory().await.expect("open");
+    let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+        .await
+        .expect("open");
     // Width BEFORE schema — `ensure_schema` renders the vector column, and the
     // runtime/storage width must match or an embed never reaches a row.
     storage
@@ -1198,6 +1204,31 @@ mod tests {
 
     use super::*;
 
+    /// This host declares the board's queue as it declares its sessions, so a person's
+    /// move on a fresh app hands work over, and a person's own declaration outlives a
+    /// restart. The control is a store this host never seeded.
+    #[tokio::test]
+    async fn the_startup_seed_declares_the_boards_sessions_and_queue() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        assert_eq!(settings.board_queue().await.expect("read"), None, "control");
+        seed_and_capture_donor(&settings)
+            .await
+            .expect("first start");
+        assert!(settings.board_sessions().await.expect("read").is_some());
+        let mut queue = settings
+            .board_queue()
+            .await
+            .expect("read")
+            .expect("declared");
+        queue.quiet_seconds += 60;
+        settings
+            .setting_set("board.queue", &serde_json::to_value(&queue).expect("json"))
+            .await
+            .expect("the person's edit");
+        seed_and_capture_donor(&settings).await.expect("restart");
+        assert_eq!(settings.board_queue().await.expect("read"), Some(queue));
+    }
+
     /// THIS HOST'S WIRING, not the seams' behaviour. Each seam is proven in
     /// `hylla_fe_api::api`; what no test could see is whether the desktop shell
     /// hands them to the api at all. ALL THREE, and driven through
@@ -1216,8 +1247,11 @@ mod tests {
     #[tokio::test]
     async fn the_desktop_shell_wires_every_ingest_seam_onto_its_api() {
         let settings = SettingsDb::open_in_memory().await.expect("settings");
-        let storage: Arc<dyn Storage> =
-            Arc::new(SqliteStorage::open_in_memory().await.expect("corpus"));
+        let storage: Arc<dyn Storage> = Arc::new(
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
+        );
 
         let bare = LiveFeApi::new(Arc::clone(&storage));
         assert!(
@@ -1285,9 +1319,13 @@ mod tests {
 
         // A prior session writes to the SAME persistent corpus db, then closes.
         {
-            let storage = SqliteStorage::open_local(&dirs.corpus_db.path)
-                .await
-                .expect("open corpus");
+            let storage = SqliteStorage::open_local(
+                &dirs.corpus_db.path,
+                hylla_model::GraphRole::Corpus,
+                None,
+            )
+            .await
+            .expect("open corpus");
             Storage::ensure_schema(&storage).await.expect("schema");
             let artifact = ArtifactRef::new("github.com/hylla-io/persist-fixture", "main").unwrap();
             storage
@@ -1768,9 +1806,10 @@ mod tests {
         );
 
         // And the ON-DISK index really is width 8.
-        let reopened = SqliteStorage::open_local(&dirs.corpus_db.path)
-            .await
-            .expect("reopen corpus");
+        let reopened =
+            SqliteStorage::open_local(&dirs.corpus_db.path, hylla_model::GraphRole::Corpus, None)
+                .await
+                .expect("reopen corpus");
         reopened
             .configure_embedding_dim(std::num::NonZeroU32::new(8).expect("nonzero"))
             .expect("configure at the matching width");
@@ -1865,9 +1904,10 @@ mod tests {
         let state = build_state_from(cascade, Some(base)).await.expect("open");
         drop(state);
 
-        let reopened = SqliteStorage::open_local(&dirs.corpus_db.path)
-            .await
-            .expect("reopen corpus");
+        let reopened =
+            SqliteStorage::open_local(&dirs.corpus_db.path, hylla_model::GraphRole::Corpus, None)
+                .await
+                .expect("reopen corpus");
         reopened
             .configure_embedding_dim(std::num::NonZeroU32::new(16).expect("nonzero"))
             .expect("configure");
@@ -1981,9 +2021,10 @@ mod tests {
                 .expect("startup honours the declared width"),
         );
 
-        let reopened = SqliteStorage::open_local(&dirs.corpus_db.path)
-            .await
-            .expect("reopen corpus");
+        let reopened =
+            SqliteStorage::open_local(&dirs.corpus_db.path, hylla_model::GraphRole::Corpus, None)
+                .await
+                .expect("reopen corpus");
         reopened
             .configure_embedding_dim(std::num::NonZeroU32::new(16).expect("nonzero"))
             .expect("configure at a mismatched width");

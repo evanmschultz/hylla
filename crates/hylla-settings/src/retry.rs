@@ -976,7 +976,9 @@ mod tests {
             }),
             ("gdd_session_bind_or_check", |db| {
                 Box::pin(async move {
-                    db.gdd_session_bind_or_check("art", "main", 1, Some("sess"), None)
+                    // An explicit fixture base, independent of the session band.
+                    let base = hylla_model::Snapshot::new(42);
+                    db.gdd_session_bind_or_check("art", "main", 1, Some("sess"), None, base)
                         .await
                         .map(|_| ())
                 })

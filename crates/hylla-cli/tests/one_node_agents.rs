@@ -160,9 +160,13 @@ impl Sandbox {
     }
 
     async fn storage(&self) -> hylla_storage_sqlite::SqliteStorage {
-        hylla_storage_sqlite::SqliteStorage::open_local(&self.db_path)
-            .await
-            .expect("reopen the corpus")
+        hylla_storage_sqlite::SqliteStorage::open_local(
+            &self.db_path,
+            hylla_model::GraphRole::Corpus,
+            None,
+        )
+        .await
+        .expect("reopen the corpus")
     }
 
     /// The node `id` as a FRESH handle reads it.

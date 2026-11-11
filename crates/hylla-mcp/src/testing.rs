@@ -290,6 +290,10 @@ pub(crate) struct Faulty {
     /// A second writer's batch, landed on `inner` the first time `high_water`
     /// is read: the gap a real concurrent caller can hit.
     pub(crate) rival_at_high_water: std::sync::Mutex<Option<ChangeSet>>,
+    /// Holds an addressed work write after every read of its caller and before
+    /// the adapter admits it, the one gap a second writer's change cannot be
+    /// timed into from outside the process.
+    pub(crate) addressed_gate: Option<Arc<AddressedGate>>,
     /// A second writer's call, run once when `high_water` is next read: a write
     /// landing after what the caller read so far and before its pin.
     pub(crate) at_high_water: OneShot,
@@ -330,6 +334,7 @@ impl Faulty {
             inner,
             nodes: None,
             rival_at_high_water: std::sync::Mutex::new(None),
+            addressed_gate: None,
             at_high_water: std::sync::Mutex::new(None),
             after_high_water: std::sync::Mutex::new(None),
             after_card_facts: std::sync::Mutex::new(None),
@@ -337,6 +342,63 @@ impl Faulty {
             tracked_node_reads: std::sync::Mutex::new(None),
             before_selected_node: std::sync::Mutex::new(None),
         }
+    }
+}
+
+/// Where [`Faulty`] holds an addressed write. Disarmed it only forwards, so a
+/// fixture's own writes pass; reaches are counted so a route that never came
+/// here reads as a wrong path, not as a write that was refused.
+pub(crate) struct AddressedGate {
+    armed: std::sync::atomic::AtomicBool,
+    reaches: std::sync::atomic::AtomicUsize,
+    reached: tokio::sync::Notify,
+    release: tokio::sync::Semaphore,
+}
+
+impl Default for AddressedGate {
+    fn default() -> Self {
+        Self {
+            armed: std::sync::atomic::AtomicBool::new(false),
+            reaches: std::sync::atomic::AtomicUsize::new(0),
+            reached: tokio::sync::Notify::new(),
+            release: tokio::sync::Semaphore::new(0),
+        }
+    }
+}
+
+impl AddressedGate {
+    /// Every addressed write from now on waits for [`Self::release`].
+    pub(crate) fn arm(&self) {
+        self.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How many armed writes came here.
+    pub(crate) fn reaches(&self) -> usize {
+        self.reaches.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Resolves once a write is held here.
+    pub(crate) async fn reached(&self) {
+        self.reached.notified().await;
+    }
+
+    /// Lets one held write go on to the adapter.
+    pub(crate) fn release(&self) {
+        self.release.add_permits(1);
+    }
+
+    async fn pass(&self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !self.armed.load(SeqCst) {
+            return;
+        }
+        self.reaches.fetch_add(1, SeqCst);
+        self.reached.notify_one();
+        self.release
+            .acquire()
+            .await
+            .expect("the gate never closes its semaphore")
+            .forget();
     }
 }
 
@@ -363,6 +425,10 @@ fn faulted<'a, T: Clone + Send + 'static>(
 
 #[async_trait::async_trait]
 impl Storage for Faulty {
+    fn graph_role(&self) -> hylla_model::GraphRole {
+        self.inner.graph_role()
+    }
+
     async fn ensure_schema(&self) -> Result<(), StorageError> {
         self.inner.ensure_schema().await
     }
@@ -381,6 +447,21 @@ impl Storage for Faulty {
 
     async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
         self.inner.list_artifacts().await
+    }
+
+    async fn committed_head_position(
+        &self,
+        r: &ArtifactRef,
+        head: Snapshot,
+    ) -> Result<hylla_model::IngestPosition, StorageError> {
+        self.inner.committed_head_position(r, head).await
+    }
+
+    async fn ingest_producer_state(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<hylla_storage::IngestProducerState, StorageError> {
+        self.inner.ingest_producer_state(r).await
     }
 
     async fn ingest_checkpoint(
@@ -439,6 +520,21 @@ impl Storage for Faulty {
         r: &ArtifactRef,
     ) -> Result<Vec<SnapshotVersion>, StorageError> {
         self.inner.snapshot_versions(r).await
+    }
+
+    async fn ingest_time(
+        &self,
+        scope: &Scope,
+        count: hylla_model::IngestCount,
+    ) -> Result<Option<hylla_storage::IngestTime>, StorageError> {
+        self.inner.ingest_time(scope, count).await
+    }
+
+    async fn ingest_row_window_times(
+        &self,
+        uuid: &str,
+    ) -> Result<Option<hylla_storage::IngestRowWindowTimes>, StorageError> {
+        self.inner.ingest_row_window_times(uuid).await
     }
 
     async fn snapshot_time(
@@ -506,6 +602,30 @@ impl Storage for Faulty {
 
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
         self.inner.apply(cs).await
+    }
+
+    async fn apply_work_edit(
+        &self,
+        cs: ChangeSet<hylla_model::WorkEditPosition>,
+    ) -> Result<ApplyReport, StorageError> {
+        self.inner.apply_work_edit(cs).await
+    }
+
+    async fn apply_work_edit_forward(
+        &self,
+        cs: ChangeSet<hylla_model::WorkEditPosition>,
+        expect: CasExpectation,
+        receipts: Option<&[hylla_storage::WorkReceiptRoute]>,
+        addressed: Option<&[hylla_storage::WorkAddressedRoute]>,
+    ) -> Result<ApplyReport, StorageError> {
+        if addressed.is_some() {
+            if let Some(gate) = &self.addressed_gate {
+                gate.pass().await;
+            }
+        }
+        self.inner
+            .apply_work_edit_forward(cs, expect, receipts, addressed)
+            .await
     }
 
     async fn apply_cas(
@@ -699,6 +819,18 @@ impl Storage for Faulty {
         )))
     }
 
+    fn node_versions_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        faulted(
+            self.inner.node_versions_by_ids_at(scope, ids, at),
+            self.nodes.as_ref(),
+        )
+    }
+
     fn work_validation_nodes_at(
         &self,
         scope: &Scope,
@@ -835,6 +967,9 @@ impl Storage for Faulty {
         expect: hylla_storage::CasExpectation,
         routes: &[hylla_storage::WorkAddressedRoute],
     ) -> Result<hylla_model::ApplyReport, StorageError> {
+        if let Some(gate) = &self.addressed_gate {
+            gate.pass().await;
+        }
         self.inner
             .apply_work_addressed_forward(cs, expect, routes)
             .await
@@ -882,6 +1017,14 @@ impl Storage for Faulty {
 
     fn node_ids(&self, q: NodeQuery) -> BoxStream<'_, Result<NodeId, StorageError>> {
         self.inner.node_ids(q)
+    }
+
+    fn open_nodes_with_id_prefix(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.inner.open_nodes_with_id_prefix(scope, prefix)
     }
 
     async fn nodes_page(
@@ -957,11 +1100,18 @@ pub(crate) async fn assert_work_embedding_job_round_trip(store: &dyn Storage) {
             ..Default::default()
         },
         version: hylla_model::SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+        axes: hylla_model::WorkEditPosition::windows(hylla_model::SnapshotWindow::open(
+            Snapshot::committed(1).unwrap(),
+        ))
+        .expect("WORK axes"),
         enrichment: None,
     };
     store
-        .apply(ChangeSet {
+        .apply_work_edit(ChangeSet {
             scope: Scope::Artifact(artifact.clone()),
+            position: hylla_model::WorkEditPosition {
+                edit: node.version.version_start,
+            },
             nodes: vec![node.clone()],
             edges: vec![],
             evict_file_paths: vec![],
@@ -1055,9 +1205,10 @@ mod tests {
 
     #[tokio::test]
     async fn the_fault_wrapper_forwards_durable_embedding_jobs_with_a_row_fault_armed() {
-        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-            .await
-            .unwrap();
+        let storage =
+            hylla_storage_sqlite::SqliteStorage::open_in_memory(hylla_model::GraphRole::Work)
+                .await
+                .unwrap();
         storage
             .configure_embedding_dim(NonZeroU32::new(3).unwrap())
             .unwrap();
@@ -1065,6 +1216,7 @@ mod tests {
         storage.ensure_vector_schema().await.unwrap();
         storage.ensure_work_receipt_schema().await.unwrap();
         let mut faulty = Faulty::over(Arc::new(storage));
+        assert_eq!(faulty.graph_role(), hylla_model::GraphRole::Work);
         faulty.nodes = Some(RowFault::Refuse("nodes"));
         assert_work_embedding_job_round_trip(&faulty).await;
         let rows: Result<Vec<_>, _> =

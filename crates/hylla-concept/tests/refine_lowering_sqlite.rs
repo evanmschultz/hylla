@@ -30,7 +30,7 @@ const LIVE: Snapshot = Snapshot(Snapshot::SCALE);
 const AT: Snapshot = Snapshot(2 * Snapshot::SCALE);
 
 async fn store() -> SqliteStorage {
-    let store = SqliteStorage::open_in_memory()
+    let store = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
         .await
         .expect("open in-memory");
     store.ensure_schema().await.expect("ensure_schema");

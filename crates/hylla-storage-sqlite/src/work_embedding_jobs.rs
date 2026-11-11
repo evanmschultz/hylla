@@ -733,7 +733,9 @@ mod tests {
         WorkEmbeddingJobFence,
         hylla_storage::WorkEmbeddingJobResult,
     ) {
-        let store = SqliteStorage::open_in_memory().await.unwrap();
+        let store = SqliteStorage::open_in_memory(hylla_model::GraphRole::Work)
+            .await
+            .unwrap();
         store.ensure_schema().await.unwrap();
         store.ensure_work_receipt_schema().await.unwrap();
         store
@@ -979,7 +981,9 @@ mod tests {
     async fn pending_row_upgrade_preserves_uuid_and_coalescing_identity() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("work.db");
-        let store = SqliteStorage::open_local(&path).await.unwrap();
+        let store = SqliteStorage::open_local(&path, hylla_model::GraphRole::Work, None)
+            .await
+            .unwrap();
         store.ensure_schema().await.unwrap();
         let uuid = "33333333-3333-4333-8333-333333333333";
         let declaration = WorkEmbeddingDeclarationId::parse("a".repeat(64)).unwrap();
@@ -999,7 +1003,9 @@ mod tests {
             Ok(())
         }).await.unwrap();
         drop(store);
-        let store = SqliteStorage::open_local(&path).await.unwrap();
+        let store = SqliteStorage::open_local(&path, hylla_model::GraphRole::Work, None)
+            .await
+            .unwrap();
         store.ensure_work_receipt_schema().await.unwrap();
         let scope = ArtifactRef::new("hylla.work", "main").unwrap();
         let job = store

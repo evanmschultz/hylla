@@ -99,7 +99,8 @@ fn read_only_view_method(err: &SkillToolError) -> Option<&'static str> {
                     .downcast_ref::<hylla_deps::JoinError>()
                     .and_then(|join| match join {
                         hylla_deps::JoinError::Storage(storage) => Some(storage),
-                        hylla_deps::JoinError::InvalidFinding(_) => None,
+                        hylla_deps::JoinError::InvalidFinding(_)
+                        | hylla_deps::JoinError::Temporal(_) => None,
                     });
             let via_check = source
                 .downcast_ref::<hylla_checks::CheckError>()
@@ -268,9 +269,10 @@ impl hylla_skill::GraphSource for StorageSource<'_> {
 /// writes `advance_working`, `advance_working_set`, `promote_working` and
 /// `abandon_working_band`, and the working-band READ `max_working_seq_in_band`
 /// ([`StorageError::WorkingAdvanceUnsupported`]). PINNED BY PROJECTION:
-/// `node_ids`, whose default maps `Storage::nodes` — i.e. THIS view's
-/// pin-forcing override — so the ids it streams are already the pinned rows'
-/// and an override would duplicate the pin at a second site.
+/// `node_ids` and `open_nodes_with_id_prefix`, whose defaults map
+/// `Storage::nodes` — i.e. THIS view's pin-forcing override — so what they
+/// stream is already the pinned rows and an override would duplicate the pin at
+/// a second site.
 ///
 /// This set is the one whose safety lives in a FOREIGN crate: a default flipped
 /// to a fabricating `Ok` — the shape overridden above for the two band reads —
@@ -282,6 +284,10 @@ struct CommittedOnlyReads<'a>(&'a dyn Storage, hylla_model::SnapshotPredicate);
 
 #[async_trait]
 impl Storage for CommittedOnlyReads<'_> {
+    fn graph_role(&self) -> hylla_model::GraphRole {
+        self.0.graph_role()
+    }
+
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         self.0.nodes(NodeQuery {
             snapshot: Some(self.1),
@@ -1186,7 +1192,9 @@ mod tests {
 
     #[tokio::test]
     async fn hylla_skill_list_returns_every_builtin_skill() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
 
@@ -1212,7 +1220,9 @@ mod tests {
             imports_edge(&artifact, &b, &c),
         ];
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -1255,7 +1265,9 @@ mod tests {
 
     #[tokio::test]
     async fn hylla_skill_run_rejects_an_unknown_skill_name() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
         let artifact = artifact();
@@ -1281,7 +1293,9 @@ mod tests {
     /// artifact+branch) so a fixture can span multiple committed bands and
     /// branches — a single changeset cannot mint band N then band N+1.
     async fn server_with_bands(bands: Vec<(Scope, Vec<Node>, Vec<Edge>)>) -> HyllaServer {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         for (scope, nodes, edges) in bands {
             storage
@@ -1431,7 +1445,9 @@ mod tests {
         artifact: &ArtifactRef,
     ) -> (SqliteStorage, Node, Node, Node, Node, Node, Snapshot) {
         let scope = Scope::Artifact(artifact.clone());
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
 
         let a = node_at(artifact, "a.rs", 1);
@@ -1471,8 +1487,12 @@ mod tests {
         );
         storage
             .advance_working_set(vec![
-                hylla_storage::WorkingSetOp::Open(hylla_storage::WorkingOpen { node: w.clone() }),
+                hylla_storage::WorkingSetOp::Open(hylla_storage::WorkingOpen {
+                    position: hylla_test_support::fixtures::fixture_position(),
+                    node: w.clone(),
+                }),
                 hylla_storage::WorkingSetOp::EdgeOpen(hylla_storage::WorkingEdgeOpen {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     edge: edge_with_snapshot(artifact, &a, &w, working),
                 }),
             ])
@@ -1805,6 +1825,14 @@ mod tests {
                                 expected_base: None,
                                 expected_mutation_epoch: 0,
                                 candidate,
+                                position_request: hylla_storage::IngestPositionRequest {
+                                    scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+                                    release: Some(1 << 42),
+                                    git: hylla_storage::IngestGit::Tip {
+                                        hash: "fixture-tip".to_owned(),
+                                        ordinal: 17,
+                                    },
+                                },
                                 publication_mapping: None,
                                 request_digest: digest.clone(),
                                 write_digest: digest.clone(),
@@ -2069,6 +2097,7 @@ mod tests {
             StorageError::ConceptRefineUnsupported => "concept-refine-unsupported",
             StorageError::ForwardWriteUnsupported => "forward-write-unsupported",
             StorageError::SnapshotTimesUnsupported => "snapshot-times-unsupported",
+            StorageError::IngestCheckpointUnsupported => "ingest-checkpoint-unsupported",
             StorageError::NodeIdentityReadUnsupported => "node-identity-read-unsupported",
             StorageError::WorkBoardReadUnsupported => "work-board-read-unsupported",
             StorageError::WorkEmbeddingJobUnsupported => "work-embedding-job-unsupported",
@@ -2213,7 +2242,27 @@ mod tests {
             "work_embedding_result",
             Inherited::Refuses("work-embedding-job-unsupported"),
         ),
+        // Producer and head provenance are not projected through pinned node reads.
+        // Unsupported must not become an absent checkpoint or a guessed clock.
+        (
+            "ingest_producer_state",
+            Inherited::Refuses("ingest-checkpoint-unsupported"),
+        ),
+        (
+            "committed_head_position",
+            Inherited::Refuses("ingest-checkpoint-unsupported"),
+        ),
+        // WORK edits mutate a separate clock outside this corpus-only read view.
+        (
+            "apply_work_edit",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
+        (
+            "apply_work_edit_forward",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
         ("node_ids", Inherited::PinnedByProjection),
+        ("open_nodes_with_id_prefix", Inherited::PinnedByProjection),
         (
             "work_recipient_removals",
             Inherited::Refuses("work-board-read-unsupported"),
@@ -2242,6 +2291,10 @@ mod tests {
         ),
         (
             "nodes_by_ids_at",
+            Inherited::Refuses("node-identity-read-unsupported"),
+        ),
+        (
+            "node_versions_by_ids_at",
             Inherited::Refuses("node-identity-read-unsupported"),
         ),
         (
@@ -2288,6 +2341,14 @@ mod tests {
         // above the pin, and a uuid or node lookup is not narrowed to the
         // pin's artifact: answering would show history the pin excludes.
         (
+            "ingest_time",
+            Inherited::Refuses("snapshot-times-unsupported"),
+        ),
+        (
+            "ingest_row_window_times",
+            Inherited::Refuses("snapshot-times-unsupported"),
+        ),
+        (
             "snapshot_time",
             Inherited::Refuses("snapshot-times-unsupported"),
         ),
@@ -2323,6 +2384,7 @@ mod tests {
         let (storage, _a, _b, _legacy, _later, _w, _working) = band_fixture(&artifact).await;
         let pin = hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap());
         let view = CommittedOnlyReads(&storage, pin);
+        assert_eq!(view.graph_role(), hylla_model::GraphRole::Corpus);
 
         let trait_methods = crate::testing::storage_trait_methods();
         let overridden = crate::testing::method_names_in_block(
@@ -2361,6 +2423,10 @@ mod tests {
             view.nodes_by_ids_at(&scope, std::slice::from_ref(&probe.core.id), band),
         )
         .await;
+        let node_versions: Result<Vec<_>, _> = futures::TryStreamExt::try_collect(
+            view.node_versions_by_ids_at(&scope, std::slice::from_ref(&probe.core.id), band),
+        )
+        .await;
         let validation_nodes: Result<Vec<_>, _> = futures::TryStreamExt::try_collect(
             view.work_validation_nodes_at(&scope, std::slice::from_ref(&probe.core.id), band),
         )
@@ -2382,7 +2448,9 @@ mod tests {
                 band,
             ))
             .await;
-        let work = SqliteStorage::open_in_memory().await.expect("work store");
+        let work = SqliteStorage::open_in_memory(hylla_model::GraphRole::Work)
+            .await
+            .expect("work store");
         work.configure_embedding_dim(std::num::NonZeroU32::new(3).unwrap())
             .expect("declared width");
         work.ensure_schema().await.expect("schema");
@@ -2395,11 +2463,15 @@ mod tests {
         let mut work_node = node_at(&work_artifact, "embedding.md", 1);
         work_node.core.kind = "work.Card".into();
         work_node.core.content = Some("pinned durable job control".into());
-        work.apply(ChangeSet {
+        work_node.axes =
+            hylla_model::WorkEditPosition::windows(work_node.version).expect("WORK axes");
+        work.apply_work_edit(ChangeSet {
             scope: work_scope.clone(),
             nodes: vec![work_node.clone()],
             edges: vec![],
-            position: hylla_test_support::fixtures::fixture_position(),
+            position: hylla_model::WorkEditPosition {
+                edit: work_node.version.version_start,
+            },
             evict_file_paths: vec![],
         })
         .await
@@ -2438,7 +2510,62 @@ mod tests {
         let work_view = CommittedOnlyReads(&work, pin);
         let mut refused_batch = batch.clone();
         refused_batch.attempt_uuid = "44444444-4444-4444-8444-444444444444".into();
+        let work_edit = || {
+            let mut changed = work_node.clone();
+            changed.core.content = Some("must not land through the pinned view".into());
+            changed.axes = hylla_model::WorkEditPosition::windows(changed.version)
+                .expect("declared WORK edit axes");
+            ChangeSet {
+                scope: work_scope.clone(),
+                position: hylla_model::WorkEditPosition { edit: band },
+                nodes: vec![changed],
+                edges: vec![],
+                evict_file_paths: vec![],
+            }
+        };
         let inherited = vec![
+            (
+                door(
+                    "ingest_producer_state",
+                    view.ingest_producer_state(&artifact).await,
+                ),
+                "ingest-checkpoint-unsupported",
+            ),
+            (
+                door(
+                    "committed_head_position",
+                    view.committed_head_position(&artifact, band).await,
+                ),
+                "ingest-checkpoint-unsupported",
+            ),
+            (
+                door(
+                    "apply_work_edit",
+                    work_view.apply_work_edit(work_edit()).await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door(
+                    "apply_work_edit_forward",
+                    work_view
+                        .apply_work_edit_forward(
+                            work_edit(),
+                            CasExpectation {
+                                node_id: work_node.core.id.clone(),
+                                expected_version_start: work_node.version.version_start,
+                                intent: hylla_storage::CasIntent::InitializeContent {
+                                    expected:
+                                        hylla_storage::traits::InitializeContentExpected::Missing,
+                                },
+                            },
+                            None,
+                            None,
+                        )
+                        .await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
             (
                 door(
                     "get_node_pairs",
@@ -2628,6 +2755,10 @@ mod tests {
                 "node-identity-read-unsupported",
             ),
             (
+                door("node_versions_by_ids_at", node_versions),
+                "node-identity-read-unsupported",
+            ),
+            (
                 door("edges_by_ids_at", bulk_edges),
                 "work-board-read-unsupported",
             ),
@@ -2738,6 +2869,7 @@ mod tests {
                         version: None,
                         label: None,
                         git_hash: None,
+                        source_git_hash: None,
                     })
                     .await,
                 ),
@@ -2845,6 +2977,21 @@ mod tests {
                 "forward-write-unsupported",
             ),
             (
+                door(
+                    "ingest_time",
+                    view.ingest_time(&scope, hylla_model::IngestCount::try_from(1).unwrap())
+                        .await,
+                ),
+                "snapshot-times-unsupported",
+            ),
+            (
+                door(
+                    "ingest_row_window_times",
+                    view.ingest_row_window_times("any").await,
+                ),
+                "snapshot-times-unsupported",
+            ),
+            (
                 door("snapshot_time", view.snapshot_time(&scope, band).await),
                 "snapshot-times-unsupported",
             ),
@@ -2888,6 +3035,21 @@ mod tests {
                 "`{name}` refused with the wrong variant: {err:?}"
             );
         }
+
+        let work_rows: Vec<Node> = work
+            .nodes(NodeQuery {
+                scope: Some(work_scope.clone()),
+                ..Default::default()
+            })
+            .try_collect()
+            .await
+            .expect("raw WORK rows after refused edits");
+        assert_eq!(work_rows.len(), 1, "refused edits must not add WORK rows");
+        assert_eq!(work_rows[0].core.id, work_node.core.id);
+        assert_eq!(
+            work_rows[0].core.content, work_node.core.content,
+            "refused WORK edits must not change live content",
+        );
 
         assert!(
             work.work_embedding_result(&fence, &batch.attempt_uuid, 12)
@@ -2972,6 +3134,19 @@ mod tests {
         assert_eq!(
             via_view, pinned_ids,
             "`node_ids` inherits the pin from the `nodes` override it projects"
+        );
+        // The same default read with no prefix narrowing: an empty prefix takes
+        // every row, so the answer differs from HEAD only by the pin.
+        let mut via_prefix: Vec<String> = view
+            .open_nodes_with_id_prefix(&scope, "")
+            .map_ok(|n| n.core.id.to_string())
+            .try_collect()
+            .await
+            .expect("`open_nodes_with_id_prefix` ANSWERS through the view rather than refusing");
+        via_prefix.sort();
+        assert_eq!(
+            via_prefix, pinned_ids,
+            "`open_nodes_with_id_prefix` inherits the pin from the `nodes` override it filters"
         );
 
         // Control: the INNER store answers two of these, so the refusals above
@@ -3276,7 +3451,9 @@ mod tests {
     async fn the_scope_guard_site_carries_no_recoverable_error_type() {
         use hylla_skill::CheckRegistry;
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let refusing = refusing_reads(&(Arc::new(storage) as Arc<dyn Storage>), "apply");
         let pin = hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap());
@@ -3323,7 +3500,9 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let target = node_at(&artifact, "twin.rs", 1);
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -3662,7 +3841,9 @@ mod tests {
     /// this reaches (and is rejected by) the authority funnel.
     #[tokio::test]
     async fn hylla_skill_run_partial_authority_is_authority_missing_pre_storage() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
 
@@ -3697,7 +3878,9 @@ mod tests {
         let a = located_node_at(&artifact, "a.rs", 1);
         let b = located_node_at(&artifact, "b.rs", 1);
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         // Band 1: a, b + edge a->b.
         storage
@@ -3859,7 +4042,9 @@ mod tests {
     /// through `SkillListEntry`; a pure-pull skill lists none (back-compat).
     #[tokio::test]
     async fn hylla_skill_list_surfaces_the_check_pack() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
 
@@ -3900,7 +4085,9 @@ mod tests {
             3,
         );
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -3961,7 +4148,9 @@ mod tests {
             3,
         );
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -4036,7 +4225,9 @@ mod tests {
             )
         };
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -4151,7 +4342,9 @@ mod tests {
             )
         };
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         // Forward-only: the legacy raw band lands before the committed band.
         storage
@@ -4183,9 +4376,11 @@ mod tests {
         storage
             .advance_working_set(vec![
                 hylla_storage::WorkingSetOp::Open(hylla_storage::WorkingOpen {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     node: overlay.clone(),
                 }),
                 hylla_storage::WorkingSetOp::EdgeOpen(hylla_storage::WorkingEdgeOpen {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     edge: contains_edge_at(artifact, &func, &overlay, working),
                 }),
             ])
@@ -4525,7 +4720,9 @@ mod tests {
             axes: hylla_test_support::fixtures::fixture_axes(),
         });
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -4652,7 +4849,9 @@ version = "1.0.0"
 
         // ONE shared in-memory SQLite DB (clone shares the backing store) so the
         // ingest's atomic apply is visible to the skill server.
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         // Width BEFORE schema: the vector DDL renders its column from the
         // configured width, so configuring after leaves an unbuilt index.
         storage
@@ -4660,12 +4859,30 @@ version = "1.0.0"
             .expect("configure the declared test vector width");
         storage.ensure_schema().await.expect("ensure_schema");
 
+        // This fixture has no Git repository and declares no actual release.
+        // Resolve its first full-ingest position through the real storage protocol.
+        let position_request = hylla_storage::IngestPositionRequest {
+            scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+            release: None,
+            git: hylla_storage::IngestGit::Gitless,
+        };
+        let position = storage
+            .ingest_producer_state(&artifact)
+            .await
+            .expect("fixture producer state")
+            .resolve(&position_request)
+            .expect("declared fixture position")
+            .position;
+        assert_eq!(position.git, None, "the fixture is Gitless");
+        assert_eq!(position.snapshot.value(), 1, "first full ingest");
+
         let blob_dir = TempDir::new().expect("blob tempdir");
         let blobs = hylla_blob_fs::FsBlobStore::new(
             Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf()).expect("utf8 blob root"),
         );
         let pipeline =
             IngestPipeline::<_, hylla_doc::PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+                .with_position_request(position_request)
                 .with_language_servers(crate::testing::serverless_languages())
                 .with_content_embedding(crate::testing::content_embedding_runtime())
                 .with_embedding_units(crate::testing::shipped_embedding_units());
@@ -4677,10 +4894,7 @@ version = "1.0.0"
                 &root,
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
-                hylla_model::IngestPosition {
-                    git: None,
-                    ..hylla_test_support::fixtures::fixture_position()
-                },
+                position,
             )
             .await
             .expect("full pipeline ingest");
@@ -4755,7 +4969,7 @@ version = "1.0.0"
             &storage,
             &artifact,
             Snapshot::committed(1).unwrap(),
-            hylla_test_support::fixtures::fixture_position(),
+            position,
             &Utf8PathBuf::from("Cargo.toml"),
             &[DepDrift {
                 package: "root".into(),
@@ -4840,7 +5054,9 @@ version = "1.0.0"
     #[tokio::test]
     async fn tier2_registry_unknown_check_is_typed_unknown_check() {
         use hylla_skill::CheckRegistry;
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let reg = Tier2CheckRegistry(
             &storage,
@@ -4864,7 +5080,9 @@ version = "1.0.0"
     #[tokio::test]
     async fn tier2_registry_without_declared_units_refuses_pairing_checks() {
         use hylla_skill::CheckRegistry;
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let reg = Tier2CheckRegistry(
             &storage,

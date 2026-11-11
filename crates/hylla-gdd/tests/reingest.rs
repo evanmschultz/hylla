@@ -21,6 +21,18 @@ use hylla_storage_sqlite::SqliteStorage;
 
 const GO_SRC: &str = "package main\n\nfunc a() {}\n\nfunc b() {}\n";
 
+fn position(snapshot: i64) -> hylla_model::IngestPosition {
+    hylla_model::IngestPosition {
+        release: hylla_model::ReleasePosition {
+            scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+            value: 17 + snapshot,
+            draft: true,
+        },
+        git: Some(snapshot - 1),
+        snapshot: snapshot.try_into().unwrap(),
+    }
+}
+
 fn artifact() -> ArtifactRef {
     ArtifactRef::new("github.com/me/foo", "main").unwrap()
 }
@@ -43,7 +55,9 @@ fn locator_for(path: &str, src: &str, needle: &str) -> Locator {
 }
 
 async fn store() -> SqliteStorage {
-    let storage = SqliteStorage::open_in_memory().await.expect("open");
+    let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+        .await
+        .expect("open");
     storage.ensure_schema().await.expect("ensure_schema");
     storage
 }
@@ -78,6 +92,7 @@ async fn edit_then_changed_range_reingest_updates_graph_and_leaves_summary_untou
             structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
+        axes: hylla_model::AxisWindows::open(position(1)).unwrap(),
         enrichment: Some(Enrichment {
             algo_provenance: "summarize@0.1.0".into(),
             algo_version: "v1".into(),
@@ -93,6 +108,7 @@ async fn edit_then_changed_range_reingest_updates_graph_and_leaves_summary_untou
     storage
         .apply(hylla_model::ChangeSet {
             scope: scope.clone(),
+            position: position(1),
             evict_file_paths: Vec::new(),
             nodes: vec![original.clone()],
             edges: Vec::new(),
@@ -120,8 +136,17 @@ async fn edit_then_changed_range_reingest_updates_graph_and_leaves_summary_untou
     let mut results = session.commit(&plan).unwrap();
     let edit_result = results.remove(0);
 
-    let cs = reingest_changeset(scope.clone(), &original, &edit_result, Snapshot::new(2))
-        .expect("build reingest changeset");
+    let cs = reingest_changeset(
+        scope.clone(),
+        &original,
+        &edit_result,
+        Snapshot::new(2),
+        position(2),
+        true,
+    )
+    .expect("build reingest changeset");
+    cs.validate()
+        .expect("committed axes match the explicit position");
     storage.apply(cs).await.expect("apply reingest");
 
     let updated = storage.get_node(&scope, &node_id).await.expect("get_node");
@@ -131,6 +156,10 @@ async fn edit_then_changed_range_reingest_updates_graph_and_leaves_summary_untou
         "structural reingest must leave the summary/enrichment byte-for-byte untouched"
     );
     assert_eq!(updated.core.kind, original.core.kind);
+    assert_eq!(
+        updated.axes,
+        hylla_model::AxisWindows::open(position(2)).unwrap()
+    );
     let updated_locator = updated.core.locator.expect("locator still present");
     let original_locator = original.core.locator.unwrap();
     assert_ne!(
@@ -193,6 +222,7 @@ async fn rename_migrates_edges_and_keeps_summary_consistent_through_storage() {
             structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
+        axes: hylla_model::AxisWindows::open(position(1)).unwrap(),
         enrichment: Some(Enrichment {
             algo_provenance: "summarize@0.1.0".into(),
             algo_version: "v1".into(),
@@ -218,6 +248,7 @@ async fn rename_migrates_edges_and_keeps_summary_consistent_through_storage() {
             structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
+        axes: hylla_model::AxisWindows::open(position(1)).unwrap(),
         enrichment: None,
     };
     let touching = Edge {
@@ -232,12 +263,14 @@ async fn rename_migrates_edges_and_keeps_summary_consistent_through_storage() {
         veracity: None,
         span: None,
         version: SnapshotWindow::open(Snapshot::new(1)),
+        axes: hylla_model::AxisWindows::open(position(1)).unwrap(),
     };
 
     let storage = store().await;
     storage
         .apply(hylla_model::ChangeSet {
             scope: scope.clone(),
+            position: position(1),
             evict_file_paths: Vec::new(),
             nodes: vec![old_node.clone(), other_node],
             edges: vec![touching.clone()],
@@ -253,9 +286,13 @@ async fn rename_migrates_edges_and_keeps_summary_consistent_through_storage() {
         old: old_node.clone(),
         new_id: new_id.clone(),
         next_version: Snapshot::new(2),
+        position: position(2),
+        scope_has_git: true,
         touching_edges: vec![touching.clone()],
     })
     .expect("build rename changeset");
+    cs.validate()
+        .expect("committed axes match the explicit position");
     storage.apply(cs).await.expect("apply rename");
 
     // The old identity is no longer HEAD.
@@ -272,6 +309,40 @@ async fn rename_migrates_edges_and_keeps_summary_consistent_through_storage() {
         "summary survives the rename"
     );
     assert_eq!(renamed.core.kind, old_node.core.kind);
+    assert_eq!(
+        renamed.axes,
+        hylla_model::AxisWindows::open(position(2)).unwrap()
+    );
+    let retired = storage
+        .nodes(hylla_model::NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::at(Snapshot::new(1))),
+            ..Default::default()
+        })
+        .map(|row| row.expect("historical node"))
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .find(|node| node.core.id == old_id)
+        .expect("renamed-away row remains in history");
+    assert_eq!(
+        retired.axes,
+        old_node.axes.close(position(2), true).unwrap()
+    );
+    let retired_edges = storage
+        .edges(hylla_model::EdgeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::at(Snapshot::new(1))),
+            ..Default::default()
+        })
+        .map(|row| row.expect("historical edge"))
+        .collect::<Vec<_>>()
+        .await;
+    assert_eq!(retired_edges.len(), 1);
+    assert_eq!(
+        retired_edges[0].axes,
+        touching.axes.close(position(2), true).unwrap()
+    );
 
     // Edges: exactly one open edge touching `new_id`, and NONE open still
     // touching the renamed-away `old_id` — no orphans.
@@ -295,6 +366,11 @@ async fn rename_migrates_edges_and_keeps_summary_consistent_through_storage() {
             .iter()
             .any(|e| e.from == other_id && e.to == new_id),
         "the migrated edge must reference the new identity"
+    );
+    assert_eq!(live_edges.len(), 1);
+    assert_eq!(
+        live_edges[0].axes,
+        hylla_model::AxisWindows::open(position(2)).unwrap()
     );
 }
 
@@ -351,6 +427,7 @@ async fn intersection_reingest_keeps_siblings_exact_after_an_edit() {
             structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
+        axes: hylla_model::AxisWindows::open(position(1)).unwrap(),
         enrichment: None,
     };
 
@@ -358,6 +435,7 @@ async fn intersection_reingest_keeps_siblings_exact_after_an_edit() {
     storage
         .apply(hylla_model::ChangeSet {
             scope: scope.clone(),
+            position: position(1),
             evict_file_paths: Vec::new(),
             nodes: vec![
                 mk(a_id.clone(), "func a() {}"),
@@ -395,6 +473,8 @@ async fn intersection_reingest_keeps_siblings_exact_after_an_edit() {
         &edit,
         &post,
         Snapshot::new(2),
+        position(2),
+        true,
     )
     .expect("intersection changeset");
     storage
@@ -463,6 +543,7 @@ fn qa_node(
             structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
+        axes: hylla_model::AxisWindows::open(position(1)).unwrap(),
         enrichment: None,
     }
 }
@@ -522,6 +603,7 @@ async fn qa_deleting_struct_closes_window_at_head_with_no_duplicate_spans() {
     storage
         .apply(hylla_model::ChangeSet {
             scope: scope.clone(),
+            position: position(1),
             evict_file_paths: Vec::new(),
             nodes: vec![file_node.clone(), st, imp],
             edges: Vec::new(),
@@ -551,8 +633,12 @@ async fn qa_deleting_struct_closes_window_at_head_with_no_duplicate_spans() {
         &edit,
         &post,
         Snapshot::new(2),
+        position(2),
+        true,
     )
     .expect("intersection fold");
+    cs.validate()
+        .expect("committed axes match the explicit position");
     storage.apply(cs).await.expect("apply intersection");
 
     // Struct node: gone at HEAD, window closed at v2, v1 row still queryable.
@@ -582,6 +668,18 @@ async fn qa_deleting_struct_closes_window_at_head_with_no_duplicate_spans() {
     // Impl node: open at HEAD, span + hash grounded in live post-edit bytes.
     let imp_after = storage.get_node(&scope, &imp_id).await.expect("impl HEAD");
     assert!(imp_after.version.is_open());
+    assert_eq!(
+        imp_after.axes,
+        hylla_model::AxisWindows::open(position(2)).unwrap()
+    );
+    assert_eq!(
+        closed.axes,
+        hylla_model::AxisWindows::open(position(1))
+            .unwrap()
+            .close(position(2), true)
+            .unwrap(),
+        "retirement keeps birth coordinates and closes all corpus axes"
+    );
     let li = imp_after.core.locator.as_ref().unwrap();
     assert_eq!(li.start_byte, post_text.find("impl S").unwrap() as u64);
     assert_eq!(
@@ -667,6 +765,8 @@ async fn qa_two_same_kind_same_name_survivors_fail_loud() {
         &edit,
         &post,
         Snapshot::new(2),
+        position(2),
+        true,
     )
     .unwrap_err();
     assert!(
@@ -749,6 +849,8 @@ async fn qa_cross_scope_deletion_must_not_refresh_onto_the_other_scopes_decl() {
         &edit,
         &post,
         Snapshot::new(2),
+        position(2),
+        true,
     )
     .expect("scope-aware fold resolves the cross-scope deletion, no loud arm needed");
 
@@ -842,6 +944,7 @@ async fn enclosing_node_stays_editable_after_an_inner_edit() {
             structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
+        axes: hylla_model::AxisWindows::open(position(1)).unwrap(),
         enrichment: None,
     };
 
@@ -849,6 +952,7 @@ async fn enclosing_node_stays_editable_after_an_inner_edit() {
     storage
         .apply(hylla_model::ChangeSet {
             scope: scope.clone(),
+            position: position(1),
             evict_file_paths: Vec::new(),
             nodes: vec![
                 mk(outer_id.clone(), "code.impl_item", "S", outer_span),
@@ -890,8 +994,12 @@ async fn enclosing_node_stays_editable_after_an_inner_edit() {
         &applied.result,
         &applied.post_bytes,
         Snapshot::new(2),
+        position(2),
+        true,
     )
     .expect("intersection fold with an enclosing ancestor succeeds");
+    cs.validate()
+        .expect("committed axes match the explicit position");
     storage.apply(cs).await.expect("apply intersection");
 
     // The stored outer hash now fingerprints the LIVE post-edit outer bytes.

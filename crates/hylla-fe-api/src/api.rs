@@ -20,7 +20,9 @@ use hylla_model::{
     VectorSearchMode,
 };
 use hylla_search::analytics::GraphStats;
-use hylla_storage::{GraphHead, IngestCheckpointState, SnapshotVersion, Storage, StorageError};
+use hylla_storage::{GraphHead, Storage, StorageError};
+#[cfg(test)]
+use hylla_storage::{IngestCheckpointState, SnapshotVersion};
 
 use crate::dto::{
     ArtifactSummary, EnrichmentCoverage, FeError, GraphNode, GraphView, GraphViewEdge,
@@ -282,6 +284,7 @@ fn checked_scope(scope: &Scope) -> Result<(), FeError> {
     }
 }
 
+#[cfg(test)]
 fn exact_release_mapping(
     snapshot: Snapshot,
     release: hylla_model::ReleaseStamp,
@@ -1671,6 +1674,10 @@ mod tests {
 
     #[async_trait]
     impl Storage for DrainSpy {
+        fn graph_role(&self) -> hylla_model::GraphRole {
+            self.inner.graph_role()
+        }
+
         async fn ensure_schema(&self) -> Result<(), StorageError> {
             self.inner.ensure_schema().await
         }
@@ -1827,6 +1834,15 @@ mod tests {
             self.node_streams.fetch_add(1, Ordering::SeqCst);
             self.inner.nodes_by_ids_at(scope, ids, at)
         }
+        fn node_versions_by_ids_at(
+            &self,
+            scope: &Scope,
+            ids: &[NodeId],
+            at: Snapshot,
+        ) -> BoxStream<'_, Result<Node, StorageError>> {
+            self.node_streams.fetch_add(1, Ordering::SeqCst);
+            self.inner.node_versions_by_ids_at(scope, ids, at)
+        }
         fn edges_by_ids_at(
             &self,
             scope: &Scope,
@@ -1877,7 +1893,9 @@ mod tests {
     }
 
     async fn store() -> Arc<dyn Storage> {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         // Fully-qualified: `Storage::ensure_schema` chains the FTS5/vector
         // DDL on top of the inherent `SqliteStorage::ensure_schema`'s base
         // tables (see `hylla-storage-sqlite/src/lib.rs`'s trait-impl doc) —
@@ -1893,7 +1911,9 @@ mod tests {
     /// vector DDL renders its column from the configured width, so the reverse
     /// order yields a store no embedding row can land in.
     async fn embedding_store() -> Arc<dyn Storage> {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .configure_embedding_dim(hylla_ingest::testing::dimension())
             .expect("configure width before schema");

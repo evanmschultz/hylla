@@ -207,7 +207,9 @@ mod tests {
     use super::*;
 
     async fn stores() -> (WorkGraph, SettingsDb) {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Work)
+            .await
+            .expect("open");
         let work = WorkGraph::from_storage(Arc::new(storage))
             .await
             .expect("schema");

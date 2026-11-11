@@ -266,6 +266,10 @@ impl StaleOnce {
 
 #[async_trait]
 impl Storage for StaleOnce {
+    fn graph_role(&self) -> hylla_model::GraphRole {
+        self.inner.graph_role()
+    }
+
     async fn ensure_schema(&self) -> Result<(), StorageError> {
         self.inner.ensure_schema().await
     }
@@ -456,6 +460,16 @@ impl Storage for StaleOnce {
     ) -> BoxStream<'_, Result<Node, StorageError>> {
         self.inner.nodes_by_ids_at(scope, ids, at)
     }
+
+    fn node_versions_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.inner.node_versions_by_ids_at(scope, ids, at)
+    }
+
     fn edges_by_ids_at(
         &self,
         scope: &Scope,

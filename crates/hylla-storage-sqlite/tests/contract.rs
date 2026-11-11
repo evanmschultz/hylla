@@ -29,7 +29,7 @@ fn this_binary_runs_on_stock_sqlite_and_no_other_engine() {
     let version: String = conn
         .query_row("SELECT sqlite_version()", [], |row| row.get(0))
         .expect("engine version");
-    assert_eq!(version, "3.53.2");
+    assert_eq!(version, "3.54.1");
     conn.query_row("SELECT libsql_version()", [], |row| row.get::<_, String>(0))
         .expect_err("stock SQLite defines no fork-only function");
 }
@@ -37,7 +37,7 @@ fn this_binary_runs_on_stock_sqlite_and_no_other_engine() {
 #[tokio::test]
 async fn sqlite_storage_passes_the_full_storage_contract_suite() {
     hylla_test_support::storage_contract_suite(|| async {
-        SqliteStorage::open_in_memory()
+        SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
             .await
             .expect("open_in_memory for a fresh contract-suite store")
     })
@@ -55,7 +55,7 @@ async fn sqlite_storage_passes_the_full_storage_contract_suite() {
 #[tokio::test]
 async fn sqlite_storage_passes_the_contract_suite_with_a_configured_vector_dim() {
     hylla_test_support::storage_contract_suite(|| async {
-        let storage = SqliteStorage::open_in_memory()
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
             .await
             .expect("open_in_memory for a configured-dim contract-suite store");
         storage
@@ -70,7 +70,9 @@ async fn sqlite_storage_passes_the_contract_suite_with_a_configured_vector_dim()
 /// `&dyn Storage` shape every real consumer holds, proving the external-fact
 /// OVERRIDE fires through the trait, not just the inherent method.
 async fn port() -> std::sync::Arc<dyn Storage> {
-    let storage = SqliteStorage::open_in_memory().await.expect("open");
+    let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+        .await
+        .expect("open");
     Storage::ensure_schema(&storage)
         .await
         .expect("ensure_schema");

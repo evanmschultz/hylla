@@ -882,6 +882,39 @@ fn stamp_heads(root: &Path, dir: &Path, name: &str) -> Option<Result<Vec<String>
     if !dir.join(name).exists() {
         return None;
     }
+    if let Some(head) = name.strip_suffix(".changed.json") {
+        let receipt = || -> Result<Option<Vec<String>>> {
+            let Some(bytes) = read_present(&dir.join(name))? else {
+                return Ok(None);
+            };
+            let doc: serde_json::Value = serde_json::from_slice(&bytes)?;
+            let object_id = |s: &str| {
+                (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+            };
+            if !object_id(head)
+                || doc["schema"] != 1
+                || doc["command"] != "ci-job changed"
+                || doc["head"].as_str() != Some(head)
+                || !["tree", "base"]
+                    .iter()
+                    .all(|key| doc[*key].as_str().is_some_and(object_id))
+                || !doc["scope"].is_object()
+                || !doc["jobs"].as_array().is_some_and(|jobs| {
+                    jobs.iter()
+                        .all(|job| job.as_str().is_some_and(|s| !s.is_empty()))
+                })
+                || doc["quiet_before"] != true
+                || doc["quiet_after"] != true
+            {
+                bail!("{name}: invalid schema 1 changed-job receipt");
+            }
+            Ok(Some(vec![head.to_owned()]))
+        };
+        return match receipt() {
+            Ok(heads) => heads.map(Ok),
+            Err(e) => Some(Err(format!("{e:#}"))),
+        };
+    }
     let tree = name.strip_suffix(".json").unwrap_or(name);
     Some(match gate_stamp::load(root, tree) {
         Ok(Some(s)) => Ok(s.passes.into_iter().map(|p| p.head).collect()),
@@ -1204,13 +1237,8 @@ fn parts_of(t: Tier) -> Vec<String> {
         | Tier::TauriTest
         | Tier::MobileClippy
         | Tier::MobileTest => RUST,
-        // Lint and the tool suites run Python too; the app tiers build Rust and serve the front end.
-        Tier::Lint
-        | Tier::LocalOnly
-        | Tier::ToolSuites
-        | Tier::RealApp
-        | Tier::E2e
-        | Tier::TreeLeaks => ALL_PARTS,
+        // Lint runs the hook suites' Python too; the app tiers build Rust and serve the front end.
+        Tier::Lint | Tier::RealApp | Tier::E2e | Tier::TreeLeaks => ALL_PARTS,
     };
     parts.iter().map(|p| (*p).to_owned()).collect()
 }
@@ -2740,7 +2768,7 @@ mod tests {
         let e = format!("{:#}", run(root, &args).unwrap_err());
         assert!(e.contains("unexpected argument '--bogus'"), "{e}");
         // Every verb takes the base the gate planned against; accept also the heavy tiers and
-        // the head `land.py pr --gate-run` holds it to.
+        // the head the pull request's proof holds it to.
         for verb in [
             vec!["accept", "--run", "x", "--base", "main"],
             vec![
@@ -2831,7 +2859,7 @@ mod tests {
             assert_eq!(kind_of(t), Kind::Tests, "{}", t.name());
         }
         assert_eq!(kind_of(Tier::Lint), Kind::Command);
-        assert_eq!(kind_of(Tier::ToolSuites), Kind::Command);
+        assert_eq!(kind_of(Tier::TreeLeaks), Kind::Command);
     }
 
     /// Reading the inputs writes nothing into the checkout: a pnpm pinned by `packageManager`
@@ -3097,6 +3125,83 @@ mod tests {
     }
 
     #[test]
+    fn prune_on_a_real_checkout_keeps_live_and_malformed_changed_receipts() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "main"]);
+        let main = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "dead"]);
+        let dead = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "tagged"]);
+        let tagged = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["tag", "-a", "-m", "kept", "kept"]);
+        git(&root, &["reset", "-q", "--hard", &main]);
+        let lane = d.path().join("lane");
+        git(
+            &root,
+            &["worktree", "add", "-q", "--detach", lane.to_str().unwrap()],
+        );
+        git(&lane, &["commit", "-q", "--allow-empty", "-m", "gated"]);
+        let ancestor = git(&lane, &["rev-parse", "HEAD"]);
+        git(&lane, &["commit", "-q", "--allow-empty", "-m", "fix"]);
+        let tip = git(&lane, &["rev-parse", "HEAD"]);
+        let tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+        let stamps = gate_stamp::dir(&root).unwrap();
+        std::fs::create_dir_all(&stamps).unwrap();
+        let receipt = |head: &str| {
+            serde_json::json!({
+                "schema": 1, "command": "ci-job changed", "head": head,
+                "tree": tree, "base": main, "scope": {}, "jobs": ["test"],
+                "quiet_before": true, "quiet_after": true,
+            })
+        };
+        let path = |head: &str| stamps.join(format!("{head}.changed.json"));
+        for head in [&main, &tagged, &ancestor, &tip, &dead] {
+            std::fs::write(path(head), receipt(head).to_string()).unwrap();
+        }
+        let malformed = "a".repeat(40);
+        std::fs::write(path(&malformed), "{").unwrap();
+        let mismatch = "b".repeat(40);
+        std::fs::write(path(&mismatch), receipt(&dead).to_string()).unwrap();
+        let mut invalid = Vec::new();
+        for (i, (key, value)) in [
+            ("schema", serde_json::json!(2)),
+            ("command", serde_json::json!("gate")),
+            ("tree", serde_json::json!("bad")),
+            ("base", serde_json::Value::Null),
+            ("scope", serde_json::Value::Null),
+            ("jobs", serde_json::json!([1])),
+            ("quiet_before", serde_json::json!(false)),
+            ("quiet_after", serde_json::json!(false)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let head = format!("{i:040x}");
+            let mut doc = receipt(&head);
+            doc[key] = value;
+            std::fs::write(path(&head), doc.to_string()).unwrap();
+            invalid.push(head);
+        }
+        let before = names_in(&stamps).unwrap();
+        prune(&root, true).unwrap();
+        assert_eq!(names_in(&stamps).unwrap(), before);
+        prune(&root, false).unwrap();
+        assert!(
+            !path(&dead).exists(),
+            "an unreachable receipt must be pruned"
+        );
+        for head in [&main, &tagged, &ancestor, &tip, &malformed, &mismatch] {
+            assert!(path(head).exists(), "must keep {head}");
+        }
+        for head in invalid {
+            assert!(path(&head).exists(), "must keep malformed receipt {head}");
+        }
+    }
+
+    #[test]
     fn a_lane_commit_main_does_not_hold_is_live_even_when_no_ref_names_it() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().join("repo");
@@ -3217,48 +3322,5 @@ mod tests {
         assert!(same_head("d", &a, Some(&a)).is_ok());
         let e = format!("{:#}", same_head("d", &a, Some(&b)).unwrap_err());
         assert!(e.contains(&a) && e.contains(&b), "{e}");
-    }
-
-    /// `land.py pr --gate-run` lands on this verb with these flags; a rename on one side would
-    /// refuse every fix landing.
-    #[test]
-    fn land_py_accepts_a_chain_by_this_verb() {
-        let root = crate::workspace_root().unwrap();
-        let land = std::fs::read_to_string(root.join(".claude/tools/land.py")).unwrap();
-        assert!(
-            land.contains(r#"GATE_ACCEPT = ["cargo", "xtask", "gate-run", "accept"]"#),
-            "land.py runs another accept command"
-        );
-        for flag in ["\"--run\"", "\"--base\"", "\"--heavy\"", "\"--head\""] {
-            assert!(land.contains(flag), "land.py passes no {flag}");
-        }
-        assert!(
-            land.contains("GATE_RUN_ACCEPT: PASS"),
-            "land.py reads another verdict line"
-        );
-        assert!(
-            USAGE.contains(
-                "accept --run <payload digest> [--base <rev>] [--heavy <tier,...|all>] \
-                 [--head <commit>]"
-            ),
-            "{USAGE}"
-        );
-    }
-
-    /// `land.py` prunes after a reap by this verb; a rename on one side would fail every land.
-    #[test]
-    fn land_py_prunes_by_this_verb() {
-        let root = crate::workspace_root().unwrap();
-        let land = std::fs::read_to_string(root.join(".claude/tools/land.py")).unwrap();
-        assert!(
-            land.contains(r#"GATE_PRUNE = ["cargo", "xtask", "gate-run", "prune"]"#),
-            "land.py runs another prune command"
-        );
-        assert!(USAGE.contains("prune [--dry-run]"), "{USAGE}");
-        let main = std::fs::read_to_string(root.join("xtask/src/main.rs")).unwrap();
-        assert!(
-            main.matches("prune [--dry-run]").count() >= 2,
-            "main.rs's module doc and usage both name the prune verb"
-        );
     }
 }

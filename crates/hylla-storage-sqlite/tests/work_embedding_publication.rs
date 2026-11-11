@@ -21,7 +21,9 @@ fn declaration() -> WorkEmbeddingDeclarationId {
     WorkEmbeddingDeclarationId::parse("a".repeat(64)).unwrap()
 }
 async fn open(path: &std::path::Path) -> SqliteStorage {
-    let store = SqliteStorage::open_local(path).await.unwrap();
+    let store = SqliteStorage::open_local(path, hylla_model::GraphRole::Work, None)
+        .await
+        .unwrap();
     store
         .configure_embedding_dim(std::num::NonZeroU32::new(3).unwrap())
         .unwrap();
@@ -53,13 +55,24 @@ fn node(segment: &str) -> Node {
             ..Default::default()
         },
         version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
-        axes: hylla_test_support::fixtures::fixture_axes(),
+        axes: hylla_model::WorkEditPosition::windows(SnapshotWindow::open(
+            Snapshot::committed(1).unwrap(),
+        ))
+        .unwrap(),
         enrichment: None,
     }
 }
-fn changes(nodes: Vec<Node>) -> ChangeSet {
+fn changes(mut nodes: Vec<Node>) -> ChangeSet<hylla_model::WorkEditPosition> {
+    let edit = nodes
+        .iter()
+        .map(|node| node.version.version_start)
+        .max()
+        .expect("a write clock");
+    for node in &mut nodes {
+        node.axes = hylla_model::WorkEditPosition::windows(node.version).unwrap();
+    }
     ChangeSet {
-        position: hylla_test_support::fixtures::fixture_position(),
+        position: hylla_model::WorkEditPosition { edit },
         scope: Scope::Artifact(scope()),
         nodes,
         edges: vec![],
@@ -68,7 +81,9 @@ fn changes(nodes: Vec<Node>) -> ChangeSet {
 }
 async fn accepted(store: &SqliteStorage) -> (WorkEmbeddingJobFence, String) {
     let nodes = vec![node("first"), node("second")];
-    Storage::apply(store, changes(nodes.clone())).await.unwrap();
+    Storage::apply_work_edit(store, changes(nodes.clone()))
+        .await
+        .unwrap();
     let job = Storage::admit_work_embedding_job(store, &scope(), &declaration())
         .await
         .unwrap();
@@ -263,7 +278,7 @@ async fn same_version_content_reapply_refuses_accepted_fingerprint_without_publi
     let original = node("second");
     let mut changed = original.clone();
     changed.core.content = Some("different bytes at the same snapshot".into());
-    Storage::apply(&store, changes(vec![changed.clone()]))
+    Storage::apply_work_edit(&store, changes(vec![changed.clone()]))
         .await
         .unwrap();
     let current = Storage::get_node(&store, &Scope::Artifact(scope()), &original.core.id)
@@ -297,7 +312,7 @@ async fn content_aba_at_later_snapshot_refuses_accepted_version_without_publicat
     let mut middle = original.clone();
     middle.core.content = Some("intermediate B bytes".into());
     middle.version = SnapshotWindow::open(Snapshot::committed(2).unwrap());
-    Storage::apply(&store, changes(vec![middle.clone()]))
+    Storage::apply_work_edit(&store, changes(vec![middle.clone()]))
         .await
         .unwrap();
     let observed_middle = Storage::get_node(&store, &Scope::Artifact(scope()), &original.core.id)
@@ -313,7 +328,7 @@ async fn content_aba_at_later_snapshot_refuses_accepted_version_without_publicat
     );
     let mut restored = original.clone();
     restored.version = SnapshotWindow::open(Snapshot::committed(3).unwrap());
-    Storage::apply(&store, changes(vec![restored.clone()]))
+    Storage::apply_work_edit(&store, changes(vec![restored.clone()]))
         .await
         .unwrap();
     let current = Storage::get_node(&store, &Scope::Artifact(scope()), &original.core.id)
@@ -403,12 +418,12 @@ async fn edit_or_delete_refuses_entire_batch_and_retry_cannot_publish_later() {
             clock.version = SnapshotWindow::open(Snapshot::committed(2).unwrap());
             let mut eviction = changes(vec![clock]);
             eviction.evict_file_paths.push("second.md".into());
-            Storage::apply(&store, eviction).await.unwrap();
+            Storage::apply_work_edit(&store, eviction).await.unwrap();
         } else {
             let mut changed = node("second");
             changed.core.content = Some("changed target bytes".into());
             changed.version = SnapshotWindow::open(Snapshot::committed(2).unwrap());
-            Storage::apply(&store, changes(vec![changed]))
+            Storage::apply_work_edit(&store, changes(vec![changed]))
                 .await
                 .unwrap();
         }
@@ -437,7 +452,9 @@ async fn missing_vector_capability_leaves_accepted_recoverable_without_partial_p
     let store = open(&path).await;
     let (fence, uuid) = accepted(&store).await;
     drop(store);
-    let unconfigured = SqliteStorage::open_local(&path).await.unwrap();
+    let unconfigured = SqliteStorage::open_local(&path, hylla_model::GraphRole::Work, None)
+        .await
+        .unwrap();
     unconfigured.ensure_work_receipt_schema().await.unwrap();
     assert!(
         Storage::publish_work_embedding_accepted_attempt(

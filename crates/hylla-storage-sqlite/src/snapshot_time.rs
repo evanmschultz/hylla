@@ -14,8 +14,104 @@ use rusqlite::{Connection, OptionalExtension};
 use crate::{SqliteError, SqliteStorage, reads::scope_from_columns, scope_columns};
 
 impl SqliteStorage {
+    /// Date of an ingest count, never an edit snapshot.
+    ///
+    /// ```compile_fail
+    /// use hylla_model::{Scope, Snapshot};
+    /// use hylla_storage_sqlite::SqliteStorage;
+    /// async fn wrong_clock(store: &SqliteStorage, scope: &Scope) {
+    ///     store.ingest_time(scope, Snapshot::new(1)).await.unwrap();
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// Invalid stored times and backend failures are returned unchanged.
+    pub async fn ingest_time(
+        &self,
+        scope: &Scope,
+        ingest_count: hylla_model::IngestCount,
+    ) -> Result<Option<hylla_storage::IngestTime>, SqliteError> {
+        let scope = scope.clone();
+        self.conn
+            .with_read(move |conn| ingest_time_in(conn, &scope, ingest_count))
+            .await
+    }
+
+    /// A graph row's ingest window with its unchanged UUID. Embeddings have
+    /// only an edit window and are not returned by this API.
+    ///
+    /// # Errors
+    /// A missing endpoint date is corruption; backend and time errors propagate.
+    pub async fn ingest_row_window_times(
+        &self,
+        uuid: &str,
+    ) -> Result<Option<hylla_storage::IngestRowWindowTimes>, SqliteError> {
+        let uuid = uuid.to_owned();
+        self.conn
+            .with_read(move |conn| {
+                for (kind, table) in [
+                    (VersionedRowKind::Node, "nodes"),
+                    (VersionedRowKind::Edge, "edges"),
+                ] {
+                    let found = conn
+                        .query_row(
+                            &format!(
+                                "SELECT scope_kind, artifact_id, branch, snapshot_start,
+                     NULLIF(snapshot_end, 9223372036854775807) FROM {table} WHERE uuid=?1"
+                            ),
+                            [uuid.as_str()],
+                            |row| {
+                                Ok((
+                                    row.get::<_, String>(0)?,
+                                    row.get::<_, String>(1)?,
+                                    row.get::<_, String>(2)?,
+                                    row.get::<_, i64>(3)?,
+                                    row.get::<_, Option<i64>>(4)?,
+                                ))
+                            },
+                        )
+                        .optional()?;
+                    if let Some((scope_kind, artifact_id, branch, start, end)) = found {
+                        let scope = scope_from_columns(&scope_kind, &artifact_id, &branch)?;
+                        let date = |value| {
+                            let count =
+                                hylla_model::IngestCount::try_from(value).map_err(|error| {
+                                    SqliteError::CorruptRow(format!(
+                                        "invalid ingest count: {error}"
+                                    ))
+                                })?;
+                            ingest_time_in(conn, &scope, count)?.ok_or_else(|| {
+                                SqliteError::CorruptRow(format!(
+                                    "{kind:?} row {uuid} names undated ingest count {value}"
+                                ))
+                            })
+                        };
+                        let start = date(start)?;
+                        let end = end.map(date).transpose()?;
+                        return Ok(Some(hylla_storage::IngestRowWindowTimes {
+                            kind,
+                            scope,
+                            uuid: uuid.clone(),
+                            start,
+                            end,
+                        }));
+                    }
+                }
+                Ok(None)
+            })
+            .await
+    }
+
     /// When `snapshot` of `scope` was made; `None` when no row of `scope` has
     /// ever named it.
+    ///
+    /// ```compile_fail
+    /// use hylla_model::{IngestCount, Scope};
+    /// use hylla_storage_sqlite::SqliteStorage;
+    /// async fn wrong_clock(store: &SqliteStorage, scope: &Scope) {
+    ///     store.snapshot_time(scope, IngestCount::try_from(1).unwrap()).await.unwrap();
+    /// }
+    /// ```
     ///
     /// # Errors
     /// [`SqliteError::Time`] for a stored time not in the one stored form;
@@ -47,9 +143,9 @@ impl SqliteStorage {
             .with_read(move |conn| {
                 let (scope_kind, artifact_id, branch) = scope_columns(&scope);
                 let mut stmt = conn.prepare(
-                    "SELECT uuid, snapshot_start, NULLIF(snapshot_end, 9223372036854775807) FROM nodes
+                    "SELECT uuid, edit_start, edit_end FROM nodes
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                     ORDER BY snapshot_start",
+                     ORDER BY edit_start",
                 )?;
                 let mut rows = stmt.query((scope_kind, artifact_id, branch, id.as_str()))?;
                 let mut windows = Vec::new();
@@ -85,10 +181,10 @@ impl SqliteStorage {
             .with_read(move |conn| {
                 let (scope_kind, artifact_id, branch) = scope_columns(&scope);
                 let mut stmt = conn.prepare(
-                    "SELECT uuid, snapshot_start, NULLIF(snapshot_end, 9223372036854775807) FROM edges
+                    "SELECT uuid, edit_start, edit_end FROM edges
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                        AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
-                     ORDER BY snapshot_start",
+                     ORDER BY edit_start",
                 )?;
                 let mut rows = stmt.query((
                     scope_kind,
@@ -174,7 +270,7 @@ fn snapshot_columns(table: &str) -> (&'static str, &'static str) {
     if table == "node_embeddings" {
         ("version_start", "version_end")
     } else {
-        ("snapshot_start", "snapshot_end")
+        ("edit_start", "edit_end")
     }
 }
 
@@ -260,6 +356,31 @@ fn dated_window(
     })
 }
 
+fn ingest_time_in(
+    conn: &Connection,
+    scope: &Scope,
+    ingest_count: hylla_model::IngestCount,
+) -> Result<Option<hylla_storage::IngestTime>, SqliteError> {
+    let (scope_kind, artifact_id, branch) = scope_columns(scope);
+    let row = conn
+        .query_row(
+            "SELECT created_at, backfilled FROM ingest_dates
+         WHERE scope_kind=?1 AND artifact_id=?2 AND branch=?3 AND ingest_count=?4",
+            (scope_kind, artifact_id, branch, ingest_count.value()),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .optional()?;
+    row.map(|(created_at, backfilled)| {
+        hylla_sqlite::utc::parse(&created_at)?;
+        Ok(hylla_storage::IngestTime {
+            ingest_count,
+            created_at,
+            backfilled,
+        })
+    })
+    .transpose()
+}
+
 fn snapshot_time_in(
     conn: &Connection,
     scope: &Scope,
@@ -305,7 +426,16 @@ pub(crate) async fn undated_window_ends(storage: &SqliteStorage) -> (Vec<(String
                 if !present {
                     continue;
                 }
-                let (start, end) = snapshot_columns(table);
+                // Enumerate the persisted axes independently of the read API.
+                let axes: &[(&str, &str, &str, &str)] = if table == "node_embeddings" {
+                    &[("version_start", "version_end", "snapshots", "snapshot")]
+                } else {
+                    &[
+                        ("edit_start", "edit_end", "snapshots", "snapshot"),
+                        ("snapshot_start", "snapshot_end", "ingest_dates", "ingest_count"),
+                    ]
+                };
+                for &(start, end, dates, key) in axes {
                 let ends = format!(
                     "SELECT scope_kind, artifact_id, branch, {start} AS s FROM {table}
                      UNION ALL
@@ -317,13 +447,14 @@ pub(crate) async fn undated_window_ends(storage: &SqliteStorage) -> (Vec<(String
                 })?;
                 let mut stmt = conn.prepare(&format!(
                     "SELECT DISTINCT e.s FROM ({ends}) AS e WHERE NOT EXISTS (
-                         SELECT 1 FROM snapshots AS t
+                         SELECT 1 FROM {dates} AS t
                          WHERE t.scope_kind = e.scope_kind AND t.artifact_id = e.artifact_id
-                           AND t.branch = e.branch AND t.snapshot = e.s)"
+                           AND t.branch = e.branch AND t.{key} = e.s)"
                 ))?;
                 let mut rows = stmt.query(())?;
                 while let Some(row) = rows.next()? {
-                    undated.push((table.to_owned(), row.get(0)?));
+                    undated.push((format!("{table}.{start}"), row.get(0)?));
+                }
                 }
             }
             Ok::<_, SqliteError>((undated, read))
@@ -392,7 +523,9 @@ mod tests {
     }
 
     async fn store() -> SqliteStorage {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
     }
@@ -479,6 +612,16 @@ mod tests {
                 assert_eq!(times.scope, scope);
                 assert_eq!(times.start.snapshot.value(), *start);
                 assert_eq!(times.end.as_ref().map(|t| t.snapshot.value()), *end);
+                let ingest = storage
+                    .ingest_row_window_times(uuid)
+                    .await
+                    .expect("read ingest")
+                    .expect("same UUID on the ingest axis");
+                assert_eq!(ingest.uuid, *uuid);
+                assert_eq!(ingest.kind, kind);
+                assert_eq!(ingest.scope, scope);
+                assert_eq!(ingest.start.ingest_count.value(), *start);
+                assert_eq!(ingest.end.as_ref().map(|t| t.ingest_count.value()), *end);
                 if let Some(closed) = &times.end {
                     assert!(times.start.created_at <= closed.created_at);
                 }
@@ -524,6 +667,7 @@ mod tests {
             .axes
             .close(close_position, true)
             .expect("close axes");
+        cs.position = close_position;
         cs.nodes[0].version = SnapshotWindow::open(Snapshot::new(c1))
             .close(Snapshot::new(c3))
             .expect("forward close");
@@ -641,23 +785,334 @@ mod tests {
             .expect("write independent clocks");
         let windows = storage.node_windows(&scope, &id).await.expect("dated rows");
         assert_eq!(windows.len(), 1);
-        assert_eq!(windows[0].start.snapshot.value(), 37);
+        assert_eq!(windows[0].start.snapshot.value(), committed(1));
         assert_eq!(windows[0].end, None);
+        let ingest = storage
+            .ingest_row_window_times(&windows[0].uuid)
+            .await
+            .expect("ingest uuid lookup")
+            .expect("same graph row");
+        assert_eq!(ingest.uuid, windows[0].uuid);
+        assert_eq!(ingest.kind, VersionedRowKind::Node);
+        assert_eq!(ingest.scope, scope);
+        assert_eq!(ingest.start.ingest_count.value(), 37);
+        assert_eq!(ingest.end, None);
         assert_eq!(
             storage
-                .row_window_times(&windows[0].uuid)
+                .ingest_time(&scope, hylla_model::IngestCount::try_from(37).unwrap())
                 .await
-                .expect("uuid lookup"),
-            Some(windows[0].clone())
+                .expect("ingest date"),
+            Some(ingest.start)
         );
+        assert!(
+            storage
+                .snapshot_time(&scope, Snapshot::new(37))
+                .await
+                .expect("no edit at ingest coordinate")
+                .is_none()
+        );
+        assert!(
+            storage
+                .ingest_time(
+                    &scope,
+                    hylla_model::IngestCount::try_from(committed(1)).unwrap()
+                )
+                .await
+                .expect("no ingest at edit coordinate")
+                .is_none()
+        );
+        assert_every_window_is_dated(&storage).await;
+    }
+
+    #[tokio::test]
+    async fn equal_number_clocks_keep_distinct_dates_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clock-dates.db");
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let coordinate = committed(1);
+        storage.apply(pair_at(coordinate)).await.unwrap();
+        let scope = Scope::Artifact(test_artifact());
+        storage
+            .conn
+            .execute_batch(
+                "UPDATE snapshots SET created_at='2001-02-03T04:05:06.007Z',backfilled=1;
+             UPDATE ingest_dates SET created_at='2002-03-04T05:06:07.008Z',backfilled=0;",
+            )
+            .await
+            .unwrap();
+        let edit = storage
+            .snapshot_time(&scope, Snapshot::new(coordinate))
+            .await
+            .unwrap()
+            .unwrap();
+        let ingest = storage
+            .ingest_time(
+                &scope,
+                hylla_model::IngestCount::try_from(coordinate).unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(edit.created_at, ingest.created_at);
+        assert!(edit.backfilled);
+        assert!(!ingest.backfilled);
+        let uuid = version_rows(&storage, "nodes").await[0].0.clone();
+        assert_eq!(
+            storage
+                .row_window_times(&uuid)
+                .await
+                .unwrap()
+                .unwrap()
+                .start,
+            edit
+        );
+        assert_eq!(
+            storage
+                .ingest_row_window_times(&uuid)
+                .await
+                .unwrap()
+                .unwrap()
+                .start,
+            ingest
+        );
+        drop(storage);
+        let reopened = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .unwrap();
+        reopened.ensure_schema().await.unwrap();
+        assert_eq!(
+            reopened
+                .row_window_times(&uuid)
+                .await
+                .unwrap()
+                .unwrap()
+                .start,
+            edit
+        );
+        assert_eq!(
+            reopened
+                .ingest_row_window_times(&uuid)
+                .await
+                .unwrap()
+                .unwrap()
+                .start,
+            ingest
+        );
+        assert_every_window_is_dated(&reopened).await;
+    }
+
+    #[tokio::test]
+    async fn pruning_an_unnamed_working_edit_preserves_equal_number_ingest_date() {
+        let storage = store().await;
+        let coordinate = Snapshot::SCALE + 1;
+        let scope = Scope::Artifact(test_artifact());
+        let artifact = test_artifact();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                for (table, key) in [("snapshots", "snapshot"), ("ingest_dates", "ingest_count")] {
+                    conn.execute(
+                        &format!(
+                            "INSERT INTO {table}
+                    (scope_kind,artifact_id,branch,{key},created_at,backfilled)
+                    VALUES ('artifact',?1,?2,?3,'2001-02-03T04:05:06.007Z',1)"
+                        ),
+                        (
+                            artifact.artifact_id.as_str(),
+                            artifact.branch.as_str(),
+                            coordinate,
+                        ),
+                    )?;
+                }
+                assert_eq!(
+                    forget_unnamed_working_snapshots(
+                        conn,
+                        "artifact",
+                        artifact.artifact_id.as_str(),
+                        artifact.branch.as_str()
+                    )?,
+                    1
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(
+            storage
+                .snapshot_time(&scope, Snapshot::new(coordinate))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let ingest = storage
+            .ingest_time(
+                &scope,
+                hylla_model::IngestCount::try_from(coordinate).unwrap(),
+            )
+            .await
+            .unwrap()
+            .expect("edit prune must not remove an ingest date");
+        assert_eq!(ingest.created_at, "2001-02-03T04:05:06.007Z");
+        assert!(ingest.backfilled);
+    }
+
+    async fn install_old_mixed_trigger(storage: &SqliteStorage) {
+        storage
+            .conn
+            .execute_batch(
+                "DROP TRIGGER nodes_snapshot_ai;
+             CREATE TRIGGER nodes_snapshot_ai AFTER INSERT ON nodes BEGIN
+                 INSERT OR IGNORE INTO snapshots(scope_kind,artifact_id,branch,snapshot,created_at)
+                 VALUES(NEW.scope_kind,NEW.artifact_id,NEW.branch,NEW.snapshot_start,
+                     '2001-02-03T04:05:06.007Z');
+             END;",
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn temporal_schema_bytes(storage: &SqliteStorage) -> Vec<(String, String)> {
+        storage
+            .conn
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT name,sql FROM sqlite_master
+                WHERE sql IS NOT NULL ORDER BY type,name",
+                )?;
+                Ok(stmt
+                    .query_map((), |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()?)
+            })
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn populated_mixed_trigger_schema_refuses_before_mutation() {
+        let storage = store().await;
+        storage.apply(pair_at(committed(1))).await.unwrap();
+        install_old_mixed_trigger(&storage).await;
+        let before = temporal_schema_bytes(&storage).await;
+        let scope = Scope::Artifact(test_artifact());
+        let edit = storage
+            .snapshot_time(&scope, Snapshot::new(committed(1)))
+            .await
+            .unwrap();
+        let ingest = storage
+            .ingest_time(
+                &scope,
+                hylla_model::IngestCount::try_from(committed(1)).unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            storage.ensure_schema().await,
+            Err(SqliteError::IncompatibleTemporalSchema { .. })
+        ));
+        assert_eq!(temporal_schema_bytes(&storage).await, before);
+        assert_eq!(
+            storage
+                .snapshot_time(&scope, Snapshot::new(committed(1)))
+                .await
+                .unwrap(),
+            edit
+        );
+        assert_eq!(
+            storage
+                .ingest_time(
+                    &scope,
+                    hylla_model::IngestCount::try_from(committed(1)).unwrap()
+                )
+                .await
+                .unwrap(),
+            ingest
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_mixed_trigger_schema_is_replaced_and_dates_both_clocks() {
+        let storage = store().await;
+        install_old_mixed_trigger(&storage).await;
+        storage
+            .ensure_schema()
+            .await
+            .expect("no old dates require provenance repair");
+        let schema = temporal_schema_bytes(&storage).await;
+        let sql = &schema
+            .iter()
+            .find(|(name, _)| name == "nodes_snapshot_ai")
+            .unwrap()
+            .1;
+        assert!(sql.contains("NEW.edit_start"), "{sql}");
+        assert!(!sql.contains("NEW.snapshot_start"), "{sql}");
+        let mut changes = pair_at(committed(1));
+        changes.position = hylla_test_support::fixtures::fixture_position();
+        let axes = hylla_model::AxisWindows::open(changes.position).unwrap();
+        for node in &mut changes.nodes {
+            node.axes = axes;
+        }
+        for edge in &mut changes.edges {
+            edge.axes = axes;
+        }
+        storage.apply(changes).await.unwrap();
+        let scope = Scope::Artifact(test_artifact());
         assert!(
             storage
                 .snapshot_time(&scope, Snapshot::new(committed(1)))
                 .await
-                .expect("edit clock is not an ingest count")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            storage
+                .snapshot_time(&scope, Snapshot::new(37))
+                .await
+                .unwrap()
                 .is_none()
         );
+        assert!(
+            storage
+                .ingest_time(&scope, hylla_model::IngestCount::try_from(37).unwrap())
+                .await
+                .unwrap()
+                .is_some()
+        );
         assert_every_window_is_dated(&storage).await;
+    }
+
+    #[tokio::test]
+    async fn an_ingest_window_with_an_undated_count_fails_loud() {
+        let storage = store().await;
+        storage.apply(pair_at(committed(1))).await.unwrap();
+        let uuid = version_rows(&storage, "nodes").await[0].0.clone();
+        assert!(
+            storage
+                .ingest_row_window_times(&uuid)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        storage
+            .conn
+            .execute("DELETE FROM ingest_dates", ())
+            .await
+            .unwrap();
+        assert!(matches!(
+            storage.ingest_row_window_times(&uuid).await,
+            Err(SqliteError::CorruptRow(_))
+        ));
+        assert!(storage.row_window_times(&uuid).await.unwrap().is_some());
+        let (missing, read) = undated_window_ends(&storage).await;
+        assert!(read > 0);
+        assert!(!missing.is_empty());
+        assert!(
+            missing
+                .iter()
+                .all(|(axis, _)| axis.ends_with(".snapshot_start"))
+        );
     }
 
     #[tokio::test]

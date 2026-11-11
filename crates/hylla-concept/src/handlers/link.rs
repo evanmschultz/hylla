@@ -320,6 +320,7 @@ async fn lookup_existing_edge(
         from: Some(from.clone()),
         to: Some(to.clone()),
         snapshot: None,
+        axes: None,
     });
     match stream.next().await {
         Some(Ok(edge)) => Ok(Some(edge)),

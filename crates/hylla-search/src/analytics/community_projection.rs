@@ -591,7 +591,9 @@ mod tests {
     /// stays open, and the `a -> c` containment row closes while both
     /// endpoints stay open. Band 3: `late` is minted.
     async fn fixture() -> Fixture {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
 
         let main = main_ref();

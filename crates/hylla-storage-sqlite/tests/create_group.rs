@@ -184,7 +184,21 @@ fn edge_rows_from(path: &std::path::Path, segment: &str) -> i64 {
 }
 
 async fn opened(path: &std::path::Path) -> SqliteStorage {
-    let storage = SqliteStorage::open_local(path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(
+        path,
+        hylla_model::GraphRole::Corpus,
+        Some(
+            WriteContention::new(
+                Duration::from_millis(5_000),
+                NonZeroU32::new(8).expect("attempts"),
+                Duration::from_millis(5),
+                Duration::from_millis(200),
+            )
+            .expect("policy"),
+        ),
+    )
+    .await
+    .expect("open_local");
     storage
         .configure_write_contention(
             WriteContention::new(

@@ -346,7 +346,9 @@ mod tests {
     }
 
     async fn server(socket: Option<&std::path::Path>) -> HyllaServer {
-        let storage = SqliteStorage::open_in_memory().await.expect("open storage");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open storage");
         storage.ensure_schema().await.expect("ensure_schema");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
         match socket {

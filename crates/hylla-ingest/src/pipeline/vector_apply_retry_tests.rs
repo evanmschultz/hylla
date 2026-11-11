@@ -68,7 +68,9 @@ fn content_derived_embedder() -> ContentDerivedEmbedder {
 }
 
 async fn store(dimension: NonZeroU32) -> SqliteStorage {
-    let storage = SqliteStorage::open_in_memory().await.expect("open SQLite");
+    let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+        .await
+        .expect("open SQLite");
     storage
         .configure_embedding_dim(dimension)
         .expect("configure embedding dimension before schema");

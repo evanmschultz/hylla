@@ -306,6 +306,10 @@ impl Conn {
         self.read_seam().operation_timing()
     }
 
+    pub(crate) fn write_timing(&self) -> hylla_sqlite::OperationTimingSnapshot {
+        self.seam.operation_timing()
+    }
+
     /// Cumulative observations at this handle's read and write retry boundaries.
     pub(crate) fn lock_retry_snapshot(&self) -> RetrySnapshot {
         self.retry_counters.snapshot()
@@ -676,7 +680,7 @@ mod tests {
             .with_conn(|conn| text(conn, "SELECT sqlite_version()"))
             .await
             .unwrap();
-        assert_eq!(version, "3.53.2");
+        assert_eq!(version, "3.54.1");
 
         let err = store
             .with_conn(|conn| text(conn, "SELECT libsql_version()"))

@@ -17,9 +17,10 @@ use crate::work_board::{
 };
 
 async fn work_on_disk(dir: &std::path::Path) -> WorkGraph {
-    let storage = SqliteStorage::open_local(dir.join("work.db"))
-        .await
-        .expect("work.db");
+    let storage =
+        SqliteStorage::open_local(dir.join("work.db"), hylla_model::GraphRole::Work, None)
+            .await
+            .expect("work.db");
     WorkGraph::from_storage(std::sync::Arc::new(storage))
         .await
         .expect("schema")

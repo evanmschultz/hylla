@@ -9,13 +9,13 @@
 
 use std::collections::BTreeSet;
 
-use hylla_model::NodeId;
+use hylla_model::{NodeId, Snapshot};
 use hylla_storage::StorageError;
 
 use crate::board::BoardColumns;
 use crate::head::WorkHead;
 use crate::settings_request::DecisionsAhead;
-use crate::{WorkEdgeKind, WorkError, WorkNodeKind};
+use crate::{WorkEdgeKind, WorkError, WorkGraph, WorkNodeKind};
 
 /// Who reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +33,13 @@ pub enum Place<'a> {
     /// its thread, or a file attached to either.
     Card {
         /// The card's column, as the read sees it.
+        column: Option<&'a str>,
+    },
+    /// On a card no longer on the board, which last stood in `column`. Its key
+    /// still names it, and only a column declared now can say what that column
+    /// is: a name since removed may have been private.
+    GoneCard {
+        /// The column of the card's last stored version.
         column: Option<&'a str>,
     },
     /// A person or agent, by board identity.
@@ -63,14 +70,21 @@ pub enum Subject<'a> {
 pub struct Sight {
     reader: Reader,
     private: BTreeSet<String>,
+    /// Every column the board declares, when this sight was read from them.
+    declared: Option<BTreeSet<String>>,
 }
 
 impl Sight {
     /// What `reader` sees, given the columns whose cards are the person's
-    /// alone.
+    /// alone, and with no list of the board's columns to go by: so a gone card is
+    /// judged by these names alone, with no way to tell a column since removed.
     #[must_use]
     pub fn new(reader: Reader, private: BTreeSet<String>) -> Self {
-        Self { reader, private }
+        Self {
+            reader,
+            private,
+            declared: None,
+        }
     }
 
     /// What the board's person sees, for a read that is theirs. The person
@@ -83,7 +97,11 @@ impl Sight {
     /// What `reader` sees on a board declaring `columns`.
     #[must_use]
     pub fn of(reader: Reader, columns: &BoardColumns) -> Self {
-        Self::new(reader, columns.private())
+        Self {
+            reader,
+            private: columns.private(),
+            declared: Some(columns.list().iter().map(|c| c.name.clone()).collect()),
+        }
     }
 
     /// What every reader of text written on a card in `column` sees: the
@@ -115,13 +133,18 @@ impl Sight {
             (Reader::Agent, Place::Card { column }) => {
                 !column.is_some_and(|c| self.private.contains(c))
             }
+            (Reader::Agent, Place::GoneCard { column }) => column.is_some_and(|c| {
+                !self.private.contains(c)
+                    && self.declared.as_ref().is_none_or(|all| all.contains(c))
+            }),
         }
     }
 
     /// Whether the reader sees `subject` in `head`, its card's column as
     /// `ahead`'s pending decisions leave it. Only where the target lives is
-    /// read: its card and that card's column. A card no longer on the board
-    /// holds nothing private.
+    /// read: its card and that card's column. A card no longer on the board has
+    /// no column to read here; the queue, which names ids, does not trust this
+    /// answer for one.
     ///
     /// # Errors
     /// A malformed row, or an edge of a kind the work graph does not write.
@@ -152,6 +175,48 @@ impl Sight {
         };
         Ok(self.sees_place(Place::Card {
             column: column.as_deref(),
+        }))
+    }
+
+    /// Whether the reader sees the stored node `id` at the pin `at`, its card's
+    /// column as `ahead`'s pending decisions leave it. This asks the store for
+    /// the one card that matters, so a write route checks an id it was given
+    /// without reading the board. A person's draft has no card to read: it is
+    /// theirs alone wherever it was written for. A column's order row hangs on no
+    /// card either, and its id names its column, so a private column's row is as
+    /// private as the cards it lists.
+    ///
+    /// Named limit: any other row on no card (a notice, a run, a branch, a column's
+    /// own row, a public column's order row) counts as seen, so a route naming one
+    /// says it exists and what kind it is. Such a row is no one's card.
+    ///
+    /// # Errors
+    /// A malformed card row, or storage failure.
+    pub async fn sees_stored(
+        &self,
+        work: &WorkGraph,
+        ahead: &DecisionsAhead,
+        id: &NodeId,
+        at: Snapshot,
+    ) -> Result<bool, WorkError> {
+        if WorkNodeKind::of_id(id) == Some(WorkNodeKind::Draft) {
+            return Ok(self.reader == Reader::Person);
+        }
+        if WorkNodeKind::of_id(id) == Some(WorkNodeKind::Order) {
+            let column = self.private.iter().find(|column| {
+                work.id_for(WorkNodeKind::Order, &crate::order_key(column))
+                    .is_ok_and(|order| order == *id)
+            });
+            return Ok(self.sees_place(Place::Card {
+                column: column.map(String::as_str),
+            }));
+        }
+        let Some(card) = work.holding_card_at(id, at).await? else {
+            return Ok(self.sees_place(Place::Card { column: None }));
+        };
+        let column = work.card_at(&card, at).await?.and_then(|row| row.column);
+        Ok(self.sees_place(Place::Card {
+            column: ahead.column_of(&card, column.as_deref()),
         }))
     }
 }

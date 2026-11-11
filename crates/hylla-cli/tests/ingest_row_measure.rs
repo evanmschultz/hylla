@@ -76,7 +76,7 @@ async fn open_window_rows_by_file_type() {
     let branch = input("HYLLA_MEASURE_BRANCH");
     let expected_nodes: u64 = input("HYLLA_MEASURE_EXPECT_NODES").parse().unwrap();
     let expected_edges: u64 = input("HYLLA_MEASURE_EXPECT_EDGES").parse().unwrap();
-    let store = SqliteStorage::open_read_only(&database)
+    let store = SqliteStorage::open_read_only(&database, hylla_model::GraphRole::Corpus)
         .await
         .expect("open existing corpus read-only");
     let scope = Scope::Artifact(ArtifactRef::new(&artifact, &branch).expect("artifact ref"));

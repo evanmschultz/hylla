@@ -41,9 +41,9 @@ use hylla_gdd::reingest::reingest_intersection_working_set;
 use hylla_gdd::resolve::InMemoryLocatorResolver;
 use hylla_gdd::{AppliedEdit, CoordinatorError, EditResult, Lang, ReingestError, Residue};
 use hylla_model::{
-    ArtifactRef, ConfidenceTier, Edge, EdgeError, EdgeFamily, EdgeQuery, HashHex, Locator, Node,
-    NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
-    Validate,
+    ArtifactRef, AxisWindows, ConfidenceTier, Edge, EdgeError, EdgeFamily, EdgeQuery, HashHex,
+    IngestPosition, Locator, Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot,
+    SnapshotPredicate, SnapshotWindow, Validate,
 };
 use hylla_settings::{TrustBinding, TrustDecision};
 use hylla_storage::{
@@ -503,9 +503,8 @@ async fn cleanup_orphaned_reserves(
 /// legitimate rival session on that band (band poisoning). This guard clears the
 /// pin unless the write LANDED, closing the asymmetry.
 ///
-/// INERT (`pin: None`) when this call did NOT newly bind — a `Matched`
-/// continuation (the original binder owns clearing, and its landed rows still
-/// need the pin), an UNBOUND serve, or NO trust store. Only a `Bound` first
+/// INERT (`pin: None`) for a `Matched` continuation, whose landed rows still
+/// need the pin, or for NO trust store. Unbound owners also bind. Only a `Bound` first
 /// write arms it: a rival that hits [`SessionBind::Conflict`](hylla_settings::SessionBind::Conflict) never constructs an
 /// armed guard, so it can NEVER clear the victim's pin.
 struct SessionPinGuard {
@@ -516,16 +515,21 @@ struct SessionPinGuard {
     /// erase a same-identity successor's live pin (which re-stamped a fresh
     /// generation via [`SettingsDb::gdd_session_bind_or_check`](hylla_settings::SettingsDb::gdd_session_bind_or_check)'s atomic claim).
     pin: Option<(crate::TrustGate, ArtifactRef, i64, i64)>,
+    /// Exact durable base returned by the atomic ownership claim.
+    base: Option<Snapshot>,
 }
 
 impl SessionPinGuard {
-    /// A no-op guard: this call did not newly bind (continuation / unbound / no
-    /// trust), so there is no first-write pin to release. A `Matched` continuation
+    /// A no-op guard: this call did not newly bind (continuation / no trust),
+    /// so there is no first-write pin to release. A `Matched` continuation
     /// is INERT here: its atomic generation re-stamp already superseded any earlier
     /// binder's captured generation (that is the protective action), and its own
     /// failure must NOT clear a pin whose ORIGINAL binder may hold landed rows.
     fn inert() -> Self {
-        Self { pin: None }
+        Self {
+            pin: None,
+            base: None,
+        }
     }
 
     /// Arms the guard: THIS call bound `(artifact, band)`'s session pin at
@@ -534,7 +538,13 @@ impl SessionPinGuard {
     fn bound(gate: crate::TrustGate, artifact: ArtifactRef, band: i64, generation: i64) -> Self {
         Self {
             pin: Some((gate, artifact, band, generation)),
+            base: None,
         }
+    }
+
+    fn with_base(mut self, base: Snapshot) -> Self {
+        self.base = Some(base);
+        self
     }
 
     /// Terminal settle (DETERMINISTIC, mirrors [`HyllaServer::settle_reservations`]'s
@@ -1070,6 +1080,19 @@ pub(crate) enum GddToolError {
         ps = .0.presented_session, psh = .0.presented_shadow
     )]
     SessionIdentityMismatch(Box<SessionIdentityMismatch>),
+    /// A session must never guess or replace its committed base.
+    #[error(
+        "GDD session has no proven exact committed base; run the next full ingest or commit before starting a new session"
+    )]
+    MissingSessionBase,
+    /// An explicit base change cannot overwrite the durable pin.
+    #[error(
+        "GDD session base conflict: pinned {base:?}, requested {requested:?}; finish with commit or abandon before starting a new session"
+    )]
+    SessionBaseConflict { base: Snapshot, requested: Snapshot },
+    /// Adoption is conditional on the owner observed before the claim.
+    #[error("GDD session owner changed during resume; read the session again and retry resume")]
+    StaleSessionAdoption,
     /// CRASH-RECOVERY SESSION gate (HYLLA.md universal crash-recovery): the FIRST
     /// mutating edit this freshly-booted process issued against `artifact`@`branch`
     /// found a PRE-EXISTING working band it never opened THIS lifetime — the
@@ -1302,6 +1325,18 @@ impl From<GddToolError> for rmcp::ErrorData {
                 e.to_string(),
                 Some(serde_json::json!({ "hylla_error": "env_path_refused" })),
             ),
+            e @ GddToolError::MissingSessionBase => rmcp::ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({ "hylla_error": "gdd_session_missing_base" })),
+            ),
+            e @ GddToolError::SessionBaseConflict { .. } => rmcp::ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({ "hylla_error": "gdd_session_base_conflict" })),
+            ),
+            e @ GddToolError::StaleSessionAdoption => rmcp::ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({ "hylla_error": "gdd_session_adoption_stale" })),
+            ),
             // D7/D8 caller-fault (a rival session's write) → `invalid_params` with a
             // stable machine tag, mirroring the trust-binding-mismatch contract.
             e @ GddToolError::SessionIdentityMismatch(_) => rmcp::ErrorData::invalid_params(
@@ -1463,7 +1498,8 @@ impl GraphEditLeg {
 /// Wire params for `hylla_graph_edit`.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct GraphEditParams {
-    /// The artifact the edit targets.
+    /// The artifact the edit targets. New working rows require a proven exact
+    /// committed base; if absent, run the next full ingest or commit first.
     pub artifact_id: String,
     /// The artifact's branch.
     pub branch: String,
@@ -1655,44 +1691,10 @@ pub struct GraphEditEdgeOutput {
     pub snapshot: i64,
 }
 
-/// Publication coordinates must be resolved by the caller, not inferred from
-/// the edit band or a hash's spelling.
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum GddReleaseScheme {
-    SemverBitpack,
-    ReleaseDraft,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct GddPublicationPosition {
-    pub release_value: i64,
-    pub release_scheme: GddReleaseScheme,
-    pub draft: bool,
-    pub git_ordinal: Option<i64>,
-    pub ingest_count: i64,
-}
-
-impl GddPublicationPosition {
-    fn resolve(&self) -> Result<hylla_model::IngestPosition, hylla_model::TemporalError> {
-        let position = hylla_model::IngestPosition {
-            release: hylla_model::ReleasePosition {
-                scheme: match self.release_scheme {
-                    GddReleaseScheme::ReleaseDraft => hylla_model::ReleaseAxisScheme::ReleaseDraft,
-                    GddReleaseScheme::SemverBitpack => {
-                        hylla_model::ReleaseAxisScheme::SemverBitpack
-                    }
-                },
-                value: self.release_value,
-                draft: self.draft,
-            },
-            git: self.git_ordinal,
-            snapshot: hylla_model::IngestCount::try_from(self.ingest_count)?,
-        };
-        position.validate()?;
-        Ok(position)
-    }
-}
+/// Caller-resolved publication clocks; gitless scopes must explicitly supply null.
+pub use super::publication_position::{
+    PublicationPosition as GddPublicationPosition, ReleaseScheme as GddReleaseScheme,
+};
 
 /// Wire params for `hylla_gdd_commit` (D5b): the GDD-session commit + promote.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1718,7 +1720,8 @@ pub struct GddCommitParams {
 /// band. NO repo/trust-path arg — resume touches no disk, only session state.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct GddResumeParams {
-    /// The artifact whose stranded working band is being resumed.
+    /// The artifact whose stranded working band is being resumed. Resume retains
+    /// its durable exact committed base; it never clears or reconstructs it.
     pub artifact_id: String,
     /// The artifact's branch.
     pub branch: String,
@@ -1741,9 +1744,8 @@ pub struct GddResumeOutput {
     pub next_seq: i64,
     /// Working rows inherited (nodes + edges, open edits + closed residue).
     pub rows: u64,
-    /// TRUE iff the crashed session's persistent identity pin was found and
-    /// cleared (so the next edit re-binds fresh) — `false` on an UNBOUND serve
-    /// (no trust store / nothing pinned), where only the in-process adopt applies.
+    /// Always false: resume preserves the durable exact base and adopts its
+    /// captured owner generation atomically. Commit and abandon clear the pin.
     pub registry_cleared: bool,
 }
 
@@ -2035,7 +2037,7 @@ impl HyllaServer {
     /// promoting the whole band (pre-crash + resumed) at the next commit.
     #[tool(
         name = "hylla_gdd_resume",
-        description = "Resumes a crashed GDD edit session: adopts the artifact's stranded working band (from a prior process that died mid-session) so editing continues where it left off — the next edit lands at max_seq+1 and hylla_gdd_commit later promotes the whole band. The RESUME remedy for a stale_working_band refusal (the other is hylla_gdd_abandon). Fails loud (no_working_band) if there is nothing to resume."
+        description = "Resumes a crashed GDD edit session: atomically adopts its owner generation and preserves its durable exact committed base, without clearing or rebinding. The next continuation edit lands at max_seq+1 and hylla_gdd_commit later promotes the whole band. Rival identities are refused, including bound versus unbound callers. Missing base refuses before file mutation: run the next full ingest or commit. The RESUME remedy for stale_working_band (the other is hylla_gdd_abandon). Fails loud (no_working_band) if there is nothing to resume."
     )]
     async fn hylla_gdd_resume_tool(
         &self,
@@ -2100,44 +2102,88 @@ impl HyllaServer {
     /// by a DIFFERENT identity is a fail-loud
     /// [`GddToolError::SessionIdentityMismatch`], never a silent adoption.
     ///
-    /// Skipped (registry no-op, authority still enforced) when: the serve is
-    /// UNBOUND (`identity == None` — manual/dev single-process serving pins no
-    /// session), the bound identity is HOLLOW (already refused upstream by
-    /// `enforce_write_authority` before reaching here), or NO trust store is wired
-    /// (`self.trust() == None` — GDD legs already fail CLOSED at `trust_gate`, so
-    /// the registry has no handle and nothing structurally proceeds anyway). The
-    /// band is derived from the artifact's committed head (single-sourced with
-    /// [`Self::artifact_head_band`], `max(_, 1)` — the same band a session's
-    /// working writes target).
+    /// Unbound callers use the same NULL-safe ownership checks as bound callers.
+    /// The first claim pins the artifact's exact committed head. Continuations
+    /// retain that durable base. No trust store means no registry handle; the
+    /// path and base gates still refuse before mutation.
     async fn enforce_write_session(
         &self,
         artifact: &ArtifactRef,
     ) -> Result<SessionPinGuard, GddToolError> {
-        let Some(identity) = self.enforce_write_binding(artifact)? else {
-            return Ok(SessionPinGuard::inert());
-        };
+        let identity = self
+            .enforce_write_binding(artifact)?
+            .unwrap_or(ShadowSessionIdentity {
+                session_id: None,
+                shadow_id: None,
+            });
         let Some(gate) = self.trust() else {
-            return Ok(SessionPinGuard::inert());
+            return Err(GddToolError::ArtifactRootStoreUnavailable {
+                artifact: format!("{}@{}", artifact.artifact_id, artifact.branch),
+            });
         };
-        let band = self.artifact_head_band(artifact).await?.max(1);
+        let head = match self.storage().get_artifact(artifact).await {
+            Ok(meta) => meta.latest_version,
+            Err(StorageError::ArtifactNotFound(_)) => return Err(GddToolError::MissingSessionBase),
+            Err(error) => return Err(error.into()),
+        };
+        let band = head.band().max(1);
+        // Continuations use the durable exact base, never a reconstruction from
+        // the working band or the latest full-ingest producer state.
+        let base = match gate.session_get(artifact, band).await? {
+            Some(owner) => {
+                if owner.session_id != identity.session_id || owner.shadow_id != identity.shadow_id
+                {
+                    return Err(GddToolError::SessionIdentityMismatch(Box::new(
+                        SessionIdentityMismatch {
+                            artifact: artifact.artifact_id.to_string(),
+                            branch: artifact.branch.to_string(),
+                            band,
+                            bound_session: owner.session_id,
+                            bound_shadow: owner.shadow_id,
+                            presented_session: identity.session_id,
+                            presented_shadow: identity.shadow_id,
+                        },
+                    )));
+                }
+                owner.base.ok_or(GddToolError::MissingSessionBase)?
+            }
+            None => {
+                if self.storage().working_band_state(artifact).await?.is_some() {
+                    return Err(GddToolError::MissingSessionBase);
+                }
+                head
+            }
+        };
+        // Refuse unproven publication data before even installing a new pin.
+        self.session_base_position(artifact, &SessionPinGuard::inert().with_base(base))
+            .await?;
         match gate
-            .session_bind_or_check(artifact, band, &identity)
+            .session_bind_or_check(artifact, band, &identity, base)
             .await?
         {
             // FIRST write for this band: arm the release-on-failure guard at the
             // freshly-claimed generation so a subsequent refuse/fail clears the pin
             // GENERATION-CONDITIONED (band-poisoning close, finding 3 ABA-safe).
-            hylla_settings::SessionBind::Bound { generation } => Ok(SessionPinGuard::bound(
-                gate.clone(),
-                artifact.clone(),
-                band,
-                generation,
-            )),
+            hylla_settings::SessionBind::Bound { generation, base } => {
+                Ok(
+                    SessionPinGuard::bound(gate.clone(), artifact.clone(), band, generation)
+                        .with_base(base),
+                )
+            }
             // Continuation: the atomic generation re-stamp already invalidated any
             // earlier binder's stale clear (the protective action); the original
             // binder owns the pin (its landed rows still need it), so this call
             // clears NOTHING on failure — inert.
-            hylla_settings::SessionBind::Matched { .. } => Ok(SessionPinGuard::inert()),
+            hylla_settings::SessionBind::Matched { base, .. } => {
+                Ok(SessionPinGuard::inert().with_base(base))
+            }
+            hylla_settings::SessionBind::MissingBase => Err(GddToolError::MissingSessionBase),
+            hylla_settings::SessionBind::BaseConflict { base: pinned } => {
+                Err(GddToolError::SessionBaseConflict {
+                    base: pinned,
+                    requested: base,
+                })
+            }
             hylla_settings::SessionBind::Conflict {
                 session_id,
                 shadow_id,
@@ -2153,6 +2199,62 @@ impl HyllaServer {
                 },
             ))),
         }
+    }
+
+    /// Reads and terminal remedies need identity protection, but do not mint
+    /// rows. They remain available to resolve a legacy session with no base.
+    async fn enforce_resolution_session(
+        &self,
+        artifact: &ArtifactRef,
+    ) -> Result<SessionPinGuard, GddToolError> {
+        let identity = self
+            .enforce_write_binding(artifact)?
+            .unwrap_or(ShadowSessionIdentity {
+                session_id: None,
+                shadow_id: None,
+            });
+        if let Some(gate) = self.trust() {
+            let band = self.artifact_head_band(artifact).await?.max(1);
+            if let Some(owner) = gate.session_get(artifact, band).await?
+                && (owner.session_id != identity.session_id
+                    || owner.shadow_id != identity.shadow_id)
+            {
+                return Err(GddToolError::SessionIdentityMismatch(Box::new(
+                    SessionIdentityMismatch {
+                        artifact: artifact.artifact_id.to_string(),
+                        branch: artifact.branch.to_string(),
+                        band,
+                        bound_session: owner.session_id,
+                        bound_shadow: owner.shadow_id,
+                        presented_session: identity.session_id,
+                        presented_shadow: identity.shadow_id,
+                    },
+                )));
+            }
+        }
+        Ok(SessionPinGuard::inert())
+    }
+
+    /// Resolve the publication record for the captured exact base before a
+    /// file-first leg can mutate disk. Row axes are not publication evidence.
+    async fn session_base_position(
+        &self,
+        artifact: &ArtifactRef,
+        pin: &SessionPinGuard,
+    ) -> Result<IngestPosition, GddToolError> {
+        let base = pin.base.ok_or(GddToolError::MissingSessionBase)?;
+        let position = self
+            .storage()
+            .committed_head_position(artifact, base)
+            .await
+            .map_err(|error| match error {
+                StorageError::IngestPosition(
+                    hylla_storage::IngestPositionError::MissingCommittedHead { .. },
+                ) => GddToolError::MissingSessionBase,
+                other => other.into(),
+            })?;
+        AxisWindows::open(position)?;
+        Ok(position)
     }
 
     /// Trust anchor for a GDD leg whose node carries NO locator (PDF/EPUB page,
@@ -2396,10 +2498,8 @@ impl HyllaServer {
     /// [`GddToolError::StaleWorkingBand`] (HYLLA.md universal crash-recovery,
     /// resume|abandon). Reads the band state (fail-loud
     /// [`GddToolError::NoWorkingBand`] if none — nothing to resume), then:
-    /// - CLEARS the persistent session-identity pin (if a trust store is wired) so
-    ///   this process's next edit RE-BINDS the band fresh via
-    ///   [`Self::enforce_write_session`] instead of hitting the crashed session's
-    ///   stale identity (`SessionIdentityMismatch`) — the BOUND-serve half;
+    /// - Adopts the captured durable owner generation atomically, retaining its
+    ///   exact committed base. A missing base refuses without backfilling it;
     /// - ADOPTS the band in-process (the [`gdd_adopted_bands`] set) so
     ///   [`Self::guard_fresh_or_adopted_band`] lets the next edit through — the
     ///   UNBOUND + bound half.
@@ -2415,18 +2515,9 @@ impl HyllaServer {
     /// Doubly gated (sol F4, DL-84 S2): authority scope
     /// ([`Self::enforce_write_binding`], pre-read) so a bound spawn resumes ONLY
     /// its pinned artifact/branch, THEN the per-band session-identity registry
-    /// ([`Self::enforce_write_session`]) so a RIVAL BOUND identity cannot
-    /// clear/hijack a LIVE bound session's pin under the guise of crash recovery — a
-    /// divergent live identity is a fail-loud `SessionIdentityMismatch`, mirroring
-    /// [`Self::run_gdd_abandon`]. SCOPE (finding, honest): this second gate protects
-    /// only BOUND-vs-BOUND — an UNBOUND serve ([`Self::enforce_write_session`]
-    /// returns [`SessionPinGuard::inert`], no identity to compare) still clears a
-    /// pin a rival BOUND serve holds. That is the cross-process leg (two
-    /// independently spawned serves on one settings.db), which this in-process
-    /// gate does not cover; a MVP single-serve-per-agent deployment (HYLLA.md
-    /// §14.1) never runs a bound and unbound serve on one band concurrently.
-    /// Tracked: DEFERRED.md band-mutating-remedy cross-process gate. Takes NO
-    /// file/trust-path arg — resume touches no disk, only session state.
+    /// so a rival identity cannot hijack a live session's pin. Unbound identity
+    /// uses the same NULL-safe comparison. The captured generation protects the
+    /// adoption against an intervening claim. Resume touches no disk.
     ///
     /// [`gdd_adopted_bands`]: crate::HyllaServer::gdd_adopted_bands
     async fn run_gdd_resume(
@@ -2438,13 +2529,8 @@ impl HyllaServer {
         // artifact/branch, before ANY read.
         self.enforce_write_binding(&artifact)?;
 
-        // F5: resume is a BAND-MUTATING remedy (it clears the session pin + adopts
-        // the band), so it MUST hold the EXCLUSIVE write guard for its whole body —
-        // exactly as `run_gdd_commit`/`run_gdd_abandon` do. Without it, a concurrent
-        // commit/abandon could change the band BETWEEN the `working_band_state` read
-        // and the `session_clear` below, clearing a pin that no longer protects the
-        // band the read saw (leaving a live band registry-unprotected for a rival
-        // rebind). The exclusive guard drains + excludes concurrent edits too.
+        // Keep band inspection and adoption under the same exclusive guard as
+        // commit and abandon. The settings claim also compares its generation.
         let _exclusive_guard = self.gdd_exclusive_guard(&artifact).await;
 
         let state = self
@@ -2464,8 +2550,7 @@ impl HyllaServer {
         // artifact), adopting `state.band` would misreport `next_seq`, self-refuse on
         // the SECOND edit (the guard then probes `head_band`), AND orphan the
         // band-`state.band` rows below head. Fail LOUD to abandon (the single
-        // coherent remedy) rather than silently misreport — NO SILENT CAPS. Computed
-        // ONCE here and reused for `session_clear` below (`head_band.max(1)`).
+        // coherent remedy) rather than silently misreport — NO SILENT CAPS.
         let head_band = self.artifact_head_band(&artifact).await?;
         if head_band > state.band {
             return Err(GddToolError::StrandedBandBehindHead {
@@ -2477,29 +2562,48 @@ impl HyllaServer {
             });
         }
 
-        // sol F4 (DL-84 S2): resume is a BAND-MUTATING remedy, so it must pass the
-        // SAME session-identity gate the edit + abandon legs do — otherwise a RIVAL
-        // whose write was already refused by `SessionIdentityMismatch` could call
-        // resume to CLEAR the live session's pin and hijack its band (or abandon it
-        // out from under it). `Matched` = a crashed same-identity restart (the real
-        // recovery shape — the lagom policy re-mints the SAME pinned identity), the
-        // legitimate resume; `Bound` = the band was unpinned (this call transiently
-        // binds it, cleared immediately below); a DIFFERENT LIVE identity is a
-        // fail-loud `SessionIdentityMismatch`, never a silent clobber. The guard is
-        // deterministically settled(false) at the end (the clear IS the remedy).
-        let session_pin = self.enforce_write_session(&artifact).await?;
-
-        // Clear the crashed session's persistent identity pin so the next edit
-        // re-binds fresh (BOUND-serve half). The band is the session's edit band
-        // (`head_band.max(1)`, single-sourced with `enforce_write_session`) — NOT
-        // `state.band`, which reports the highest working band; the band-behind-head
-        // gate above already rejected the divergent case, so here `head_band <=
-        // state.band` and this clears the band the next edit will actually mint into.
-        // A cleared pin is reported.
-        let registry_cleared = match self.trust() {
-            Some(gate) => gate.session_clear(&artifact, head_band.max(1)).await?,
-            None => false,
-        };
+        // Resume cannot bypass ownership or invent provenance for an unpinned
+        // legacy band. Keep identity checks before the generation-conditioned claim.
+        let identity = self
+            .enforce_write_binding(&artifact)?
+            .unwrap_or(ShadowSessionIdentity {
+                session_id: None,
+                shadow_id: None,
+            });
+        let gate = self.trust().ok_or(GddToolError::MissingSessionBase)?;
+        let owner = gate
+            .session_get(&artifact, state.band)
+            .await?
+            .ok_or(GddToolError::MissingSessionBase)?;
+        if owner.session_id != identity.session_id || owner.shadow_id != identity.shadow_id {
+            return Err(GddToolError::SessionIdentityMismatch(Box::new(
+                SessionIdentityMismatch {
+                    artifact: artifact.artifact_id.to_string(),
+                    branch: artifact.branch.to_string(),
+                    band: state.band,
+                    bound_session: owner.session_id,
+                    bound_shadow: owner.shadow_id,
+                    presented_session: identity.session_id,
+                    presented_shadow: identity.shadow_id,
+                },
+            )));
+        }
+        let base = owner.base.ok_or(GddToolError::MissingSessionBase)?;
+        // Check publication evidence before changing ownership. Adoption itself
+        // compares the captured generation and preserves the stored base atomically.
+        let pin = SessionPinGuard::inert().with_base(base);
+        self.session_base_position(&artifact, &pin).await?;
+        match gate
+            .session_adopt(&artifact, state.band, owner.generation, &identity)
+            .await?
+        {
+            hylla_settings::SessionAdopt::Adopted { .. } => {}
+            hylla_settings::SessionAdopt::MissingBase => {
+                return Err(GddToolError::MissingSessionBase);
+            }
+            hylla_settings::SessionAdopt::Stale => return Err(GddToolError::StaleSessionAdoption),
+        }
+        let registry_cleared = false;
 
         // Adopt in-process so `guard_fresh_or_adopted_band` passes the next edit.
         // BAND-SCOPED on `state.band` (finding 4) — the SAME band the guard's probe
@@ -2517,11 +2621,6 @@ impl HyllaServer {
             rows: state.row_count,
             registry_cleared,
         };
-        // Deterministically CLEAR the (transiently-`Bound`) session pin: resume's
-        // whole job is to release the crashed session's pin so the next edit
-        // re-binds fresh — settling(false) here avoids leaving the just-bound row
-        // for the guard's Drop to spawn-clear (idempotent with `session_clear`).
-        session_pin.settle(false).await;
         Ok(out)
     }
 
@@ -2592,7 +2691,7 @@ impl HyllaServer {
         // its own edit would be refused. Settled `false` immediately: a read owns no
         // band, so a transiently-bound pin is released (generation-conditioned, so a
         // live owner's pin is never touched).
-        self.enforce_write_session(&artifact)
+        self.enforce_resolution_session(&artifact)
             .await?
             .settle(false)
             .await;
@@ -2709,6 +2808,7 @@ impl HyllaServer {
         // working band this process never opened (resume|abandon) — after the
         // authority/identity gate, before any read or mutation.
         self.guard_fresh_or_adopted_band(&artifact).await?;
+        let _base_position = self.session_base_position(&artifact, &session_pin).await?;
 
         let node_id = super::search::parse_node_id(node_id_raw);
         let node = self.storage().get_node(&scope, &node_id).await?;
@@ -2893,6 +2993,7 @@ impl HyllaServer {
         // Crash-recovery SESSION gate: refuse the first edit against a stranded
         // working band this process never opened (resume|abandon).
         self.guard_fresh_or_adopted_band(&artifact).await?;
+        let _base_position = self.session_base_position(&artifact, &session_pin).await?;
         // DL-1/DL-10/DL-12 + D4c: refuse an untrusted repo BEFORE bage writes
         // bytes. S1: the trust DECISION runs here; the first-write CAS is deferred
         // to `reserve` just before the disk write (so the scope/Exists rejects
@@ -2975,6 +3076,7 @@ impl HyllaServer {
                     structural_only: false,
                 },
                 version: SnapshotWindow::open(start),
+                axes: AxisWindows::open(_base_position)?,
                 enrichment: None,
             };
 
@@ -2985,7 +3087,10 @@ impl HyllaServer {
             // create-after-ingest went through `apply` would fail structurally.
             // The `Open` op writes the working row directly (DL-9).
             self.storage()
-                .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node })])
+                .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen {
+                    node,
+                    position: _base_position,
+                })])
                 .await
                 .map_err(map_working_set_err)?;
 
@@ -3039,6 +3144,7 @@ impl HyllaServer {
         // Crash-recovery SESSION gate: refuse the first edit against a stranded
         // working band this process never opened (resume|abandon).
         self.guard_fresh_or_adopted_band(&artifact).await?;
+        let _base_position = self.session_base_position(&artifact, &session_pin).await?;
         // DL-1/DL-10/DL-12 + D4c: refuse an untrusted repo BEFORE the drift gate
         // / graph close / disk unlink — no state is read or mutated first. S1: the
         // trust DECISION runs here; the first-write CAS is deferred to `reserve`
@@ -3166,6 +3272,7 @@ impl HyllaServer {
         // Crash-recovery SESSION gate: refuse the first edit against a stranded
         // working band this process never opened (resume|abandon).
         self.guard_fresh_or_adopted_band(&artifact).await?;
+        let _base_position = self.session_base_position(&artifact, &session_pin).await?;
         // DL-1/DL-10/DL-12 + D4c: BOTH endpoints must be trusted — a relocate
         // reads the source AND writes bytes at the destination — checked BEFORE
         // any coordinator/disk op. S1: the trust DECISIONS run here; the first-write
@@ -3274,6 +3381,7 @@ impl HyllaServer {
                     structural_only: false,
                 },
                 version: SnapshotWindow::open(next),
+                axes: AxisWindows::open(_base_position)?,
                 enrichment: None,
             };
 
@@ -3302,7 +3410,10 @@ impl HyllaServer {
                     expected_region_hash: region_hash,
                 }));
             }
-            ops.push(WorkingSetOp::Open(WorkingOpen { node: dest }));
+            ops.push(WorkingSetOp::Open(WorkingOpen {
+                node: dest,
+                position: _base_position,
+            }));
             self.storage()
                 .advance_working_set(ops)
                 .await
@@ -3352,6 +3463,7 @@ impl HyllaServer {
         // Crash-recovery SESSION gate: refuse the first edit against a stranded
         // working band this process never opened (resume|abandon).
         self.guard_fresh_or_adopted_band(&artifact).await?;
+        let _base_position = self.session_base_position(&artifact, &session_pin).await?;
         // S1: the trust DECISION runs here; the first-write CAS is deferred to
         // `reserve` just before the advance (so the scope/Exists rejects below
         // never leave a pin).
@@ -3396,6 +3508,7 @@ impl HyllaServer {
                 structural_only: false,
             },
             version: SnapshotWindow::open(start),
+            axes: AxisWindows::open(_base_position)?,
             enrichment: None,
         };
         // S1: route the atomic mint through `settle_reservations` — Ok RETAINS the
@@ -3413,7 +3526,10 @@ impl HyllaServer {
             guard.mark_landed();
             let reports = self
                 .storage()
-                .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node })])
+                .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen {
+                    node,
+                    position: _base_position,
+                })])
                 .await
                 .map_err(map_working_set_err)?;
             Ok(GraphEditMetaOutput {
@@ -3485,6 +3601,7 @@ impl HyllaServer {
         // Crash-recovery SESSION gate: refuse the first edit against a stranded
         // working band this process never opened (resume|abandon).
         self.guard_fresh_or_adopted_band(&artifact).await?;
+        let _base_position = self.session_base_position(&artifact, &session_pin).await?;
         // S1: the trust DECISION runs here; the first-write CAS is deferred to
         // `reserve` just before the advance (so the endpoint-grounding/validate
         // failures below never leave a pin — the F3 `failed_write_does_not_pin`
@@ -3527,6 +3644,7 @@ impl HyllaServer {
                 veracity: None,
                 span: None,
                 version: SnapshotWindow::open(snap),
+                axes: AxisWindows::open(_base_position)?,
             };
             edge.validate()?;
             Ok(edge)
@@ -3558,6 +3676,7 @@ impl HyllaServer {
                 .storage()
                 .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
                     edge: first_edge,
+                    position: _base_position,
                 })])
                 .await
             {
@@ -3574,7 +3693,10 @@ impl HyllaServer {
                         .map_err(GddToolError::from)
                         .and_then(build)?;
                     self.storage()
-                        .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge })])
+                        .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                            edge,
+                            position: _base_position,
+                        })])
                         .await
                         .map_err(map_working_set_err)?
                 }
@@ -3624,6 +3746,7 @@ impl HyllaServer {
         // Crash-recovery SESSION gate: refuse the first edit against a stranded
         // working band this process never opened (resume|abandon).
         self.guard_fresh_or_adopted_band(&artifact).await?;
+        let _base_position = self.session_base_position(&artifact, &session_pin).await?;
         // S1: the trust DECISION runs here; the first-write CAS is deferred to
         // `reserve` just before the advance (so the endpoint/NotFound reads below
         // never leave a pin).
@@ -3655,6 +3778,7 @@ impl HyllaServer {
             from: Some(from.clone()),
             to: Some(to.clone()),
             snapshot: None,
+            axes: None,
         });
         let mut matched: Option<Edge> = None;
         while let Some(row) = stream.next().await {
@@ -3752,6 +3876,7 @@ impl HyllaServer {
         // Crash-recovery SESSION gate: refuse the first edit against a stranded
         // working band this process never opened (resume|abandon).
         self.guard_fresh_or_adopted_band(&artifact).await?;
+        let _base_position = self.session_base_position(&artifact, &session_pin).await?;
         // Pure param validation BEFORE the reserve, so an empty update never takes
         // (and leaks) a pre-write CAS reserve.
         if params.name.is_none() && params.content.is_none() {
@@ -4616,6 +4741,56 @@ impl HyllaServer {
         self.gdd_write_lock(artifact).write_owned().await
     }
 
+    /// Resolve an existing source tip from exact committed evidence. A metadata
+    /// publication keeps its base git coordinate without claiming a new commit.
+    async fn publication_source_git_hash(
+        &self,
+        artifact: &ArtifactRef,
+        position: IngestPosition,
+    ) -> Result<Option<String>, GddToolError> {
+        let head = self.storage().get_artifact(artifact).await?.latest_version;
+        let base = self
+            .storage()
+            .committed_head_position(artifact, head)
+            .await?;
+        if position.git != base.git {
+            return Err(
+                StorageError::from(hylla_storage::IngestPositionError::CandidateConflict).into(),
+            );
+        }
+        let Some(ordinal) = base.git else {
+            return Ok(None);
+        };
+        if let hylla_storage::IngestProducerState::Published(prior) =
+            self.storage().ingest_producer_state(artifact).await?
+            && let hylla_storage::IngestGit::Tip {
+                hash,
+                ordinal: source,
+            } = prior.git
+            && source == ordinal
+        {
+            return Ok(Some(hash));
+        }
+        for mapping in self.storage().snapshot_versions(artifact).await? {
+            if let Some(hash) = mapping.git_hash
+                && self
+                    .storage()
+                    .committed_head_position(artifact, mapping.snapshot)
+                    .await?
+                    .git
+                    == Some(ordinal)
+            {
+                return Ok(Some(hash));
+            }
+        }
+        Err(
+            StorageError::from(hylla_storage::IngestPositionError::MissingRequired(
+                "committed source git hash",
+            ))
+            .into(),
+        )
+    }
+
     /// D5b: commits the GDD session's working band. Order (DL-82 ruling 3,
     /// forced by the hash dependency): gix-commit FIRST — the hash the promote
     /// records — THEN [`hylla_storage::Storage::promote_working`], which
@@ -4631,8 +4806,8 @@ impl HyllaServer {
     ///
     /// D5c GRAPH-ONLY (hashless) path: a mode-2-only session leaves open
     /// working-band graph rows but NO file paths, so there is nothing
-    /// file-backed to git-commit. It promotes with `git_hash: None` (the storage
-    /// seam already supports a hashless mapping row) and returns `commit: None`.
+    /// file-backed to git-commit. It keeps the exact committed source tip in
+    /// `source_git_hash`, adds no unique commit mapping, and returns `commit: None`.
     /// The identity gate is KEPT even though no git signature is minted (DL-73
     /// ruling: uniform gate order, one contract — every promote demands a wired
     /// author, hashless or not); trust / authority / band-lock / drift all apply
@@ -4654,8 +4829,8 @@ impl HyllaServer {
         // D4b authority gate FIRST — a bound spawn committing outside its pinned
         // artifact/branch is refused before anything is read or written. A normal
         // commit MATCHES the session's existing pin (inert guard); the guard only
-        // arms on a degenerate first-write commit, whose failure it then clears.
-        let session_pin = self.enforce_write_session(&artifact).await?;
+        // Terminal remedies do not require a base to mint new working rows.
+        let session_pin = self.enforce_resolution_session(&artifact).await?;
 
         let publication_position = params.publication_position.resolve()?;
 
@@ -4762,6 +4937,9 @@ impl HyllaServer {
                         version: None,
                         label: None,
                         git_hash: None,
+                        source_git_hash: self
+                            .publication_source_git_hash(&artifact, publication_position)
+                            .await?,
                     })
                     .await?;
                 return Ok(GddCommitOutput::from_report(None, &report));
@@ -4844,6 +5022,9 @@ impl HyllaServer {
                         version: None,
                         label: None,
                         git_hash: None,
+                        source_git_hash: self
+                            .publication_source_git_hash(&artifact, publication_position)
+                            .await?,
                     })
                     .await?;
                 return Ok(GddCommitOutput::from_report(None, &report));
@@ -4901,6 +5082,7 @@ impl HyllaServer {
                     version: None,
                     label: None,
                     git_hash: Some(commit.clone()),
+                    source_git_hash: None,
                 })
                 .await
                 .map_err(|source| GddToolError::PromoteAfterCommit {
@@ -4996,7 +5178,7 @@ impl HyllaServer {
         // A normal abandon MATCHES the session's own pin (inert guard); abandon
         // clears the pin EXPLICITLY at the end, so the guard is only a backstop
         // for a degenerate first-write abandon aborted mid-flight.
-        let _session_pin = self.enforce_write_session(&artifact).await?;
+        let _session_pin = self.enforce_resolution_session(&artifact).await?;
 
         // Hold the EXCLUSIVE operation guard across the whole restore->abandon window
         // (band-race close, mirroring `run_gdd_commit`): no concurrent edit lands
@@ -6393,6 +6575,114 @@ mod tests {
     };
     use hylla_settings::{SettingsDb, TrustKind};
     use hylla_storage_sqlite::SqliteStorage;
+    // These checkouts start without a git commit. Their first full ingest has
+    // no git coordinate and uses ingest count 1, independently of GDD bands.
+    fn fixture_position() -> IngestPosition {
+        IngestPosition {
+            release: hylla_model::ReleasePosition {
+                scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+                value: 1 << 42,
+                draft: false,
+            },
+            git: None,
+            snapshot: hylla_model::IngestCount::try_from(1).unwrap(),
+        }
+    }
+
+    fn fixture_axes() -> AxisWindows {
+        AxisWindows::open(fixture_position()).unwrap()
+    }
+
+    /// Publish an empty full-ingest image before seeding committed or working
+    /// rows. Only the ingest publication boundary can establish an exact base.
+    async fn publish_fixture_base(
+        storage: &dyn hylla_storage::Storage,
+        artifact: &ArtifactRef,
+    ) -> Snapshot {
+        publish_fixture_image(storage, artifact, hylla_storage::IngestGit::Gitless).await
+    }
+
+    async fn publish_fixture_image(
+        storage: &dyn hylla_storage::Storage,
+        artifact: &ArtifactRef,
+        git: hylla_storage::IngestGit,
+    ) -> Snapshot {
+        publish_fixture_image_at(storage, artifact, git, Snapshot::committed(1).unwrap()).await
+    }
+
+    async fn publish_fixture_image_at(
+        storage: &dyn hylla_storage::Storage,
+        artifact: &ArtifactRef,
+        git: hylla_storage::IngestGit,
+        candidate: Snapshot,
+    ) -> Snapshot {
+        use hylla_storage::{
+            IngestCandidateApply, IngestDigest, IngestFinalize, IngestPositionRequest,
+        };
+        let request = IngestPositionRequest {
+            scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+            release: Some(1 << 42),
+            git,
+        };
+        let position = storage
+            .ingest_producer_state(artifact)
+            .await
+            .unwrap()
+            .resolve(&request)
+            .unwrap()
+            .position;
+        assert_eq!(position.snapshot, fixture_position().snapshot);
+        let mapping = match &request.git {
+            hylla_storage::IngestGit::Tip { hash, .. } => Some(hylla_storage::SnapshotVersion {
+                snapshot: candidate,
+                version: Some(hylla_model::ReleaseStamp::semver(
+                    hylla_model::Version::from_raw(position.release.value),
+                )),
+                label: None,
+                git_hash: Some(hash.clone()),
+            }),
+            hylla_storage::IngestGit::Gitless => None,
+        };
+        let digest = IngestDigest::new("a".repeat(64)).unwrap();
+        storage
+            .apply_ingest_candidate(IngestCandidateApply {
+                position_request: request,
+                artifact: artifact.clone(),
+                expected_base: None,
+                expected_mutation_epoch: 0,
+                candidate,
+                publication_mapping: mapping.clone(),
+                request_digest: digest.clone(),
+                write_digest: IngestDigest::new("b".repeat(64)).unwrap(),
+                changes: ChangeSet {
+                    scope: Scope::Artifact(artifact.clone()),
+                    position,
+                    nodes: vec![],
+                    edges: vec![],
+                    evict_file_paths: vec![],
+                },
+                retained_summary_invalidations: vec![],
+                embeddings: vec![],
+                payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+                receipt_seed: vec![1],
+            })
+            .await
+            .unwrap();
+        storage
+            .finalize_ingest_candidate(IngestFinalize {
+                artifact: artifact.clone(),
+                candidate,
+                publication_mapping: mapping,
+                request_digest: digest,
+                payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+                result_receipt: vec![2],
+                split_label: None,
+                structural_only: true,
+            })
+            .await
+            .unwrap();
+        candidate
+    }
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -6499,15 +6789,47 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
+            axes: fixture_axes(),
             enrichment: None,
         }
     }
 
     async fn server_with(node: ModelNode, scope: Scope, binding: ScopeBinding) -> HyllaServer {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        server_with_base(node, scope, binding, hylla_storage::IngestGit::Gitless).await
+    }
+
+    async fn server_with_base(
+        node: ModelNode,
+        scope: Scope,
+        binding: ScopeBinding,
+        git: hylla_storage::IngestGit,
+    ) -> HyllaServer {
+        server_with_base_at(node, scope, binding, git, Snapshot::committed(1).unwrap()).await
+    }
+
+    async fn server_with_base_at(
+        mut node: ModelNode,
+        scope: Scope,
+        binding: ScopeBinding,
+        git: hylla_storage::IngestGit,
+        candidate: Snapshot,
+    ) -> HyllaServer {
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
+        let Scope::Artifact(artifact) = &scope else {
+            panic!("GDD fixture needs an artifact scope");
+        };
+        publish_fixture_image_at(&storage, artifact, git, candidate).await;
+        let position = storage.ingest_producer_state(artifact).await.unwrap();
+        let hylla_storage::IngestProducerState::Published(provenance) = position else {
+            panic!("fixture image was not published");
+        };
+        node.axes = AxisWindows::open(provenance.position).unwrap();
         storage
             .apply(ChangeSet {
+                position: provenance.position,
                 scope,
                 evict_file_paths: Vec::new(),
                 nodes: vec![node],
@@ -6635,10 +6957,14 @@ mod tests {
         let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
         let n = node(id.clone(), scope.clone(), "main.go", "code.Function");
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
+        publish_fixture_base(&storage, &self::artifact()).await;
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![n],
@@ -7149,6 +7475,7 @@ mod tests {
             server
                 .storage()
                 .apply(ChangeSet {
+                    position: fixture_position(),
                     scope,
                     evict_file_paths: Vec::new(),
                     nodes: vec![n],
@@ -7370,6 +7697,7 @@ mod tests {
 
         async fn commit_refuses_a_session_path(name: &str) {
             let (server, dir, artifact, _id) = commit_fixture().await;
+            let before = server.storage().snapshot_versions(&artifact).await.unwrap();
             let scope = Scope::Artifact(artifact.clone());
             let env = dir.path().join(name);
             std::fs::write(&env, "KEY=secret\n").unwrap();
@@ -7383,7 +7711,10 @@ mod tests {
             env_node.version = SnapshotWindow::open(Snapshot::working(1, 1).unwrap());
             server
                 .storage()
-                .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node: env_node })])
+                .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen {
+                    node: env_node,
+                    position: fixture_position(),
+                })])
                 .await
                 .expect("a working row from outside GDD");
 
@@ -7395,15 +7726,10 @@ mod tests {
             );
             let row = server.storage().get_node(&scope, &env_id).await.unwrap();
             assert!(row.version.version_start.is_working(), "nothing promoted");
-            assert!(
-                server
-                    .storage()
-                    .snapshot_versions(&artifact)
-                    .await
-                    .unwrap()
-                    .iter()
-                    .all(|m| m.git_hash.is_none()),
-                "no git commit recorded"
+            assert_eq!(
+                server.storage().snapshot_versions(&artifact).await.unwrap(),
+                before,
+                "the refusal records no new publication"
             );
         }
     }
@@ -7706,12 +8032,13 @@ mod tests {
         let report = server
             .storage()
             .promote_working(hylla_storage::PromoteWorking {
-                position: hylla_test_support::fixtures::fixture_publication_position(),
+                position: publication_params().resolve().unwrap(),
                 artifact: artifact.clone(),
                 band: 1,
                 version: None,
                 label: None,
                 git_hash: None,
+                source_git_hash: None,
             })
             .await
             .expect("promote band 1");
@@ -7782,7 +8109,9 @@ mod tests {
     }
 
     fn publication_params() -> GddPublicationPosition {
-        let position = hylla_test_support::fixtures::fixture_publication_position();
+        let mut position = fixture_position();
+        position.release.value += 1;
+        position.release.draft = true;
         GddPublicationPosition {
             release_value: position.release.value,
             release_scheme: GddReleaseScheme::SemverBitpack,
@@ -7792,9 +8121,37 @@ mod tests {
         }
     }
 
+    fn git_tip(path: &str) -> Option<(String, i64)> {
+        let tip = hylla_ingest::git::head_provenance(camino::Utf8Path::new(path)).ok()?;
+        Some((tip.hash, tip.ordinal))
+    }
+
+    async fn fixture_head_unchanged(
+        server: &HyllaServer,
+        artifact: &ArtifactRef,
+        path: &str,
+    ) -> bool {
+        let hylla_storage::IngestProducerState::Published(provenance) = server
+            .storage()
+            .ingest_producer_state(artifact)
+            .await
+            .unwrap()
+        else {
+            panic!("fixture base must be published")
+        };
+        match provenance.git {
+            hylla_storage::IngestGit::Tip { hash, ordinal } => {
+                git_tip(path) == Some((hash, ordinal))
+            }
+            hylla_storage::IngestGit::Gitless => git_tip(path).is_none(),
+        }
+    }
+
     fn commit_params(artifact: &ArtifactRef, repo_path: &str) -> GddCommitParams {
+        let mut publication_position = publication_params();
+        publication_position.git_ordinal = git_tip(repo_path).map(|(_, ordinal)| ordinal + 1);
         GddCommitParams {
-            publication_position: publication_params(),
+            publication_position,
             repo_path: repo_path.to_string(),
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
@@ -7814,7 +8171,49 @@ mod tests {
             .expect("pin unborn HEAD to refs/heads/main");
     }
 
-    /// Seeds a real git worktree (unborn HEAD on `main`) with `main.go` on
+    /// Commit only the declared fixture files, with the explicit test identity.
+    fn born_fixture_git(path: &std::path::Path, files: &[&str]) -> hylla_storage::IngestGit {
+        let repository = gix::open(path).unwrap();
+        let mut tree = repository
+            .edit_tree(repository.head_tree_id_or_empty().unwrap().detach())
+            .unwrap();
+        for file in files {
+            tree.upsert(
+                *file,
+                gix::object::tree::EntryKind::Blob,
+                repository
+                    .write_blob(std::fs::read(path.join(file)).unwrap())
+                    .unwrap()
+                    .detach(),
+            )
+            .unwrap();
+        }
+        let tree = tree.write().unwrap().detach();
+        let sig = gix::actor::SignatureRef {
+            name: "Hylla Test".into(),
+            email: "test@hylla.io".into(),
+            time: "0 +0000",
+        };
+        repository
+            .commit_as(
+                sig,
+                sig,
+                "refs/heads/main",
+                "fixture base",
+                tree,
+                Vec::<gix::ObjectId>::new(),
+            )
+            .unwrap();
+        repository
+            .index_from_tree(&tree)
+            .unwrap()
+            .write(gix::index::write::Options::default())
+            .unwrap();
+        let (hash, ordinal) = git_tip(path.to_str().unwrap()).unwrap();
+        hylla_storage::IngestGit::Tip { hash, ordinal }
+    }
+
+    /// Seeds a real born git worktree on `main` with `main.go` on
     /// disk + a committed (band-0) graph node, plus a first `edit_region` so ONE
     /// open working-band row exists — the standard D5b commit fixture. Returns
     /// the server (trust + commit identity wired), tempdir, artifact, node id.
@@ -7829,7 +8228,8 @@ mod tests {
         let scope = Scope::Artifact(artifact.clone());
         let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
         let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
-        let server = server_with(n, scope, ScopeBinding::unrestricted())
+        let git = born_fixture_git(dir.path(), &["main.go"]);
+        let server = server_with_base(n, scope, ScopeBinding::unrestricted(), git)
             .await
             .with_commit_identity(commit_identity());
         record_root(&server, &artifact, dir.path()).await;
@@ -8263,6 +8663,232 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn session_exact_base_survives_unbound_continuation_and_adoption() {
+        let gate = temp_trust().await;
+        let artifact = artifact();
+        let identity = ShadowSessionIdentity {
+            session_id: None,
+            shadow_id: None,
+        };
+        // Raw snapshot 7 is deliberately not committed(band).
+        let base = Snapshot::new(7);
+        let first = gate
+            .session_bind_or_check(&artifact, 1, &identity, base)
+            .await
+            .unwrap();
+        assert!(
+            matches!(first, hylla_settings::SessionBind::Bound { base: stored, .. } if stored == base)
+        );
+        let before = gate.session_get(&artifact, 1).await.unwrap().unwrap();
+        assert_eq!(
+            gate.session_bind_or_check(&artifact, 1, &identity, Snapshot::new(8))
+                .await
+                .unwrap(),
+            hylla_settings::SessionBind::BaseConflict { base }
+        );
+        assert_eq!(
+            gate.session_get(&artifact, 1).await.unwrap(),
+            Some(before.clone())
+        );
+        let matched = gate
+            .session_bind_or_check(&artifact, 1, &identity, base)
+            .await
+            .unwrap();
+        let hylla_settings::SessionBind::Matched {
+            generation,
+            base: stored,
+        } = matched
+        else {
+            panic!("same unbound owner must match");
+        };
+        assert_eq!(stored, base);
+        let rival = ShadowSessionIdentity {
+            session_id: Some("rival".into()),
+            shadow_id: None,
+        };
+        assert!(matches!(
+            gate.session_bind_or_check(&artifact, 1, &rival, base)
+                .await
+                .unwrap(),
+            hylla_settings::SessionBind::Conflict { .. }
+        ));
+        assert_eq!(
+            gate.session_get(&artifact, 1)
+                .await
+                .unwrap()
+                .unwrap()
+                .generation,
+            generation
+        );
+        assert_eq!(
+            gate.session_adopt(&artifact, 1, before.generation, &identity)
+                .await
+                .unwrap(),
+            hylla_settings::SessionAdopt::Stale
+        );
+        assert!(
+            matches!(gate.session_adopt(&artifact, 1, generation, &identity).await.unwrap(),
+            hylla_settings::SessionAdopt::Adopted { base: stored, .. } if stored == base)
+        );
+        assert_eq!(
+            gate.session_get(&artifact, 1).await.unwrap().unwrap().base,
+            Some(base)
+        );
+        assert!(
+            !gate
+                .session_clear_generation(&artifact, 1, generation)
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn tools_gdd_create_uses_exact_published_base_axes() {
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let artifact = artifact();
+        let candidate = publish_fixture_base(&storage, &artifact).await;
+        let position = fixture_position();
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_trust(temp_trust().await);
+        let dir = tempfile::tempdir().unwrap();
+        record_root(&server, &artifact, dir.path()).await;
+        let output = server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::CreateFile {
+                    path: "new.go".into(),
+                    content: "package main\n".into(),
+                },
+            ))
+            .await
+            .unwrap();
+        let id = super::super::search::parse_node_id(output.node_id);
+        let row = server
+            .storage()
+            .get_node(&Scope::Artifact(artifact.clone()), &id)
+            .await
+            .unwrap();
+        assert_eq!(row.axes, AxisWindows::open(position).unwrap());
+        let owner = server
+            .trust()
+            .unwrap()
+            .session_get(&artifact, 1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(owner.base, Some(candidate));
+        let before = owner.generation;
+        let resumed = server
+            .run_gdd_resume(GddResumeParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+            })
+            .await
+            .unwrap();
+        assert!(!resumed.registry_cleared);
+        let owner = server
+            .trust()
+            .unwrap()
+            .session_get(&artifact, 1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(owner.base, Some(candidate));
+        assert_ne!(owner.generation, before);
+    }
+
+    #[tokio::test]
+    async fn tools_gdd_missing_exact_base_refuses_before_create_file() {
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_trust(temp_trust().await);
+        let dir = tempfile::tempdir().unwrap();
+        let artifact = artifact();
+        record_root(&server, &artifact, dir.path()).await;
+        let target = dir.path().join("new.go");
+        let error = server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::CreateFile {
+                    path: "new.go".into(),
+                    content: "package main\n".into(),
+                },
+            ))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, GddToolError::MissingSessionBase), "{error}");
+        assert!(error.to_string().contains("next full ingest or commit"));
+        assert!(!target.exists());
+        assert!(
+            server
+                .storage()
+                .working_band_state(&artifact)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            server
+                .trust()
+                .unwrap()
+                .session_get(&artifact, 1)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // An artifact row alone is not an exact-head publication record.
+        server
+            .storage()
+            .upsert_artifact(
+                &artifact,
+                &hylla_storage::ArtifactMeta {
+                    display_name: "legacy".into(),
+                    latest_version: Snapshot::new(7),
+                    split_label: None,
+                    structural_only: false,
+                },
+            )
+            .await
+            .unwrap();
+        let error = server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::CreateFile {
+                    path: "new.go".into(),
+                    content: "package main\n".into(),
+                },
+            ))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, GddToolError::MissingSessionBase), "{error}");
+        assert!(!target.exists());
+        assert!(
+            server
+                .storage()
+                .working_band_state(&artifact)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            server
+                .trust()
+                .unwrap()
+                .session_get(&artifact, 1)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
     /// U4 finding 5 BAND-POISONING RELEASE ([`SessionPinGuard`]): a FAILED first
     /// write releases its just-bound S2 pin (`settle(false)`), so the next rival
     /// binds cleanly — while a LANDED first write RETAINS it (`settle(true)`), so a
@@ -8282,8 +8908,8 @@ mod tests {
         };
 
         // Band 1: bind then settle as a FAILED first write → pin CLEARED.
-        let hylla_settings::SessionBind::Bound { generation: g1 } = gate
-            .session_bind_or_check(&artifact, 1, &ident)
+        let hylla_settings::SessionBind::Bound { generation: g1, .. } = gate
+            .session_bind_or_check(&artifact, 1, &ident, Snapshot::new(1))
             .await
             .unwrap()
         else {
@@ -8294,7 +8920,7 @@ mod tests {
             .await;
         assert!(
             matches!(
-                gate.session_bind_or_check(&artifact, 1, &rival)
+                gate.session_bind_or_check(&artifact, 1, &rival, Snapshot::new(1))
                     .await
                     .unwrap(),
                 hylla_settings::SessionBind::Bound { .. }
@@ -8303,8 +8929,8 @@ mod tests {
         );
 
         // Band 2: bind then settle as a LANDED first write → pin RETAINED.
-        let hylla_settings::SessionBind::Bound { generation: g2 } = gate
-            .session_bind_or_check(&artifact, 2, &ident)
+        let hylla_settings::SessionBind::Bound { generation: g2, .. } = gate
+            .session_bind_or_check(&artifact, 2, &ident, Snapshot::new(2))
             .await
             .unwrap()
         else {
@@ -8315,7 +8941,7 @@ mod tests {
             .await;
         assert!(
             matches!(
-                gate.session_bind_or_check(&artifact, 2, &rival)
+                gate.session_bind_or_check(&artifact, 2, &rival, Snapshot::new(2))
                     .await
                     .unwrap(),
                 hylla_settings::SessionBind::Conflict { .. }
@@ -8327,7 +8953,7 @@ mod tests {
         SessionPinGuard::inert().settle(false).await;
         assert!(
             matches!(
-                gate.session_bind_or_check(&artifact, 2, &rival)
+                gate.session_bind_or_check(&artifact, 2, &rival, Snapshot::new(2))
                     .await
                     .unwrap(),
                 hylla_settings::SessionBind::Conflict { .. }
@@ -8350,9 +8976,12 @@ mod tests {
             .await
             .unwrap();
         seed_fixture_lsps(&db).await;
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         storage.ensure_schema().await.unwrap();
         let artifact = ArtifactRef::new("github.com/me/A", "main").unwrap();
+        publish_fixture_base(&storage, &artifact).await;
         let server = HyllaServer::new(bound_binding(&artifact, "sess-a"), Arc::new(storage))
             .with_trust(TrustGate::new(db.clone()));
 
@@ -8419,6 +9048,7 @@ mod tests {
     async fn tools_gdd_stale_band_refuses_then_resume_continues_and_commits_whole_band() {
         let corpus_dir = tempfile::tempdir().unwrap();
         let corpus_path = corpus_dir.path().join("hylla.db");
+        let gate = temp_trust().await;
         let repo = tempfile::tempdir().unwrap();
         init_git_repo_on_main(repo.path());
         let repo_path = repo.path().to_str().unwrap().to_string();
@@ -8427,10 +9057,23 @@ mod tests {
 
         // ---- Instance 1: open a fresh working band via a real mode-2 leg. ----
         let (band, seq_a) = {
-            let storage = SqliteStorage::open_local(&corpus_path).await.unwrap();
+            let storage =
+                SqliteStorage::open_local(&corpus_path, hylla_model::GraphRole::Corpus, None)
+                    .await
+                    .unwrap();
             storage.ensure_schema().await.unwrap();
+            publish_fixture_base(
+                &storage,
+                &ArtifactRef::new("github.com/me/A", "main").unwrap(),
+            )
+            .await;
+            publish_fixture_base(
+                &storage,
+                &ArtifactRef::new("github.com/me/B", "main").unwrap(),
+            )
+            .await;
             let s1 = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
-                .with_trust(temp_trust().await);
+                .with_trust(gate.clone());
             let out = s1
                 .run_add_node(cr_add_node(&repo_path, "github.com/me/A", "meta/a"))
                 .await
@@ -8441,9 +9084,12 @@ mod tests {
         };
 
         // ---- Instance 2: SAME corpus file, EMPTY adopted-band set. ----
-        let storage2 = SqliteStorage::open_local(&corpus_path).await.unwrap();
+        let storage2 =
+            SqliteStorage::open_local(&corpus_path, hylla_model::GraphRole::Corpus, None)
+                .await
+                .unwrap();
         let s2 = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage2))
-            .with_trust(temp_trust().await)
+            .with_trust(gate.clone())
             .with_commit_identity(commit_identity());
 
         // (a) FIRST edit against the stranded band → typed StaleWorkingBand.
@@ -8547,8 +9193,11 @@ mod tests {
         let repo_path = repo.path().to_str().unwrap().to_string();
         let artifact = ArtifactRef::new("github.com/me/A", "main").unwrap();
 
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         storage.ensure_schema().await.unwrap();
+        publish_fixture_base(&storage, &artifact).await;
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage.clone()))
             .with_trust(temp_trust().await);
 
@@ -8605,6 +9254,7 @@ mod tests {
     async fn tools_gdd_stale_band_abandon_discards_it_clean() {
         let corpus_dir = tempfile::tempdir().unwrap();
         let corpus_path = corpus_dir.path().join("hylla.db");
+        let gate = temp_trust().await;
         let repo = tempfile::tempdir().unwrap();
         init_git_repo_on_main(repo.path());
         let repo_path = repo.path().to_str().unwrap().to_string();
@@ -8612,19 +9262,35 @@ mod tests {
 
         // Instance 1 opens a band, then "crashes".
         {
-            let storage = SqliteStorage::open_local(&corpus_path).await.unwrap();
+            let storage =
+                SqliteStorage::open_local(&corpus_path, hylla_model::GraphRole::Corpus, None)
+                    .await
+                    .unwrap();
             storage.ensure_schema().await.unwrap();
+            publish_fixture_base(
+                &storage,
+                &ArtifactRef::new("github.com/me/A", "main").unwrap(),
+            )
+            .await;
+            publish_fixture_base(
+                &storage,
+                &ArtifactRef::new("github.com/me/B", "main").unwrap(),
+            )
+            .await;
             let s1 = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
-                .with_trust(temp_trust().await);
+                .with_trust(gate.clone());
             s1.run_add_node(cr_add_node(&repo_path, "github.com/me/A", "meta/a"))
                 .await
                 .expect("instance 1 opens a working band");
         }
 
         // Instance 2 refuses the stranded band...
-        let storage2 = SqliteStorage::open_local(&corpus_path).await.unwrap();
+        let storage2 =
+            SqliteStorage::open_local(&corpus_path, hylla_model::GraphRole::Corpus, None)
+                .await
+                .unwrap();
         let s2 = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage2))
-            .with_trust(temp_trust().await);
+            .with_trust(gate.clone());
         let err = s2
             .run_add_node(cr_add_node(&repo_path, "github.com/me/A", "meta/b"))
             .await
@@ -8664,24 +9330,51 @@ mod tests {
     async fn tools_gdd_stale_band_leaves_a_fresh_artifact_unaffected() {
         let corpus_dir = tempfile::tempdir().unwrap();
         let corpus_path = corpus_dir.path().join("hylla.db");
+        let gate = temp_trust().await;
         let repo = tempfile::tempdir().unwrap();
         init_git_repo_on_main(repo.path());
         let repo_path = repo.path().to_str().unwrap().to_string();
+        let repo_b = tempfile::tempdir().unwrap();
+        let repo_b_path = repo_b.path().to_str().unwrap().to_string();
+        for checkout in [repo.path(), repo_b.path()] {
+            let root =
+                Utf8PathBuf::from_path_buf(std::fs::canonicalize(checkout).unwrap()).unwrap();
+            gate.db
+                .trust_set(&root, TrustKind::Dir, TrustDecision::Trusted)
+                .await
+                .unwrap();
+        }
 
         // Instance 1 strands a band on artifact A, then "crashes".
         {
-            let storage = SqliteStorage::open_local(&corpus_path).await.unwrap();
+            let storage =
+                SqliteStorage::open_local(&corpus_path, hylla_model::GraphRole::Corpus, None)
+                    .await
+                    .unwrap();
             storage.ensure_schema().await.unwrap();
+            publish_fixture_base(
+                &storage,
+                &ArtifactRef::new("github.com/me/A", "main").unwrap(),
+            )
+            .await;
+            publish_fixture_base(
+                &storage,
+                &ArtifactRef::new("github.com/me/B", "main").unwrap(),
+            )
+            .await;
             let s1 = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
-                .with_trust(temp_trust().await);
+                .with_trust(gate.clone());
             s1.run_add_node(cr_add_node(&repo_path, "github.com/me/A", "meta/a"))
                 .await
                 .expect("instance 1 strands a band on A");
         }
 
-        let storage2 = SqliteStorage::open_local(&corpus_path).await.unwrap();
+        let storage2 =
+            SqliteStorage::open_local(&corpus_path, hylla_model::GraphRole::Corpus, None)
+                .await
+                .unwrap();
         let s2 = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage2))
-            .with_trust(temp_trust().await);
+            .with_trust(gate.clone());
 
         // A's stranded band is refused...
         let err = s2
@@ -8690,9 +9383,8 @@ mod tests {
             .expect_err("A's stranded band refused");
         assert!(matches!(err, GddToolError::StaleWorkingBand { .. }));
 
-        // ...but a DIFFERENT artifact (never stranded) edits directly (A never
-        // reserved the trusted root, so B's TOFU bind does not collide).
-        s2.run_add_node(cr_add_node(&repo_path, "github.com/me/B", "meta/x"))
+        // B has its own trusted checkout; A's binding is not a shared-root conflict.
+        s2.run_add_node(cr_add_node(&repo_b_path, "github.com/me/B", "meta/x"))
             .await
             .expect("a fresh artifact is unaffected by A's stranded band");
     }
@@ -8712,10 +9404,14 @@ mod tests {
         let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
         let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
 
-        let concrete = SqliteStorage::open_in_memory().await.expect("open");
+        let concrete = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         concrete.ensure_schema().await.expect("schema");
+        publish_fixture_base(&concrete, &artifact).await;
         concrete
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![n],
@@ -8793,10 +9489,14 @@ mod tests {
         let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
         let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
 
-        let concrete = SqliteStorage::open_in_memory().await.expect("open");
+        let concrete = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         concrete.ensure_schema().await.expect("schema");
+        publish_fixture_base(&concrete, &artifact).await;
         concrete
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![n],
@@ -8878,10 +9578,14 @@ mod tests {
         let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
         let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
 
-        let concrete = SqliteStorage::open_in_memory().await.expect("open");
+        let concrete = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         concrete.ensure_schema().await.expect("schema");
+        publish_fixture_base(&concrete, &artifact).await;
         concrete
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![n],
@@ -9066,10 +9770,14 @@ mod tests {
         );
         assert!(db.trust_requests_pending().await.unwrap().is_empty());
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
+        publish_fixture_base(&storage, &self::artifact()).await;
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![page()],
@@ -9115,10 +9823,14 @@ mod tests {
         let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
         let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
 
-        let concrete = SqliteStorage::open_in_memory().await.expect("open");
+        let concrete = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         concrete.ensure_schema().await.expect("schema");
+        publish_fixture_base(&concrete, &artifact).await;
         concrete
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![n],
@@ -9212,10 +9924,14 @@ mod tests {
         let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
 
         // Shared storage (ensure_schema on the concrete type BEFORE the dyn coerce).
-        let concrete = SqliteStorage::open_in_memory().await.expect("open");
+        let concrete = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         concrete.ensure_schema().await.expect("schema");
+        publish_fixture_base(&concrete, &artifact).await;
         concrete
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![n],
@@ -9310,15 +10026,18 @@ mod tests {
             }
             other => panic!("expected DirtyTree, got {other}"),
         }
-        // Zero-mutation: promote never ran (no mapping recorded, no artifact head).
+        // Zero-mutation: only the full-ingest baseline remains published.
         assert!(
             server
                 .storage()
                 .snapshot_versions(&artifact)
                 .await
                 .unwrap()
-                .is_empty(),
-            "a dirty reject promotes nothing"
+                .iter()
+                .map(|m| m.snapshot)
+                .collect::<Vec<_>>()
+                == vec![Snapshot::committed(1).unwrap()],
+            "a dirty reject preserves only the published baseline"
         );
 
         // allow_dirty commits, staging only the session path.
@@ -9388,7 +10107,7 @@ mod tests {
                 .is_empty()
         );
         assert!(
-            gix::open(dir.path()).unwrap().head_commit().is_err(),
+            fixture_head_unchanged(&server, &artifact, &repo(&dir)).await,
             "no commit was created"
         );
     }
@@ -9402,9 +10121,8 @@ mod tests {
     async fn tools_gdd_commit_orphan_retry_reuses_hash_and_promotes_idempotently() {
         let (server, dir, artifact, _id) = commit_fixture().await;
 
-        // Orphan: the git commit lands, the promote does NOT run. No mapping
-        // history yet (`false`), so the orphan-HEAD guard is exempt (this IS the
-        // first commit) — the very shape a legitimate orphan-retry recovers from.
+        // Orphan: one commit extends the published base; promotion does not run.
+        // The direct git call isolates that crash window.
         let session = vec![SessionPath::Upsert {
             rel: Utf8PathBuf::from("main.go"),
             expected_raw_hash: HashHex::parse(RAW_HASH).unwrap(),
@@ -9428,15 +10146,17 @@ mod tests {
                 .snapshot_versions(&artifact)
                 .await
                 .unwrap()
-                .is_empty(),
-            "promote has not run yet (orphan window)"
+                .iter()
+                .map(|m| m.snapshot)
+                .collect::<Vec<_>>()
+                == vec![Snapshot::committed(1).unwrap()],
+            "only the baseline is mapped; orphan promotion has not run"
         );
 
-        // Retry: the git leg sees the tree unchanged → reuses `hash`, promote runs.
-        let out = server
-            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
-            .await
-            .expect("retry commit");
+        // Retry publishes the existing orphan, not a nonexistent next commit.
+        let mut retry = commit_params(&artifact, &repo(&dir));
+        retry.publication_position.git_ordinal = git_tip(&repo(&dir)).map(|(_, ordinal)| ordinal);
+        let out = server.run_gdd_commit(retry).await.expect("retry commit");
         assert_eq!(
             out.commit.as_deref(),
             Some(hash.as_str()),
@@ -9444,13 +10164,14 @@ mod tests {
         );
         assert_eq!(out.ordinal, 2, "the band promotes on the retry");
 
-        // Idempotent: exactly ONE commit exists (the orphan), now promoted.
+        // Exactly one commit extends the published baseline: no duplicate retry.
         let grepo = gix::open(dir.path()).unwrap();
         let head = grepo.head_commit().unwrap();
         assert_eq!(head.id().to_string(), hash);
-        assert!(
-            head.parent_ids().next().is_none(),
-            "a single root commit — no duplicate was minted"
+        assert_eq!(
+            git_tip(&repo(&dir)).unwrap().1,
+            2,
+            "baseline plus orphan only"
         );
     }
 
@@ -9879,19 +10600,21 @@ mod tests {
             "external tamper of a session upsert path fails loud Drift, got {err}"
         );
 
-        // ZERO mutation: no promote (mapping empty), and no git commit (HEAD
-        // still unborn) — the tampered bytes never entered a tree or the graph.
+        // ZERO mutation: the baseline mapping and git tip remain unchanged.
         assert!(
             server
                 .storage()
                 .snapshot_versions(&artifact)
                 .await
                 .unwrap()
-                .is_empty(),
-            "drift reject promotes nothing"
+                .iter()
+                .map(|m| m.snapshot)
+                .collect::<Vec<_>>()
+                == vec![Snapshot::committed(1).unwrap()],
+            "drift reject preserves only the published baseline"
         );
         assert!(
-            gix::open(dir.path()).unwrap().head_commit().is_err(),
+            fixture_head_unchanged(&server, &artifact, &repo(&dir)).await,
             "drift reject creates no commit — tampered bytes never entered git history"
         );
     }
@@ -10180,9 +10903,13 @@ mod tests {
             "update_metadata never touches disk (git tree stays == base)"
         );
 
+        // The metadata publication retains the actual HEAD's git coordinate.
+        let mut metadata_commit = commit_params(&artifact, &repo(&dir));
+        metadata_commit.publication_position.git_ordinal =
+            git_tip(&repo(&dir)).map(|(_, ordinal)| ordinal);
         // Commit: git reuses H (tree == base), but the metadata delta MUST promote.
         let out = server
-            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .run_gdd_commit(metadata_commit)
             .await
             .expect("metadata delta promotes (never the old NoOpSession strand)");
         assert_eq!(out.commit, None, "no new git commit — bytes unchanged");
@@ -10376,7 +11103,24 @@ mod tests {
         // Zero mutation: no commit landed, nothing promoted.
         assert!(
             gix::open(dir.path()).unwrap().head_commit().is_err(),
-            "no commit on a branch-mismatch reject"
+            "feature remains unborn after the branch-mismatch reject"
+        );
+        let repository = gix::open(dir.path()).unwrap();
+        let main = repository
+            .find_reference("refs/heads/main")
+            .unwrap()
+            .peel_to_commit()
+            .unwrap();
+        let hylla_storage::IngestProducerState::Published(base) = server
+            .storage()
+            .ingest_producer_state(&artifact)
+            .await
+            .unwrap()
+        else {
+            panic!("published baseline")
+        };
+        assert!(
+            matches!(base.git, hylla_storage::IngestGit::Tip { hash, .. } if hash == main.id().to_string())
         );
         assert!(
             server
@@ -10384,8 +11128,11 @@ mod tests {
                 .snapshot_versions(&artifact)
                 .await
                 .unwrap()
-                .is_empty(),
-            "branch-mismatch reject promotes nothing"
+                .iter()
+                .map(|m| m.snapshot)
+                .collect::<Vec<_>>()
+                == vec![Snapshot::committed(1).unwrap()],
+            "branch-mismatch reject preserves only the baseline"
         );
     }
 
@@ -10771,7 +11518,8 @@ mod tests {
             seed_path.to_str().unwrap(),
             "code.Function",
         );
-        let server = server_with(n, scope, ScopeBinding::unrestricted())
+        let git = born_fixture_git(dir.path(), &[]);
+        let server = server_with_base(n, scope, ScopeBinding::unrestricted(), git)
             .await
             .with_commit_identity(commit_identity());
         record_root(&server, &artifact, dir.path()).await;
@@ -11002,7 +11750,7 @@ mod tests {
             "blank message fails loud, got {err}"
         );
         assert!(
-            gix::open(dir.path()).unwrap().head_commit().is_err(),
+            fixture_head_unchanged(&server, &artifact, &repo(&dir)).await,
             "no commit created on a blank-message reject"
         );
         assert!(
@@ -11011,8 +11759,11 @@ mod tests {
                 .snapshot_versions(&artifact)
                 .await
                 .unwrap()
-                .is_empty(),
-            "blank-message reject promotes nothing"
+                .iter()
+                .map(|m| m.snapshot)
+                .collect::<Vec<_>>()
+                == vec![Snapshot::committed(1).unwrap()],
+            "blank-message reject preserves only the baseline"
         );
 
         // Present-but-blank identity → treated as unset.
@@ -11170,8 +11921,11 @@ mod tests {
     /// A graph-empty server (no seeded node) for the whole-file legs, which
     /// mint / query their own nodes.
     async fn empty_server(binding: ScopeBinding) -> HyllaServer {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
+        publish_fixture_base(&storage, &self::artifact()).await;
         HyllaServer::new(binding, Arc::new(storage)).with_trust(temp_trust().await)
     }
 
@@ -11608,21 +12362,11 @@ mod tests {
     /// create/move legs must route their working-band writes through
     /// `advance_working_set` (the `Open` op), never `apply`, to survive here.
     async fn server_after_ingest(binding: ScopeBinding) -> (HyllaServer, SqliteStorage) {
-        use hylla_storage::ArtifactMeta;
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
-        storage.ensure_schema().await.expect("ensure_schema");
-        storage
-            .upsert_artifact(
-                &artifact(),
-                &ArtifactMeta {
-                    display_name: "fixture".into(),
-                    latest_version: Snapshot::committed(1).unwrap(),
-                    split_label: None,
-                    structural_only: false,
-                },
-            )
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
             .await
-            .expect("artifact HEAD at committed(1)");
+            .expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        publish_fixture_base(&storage, &artifact()).await;
         let server =
             HyllaServer::new(binding, Arc::new(storage.clone())).with_trust(temp_trust().await);
         (server, storage)
@@ -11708,6 +12452,7 @@ mod tests {
         seeded.version = SnapshotWindow::open(Snapshot::committed(1).unwrap());
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![seeded],
@@ -12322,12 +13067,16 @@ mod tests {
 
         // Seed as a committed(1) ingested node + artifact HEAD at committed(1),
         // so head_band == 1 and the delete closes forward at working(1, 1).
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
+        publish_fixture_base(&storage, &artifact).await;
         let mut seeded = node(id.clone(), scope.clone(), &path_str, "file.Source");
         seeded.version = SnapshotWindow::open(Snapshot::committed(1).unwrap());
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![seeded],
@@ -12518,8 +13267,6 @@ mod tests {
     /// into.
     #[tokio::test]
     async fn tools_gdd_edit_region_advances_working_band_ignoring_committed_head() {
-        use hylla_storage::ArtifactMeta;
-
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("main.go");
         std::fs::write(&path, SRC).unwrap();
@@ -12534,20 +13281,14 @@ mod tests {
         // — it must NOT be consulted for the working successor's band.
         let mut n = node(id.clone(), scope.clone(), &path_str, "code.Function");
         n.version = SnapshotWindow::open(Snapshot::working(0, 10).unwrap());
-        let server = server_with(n, scope.clone(), ScopeBinding::unrestricted()).await;
-        server
-            .storage()
-            .upsert_artifact(
-                &artifact,
-                &ArtifactMeta {
-                    display_name: "fixture".into(),
-                    latest_version: Snapshot::committed(11).unwrap(),
-                    split_label: None,
-                    structural_only: false,
-                },
-            )
-            .await
-            .expect("committed HEAD at band 11");
+        let server = server_with_base_at(
+            n,
+            scope.clone(),
+            ScopeBinding::unrestricted(),
+            hylla_storage::IngestGit::Gitless,
+            Snapshot::committed(11).unwrap(),
+        )
+        .await;
 
         server
             .run_graph_edit(GraphEditParams {
@@ -12628,13 +13369,18 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
+            axes: fixture_axes(),
             enrichment: None,
         };
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
+        publish_fixture_base(&storage, &self::artifact()).await;
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![mk(&impl_id, impl_block), mk(&m_id, m_block)],
@@ -12827,8 +13573,11 @@ mod tests {
             .map(|(id, _)| id.clone())
             .expect("func a");
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
+        publish_fixture_base(&storage, &artifact).await;
         let seed: Vec<ModelNode> = funcs
             .iter()
             .map(|(id, b)| ModelNode {
@@ -12848,11 +13597,13 @@ mod tests {
                 // Committed seed (band-0 legacy value 1 == `Snapshot::new(1)`);
                 // `apply` accepts it, and the first edit close+mints working(1,1).
                 version: SnapshotWindow::open(Snapshot::working(0, 1).unwrap()),
+                axes: fixture_axes(),
                 enrichment: None,
             })
             .collect();
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: seed,
@@ -12955,12 +13706,17 @@ mod tests {
             // accepts it. The fold first-edits the impl to working(1,1) and closes
             // the deleted child at that same working snapshot.
             version: SnapshotWindow::open(Snapshot::working(0, 1).unwrap()),
+            axes: fixture_axes(),
             enrichment: None,
         };
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
+        publish_fixture_base(&storage, &self::artifact()).await;
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![mk(&impl_id, impl_block), mk(&m_id, m_block)],
@@ -13268,10 +14024,14 @@ mod tests {
 
         // Storage seeded so edit_region can RESOLVE the node (a storage read is
         // fine); the trust gate over an empty table refuses before any fs write.
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
+        publish_fixture_base(&storage, &self::artifact()).await;
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![n],
@@ -13388,8 +14148,17 @@ mod tests {
         .await
         .unwrap();
 
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         storage.ensure_schema().await.unwrap();
+        publish_fixture_base(&storage, &self::artifact()).await;
+        publish_fixture_base(
+            &storage,
+            &ArtifactRef::new("github.com/me/A", "main").unwrap(),
+        )
+        .await;
+        publish_fixture_base(&storage, &corpus_concept_namespace()).await;
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(TrustGate::new(db));
         record_root(&server, &artifact, dir.path()).await;
@@ -13443,8 +14212,11 @@ mod tests {
         seed_fixture_lsps(&db).await;
 
         let artifact = artifact();
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         storage.ensure_schema().await.unwrap();
+        publish_fixture_base(&storage, &artifact).await;
         // The recorded checkout IS the symlink, so the disk path the leg builds
         // is lexically outside the trusted root.
         db.artifact_root_set(
@@ -13493,8 +14265,20 @@ mod tests {
             assert!(db.trust_bind(&canon, art).await.unwrap(), "pre-bind");
         }
         seed_fixture_lsps(&db).await;
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         storage.ensure_schema().await.unwrap();
+        for id in [
+            "github.com/hylla-io/mcp-gdd-fixture",
+            "github.com/me/A",
+            "github.com/me/B",
+            "github.com/me/C",
+            "untrusted/B",
+            "github.com/me/other",
+        ] {
+            publish_fixture_base(&storage, &ArtifactRef::new(id, "main").unwrap()).await;
+        }
         HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(TrustGate::new(db))
     }
@@ -13631,6 +14415,7 @@ mod tests {
         // Root left UNBOUND by the failed A call → a create for a DIFFERENT
         // artifact B now binds it and lands.
         let art_b = ArtifactRef::new("github.com/me/B", "main").unwrap();
+        publish_fixture_base(server.storage(), &art_b).await;
         record_root(&server, &art_b, dir.path()).await;
         server
             .run_create_file(
@@ -13854,8 +14639,17 @@ mod tests {
         db.trust_set(&root, TrustKind::Dir, TrustDecision::Trusted)
             .await
             .unwrap();
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         storage.ensure_schema().await.unwrap();
+        publish_fixture_base(&storage, &self::artifact()).await;
+        publish_fixture_base(
+            &storage,
+            &ArtifactRef::new("github.com/me/A", "main").unwrap(),
+        )
+        .await;
+        publish_fixture_base(&storage, &corpus_concept_namespace()).await;
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(TrustGate::new(db.clone()));
 
@@ -13934,8 +14728,17 @@ mod tests {
         db.trust_set(&root, TrustKind::Dir, TrustDecision::Trusted)
             .await
             .unwrap();
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         storage.ensure_schema().await.unwrap();
+        publish_fixture_base(&storage, &self::artifact()).await;
+        publish_fixture_base(
+            &storage,
+            &ArtifactRef::new("github.com/me/A", "main").unwrap(),
+        )
+        .await;
+        publish_fixture_base(&storage, &corpus_concept_namespace()).await;
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(TrustGate::new(db.clone()));
 
@@ -13990,8 +14793,17 @@ mod tests {
         db.trust_set(&root, TrustKind::Dir, TrustDecision::Trusted)
             .await
             .unwrap();
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         storage.ensure_schema().await.unwrap();
+        publish_fixture_base(&storage, &self::artifact()).await;
+        publish_fixture_base(
+            &storage,
+            &ArtifactRef::new("github.com/me/A", "main").unwrap(),
+        )
+        .await;
+        publish_fixture_base(&storage, &corpus_concept_namespace()).await;
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(TrustGate::new(db.clone()));
 
@@ -14063,8 +14875,17 @@ mod tests {
         db.trust_set(&root, TrustKind::Dir, TrustDecision::Trusted)
             .await
             .unwrap();
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         storage.ensure_schema().await.unwrap();
+        publish_fixture_base(&storage, &self::artifact()).await;
+        publish_fixture_base(
+            &storage,
+            &ArtifactRef::new("github.com/me/A", "main").unwrap(),
+        )
+        .await;
+        publish_fixture_base(&storage, &corpus_concept_namespace()).await;
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(TrustGate::new(db.clone()));
 
@@ -14123,8 +14944,17 @@ mod tests {
         db.trust_set(&root, TrustKind::Dir, TrustDecision::Trusted)
             .await
             .unwrap();
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         storage.ensure_schema().await.unwrap();
+        publish_fixture_base(&storage, &self::artifact()).await;
+        publish_fixture_base(
+            &storage,
+            &ArtifactRef::new("github.com/me/A", "main").unwrap(),
+        )
+        .await;
+        publish_fixture_base(&storage, &corpus_concept_namespace()).await;
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(TrustGate::new(db.clone()));
 
@@ -14228,6 +15058,12 @@ mod tests {
             .await
             .expect("artifact A edit binds the root (corpus did not)");
 
+        // B needs a valid base so its refusal discriminates the trust binding.
+        publish_fixture_base(
+            server.storage(),
+            &ArtifactRef::new("github.com/me/B", "main").unwrap(),
+        )
+        .await;
         // (3) the binding IS A: a DIFFERENT artifact B under the same root
         // mismatches (proving the corpus edit never claimed the binding).
         let err = server
@@ -14278,8 +15114,17 @@ mod tests {
         db.trust_set(&canon, TrustKind::Dir, TrustDecision::Trusted)
             .await
             .unwrap();
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         storage.ensure_schema().await.unwrap();
+        publish_fixture_base(&storage, &self::artifact()).await;
+        publish_fixture_base(
+            &storage,
+            &ArtifactRef::new("github.com/me/A", "main").unwrap(),
+        )
+        .await;
+        publish_fixture_base(&storage, &corpus_concept_namespace()).await;
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(TrustGate::new(db.clone()));
 
@@ -14501,8 +15346,17 @@ mod tests {
                 .unwrap(),
             "pre-bind the root to A"
         );
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         storage.ensure_schema().await.unwrap();
+        publish_fixture_base(&storage, &self::artifact()).await;
+        publish_fixture_base(
+            &storage,
+            &ArtifactRef::new("github.com/me/A", "main").unwrap(),
+        )
+        .await;
+        publish_fixture_base(&storage, &corpus_concept_namespace()).await;
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(TrustGate::new(db.clone()));
         let path = dir.path().to_str().unwrap().to_string();
@@ -14599,8 +15453,17 @@ mod tests {
     /// canonical system temp root, of which this dir is a subtree).
     async fn mode2_server() -> (HyllaServer, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
+        publish_fixture_base(&storage, &artifact()).await;
+        publish_fixture_base(
+            &storage,
+            &ArtifactRef::new("github.com/me/A", "main").unwrap(),
+        )
+        .await;
+        publish_fixture_base(&storage, &corpus_concept_namespace()).await;
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(temp_trust().await);
         (server, dir)
@@ -14612,6 +15475,7 @@ mod tests {
         server
             .storage()
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![ModelNode {
@@ -14629,6 +15493,7 @@ mod tests {
                         structural_only: false,
                     },
                     version: SnapshotWindow::open(Snapshot::new(1)),
+                    axes: fixture_axes(),
                     enrichment: None,
                 }],
                 edges: Vec::new(),
@@ -14657,8 +15522,11 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         let db_dir = tempfile::tempdir().unwrap();
         let db = db_dir.path().join("hylla.db");
-        let storage = SqliteStorage::open_local(&db).await.expect("open");
+        let storage = SqliteStorage::open_local(&db, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
+        publish_fixture_base(&storage, artifact).await;
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(temp_trust().await);
         record_root(&server, artifact, repo.path()).await;
@@ -14782,7 +15650,9 @@ mod tests {
     /// settings.db is both the ingest's declarations and the trust table, so
     /// the checkout the ingest records is the one the edit leg resolves.
     async fn ingested_markdown_server() -> (HyllaServer, tempfile::TempDir, ArtifactRef) {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("configure the declared test vector width");
@@ -15162,6 +16032,7 @@ mod tests {
             from: Some(from.clone()),
             to: Some(to.clone()),
             snapshot: None,
+            axes: None,
         });
         let edge = stream.next().await.expect("edge row").expect("ok");
         assert_eq!(edge.edge_family, EdgeFamily::DependsOn);
@@ -15210,6 +16081,7 @@ mod tests {
             from: Some(from.clone()),
             to: Some(to.clone()),
             snapshot: None,
+            axes: None,
         });
         assert!(stream.next().await.is_none(), "no edge landed");
     }
@@ -15312,6 +16184,7 @@ mod tests {
             from: Some(from.clone()),
             to: Some(to.clone()),
             snapshot: None,
+            axes: None,
         });
         assert!(
             stream.next().await.is_none(),
@@ -15431,6 +16304,7 @@ mod tests {
         server
             .storage()
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![
@@ -15449,6 +16323,7 @@ mod tests {
                             structural_only: false,
                         },
                         version: SnapshotWindow::open(Snapshot::new(1)),
+                        axes: fixture_axes(),
                         enrichment: None,
                     },
                     ModelNode {
@@ -15466,6 +16341,7 @@ mod tests {
                             structural_only: false,
                         },
                         version: SnapshotWindow::open(Snapshot::new(1)),
+                        axes: fixture_axes(),
                         enrichment: None,
                     },
                 ],
@@ -15481,6 +16357,7 @@ mod tests {
                     veracity: None,
                     span: None,
                     version: SnapshotWindow::open(Snapshot::new(1)),
+                    axes: fixture_axes(),
                 }],
             })
             .await
@@ -15668,8 +16545,11 @@ mod tests {
     #[tokio::test]
     async fn tools_gdd_every_leg_refuses_untrusted_repo_before_any_write() {
         let dir = tempfile::tempdir().unwrap();
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         storage.ensure_schema().await.unwrap();
+        publish_fixture_base(&storage, &artifact()).await;
         // EMPTY trust store → every path resolves Unknown → refuse.
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(empty_trust().await);
@@ -15843,8 +16723,11 @@ mod tests {
         identity: Option<ShadowSessionIdentity>,
     ) -> (HyllaServer, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
+        publish_fixture_base(&storage, pinned).await;
         let binding = ScopeBinding::unrestricted().with_authority(Some(AuthorityBinding {
             artifact: pinned.clone(),
             version_pin: VersionPin::Latest,
@@ -16243,7 +17126,8 @@ mod tests {
             version_range: None,
             identity: Some(shadow()),
         }));
-        let server = server_with(n, scope.clone(), binding)
+        let git = born_fixture_git(dir.path(), &["main.go"]);
+        let server = server_with_base(n, scope.clone(), binding, git)
             .await
             .with_commit_identity(commit_identity());
         record_root(&server, &artifact, dir.path()).await;
@@ -16359,18 +17243,17 @@ mod tests {
                 .snapshot_versions(&artifact)
                 .await
                 .unwrap()
-                .is_empty(),
-            "no refusal promoted"
+                .iter()
+                .map(|m| m.snapshot)
+                .collect::<Vec<_>>()
+                == vec![Snapshot::committed(1).unwrap()],
+            "refusals preserve only the published baseline"
         );
-        // GIT-STATE witness: no refusal landed a real commit — HEAD is still
-        // unborn BEFORE commit-1. Graph-row + promote-empty alone are blind to a
-        // `trust_gate` relocated AFTER `git_commit_session`: that would land a
-        // stray commit on the untrusted repo that commit-1's tree==base reuse
-        // then silently adopts (whole suite stays green). Mirrors the unset-
-        // identity reject's `head_commit().is_err()` witness.
+        // Exact git-state equality catches a commit landed before a refusal.
+        // A graph-only witness would miss that outward mutation.
         assert!(
-            gix::open(dir.path()).unwrap().head_commit().is_err(),
-            "no refusal created a git commit (HEAD unborn before commit-1)"
+            fixture_head_unchanged(&server, &artifact, &repo(&dir)).await,
+            "no refusal changed the published git baseline"
         );
 
         // (3) COMMIT 1 → committed(2); hash recorded; git HEAD carries OUR sig.

@@ -24,7 +24,9 @@ fn declaration(byte: char) -> WorkEmbeddingDeclarationId {
 }
 
 async fn open(path: &std::path::Path) -> SqliteStorage {
-    let store = SqliteStorage::open_local(path).await.unwrap();
+    let store = SqliteStorage::open_local(path, hylla_model::GraphRole::Work, None)
+        .await
+        .unwrap();
     store
         .configure_embedding_dim(std::num::NonZeroU32::new(3).unwrap())
         .unwrap();
@@ -46,7 +48,10 @@ fn node() -> Node {
             content: Some("owned recovery card content".into()),
             ..Default::default()
         },
-        axes: hylla_test_support::fixtures::fixture_axes(),
+        axes: hylla_model::WorkEditPosition::windows(SnapshotWindow::open(
+            Snapshot::committed(1).unwrap(),
+        ))
+        .unwrap(),
         version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         enrichment: None,
     }
@@ -83,10 +88,12 @@ async fn claim(
 
 async fn accepted(store: &SqliteStorage) -> (WorkEmbeddingJobFence, WorkEmbeddingJobResult) {
     let node = node();
-    Storage::apply(
+    Storage::apply_work_edit(
         store,
         ChangeSet {
-            position: hylla_test_support::fixtures::fixture_position(),
+            position: hylla_model::WorkEditPosition {
+                edit: node.version.version_start,
+            },
             scope: Scope::Artifact(scope()),
             nodes: vec![node.clone()],
             edges: vec![],
@@ -324,10 +331,13 @@ async fn replace_node(store: &SqliteStorage) -> Node {
     let mut replacement = node();
     replacement.core.content = Some("replacement card content".into());
     replacement.version = SnapshotWindow::open(Snapshot::committed(2).unwrap());
-    Storage::apply(
+    replacement.axes = hylla_model::WorkEditPosition::windows(replacement.version).unwrap();
+    Storage::apply_work_edit(
         store,
         ChangeSet {
-            position: hylla_test_support::fixtures::fixture_position(),
+            position: hylla_model::WorkEditPosition {
+                edit: replacement.version.version_start,
+            },
             scope: Scope::Artifact(scope()),
             nodes: vec![replacement.clone()],
             edges: vec![],
@@ -401,10 +411,12 @@ async fn published_coverage_rejects_changed_current_fingerprint_at_the_same_snap
 
     let mut changed = original;
     changed.core.content = Some("different current content at the same snapshot".into());
-    Storage::apply(
+    Storage::apply_work_edit(
         &store,
         ChangeSet {
-            position: hylla_test_support::fixtures::fixture_position(),
+            position: hylla_model::WorkEditPosition {
+                edit: changed.version.version_start,
+            },
             scope: Scope::Artifact(scope()),
             nodes: vec![changed.clone()],
             edges: vec![],
@@ -459,10 +471,13 @@ async fn published_coverage_rejects_aba_content_at_a_later_current_snapshot() {
 
     let mut restored = node();
     restored.version = SnapshotWindow::open(Snapshot::committed(3).unwrap());
-    Storage::apply(
+    restored.axes = hylla_model::WorkEditPosition::windows(restored.version).unwrap();
+    Storage::apply_work_edit(
         &store,
         ChangeSet {
-            position: hylla_test_support::fixtures::fixture_position(),
+            position: hylla_model::WorkEditPosition {
+                edit: restored.version.version_start,
+            },
             scope: Scope::Artifact(scope()),
             nodes: vec![restored.clone()],
             edges: vec![],

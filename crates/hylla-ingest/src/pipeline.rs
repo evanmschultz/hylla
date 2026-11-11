@@ -707,9 +707,10 @@ impl StorageNodeLookup {
     /// every ingest builds with, never a stand-in for it.
     #[cfg(test)]
     pub(crate) async fn holding(scope: &Scope, rows: Vec<Node>) -> Self {
-        let store = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-            .await
-            .expect("open an in-memory store");
+        let store =
+            hylla_storage_sqlite::SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("open an in-memory store");
         store.ensure_schema().await.expect("ensure_schema");
         if !rows.is_empty() {
             Storage::apply(
@@ -3628,13 +3629,17 @@ mod tests {
     }
 
     async fn store() -> SqliteStorage {
-        let s = SqliteStorage::open_in_memory().await.expect("open");
+        let s = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         s.ensure_schema().await.expect("ensure_schema");
         s
     }
 
     async fn vector_store(dimension: NonZeroU32) -> SqliteStorage {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .configure_embedding_dim(dimension)
             .expect("configure embedding dimension before schema");

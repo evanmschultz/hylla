@@ -160,7 +160,9 @@ mod tests {
     }
 
     async fn store() -> SqliteStorage {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
     }

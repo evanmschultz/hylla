@@ -33,7 +33,9 @@ fn policy() -> DeclaredEligibilityPolicy {
 }
 
 async fn store() -> SqliteStorage {
-    let s = SqliteStorage::open_in_memory().await.expect("open");
+    let s = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+        .await
+        .expect("open");
     s.ensure_schema().await.expect("schema");
     s
 }

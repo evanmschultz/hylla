@@ -744,7 +744,7 @@ mod tests {
     };
     use hylla_storage::{WorkingAdvance, WorkingSetOp};
     use hylla_storage_sqlite::SqliteStorage;
-    use hylla_test_support::fixtures::make_located_node;
+    use hylla_test_support::fixtures::{fixture_axes, fixture_position, make_located_node};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -808,12 +808,15 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(snap),
+            axes: fixture_axes(),
             enrichment: None,
         }
     }
 
     async fn server_with(nodes: Vec<Node>, scope: ScopeBinding) -> HyllaServer {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .ensure_search_schema()
@@ -823,6 +826,7 @@ mod tests {
             let artifact_scope = nodes[0].core.scope.clone();
             storage
                 .apply(ChangeSet {
+                    position: fixture_position(),
                     scope: artifact_scope,
                     evict_file_paths: Vec::new(),
                     nodes,
@@ -838,7 +842,9 @@ mod tests {
     /// so a fixture can span multiple committed bands and branches — the
     /// single-changeset `server_with` cannot mint band N then band N+1.
     async fn server_with_bands(nodes: Vec<Node>, scope: ScopeBinding) -> HyllaServer {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .ensure_search_schema()
@@ -848,6 +854,7 @@ mod tests {
             let node_scope = n.core.scope.clone();
             storage
                 .apply(ChangeSet {
+                    position: fixture_position(),
                     scope: node_scope,
                     evict_file_paths: Vec::new(),
                     nodes: vec![n],
@@ -1124,7 +1131,9 @@ mod tests {
     }
 
     async fn observed_server(schema: bool) -> Observed {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         if schema {
             storage.ensure_schema().await.expect("ensure_schema");
             storage
@@ -1134,6 +1143,7 @@ mod tests {
             let artifact = artifact();
             storage
                 .apply(ChangeSet {
+                    position: fixture_position(),
                     scope: Scope::Artifact(artifact.clone()),
                     evict_file_paths: Vec::new(),
                     nodes: vec![node(&artifact, "obs.rs", "code.Function", "observerprobe")],
@@ -1440,7 +1450,9 @@ mod tests {
     async fn ingested_server(
         artifact: &ArtifactRef,
     ) -> (HyllaServer, SqliteStorage, tempfile::TempDir) {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         // Width BEFORE schema: the vector DDL renders its column from the
         // configured width, so configuring after leaves an unbuilt index.
         storage
@@ -1459,6 +1471,18 @@ mod tests {
         )
         .expect("write fixture");
         let blobs = tempfile::tempdir().expect("blob tempdir");
+        let request = hylla_storage::IngestPositionRequest {
+            scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+            release: Some(1 << 42),
+            git: hylla_storage::IngestGit::Gitless,
+        };
+        let position = storage
+            .ingest_producer_state(artifact)
+            .await
+            .unwrap()
+            .resolve(&request)
+            .unwrap()
+            .position;
         let pipeline = hylla_ingest::IngestPipeline::<_, hylla_doc::PdfiumDocLoader, _>::new(
             storage.clone(),
             None,
@@ -1468,12 +1492,14 @@ mod tests {
         )
         .with_language_servers(crate::testing::serverless_languages())
         .with_content_embedding(crate::testing::content_embedding_runtime())
-        .with_embedding_units(crate::testing::shipped_embedding_units());
+        .with_embedding_units(crate::testing::shipped_embedding_units())
+        .with_position_request(request);
         let report = pipeline
             .ingest(
                 &camino::Utf8PathBuf::from_path_buf(repo.path().to_path_buf()).expect("utf8"),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                position,
             )
             .await
             .expect("ingest the fixture through the real pipeline");
@@ -1563,6 +1589,18 @@ mod tests {
             "pub fn greet() -> &'static str {\n    \"hello\"\n}\n",
         )
         .expect("write fixture");
+        let request = hylla_storage::IngestPositionRequest {
+            scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+            release: Some(1 << 42),
+            git: hylla_storage::IngestGit::Gitless,
+        };
+        let position = storage
+            .ingest_producer_state(&structural)
+            .await
+            .unwrap()
+            .resolve(&request)
+            .unwrap()
+            .position;
         hylla_ingest::IngestPipeline::<_, hylla_doc::PdfiumDocLoader, _>::new(
             storage.clone(),
             None,
@@ -1572,10 +1610,12 @@ mod tests {
         )
         .with_language_servers(crate::testing::serverless_languages())
         .with_structural_only()
+        .with_position_request(request)
         .ingest(
             &camino::Utf8PathBuf::from_path_buf(repo.path().to_path_buf()).expect("utf8"),
             structural.clone(),
             Snapshot::committed(1).unwrap(),
+            position,
         )
         .await
         .expect("structural-only ingest");
@@ -2017,7 +2057,9 @@ mod tests {
     #[tokio::test]
     async fn hylla_search_working_row_never_surfaces() {
         let artifact = artifact();
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage.ensure_search_schema().await.expect("search schema");
         let scope = Scope::Artifact(artifact.clone());
@@ -2031,6 +2073,7 @@ mod tests {
         seed.core.name = "committedsearchname".into();
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![seed.clone()],
@@ -2093,7 +2136,9 @@ mod tests {
     async fn read_node_at_answers_exactly_what_the_storage_read_yields_at_each_pin() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
 
         // Legacy raw content below SCALE and off a boundary. Applied first:
@@ -2108,6 +2153,7 @@ mod tests {
         let legacy_id = legacy.core.id.clone();
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![legacy],
@@ -2127,6 +2173,7 @@ mod tests {
         let seed_id = seed.core.id.clone();
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![seed],
@@ -2297,7 +2344,9 @@ mod tests {
     async fn hylla_search_vector_mode_ranks_a_refuted_hit_below_an_equal_distance_clean_hit() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("configure the declared test vector width");
@@ -2326,6 +2375,7 @@ mod tests {
             .collect();
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![refuted.clone(), clean.clone()],
@@ -2545,9 +2595,12 @@ mod tests {
             veracity: None,
             span: None,
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+            axes: fixture_axes(),
         };
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .ensure_search_schema()
@@ -2555,6 +2608,7 @@ mod tests {
             .expect("ensure_search_schema");
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![importer.clone(), pkg_a.clone(), pkg_b.clone()],

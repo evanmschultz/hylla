@@ -36,12 +36,15 @@ use clap::{Args, Subcommand, ValueEnum};
 use hylla_blob_fs::FsBlobStore;
 use hylla_config::{Cascade, Resolved};
 use hylla_doc::PdfiumDocLoader;
-use hylla_ingest::{
-    CommitProvenance, GitError, IngestError, IngestPipeline, IngestReport, head_provenance,
-    normalize_doi,
-};
-use hylla_model::{ArtifactRef, NodeQuery, ReleaseStamp, Scope, Snapshot, Version};
-use hylla_storage::{SnapshotVersion, Storage, StorageError};
+#[cfg(test)]
+use hylla_ingest::CommitProvenance;
+use hylla_ingest::{IngestError, IngestPipeline, IngestReport, normalize_doi};
+use hylla_model::{ArtifactRef, NodeQuery, Scope, Snapshot};
+#[cfg(test)]
+use hylla_model::{ReleaseStamp, Version};
+#[cfg(test)]
+use hylla_storage::SnapshotVersion;
+use hylla_storage::{Storage, StorageError};
 use hylla_storage_sqlite::SqliteStorage;
 use serde::Serialize;
 
@@ -232,7 +235,7 @@ pub struct IngestArgs {
     /// stamp. When OMITTED, a git ingest instead records the HEAD first-parent
     /// ordinal as a `GitOrdinal` stamp (DL-24), and a non-git ingest with no
     /// release flags records no mapping row at all. Bit-packed via the SHARED
-    /// [`Version::parse_semver`] (the exact encoding MCP/fe-api use; fail-loud
+    /// [`hylla_model::Version::parse_semver`] (the exact encoding MCP/fe-api use; fail-loud
     /// when a component is ≥ 2^21). Any prerelease/build tail goes in
     /// `--release-label`, never here.
     #[arg(long)]
@@ -736,6 +739,7 @@ async fn bind_doi_to_single_root(
         kinds: vec!["doc.Doc".into()],
         file_path: None,
         snapshot: None,
+        axes: None,
     };
     // limit=2: enough to distinguish none / one / many without draining.
     let page = Storage::nodes_page(storage, query, NonZeroU32::new(2).unwrap(), None)
@@ -791,7 +795,7 @@ pub(crate) async fn next_committed_snapshot(
 }
 
 /// Parses `--release-version` into the bit-packed release identity ([`Version`])
-/// through the SHARED [`Version::parse_semver`] (F2 single-source) — the ONE
+/// through the SHARED [`hylla_model::Version::parse_semver`] (F2 single-source) — the ONE
 /// semver→identity encoding CLI/MCP/fe-api all use, so the
 /// `snapshot_versions.version` column stays one comparable encoding (a
 /// hand-rolled duplicate here previously risked divergence from that shared
@@ -800,37 +804,11 @@ pub(crate) async fn next_committed_snapshot(
 /// `u32` components each `< 2^21`; a prerelease/build tail belongs in
 /// `--release-label`, so `1.2.3-rc.1` is a loud error, never a truncated
 /// `1.2.3`).
+#[cfg(test)]
 fn parse_release_version(s: &str) -> anyhow::Result<Version> {
     Version::parse_semver(s).with_context(|| {
         format!("--release-version {s:?} (put any prerelease/build tail in --release-label)")
     })
-}
-
-/// The snapshot↔version mapping this ingest publishes, or `None` when there is
-/// no release identity to claim.
-///
-/// A non-git root carries no provenance; any other git error is fail-loud,
-/// before any write.
-fn release_mapping(
-    snapshot: Snapshot,
-    repo: &Utf8Path,
-    release_version: Option<i64>,
-    release_label: Option<String>,
-) -> anyhow::Result<Option<SnapshotVersion>> {
-    let provenance = match head_provenance(repo) {
-        Ok(prov) => Some(prov),
-        Err(GitError::NotAGitRepo { .. }) => None,
-        Err(other) => {
-            return Err(anyhow::Error::new(other)
-                .context("resolve git HEAD provenance for snapshot↔version mapping"));
-        }
-    };
-    Ok(build_release_mapping(
-        snapshot,
-        release_version,
-        release_label,
-        provenance.as_ref(),
-    ))
 }
 
 /// Composes the write-once snapshot↔version mapping row (pure, no I/O), or
@@ -851,6 +829,7 @@ fn release_mapping(
 ///   structurally impossible, not avoided by dropping the ordinal).
 /// - NO provenance + no explicit release ⇒ `version: None` (a label-only row, or
 ///   nothing to claim), unchanged.
+#[cfg(test)]
 fn build_release_mapping(
     snapshot: Snapshot,
     release_version: Option<i64>,
@@ -1929,7 +1908,9 @@ mod tests {
         };
         use hylla_model::VersionScheme;
 
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         storage.ensure_schema().await.unwrap();
         let artifact = ArtifactRef::new("github.com/hylla-io/auto-git", "main").unwrap();
 
@@ -1989,7 +1970,9 @@ mod tests {
         use hylla_mcp::tools::resolve::{ReleaseBound, ResolveError, resolve_version_range};
         use hylla_model::VersionScheme;
 
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         storage.ensure_schema().await.unwrap();
         let artifact = ArtifactRef::new("github.com/hylla-io/mixed", "main").unwrap();
         let v123 = Version::from_semver(1, 2, 3).unwrap();
@@ -2075,7 +2058,9 @@ mod tests {
     async fn seed_doc_roots(n: usize) -> SqliteStorage {
         use hylla_model::{Node, NodeCore, NodeIdBuilder, SnapshotWindow};
 
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         Storage::ensure_schema(&storage).await.unwrap();
         let scope = Scope::Artifact(doi_artifact());
         let nodes = (0..n)
@@ -2096,6 +2081,7 @@ mod tests {
                     structural_only: false,
                 },
                 version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+                axes: hylla_test_support::fixtures::fixture_axes(),
                 enrichment: None,
             })
             .collect();
@@ -2103,6 +2089,7 @@ mod tests {
             &storage,
             hylla_model::ChangeSet {
                 scope,
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes,
                 edges: Vec::new(),

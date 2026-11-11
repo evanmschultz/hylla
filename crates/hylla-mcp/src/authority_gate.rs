@@ -613,7 +613,9 @@ mod tests {
     /// band), plus one `snapshot_versions` mapping per band: band `n` carries
     /// release `v{n}.0.0` and git hash `h{n}`.
     async fn seeded(count: i64) -> SqliteStorage {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let art = artifact();
         for n in 1..=count {
@@ -669,7 +671,9 @@ mod tests {
 
     #[tokio::test]
     async fn ac1_partial_call_authority_is_authority_missing_before_storage() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         // branch + version_pin absent → partial tuple, fails loud pre-storage
         // (no schema even ensured).
         let err = resolve_bounded_read(
@@ -687,7 +691,9 @@ mod tests {
 
     #[tokio::test]
     async fn ac1_absent_call_authority_is_authority_missing() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         let err = resolve_bounded_read(None, None, None, None, None, &storage)
             .await
             .unwrap_err();
@@ -1344,7 +1350,9 @@ mod working_band_isolation {
     async fn overlay_corpus() -> (SqliteStorage, hylla_model::Node, hylla_model::Node) {
         let a = art();
         let scope = Scope::Artifact(a.clone());
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
 
         let committed = make_located_node(
@@ -1366,6 +1374,7 @@ mod working_band_isolation {
         );
         storage
             .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen {
+                position: hylla_test_support::fixtures::fixture_position(),
                 node: overlay.clone(),
             })])
             .await

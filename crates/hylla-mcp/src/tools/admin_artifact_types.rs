@@ -445,7 +445,9 @@ mod tests {
     use crate::ScopeBinding;
 
     async fn server() -> HyllaServer {
-        let storage = SqliteStorage::open_in_memory().await.expect("storage");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("storage");
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");

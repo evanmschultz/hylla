@@ -412,6 +412,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         }
     }
@@ -429,6 +430,7 @@ mod tests {
             veracity: None,
             span: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
+            axes: hylla_test_support::fixtures::fixture_axes(),
         }
     }
 
@@ -458,13 +460,16 @@ mod tests {
     /// below TOGETHER WITH the HEAD positive control in the test.
     async fn band_fixture(artifact: &ArtifactRef) -> (SqliteStorage, Node, Node) {
         let scope = Scope::Artifact(artifact.clone());
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
 
         let legacy = make_node(artifact, "legacy.rs", 1);
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![legacy.clone()],
                 edges: Vec::new(),
@@ -476,6 +481,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![committed],
                 edges: Vec::new(),
@@ -491,7 +497,10 @@ mod tests {
             REGION_HEX,
         );
         storage
-            .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node: w.clone() })])
+            .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen {
+                position: hylla_test_support::fixtures::fixture_position(),
+                node: w.clone(),
+            })])
             .await
             .expect("advance working set");
 
@@ -532,6 +541,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope,
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![later],
                 edges: Vec::new(),
@@ -610,11 +620,14 @@ mod tests {
         )
         .unwrap();
 
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         storage.ensure_schema().await.unwrap();
         storage
             .apply(ChangeSet {
                 scope,
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![a.clone(), b.clone()],
                 edges,

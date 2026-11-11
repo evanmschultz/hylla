@@ -16,9 +16,9 @@ pub mod error;
 mod ingest_position;
 pub mod traits;
 pub use ingest_position::{
-    IngestCheckpointPayload, IngestDateIdentity, IngestDateOutcome, IngestDateOwnership, IngestGit,
-    IngestOwnedDate, IngestPositionError, IngestPositionRequest, IngestProducerState,
-    IngestProvenance,
+    IngestCheckpointPayload, IngestDateIdentity, IngestDateNamespace, IngestDateOutcome,
+    IngestDateOwnership, IngestGit, IngestOwnedDate, IngestPositionError, IngestPositionRequest,
+    IngestProducerState, IngestProvenance,
 };
 mod work_embedding_job;
 
@@ -40,11 +40,11 @@ pub use traits::{
     AbandonReport, Activation, ArtifactMeta, CasExpectation, CasIntent, ConceptRefineWrite,
     DoiBinding, EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite, ExternalFact, GraphHead,
     INGEST_RECEIPT_PAYLOAD_VERSION, IngestCandidateApply, IngestCandidateOutcome, IngestCheckpoint,
-    IngestCheckpointState, IngestDigest, IngestFinalize, IngestFinalizeOutcome, PromoteReport,
-    PromoteWorking, ReconcileReport, RetainedSummaryInvalidation, RetireAnchor, RowWindowTimes,
-    SnapshotTime, SnapshotVersion, Storage, VectorIndex, VeracityAnchor, VersionedRowKind,
-    WorkAddressedRoute, WorkCardFacts, WorkCardSelection, WorkReceiptProjectionState,
-    WorkReceiptRoute, WorkingAdvance, WorkingAdvanceReport, WorkingBandState, WorkingClose,
-    WorkingEdgeClose, WorkingEdgeOpen, WorkingOpen, WorkingSetOp, WorkingSetOpIdentity,
-    edge_content_fingerprint,
+    IngestCheckpointState, IngestDigest, IngestFinalize, IngestFinalizeOutcome,
+    IngestRowWindowTimes, IngestTime, PromoteReport, PromoteWorking, ReconcileReport,
+    RetainedSummaryInvalidation, RetireAnchor, RowWindowTimes, SnapshotTime, SnapshotVersion,
+    Storage, VectorIndex, VeracityAnchor, VersionedRowKind, WorkAddressedRoute, WorkCardFacts,
+    WorkCardSelection, WorkReceiptProjectionState, WorkReceiptRoute, WorkingAdvance,
+    WorkingAdvanceReport, WorkingBandState, WorkingClose, WorkingEdgeClose, WorkingEdgeOpen,
+    WorkingOpen, WorkingSetOp, WorkingSetOpIdentity, edge_content_fingerprint,
 };

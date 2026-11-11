@@ -141,6 +141,33 @@ pub struct SnapshotTime {
     pub backfilled: bool,
 }
 
+/// An ingest-axis date, independent of the legacy edit snapshot clock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IngestTime {
+    /// The ingest clock, never a packed edit snapshot.
+    pub ingest_count: hylla_model::IngestCount,
+    /// RFC 3339 UTC with milliseconds.
+    pub created_at: String,
+    /// A first-seen upper bound rather than the original event time.
+    pub backfilled: bool,
+}
+
+/// A graph row's ingest window. The UUID is the same persisted row identity
+/// returned by the legacy edit-window API.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IngestRowWindowTimes {
+    /// Graph row kind. Embeddings have only legacy edit windows.
+    pub kind: VersionedRowKind,
+    /// Scope containing the row.
+    pub scope: Scope,
+    /// Persisted version-row UUID.
+    pub uuid: String,
+    /// Ingest window opening date.
+    pub start: IngestTime,
+    /// Ingest window closing date, absent while open.
+    pub end: Option<IngestTime>,
+}
+
 /// The table a versioned row lives in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -532,6 +559,9 @@ pub struct ConceptMint {
     /// The open, committed, trim-nonblank corpus `concept.Concept` row to
     /// write. Its id is the gated `expect.node_id` and appears in `anchors`.
     pub node: Node,
+    /// Explicit corpus provenance for this mint or heal. Artifact membership
+    /// uses its own position; the two scopes never borrow each other's clocks.
+    pub position: hylla_model::IngestPosition,
     /// Pre-write state the caller observed for that corpus identity.
     pub expected: InitializeContentExpected,
 }
@@ -771,6 +801,9 @@ pub struct WorkingOpen {
     /// content; its `version.version_start` is the working snapshot it opens at
     /// (honored verbatim, `version_end` MUST be `None` — enforced, an open row).
     pub node: Node,
+    /// Exact durable base position acquired by the caller. The node's axes must
+    /// equal its open windows; the edit snapshot never selects corpus provenance.
+    pub position: hylla_model::IngestPosition,
 }
 
 /// Deterministic content fingerprint of an EDGE row's drift-bearing fields —
@@ -891,6 +924,9 @@ pub struct WorkingEdgeOpen {
     /// content fields become the row; its `version.version_start` is the working
     /// snapshot it opens at (honored verbatim, `version_end` MUST be `None`).
     pub edge: Edge,
+    /// Exact durable base position acquired by the caller. The edge's axes must
+    /// equal its open windows; the edit snapshot never selects corpus provenance.
+    pub position: hylla_model::IngestPosition,
 }
 
 /// A window-CLOSE leg of a GDD working-band fold for an EDGE identity (D3s-1a,
@@ -1195,9 +1231,13 @@ pub struct PromoteWorking {
     /// The display/prerelease label carried alongside the packed release value
     /// (never itself packed), or `None`.
     pub label: Option<String>,
-    /// The source commit hash provenance for the promoted snapshot, or `None`
-    /// for a non-git commit.
+    /// Commit identity to add to the unique hash-to-snapshot mapping. `None`
+    /// means this promotion claims no new git commit, not that its scope is gitless.
     pub git_hash: Option<String>,
+    /// Existing source commit for a promotion that claims no new git commit.
+    /// Its exact ordinal must already be committed for this artifact and branch.
+    /// Mutually exclusive with `git_hash`; both absent means a gitless promotion.
+    pub source_git_hash: Option<String>,
 }
 
 /// Outcome of a [`Storage::promote_working`] commit.
@@ -1689,6 +1729,9 @@ pub struct WorkReceiptProjectionState {
 /// worker threads (held behind an `Arc<dyn Storage>` by every consumer).
 #[async_trait]
 pub trait Storage: Send + Sync {
+    /// The role declared when this store was opened. No inferred default.
+    fn graph_role(&self) -> hylla_model::GraphRole;
+
     /// Idempotently creates/migrates whatever schema this adapter needs
     /// (tables, FTS5 virtual tables, vector indexes). Safe to call on an
     /// already-initialized store.
@@ -1725,6 +1768,19 @@ pub trait Storage: Send + Sync {
         r: &ArtifactRef,
     ) -> Result<crate::IngestProducerState, StorageError> {
         let _ = r;
+        Err(StorageError::IngestCheckpointUnsupported)
+    }
+
+    /// Reads the position recorded when this exact legacy head was published.
+    /// Never infers it from nodes, mappings, or the latest full-ingest state.
+    /// Missing records fail with `IngestPositionError::MissingCommittedHead`.
+    /// Adapters must forward this operation; unsupported is not absence.
+    async fn committed_head_position(
+        &self,
+        r: &ArtifactRef,
+        head: Snapshot,
+    ) -> Result<hylla_model::IngestPosition, StorageError> {
+        let _ = (r, head);
         Err(StorageError::IngestCheckpointUnsupported)
     }
 
@@ -1934,6 +1990,32 @@ pub trait Storage: Send + Sync {
         snapshot: Snapshot,
     ) -> Result<Option<SnapshotTime>, StorageError> {
         let _ = (scope, snapshot);
+        Err(StorageError::SnapshotTimesUnsupported)
+    }
+
+    /// Date of an ingest count, in a namespace separate from edit snapshots.
+    ///
+    /// # Errors
+    /// As [`Storage::snapshot_time`].
+    async fn ingest_time(
+        &self,
+        scope: &Scope,
+        ingest_count: hylla_model::IngestCount,
+    ) -> Result<Option<IngestTime>, StorageError> {
+        let _ = (scope, ingest_count);
+        Err(StorageError::SnapshotTimesUnsupported)
+    }
+
+    /// A graph row's ingest window, using its unchanged version-row UUID.
+    /// Embedding rows do not carry an ingest axis and return `None`.
+    ///
+    /// # Errors
+    /// As [`Storage::row_window_times`].
+    async fn ingest_row_window_times(
+        &self,
+        uuid: &str,
+    ) -> Result<Option<IngestRowWindowTimes>, StorageError> {
+        let _ = uuid;
         Err(StorageError::SnapshotTimesUnsupported)
     }
 
@@ -2877,6 +2959,21 @@ pub trait Storage: Send + Sync {
         }))
     }
 
+    /// Streams every committed version of `ids` opened at or before `at`, closed or
+    /// open, in id then `version_start` order; absent identities are omitted. This is
+    /// the read for what became of a few named nodes, which never pays for the rest of
+    /// the history.
+    fn node_versions_by_ids_at(
+        &self,
+        _scope: &Scope,
+        _ids: &[NodeId],
+        _at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::NodeIdentityReadUnsupported)
+        }))
+    }
+
     /// Validation-only work rows may omit valid body/title text, never other metadata.
     /// These rows must not enter rendering views or decoded caches.
     fn work_validation_nodes_at(
@@ -3079,6 +3176,32 @@ pub trait Storage: Send + Sync {
         Box::pin(futures::StreamExt::map(self.nodes(q), |r| {
             r.map(|n| n.core.id)
         }))
+    }
+
+    /// Streams every open row of `scope` whose id starts with `prefix`, in id
+    /// order, with the same cursor-drained no-cap contract as [`Storage::nodes`].
+    ///
+    /// An id can say what its row is, and no index leads with a row's kind, so
+    /// asking by id is how a small kind is read on a large graph without paying
+    /// for the graph.
+    ///
+    /// The DEFAULT filters a whole-scope drain, so every adapter answers
+    /// truthfully by construction. An adapter that can seek the id range
+    /// overrides this; the override owes the same rows, which the shared
+    /// contract suite holds it to.
+    fn open_nodes_with_id_prefix(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        let prefix = prefix.to_owned();
+        Box::pin(futures::TryStreamExt::try_filter(
+            self.nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                ..NodeQuery::default()
+            }),
+            move |node| std::future::ready(node.core.id.as_str().starts_with(prefix.as_str())),
+        ))
     }
 
     /// Reads one bounded page of nodes matching `q`.
@@ -3532,7 +3655,10 @@ mod tests {
     #[test]
     fn working_set_op_accessors_cover_edge_legs() {
         let e = edge_fixture();
-        let open = WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge: e.clone() });
+        let open = WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            edge: e.clone(),
+            position: fixture_position(),
+        });
         assert!(open.is_open() && !open.is_close());
         assert_eq!(open.scope(), &e.scope);
         assert_eq!(open.expected_snapshot(), e.version.version_start);
@@ -3571,6 +3697,7 @@ mod tests {
     #[should_panic(expected = "id() is node-only")]
     fn id_panics_on_edge_leg() {
         let op = WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            position: fixture_position(),
             edge: edge_fixture(),
         });
         let _ = op.id();
@@ -3587,6 +3714,10 @@ mod tests {
 
     #[async_trait]
     impl Storage for DefaultOnlyStore {
+        fn graph_role(&self) -> hylla_model::GraphRole {
+            hylla_model::GraphRole::Corpus
+        }
+
         async fn ensure_schema(&self) -> Result<(), StorageError> {
             unimplemented!()
         }
@@ -3894,7 +4025,10 @@ mod tests {
                 .await
                 .err(),
             store
-                .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge })])
+                .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                    edge,
+                    position: fixture_position(),
+                })])
                 .await
                 .err(),
             store

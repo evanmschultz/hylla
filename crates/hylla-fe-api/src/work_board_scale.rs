@@ -68,7 +68,7 @@ async fn question_history_preparation_batches_deduplicates_and_reuses_pairs() {
     let pair = (question.id.clone(), card.id.clone());
     spy.take();
     spy.history_pairs.store(0, Ordering::SeqCst);
-    head.prepare_question_words(&[pair.clone(), pair.clone()])
+    head.prepare_question_words(&hylla_work::Sight::person(), &[pair.clone(), pair.clone()])
         .await
         .unwrap();
     assert_eq!(spy.take(), (1, 0), "one batch, no point reads");
@@ -78,14 +78,16 @@ async fn question_history_preparation_batches_deduplicates_and_reuses_pairs() {
         "duplicate pair read once"
     );
     assert_eq!(
-        head.card_question_words(&question, &card.id)
+        head.card_question_words(&hylla_work::Sight::person(), &question, &card.id)
             .await
             .unwrap()
             .1,
         "Before body"
     );
     assert_eq!(spy.take(), (0, 0), "projection uses prepared history");
-    head.prepare_question_words(&[pair]).await.unwrap();
+    head.prepare_question_words(&hylla_work::Sight::person(), &[pair])
+        .await
+        .unwrap();
     assert_eq!(spy.take(), (0, 0), "same pin needs no second preparation");
     assert_eq!(spy.history_pairs.load(Ordering::SeqCst), 1);
 }
@@ -136,6 +138,10 @@ impl CallCount {
 
 #[async_trait]
 impl Storage for CallCount {
+    fn graph_role(&self) -> hylla_model::GraphRole {
+        self.inner.graph_role()
+    }
+
     async fn ensure_schema(&self) -> Result<(), StorageError> {
         self.inner.ensure_schema().await
     }
@@ -285,6 +291,16 @@ impl Storage for CallCount {
         self.call();
         self.streams.fetch_add(1, Ordering::SeqCst);
         self.inner.nodes_by_ids_at(scope, ids, at)
+    }
+    fn node_versions_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.call();
+        self.streams.fetch_add(1, Ordering::SeqCst);
+        self.inner.node_versions_by_ids_at(scope, ids, at)
     }
     fn edges_by_ids_at(
         &self,
@@ -570,9 +586,10 @@ pub(crate) async fn seed_board(work: &WorkGraph, free: usize, files: &std::path:
 
 /// A file-backed work graph behind the counting spy, the way the app opens it.
 pub(crate) async fn counted_work(dir: &std::path::Path) -> (WorkGraph, Arc<CallCount>) {
-    let storage = SqliteStorage::open_local(dir.join("work.db"))
-        .await
-        .expect("work.db");
+    let storage =
+        SqliteStorage::open_local(dir.join("work.db"), hylla_model::GraphRole::Work, None)
+            .await
+            .expect("work.db");
     let spy = Arc::new(CallCount::new(Arc::new(storage)));
     let work = WorkGraph::from_storage(spy.clone()).await.expect("schema");
     (work, spy)
@@ -878,9 +895,13 @@ async fn the_call_counter_forwards_snapshot_times() {
     use hylla_test_support::fixtures::{make_changeset, make_node, test_artifact};
 
     let dir = tempfile::tempdir().unwrap();
-    let storage = SqliteStorage::open_local(dir.path().join("hylla.db"))
-        .await
-        .expect("store");
+    let storage = SqliteStorage::open_local(
+        dir.path().join("hylla.db"),
+        hylla_model::GraphRole::Corpus,
+        None,
+    )
+    .await
+    .expect("store");
     let spy = CallCount::new(Arc::new(storage));
     spy.ensure_schema().await.expect("schema");
     let artifact = test_artifact();
@@ -967,7 +988,7 @@ async fn a_delete_between_the_node_and_edge_reads_is_not_half_seen() {
     let gone = target.clone();
     spy.before_next_edges(Box::pin(async move {
         let other = WorkGraph::from_storage(Arc::new(
-            SqliteStorage::open_local(path)
+            SqliteStorage::open_local(path, hylla_model::GraphRole::Work, None)
                 .await
                 .expect("second handle"),
         ))
@@ -1042,9 +1063,13 @@ async fn the_mark_moves_on_every_change_and_only_then() {
 
     // Another handle on the same file: another process writing.
     let other = WorkGraph::from_storage(Arc::new(
-        SqliteStorage::open_local(dir.path().join("work.db"))
-            .await
-            .unwrap(),
+        SqliteStorage::open_local(
+            dir.path().join("work.db"),
+            hylla_model::GraphRole::Work,
+            None,
+        )
+        .await
+        .unwrap(),
     ))
     .await
     .unwrap();

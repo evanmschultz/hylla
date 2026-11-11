@@ -19,6 +19,8 @@ pub mod artifact_mutation;
 mod baseline_tests;
 mod board_embedding_settings;
 mod conn;
+mod role;
+pub use hylla_model::GraphRole;
 pub mod contention;
 pub mod cursor;
 mod distance;
@@ -290,6 +292,9 @@ impl std::error::Error for BackendError {
 /// impl below.
 #[derive(Debug, Error)]
 pub enum SqliteError {
+    /// A graph role declaration or historical identity was refused.
+    #[error(transparent)]
+    GraphRole(#[from] hylla_model::GraphRoleError),
     #[error(transparent)]
     IngestPosition(#[from] hylla_storage::IngestPositionError),
     #[error(transparent)]
@@ -1134,6 +1139,7 @@ impl From<SqliteError> for hylla_storage::StorageError {
     /// contract `hylla_storage::StorageError`'s own doc comment describes.
     fn from(err: SqliteError) -> Self {
         match err {
+            SqliteError::GraphRole(error) => hylla_storage::StorageError::GraphRole(error),
             SqliteError::IngestPosition(error) => {
                 hylla_storage::StorageError::IngestPosition(error)
             }
@@ -1344,6 +1350,7 @@ impl From<SqliteError> for hylla_storage::StorageError {
 #[derive(Clone)]
 pub struct SqliteStorage {
     pub(crate) conn: Conn,
+    role: GraphRole,
     /// Reader high-water aggregates only, not all SQL or write-side checks.
     reader_high_water_queries: Arc<AtomicU64>,
     reader_payload_rows: Arc<AtomicU64>,
@@ -1403,9 +1410,13 @@ impl SqliteStorage {
     /// # Errors
     /// Returns [`SqliteError::Backend`] if SQLite fails to open the
     /// in-memory database.
-    pub async fn open_in_memory() -> Result<Self, SqliteError> {
+    pub async fn open_in_memory(role: GraphRole) -> Result<Self, SqliteError> {
+        let conn = Conn::open_in_memory().await?;
+        conn.with_conn(move |conn| crate::role::classify(conn, role))
+            .await?;
         Ok(Self {
-            conn: Conn::open_in_memory().await?,
+            conn,
+            role,
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
@@ -1417,18 +1428,29 @@ impl SqliteStorage {
 
     /// Opens (creating if absent) a local on-disk database file.
     ///
-    /// Another process may hold the same file, so a deployment declares its
-    /// lock-wait and retry policy through
-    /// [`configure_write_contention`](Self::configure_write_contention) before
-    /// writing; until then a rival's lock is refused at once as
-    /// [`SqliteError::WriteContentionUndeclared`].
+    /// Role proof and first classification precede any other write. `policy`
+    /// declares the lock-wait and retry bound before classification takes a
+    /// write lock. With `None`, contention refuses at once as
+    /// [`SqliteError::WriteContentionUndeclared`]. A later declaration remains
+    /// possible through [`configure_write_contention`](Self::configure_write_contention).
     ///
     /// # Errors
     /// Returns [`SqliteError::Backend`] if SQLite fails to open the database
     /// file.
-    pub async fn open_local(path: impl AsRef<Path>) -> Result<Self, SqliteError> {
+    pub async fn open_local(
+        path: impl AsRef<Path>,
+        role: GraphRole,
+        policy: Option<WriteContention>,
+    ) -> Result<Self, SqliteError> {
+        let conn = Conn::open_local(path).await?;
+        if let Some(policy) = policy {
+            conn.declare_contention(policy).await?;
+        }
+        conn.with_conn(move |conn| crate::role::classify(conn, role))
+            .await?;
         Ok(Self {
-            conn: Conn::open_local(path).await?,
+            conn,
+            role,
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
@@ -1443,9 +1465,16 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// [`SqliteError::Backend`] if the existing database cannot be opened read-only.
-    pub async fn open_read_only(path: impl AsRef<Path>) -> Result<Self, SqliteError> {
+    pub async fn open_read_only(
+        path: impl AsRef<Path>,
+        role: GraphRole,
+    ) -> Result<Self, SqliteError> {
+        let conn = Conn::open_read_only(path).await?;
+        conn.with_read(move |conn| crate::role::validate_read_only(conn, role))
+            .await?;
         Ok(Self {
-            conn: Conn::open_read_only(path).await?,
+            conn,
+            role,
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
@@ -1538,6 +1567,14 @@ impl SqliteStorage {
         self.conn.read_timing()
     }
 
+    /// Cumulative writer gate, blocking-pool queue and operation elapsed time.
+    /// A rising queue time shows a write's closure began on the blocking pool;
+    /// a rising operation time shows it ended, whoever still waits for it.
+    #[must_use]
+    pub fn write_timing(&self) -> hylla_sqlite::OperationTimingSnapshot {
+        self.conn.write_timing()
+    }
+
     /// Cumulative reader high-water aggregate statement dispatches, including
     /// nested head reads and retries. Excludes write-side checks and token probes.
     /// Clones share counts; independent opens do not. Saturates at `u64::MAX`.
@@ -1617,6 +1654,10 @@ impl SqliteStorage {
 /// a fabricated finding.
 #[async_trait]
 impl Storage for SqliteStorage {
+    fn graph_role(&self) -> GraphRole {
+        self.role
+    }
+
     async fn ensure_schema(&self) -> Result<(), StorageError> {
         SqliteStorage::ensure_schema(self)
             .await
@@ -1652,6 +1693,16 @@ impl Storage for SqliteStorage {
         r: &ArtifactRef,
     ) -> Result<hylla_storage::IngestProducerState, hylla_storage::StorageError> {
         SqliteStorage::ingest_producer_state(self, r)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn committed_head_position(
+        &self,
+        r: &ArtifactRef,
+        head: Snapshot,
+    ) -> Result<hylla_model::IngestPosition, StorageError> {
+        SqliteStorage::committed_head_position(self, r, head)
             .await
             .map_err(Into::into)
     }
@@ -1734,6 +1785,25 @@ impl Storage for SqliteStorage {
         snapshot: Snapshot,
     ) -> Result<Option<hylla_storage::SnapshotTime>, StorageError> {
         SqliteStorage::snapshot_time(self, scope, snapshot)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn ingest_time(
+        &self,
+        scope: &Scope,
+        ingest_count: hylla_model::IngestCount,
+    ) -> Result<Option<hylla_storage::IngestTime>, StorageError> {
+        SqliteStorage::ingest_time(self, scope, ingest_count)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn ingest_row_window_times(
+        &self,
+        uuid: &str,
+    ) -> Result<Option<hylla_storage::IngestRowWindowTimes>, StorageError> {
+        SqliteStorage::ingest_row_window_times(self, uuid)
             .await
             .map_err(StorageError::from)
     }
@@ -2043,6 +2113,18 @@ impl Storage for SqliteStorage {
         ))
     }
 
+    fn node_versions_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::node_versions_by_ids_at(self, scope, ids, at),
+            |row| row.map_err(StorageError::from),
+        ))
+    }
+
     fn work_validation_nodes_at(
         &self,
         scope: &Scope,
@@ -2249,6 +2331,19 @@ impl Storage for SqliteStorage {
         ))
     }
 
+    // Overrides the trait's whole-scope default: the primary key leads with the
+    // id inside a scope, so this seeks the range and never touches another row.
+    fn open_nodes_with_id_prefix(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::open_nodes_with_id_prefix(self, scope, prefix),
+            |r| r.map_err(StorageError::from),
+        ))
+    }
+
     async fn nodes_page(
         &self,
         q: NodeQuery,
@@ -2339,7 +2434,13 @@ impl SqliteStorage {
     /// handles over one ROW declares a wait, or it races over the lock
     /// instead and never reaches the row.
     pub(crate) async fn open_local_waiting(path: impl AsRef<Path>) -> Self {
-        let storage = Self::open_local(path).await.expect("open handle");
+        let storage = Self::open_local(
+            path,
+            GraphRole::Corpus,
+            Some(WriteContention::from_millis(5_000, 8, 5, 200).expect("valid policy")),
+        )
+        .await
+        .expect("open handle");
         storage
             .configure_write_contention(
                 WriteContention::from_millis(5_000, 8, 5, 200).expect("valid policy"),
@@ -2367,9 +2468,15 @@ mod tests {
     async fn read_only_open_never_creates_and_refuses_writes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("corpus.db");
-        assert!(SqliteStorage::open_read_only(&path).await.is_err());
+        assert!(
+            SqliteStorage::open_read_only(&path, GraphRole::Corpus)
+                .await
+                .is_err()
+        );
         assert!(!path.exists(), "read-only open created a database");
-        let writer = SqliteStorage::open_local(&path).await.unwrap();
+        let writer = SqliteStorage::open_local(&path, GraphRole::Corpus, None)
+            .await
+            .unwrap();
         writer
             .conn
             .execute("CREATE TABLE probe (x INTEGER)", ())
@@ -2381,7 +2488,9 @@ mod tests {
             .await
             .unwrap();
         drop(writer);
-        let reader = SqliteStorage::open_read_only(&path).await.unwrap();
+        let reader = SqliteStorage::open_read_only(&path, GraphRole::Corpus)
+            .await
+            .unwrap();
         let mut rows = reader.conn.query("SELECT x FROM probe", ()).await.unwrap();
         assert!(rows.next().await.unwrap().is_some());
         assert!(rows.next().await.unwrap().is_none());
@@ -2396,7 +2505,9 @@ mod tests {
 
     #[tokio::test]
     async fn open_in_memory_succeeds_and_is_usable() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(GraphRole::Corpus)
+            .await
+            .expect("open");
         // A fresh in-memory connection can run an arbitrary statement —
         // proves the connection is live, not just constructed.
         storage
@@ -2408,7 +2519,9 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn clone_write_waits_for_another_tasks_open_transaction_then_completes() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
 
         let first = storage.clone();
@@ -2484,8 +2597,12 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn independently_opened_stores_do_not_share_a_write_gate() {
-        let first = SqliteStorage::open_in_memory().await.expect("first");
-        let second = SqliteStorage::open_in_memory().await.expect("second");
+        let first = SqliteStorage::open_in_memory(GraphRole::Corpus)
+            .await
+            .expect("first");
+        let second = SqliteStorage::open_in_memory(GraphRole::Corpus)
+            .await
+            .expect("second");
         second.ensure_schema().await.expect("schema");
         let (held_tx, held_rx) = oneshot::channel();
         let (release_tx, release_rx) = mpsc::channel::<()>();

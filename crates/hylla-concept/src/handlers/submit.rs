@@ -239,9 +239,9 @@ pub enum SubmitConceptsError {
 /// grandfathered exact identity and writes artifact-scoped `expresses` edges
 /// from live `node_ids` to the selected canonical sense.
 ///
-/// A missing/blank concept node is initialized through one corpus-scope
-/// `Storage::apply_cas`; `expresses` edges use a separate artifact-scope
-/// `ConceptMutation` CAS because a single [`ChangeSet`] never mixes scopes.
+/// A missing/blank corpus sense and artifact `expresses` edges land in one
+/// `ConceptMutation` transaction with separate explicit scope positions. A
+/// submission without membership uses a corpus-only `InitializeContent` CAS.
 ///
 /// # Errors
 /// - [`SubmitConceptsError::Mint`] if a candidate fails
@@ -251,14 +251,16 @@ pub async fn submit_concepts(
     store: &dyn Storage,
     artifact: &ArtifactRef,
     edge_version: Snapshot,
-    position: hylla_model::IngestPosition,
+    artifact_position: hylla_model::IngestPosition,
+    corpus_position: hylla_model::IngestPosition,
     requests: Vec<SubmitConceptRequest>,
 ) -> Result<Vec<SubmitConceptOutcome>, SubmitConceptsError> {
     submit_selected_concepts(
         store,
         artifact,
         edge_version,
-        position,
+        artifact_position,
+        corpus_position,
         requests.into_iter().map(Into::into).collect(),
     )
     .await
@@ -273,7 +275,8 @@ pub async fn submit_selected_concepts(
     store: &dyn Storage,
     artifact: &ArtifactRef,
     edge_version: Snapshot,
-    position: hylla_model::IngestPosition,
+    artifact_position: hylla_model::IngestPosition,
+    corpus_position: hylla_model::IngestPosition,
     requests: Vec<SelectedSubmitConceptRequest>,
 ) -> Result<Vec<SubmitConceptOutcome>, SubmitConceptsError> {
     let gated = requests
@@ -289,7 +292,17 @@ pub async fn submit_selected_concepts(
 
     let mut outcomes = Vec::with_capacity(plans.len());
     for plan in plans {
-        outcomes.push(execute_plan(store, artifact, edge_version, position, plan).await?);
+        outcomes.push(
+            execute_plan(
+                store,
+                artifact,
+                edge_version,
+                artifact_position,
+                corpus_position,
+                plan,
+            )
+            .await?,
+        );
     }
     Ok(outcomes)
 }
@@ -493,7 +506,8 @@ async fn execute_plan(
     store: &dyn Storage,
     artifact: &ArtifactRef,
     edge_version: Snapshot,
-    position: hylla_model::IngestPosition,
+    artifact_position: hylla_model::IngestPosition,
+    corpus_position: hylla_model::IngestPosition,
     plan: SubmissionPlan,
 ) -> Result<SubmitConceptOutcome, SubmitConceptsError> {
     let initialize_expected = match plan.before.as_ref() {
@@ -512,13 +526,17 @@ async fn execute_plan(
         summary: plan.summary.clone(),
         domain: plan.domain.clone(),
     };
-    let axes = hylla_model::AxisWindows::open(position)
+    let artifact_axes = hylla_model::AxisWindows::open(artifact_position)
+        .map_err(|error| StorageError::from(hylla_model::ChangeSetError::from(error)))?;
+    let corpus_axes = hylla_model::AxisWindows::open(corpus_position)
         .map_err(|error| StorageError::from(hylla_model::ChangeSetError::from(error)))?;
     let mint_node = concept_sense_node(
         &plan.sense_id,
         &concept,
         expected_version_start,
-        plan.before.as_ref().map_or(axes, |existing| existing.axes),
+        plan.before
+            .as_ref()
+            .map_or(corpus_axes, |existing| existing.axes),
     );
 
     let edges: Vec<Edge> = plan
@@ -535,7 +553,7 @@ async fn execute_plan(
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             span: None,
-            axes,
+            axes: artifact_axes,
             version: SnapshotWindow::open(edge_version),
         })
         .collect();
@@ -548,7 +566,7 @@ async fn execute_plan(
             initialize_expected,
             expected_version_start,
             mint_node,
-            position,
+            corpus_position,
         )
         .await?
     } else {
@@ -558,7 +576,8 @@ async fn execute_plan(
             &plan,
             initialize_expected,
             mint_node,
-            position,
+            artifact_position,
+            corpus_position,
             edges,
         )
         .await?
@@ -630,7 +649,8 @@ async fn write_sense_with_membership(
     plan: &SubmissionPlan,
     initialize_expected: Option<InitializeContentExpected>,
     mint_node: hylla_model::Node,
-    position: hylla_model::IngestPosition,
+    artifact_position: hylla_model::IngestPosition,
+    corpus_position: hylla_model::IngestPosition,
     edges: Vec<Edge>,
 ) -> Result<bool, SubmitConceptsError> {
     let membership = |anchor: ConceptMutationAnchor, mint: Option<Box<ConceptMint>>| {
@@ -646,7 +666,7 @@ async fn write_sense_with_membership(
         }
     };
     let batch = |edges: Vec<Edge>| ChangeSet {
-        position,
+        position: artifact_position,
         scope: Scope::Artifact(artifact.clone()),
         evict_file_paths: Vec::new(),
         nodes: Vec::new(),
@@ -664,6 +684,7 @@ async fn write_sense_with_membership(
                 },
                 Some(Box::new(ConceptMint {
                     node: mint_node.clone(),
+                    position: corpus_position,
                     expected: InitializeContentExpected::Missing,
                 })),
             ),
@@ -676,6 +697,7 @@ async fn write_sense_with_membership(
                 observe_concept_mutation_anchor(store, &plan.sense_id, &plan.node_slug).await?,
                 Some(Box::new(ConceptMint {
                     node: mint_node.clone(),
+                    position: corpus_position,
                     expected: InitializeContentExpected::Blank,
                 })),
             ),
@@ -800,6 +822,347 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    fn corpus_position() -> hylla_model::IngestPosition {
+        hylla_model::IngestPosition {
+            release: hylla_model::ReleasePosition {
+                scheme: hylla_model::ReleaseAxisScheme::ReleaseDraft,
+                value: 9 << 42,
+                draft: false,
+            },
+            git: None,
+            snapshot: hylla_model::IngestCount::try_from(83).expect("corpus count"),
+        }
+    }
+
+    fn request(node_ids: Vec<NodeId>) -> SubmitConceptRequest {
+        SubmitConceptRequest {
+            name: "Binary Search".into(),
+            summary: "Search sorted data by repeatedly halving the candidate range.".into(),
+            domain: "rust-source".into(),
+            node_ids,
+        }
+    }
+
+    #[tokio::test]
+    async fn submission_keeps_artifact_and_corpus_clocks_separate() {
+        use hylla_test_support::fixtures::{fixture_position, make_node, test_artifact};
+
+        let store =
+            hylla_storage_sqlite::SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("open");
+        store.ensure_schema().await.expect("schema");
+        let artifact = test_artifact();
+        let source = make_node(&artifact, "search", CONCEPT_VERSION.value());
+        store
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact.clone()),
+                position: fixture_position(),
+                nodes: vec![source.clone()],
+                edges: Vec::new(),
+                evict_file_paths: Vec::new(),
+            })
+            .await
+            .expect("source");
+        let outcomes = submit_concepts(
+            &store,
+            &artifact,
+            CONCEPT_VERSION,
+            fixture_position(),
+            corpus_position(),
+            vec![request(vec![source.core.id.clone()])],
+        )
+        .await
+        .expect("submit");
+        assert!(outcomes[0].created);
+        let sense = store
+            .get_node(&Scope::Corpus, outcomes[0].sense_id.as_node_id())
+            .await
+            .expect("sense");
+        assert_eq!(
+            sense.axes,
+            hylla_model::AxisWindows::open(corpus_position()).expect("corpus axes")
+        );
+        let edges: Vec<_> = Storage::edges(
+            &store,
+            EdgeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                from: Some(source.core.id),
+                kinds: vec!["expresses".into()],
+                ..Default::default()
+            },
+        )
+        .try_collect()
+        .await
+        .expect("membership");
+        assert_eq!(edges.len(), 1);
+        assert_eq!(
+            edges[0].axes,
+            hylla_model::AxisWindows::open(fixture_position()).expect("artifact axes")
+        );
+        assert_ne!(edges[0].axes, sense.axes);
+    }
+
+    #[tokio::test]
+    async fn blank_heal_keeps_corpus_axes_with_artifact_membership() {
+        use hylla_test_support::fixtures::{fixture_position, make_node, test_artifact};
+
+        let store =
+            hylla_storage_sqlite::SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("open");
+        store.ensure_schema().await.expect("schema");
+        let artifact = test_artifact();
+        let source = make_node(&artifact, "search", CONCEPT_VERSION.value());
+        store
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact.clone()),
+                position: fixture_position(),
+                nodes: vec![source.clone()],
+                edges: Vec::new(),
+                evict_file_paths: Vec::new(),
+            })
+            .await
+            .expect("source");
+        let sense_id = ConceptSenseId::new(concept_node_id(&ConceptSlug::derive("Binary Search")))
+            .expect("sense id");
+        let mut blank = concept_sense_node(
+            &sense_id,
+            &Concept {
+                slug: ConceptSlug::derive("Binary Search"),
+                summary: "A search over sorted data.".into(),
+                domain: "rust-source".into(),
+            },
+            CONCEPT_VERSION,
+            hylla_model::AxisWindows::open(corpus_position()).expect("corpus axes"),
+        );
+        blank.core.content = None;
+        store
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                position: corpus_position(),
+                nodes: vec![blank],
+                edges: Vec::new(),
+                evict_file_paths: Vec::new(),
+            })
+            .await
+            .expect("legacy blank sense");
+        let outcomes = submit_selected_concepts(
+            &store,
+            &artifact,
+            CONCEPT_VERSION,
+            fixture_position(),
+            corpus_position(),
+            vec![request(vec![source.core.id]).into()],
+        )
+        .await
+        .expect("heal and express");
+        assert!(!outcomes[0].created);
+        assert_eq!(outcomes[0].expresses_written, 1);
+        let healed = store
+            .get_node(&Scope::Corpus, sense_id.as_node_id())
+            .await
+            .expect("healed sense");
+        assert_eq!(
+            healed.axes,
+            hylla_model::AxisWindows::open(corpus_position()).expect("corpus axes")
+        );
+        assert!(
+            healed
+                .core
+                .content
+                .is_some_and(|text| !text.trim().is_empty())
+        );
+    }
+
+    #[tokio::test]
+    async fn sense_without_membership_uses_only_corpus_position() {
+        use hylla_test_support::fixtures::{fixture_position, test_artifact};
+
+        let store =
+            hylla_storage_sqlite::SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("open");
+        store.ensure_schema().await.expect("schema");
+        let outcomes = submit_concepts(
+            &store,
+            &test_artifact(),
+            CONCEPT_VERSION,
+            fixture_position(),
+            corpus_position(),
+            vec![request(Vec::new())],
+        )
+        .await
+        .expect("submit without membership");
+        assert!(outcomes[0].created);
+        assert_eq!(outcomes[0].expresses_written, 0);
+        let sense = store
+            .get_node(&Scope::Corpus, outcomes[0].sense_id.as_node_id())
+            .await
+            .expect("sense");
+        assert_eq!(
+            sense.axes,
+            hylla_model::AxisWindows::open(corpus_position()).expect("corpus axes")
+        );
+    }
+
+    #[tokio::test]
+    async fn membership_failure_rolls_back_corpus_mint_with_distinct_clocks() {
+        use hylla_test_support::fixtures::{fixture_position, make_node, test_artifact};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("concept.db");
+        let store = hylla_storage_sqlite::SqliteStorage::open_local(
+            &path,
+            hylla_model::GraphRole::Corpus,
+            None,
+        )
+        .await
+        .expect("open");
+        store.ensure_schema().await.expect("schema");
+        let artifact = test_artifact();
+        let source = make_node(&artifact, "search", CONCEPT_VERSION.value());
+        store
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact.clone()),
+                position: fixture_position(),
+                nodes: vec![source.clone()],
+                edges: Vec::new(),
+                evict_file_paths: Vec::new(),
+            })
+            .await
+            .expect("source");
+        let conn = rusqlite::Connection::open(&path).expect("fault connection");
+        conn.execute_batch(
+            "CREATE TRIGGER refuse_membership BEFORE INSERT ON edges
+             BEGIN SELECT RAISE(ABORT, 'membership fault'); END;",
+        )
+        .expect("install membership fault");
+        let error = submit_selected_concepts(
+            &store,
+            &artifact,
+            CONCEPT_VERSION,
+            fixture_position(),
+            corpus_position(),
+            vec![request(vec![source.core.id.clone()]).into()],
+        )
+        .await
+        .expect_err("membership must fail after the corpus write");
+        assert!(error.to_string().contains("membership fault"), "{error}");
+        let sense_id = concept_node_id(&ConceptSlug::derive("Binary Search"));
+        let physical: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM nodes WHERE scope_kind = 'corpus' AND node_id = ?1",
+                [sense_id.as_str()],
+                |row| row.get(0),
+            )
+            .expect("physical corpus rows");
+        assert_eq!(physical, 0, "no stranded sense or closed mint history");
+        assert!(
+            store
+                .get_node(&Scope::Artifact(artifact), &source.core.id)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn membership_rejects_corpus_mint_with_artifact_position() {
+        use hylla_test_support::fixtures::{fixture_position, make_node, test_artifact};
+
+        let store =
+            hylla_storage_sqlite::SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("open");
+        store.ensure_schema().await.expect("schema");
+        let artifact = test_artifact();
+        let source = make_node(&artifact, "search", CONCEPT_VERSION.value());
+        store
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact.clone()),
+                position: fixture_position(),
+                nodes: vec![source.clone()],
+                edges: Vec::new(),
+                evict_file_paths: Vec::new(),
+            })
+            .await
+            .expect("source");
+        let plan = plan_request(
+            &store,
+            gate_request(request(Vec::new()).into()).expect("gate"),
+        )
+        .await
+        .expect("plan");
+        let concept = Concept {
+            slug: plan.node_slug.clone(),
+            summary: plan.summary.clone(),
+            domain: plan.domain.clone(),
+        };
+        let node = concept_sense_node(
+            &plan.sense_id,
+            &concept,
+            CONCEPT_VERSION,
+            hylla_model::AxisWindows::open(corpus_position()).expect("corpus axes"),
+        );
+        let edge = Edge {
+            from: source.core.id,
+            to: plan.sense_id.as_node_id().clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("expresses".into()),
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: HUMAN_CURATED_PROVENANCE.into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            axes: hylla_model::AxisWindows::open(fixture_position()).expect("artifact axes"),
+            version: SnapshotWindow::open(CONCEPT_VERSION),
+        };
+        let error = Storage::apply_cas(
+            &store,
+            ChangeSet {
+                scope: Scope::Artifact(artifact),
+                position: fixture_position(),
+                nodes: Vec::new(),
+                edges: vec![edge],
+                evict_file_paths: Vec::new(),
+            },
+            CasExpectation {
+                node_id: plan.sense_id.as_node_id().clone(),
+                expected_version_start: CONCEPT_VERSION,
+                intent: CasIntent::ConceptMutation {
+                    anchors: BTreeMap::from([(
+                        plan.sense_id.as_node_id().clone(),
+                        ConceptMutationAnchor {
+                            expected_version_start: CONCEPT_VERSION,
+                            expected_aliases: BTreeSet::new(),
+                        },
+                    )]),
+                    retirements: BTreeSet::new(),
+                    mint: Some(Box::new(ConceptMint {
+                        node,
+                        position: fixture_position(),
+                        expected: InitializeContentExpected::Missing,
+                    })),
+                },
+            },
+        )
+        .await
+        .expect_err("corpus axes cannot borrow artifact provenance");
+        assert!(matches!(
+            error,
+            StorageError::Validation(hylla_model::ChangeSetError::Temporal(
+                hylla_model::TemporalError::BatchPositionMismatch
+            ))
+        ));
+        assert!(
+            store
+                .get_node(&Scope::Corpus, plan.sense_id.as_node_id())
+                .await
+                .is_err()
+        );
+    }
 
     #[test]
     fn concept_node_id_is_deterministic_from_the_same_slug() {

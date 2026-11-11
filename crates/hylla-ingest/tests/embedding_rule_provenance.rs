@@ -15,7 +15,9 @@ use hylla_storage_sqlite::SqliteStorage;
 use tempfile::TempDir;
 
 async fn store() -> SqliteStorage {
-    let storage = SqliteStorage::open_in_memory().await.expect("open SQLite");
+    let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+        .await
+        .expect("open SQLite");
     storage
         .configure_embedding_dim(testing::dimension())
         .expect("configure embedding dimension before schema");

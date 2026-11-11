@@ -136,6 +136,13 @@ impl From<rusqlite::Error> for SettingsError {
 /// Everything a `settings.db` repo call can fail with.
 #[derive(Debug, Error)]
 pub enum SettingsError {
+    /// A GDD base cannot name a negative snapshot.
+    #[error("GDD session base snapshot must be non-negative, got {value}")]
+    InvalidGddSessionBase {
+        /// The rejected raw snapshot.
+        value: i64,
+    },
+
     /// `prompt_get(group, node_type, action)` found no row. There is
     /// deliberately NO generic fallback template (HYLLA.md §1: "missing type =
     /// fail-loud"), so a miss is a hard, typed error carrying the exact lookup
@@ -368,6 +375,13 @@ pub enum SettingsError {
     InvalidBoardSessions {
         /// What is wrong.
         reason: &'static str,
+    },
+
+    /// A `board.queue` declaration the queue could not act on.
+    #[error("board queue declaration refused: {reason}")]
+    InvalidBoardQueue {
+        /// What is wrong.
+        reason: String,
     },
 
     /// A concept-link thresholds row that is incomplete, names a blank model,
@@ -838,6 +852,7 @@ impl SettingsError {
     pub fn is_declaration_refusal(&self) -> bool {
         match self {
             Self::InvalidTimeout { .. }
+            | Self::InvalidGddSessionBase { .. }
             | Self::BlankNodeTypeDeclaration { .. }
             | Self::BlankPromptTemplate { .. }
             | Self::UnservablePromptTemplate { .. }
@@ -851,6 +866,7 @@ impl SettingsError {
             | Self::InvalidBoardRecipients { .. }
             | Self::InvalidBoardNames { .. }
             | Self::InvalidBoardSessions { .. }
+            | Self::InvalidBoardQueue { .. }
             | Self::InvalidConceptAnalogyPolicy { .. }
             | Self::EnvValuesNotPersistable { .. }
             | Self::InvalidApiKeyEnvVar { .. }

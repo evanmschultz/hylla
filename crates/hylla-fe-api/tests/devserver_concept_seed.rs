@@ -102,7 +102,7 @@ fn decl_node(file: &str, name: &str) -> Node {
 }
 
 async fn write_corpus(db: &Utf8PathBuf) {
-    let storage = SqliteStorage::open_local(db.as_std_path())
+    let storage = SqliteStorage::open_local(db.as_std_path(), hylla_model::GraphRole::Corpus, None)
         .await
         .expect("corpus opens");
     storage

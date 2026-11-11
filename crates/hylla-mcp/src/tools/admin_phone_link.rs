@@ -475,7 +475,9 @@ mod tests {
     use crate::ScopeBinding;
 
     async fn orch_server() -> HyllaServer {
-        let storage = SqliteStorage::open_in_memory().await.expect("open storage");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open storage");
         storage.ensure_schema().await.expect("ensure_schema");
         let settings = SettingsDb::open_in_memory().await.expect("open settings");
         HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage)).with_settings(settings)

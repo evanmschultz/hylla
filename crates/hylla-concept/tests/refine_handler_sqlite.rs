@@ -21,7 +21,9 @@ mod engine_guard;
 mod positions;
 
 async fn store() -> SqliteStorage {
-    let s = SqliteStorage::open_in_memory().await.expect("open");
+    let s = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+        .await
+        .expect("open");
     s.ensure_schema().await.expect("schema");
     s
 }
@@ -34,7 +36,7 @@ fn refine_positions<'a>(
     artifacts: impl IntoIterator<Item = &'a ArtifactRef>,
 ) -> std::collections::BTreeMap<(String, String), hylla_model::IngestPosition> {
     let mut positions =
-        std::collections::BTreeMap::from([((String::new(), String::new()), positions::initial())]);
+        std::collections::BTreeMap::from([((String::new(), String::new()), positions::corpus())]);
     positions.extend(artifacts.into_iter().map(|artifact| {
         (
             (
@@ -95,6 +97,7 @@ async fn sense(
         artifact,
         band(1),
         positions::initial(),
+        positions::corpus(),
         vec![SelectedSubmitConceptRequest {
             name: SmolStr::from(name),
             summary: SmolStr::from(format!("a grounded summary of {name}")),
@@ -166,6 +169,7 @@ async fn a_merge_across_artifacts_moves_every_membership_and_leaves_an_alias() {
         &two,
         band(1),
         positions::initial(),
+        positions::corpus(),
         vec![SelectedSubmitConceptRequest {
             name: "halving".into(),
             summary: "a grounded summary of halving".into(),

@@ -70,7 +70,7 @@ fn flat(small: i32, large: i32) -> bool {
 }
 
 fn artifact() -> ArtifactRef {
-    ArtifactRef::new("github.com/hylla-fixture/write-cost", "main").expect("artifact")
+    ArtifactRef::new(hylla_model::WORK_ARTIFACT_ID, hylla_model::WORK_BRANCH).expect("artifact")
 }
 
 fn column_id(artifact: &ArtifactRef) -> NodeId {
@@ -317,9 +317,13 @@ async fn column_history_reads_of_a_card_write_are_flat_across_card_history() {
     use rusqlite::StatementStatus::{FullscanStep, Run, VmStep};
 
     let dir = tempfile::tempdir().expect("scratch dir");
-    let storage = SqliteStorage::open_local(dir.path().join("work.db"))
-        .await
-        .expect("open");
+    let storage = SqliteStorage::open_local(
+        dir.path().join("work.db"),
+        hylla_model::GraphRole::Work,
+        None,
+    )
+    .await
+    .expect("open");
     storage.ensure_schema().await.expect("schema");
     // The board's own indexes and triggers, as a WorkGraph opens them, so a
     // fix placed there is seen here.
@@ -541,7 +545,9 @@ async fn the_embedding_sweep_of_a_card_write_is_flat_across_open_embeddings() {
 
     let mut measured: Vec<(usize, Vec<SweepWork>)> = Vec::new();
     for open in OPEN_EMBEDDINGS {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Work)
+            .await
+            .expect("open");
         storage
             .configure_embedding_dim(NonZeroU32::new(EMBEDDING_DIM).expect("non-zero"))
             .expect("declare the vector width");
@@ -554,11 +560,14 @@ async fn the_embedding_sweep_of_a_card_write_is_flat_across_open_embeddings() {
         let embedded: Vec<Node> = (0..open)
             .map(|card| Node {
                 core: NodeCore {
-                    kind: "code.Function".into(),
+                    kind: "work.card".into(),
                     ..card_row(&board.artifact, card, board.column_version, &board.body).core
                 },
                 version: SnapshotWindow::open(Snapshot::new(board.column_version)),
-                axes: hylla_test_support::fixtures::fixture_axes(),
+                axes: hylla_model::WorkEditPosition::windows(SnapshotWindow::open(Snapshot::new(
+                    board.column_version,
+                )))
+                .expect("Work bystander window"),
                 enrichment: None,
             })
             .collect();
@@ -569,15 +578,17 @@ async fn the_embedding_sweep_of_a_card_write_is_flat_across_open_embeddings() {
             .collect();
         if !embedded.is_empty() {
             storage
-                .apply(ChangeSet {
-                    position: hylla_test_support::fixtures::fixture_position(),
+                .apply_work_edit(ChangeSet {
+                    position: hylla_model::WorkEditPosition {
+                        edit: Snapshot::new(board.column_version),
+                    },
                     scope: board.scope(),
                     evict_file_paths: Vec::new(),
                     nodes: embedded,
                     edges: Vec::new(),
                 })
                 .await
-                .expect("independent corpus embedding bystanders");
+                .expect("independent Work embedding bystanders");
         }
         board.open_column(&storage).await;
         // The column holds a vector too, so the warm-up write's sweep has an

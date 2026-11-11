@@ -11,11 +11,14 @@
 // Each test binary reaches a different part of this file.
 #![allow(dead_code)]
 
+use std::time::Instant;
+
 use camino::Utf8PathBuf;
+use futures::TryStreamExt;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_model::{
-    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeId, NodeIdBuilder, Scope,
-    Snapshot, SnapshotWindow,
+    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, Node, NodeId,
+    NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
 };
 use hylla_work::{
     Author, DeclaredColumns, NewCard, NewQuestion, NewWorkNode, ReceiptStage, WorkEdgeKind,
@@ -132,8 +135,59 @@ pub struct Seeded {
 /// writes made, because tens of thousands of single writes would cost more than the
 /// suite's per-test timeout. The window and the edges match what `WorkGraph` writes,
 /// so the projections validate them for real.
+pub(super) struct PreparedFixture {
+    // The source must stay alive until its complete history has been replayed.
+    pub template_dir: tempfile::TempDir,
+    pub templates: WorkGraph,
+    pub bulk: ChangeSet<hylla_model::WorkEditPosition>,
+    pub seeded: Seeded,
+}
+
+pub(super) struct FixtureSize {
+    pub cards: usize,
+    pub questions: usize,
+    pub comments: usize,
+    pub receipts: usize,
+    pub addressed_to_reader: usize,
+    pub receipts_for_reader: usize,
+    pub pending_every: usize,
+}
+
+pub(super) async fn prepare_fixture(cascade: &Cascade, limits: &WorkLimits) -> PreparedFixture {
+    prepare_fixture_sized(
+        cascade,
+        limits,
+        FixtureSize {
+            cards: CARDS,
+            questions: QUESTIONS,
+            comments: COMMENTS,
+            receipts: RECEIPTS,
+            addressed_to_reader: ADDRESSED_TO_READER,
+            receipts_for_reader: RECEIPTS_FOR_READER,
+            pending_every: PENDING_EVERY,
+        },
+    )
+    .await
+}
+
 #[allow(clippy::too_many_lines)]
-async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
+pub(super) async fn prepare_fixture_sized(
+    cascade: &Cascade,
+    limits: &WorkLimits,
+    size: FixtureSize,
+) -> PreparedFixture {
+    assert!(size.cards >= 3);
+    assert!(size.pending_every > 0);
+    assert!(size.addressed_to_reader <= size.comments);
+    assert!(size.receipts_for_reader >= size.addressed_to_reader);
+    assert!(size.receipts >= size.receipts_for_reader);
+    let phase_started = Instant::now();
+    let template_dir = tempfile::tempdir().expect("template tempdir");
+    let template_path = Utf8PathBuf::from_path_buf(template_dir.path().join("work.db"))
+        .expect("template utf8 path");
+    let work = WorkGraph::open_at(&template_path, cascade)
+        .await
+        .expect("open template graph");
     let writer = Author::new("writer").expect("author");
     let reader = Author::new(READER).expect("author");
     let declared = DeclaredColumns::new([COLUMN, MOVE_COLUMN]).expect("columns");
@@ -199,7 +253,12 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
         .record_receipt(&template.id, &reader, ReceiptStage::Received)
         .await
         .expect("received receipt");
+    eprintln!(
+        "selection fixture phase=template_writes event=complete elapsed={:?}",
+        phase_started.elapsed()
+    );
 
+    let phase_started = Instant::now();
     let artifact = ArtifactRef::new("hylla.work", "main").expect("artifact");
     let scope = Scope::Artifact(artifact.clone());
     let comment_row = work
@@ -235,6 +294,12 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
     let at =
         Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
             .expect("pin");
+    eprintln!(
+        "selection fixture phase=template_retrieval event=complete elapsed={:?}",
+        phase_started.elapsed()
+    );
+
+    let phase_started = Instant::now();
     let edge = |from: NodeId, to: NodeId, relation: &str| Edge {
         from,
         to,
@@ -251,8 +316,9 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
         span: None,
     };
 
-    let mut rows = Vec::with_capacity(COMMENTS + RECEIPTS + CARDS + 2 * QUESTIONS);
-    let mut edges = Vec::with_capacity(COMMENTS + RECEIPTS + 2 * QUESTIONS);
+    let mut rows =
+        Vec::with_capacity(size.comments + size.receipts + size.cards + 2 * size.questions);
+    let mut edges = Vec::with_capacity(size.comments + size.receipts + 2 * size.questions);
     let mut serial = 0_u64;
     let mut uuid = move || {
         serial += 1;
@@ -261,7 +327,7 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
 
     // The three cards written above count among the board's.
     let mut cards = vec![card.id.clone(), older.id.clone(), newer.id.clone()];
-    for index in cards.len()..CARDS {
+    for index in cards.len()..size.cards {
         let mut row = cloned_row(
             &card_row,
             &artifact,
@@ -278,7 +344,7 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
         cards.push(row.core.id.clone());
         rows.push(row);
     }
-    for index in 0..QUESTIONS {
+    for index in 0..size.questions {
         let question = cloned_row(
             &question_row,
             &artifact,
@@ -348,8 +414,8 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
         receipts += 1;
     };
 
-    let mut items = Vec::with_capacity(COMMENTS);
-    for index in 0..COMMENTS {
+    let mut items = Vec::with_capacity(size.comments);
+    for index in 0..size.comments {
         let mut row = comment_row.clone();
         row.core.id = NodeIdBuilder::new(&artifact)
             .segment("comment")
@@ -362,7 +428,7 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
         assert_eq!(row.core.id.as_str().len(), COMMENT_ID_WIDTH);
         row.version = SnapshotWindow::open(at);
         row.axes = hylla_model::WorkEditPosition::windows(row.version).expect("WORK window");
-        let to = if index < ADDRESSED_TO_READER {
+        let to = if index < size.addressed_to_reader {
             READER
         } else {
             "builder"
@@ -385,9 +451,9 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
     // Every addressed item carries a receipt, and all but the pending few are Received.
     // Extra Delivered receipts then bring the reader's count up to the real one.
     let mut expected = Vec::new();
-    let mut extra = RECEIPTS_FOR_READER - ADDRESSED_TO_READER;
-    for (index, item) in items.iter().enumerate().take(ADDRESSED_TO_READER) {
-        let pending = index % PENDING_EVERY == 0;
+    let mut extra = size.receipts_for_reader - size.addressed_to_reader;
+    for (index, item) in items.iter().enumerate().take(size.addressed_to_reader) {
+        let pending = index % size.pending_every == 0;
         if pending {
             expected.push(item.clone());
         } else if extra > 0 {
@@ -400,9 +466,9 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
 
     // Everyone else's receipts, on the items not addressed to the reader, so the
     // total matches the board and the reader's filter has something to skip.
-    let mut other = RECEIPTS - RECEIPTS_FOR_READER;
+    let mut other = size.receipts - size.receipts_for_reader;
     'others: for owner in ["builder", "planner"] {
-        for (index, item) in items.iter().enumerate().skip(ADDRESSED_TO_READER) {
+        for (index, item) in items.iter().enumerate().skip(size.addressed_to_reader) {
             if other == 0 {
                 break 'others;
             }
@@ -411,24 +477,218 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
         }
     }
     assert_eq!(other, 0, "the other items could not hold every receipt");
-    assert_eq!(receipts, RECEIPTS);
+    assert_eq!(receipts, size.receipts);
+    eprintln!(
+        "selection fixture phase=row_construction event=complete elapsed={:?}",
+        phase_started.elapsed()
+    );
 
-    work.storage()
-        .apply_work_edit(ChangeSet::<hylla_model::WorkEditPosition> {
-            scope: scope.clone(),
+    expected.sort();
+    PreparedFixture {
+        template_dir,
+        templates: work,
+        bulk: ChangeSet::<hylla_model::WorkEditPosition> {
+            scope,
             position: hylla_model::WorkEditPosition { edit: at },
             nodes: rows,
             edges,
             evict_file_paths: Vec::new(),
-        })
+        },
+        seeded: Seeded {
+            expected,
+            card: card.id,
+            newer: newer.id,
+            older: older.id,
+        },
+    }
+}
+
+async fn seed(target: &WorkGraph, cascade: &Cascade, limits: &WorkLimits) -> Seeded {
+    let fixture = prepare_fixture(cascade, limits).await;
+    let scope = fixture.bulk.scope.clone();
+    let phase_started = Instant::now();
+    target
+        .storage()
+        .apply_work_edit(fixture.bulk)
         .await
         .expect("owned board fixture");
-    expected.sort();
-    Seeded {
-        expected,
-        card: card.id,
-        newer: newer.id,
-        older: older.id,
+    eprintln!(
+        "selection fixture phase=bulk_apply event=complete elapsed={:?}",
+        phase_started.elapsed()
+    );
+    let phase_started = Instant::now();
+    copy_template_history(&fixture.templates, target, &scope).await;
+    eprintln!(
+        "selection fixture phase=template_copy event=complete elapsed={:?}",
+        phase_started.elapsed()
+    );
+    fixture.seeded
+}
+
+/// WORK rows land at their end, or their start while open. At one landing edit,
+/// an identity can have both a closed predecessor and its successor. Replay older
+/// starts first in separate transactions so each batch has only one version per
+/// identity and the upsert cannot close a newer window with an older row.
+/// Generated identities are disjoint and can use the empty-scope bulk path first.
+pub(super) async fn copy_template_history(source: &WorkGraph, target: &WorkGraph, scope: &Scope) {
+    let snapshot = Some(SnapshotPredicate::AtOrAfter(Snapshot::new(0)));
+    let nodes: Vec<Node> = source
+        .storage()
+        .nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot,
+            ..NodeQuery::default()
+        })
+        .try_collect()
+        .await
+        .expect("template node history");
+    let edges: Vec<Edge> = source
+        .storage()
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            snapshot,
+            ..EdgeQuery::default()
+        })
+        .try_collect()
+        .await
+        .expect("template edge history");
+    let mut batches = std::collections::BTreeMap::new();
+    let empty = |edit: Snapshot| ChangeSet::<hylla_model::WorkEditPosition> {
+        scope: scope.clone(),
+        position: hylla_model::WorkEditPosition { edit },
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        evict_file_paths: Vec::new(),
+    };
+    for node in nodes {
+        let start = node.version.version_start;
+        let edit = node.version.version_end.unwrap_or(start);
+        batches
+            .entry((edit, start))
+            .or_insert_with(|| empty(edit))
+            .nodes
+            .push(node);
+    }
+    for edge in edges {
+        let start = edge.version.version_start;
+        let edit = edge.version.version_end.unwrap_or(start);
+        batches
+            .entry((edit, start))
+            .or_insert_with(|| empty(edit))
+            .edges
+            .push(edge);
+    }
+    for batch in batches.into_values() {
+        target
+            .storage()
+            .apply_work_edit(batch)
+            .await
+            .expect("template history fixture");
+    }
+}
+
+#[cfg(test)]
+mod history_replay_tests {
+    use super::*;
+
+    fn serialized(rows: &[impl serde::Serialize]) -> Vec<String> {
+        let mut rows: Vec<_> = rows
+            .iter()
+            .map(|row| serde_json::to_string(row).expect("history row"))
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    async fn history(work: &WorkGraph, scope: &Scope) -> (Vec<Node>, Vec<Edge>) {
+        let snapshot = Some(SnapshotPredicate::AtOrAfter(Snapshot::new(0)));
+        let nodes = work
+            .storage()
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot,
+                ..NodeQuery::default()
+            })
+            .try_collect()
+            .await
+            .expect("all node versions");
+        let edges = work
+            .storage()
+            .edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                snapshot,
+                ..EdgeQuery::default()
+            })
+            .try_collect()
+            .await
+            .expect("all edge versions");
+        (nodes, edges)
+    }
+
+    #[tokio::test]
+    async fn replay_retains_every_template_version_at_shared_landing_edits() {
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage definition"));
+        cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits definition"));
+        let limits = WorkLimits::resolve(&cascade).expect("limits");
+        let fixture = prepare_fixture_sized(
+            &cascade,
+            &limits,
+            FixtureSize {
+                cards: 3,
+                questions: 1,
+                comments: 2,
+                receipts: 2,
+                addressed_to_reader: 1,
+                receipts_for_reader: 1,
+                pending_every: 1,
+            },
+        )
+        .await;
+        let scope = &fixture.bulk.scope;
+        let (expected_nodes, expected_edges) = history(&fixture.templates, scope).await;
+        assert!(
+            expected_nodes.iter().any(|closed| {
+                closed.version.version_end.is_some_and(|end| {
+                    expected_nodes.iter().any(|successor| {
+                        closed.core.id == successor.core.id
+                            && closed.version.version_start < successor.version.version_start
+                            && end
+                                == successor
+                                    .version
+                                    .version_end
+                                    .unwrap_or(successor.version.version_start)
+                    })
+                })
+            }),
+            "control must include versions of one identity landing at the same edit"
+        );
+
+        let dir = tempfile::tempdir().expect("replay tempdir");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
+        let target = WorkGraph::open_at(&path, &cascade).await.expect("target");
+        copy_template_history(&fixture.templates, &target, scope).await;
+        let (actual_nodes, actual_edges) = history(&target, scope).await;
+        assert_eq!(
+            actual_nodes.len(),
+            expected_nodes.len(),
+            "all node versions"
+        );
+        assert_eq!(
+            actual_edges.len(),
+            expected_edges.len(),
+            "all edge versions"
+        );
+        assert_eq!(
+            serialized(&actual_nodes),
+            serialized(&expected_nodes),
+            "exact node payloads and windows"
+        );
+        assert_eq!(
+            serialized(&actual_edges),
+            serialized(&expected_edges),
+            "exact edge payloads and windows"
+        );
     }
 }
 
@@ -444,6 +704,7 @@ pub struct SettledBoard {
 /// The board as production reads it: both projections backfilled and still ready
 /// after the latest write, and that write above every seeded row.
 pub async fn settled_board() -> SettledBoard {
+    let phase_started = Instant::now();
     let dir = tempfile::tempdir().expect("tempdir");
     let mut cascade = Cascade::new();
     cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage definition"));
@@ -453,7 +714,11 @@ pub async fn settled_board() -> SettledBoard {
         .await
         .expect("open work graph");
     let limits = WorkLimits::resolve(&cascade).expect("limits");
-    let seeded = seed(&work, &limits).await;
+    eprintln!(
+        "selection fixture phase=open event=complete elapsed={:?}",
+        phase_started.elapsed()
+    );
+    let seeded = seed(&work, &cascade, &limits).await;
     eprintln!(
         "selection fixture cards={CARDS} card_id_width={CARD_ID_WIDTH} questions={QUESTIONS} \
          comments={COMMENTS} comment_id_width={COMMENT_ID_WIDTH} \
@@ -466,13 +731,19 @@ pub async fn settled_board() -> SettledBoard {
 
     // The first selection backfills both projections, a real write this test does
     // not measure, and must already give the answer the measured one gives.
+    let phase_started = Instant::now();
     let mut settled = work
         .recipient_ids_at(&names, work.high_water().await.expect("pin"))
         .await
         .expect("settling selection");
     settled.sort();
     assert_eq!(settled, seeded.expected, "settling selection");
+    eprintln!(
+        "selection fixture phase=projection_settling event=complete elapsed={:?}",
+        phase_started.elapsed()
+    );
 
+    let phase_started = Instant::now();
     work.create(
         NewWorkNode {
             kind: WorkNodeKind::Comment,
@@ -493,6 +764,10 @@ pub async fn settled_board() -> SettledBoard {
             .await
             .expect("projection status"),
         "both projections must be ready before the measured read"
+    );
+    eprintln!(
+        "selection fixture phase=final_comment event=complete elapsed={:?}",
+        phase_started.elapsed()
     );
     SettledBoard {
         dir,

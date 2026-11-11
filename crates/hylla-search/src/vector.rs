@@ -160,7 +160,9 @@ mod tests {
 
     #[tokio::test]
     async fn vector_search_delegates_to_the_real_adapter_capability() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).unwrap())
             .expect("configure_embedding_dim");
@@ -181,7 +183,9 @@ mod tests {
 
     #[tokio::test]
     async fn vector_search_probes_the_real_capability_as_present_once_configured() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).unwrap())
             .expect("configure_embedding_dim");
@@ -200,7 +204,9 @@ mod tests {
     /// rather than a guessed-width query.
     #[tokio::test]
     async fn vector_search_on_an_unconfigured_store_is_unavailable() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let dyn_storage: &dyn Storage = &storage;
         let embedding = vec![0.0f32; TEST_DIM];
@@ -253,7 +259,9 @@ mod tests {
     }
 
     async fn vector_store() -> SqliteStorage {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).unwrap())
             .expect("configure_embedding_dim");
@@ -748,7 +756,9 @@ mod tests {
         use hylla_storage::{EmbeddingFacet, EmbeddingOutcome};
         use hylla_test_support::fixtures::{make_changeset, make_node};
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).unwrap())
             .expect("configure_embedding_dim");

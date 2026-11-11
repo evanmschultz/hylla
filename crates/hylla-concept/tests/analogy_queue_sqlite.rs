@@ -109,7 +109,9 @@ fn guard() -> EmbedGuard {
 }
 
 async fn store() -> SqliteStorage {
-    let s = SqliteStorage::open_in_memory().await.expect("open");
+    let s = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+        .await
+        .expect("open");
     s.ensure_schema().await.expect("schema");
     s
 }
@@ -181,6 +183,7 @@ async fn sense(
         &submitting,
         Snapshot::committed(1).unwrap(),
         positions::initial(),
+        positions::corpus(),
         vec![SelectedSubmitConceptRequest {
             name: SmolStr::from(name),
             summary: SmolStr::from(summary),

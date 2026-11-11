@@ -431,6 +431,10 @@ pub async fn open_settings_db(env: &HostEnv) -> anyhow::Result<SettingsDb> {
     db.seed_default_board_sessions()
         .await
         .with_context(|| format!("seed the board sessions window into {path}"))?;
+    // Insert-if-absent: how the board queues and hands out work.
+    db.seed_default_board_queue()
+        .await
+        .with_context(|| format!("seed the board queue into {path}"))?;
     // Insert-if-absent, as the desktop app seeds it: the terminal tools reach
     // the desktop's terminals under these bounds, whichever host opens first.
     db.seed_default_terminal_sessions()
@@ -617,7 +621,7 @@ pub async fn open_corpus_storage_at_dim(
     vector_index: hylla_storage_sqlite::VectorIndexDeclaration,
 ) -> anyhow::Result<SqliteStorage> {
     let storage = if corpus.provenance == PathProvenance::Memory {
-        SqliteStorage::open_in_memory()
+        SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
             .await
             .context("open in-memory SQLite storage")?
     } else {
@@ -627,9 +631,13 @@ pub async fn open_corpus_storage_at_dim(
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("create parent directory for db path {}", corpus.path))?;
         }
-        SqliteStorage::open_local(corpus.path.as_str())
-            .await
-            .with_context(|| format!("open SQLite storage at {}", corpus.path))?
+        SqliteStorage::open_local(
+            corpus.path.as_str(),
+            hylla_model::GraphRole::Corpus,
+            Some(write_contention),
+        )
+        .await
+        .with_context(|| format!("open SQLite storage at {}", corpus.path))?
     };
     // Before `ensure_schema`, whose DDL is itself a write a rival process can
     // contend with.
@@ -1821,6 +1829,7 @@ mod tests {
             &served.storage,
             hylla_model::ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: vec!["src/lib.rs".into()],
                 nodes: vec![hylla_test_support::fixtures::make_node(
                     &artifact,

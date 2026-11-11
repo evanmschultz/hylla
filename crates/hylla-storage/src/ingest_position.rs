@@ -54,8 +54,17 @@ pub struct IngestDateOwnership {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IngestOwnedDate {
+    pub namespace: IngestDateNamespace,
     pub snapshot: i64,
     pub outcome: IngestDateOutcome,
+}
+
+/// Date-table identity is part of cleanup ownership, even for equal keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IngestDateNamespace {
+    Edit,
+    Ingest,
 }
 
 /// Absence of cleanup evidence is valid only when creation did not occur.
@@ -116,6 +125,20 @@ pub enum IngestProducerState {
 pub enum IngestPositionError {
     #[error("required ingest provenance is missing: {0}")]
     MissingRequired(&'static str),
+    #[error(
+        "committed-head provenance is missing for {artifact:?} at {head:?}; the next full ingest or commit must record provenance before GDD new-node writes"
+    )]
+    MissingCommittedHead {
+        artifact: hylla_model::ArtifactRef,
+        head: hylla_model::Snapshot,
+    },
+    #[error("committed-head provenance conflicts for {artifact:?} at {head:?}")]
+    CommittedHeadConflict {
+        artifact: hylla_model::ArtifactRef,
+        head: hylla_model::Snapshot,
+    },
+    #[error("expected a committed legacy head, got {head:?}")]
+    InvalidCommittedHead { head: hylla_model::Snapshot },
     #[error("ingest release scheme changed")]
     SchemeMismatch,
     #[error("git availability changed")]
@@ -319,7 +342,7 @@ mod tests {
 impl IngestProvenance {
     pub fn scope_axes(&self, artifact: hylla_model::ArtifactRef) -> hylla_model::ScopeAxes {
         hylla_model::ScopeAxes {
-            artifact,
+            scope: hylla_model::Scope::Artifact(artifact),
             scheme: self.position.release.scheme,
             has_git: self.position.git.is_some(),
         }

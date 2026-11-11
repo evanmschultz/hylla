@@ -334,6 +334,7 @@ struct AdvancePlan {
     carried_structural_only: bool,
     /// An edit does not advance any full-ingest axis.
     carried_axes: hylla_model::AxisWindows,
+    carried_domain: String,
 }
 
 /// CAS read leg for ONE op (advance OR close): reads its single open row under
@@ -409,7 +410,8 @@ fn validate_and_plan(tx: &Connection, op: &WorkingSetOp) -> Result<AdvancePlan, 
                     CAST(name AS BLOB) AS name,
                     CAST(content AS BLOB) AS content,
                     structural_only,
-                    version_start, version_end, git_start, git_end, snapshot_start, snapshot_end
+                    version_start, version_end, git_start, git_end, snapshot_start, snapshot_end,
+                    temporal_domain
              FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND edit_end IS NULL AND snapshot_end = 9223372036854775807",
@@ -432,6 +434,7 @@ fn validate_and_plan(tx: &Connection, op: &WorkingSetOp) -> Result<AdvancePlan, 
     let open_content: Option<String> = crate::text::blob_text(row, 6, "content")?;
     let carried_structural_only = crate::reads::structural_only_from(row.get(7)?)?;
     let carried_axes = crate::temporal::row_windows(row, 8)?;
+    let carried_domain: String = row.get(14)?;
 
     // Exactly-one-open-row is the crate's identity invariant; a second open row
     // is corrupt lineage, surfaced loudly rather than advancing an arbitrary
@@ -500,6 +503,7 @@ fn validate_and_plan(tx: &Connection, op: &WorkingSetOp) -> Result<AdvancePlan, 
         carried_veracity,
         carried_structural_only,
         carried_axes,
+        carried_domain,
     })
 }
 
@@ -639,6 +643,7 @@ fn validate_and_plan_open(tx: &Connection, o: &WorkingOpen) -> Result<AdvancePla
         carried_veracity: o.node.core.veracity.map(f64::from),
         carried_structural_only: o.node.core.structural_only || artifact_structural_only,
         carried_axes: o.node.axes,
+        carried_domain: crate::temporal::domain(o.position.into()).to_owned(),
     })
 }
 
@@ -691,12 +696,12 @@ fn insert_working_row(
              enrichment_status, review_due, review_pass, content, veracity,
              split_label_json, structural_only,
              version_start, version_end, git_start, git_end, snapshot_start, snapshot_end,
-             embedding_rejected, external_calls_json)
+             embedding_rejected, external_calls_json, temporal_domain)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10,
              json_extract(?10, '$.status'),
              json_extract(?10, '$.review_due'),
              json_extract(?10, '$.review_pass'),
-             ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+             ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
         rusqlite::params![
             scope_kind,
             artifact_id,
@@ -720,6 +725,7 @@ fn insert_working_row(
             axes.snapshot_end,
             i64::from(node.core.embedding_rejected),
             external_calls_json,
+            plan.carried_domain,
         ],
     )
     .map_err(|e| {
@@ -1179,9 +1185,9 @@ fn execute_edge_plan(
                     (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
                      algo_provenance, confidence, confidence_tier, veracity, edit_start, edit_end,
                      span_ordinal, span_start, span_end,
-                     version_start, version_end, git_start, git_end, snapshot_start, snapshot_end)
+                     version_start, version_end, git_start, git_end, snapshot_start, snapshot_end, temporal_domain)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL, ?13, ?14, ?15,
-                         ?16, ?17, ?18, ?19, ?20, ?21)",
+                         ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
                 rusqlite::params![
                     scope_kind,
                     artifact_id,
@@ -1206,6 +1212,7 @@ fn execute_edge_plan(
                     edge.axes.endpoints().git_end,
                     edge.axes.endpoints().snapshot_start,
                     edge.axes.endpoints().snapshot_end,
+                    crate::temporal::domain(o.position.into()),
                 ],
             )
             .map_err(|e| {
@@ -1358,6 +1365,9 @@ impl SqliteStorage {
                     // layer (U2 idiom, D3), which IS artifact-scoped — a genuine
                     // `Scope::Corpus` open is a typed zero-write reject.
                     require_artifact_scope(&o.node.core.scope, &o.node.core.id)?;
+                    if o.node.axes != hylla_model::AxisWindows::open(o.position)? {
+                        return Err(hylla_model::TemporalError::BatchPositionMismatch.into());
+                    }
                     o.node
                         .validate()
                         .map_err(ChangeSetError::from)
@@ -1367,6 +1377,9 @@ impl SqliteStorage {
                     // Edge working-band mint: same artifact-keyed-scope requirement
                     // as the node open (DL-70 ruling 5); `from` names the reject.
                     require_artifact_scope(&o.edge.scope, &o.edge.from)?;
+                    if o.edge.axes != hylla_model::AxisWindows::open(o.position)? {
+                        return Err(hylla_model::TemporalError::BatchPositionMismatch.into());
+                    }
                     o.edge
                         .validate()
                         .map_err(ChangeSetError::from)
@@ -1642,6 +1655,7 @@ mod tests {
         region_hex: &str,
     ) -> WorkingSetOp {
         WorkingSetOp::Open(WorkingOpen {
+            position: hylla_test_support::fixtures::fixture_position(),
             node: located_node(
                 a,
                 segment,
@@ -1677,7 +1691,9 @@ mod tests {
     }
 
     async fn fresh() -> (SqliteStorage, ArtifactRef) {
-        let store = SqliteStorage::open_in_memory().await.expect("open");
+        let store = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         store.ensure_schema().await.expect("schema");
         (store, artifact())
     }
@@ -1725,6 +1741,115 @@ mod tests {
             row.get(1).expect("open"),
             row.get(2).expect("working"),
         )
+    }
+
+    #[tokio::test]
+    async fn fresh_opens_use_the_supplied_exact_base_position() {
+        let (store, a) = fresh().await;
+        let position = hylla_model::IngestPosition {
+            release: hylla_model::ReleasePosition {
+                scheme: hylla_model::ReleaseAxisScheme::ReleaseDraft,
+                value: 2 << 42,
+                draft: false,
+            },
+            git: None,
+            snapshot: hylla_model::IngestCount::try_from(19).unwrap(),
+        };
+        let axes = hylla_model::AxisWindows::open(position).unwrap();
+        // The exact base is not a packed committed-band boundary. Its corpus
+        // coordinates are independent of both that edit clock and node kind.
+        let mut anchor = located_node(&a, "anchor", 42, "anchor", REGION_A);
+        anchor.axes = axes;
+        let mut batch = changeset(&a, anchor);
+        batch.position = position;
+        store.seed_raw(batch).await.unwrap();
+
+        let mut node = located_node(
+            &a,
+            "fresh",
+            Snapshot::working(1, 1).unwrap().value(),
+            "fresh",
+            REGION_A,
+        );
+        node.core.kind = "work.Task".into();
+        node.axes = axes;
+        let mut edge = dep_edge(
+            &a,
+            "anchor",
+            "fresh",
+            Snapshot::working(1, 1).unwrap().value(),
+        );
+        edge.axes = axes;
+        store
+            .advance_working_set(vec![
+                WorkingSetOp::Open(WorkingOpen { node, position }),
+                WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge, position }),
+            ])
+            .await
+            .unwrap();
+
+        for table in ["nodes", "edges"] {
+            let mut rows = store.conn.query(
+                &format!("SELECT version_start, git_start, snapshot_start, temporal_domain FROM {table} WHERE edit_start = ?1"),
+                [Snapshot::working(1, 1).unwrap().value()],
+            ).await.unwrap();
+            let row = rows.next().await.unwrap().unwrap();
+            assert_eq!(row.get::<i64>(0).unwrap(), position.release.value);
+            assert_eq!(row.get::<i64>(1).unwrap(), 0);
+            assert_eq!(row.get::<i64>(2).unwrap(), 19);
+            assert_eq!(
+                row.get::<String>(3).unwrap(),
+                hylla_model::temporal::CORPUS_TEMPORAL_DOMAIN
+            );
+            assert!(rows.next().await.unwrap().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn fresh_open_position_mismatch_rejects_the_whole_fold() {
+        let (store, a) = fresh().await;
+        let mut position = hylla_test_support::fixtures::fixture_position();
+        position.snapshot =
+            hylla_model::IngestCount::try_from(position.snapshot.value() + 1).unwrap();
+        for bad_op in [
+            WorkingSetOp::Open(WorkingOpen {
+                node: located_node(
+                    &a,
+                    "bad",
+                    Snapshot::working(1, 1).unwrap().value(),
+                    "bad",
+                    REGION_A,
+                ),
+                position,
+            }),
+            WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                edge: dep_edge(&a, "f", "t", Snapshot::working(1, 1).unwrap().value()),
+                position,
+            }),
+        ] {
+            let err = store
+                .advance_working_set(vec![
+                    open_op(&a, "valid", Snapshot::working(1, 1).unwrap(), REGION_A),
+                    bad_op,
+                ])
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                err,
+                SqliteError::Temporal(hylla_model::TemporalError::BatchPositionMismatch)
+            ));
+            for table in ["nodes", "edges"] {
+                let mut rows = store
+                    .conn
+                    .query(&format!("SELECT COUNT(*) FROM {table}"), ())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
+                    0
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -2066,6 +2191,7 @@ mod tests {
         assert!(report.first_edit);
         store
             .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen {
+                position: hylla_test_support::fixtures::fixture_position(),
                 node: labelled("fresh", Snapshot::working(1, 1).unwrap().value(), "fresh"),
             })])
             .await
@@ -3154,7 +3280,10 @@ mod tests {
         node.core.scope = Scope::Corpus;
         let node_id = node.core.id.clone();
         let err = store
-            .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node })])
+            .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen {
+                node,
+                position: hylla_test_support::fixtures::fixture_position(),
+            })])
             .await
             .expect_err("a corpus-scoped node open must reject");
         assert!(
@@ -3171,7 +3300,10 @@ mod tests {
         edge.scope = Scope::Corpus;
         let from = edge.from.clone();
         let err = store
-            .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge })])
+            .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                edge,
+                position: hylla_test_support::fixtures::fixture_position(),
+            })])
             .await
             .expect_err("a corpus-scoped edge open must reject");
         assert!(
@@ -3282,6 +3414,7 @@ mod tests {
         open_at: Snapshot,
     ) -> WorkingSetOp {
         WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            position: hylla_test_support::fixtures::fixture_position(),
             edge: dep_edge(a, from_seg, to_seg, open_at.value()),
         })
     }
@@ -3415,6 +3548,7 @@ mod tests {
         let e = dep_edge(&a, "f", "t", working.value());
         store
             .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                position: hylla_test_support::fixtures::fixture_position(),
                 edge: e.clone(),
             })])
             .await
@@ -3562,6 +3696,7 @@ mod tests {
         let e = dep_edge(&a, "f", "t", open_at.value());
         store
             .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                position: hylla_test_support::fixtures::fixture_position(),
                 edge: e.clone(),
             })])
             .await
@@ -3717,7 +3852,10 @@ mod tests {
         );
         node.version.version_end = Some(Snapshot::working(2, 2).unwrap());
         let err = store
-            .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node })])
+            .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen {
+                node,
+                position: hylla_test_support::fixtures::fixture_position(),
+            })])
             .await
             .expect_err("a closed-window open must reject");
         assert!(matches!(
@@ -3813,7 +3951,10 @@ mod tests {
         let mut edge = dep_edge(&a, "f", "t", Snapshot::working(2, 1).unwrap().value());
         edge.version.version_end = Some(Snapshot::working(2, 2).unwrap());
         let err = store
-            .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge })])
+            .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                edge,
+                position: hylla_test_support::fixtures::fixture_position(),
+            })])
             .await
             .expect_err("a closed-window edge open must reject");
         assert!(matches!(
@@ -3958,7 +4099,10 @@ mod tests {
             edge.confidence_tier,
         );
         store
-            .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge })])
+            .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                edge,
+                position: hylla_test_support::fixtures::fixture_position(),
+            })])
             .await
             .expect("open edge with -0.0 confidence");
         let closed = store

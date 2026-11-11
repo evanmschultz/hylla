@@ -89,9 +89,10 @@ fn node_named(
 }
 
 async fn open_storage(dir: &Path, db_name: &str) -> SqliteStorage {
-    let storage = SqliteStorage::open_local(&dir.join(db_name))
-        .await
-        .expect("open_local");
+    let storage =
+        SqliteStorage::open_local(&dir.join(db_name), hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("open_local");
     storage
         .configure_embedding_dim(NonZeroU32::new(DIM as u32).expect("dim"))
         .expect("configure dim");

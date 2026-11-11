@@ -31,7 +31,9 @@ fn policy() -> DeclaredEligibilityPolicy {
 }
 
 async fn store() -> SqliteStorage {
-    let s = SqliteStorage::open_in_memory().await.expect("open");
+    let s = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+        .await
+        .expect("open");
     s.ensure_schema().await.expect("ensure_schema");
     s
 }
@@ -295,7 +297,9 @@ async fn reopen_reemits_only_unmarked_artifacts() {
     let unmarked = artifact("github.com/me/two");
 
     {
-        let store = SqliteStorage::open_local(&db_path).await.expect("open");
+        let store = SqliteStorage::open_local(&db_path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("open");
         store.ensure_schema().await.expect("schema");
         seed(
             &store,
@@ -316,7 +320,9 @@ async fn reopen_reemits_only_unmarked_artifacts() {
             .expect("mark one");
     } // drop closes the handle
 
-    let store = SqliteStorage::open_local(&db_path).await.expect("reopen");
+    let store = SqliteStorage::open_local(&db_path, hylla_model::GraphRole::Corpus, None)
+        .await
+        .expect("reopen");
     assert!(
         !extract_ready(&store, &policy(), &marked, pin())
             .await

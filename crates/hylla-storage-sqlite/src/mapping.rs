@@ -350,7 +350,9 @@ mod tests {
     use super::*;
 
     async fn store() -> SqliteStorage {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
     }
@@ -786,7 +788,9 @@ mod tests {
     /// surfaces the corruption rather than silently accepting a non-injective map.
     #[tokio::test]
     async fn ensure_schema_fails_loud_over_preexisting_duplicate_git_hash() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .conn
             .execute_batch(
@@ -860,7 +864,9 @@ mod tests {
     /// NULL ⇒ `version: None`). Mirrors the ENRICHMENT_COLUMNS ALTER precedent.
     #[tokio::test]
     async fn ensure_schema_adds_scheme_column_to_preexisting_table_touching_zero_rows() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
 
         // A pre-scheme snapshot_versions table with one version-NULL row.
         storage
@@ -1021,7 +1027,9 @@ mod tests {
     /// like the ENRICHMENT_COLUMNS upgrade precedent).
     #[tokio::test]
     async fn ensure_schema_adds_table_to_preexisting_db_without_touching_nodes() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
 
         // A pre-existing db: the base `nodes` table with a live row, and NO
         // `snapshot_versions` table.
@@ -1039,13 +1047,22 @@ mod tests {
                     file_path TEXT,
                     locator_json TEXT,
                     version_start INTEGER NOT NULL,
-                    version_end INTEGER,
+                    version_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+                    git_start INTEGER NOT NULL,
+                    git_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+                    snapshot_start INTEGER NOT NULL,
+                    snapshot_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+                    temporal_domain TEXT NOT NULL DEFAULT 'corpus' CHECK (temporal_domain IN ('corpus', 'work_edit')),
+                    edit_start INTEGER NOT NULL,
+                    edit_end INTEGER,
                     enrichment_json TEXT,
                     content TEXT,
-                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, edit_start)
                 );
-                INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
-                    VALUES ('artifact', 'github.com/me/foo', 'main', 'n1', 'code.Function', 'f', 1);
+                INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
+                                   version_start, git_start, snapshot_start, edit_start)
+                    VALUES ('artifact', 'github.com/me/foo', 'main', 'n1', 'code.Function', 'f',
+                            0, 0, 1, 1);
                 "#,
             )
             .await

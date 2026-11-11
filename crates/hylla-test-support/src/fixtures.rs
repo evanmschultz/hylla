@@ -44,6 +44,28 @@ pub fn fixture_axes() -> hylla_model::AxisWindows {
     hylla_model::AxisWindows::open(fixture_position()).expect("synthetic image position")
 }
 
+/// A committed retirement must carry finite ingest ends equal to its batch's
+/// position, and a rewrite of an edit identity must keep its stored ingest starts.
+/// These fixtures write one image, so a row retired within it opens and closes at
+/// [`fixture_position`]: an empty interval on every ingest axis, while the edit
+/// window keeps the row's real history.
+pub fn fixture_closed_axes() -> hylla_model::AxisWindows {
+    fixture_axes()
+        .close(fixture_position(), true)
+        .expect("synthetic retirement")
+}
+
+/// The axes a fixture row at `window` needs under a [`fixture_position`] batch:
+/// a committed close retires the ingest axes too; an open row, or one whose
+/// window touches a working band, keeps them open.
+pub fn fixture_axes_for(window: SnapshotWindow) -> hylla_model::AxisWindows {
+    let working = |at: Snapshot| at.value() >= Snapshot::SCALE && at.is_working();
+    match window.version_end {
+        Some(end) if !working(window.version_start) && !working(end) => fixture_closed_axes(),
+        _ => fixture_axes(),
+    }
+}
+
 /// A stable fixture artifact identity every contract-suite check can reuse.
 ///
 /// Uses `ArtifactRef::new` (never a struct literal) so the fixture itself
@@ -249,8 +271,8 @@ pub fn corrupt_open_node_row(db: &std::path::Path, node_id: &str) -> usize {
     conn.pragma_update(None, "ignore_check_constraints", true)
         .expect("turn CHECK enforcement off on this connection");
     conn.execute(
-        "UPDATE nodes SET structural_only = 2 WHERE node_id = ?1 AND version_end IS NULL",
-        [node_id],
+        "UPDATE nodes SET structural_only = 2 WHERE node_id = ?1 AND version_end = ?2",
+        rusqlite::params![node_id, hylla_model::OPEN_END],
     )
     .expect("corrupt the open row")
 }

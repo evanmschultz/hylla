@@ -7,8 +7,7 @@
 //! Nextest runs each test in a process of its own, which is what makes the count this
 //! tool's. Under `cargo test` the test refuses, because the count would be every test's.
 
-#[path = "../../../hylla-work/tests/support/big_board.rs"]
-mod big_board;
+use super::big_board;
 
 use std::sync::Arc;
 
@@ -80,9 +79,10 @@ async fn the_named_tools_write_nothing() {
         .await
         .expect("settings");
     hylla_work::board_columns(&settings).await.expect("columns");
-    let corpus = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-        .await
-        .expect("corpus");
+    let corpus =
+        hylla_storage_sqlite::SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("corpus");
     let mut limits = Cascade::new();
     limits.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("definition"));
     let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(corpus))

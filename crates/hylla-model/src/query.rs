@@ -1,16 +1,8 @@
 //! `NodeQuery` / `EdgeQuery` — the filter shapes shared by every storage read
 //! path (`nodes`/`nodes_page`/`edges`/`edges_page`).
 //!
-//! Both queries carry a typed [`SnapshotPredicate`] because real time-travel is
-//! a locked ruling for this rebuild: a read with
-//! `snapshot = None` sees HEAD (the currently-open window), and a read with a
-//! `Some(pred)` selects rows against one of the temporal comparators
-//! (`=`/`<=`/`>=`/`<`/`>`) rather than always returning latest state as the Go
-//! MVP effectively did despite carrying the column. The old `as_of_version:
-//! Option<Snapshot>` point read is now the SUGAR [`SnapshotPredicate::at`]
-//! (equality) — one variant of the comparator set (SPEC §3.1.2 typed temporal
-//! predicates, F12: storage stays snapshot-domain; version/git-hash ranges
-//! resolve to these snapshot predicates at the MCP layer).
+//! Independent corpus endpoints use `axes`. The legacy `snapshot` route retains
+//! the GDD/WORK edit clock. A read cannot combine these different clocks.
 
 use camino::Utf8PathBuf;
 use serde::{Deserialize, Serialize};
@@ -20,11 +12,8 @@ use crate::ids::NodeId;
 use crate::scope::Scope;
 use crate::snapshot::Snapshot;
 
-/// A typed temporal comparator over the SNAPSHOT axis — the storage-domain
-/// predicate every node/edge read filters history by (SPEC §3.1.2, F12).
-///
-/// Storage stays snapshot-domain: release-`Version` ranges and git-hash ranges
-/// are RESOLVED to these snapshot predicates at the MCP layer (never here).
+/// A typed comparator over the legacy GDD/WORK edit clock.
+/// Independent corpus endpoints use [`crate::ValidatedAxisQuery`] instead.
 /// Two distinct read shapes are encoded:
 ///
 /// - [`At`](Self::At) — POINT-IN-TIME / `as_of`: the single row whose half-open
@@ -74,15 +63,18 @@ impl SnapshotPredicate {
 
 /// Filters a `nodes`/`nodes_page` storage read.
 ///
-/// `scope: None` means "no scope filter" (search across every scope the
-/// caller is otherwise permitted to see); `Some(scope)` narrows to one
-/// artifact or to the shared corpus scope. `kinds: Vec::new()` means "any
+/// Without `axes`, `scope: None` means "no scope filter" (search across every
+/// scope the caller is otherwise permitted to see). With `axes`, it selects
+/// exactly the validated artifact and shared corpus scopes. `Some(scope)`
+/// narrows to one validated scope when axes are present, or to any one scope
+/// otherwise. `kinds: Vec::new()` means "any
 /// kind" — an empty allow-list is "unfiltered", never "match nothing",
 /// matching the same convention used by the MCP `scope_binding.kinds_allow`
 /// gate (SPEC §1.1.16) where an absent filter is permissive, not exclusive.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct NodeQuery {
-    /// Restrict to one scope, or `None` for no scope filter.
+    /// Restrict to one scope. With `axes`, `None` selects its exact validated
+    /// scope list; without `axes`, `None` adds no scope filter.
     pub scope: Option<Scope>,
     /// Restrict to these structural kinds (e.g. `code.Function`), or empty
     /// for no kind filter.
@@ -97,6 +89,10 @@ pub struct NodeQuery {
     /// window). `None` reads current state; `Some(pred)` selects history per
     /// [`SnapshotPredicate`]. `as_of` = `Some(SnapshotPredicate::at(v))`.
     pub snapshot: Option<SnapshotPredicate>,
+    /// Independent corpus endpoint predicates over the validated selected scopes.
+    /// Cannot be combined with `snapshot`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axes: Option<crate::ValidatedAxisQuery>,
 }
 
 /// Filters an `edges`/`edges_page` storage read.
@@ -106,7 +102,8 @@ pub struct NodeQuery {
 /// `kinds`/`snapshot` conventions, which this type mirrors.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct EdgeQuery {
-    /// Restrict to one scope, or `None` for no scope filter.
+    /// Restrict to one scope. With `axes`, `None` selects its exact validated
+    /// scope list; without `axes`, `None` adds no scope filter.
     pub scope: Option<Scope>,
     /// Restrict to these edge kinds (e.g. `imports`, `contains`), or empty
     /// for no kind filter.
@@ -120,6 +117,10 @@ pub struct EdgeQuery {
     /// The temporal comparator (time-travel), or `None` for HEAD — see
     /// [`NodeQuery::snapshot`].
     pub snapshot: Option<SnapshotPredicate>,
+    /// Independent corpus endpoint predicates over the validated selected scopes.
+    /// Cannot be combined with `snapshot`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axes: Option<crate::ValidatedAxisQuery>,
 }
 
 #[cfg(test)]

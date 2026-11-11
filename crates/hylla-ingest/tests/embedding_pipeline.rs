@@ -71,7 +71,9 @@ fn tiny_provider() -> (BoundedEmbedder, Arc<AtomicUsize>) {
 const PROVIDER_DOWN: &str = r#"{"error":{"message":"test provider failure"}}"#;
 
 async fn store(dimension: Option<NonZeroU32>) -> SqliteStorage {
-    let storage = SqliteStorage::open_in_memory().await.expect("open SQLite");
+    let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+        .await
+        .expect("open SQLite");
     if let Some(dimension) = dimension {
         storage
             .configure_embedding_dim(dimension)

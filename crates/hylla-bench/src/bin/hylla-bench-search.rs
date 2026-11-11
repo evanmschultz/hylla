@@ -165,9 +165,16 @@ async fn run(a: Args) -> Result<()> {
     if !db.as_std_path().is_file() {
         bail!("corpus {db} does not exist; ingest first");
     }
-    let storage = SqliteStorage::open_local(db.as_str())
-        .await
-        .with_context(|| format!("open {db}"))?;
+    let write_contention = hylla_storage_sqlite::WriteContention::from(
+        hylla_settings::declared_lock_policy(&cascade).context("resolve corpus lock policy")?,
+    );
+    let storage = SqliteStorage::open_local(
+        db.as_str(),
+        hylla_model::GraphRole::Corpus,
+        Some(write_contention),
+    )
+    .await
+    .with_context(|| format!("open {db}"))?;
     storage
         .configure_embedding_dim(dim.value)
         .context("configure corpus width")?;

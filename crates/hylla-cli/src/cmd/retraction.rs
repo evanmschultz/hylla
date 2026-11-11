@@ -446,9 +446,13 @@ mod tests {
     /// read-back handle share ONE database, then seeds a `doc.Doc` paper root
     /// bound to `doi` at committed band 1.
     async fn seed_bound_paper(db_path: &std::path::Path, seg: &str, doi: &str) -> SqliteStorage {
-        let storage = SqliteStorage::open_local(db_path.to_str().unwrap())
-            .await
-            .unwrap();
+        let storage = SqliteStorage::open_local(
+            db_path.to_str().unwrap(),
+            hylla_model::GraphRole::Corpus,
+            None,
+        )
+        .await
+        .unwrap();
         storage.ensure_schema().await.unwrap();
         let scope = Scope::Artifact(artifact());
         let node = Node {
@@ -466,12 +470,14 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         };
         Storage::apply(
             &storage,
             ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![node],
                 edges: Vec::new(),
@@ -587,9 +593,10 @@ mod tests {
         assert!(report.conflicts.is_empty());
 
         // Veracity actually landed on the paper HEAD.
-        let storage = SqliteStorage::open_local(db.to_str().unwrap())
-            .await
-            .unwrap();
+        let storage =
+            SqliteStorage::open_local(db.to_str().unwrap(), hylla_model::GraphRole::Corpus, None)
+                .await
+                .unwrap();
         let head = Storage::get_node(
             &storage,
             &Scope::Artifact(artifact()),

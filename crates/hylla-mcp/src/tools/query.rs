@@ -584,6 +584,7 @@ mod tests {
     };
     use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite};
     use hylla_storage_sqlite::SqliteStorage;
+    use hylla_test_support::fixtures::{fixture_axes, fixture_position};
     use pretty_assertions::assert_eq;
     use serde_json::json;
 
@@ -612,6 +613,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(snap).unwrap()),
+            axes: fixture_axes(),
             enrichment: None,
         }
     }
@@ -629,6 +631,7 @@ mod tests {
             veracity: None,
             span: None,
             version: from.version,
+            axes: from.axes,
         }
     }
 
@@ -643,7 +646,9 @@ mod tests {
     }
 
     async fn fixture() -> Fixture {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("dim");
@@ -656,6 +661,7 @@ mod tests {
         let meaning = node("meaning.rs", "code.Function", "tokenize_input", 1);
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: Scope::Artifact(artifact()),
                 evict_file_paths: Vec::new(),
                 edges: vec![
@@ -888,6 +894,7 @@ mod tests {
         late_edge.version = later.version;
         f.storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: Scope::Artifact(artifact()),
                 evict_file_paths: Vec::new(),
                 nodes: vec![later],
@@ -942,6 +949,7 @@ mod tests {
         let f = fixture().await;
         f.storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: Scope::Artifact(artifact()),
                 evict_file_paths: Vec::new(),
                 nodes: vec![node("later.rs", "code.Function", "parse_tokens_v2", 2)],

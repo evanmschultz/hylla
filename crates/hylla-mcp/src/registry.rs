@@ -63,7 +63,12 @@ pub enum AuthorityClass {
     /// naming any other card or author is refused, so an agent writes only onto
     /// its own card and only as itself. The orchestrator's serve carries no
     /// such pair, so a comment or outcome from it names its card and writer and
-    /// is held to the cards the orchestrator reaches.
+    /// is held to the cards the orchestrator reaches. The queue's writes
+    /// (`hylla_board_available`, `hylla_assignment_report`) name no card and no
+    /// writer: they act as the serve's channel name alone, on whichever card
+    /// holds that name's assignment, and any line they cause is written as the
+    /// name `board.queue` declares. A serve pinned to a card has no queue, so it
+    /// is refused them.
     Wc,
     /// PRIVILEGED (`hylla_ingest`): mints new snapshots — the full-tier-only
     /// ingest authority, above every scoped read/write class.
@@ -360,6 +365,22 @@ pub const REGISTRY: &[ToolSpec] = &[
     ToolSpec {
         wire_name: "hylla_settings_board_sessions_get",
         summary: "Orch-only: reads how many days a session stays in the board's recipient picker; absent means the picker refuses to list sessions.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_board_queue_set",
+        summary: "Orch-only: replaces the whole board.queue declaration: states, eligible_columns, released_columns, quiet_seconds, owed_check_seconds, triggers, writes_as and holds_by. Only a serve started with --board-channel under the current holds_by may ask; the person still decides. owed_check_seconds is also how soon a column turning public is heard of, since that settings write sends nothing: a serve's next look tells a row it brought into sight, when that row has no offer. A row told before its column went private keeps its offer and is not told again.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_board_queue_get",
+        summary: "Orch-only: reads board.queue; found=false means queue operations refuse until a declaration is stored.",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -810,7 +831,9 @@ pub const REGISTRY: &[ToolSpec] = &[
                   begins), vector (nearest meaning, only cards at or above the model's declared \
                   similarity threshold) or mixed (both, fused by the declared keyword and vector \
                   weights). Each card says why it matched. Every match is returned unless limit \
-                  pages them; filtered counts what was left out.",
+                  pages them; filtered counts what was left out, except a keyword hit only on a \
+                  row's stored metadata (such as its author, recipients or ids), which is neither returned nor \
+                  counted.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -924,7 +947,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_history",
-        summary: "Orch-only: every stored version of a board card, oldest first, with who wrote each and the write it was made at.",
+        summary: "Orch-only: a board card's stored versions, oldest first, with who wrote each and the write it was made at. A version whose column is private is left out whole, and withheld counts what this read left out. Privacy is the column's flag read now: a column made public later shows its old versions, and withheld 0 does not mean nothing private was ever written.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -972,9 +995,57 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_delete",
-        summary: "Orch-only: deletes a board card with its comments, questions, answers and outcomes. No board read returns them afterwards; their history stays readable at earlier snapshots. Refused while another card or node points at the card or its thread, and as drift when the card's version or thread is not the one the caller read.",
+        summary: "Orch-only: deletes a board card with its comments, questions, answers and outcomes. No board read returns them afterwards; their history stays readable at earlier snapshots. Refused while another card or node points at the card or its thread. Refused as drift when the card changed since the caller read it, or the thread leaves out an entry. Refused by its own code for a version the card never had, or a thread naming an entry twice, naming one not on the card, or empty while the card has entries.",
         category: ToolCategory::Work,
         mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_assignment_set",
+        summary: "Orch-only: writes who answers for and who does one duty on a card, its place in the queue, its declared state and what must finish first. The row alone touches nothing of the card. If the write hands work over, it adds one addressed line, and that line raises the card in its column as any comment does. A new assignee must be a bound session, a person or a writer on the card, and any other name is refused; it is stored as its current name. A blocker still on the board that you cannot see stays, whatever you name; one no longer on the board clears when you leave it out, and the answer counts those. A write that names a stopping state makes the stop yours, so its assignee cannot clear it: an approval is such a hold, and only the queue's holds_by lifts it, by a later write, and any other writer is refused. A write as holds_by needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. A question blocker means only wait until answered: any answer ends that wait, approves nothing and lifts no hold. A duty on a card no longer on the board takes only a write that finishes it, by the card's key while you may see the column it last stood in. Where you may not, that key is refused as a key naming nothing, and the queue's holder closes the row by close_handle. A row that cannot be read stops the queue tools until the queue's holder repairs it by repair_row, which can blank a row only a newer build can read. A write over a version that is not the one there is refused as drift. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_board_next",
+        summary: "What you do next, by your channel name: the assignment you are on, else the next you may start, else why nothing can be handed to you. A row on a card deleted from a column you may not see is left out, for the queue's holder to close. It reserves nothing, and asking again answers the same until something changes. A line from the queue only points here; this answer is the truth. The board pushes your work to you; call hylla_board_available when you doubt that, or when you have no line yet. A serve pinned to a card has no queue.",
+        category: ToolCategory::Work,
+        mutating: false,
+        authority: AuthorityClass::O,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_board_available",
+        summary: "Says you are free, by your channel name. Answers as hylla_board_next does, leaving out the same rows, and hands your next work over: one addressed line on its card, recorded with the assignment in one write, unless it was handed over already or the board's queue does not declare this event. The board pushes your work to you; call this when you doubt that, or when you have no line yet.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Wc,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_assignment_report",
+        summary: "Says where your assignment stands: a state the board's queue declares, over the version hylla_board_next gave you. Only its current assignee may say, and a row on a card deleted from a column you may not see is refused as one you do not hold. A serve's look or any other write makes a new version, and a report over the old one is refused as drift: read hylla_board_next again. Report the start before the finish: you may start only work that could be handed over now, and finish only work you started with nothing still blocking it. A state that stops the work needs its reason in note, and you can clear only a stop you set yourself. A finishing or stopping state hands your next work over in the same write, and a finish hands over what it released, as the queue declares.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Wc,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_board_holes",
+        summary: "Orch-only: reads every queue defect the board's declarations and stored facts show, without a cap, and writes nothing to the board. Each row is one named state: unassigned, unowned, unstaffed, no_rank, rank_tied, card_gone, undeclared_state, gone, quiet, no_signal, not_started or queue_name, with its source and who to escalate to. queue_name is a row whose assignee means the name the queue writes as: no line can reach that session, and it blocks no one else, so fix the assignee or the alias; hylla_board_queue shows that name as the row's assignee and does not flag it. What could not be observed goes in unknown_evidence and is never assumed either way: a lock that cannot be read, a platform with no lock read, and activity with no fresh signal all stay unknown. gone, quiet, no_signal, not_started and unknown_evidence speak only of duties on cards in an eligible column. A delivered item is not a received one. A holder is read, never claimed, and a session is gone only when every name it goes by is free. A card in a private column gives no row and no count, nor does a card deleted from a column since removed, though snapshot, the board's write number, moves with every write to either. The one exception is hidden_rows, for the queue's holder on a serve holding that name, and for any other serve empty with hidden_rows_withheld true: one entry for each unfinished row on a deleted card it may not see, with its kind, card_gone_out_of_sight, and a close_handle, and no key, duty, assignee, note or title. Give that handle to hylla_assignment_set to finish the row. Quiet permits escalation only.",
+        category: ToolCategory::Work,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_board_queue",
+        summary: "Orch-only: reads the whole queue as you may see it, one row per duty, and writes nothing to the board. Two duties on one card are two rows. Each row carries the assignment's id and version, the card's key and exact version as its source pin, duty, owner, assignee, rank, state, the blockers you can see with a count of those you cannot, note, held_by and started_by. card_on_board false means card_version is the last version of a card now gone. Hidden work is neither named nor counted, so even a full read is bounded by your sight and says nothing of duties on private cards or on cards deleted from a column since removed. limit pages the rows: a cut is reported as truncated with next_cursor, which cursor takes for the next page. Every page of one drain reads the board as the first page did, with the same snapshot, so what is written since shows on a new read; a cursor no page gave is refused.",
+        category: ToolCategory::Work,
+        mutating: false,
         authority: AuthorityClass::Sm,
         planned: false,
     },
@@ -1057,7 +1128,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_submit_concepts",
-        summary: "Submits concepts with auto, exact, or caller-keyed new sense selection and returns each canonical exact sense id.",
+        summary: "Submits concepts with auto, exact, or caller-keyed new sense selection and returns each canonical exact sense id. Requires explicit corpus_position for corpus nodes, markers and candidate pairs; expresses edges use the artifact's stored published position, never its clock for corpus writes.",
         category: ToolCategory::Concept,
         mutating: true,
         authority: AuthorityClass::Wm,
@@ -1065,7 +1136,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_link_corpus",
-        summary: "Runs the embeddings-prefilter + LLM-pairwise-verdict analogy pipeline and mints analogous-to edges, using the models, providers, per-model thresholds and pair budget the user declared in settings.",
+        summary: "Runs the embeddings-prefilter + LLM-pairwise-verdict analogy pipeline and mints analogous-to edges, using the models, providers, per-model thresholds and pair budget the user declared in settings. Requires all corpus_position coordinates; no artifact clock or default is substituted.",
         category: ToolCategory::Concept,
         mutating: true,
         authority: AuthorityClass::C,
@@ -1115,7 +1186,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_concept_verdict_ready",
-        summary: "Lists the analogy pairs the embeddings prefilter queued that still await a verdict, where the artifact expresses either concept, highest score first. claim bounds the count; items are not leased.",
+        summary: "Lists the analogy pairs the embeddings prefilter queued that still await a verdict, where the artifact expresses either concept, highest score first. Requires explicit corpus_position: recovery may land recorded verdict edges across the whole corpus. claim bounds the count; items are not leased.",
         category: ToolCategory::Concept,
         mutating: false,
         authority: AuthorityClass::R,
@@ -1242,12 +1313,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_gdd_resume",
-        summary: "Resumes a crashed GDD edit session: adopts the artifact's stranded working \
-                  band (from a prior process that died mid-session) so editing continues where \
-                  it left off — the next edit lands at max_seq+1 and hylla_gdd_commit later \
-                  promotes the whole band. The RESUME remedy for a stale_working_band refusal \
-                  (the other is hylla_gdd_abandon). Fails loud (no_working_band) if there is \
-                  nothing to resume.",
+        summary: "Resumes a crashed GDD edit session: atomically adopts its owner generation and preserves its durable exact committed base, without clearing or rebinding. The next continuation edit lands at max_seq+1 and hylla_gdd_commit later promotes the whole band. Rival identities are refused, including bound versus unbound callers. Missing base refuses before file mutation: run the next full ingest or commit. The RESUME remedy for stale_working_band (the other is hylla_gdd_abandon). Fails loud (no_working_band) if there is nothing to resume.",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
@@ -1271,7 +1337,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_shadow_copy",
-        summary: "Creates a shadow workspace (a sibling branch) from a live artifact snapshot.",
+        summary: "Creates a shadow workspace (a sibling branch) from a live artifact snapshot. Requires resolved publication_position (release_value, release_scheme, draft, git_ordinal, ingest_count). Supply explicit null git_ordinal only for a gitless scope. New rows open all axes at that position, never at the source clocks or edit band.",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
@@ -1282,11 +1348,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // every bound spawn.
     ToolSpec {
         wire_name: "hylla_shadow_delete",
-        summary: "Discards a shadow branch (named shadow/…): closes every open node and edge in \
-                  it at one new committed snapshot. Reads pinned before that snapshot still see \
-                  it; the live branch is untouched. Refused for a spawn pinned to an artifact, \
-                  and for a branch an ingest recorded. Refused with nothing closed if another \
-                  write lands on the shadow during the delete; call again.",
+        summary: "Discards a shadow branch (named shadow/…): closes every open node and edge at one new committed edit snapshot. Requires resolved publication_position (release_value, release_scheme, draft, git_ordinal, ingest_count) and scope_has_git. Supply explicit null git_ordinal only for a gitless scope. Existing axis starts stay unchanged; all axis ends close at the supplied position. Earlier pinned reads retain history; the live branch is untouched. Refused for a bound spawn, an ingested branch, invalid clocks, or a concurrent shadow write; nothing closes on refusal.",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
@@ -1302,8 +1364,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_shadow_merge",
-        summary: "Promotes a shadow branch's nodes/edges onto its live parent as one new \
-                  snapshot.",
+        summary: "Promotes a shadow branch's nodes/edges onto its live parent as one new committed edit snapshot. Requires resolved publication_position (release_value, release_scheme, draft, git_ordinal, ingest_count), with explicit null git_ordinal only for gitless scopes. New rows open their axes at the supplied position, never at the source clocks or edit band.",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
@@ -1554,6 +1615,8 @@ mod tests {
             "hylla_settings_board_sync_get",
             "hylla_settings_board_sessions_set",
             "hylla_settings_board_sessions_get",
+            "hylla_settings_board_queue_set",
+            "hylla_settings_board_queue_get",
             "hylla_settings_concept_analogy_policy_get",
             "hylla_settings_query_get",
             "hylla_settings_query_set",
@@ -1612,6 +1675,9 @@ mod tests {
             "hylla_card_unarchive",
             "hylla_card_attach",
             "hylla_card_delete",
+            "hylla_assignment_set",
+            "hylla_board_holes",
+            "hylla_board_queue",
             "hylla_question_ask",
             "hylla_board_batch",
             "hylla_question_answer",
@@ -1674,6 +1740,8 @@ mod tests {
             "hylla_card_batch",
             "hylla_card_ack",
             "hylla_card_ack_batch",
+            "hylla_board_available",
+            "hylla_assignment_report",
         ]
         .into_iter()
         .collect();
@@ -1729,6 +1797,8 @@ mod tests {
             ("hylla_settings_board_sync_get", Sm),
             ("hylla_settings_board_sessions_set", Sm),
             ("hylla_settings_board_sessions_get", Sm),
+            ("hylla_settings_board_queue_set", Sm),
+            ("hylla_settings_board_queue_get", Sm),
             ("hylla_settings_concept_analogy_policy_get", Sm),
             ("hylla_settings_query_get", Sm),
             ("hylla_settings_query_set", Sm),
@@ -1775,6 +1845,9 @@ mod tests {
             ("hylla_card_ack", Wc),
             ("hylla_card_ack_batch", Wc),
             ("hylla_board_pending", O),
+            ("hylla_board_next", O),
+            ("hylla_board_available", Wc),
+            ("hylla_assignment_report", Wc),
             ("hylla_board_get", Sm),
             ("hylla_board_search", Sm),
             ("hylla_settings_board_search_get", Sm),
@@ -1788,6 +1861,9 @@ mod tests {
             ("hylla_card_pin", Sm),
             ("hylla_card_edit", Sm),
             ("hylla_card_style", Sm),
+            ("hylla_assignment_set", Sm),
+            ("hylla_board_holes", Sm),
+            ("hylla_board_queue", Sm),
             ("hylla_card_reparent", Sm),
             ("hylla_card_history", Sm),
             ("hylla_board_columns", Sm),
@@ -1970,7 +2046,7 @@ mod tests {
                 SYNTHETIC_DESCRIPTION,
                 Arc::new(JsonObject::default()),
             ),
-            |_ctx| Box::pin(async { Ok(CallToolResult::default()) }),
+            |_ctx| Box::pin(async { Ok(CallToolResult::default().into()) }),
         ));
 
         let mut extended = REGISTRY.to_vec();
@@ -2032,6 +2108,117 @@ mod tests {
             serde_json::Value::Array(items) => items.iter().any(names_a_body),
             _ => false,
         }
+    }
+
+    /// An agent knows only what a tool's words say, so the ruled limits of an
+    /// approval and of a question blocker stand in both places they are read.
+    #[test]
+    fn assignment_set_says_who_lifts_a_hold_in_both_places() {
+        let router = crate::HyllaServer::combined_tool_router();
+        let tool = router
+            .list_all()
+            .into_iter()
+            .find(|tool| tool.name == "hylla_assignment_set")
+            .expect("routed");
+        let description = tool.description.as_deref().unwrap_or_default().to_owned();
+        let summary = find("hylla_assignment_set").expect("listed").summary;
+        for ruled in [
+            "an approval is such a hold, and only the queue's holds_by lifts it",
+            "any other writer is refused",
+            "A write as holds_by needs a serve started with --board-channel",
+            "A question blocker means only wait until answered",
+            "approves nothing and lifts no hold",
+        ] {
+            assert!(description.contains(ruled), "description: {ruled}");
+            assert!(summary.contains(ruled), "summary: {ruled}");
+        }
+        // The orchestrator's ceiling replaces the description its session reads.
+        let ceiling = include_str!("../../hylla-settings/seed/lagom_policies.json");
+        assert!(
+            ceiling.contains("A write as holds_by needs a serve started with --board-channel"),
+            "the shipped ceiling says who may write as the holder"
+        );
+    }
+
+    /// What the description of `hylla_assignment_set` hands to its parameters still
+    /// reaches the agent, and the rules no session may miss stay in the description
+    /// itself, since a client can show one and not the other.
+    #[test]
+    fn assignment_set_keeps_its_ruled_words_and_hands_the_rest_to_its_parameters() {
+        let router = crate::HyllaServer::combined_tool_router();
+        let tool = router
+            .list_all()
+            .into_iter()
+            .find(|tool| tool.name == "hylla_assignment_set")
+            .expect("routed");
+        let description = tool.description.as_deref().unwrap_or_default();
+        let summary = find("hylla_assignment_set").expect("listed").summary;
+        for ruled in [
+            "refused as drift",
+            "the old assignee's late report is refused",
+            "nothing proves they stopped",
+            "close_handle",
+            "repair_row",
+            "can blank a row only a newer build can read",
+        ] {
+            assert!(description.contains(ruled), "description: {ruled}");
+            assert!(summary.contains(ruled), "summary: {ruled}");
+        }
+        let schema = serde_json::Value::Object((*tool.input_schema).clone());
+        let parameter = |name: &str| schema["properties"][name].to_string();
+        for moved in [
+            "hidden_rows",
+            "no other argument",
+            "released as by any finish",
+            "changes with every write",
+            "says nothing of what it named",
+        ] {
+            assert!(parameter("close_handle").contains(moved), "close: {moved}");
+        }
+        for moved in [
+            "keeps the old version as history",
+            "tells no one who held it",
+            "no other argument",
+            "queue_push_failed",
+            "no tool restores them",
+        ] {
+            assert!(parameter("repair_row").contains(moved), "repair: {moved}");
+        }
+    }
+
+    /// A client before Claude Code 2.1.296 cut a tool's description at this many
+    /// characters, so what lay past it reached no agent on that client.
+    const OLDER_CLIENT_DESCRIPTION_CHARS: usize = 2_048;
+
+    /// Every summary and routed description fits. An offender is named with its length,
+    /// and the fix is shorter text, never a higher limit.
+    #[test]
+    fn every_tool_text_fits_what_an_older_client_keeps() {
+        let too_long = |text: &str| text.chars().count() > OLDER_CLIENT_DESCRIPTION_CHARS;
+        assert!(
+            too_long(&"x".repeat(OLDER_CLIENT_DESCRIPTION_CHARS + 1))
+                && !too_long(&"x".repeat(OLDER_CLIENT_DESCRIPTION_CHARS)),
+            "control: the limit itself fits and one more does not"
+        );
+        let router = crate::HyllaServer::combined_tool_router();
+        let routed = router.list_all();
+        assert!(
+            !REGISTRY.is_empty() && !routed.is_empty(),
+            "the range must hold something"
+        );
+        let over: BTreeMap<String, usize> = REGISTRY
+            .iter()
+            .map(|spec| (spec.wire_name.to_owned(), spec.summary))
+            .chain(routed.iter().map(|tool| {
+                (
+                    tool.name.to_string(),
+                    tool.description.as_deref().unwrap_or_default(),
+                )
+            }))
+            .filter(|(_, text)| too_long(text))
+            .map(|(name, text)| (name, text.chars().count()))
+            .collect();
+        assert_eq!(over, BTreeMap::new(), "past what an older client keeps");
     }
 
     /// Card text is Markdown (DL-464), and agents write it so. An agent knows

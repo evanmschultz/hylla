@@ -391,7 +391,9 @@ mod tests {
     }
 
     async fn seeded_store() -> (SqliteStorage, ArtifactRef) {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
 
@@ -460,6 +462,7 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             span: None,
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(version_start),
         }
     }
@@ -529,7 +532,9 @@ mod tests {
     /// Real in-process SQLite, forward-only per-band changesets — no mock.
     #[tokio::test]
     async fn traversal_at_pin_n_excludes_an_edge_added_at_n_plus_1() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let artifact = ArtifactRef::new("github.com/me/pinned", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
@@ -645,7 +650,9 @@ mod tests {
     /// legacy raw content is kept at every one of them.
     #[tokio::test]
     async fn graph_source_answers_exactly_what_the_storage_read_yields_at_each_pin() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let artifact = ArtifactRef::new("github.com/me/bands", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
@@ -682,8 +689,12 @@ mod tests {
         );
         storage
             .advance_working_set(vec![
-                hylla_storage::WorkingSetOp::Open(hylla_storage::WorkingOpen { node: w.clone() }),
+                hylla_storage::WorkingSetOp::Open(hylla_storage::WorkingOpen {
+                    position: hylla_test_support::fixtures::fixture_position(),
+                    node: w.clone(),
+                }),
                 hylla_storage::WorkingSetOp::EdgeOpen(hylla_storage::WorkingEdgeOpen {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     edge: edge_opened_at(&artifact, &a, &w, working),
                 }),
             ])
@@ -1030,6 +1041,7 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             span: None,
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(Snapshot::new(1)),
         }
     }
@@ -1050,7 +1062,9 @@ mod tests {
     /// gate but is not claimed as a falsifier here.
     #[tokio::test]
     async fn skill_group_characterization_locks_nodes_edges_truncation_and_suggestions() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let artifact = ArtifactRef::new("github.com/me/chars", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());

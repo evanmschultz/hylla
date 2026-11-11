@@ -311,7 +311,7 @@ impl SqliteStorage {
                 // band N+1 is a fresh committed band with no prior row.
                 let promoted_ids = returned_node_ids(
                     &tx,
-                    "UPDATE nodes SET edit_start = ?1,
+                    "UPDATE nodes SET edit_start = ?1, temporal_domain = ?10,
                      version_start = ?7, version_end = 9223372036854775807,
                      git_start = ?8, git_end = 9223372036854775807,
                      snapshot_start = ?9, snapshot_end = 9223372036854775807
@@ -329,6 +329,7 @@ impl SqliteStorage {
                         req.position.release.value,
                         req.position.git.unwrap_or(0),
                         req.position.snapshot.value(),
+                        crate::temporal::domain(req.position.into()),
                     ),
                 )?;
                 let rows_promoted = promoted_ids.len() as u64;
@@ -434,7 +435,7 @@ impl SqliteStorage {
                 // delete below.
                 let edge_rows_promoted = returned_rows(
                     &tx,
-                    "UPDATE edges SET edit_start = ?1,
+                    "UPDATE edges SET edit_start = ?1, temporal_domain = ?10,
                      version_start = ?7, version_end = 9223372036854775807,
                      git_start = ?8, git_end = 9223372036854775807,
                      snapshot_start = ?9, snapshot_end = 9223372036854775807
@@ -452,6 +453,7 @@ impl SqliteStorage {
                         req.position.release.value,
                         req.position.git.unwrap_or(0),
                         req.position.snapshot.value(),
+                        crate::temporal::domain(req.position.into()),
                     ),
                 )?;
 
@@ -552,6 +554,12 @@ impl SqliteStorage {
                     ),
                 )?;
 
+                crate::temporal::record_committed_head_position(
+                    &tx,
+                    &req.artifact,
+                    committed_snapshot,
+                    req.position,
+                )?;
                 bump_mutation_epoch(&tx, &req.artifact)?;
                 tx.commit()?;
                 Ok(PromoteReport {
@@ -587,7 +595,13 @@ fn validate_publication_position(
         )
         .into());
     };
-    let git = match (&req.git_hash, req.position.git) {
+    if req.git_hash.is_some() && req.source_git_hash.is_some() {
+        return Err(hylla_storage::IngestPositionError::CandidateConflict.into());
+    }
+    let git = match (
+        req.git_hash.as_ref().or(req.source_git_hash.as_ref()),
+        req.position.git,
+    ) {
         (Some(hash), Some(ordinal)) => hylla_storage::IngestGit::Tip {
             hash: hash.clone(),
             ordinal,
@@ -595,6 +609,33 @@ fn validate_publication_position(
         (None, None) => hylla_storage::IngestGit::Gitless,
         _ => return Err(hylla_storage::IngestPositionError::GitAvailabilityChanged.into()),
     };
+    if req.source_git_hash.is_some() {
+        // A source tip is evidence, not a new mapping. Check its exact committed
+        // ordinal; knowing only a hash or only the latest full-ingest clock is not enough.
+        let mut proven = prior.git == git;
+        if !proven {
+            let mut stmt = tx.prepare(
+                "SELECT snapshot FROM snapshot_versions
+                 WHERE artifact_id = ?1 AND branch = ?2 AND git_hash = ?3",
+            )?;
+            let mut rows = stmt.query((
+                req.artifact.artifact_id.as_str(),
+                req.artifact.branch.as_str(),
+                req.source_git_hash.as_deref(),
+            ))?;
+            while let Some(row) = rows.next()? {
+                let head = Snapshot::new(row.get(0)?);
+                let position = crate::temporal::committed_head_position(tx, &req.artifact, head)?;
+                if position.git == req.position.git {
+                    proven = true;
+                    break;
+                }
+            }
+        }
+        if !proven {
+            return Err(hylla_storage::IngestPositionError::CandidateConflict.into());
+        }
+    }
     let release = match &req.version {
         Some(stamp) if stamp.scheme == hylla_model::VersionScheme::GitOrdinal => {
             if req.position.git != Some(stamp.value) {
@@ -688,6 +729,89 @@ fn validate_publication_windows(
     Ok(())
 }
 
+/// A GDD publication edits a published full ingest. Fixture rows carry
+/// [`hylla_test_support::fixtures::fixture_position`]'s axes, so its provenance is
+/// what these tests publish, and every promotion's coordinates are resolved from
+/// it the way [`validate_publication_position`] resolves them.
+#[cfg(test)]
+pub(crate) mod fixture {
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    use hylla_model::ArtifactRef;
+    use hylla_storage::{
+        IngestGit, IngestPositionRequest, IngestProducerState, IngestProvenance, PromoteWorking,
+    };
+
+    use crate::SqliteStorage;
+
+    /// The git tip the fixture's full ingest read.
+    pub(crate) const FIXTURE_TIP: &str = "fixture-ingest-tip";
+
+    pub(crate) async fn publish_fixture_ingest(store: &SqliteStorage, artifact: &ArtifactRef) {
+        let position = hylla_test_support::fixtures::fixture_position();
+        let git = IngestGit::Tip {
+            hash: FIXTURE_TIP.into(),
+            ordinal: position.git.expect("the fixture image has git"),
+        };
+        let provenance = IngestProvenance {
+            request: IngestPositionRequest {
+                scheme: position.release.scheme,
+                release: Some(position.release.value),
+                git: git.clone(),
+            },
+            position,
+            last_actual_release: Some(position.release.value),
+            git,
+        };
+        let artifact = artifact.clone();
+        store
+            .conn
+            .with_conn(move |conn| {
+                crate::temporal::publish_provenance(conn, &artifact, &provenance)
+            })
+            .await
+            .expect("publish the fixture's full ingest");
+    }
+
+    /// `request` with the coordinates its scope's producer state resolves. A scope
+    /// with git publishes every edit at a git tip, so a request naming none gets a
+    /// fresh one, each later than the last.
+    pub(crate) async fn promotion(
+        store: &SqliteStorage,
+        mut request: PromoteWorking,
+    ) -> PromoteWorking {
+        static NEXT_ORDINAL: AtomicI64 = AtomicI64::new(1_000);
+        let state = store
+            .ingest_producer_state(&request.artifact)
+            .await
+            .expect("producer state");
+        let IngestProducerState::Published(prior) = &state else {
+            panic!("promotion fixtures need a published full ingest");
+        };
+        let hash = request
+            .git_hash
+            .get_or_insert_with(|| format!("fixture-edit-{}", NEXT_ORDINAL.load(Ordering::Relaxed)))
+            .clone();
+        let release = request
+            .version
+            .as_ref()
+            .filter(|stamp| stamp.scheme != hylla_model::VersionScheme::GitOrdinal)
+            .map(|stamp| stamp.value);
+        let resolved = state
+            .resolve_edit(&IngestPositionRequest {
+                scheme: prior.position.release.scheme,
+                release,
+                git: IngestGit::Tip {
+                    hash,
+                    ordinal: NEXT_ORDINAL.fetch_add(1, Ordering::Relaxed),
+                },
+            })
+            .expect("resolvable edit publication");
+        request.position = resolved.position;
+        request
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use hylla_model::{
@@ -700,6 +824,9 @@ mod tests {
     use super::*;
 
     const REGION_A: &str = "ef46db3751d8e999";
+
+    /// The fixture ingest's release; an edit's declared release never precedes it.
+    const RELEASE: i64 = 1 << 42;
 
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/hylla-io/promote-fixture", "main").expect("non-empty ref")
@@ -748,10 +875,19 @@ mod tests {
         }
     }
 
-    async fn fresh() -> (SqliteStorage, ArtifactRef) {
-        let store = SqliteStorage::open_in_memory().await.expect("open");
+    async fn unpublished() -> (SqliteStorage, ArtifactRef) {
+        let store = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         store.ensure_schema().await.expect("schema");
         (store, artifact())
+    }
+
+    /// A store whose artifact holds the fixture's published full ingest.
+    async fn fresh() -> (SqliteStorage, ArtifactRef) {
+        let (store, a) = unpublished().await;
+        fixture::publish_fixture_ingest(&store, &a).await;
+        (store, a)
     }
 
     async fn seed(
@@ -817,20 +953,27 @@ mod tests {
             })
             .await
             .unwrap();
-        let mut position = hylla_test_support::fixtures::fixture_publication_position();
-        position.release.value += 3;
-        position.git = Some(23);
-        store
-            .promote_working(PromoteWorking {
-                position,
+        let request = fixture::promotion(
+            &store,
+            PromoteWorking {
+                position: hylla_test_support::fixtures::fixture_position(),
                 artifact: a,
                 band: 2,
                 version: None,
                 label: None,
                 git_hash: None,
-            })
-            .await
-            .unwrap();
+                source_git_hash: None,
+            },
+        )
+        .await;
+        let position = request.position;
+        let fixture = hylla_test_support::fixtures::fixture_position();
+        assert_eq!(
+            position.snapshot, fixture.snapshot,
+            "an edit keeps its ingest count"
+        );
+        assert!(position.git > fixture.git, "the edit's own tip");
+        store.promote_working(request).await.unwrap();
         store
             .conn
             .with_conn(move |conn| {
@@ -843,8 +986,8 @@ mod tests {
                 let prior = rows.next()?.expect("durable history");
                 let prior_axes = crate::temporal::row_windows(prior, 0)?.endpoints();
                 assert_eq!(prior_axes.version_end, position.release.value);
-                assert_eq!(prior_axes.git_end, 23);
-                assert_eq!(prior_axes.snapshot_end, 38);
+                assert_eq!(Some(prior_axes.git_end), position.git);
+                assert_eq!(prior_axes.snapshot_end, position.snapshot.value());
                 assert_eq!(
                     prior.get::<_, i64>(7)?,
                     Snapshot::committed(3).unwrap().value()
@@ -866,8 +1009,158 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn publication_without_full_ingest_provenance_rolls_back() {
+    async fn metadata_publication_keeps_source_tip_without_duplicate_mapping() {
         let (store, a) = fresh().await;
+        let base = Snapshot::committed(2).unwrap();
+        seed(&store, &a, "metadata", base.value(), "before").await;
+        store
+            .advance_working(WorkingAdvance {
+                node: located_node(&a, "metadata", 0, "after"),
+                expected_snapshot: base,
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .unwrap();
+        let state = store.ingest_producer_state(&a).await.unwrap();
+        let hylla_storage::IngestProducerState::Published(prior) = &state else {
+            panic!("published fixture");
+        };
+        let position = state
+            .resolve_edit(&hylla_storage::IngestPositionRequest {
+                scheme: prior.position.release.scheme,
+                release: None,
+                git: prior.git.clone(),
+            })
+            .unwrap()
+            .position;
+        let request = PromoteWorking {
+            position,
+            artifact: a.clone(),
+            band: 2,
+            version: None,
+            label: None,
+            git_hash: None,
+            source_git_hash: Some(fixture::FIXTURE_TIP.into()),
+        };
+        let mut invalid = request.clone();
+        invalid.source_git_hash = Some("unproven-tip".into());
+        assert!(matches!(
+            store.promote_working(invalid).await.unwrap_err(),
+            SqliteError::IngestPosition(hylla_storage::IngestPositionError::CandidateConflict)
+        ));
+        let mut invalid = request.clone();
+        invalid.position.git = position.git.map(|ordinal| ordinal + 1);
+        assert!(matches!(
+            store.promote_working(invalid).await.unwrap_err(),
+            SqliteError::IngestPosition(hylla_storage::IngestPositionError::CandidateConflict)
+        ));
+        let mut invalid = request.clone();
+        invalid.git_hash = Some("new-tip".into());
+        assert!(matches!(
+            store.promote_working(invalid).await.unwrap_err(),
+            SqliteError::IngestPosition(hylla_storage::IngestPositionError::CandidateConflict)
+        ));
+        assert!(store.snapshot_versions(&a).await.unwrap().is_empty());
+        assert_eq!(
+            row_state(&store, id_of(&a, "metadata").as_str()).await,
+            (2, 1, Some(Snapshot::working(2, 1).unwrap().value()))
+        );
+        let report = store.promote_working(request).await.unwrap();
+        let mapping = store.snapshot_versions(&a).await.unwrap();
+        assert_eq!(mapping.len(), 1);
+        assert_eq!(mapping[0].git_hash, None, "no new commit identity");
+        assert_eq!(
+            store
+                .committed_head_position(&a, report.committed_snapshot)
+                .await
+                .unwrap(),
+            position,
+            "the exact source git ordinal remains committed"
+        );
+        assert_eq!(store.ingest_producer_state(&a).await.unwrap(), state);
+        let node = store
+            .get_node(&Scope::Artifact(a.clone()), &id_of(&a, "metadata"))
+            .await
+            .unwrap();
+        assert_eq!(node.axes, hylla_model::AxisWindows::open(position).unwrap());
+    }
+
+    #[tokio::test]
+    async fn metadata_publication_reuses_mapped_commit_provenance_not_its_identity() {
+        let (store, a) = fresh().await;
+        seed(
+            &store,
+            &a,
+            "metadata",
+            Snapshot::committed(2).unwrap().value(),
+            "before",
+        )
+        .await;
+        store
+            .advance_working(WorkingAdvance {
+                node: located_node(&a, "metadata", 0, "first"),
+                expected_snapshot: Snapshot::committed(2).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .unwrap();
+        let request = fixture::promotion(
+            &store,
+            PromoteWorking {
+                position: hylla_test_support::fixtures::fixture_position(),
+                artifact: a.clone(),
+                band: 2,
+                version: None,
+                label: None,
+                git_hash: Some("mapped-source-tip".into()),
+                source_git_hash: None,
+            },
+        )
+        .await;
+        let position = request.position;
+        store.promote_working(request).await.unwrap();
+        store
+            .advance_working(WorkingAdvance {
+                node: located_node(&a, "metadata", 0, "second"),
+                expected_snapshot: Snapshot::committed(3).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .unwrap();
+        let report = store
+            .promote_working(PromoteWorking {
+                position,
+                artifact: a.clone(),
+                band: 3,
+                version: None,
+                label: None,
+                git_hash: None,
+                source_git_hash: Some("mapped-source-tip".into()),
+            })
+            .await
+            .unwrap();
+        let mappings = store.snapshot_versions(&a).await.unwrap();
+        assert_eq!(mappings.len(), 2);
+        assert_eq!(
+            mappings
+                .iter()
+                .filter(|mapping| mapping.git_hash.is_some())
+                .count(),
+            1,
+            "only the original commit owns the unique hash mapping"
+        );
+        assert_eq!(
+            store
+                .committed_head_position(&a, report.committed_snapshot)
+                .await
+                .unwrap(),
+            position
+        );
+    }
+
+    #[tokio::test]
+    async fn publication_without_full_ingest_provenance_rolls_back() {
+        let (store, a) = unpublished().await;
         let base = Snapshot::committed(2).unwrap();
         seed(&store, &a, "axis-edit", base.value(), "before").await;
         store
@@ -886,6 +1179,7 @@ mod tests {
                 version: None,
                 label: None,
                 git_hash: None,
+                source_git_hash: None,
             })
             .await
             .unwrap_err();
@@ -949,18 +1243,26 @@ mod tests {
             .expect("close ghost");
 
         let report = store
-            .promote_working(PromoteWorking {
-                position: {
-                    let mut position = hylla_test_support::fixtures::fixture_publication_position();
-                    position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
-                    position
-                },
-                artifact: a.clone(),
-                band: 2,
-                version: Some(ReleaseStamp::semver_bitpack(42)),
-                label: Some("v1.2.3".into()),
-                git_hash: Some("deadbeef".into()),
-            })
+            .promote_working(
+                fixture::promotion(
+                    &store,
+                    PromoteWorking {
+                        position: {
+                            let mut position =
+                                hylla_test_support::fixtures::fixture_publication_position();
+                            position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
+                            position
+                        },
+                        artifact: a.clone(),
+                        band: 2,
+                        version: Some(ReleaseStamp::semver_bitpack(RELEASE + 42)),
+                        label: Some("v1.2.3".into()),
+                        git_hash: Some("deadbeef".into()),
+                        source_git_hash: None,
+                    },
+                )
+                .await,
+            )
             .await
             .expect("promote");
 
@@ -988,7 +1290,7 @@ mod tests {
         assert_eq!(rows[0].snapshot, Snapshot::committed(3).unwrap());
         assert_eq!(
             rows[0].version,
-            Some(ReleaseStamp::semver_bitpack(42)),
+            Some(ReleaseStamp::semver_bitpack(RELEASE + 42)),
             "promote stamped the scheme-bearing release value"
         );
 
@@ -1044,18 +1346,26 @@ mod tests {
             .await
             .expect("edit n1");
         store
-            .promote_working(PromoteWorking {
-                position: {
-                    let mut position = hylla_test_support::fixtures::fixture_publication_position();
-                    position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
-                    position
-                },
-                artifact: a.clone(),
-                band: 2,
-                version: None,
-                label: None,
-                git_hash: Some("cafef00d".into()),
-            })
+            .promote_working(
+                fixture::promotion(
+                    &store,
+                    PromoteWorking {
+                        position: {
+                            let mut position =
+                                hylla_test_support::fixtures::fixture_publication_position();
+                            position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
+                            position
+                        },
+                        artifact: a.clone(),
+                        band: 2,
+                        version: None,
+                        label: None,
+                        git_hash: Some("cafef00d".into()),
+                        source_git_hash: None,
+                    },
+                )
+                .await,
+            )
             .await
             .expect("promote band 2");
 
@@ -1069,14 +1379,21 @@ mod tests {
         )
         .await;
         let err = store
-            .promote_working(PromoteWorking {
-                position: hylla_test_support::fixtures::fixture_publication_position(),
-                artifact: a.clone(),
-                band: 3,
-                version: None,
-                label: None,
-                git_hash: Some("cafef00d".into()),
-            })
+            .promote_working(
+                fixture::promotion(
+                    &store,
+                    PromoteWorking {
+                        position: hylla_test_support::fixtures::fixture_publication_position(),
+                        artifact: a.clone(),
+                        band: 3,
+                        version: None,
+                        label: None,
+                        git_hash: Some("cafef00d".into()),
+                        source_git_hash: None,
+                    },
+                )
+                .await,
+            )
             .await
             .unwrap_err();
         match err {
@@ -1140,18 +1457,26 @@ mod tests {
             .expect("close committed");
 
         let report = store
-            .promote_working(PromoteWorking {
-                position: {
-                    let mut position = hylla_test_support::fixtures::fixture_publication_position();
-                    position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
-                    position
-                },
-                artifact: a.clone(),
-                band: 2,
-                version: None,
-                label: None,
-                git_hash: Some("cafef00d".into()),
-            })
+            .promote_working(
+                fixture::promotion(
+                    &store,
+                    PromoteWorking {
+                        position: {
+                            let mut position =
+                                hylla_test_support::fixtures::fixture_publication_position();
+                            position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
+                            position
+                        },
+                        artifact: a.clone(),
+                        band: 2,
+                        version: None,
+                        label: None,
+                        git_hash: Some("cafef00d".into()),
+                        source_git_hash: None,
+                    },
+                )
+                .await,
+            )
             .await
             .expect("promote");
         assert_eq!(report.rows_promoted, 0, "no open working rows to promote");
@@ -1208,35 +1533,51 @@ mod tests {
             .await
             .expect("first edit");
         store
-            .promote_working(PromoteWorking {
-                position: {
-                    let mut position = hylla_test_support::fixtures::fixture_publication_position();
-                    position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
-                    position
-                },
-                artifact: a.clone(),
-                band: 2,
-                version: Some(ReleaseStamp::semver_bitpack(1)),
-                label: None,
-                git_hash: None,
-            })
+            .promote_working(
+                fixture::promotion(
+                    &store,
+                    PromoteWorking {
+                        position: {
+                            let mut position =
+                                hylla_test_support::fixtures::fixture_publication_position();
+                            position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
+                            position
+                        },
+                        artifact: a.clone(),
+                        band: 2,
+                        version: Some(ReleaseStamp::semver_bitpack(RELEASE + 1)),
+                        label: None,
+                        git_hash: None,
+                        source_git_hash: None,
+                    },
+                )
+                .await,
+            )
             .await
             .expect("first promote");
 
         // A second promote at band 2 targets committed(3) — mapping exists.
         let err = store
-            .promote_working(PromoteWorking {
-                position: {
-                    let mut position = hylla_test_support::fixtures::fixture_publication_position();
-                    position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
-                    position
-                },
-                artifact: a.clone(),
-                band: 2,
-                version: Some(ReleaseStamp::semver_bitpack(99)),
-                label: Some("WRONG".into()),
-                git_hash: None,
-            })
+            .promote_working(
+                fixture::promotion(
+                    &store,
+                    PromoteWorking {
+                        position: {
+                            let mut position =
+                                hylla_test_support::fixtures::fixture_publication_position();
+                            position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
+                            position
+                        },
+                        artifact: a.clone(),
+                        band: 2,
+                        version: Some(ReleaseStamp::semver_bitpack(RELEASE + 99)),
+                        label: Some("WRONG".into()),
+                        git_hash: None,
+                        source_git_hash: None,
+                    },
+                )
+                .await,
+            )
             .await
             .expect_err("second promote must conflict");
         assert!(matches!(
@@ -1251,7 +1592,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(
             rows[0].version,
-            Some(ReleaseStamp::semver_bitpack(1)),
+            Some(ReleaseStamp::semver_bitpack(RELEASE + 1)),
             "conflict never overwrote mapping"
         );
         let (_, _, open_start) = row_state(&store, id_of(&a, "edit").as_str()).await;
@@ -1265,10 +1606,13 @@ mod tests {
     /// the illegal leapfrog shape the session-band promote guard now rejects.
     #[tokio::test]
     async fn promote_does_not_touch_other_branch_working_rows() {
-        let store = SqliteStorage::open_in_memory().await.expect("open");
+        let store = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         store.ensure_schema().await.expect("schema");
         let main = ArtifactRef::new("github.com/me/x", "main").unwrap();
         let dev = ArtifactRef::new("github.com/me/x", "dev").unwrap();
+        fixture::publish_fixture_ingest(&store, &main).await;
         seed(
             &store,
             &main,
@@ -1287,14 +1631,21 @@ mod tests {
         .await;
 
         let report = store
-            .promote_working(PromoteWorking {
-                position: hylla_test_support::fixtures::fixture_publication_position(),
-                artifact: main.clone(),
-                band: 1,
-                version: None,
-                label: None,
-                git_hash: None,
-            })
+            .promote_working(
+                fixture::promotion(
+                    &store,
+                    PromoteWorking {
+                        position: hylla_test_support::fixtures::fixture_publication_position(),
+                        artifact: main.clone(),
+                        band: 1,
+                        version: None,
+                        label: None,
+                        git_hash: None,
+                        source_git_hash: None,
+                    },
+                )
+                .await,
+            )
             .await
             .expect("promote main");
         assert_eq!(report.rows_promoted, 1);
@@ -1342,14 +1693,21 @@ mod tests {
             .await
             .expect("first edit");
         store
-            .promote_working(PromoteWorking {
-                position: hylla_test_support::fixtures::fixture_publication_position(),
-                artifact: a.clone(),
-                band: 1,
-                version: None,
-                label: None,
-                git_hash: None,
-            })
+            .promote_working(
+                fixture::promotion(
+                    &store,
+                    PromoteWorking {
+                        position: hylla_test_support::fixtures::fixture_publication_position(),
+                        artifact: a.clone(),
+                        band: 1,
+                        version: None,
+                        label: None,
+                        git_hash: None,
+                        source_git_hash: None,
+                    },
+                )
+                .await,
+            )
             .await
             .expect("promote");
 
@@ -1439,18 +1797,26 @@ mod tests {
             .expect("close ghost");
 
         let report = store
-            .promote_working(PromoteWorking {
-                position: {
-                    let mut position = hylla_test_support::fixtures::fixture_publication_position();
-                    position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
-                    position
-                },
-                artifact: a.clone(),
-                band: 2,
-                version: None,
-                label: None,
-                git_hash: None,
-            })
+            .promote_working(
+                fixture::promotion(
+                    &store,
+                    PromoteWorking {
+                        position: {
+                            let mut position =
+                                hylla_test_support::fixtures::fixture_publication_position();
+                            position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
+                            position
+                        },
+                        artifact: a.clone(),
+                        band: 2,
+                        version: None,
+                        label: None,
+                        git_hash: None,
+                        source_git_hash: None,
+                    },
+                )
+                .await,
+            )
             .await
             .expect("promote");
 
@@ -1484,14 +1850,21 @@ mod tests {
         .await;
 
         let report = store
-            .promote_working(PromoteWorking {
-                position: hylla_test_support::fixtures::fixture_publication_position(),
-                artifact: a.clone(),
-                band: 1,
-                version: None,
-                label: None,
-                git_hash: None,
-            })
+            .promote_working(
+                fixture::promotion(
+                    &store,
+                    PromoteWorking {
+                        position: hylla_test_support::fixtures::fixture_publication_position(),
+                        artifact: a.clone(),
+                        band: 1,
+                        version: None,
+                        label: None,
+                        git_hash: None,
+                        source_git_hash: None,
+                    },
+                )
+                .await,
+            )
             .await
             .expect("promote");
 
@@ -1513,14 +1886,21 @@ mod tests {
         seed(&store, &a, "raw", 7, "legacy").await;
         for band in [0_i64, -1] {
             let err = store
-                .promote_working(PromoteWorking {
-                    position: hylla_test_support::fixtures::fixture_publication_position(),
-                    artifact: a.clone(),
-                    band,
-                    version: None,
-                    label: None,
-                    git_hash: None,
-                })
+                .promote_working(
+                    fixture::promotion(
+                        &store,
+                        PromoteWorking {
+                            position: hylla_test_support::fixtures::fixture_publication_position(),
+                            artifact: a.clone(),
+                            band,
+                            version: None,
+                            label: None,
+                            git_hash: None,
+                            source_git_hash: None,
+                        },
+                    )
+                    .await,
+                )
                 .await
                 .expect_err("band < 1 must reject");
             assert!(
@@ -1576,14 +1956,21 @@ mod tests {
             "A mints session band 1 (head 1)"
         );
         store
-            .promote_working(PromoteWorking {
-                position: hylla_test_support::fixtures::fixture_publication_position(),
-                artifact: a.clone(),
-                band: 1,
-                version: None,
-                label: None,
-                git_hash: None,
-            })
+            .promote_working(
+                fixture::promotion(
+                    &store,
+                    PromoteWorking {
+                        position: hylla_test_support::fixtures::fixture_publication_position(),
+                        artifact: a.clone(),
+                        band: 1,
+                        version: None,
+                        label: None,
+                        git_hash: None,
+                        source_git_hash: None,
+                    },
+                )
+                .await,
+            )
             .await
             .expect("promote 1");
 
@@ -1605,18 +1992,26 @@ mod tests {
 
         // promote(2) → committed(3): B's edit commits (pre-fix promote(1) conflicts).
         let report = store
-            .promote_working(PromoteWorking {
-                position: {
-                    let mut position = hylla_test_support::fixtures::fixture_publication_position();
-                    position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
-                    position
-                },
-                artifact: a.clone(),
-                band: 2,
-                version: None,
-                label: None,
-                git_hash: None,
-            })
+            .promote_working(
+                fixture::promotion(
+                    &store,
+                    PromoteWorking {
+                        position: {
+                            let mut position =
+                                hylla_test_support::fixtures::fixture_publication_position();
+                            position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
+                            position
+                        },
+                        artifact: a.clone(),
+                        band: 2,
+                        version: None,
+                        label: None,
+                        git_hash: None,
+                        source_git_hash: None,
+                    },
+                )
+                .await,
+            )
             .await
             .expect("promote 2");
         assert_eq!(report.committed_snapshot, Snapshot::committed(3).unwrap());
@@ -1668,14 +2063,21 @@ mod tests {
         .await;
 
         let err = store
-            .promote_working(PromoteWorking {
-                position: hylla_test_support::fixtures::fixture_publication_position(),
-                artifact: a.clone(),
-                band: 1,
-                version: None,
-                label: None,
-                git_hash: None,
-            })
+            .promote_working(
+                fixture::promotion(
+                    &store,
+                    PromoteWorking {
+                        position: hylla_test_support::fixtures::fixture_publication_position(),
+                        artifact: a.clone(),
+                        band: 1,
+                        version: None,
+                        label: None,
+                        git_hash: None,
+                        source_git_hash: None,
+                    },
+                )
+                .await,
+            )
             .await
             .expect_err("promote(1) below head committed(2) must reject");
         assert!(
@@ -1729,14 +2131,21 @@ mod tests {
         );
 
         let report = store
-            .promote_working(PromoteWorking {
-                position: hylla_test_support::fixtures::fixture_publication_position(),
-                artifact: a.clone(),
-                band: 1,
-                version: None,
-                label: None,
-                git_hash: None,
-            })
+            .promote_working(
+                fixture::promotion(
+                    &store,
+                    PromoteWorking {
+                        position: hylla_test_support::fixtures::fixture_publication_position(),
+                        artifact: a.clone(),
+                        band: 1,
+                        version: None,
+                        label: None,
+                        git_hash: None,
+                        source_git_hash: None,
+                    },
+                )
+                .await,
+            )
             .await
             .expect("promote band 1");
         assert_eq!(report.committed_snapshot, Snapshot::committed(2).unwrap());
@@ -1799,18 +2208,26 @@ mod tests {
         .await;
 
         let report = store
-            .promote_working(PromoteWorking {
-                position: {
-                    let mut position = hylla_test_support::fixtures::fixture_publication_position();
-                    position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
-                    position
-                },
-                artifact: a.clone(),
-                band: 2,
-                version: None,
-                label: None,
-                git_hash: None,
-            })
+            .promote_working(
+                fixture::promotion(
+                    &store,
+                    PromoteWorking {
+                        position: {
+                            let mut position =
+                                hylla_test_support::fixtures::fixture_publication_position();
+                            position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
+                            position
+                        },
+                        artifact: a.clone(),
+                        band: 2,
+                        version: None,
+                        label: None,
+                        git_hash: None,
+                        source_git_hash: None,
+                    },
+                )
+                .await,
+            )
             .await
             .expect("promote");
         assert_eq!(
@@ -1856,14 +2273,21 @@ mod tests {
             .await
             .expect("delete a");
         store
-            .promote_working(PromoteWorking {
-                position: hylla_test_support::fixtures::fixture_publication_position(),
-                artifact: a.clone(),
-                band: 1,
-                version: None,
-                label: None,
-                git_hash: None,
-            })
+            .promote_working(
+                fixture::promotion(
+                    &store,
+                    PromoteWorking {
+                        position: hylla_test_support::fixtures::fixture_publication_position(),
+                        artifact: a.clone(),
+                        band: 1,
+                        version: None,
+                        label: None,
+                        git_hash: None,
+                        source_git_hash: None,
+                    },
+                )
+                .await,
+            )
             .await
             .expect("promote 1 (delete-only)");
 
@@ -1886,18 +2310,26 @@ mod tests {
 
         // promote(2) → committed(3): b's edit commits (pre-fix promote(1) conflicts).
         let report = store
-            .promote_working(PromoteWorking {
-                position: {
-                    let mut position = hylla_test_support::fixtures::fixture_publication_position();
-                    position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
-                    position
-                },
-                artifact: a.clone(),
-                band: 2,
-                version: None,
-                label: None,
-                git_hash: None,
-            })
+            .promote_working(
+                fixture::promotion(
+                    &store,
+                    PromoteWorking {
+                        position: {
+                            let mut position =
+                                hylla_test_support::fixtures::fixture_publication_position();
+                            position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
+                            position
+                        },
+                        artifact: a.clone(),
+                        band: 2,
+                        version: None,
+                        label: None,
+                        git_hash: None,
+                        source_git_hash: None,
+                    },
+                )
+                .await,
+            )
             .await
             .expect("promote 2");
         assert_eq!(report.committed_snapshot, Snapshot::committed(3).unwrap());
@@ -1929,14 +2361,21 @@ mod tests {
         // EMPTY promote(1): band 1 holds no working rows; only the mapping records
         // committed(2). Head at promote time = 1 (x committed(1)); next 2 > 1 ✓.
         let report = store
-            .promote_working(PromoteWorking {
-                position: hylla_test_support::fixtures::fixture_publication_position(),
-                artifact: a.clone(),
-                band: 1,
-                version: None,
-                label: None,
-                git_hash: None,
-            })
+            .promote_working(
+                fixture::promotion(
+                    &store,
+                    PromoteWorking {
+                        position: hylla_test_support::fixtures::fixture_publication_position(),
+                        artifact: a.clone(),
+                        band: 1,
+                        version: None,
+                        label: None,
+                        git_hash: None,
+                        source_git_hash: None,
+                    },
+                )
+                .await,
+            )
             .await
             .expect("empty promote 1");
         assert_eq!(report.rows_promoted, 0, "nothing to promote");
@@ -1958,18 +2397,26 @@ mod tests {
             "x mints band 2 — the mapping is the only head signal (pre-fix band 1)"
         );
         let report = store
-            .promote_working(PromoteWorking {
-                position: {
-                    let mut position = hylla_test_support::fixtures::fixture_publication_position();
-                    position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
-                    position
-                },
-                artifact: a.clone(),
-                band: 2,
-                version: None,
-                label: None,
-                git_hash: None,
-            })
+            .promote_working(
+                fixture::promotion(
+                    &store,
+                    PromoteWorking {
+                        position: {
+                            let mut position =
+                                hylla_test_support::fixtures::fixture_publication_position();
+                            position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
+                            position
+                        },
+                        artifact: a.clone(),
+                        band: 2,
+                        version: None,
+                        label: None,
+                        git_hash: None,
+                        source_git_hash: None,
+                    },
+                )
+                .await,
+            )
             .await
             .expect("promote 2");
         assert_eq!(report.committed_snapshot, Snapshot::committed(3).unwrap());
@@ -1998,14 +2445,21 @@ mod tests {
 
         for band in [2_i64, 3, 100] {
             let err = store
-                .promote_working(PromoteWorking {
-                    position: hylla_test_support::fixtures::fixture_publication_position(),
-                    artifact: a.clone(),
-                    band,
-                    version: Some(ReleaseStamp::semver_bitpack(band)),
-                    label: Some("PHANTOM".into()),
-                    git_hash: None,
-                })
+                .promote_working(
+                    fixture::promotion(
+                        &store,
+                        PromoteWorking {
+                            position: hylla_test_support::fixtures::fixture_publication_position(),
+                            artifact: a.clone(),
+                            band,
+                            version: Some(ReleaseStamp::semver_bitpack(RELEASE + band)),
+                            label: Some("PHANTOM".into()),
+                            git_hash: None,
+                            source_git_hash: None,
+                        },
+                    )
+                    .await,
+                )
                 .await
                 .expect_err("band ahead of session must reject");
             assert!(
@@ -2067,14 +2521,21 @@ mod tests {
         );
 
         let report = store
-            .promote_working(PromoteWorking {
-                position: hylla_test_support::fixtures::fixture_publication_position(),
-                artifact: a.clone(),
-                band: 5,
-                version: None,
-                label: None,
-                git_hash: None,
-            })
+            .promote_working(
+                fixture::promotion(
+                    &store,
+                    PromoteWorking {
+                        position: hylla_test_support::fixtures::fixture_publication_position(),
+                        artifact: a.clone(),
+                        band: 5,
+                        version: None,
+                        label: None,
+                        git_hash: None,
+                        source_git_hash: None,
+                    },
+                )
+                .await,
+            )
             .await
             .expect("exact session band promotes");
         assert_eq!(report.committed_snapshot, Snapshot::committed(6).unwrap());
@@ -2103,6 +2564,7 @@ mod tests {
                 version: Some(ReleaseStamp::semver_bitpack(1)),
                 label: Some("PHANTOM".into()),
                 git_hash: None,
+                source_git_hash: None,
             })
             .await
             .expect_err("an empty-artifact promote must reject before any durable write");
@@ -2152,14 +2614,21 @@ mod tests {
             .expect("first edit");
 
         let report = store
-            .promote_working(PromoteWorking {
-                position: hylla_test_support::fixtures::fixture_publication_position(),
-                artifact: a.clone(),
-                band: 1,
-                version: None,
-                label: None,
-                git_hash: None,
-            })
+            .promote_working(
+                fixture::promotion(
+                    &store,
+                    PromoteWorking {
+                        position: hylla_test_support::fixtures::fixture_publication_position(),
+                        artifact: a.clone(),
+                        band: 1,
+                        version: None,
+                        label: None,
+                        git_hash: None,
+                        source_git_hash: None,
+                    },
+                )
+                .await,
+            )
             .await
             .expect("promote 1");
         assert_eq!(report.committed_snapshot, Snapshot::committed(2).unwrap());
@@ -2225,14 +2694,21 @@ mod tests {
             .await
             .expect("first edit");
         store
-            .promote_working(PromoteWorking {
-                position: hylla_test_support::fixtures::fixture_publication_position(),
-                artifact: a.clone(),
-                band: 1,
-                version: None,
-                label: None,
-                git_hash: None,
-            })
+            .promote_working(
+                fixture::promotion(
+                    &store,
+                    PromoteWorking {
+                        position: hylla_test_support::fixtures::fixture_publication_position(),
+                        artifact: a.clone(),
+                        band: 1,
+                        version: None,
+                        label: None,
+                        git_hash: None,
+                        source_git_hash: None,
+                    },
+                )
+                .await,
+            )
             .await
             .expect("first promote");
         // Column now at committed(2) from the first promote; session band = 2.
@@ -2246,14 +2722,21 @@ mod tests {
         // != the current column committed(2). The leapfrog guard rejects it BEFORE
         // the mapping insert / column write.
         let err = store
-            .promote_working(PromoteWorking {
-                position: hylla_test_support::fixtures::fixture_publication_position(),
-                artifact: a.clone(),
-                band: 3,
-                version: None,
-                label: None,
-                git_hash: None,
-            })
+            .promote_working(
+                fixture::promotion(
+                    &store,
+                    PromoteWorking {
+                        position: hylla_test_support::fixtures::fixture_publication_position(),
+                        artifact: a.clone(),
+                        band: 3,
+                        version: None,
+                        label: None,
+                        git_hash: None,
+                        source_git_hash: None,
+                    },
+                )
+                .await,
+            )
             .await
             .expect_err("leapfrog promote must reject");
         assert!(matches!(err, SqliteError::PromoteBandLeapfrog { .. }));

@@ -29,12 +29,18 @@ const CLIENT_NAME: &str = "orchestrator-policy-test";
 
 /// Every tool the orchestrator ceiling keeps. The corpus reads carry the full authority
 /// triple; the board tools and skill list touch no corpus.
-const KEPT: [&str; 30] = [
+const KEPT: [&str; 36] = [
+    "hylla_assignment_report",
+    "hylla_assignment_set",
+    "hylla_board_available",
     "hylla_board_column_change",
     "hylla_board_columns",
     "hylla_board_entry_get",
     "hylla_board_get",
+    "hylla_board_holes",
+    "hylla_board_next",
     "hylla_board_pending",
+    "hylla_board_queue",
     "hylla_board_search",
     "hylla_card_ack",
     "hylla_card_ack_batch",
@@ -61,12 +67,18 @@ const KEPT: [&str; 30] = [
     "hylla_skill_list",
     "hylla_skill_run",
 ];
-const UNPINNED: [&str; 20] = [
+const UNPINNED: [&str; 26] = [
+    "hylla_assignment_report",
+    "hylla_assignment_set",
+    "hylla_board_available",
     "hylla_board_column_change",
     "hylla_board_columns",
     "hylla_board_entry_get",
     "hylla_board_get",
+    "hylla_board_holes",
+    "hylla_board_next",
     "hylla_board_pending",
+    "hylla_board_queue",
     "hylla_board_search",
     "hylla_card_ack",
     "hylla_card_ack_batch",
@@ -84,10 +96,13 @@ const UNPINNED: [&str; 20] = [
     "hylla_skill_list",
 ];
 /// The kept tools only an unbound serve answers.
-const ORCHESTRATOR_ONLY: [&str; 14] = [
+const ORCHESTRATOR_ONLY: [&str; 17] = [
+    "hylla_assignment_set",
     "hylla_board_column_change",
     "hylla_board_columns",
     "hylla_board_get",
+    "hylla_board_holes",
+    "hylla_board_queue",
     "hylla_board_search",
     "hylla_card_archive",
     "hylla_card_attach",
@@ -130,6 +145,7 @@ fn node(branch: &str, segment: &str) -> Node {
             structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::committed(1).expect("band 1")),
+        axes: hylla_test_support::fixtures::fixture_axes(),
         enrichment: None,
     }
 }
@@ -157,14 +173,19 @@ impl Fixture {
             settings_rows::UNREACHABLE_EMBED_BASE_URL,
         );
 
-        let storage = hylla_storage_sqlite::SqliteStorage::open_local(&db)
-            .await
-            .expect("open corpus");
+        let storage = hylla_storage_sqlite::SqliteStorage::open_local(
+            &db,
+            hylla_model::GraphRole::Corpus,
+            None,
+        )
+        .await
+        .expect("open corpus");
         storage.ensure_schema().await.expect("schema");
         for (branch, segment) in [(BRANCH, "on_main.rs"), (FOREIGN_BRANCH, "on_feature.rs")] {
             storage
                 .apply(ChangeSet {
                     scope: Scope::Artifact(artifact(branch)),
+                    position: hylla_test_support::fixtures::fixture_position(),
                     evict_file_paths: Vec::new(),
                     nodes: vec![node(branch, segment)],
                     edges: Vec::new(),

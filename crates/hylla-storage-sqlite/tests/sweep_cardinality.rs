@@ -103,7 +103,9 @@ async fn whole_table_embedding_counts(path: &std::path::Path) -> (i64, i64, i64,
 async fn one_apply_retires_every_embedding_window_across_4097_closed_nodes() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("sweep-cardinality.sqlite3");
-    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+        .await
+        .expect("open_local");
     storage
         .configure_embedding_dim(NonZeroU32::new(DIM as u32).expect("dim"))
         .expect("configure dim");

@@ -541,6 +541,10 @@ impl SqliteAdapter {
 
 #[async_trait]
 impl Storage for SqliteAdapter {
+    fn graph_role(&self) -> hylla_model::GraphRole {
+        self.storage.graph_role()
+    }
+
     async fn ensure_schema(&self) -> Result<(), StorageError> {
         self.storage.ensure_schema().await.map_err(Into::into)
     }
@@ -687,7 +691,7 @@ impl Storage for SqliteAdapter {
 }
 
 async fn store() -> SqliteAdapter {
-    let s = SqliteStorage::open_in_memory()
+    let s = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
         .await
         .expect("open in-memory");
     s.ensure_schema().await.expect("ensure_schema");
@@ -701,7 +705,7 @@ async fn store() -> SqliteAdapter {
 /// refuses a rival's lock outright, which would end a race before the property
 /// under test is reached. Every production opener declares one.
 async fn open_shared(path: &std::path::Path) -> SqliteStorage {
-    let storage = SqliteStorage::open_local(path)
+    let storage = SqliteStorage::open_local(path, hylla_model::GraphRole::Corpus, None)
         .await
         .expect("open a handle on the shared file");
     let policy =
@@ -780,6 +784,7 @@ async fn submit_auto_retains_the_legacy_identity_for_an_unambiguous_slug() {
         &artifact,
         Snapshot::new(Snapshot::SCALE),
         positions::initial(),
+        positions::corpus(),
         vec![request(
             "Binary Search",
             "Searches a sorted collection by halving the range.",
@@ -799,7 +804,7 @@ async fn submit_auto_retains_the_legacy_identity_for_an_unambiguous_slug() {
 /// mint may not survive a failed artifact-scope membership write.
 #[tokio::test]
 async fn a_failed_membership_cas_leaves_no_corpus_concept_behind() {
-    let raw = SqliteStorage::open_in_memory()
+    let raw = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
         .await
         .expect("open in-memory");
     raw.ensure_schema().await.expect("ensure_schema");
@@ -813,6 +818,7 @@ async fn a_failed_membership_cas_leaves_no_corpus_concept_behind() {
         &artifact,
         Snapshot::new(Snapshot::SCALE),
         positions::initial(),
+        positions::corpus(),
         vec![request(
             "Ring Buffer",
             "A fixed-size queue whose write head wraps to the front.",
@@ -853,7 +859,7 @@ fn corpus_concept_payload(id: &NodeId, slug: &str, summary: &str, version: Snaps
             split_label: None,
             structural_only: false,
         },
-        axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
+        axes: hylla_model::AxisWindows::open(positions::corpus()).unwrap(),
         version: SnapshotWindow::open(version),
         enrichment: None,
     }
@@ -918,6 +924,7 @@ async fn a_refused_mint_writes_no_membership_edge() {
         &artifact,
         Snapshot::new(Snapshot::SCALE),
         positions::initial(),
+        positions::corpus(),
         vec![request(
             "Ring Buffer",
             "A fixed-size queue whose write head wraps to the front.",
@@ -960,6 +967,7 @@ async fn a_refused_mint_writes_no_membership_edge() {
                     )]),
                     retirements: BTreeSet::new(),
                     mint: Some(Box::new(hylla_storage::traits::ConceptMint {
+                        position: positions::corpus(),
                         node: corpus_concept_payload(
                             &concept_id,
                             "ring-buffer",
@@ -1047,6 +1055,7 @@ async fn a_membership_write_failing_after_the_mint_persists_neither() {
                     )]),
                     retirements: BTreeSet::new(),
                     mint: Some(Box::new(hylla_storage::traits::ConceptMint {
+                        position: positions::corpus(),
                         node: corpus_concept_payload(
                             &concept_id,
                             "ring-buffer",
@@ -1088,6 +1097,7 @@ async fn submit_same_new_key_with_two_slugs_rejects_before_any_write() {
         &artifact,
         Snapshot::new(Snapshot::SCALE),
         positions::initial(),
+        positions::corpus(),
         vec![
             selected_request(
                 "first slug",
@@ -1144,6 +1154,7 @@ async fn submit_same_new_key_and_slug_twice_in_one_batch_converges_exactly() {
         &artifact,
         Snapshot::new(Snapshot::SCALE),
         positions::initial(),
+        positions::corpus(),
         vec![
             selected_request(
                 "same slug",
@@ -1179,6 +1190,10 @@ async fn submit_same_new_key_and_slug_twice_in_one_batch_converges_exactly() {
     .unwrap();
     assert_eq!(nodes.len(), 1);
     assert_eq!(nodes[0].core.id, exact_id);
+    assert_eq!(
+        nodes[0].axes,
+        hylla_model::AxisWindows::open(positions::corpus()).unwrap()
+    );
 
     let edges = futures::StreamExt::collect::<Vec<_>>(store.edges(EdgeQuery {
         scope: Some(Scope::Artifact(artifact)),
@@ -1191,6 +1206,9 @@ async fn submit_same_new_key_and_slug_twice_in_one_batch_converges_exactly() {
     .unwrap();
     assert_eq!(edges.len(), 2);
     assert!(edges.iter().all(|edge| edge.to == exact_id));
+    assert!(edges.iter().all(|edge| {
+        edge.axes == hylla_model::AxisWindows::open(positions::initial()).unwrap()
+    }));
     assert!(edges.iter().any(|edge| edge.from == first_source));
     assert!(edges.iter().any(|edge| edge.from == second_source));
 }
@@ -1215,6 +1233,7 @@ async fn submit_later_retired_new_key_prevents_earlier_batch_write() {
         &artifact,
         Snapshot::new(Snapshot::SCALE),
         positions::initial(),
+        positions::corpus(),
         vec![
             selected_request(
                 "fresh before retired",
@@ -1266,6 +1285,7 @@ async fn submit_later_foreign_source_prevents_all_concept_and_edge_writes() {
         &owner_artifact,
         Snapshot::new(Snapshot::SCALE),
         positions::initial(),
+        positions::corpus(),
         vec![
             request(
                 "valid source concept",
@@ -1321,6 +1341,7 @@ async fn submit_later_auto_ambiguity_preflights_the_whole_batch_before_writes() 
         &artifact,
         Snapshot::new(Snapshot::SCALE),
         positions::initial(),
+        positions::corpus(),
         vec![
             request("fresh", "A grounded fresh summary.", "docs", Vec::new()),
             request("shared", "A grounded shared summary.", "docs", Vec::new()),
@@ -1369,6 +1390,7 @@ async fn submit_exact_selects_each_homonym_and_targets_only_that_exact_id() {
         &artifact,
         Snapshot::new(Snapshot::SCALE),
         positions::initial(),
+        positions::corpus(),
         vec![
             selected_request(
                 "shared",
@@ -1423,6 +1445,7 @@ async fn submit_same_new_key_on_independent_handles_converges_on_one_node() {
         &artifact,
         Snapshot::new(Snapshot::SCALE),
         positions::initial(),
+        positions::corpus(),
         vec![selected_request(
             "stable",
             "Stable grounded summary.",
@@ -1436,6 +1459,7 @@ async fn submit_same_new_key_on_independent_handles_converges_on_one_node() {
         &artifact,
         Snapshot::new(Snapshot::SCALE),
         positions::initial(),
+        positions::corpus(),
         vec![selected_request(
             "stable",
             "Stable competing summary.",
@@ -1460,6 +1484,7 @@ async fn submit_same_new_key_on_independent_handles_converges_on_one_node() {
         &artifact,
         Snapshot::new(Snapshot::SCALE),
         positions::initial(),
+        positions::corpus(),
         vec![selected_request(
             "stable",
             "Stable retry summary.",
@@ -1579,6 +1604,7 @@ async fn production_submit_vs_zero_member_prune_has_one_consistent_winner() {
                 &artifact,
                 c1,
                 positions::initial(),
+                positions::corpus(),
                 vec![selected_request(
                     "Submit Prune",
                     "grounded race summary",
@@ -1652,6 +1678,7 @@ async fn submit_different_new_keys_create_distinct_same_name_senses() {
         &artifact,
         Snapshot::new(Snapshot::SCALE),
         positions::initial(),
+        positions::corpus(),
         vec![
             selected_request(
                 "shared",
@@ -1693,6 +1720,7 @@ async fn submit_reused_new_key_with_different_slug_rejects_whole_batch() {
         &artifact,
         Snapshot::new(Snapshot::SCALE),
         positions::initial(),
+        positions::corpus(),
         vec![selected_request(
             "original",
             "Original grounded meaning.",
@@ -1712,6 +1740,7 @@ async fn submit_reused_new_key_with_different_slug_rejects_whole_batch() {
         &artifact,
         Snapshot::new(Snapshot::SCALE),
         positions::initial(),
+        positions::corpus(),
         vec![
             selected_request(
                 "must-not-write",
@@ -1776,6 +1805,7 @@ async fn submit_auto_through_merged_legacy_alias_targets_canonical_exact_id() {
         &artifact,
         Snapshot::new(Snapshot::SCALE),
         positions::initial(),
+        positions::corpus(),
         vec![request(
             "old name",
             "A resubmitted grounded summary.",
@@ -1817,6 +1847,7 @@ async fn submit_auto_retired_legacy_id_is_not_reopened() {
         &artifact("github.com/me/retired-submit"),
         Snapshot::new(Snapshot::SCALE),
         positions::initial(),
+        positions::corpus(),
         vec![request(
             "retired submit",
             "A grounded attempted resurrection.",
@@ -1869,6 +1900,7 @@ async fn simultaneous_missing_submissions_have_one_actual_created_winner() {
         &first_artifact,
         Snapshot::new(1),
         positions::initial(),
+        positions::corpus(),
         vec![request(
             "Binary Search",
             FIRST,
@@ -1881,6 +1913,7 @@ async fn simultaneous_missing_submissions_have_one_actual_created_winner() {
         &second_artifact,
         Snapshot::new(1),
         positions::initial(),
+        positions::corpus(),
         vec![request(
             "binary search",
             SECOND,
@@ -1944,7 +1977,7 @@ async fn simultaneous_blank_submissions_converge_on_one_grounded_winner() {
     };
     first_storage
         .apply(ChangeSet {
-            position: positions::initial(),
+            position: positions::corpus(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: vec![Node {
@@ -1961,7 +1994,7 @@ async fn simultaneous_blank_submissions_converge_on_one_grounded_winner() {
                     split_label: None,
                     structural_only: false,
                 },
-                axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
+                axes: hylla_model::AxisWindows::open(positions::corpus()).unwrap(),
                 version: SnapshotWindow::open(Snapshot::committed(1).expect("c1")),
                 enrichment: Some(enrichment.clone()),
             }],
@@ -1994,6 +2027,7 @@ async fn simultaneous_blank_submissions_converge_on_one_grounded_winner() {
             &first_artifact,
             Snapshot::new(1),
             positions::initial(),
+            positions::corpus(),
             vec![request(
                 "Binary Search",
                 FIRST,
@@ -2006,6 +2040,7 @@ async fn simultaneous_blank_submissions_converge_on_one_grounded_winner() {
             &second_artifact,
             Snapshot::new(1),
             positions::initial(),
+            positions::corpus(),
             vec![request(
                 "binary search",
                 SECOND,
@@ -2060,6 +2095,7 @@ async fn submit_from_two_artifacts_converges_on_one_corpus_node() {
         &artifact_a,
         Snapshot::new(1),
         positions::initial(),
+        positions::corpus(),
         vec![request(
             "Binary Search",
             "A search algorithm over sorted collections.",
@@ -2077,6 +2113,7 @@ async fn submit_from_two_artifacts_converges_on_one_corpus_node() {
         &artifact_b,
         Snapshot::new(1),
         positions::initial(),
+        positions::corpus(),
         vec![request(
             "binary search",
             "A different but equivalent grounding.",
@@ -2163,6 +2200,7 @@ async fn resubmitting_the_same_concept_is_idempotent() {
         &artifact,
         Snapshot::new(1),
         positions::initial(),
+        positions::corpus(),
         vec![req()],
     )
     .await
@@ -2172,6 +2210,7 @@ async fn resubmitting_the_same_concept_is_idempotent() {
         &artifact,
         Snapshot::new(1),
         positions::initial(),
+        positions::corpus(),
         vec![req()],
     )
     .await
@@ -2223,6 +2262,7 @@ async fn submitted_concept_persists_its_summary_and_preserves_it_on_converge() {
         &artifact_a,
         Snapshot::new(1),
         positions::initial(),
+        positions::corpus(),
         vec![request(
             "Binary Search",
             FIRST_SUMMARY,
@@ -2253,6 +2293,7 @@ async fn submitted_concept_persists_its_summary_and_preserves_it_on_converge() {
         &artifact_b,
         Snapshot::new(1),
         positions::initial(),
+        positions::corpus(),
         vec![request(
             "binary search",
             "A different, later grounding that must NOT clobber the canonical one.",
@@ -2298,6 +2339,7 @@ async fn legacy_empty_content_concept_is_healed_on_resubmit() {
         &artifact_a,
         Snapshot::new(1),
         positions::initial(),
+        positions::corpus(),
         vec![request(
             "Binary Search",
             "placeholder",
@@ -2320,7 +2362,7 @@ async fn legacy_empty_content_concept_is_healed_on_resubmit() {
     // Simulate a legacy pre-E6 row: same id, committed band, `content: None`.
     store
         .apply(ChangeSet {
-            position: positions::initial(),
+            position: positions::corpus(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: vec![Node {
@@ -2337,7 +2379,7 @@ async fn legacy_empty_content_concept_is_healed_on_resubmit() {
                     split_label: None,
                     structural_only: false,
                 },
-                axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
+                axes: hylla_model::AxisWindows::open(positions::corpus()).unwrap(),
                 version: SnapshotWindow::open(vstart),
                 enrichment: None,
             }],
@@ -2353,6 +2395,7 @@ async fn legacy_empty_content_concept_is_healed_on_resubmit() {
         &artifact_a,
         Snapshot::new(2),
         positions::initial(),
+        positions::corpus(),
         vec![request(
             "Binary Search",
             REAL_SUMMARY,
@@ -2399,6 +2442,7 @@ async fn first_grounded_summary_wins_a_different_second_submit_does_not_clobber(
         &artifact_a,
         Snapshot::new(1),
         positions::initial(),
+        positions::corpus(),
         vec![request("Binary Search", FIRST, "rust-source", vec![a_node])],
     )
     .await
@@ -2410,6 +2454,7 @@ async fn first_grounded_summary_wins_a_different_second_submit_does_not_clobber(
         &artifact_a,
         Snapshot::new(2),
         positions::initial(),
+        positions::corpus(),
         vec![request(
             "binary search",
             "A LATER, different grounding that must not win.",
@@ -2457,6 +2502,7 @@ async fn legacy_whitespace_only_content_concept_is_healed_on_resubmit() {
         &artifact_a,
         Snapshot::new(1),
         positions::initial(),
+        positions::corpus(),
         vec![request(
             "Binary Search",
             "placeholder",
@@ -2479,7 +2525,7 @@ async fn legacy_whitespace_only_content_concept_is_healed_on_resubmit() {
     // Simulate a legacy WHITESPACE-only summary row: same id, committed band.
     store
         .apply(ChangeSet {
-            position: positions::initial(),
+            position: positions::corpus(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: vec![Node {
@@ -2496,7 +2542,7 @@ async fn legacy_whitespace_only_content_concept_is_healed_on_resubmit() {
                     split_label: None,
                     structural_only: false,
                 },
-                axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
+                axes: hylla_model::AxisWindows::open(positions::corpus()).unwrap(),
                 version: SnapshotWindow::open(vstart),
                 enrichment: None,
             }],
@@ -2511,6 +2557,7 @@ async fn legacy_whitespace_only_content_concept_is_healed_on_resubmit() {
         &artifact_a,
         Snapshot::new(2),
         positions::initial(),
+        positions::corpus(),
         vec![request(
             "Binary Search",
             REAL_SUMMARY,
@@ -2652,6 +2699,7 @@ async fn submit_sense(
         &artifact("github.com/me/link-senses"),
         Snapshot::new(Snapshot::SCALE),
         positions::initial(),
+        positions::corpus(),
         vec![selected_request(
             name,
             summary,

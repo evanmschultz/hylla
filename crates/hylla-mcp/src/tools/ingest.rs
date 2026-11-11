@@ -43,12 +43,14 @@ use hylla_ingest::{
     CallIgnore, CallIgnoreError, EmbeddingUnits, EmbeddingUnitsError, IngestError, IngestPipeline,
     LanguageServerMissing, LanguageServers, SkipReason, SkippedFile,
 };
-use hylla_model::release::{ReleaseStamp, SemverParseError, Version};
+use hylla_model::release::SemverParseError;
+#[cfg(test)]
+use hylla_model::release::{ReleaseStamp, Version};
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, DriftFinding, Edge, EdgeQuery, Node, NodeId, NodeQuery,
     Page, Scope, SearchHit, SearchQuery, Snapshot,
 };
-use hylla_storage::{ArtifactMeta, SnapshotVersion, Storage, StorageError, VectorIndex};
+use hylla_storage::{ArtifactMeta, Storage, StorageError, VectorIndex};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
@@ -93,14 +95,9 @@ pub(crate) enum IngestToolError {
     /// the write-once snapshot↔version mapping record failed.
     #[error(transparent)]
     Storage(#[from] StorageError),
-    /// Deriving the committed ingest snapshot overflowed the band (only at an
-    /// astronomically large ingest count) — typed via the domain model, never a
-    /// silent `i64` wrap.
-    #[error(transparent)]
-    SnapshotDerive(hylla_model::ModelError),
     /// The caller's `version` release string was not a bit-packable
     /// `major.minor.patch`. Parsed UP-FRONT (before any ingest write) via the
-    /// shared [`Version::parse_semver`] — the exact encoding `hylla-cli` uses —
+    /// shared [`hylla_model::Version::parse_semver`] — the exact encoding `hylla-cli` uses —
     /// so a malformed identity leaves NO committed band and NO mapping row, and
     /// a well-formed one records byte-identically to a CLI ingest (one encoding
     /// per `snapshot_versions.version` column; else the V4 range resolver
@@ -530,6 +527,10 @@ struct StorageAdapter(std::sync::Arc<dyn Storage>);
 
 #[async_trait]
 impl Storage for StorageAdapter {
+    fn graph_role(&self) -> hylla_model::GraphRole {
+        self.0.graph_role()
+    }
+
     async fn ensure_schema(&self) -> Result<(), StorageError> {
         self.0.ensure_schema().await
     }
@@ -555,6 +556,14 @@ impl Storage for StorageAdapter {
         r: &ArtifactRef,
     ) -> Result<hylla_storage::IngestProducerState, StorageError> {
         self.0.ingest_producer_state(r).await
+    }
+
+    async fn committed_head_position(
+        &self,
+        r: &ArtifactRef,
+        head: Snapshot,
+    ) -> Result<hylla_model::IngestPosition, StorageError> {
+        self.0.committed_head_position(r, head).await
     }
 
     async fn ingest_checkpoint(
@@ -629,6 +638,21 @@ impl Storage for StorageAdapter {
         self.0.snapshot_versions(r).await
     }
 
+    async fn ingest_time(
+        &self,
+        scope: &Scope,
+        count: hylla_model::IngestCount,
+    ) -> Result<Option<hylla_storage::IngestTime>, StorageError> {
+        self.0.ingest_time(scope, count).await
+    }
+
+    async fn ingest_row_window_times(
+        &self,
+        uuid: &str,
+    ) -> Result<Option<hylla_storage::IngestRowWindowTimes>, StorageError> {
+        self.0.ingest_row_window_times(uuid).await
+    }
+
     async fn snapshot_time(
         &self,
         scope: &Scope,
@@ -654,6 +678,25 @@ impl Storage for StorageAdapter {
 
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
         self.0.apply(cs).await
+    }
+
+    async fn apply_work_edit(
+        &self,
+        cs: ChangeSet<hylla_model::WorkEditPosition>,
+    ) -> Result<ApplyReport, StorageError> {
+        self.0.apply_work_edit(cs).await
+    }
+
+    async fn apply_work_edit_forward(
+        &self,
+        cs: ChangeSet<hylla_model::WorkEditPosition>,
+        expect: hylla_storage::CasExpectation,
+        receipts: Option<&[hylla_storage::WorkReceiptRoute]>,
+        addressed: Option<&[hylla_storage::WorkAddressedRoute]>,
+    ) -> Result<ApplyReport, StorageError> {
+        self.0
+            .apply_work_edit_forward(cs, expect, receipts, addressed)
+            .await
     }
 
     async fn apply_cas(
@@ -749,6 +792,15 @@ impl Storage for StorageAdapter {
         at: hylla_model::Snapshot,
     ) -> BoxStream<'_, Result<Node, StorageError>> {
         self.0.nodes_by_ids_at(scope, ids, at)
+    }
+
+    fn node_versions_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: hylla_model::Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.0.node_versions_by_ids_at(scope, ids, at)
     }
 
     fn work_validation_nodes_at(
@@ -1088,6 +1140,14 @@ impl Storage for StorageAdapter {
         self.0.node_ids(q)
     }
 
+    fn open_nodes_with_id_prefix(
+        &self,
+        scope: &hylla_model::Scope,
+        prefix: &str,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.0.open_nodes_with_id_prefix(scope, prefix)
+    }
+
     fn vector(&self) -> Option<&dyn VectorIndex> {
         self.0.vector()
     }
@@ -1127,7 +1187,7 @@ pub struct IngestParams {
     pub branch: String,
     /// Caller-supplied RELEASE identity for this ingest as a bare
     /// `major.minor.patch` semver STRING (matching the CLI's `--release-version`
-    /// UX), bit-packed via the shared [`Version::parse_semver`] and recorded
+    /// UX), bit-packed via the shared [`hylla_model::Version::parse_semver`] and recorded
     /// write-once in the snapshot↔version mapping (NOT the snapshot axis). The
     /// snapshot itself is auto-derived by ingest-count (next committed band), so
     /// this value never determines where the graph rows land (DL-18 fix). Taking
@@ -2150,30 +2210,6 @@ impl HyllaServer {
     }
 }
 
-/// Next COMMITTED ingest snapshot for `artifact` — band `N+1` where `N` is the
-/// current max committed band, or `committed(1)` for a first ingest. MIRRORS
-/// `hylla-cli`'s `cmd::ingest::next_committed_snapshot` (V6 reference): ingest-
-/// count semantics so no MCP ingest ever writes the raw sub-`SCALE` band-0
-/// snapshot a GDD edit / reconcile sweep would treat as working-band residue
-/// (DL-18). Fail-loud on any storage read error or band overflow — never a
-/// coerced snapshot.
-async fn next_committed_snapshot(
-    storage: &dyn Storage,
-    artifact: &ArtifactRef,
-) -> Result<Snapshot, IngestToolError> {
-    let next_band = match storage.get_artifact(artifact).await {
-        Ok(meta) => {
-            let band = meta.latest_version.band();
-            band.checked_add(1).ok_or(IngestToolError::SnapshotDerive(
-                hylla_model::ModelError::SnapshotBandOverflow { band },
-            ))?
-        }
-        Err(StorageError::ArtifactNotFound(_)) => 1,
-        Err(other) => return Err(IngestToolError::Storage(other)),
-    };
-    Snapshot::committed(next_band).map_err(IngestToolError::SnapshotDerive)
-}
-
 /// The cascade the PDF loader is built from: shipped definition < the `rows`
 /// named < `env`, the order every host composes, so a row reaches the loader
 /// here exactly as it does on the CLI. Only the named rows are read: an
@@ -2738,7 +2774,9 @@ mod tests {
     async fn splitting_server(
         max_input_tokens: usize,
     ) -> (HyllaServer, Arc<SqliteStorage>, tempfile::TempDir) {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("configure the declared test vector width");
@@ -3254,7 +3292,9 @@ mod tests {
     /// Hands the concrete store back so a probe can read persisted vector rows
     /// rather than trust the ingest's own report.
     async fn server_with_storage() -> (HyllaServer, Arc<SqliteStorage>, tempfile::TempDir) {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         // Width BEFORE schema: the vector DDL renders its column from the
         // configured width, so configuring after leaves an unbuilt index.
         storage
@@ -4405,7 +4445,9 @@ mod tests {
     /// trait method reddens this until it is forwarded.
     #[tokio::test]
     async fn the_ingest_adapter_forwards_durable_embedding_jobs() {
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Work)
+            .await
+            .unwrap();
         storage
             .configure_embedding_dim(std::num::NonZeroU32::new(3).unwrap())
             .unwrap();
@@ -4413,6 +4455,7 @@ mod tests {
         storage.ensure_vector_schema().await.unwrap();
         storage.ensure_work_receipt_schema().await.unwrap();
         let adapter = StorageAdapter(Arc::new(storage));
+        assert_eq!(adapter.graph_role(), hylla_model::GraphRole::Work);
         crate::testing::assert_work_embedding_job_round_trip(&adapter).await;
     }
 
@@ -4539,7 +4582,9 @@ mod tests {
     /// (a privileged, `full`-tier-only tool) actually uses.
     #[tokio::test]
     async fn hylla_ingest_tool_rejects_a_denied_wire_name_before_running() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let mut binding = ScopeBinding::unrestricted();
         binding.tools_deny = std::collections::HashSet::from([String::from("hylla_ingest")]);
@@ -5190,7 +5235,9 @@ mod tests {
     async fn server_over_settings(
         settings: hylla_settings::SettingsDb,
     ) -> (HyllaServer, Arc<SqliteStorage>, tempfile::TempDir) {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("configure the declared test vector width");

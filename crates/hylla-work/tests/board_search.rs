@@ -1071,7 +1071,7 @@ async fn mixed_search_fuses_both_rankings_by_the_corpus_fusion_stage() {
 
 #[tokio::test]
 async fn vectors_need_a_file_and_a_matching_width() {
-    let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+    let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory(hylla_model::GraphRole::Work)
         .await
         .expect("open");
     let in_memory = WorkGraph::from_storage(Arc::new(storage))

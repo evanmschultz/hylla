@@ -393,7 +393,9 @@ mod tests {
         let db = SettingsDb::open_in_memory()
             .await
             .expect("in-memory settings.db");
-        let storage = SqliteStorage::open_in_memory().await.expect("open storage");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open storage");
         storage.ensure_schema().await.expect("ensure_schema");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_settings(db.clone());

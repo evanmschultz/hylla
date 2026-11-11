@@ -212,6 +212,7 @@ mod tests {
                 split_label: None,
                 structural_only: false,
             },
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
         }
@@ -232,6 +233,7 @@ mod tests {
                 split_label: None,
                 structural_only: false,
             },
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
         }
@@ -249,12 +251,15 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             span: None,
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         }
     }
 
     async fn store() -> SqliteStorage {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
     }
@@ -271,6 +276,7 @@ mod tests {
 
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![concept.clone()],
@@ -280,6 +286,7 @@ mod tests {
             .expect("concept apply");
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![member_a.clone(), member_b.clone()],
@@ -313,6 +320,7 @@ mod tests {
         let concept = concept_node("binary-search");
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![concept.clone()],
@@ -340,6 +348,7 @@ mod tests {
             concept.core.content = content.clone();
             storage
                 .apply(ChangeSet {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     scope: Scope::Corpus,
                     evict_file_paths: Vec::new(),
                     nodes: vec![concept.clone()],
@@ -380,6 +389,7 @@ mod tests {
         };
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![sense.clone(), alias.clone()],
@@ -411,6 +421,7 @@ mod tests {
         let concept = concept_node("unused-concept");
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![concept.clone()],
@@ -450,6 +461,7 @@ mod tests {
 
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![concept.clone()],
@@ -459,6 +471,7 @@ mod tests {
             .expect("concept apply");
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![gone.clone(), live.clone()],
@@ -473,11 +486,13 @@ mod tests {
         // Node-only retirement: a pre-closed window with NO eviction, so nothing
         // touches the incident edges (`close_incident_edges` runs on eviction).
         let mut closed = gone.clone();
+        closed.axes = hylla_test_support::fixtures::fixture_closed_axes();
         closed.version = SnapshotWindow::open(Snapshot::committed(2).unwrap())
             .close(Snapshot::committed(3).unwrap())
             .expect("close window");
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![closed],
@@ -528,6 +543,7 @@ mod tests {
 
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![concept.clone()],
@@ -537,6 +553,7 @@ mod tests {
             .expect("concept apply");
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: Vec::new(),
@@ -545,7 +562,10 @@ mod tests {
             .await
             .expect("edge apply");
         storage
-            .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node: wip.clone() })])
+            .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen {
+                position: hylla_test_support::fixtures::fixture_position(),
+                node: wip.clone(),
+            })])
             .await
             .expect("working open");
 
@@ -586,6 +606,7 @@ mod tests {
 
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![concept.clone()],
@@ -595,6 +616,7 @@ mod tests {
             .expect("concept apply");
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: main_scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![on_main.clone()],
@@ -604,6 +626,7 @@ mod tests {
             .expect("main apply");
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: dev_scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![on_dev.clone()],
@@ -667,6 +690,7 @@ mod tests {
 
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![concept.clone()],
@@ -676,6 +700,7 @@ mod tests {
             .expect("concept apply");
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![member.clone()],
@@ -685,9 +710,11 @@ mod tests {
             .expect("member apply");
 
         let mut retired = expresses_edge(scope.clone(), &member, &concept);
+        retired.axes = hylla_test_support::fixtures::fixture_closed_axes();
         retired.version = SnapshotWindow::open(c1).close(c2).expect("close window");
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: Vec::new(),
@@ -789,6 +816,7 @@ mod tests {
 
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![concept.clone()],
@@ -798,6 +826,7 @@ mod tests {
             .expect("concept apply");
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![legacy.clone()],
@@ -812,8 +841,14 @@ mod tests {
         wip_edge.version = SnapshotWindow::open(working);
         storage
             .advance_working_set(vec![
-                WorkingSetOp::Open(WorkingOpen { node: wip.clone() }),
-                WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge: wip_edge }),
+                WorkingSetOp::Open(WorkingOpen {
+                    position: hylla_test_support::fixtures::fixture_position(),
+                    node: wip.clone(),
+                }),
+                WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                    position: hylla_test_support::fixtures::fixture_position(),
+                    edge: wip_edge,
+                }),
             ])
             .await
             .expect("working open");

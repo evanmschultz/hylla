@@ -55,7 +55,9 @@ async fn world() -> World {
     repo.checkout("main", &files);
     let outside = base.join("elsewhere");
     std::fs::create_dir(&outside).expect("outside");
-    let storage = SqliteStorage::open_in_memory().await.expect("open");
+    let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Work)
+        .await
+        .expect("open");
     let work = WorkGraph::from_storage(std::sync::Arc::new(storage))
         .await
         .expect("schema");

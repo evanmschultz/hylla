@@ -302,7 +302,9 @@ mod tests {
     use super::*;
 
     async fn store() -> SqliteStorage {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
     }
@@ -567,7 +569,7 @@ mod tests {
         );
         assert_eq!(retry.display_name, a.artifact_id.as_str());
 
-        let fresh_reader = SqliteStorage::open_local(&path)
+        let fresh_reader = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
             .await
             .expect("open fresh reader");
         fresh_reader
@@ -591,7 +593,7 @@ mod tests {
         drop(first_handle);
         drop(second_handle);
 
-        let reopened = SqliteStorage::open_local(&path)
+        let reopened = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
             .await
             .expect("reopen after close");
         reopened.ensure_schema().await.expect("reopened schema");

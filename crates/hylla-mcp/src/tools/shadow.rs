@@ -34,6 +34,7 @@ use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::publication_position::PublicationPosition;
 use crate::HyllaServer;
 use crate::authority::AuthorityBinding;
 use crate::authority_gate::enforce_write_authority;
@@ -88,16 +89,13 @@ pub(crate) enum ShadowToolError {
     /// `ArtifactRef::new` rejected an empty `artifact_id`/`branch`.
     #[error(transparent)]
     InvalidArtifactRef(#[from] hylla_model::ModelError),
-    /// Deriving the committed MERGE or DELETE snapshot (`committed(band)`), or
-    /// closing a window at it, failed —
-    /// a data-derived top-band overflow (BC1: shadow merges commit at
-    /// `band+1`, never a raw sub-`SCALE` value a GDD edit / reconcile sweep
-    /// would treat as working residue). Kept distinct from `InvalidArtifactRef`
-    /// so a band overflow is never mislabelled an artifact-ref error. Typed via
-    /// the domain model, never a silent `i64` wrap. (The FIXED band-1 copy site
-    /// uses the const-literal `Snapshot(Snapshot::SCALE)`, no fallible arm.)
+    /// The committed edit snapshot overflowed, or its window could not close.
+    /// This edit clock is independent of the caller's publication coordinates.
     #[error(transparent)]
     SnapshotDerive(hylla_model::ModelError),
+    /// Publication clocks are invalid or cannot close the persisted axes.
+    #[error(transparent)]
+    Temporal(#[from] hylla_model::TemporalError),
     /// F2 (D4b MAJOR — ungated shadow writes): the per-lagom AUTHORITY gate
     /// ([`enforce_write_authority`]) refused this shadow MUTATION — a bound spawn
     /// straying from its pinned `(artifact, branch)` ([`McpError::ArtifactOutOfScope`]
@@ -181,6 +179,10 @@ impl From<ShadowToolError> for rmcp::ErrorData {
             // client branches on the stable `hylla_error` tag, never a generic
             // internal error.
             ShadowToolError::Authority(e) => e.into(),
+            ShadowToolError::Temporal(e) => rmcp::ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({ "hylla_error": "temporal" })),
+            ),
             // Read-gate refusals carry their own typed `McpError` wire tag through
             // `ToolError`'s conversion — reuse it verbatim, never flattened.
             ShadowToolError::AuthorityRead(e) => e.into(),
@@ -232,6 +234,8 @@ fn suffix(id: &NodeId, artifact_id: &str, branch: &str) -> String {
 /// Wire params for `hylla_shadow_copy`.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ShadowCopyParams {
+    /// Required resolved destination publication clocks; never inherited from the source.
+    pub publication_position: PublicationPosition,
     /// The artifact to copy from.
     pub artifact_id: String,
     /// The live branch to snapshot.
@@ -283,6 +287,8 @@ pub struct ShadowDiffOutput {
 /// Wire params for `hylla_shadow_merge`.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ShadowMergeParams {
+    /// Required resolved live publication clocks; never inferred from the edit band.
+    pub publication_position: PublicationPosition,
     /// The artifact both branches belong to.
     pub artifact_id: String,
     /// The live branch the shadow promotes onto.
@@ -305,6 +311,10 @@ pub struct ShadowMergeOutput {
 /// Wire params for `hylla_shadow_delete`.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ShadowDeleteParams {
+    /// Required resolved retirement clocks; existing row starts are retained.
+    pub publication_position: PublicationPosition,
+    /// Whether the retiring shadow scope has a git axis; ordinal zero is valid.
+    pub scope_has_git: bool,
     /// The artifact the shadow belongs to.
     pub artifact_id: String,
     /// The live branch the shadow was copied from.
@@ -332,7 +342,7 @@ impl HyllaServer {
     /// Creates a shadow workspace from a live snapshot (SPEC §6.7.6.3).
     #[tool(
         name = "hylla_shadow_copy",
-        description = "Creates a shadow workspace (a sibling branch) from a live artifact snapshot."
+        description = "Creates a shadow workspace (a sibling branch) from a live artifact snapshot. Requires resolved publication_position (release_value, release_scheme, draft, git_ordinal, ingest_count). Supply explicit null git_ordinal only for a gitless scope. New rows open all axes at that position, never at the source clocks or edit band."
     )]
     async fn hylla_shadow_copy_tool(
         &self,
@@ -364,7 +374,7 @@ impl HyllaServer {
     /// Promotes a shadow workspace onto its live parent as one new snapshot.
     #[tool(
         name = "hylla_shadow_merge",
-        description = "Promotes a shadow branch's nodes/edges onto its live parent as one new snapshot."
+        description = "Promotes a shadow branch's nodes/edges onto its live parent as one new committed edit snapshot. Requires resolved publication_position (release_value, release_scheme, draft, git_ordinal, ingest_count), with explicit null git_ordinal only for gitless scopes. New rows open their axes at the supplied position, never at the source clocks or edit band."
     )]
     async fn hylla_shadow_merge_tool(
         &self,
@@ -380,7 +390,7 @@ impl HyllaServer {
     /// Discards a shadow workspace by closing every open window in it.
     #[tool(
         name = "hylla_shadow_delete",
-        description = "Discards a shadow branch (named shadow/…): closes every open node and edge in it at one new committed snapshot. Reads pinned before that snapshot still see it; the live branch is untouched. Refused for a spawn pinned to an artifact, and for a branch an ingest recorded. Refused with nothing closed if another write lands on the shadow during the delete; call again."
+        description = "Discards a shadow branch (named shadow/…): closes every open node and edge at one new committed edit snapshot. Requires resolved publication_position (release_value, release_scheme, draft, git_ordinal, ingest_count) and scope_has_git. Supply explicit null git_ordinal only for a gitless scope. Existing axis starts stay unchanged; all axis ends close at the supplied position. Earlier pinned reads retain history; the live branch is untouched. Refused for a bound spawn, an ingested branch, invalid clocks, or a concurrent shadow write; nothing closes on refusal."
     )]
     async fn hylla_shadow_delete_tool(
         &self,
@@ -422,6 +432,8 @@ impl HyllaServer {
         // `shadow/` scratch namespace, refusing any OTHER branch (the victim
         // case) BEFORE any read/`apply`. Unbound/orch context unaffected.
         enforce_shadow_dest_authority(&dest, self.scope().authority.as_ref())?;
+        let position = params.publication_position.resolve()?;
+        let axes = hylla_model::AxisWindows::open(position)?;
         let source_scope = Scope::Artifact(source);
         let dest_scope = Scope::Artifact(dest);
 
@@ -444,6 +456,7 @@ impl HyllaServer {
             kinds: Vec::new(),
             file_path: None,
             snapshot: None,
+            axes: None,
         });
         while let Some(node) = nodes.next().await {
             let node = node?;
@@ -465,6 +478,7 @@ impl HyllaServer {
                     ..node.core
                 },
                 version: SnapshotWindow::open(copy_snapshot),
+                axes,
                 enrichment: node.enrichment,
             });
         }
@@ -477,6 +491,7 @@ impl HyllaServer {
             from: None,
             to: None,
             snapshot: None,
+            axes: None,
         });
         while let Some(edge) = edges.next().await {
             let edge = edge?;
@@ -488,6 +503,7 @@ impl HyllaServer {
                 to: to.clone(),
                 scope: dest_scope.clone(),
                 version: SnapshotWindow::open(copy_snapshot),
+                axes,
                 ..edge
             });
         }
@@ -499,6 +515,7 @@ impl HyllaServer {
             self.storage()
                 .apply(ChangeSet {
                     scope: dest_scope,
+                    position,
                     evict_file_paths: Vec::new(),
                     nodes: copied_nodes,
                     edges: copied_edges,
@@ -600,6 +617,7 @@ impl HyllaServer {
             kinds: Vec::new(),
             file_path: None,
             snapshot: None,
+            axes: None,
         });
         while let Some(node) = nodes.next().await {
             let node = node?;
@@ -629,6 +647,8 @@ impl HyllaServer {
         enforce_shadow_dest_authority(&shadow_ref, self.scope().authority.as_ref())?;
         let shadow_scope = Scope::Artifact(shadow_ref);
         let live_scope = Scope::Artifact(live_artifact);
+        let position = params.publication_position.resolve()?;
+        let axes = hylla_model::AxisWindows::open(position)?;
 
         // The merge lands as ONE new COMMITTED version on the live branch, at
         // the snapshot `land_forward` places it: each merged node closes its
@@ -645,6 +665,7 @@ impl HyllaServer {
             kinds: Vec::new(),
             file_path: None,
             snapshot: None,
+            axes: None,
         });
         while let Some(node) = nodes.next().await {
             let node = node?;
@@ -666,6 +687,7 @@ impl HyllaServer {
                     ..node.core
                 },
                 version: node.version,
+                axes,
                 enrichment: node.enrichment,
             });
         }
@@ -678,6 +700,7 @@ impl HyllaServer {
             from: None,
             to: None,
             snapshot: None,
+            axes: None,
         });
         while let Some(edge) = edges.next().await {
             let edge = edge?;
@@ -688,6 +711,7 @@ impl HyllaServer {
                 from: from.clone(),
                 to: to.clone(),
                 scope: live_scope.clone(),
+                axes,
                 ..edge
             });
         }
@@ -700,6 +724,7 @@ impl HyllaServer {
                 let window = SnapshotWindow::open(at);
                 Ok(ChangeSet {
                     scope: live_scope.clone(),
+                    position,
                     evict_file_paths: Vec::new(),
                     nodes: merged_nodes
                         .iter()
@@ -758,6 +783,10 @@ impl HyllaServer {
                 shadow_branch: params.shadow_branch,
             });
         }
+        let position = params.publication_position.resolve()?;
+        if params.scope_has_git != position.git.is_some() {
+            return Err(hylla_model::TemporalError::GitAvailabilityChanged.into());
+        }
         // Read before anything the close is built from. Every write to the
         // branch moves this epoch, a rewrite in place included, so the write
         // below lands only if the branch is still exactly what was read here.
@@ -781,6 +810,7 @@ impl HyllaServer {
             kinds: Vec::new(),
             file_path: None,
             snapshot: None,
+            axes: None,
         });
         while let Some(node) = nodes.next().await {
             let node = node?;
@@ -798,6 +828,7 @@ impl HyllaServer {
             from: None,
             to: None,
             snapshot: None,
+            axes: None,
         });
         while let Some(edge) = edges.next().await {
             open_edges.push(edge?);
@@ -826,6 +857,7 @@ impl HyllaServer {
             .map(|n| {
                 Ok(Node {
                     version: close(n.version)?,
+                    axes: n.axes.close(position, params.scope_has_git)?,
                     ..n
                 })
             })
@@ -835,6 +867,7 @@ impl HyllaServer {
             .map(|e| {
                 Ok(Edge {
                     version: close(e.version)?,
+                    axes: e.axes.close(position, params.scope_has_git)?,
                     ..e
                 })
             })
@@ -846,6 +879,7 @@ impl HyllaServer {
             .apply_forward_at_epoch(
                 ChangeSet {
                     scope: shadow_scope,
+                    position,
                     evict_file_paths: Vec::new(),
                     nodes: closed_nodes,
                     edges: closed_edges,
@@ -916,10 +950,26 @@ mod tests {
 
     use hylla_model::{ConfidenceTier, EdgeFamily, NodeCore, NodeIdBuilder};
     use hylla_storage_sqlite::SqliteStorage;
+    use hylla_test_support::fixtures::{fixture_axes, fixture_closed_axes, fixture_position};
     use pretty_assertions::assert_eq;
 
     use super::*;
     use crate::ScopeBinding;
+    use crate::tools::publication_position::ReleaseScheme;
+
+    fn publication_position(
+        release_value: i64,
+        git_ordinal: Option<i64>,
+        ingest_count: i64,
+    ) -> PublicationPosition {
+        PublicationPosition {
+            release_value,
+            release_scheme: ReleaseScheme::SemverBitpack,
+            draft: false,
+            git_ordinal,
+            ingest_count,
+        }
+    }
 
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/hylla-io/mcp-shadow-fixture", "main").unwrap()
@@ -941,6 +991,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
+            axes: fixture_axes(),
             enrichment: None,
         }
     }
@@ -961,14 +1012,18 @@ mod tests {
             veracity: None,
             span: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
+            axes: fixture_axes(),
         }
     }
 
     async fn live_server(nodes: Vec<Node>, edges: Vec<Edge>, scope: Scope) -> HyllaServer {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope,
                 evict_file_paths: Vec::new(),
                 nodes,
@@ -977,6 +1032,336 @@ mod tests {
             .await
             .expect("apply");
         HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+    }
+
+    #[test]
+    fn shadow_mutation_wire_params_require_all_publication_fields() {
+        fn accepts(tool: &str, value: serde_json::Value) -> bool {
+            match tool {
+                "copy" => serde_json::from_value::<ShadowCopyParams>(value).is_ok(),
+                "merge" => serde_json::from_value::<ShadowMergeParams>(value).is_ok(),
+                "delete" => serde_json::from_value::<ShadowDeleteParams>(value).is_ok(),
+                _ => unreachable!(),
+            }
+        }
+
+        for tool in ["copy", "merge", "delete"] {
+            let complete = serde_json::json!({
+                "artifact_id": "fixture",
+                "branch": "main",
+                "shadow_branch": "shadow/wire",
+                "scope_has_git": false,
+                "publication_position": {
+                    "release_value": 0,
+                    "release_scheme": "semver_bitpack",
+                    "draft": false,
+                    "git_ordinal": null,
+                    "ingest_count": 0
+                }
+            });
+            assert!(
+                accepts(tool, complete.clone()),
+                "{tool}: explicit null is valid"
+            );
+            let mut missing = complete.clone();
+            missing
+                .as_object_mut()
+                .unwrap()
+                .remove("publication_position");
+            assert!(!accepts(tool, missing), "{tool}: provenance is required");
+            for field in [
+                "release_value",
+                "release_scheme",
+                "draft",
+                "git_ordinal",
+                "ingest_count",
+            ] {
+                let mut missing = complete.clone();
+                missing["publication_position"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(field);
+                assert!(!accepts(tool, missing), "{tool}: {field} is required");
+            }
+            let mut zero = complete.clone();
+            zero["publication_position"]["git_ordinal"] = serde_json::json!(0);
+            zero["scope_has_git"] = serde_json::json!(true);
+            assert!(accepts(tool, zero), "{tool}: ordinal zero is not gitless");
+            if tool == "delete" {
+                let mut missing = complete;
+                missing.as_object_mut().unwrap().remove("scope_has_git");
+                assert!(
+                    !accepts(tool, missing),
+                    "delete: git availability is required"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shadow_mutation_schemas_require_publication_provenance() {
+        for (schema, is_delete) in [
+            (
+                serde_json::to_value(schemars::schema_for!(ShadowCopyParams)).unwrap(),
+                false,
+            ),
+            (
+                serde_json::to_value(schemars::schema_for!(ShadowMergeParams)).unwrap(),
+                false,
+            ),
+            (
+                serde_json::to_value(schemars::schema_for!(ShadowDeleteParams)).unwrap(),
+                true,
+            ),
+        ] {
+            let required = schema["required"].as_array().unwrap();
+            assert!(required.contains(&serde_json::json!("publication_position")));
+            if is_delete {
+                assert!(required.contains(&serde_json::json!("scope_has_git")));
+            }
+        }
+        let schema = serde_json::to_value(schemars::schema_for!(PublicationPosition)).unwrap();
+        let required = schema["required"].as_array().unwrap();
+        for field in [
+            "release_value",
+            "release_scheme",
+            "draft",
+            "git_ordinal",
+            "ingest_count",
+        ] {
+            assert!(
+                required.contains(&serde_json::json!(field)),
+                "schema requires {field}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn shadow_copy_and_merge_tools_use_supplied_axes_not_source_or_edit_clocks() {
+        let artifact = artifact();
+        let live_scope = Scope::Artifact(artifact.clone());
+        let server = live_server(
+            vec![
+                node(&artifact, "parent", "file.Source"),
+                node(&artifact, "child", "code.Function"),
+            ],
+            vec![edge(&artifact, "parent", "child")],
+            live_scope.clone(),
+        )
+        .await;
+        let copy_position = publication_position(2 << 42, Some(0), 41);
+        let copy_axes = hylla_model::AxisWindows::open(copy_position.resolve().unwrap()).unwrap();
+        server
+            .hylla_shadow_copy_tool(Parameters(ShadowCopyParams {
+                publication_position: copy_position,
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                shadow_branch: Some("shadow/axes".into()),
+            }))
+            .await
+            .expect("copy tool accepts ordinal zero");
+        let shadow = ArtifactRef::new(artifact.artifact_id.as_str(), "shadow/axes").unwrap();
+        let shadow_scope = Scope::Artifact(shadow.clone());
+        let copied = server
+            .storage()
+            .get_node(
+                &shadow_scope,
+                &NodeIdBuilder::new(&shadow).segment("child").build(),
+            )
+            .await
+            .expect("copied node");
+        assert_eq!(copied.axes, copy_axes);
+        assert_ne!(copied.axes, fixture_axes());
+        let copied_edges = open_edges(&server, &shadow_scope).await;
+        assert_eq!(copied_edges.len(), 1);
+        assert_eq!(copied_edges[0].axes, copy_axes);
+        assert_ne!(
+            copy_axes.endpoints().snapshot_start,
+            copied.version.version_start.value()
+        );
+
+        let merge_position = publication_position(3 << 42, Some(29), 43);
+        let merge_axes = hylla_model::AxisWindows::open(merge_position.resolve().unwrap()).unwrap();
+        server
+            .hylla_shadow_merge_tool(Parameters(ShadowMergeParams {
+                publication_position: merge_position,
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                shadow_branch: "shadow/axes".into(),
+            }))
+            .await
+            .expect("merge tool");
+        let merged = server
+            .storage()
+            .get_node(
+                &live_scope,
+                &NodeIdBuilder::new(&artifact).segment("child").build(),
+            )
+            .await
+            .expect("merged node");
+        assert_eq!(merged.axes, merge_axes);
+        assert_ne!(merged.axes, copy_axes);
+        assert_ne!(merged.axes, fixture_axes());
+        let merged_edges = open_edges(&server, &live_scope).await;
+        assert_eq!(merged_edges.len(), 1);
+        assert_eq!(merged_edges[0].axes, merge_axes);
+        assert_ne!(
+            merge_axes.endpoints().snapshot_start,
+            merged.version.version_start.value()
+        );
+        assert_eq!(
+            server
+                .storage()
+                .get_node(&shadow_scope, &copied.core.id)
+                .await
+                .unwrap()
+                .axes,
+            copy_axes
+        );
+    }
+
+    #[tokio::test]
+    async fn shadow_delete_tool_retains_starts_and_closes_supplied_axis_ends() {
+        for git in [None, Some(0)] {
+            let artifact = artifact();
+            let live_scope = Scope::Artifact(artifact.clone());
+            let server = live_server(
+                vec![
+                    node(&artifact, "parent", "file.Source"),
+                    node(&artifact, "child", "code.Function"),
+                ],
+                vec![edge(&artifact, "parent", "child")],
+                live_scope,
+            )
+            .await;
+            let start = publication_position(2 << 42, git, 41);
+            let open = hylla_model::AxisWindows::open(start.resolve().unwrap()).unwrap();
+            server
+                .hylla_shadow_copy_tool(Parameters(ShadowCopyParams {
+                    publication_position: start,
+                    artifact_id: artifact.artifact_id.to_string(),
+                    branch: artifact.branch.to_string(),
+                    shadow_branch: Some("shadow/retire-axes".into()),
+                }))
+                .await
+                .expect("copy with explicit git availability");
+            let end = publication_position(3 << 42, git, 43);
+            let expected = open.close(end.resolve().unwrap(), git.is_some()).unwrap();
+            let Json(out) = server
+                .hylla_shadow_delete_tool(Parameters(ShadowDeleteParams {
+                    publication_position: end,
+                    scope_has_git: git.is_some(),
+                    artifact_id: artifact.artifact_id.to_string(),
+                    branch: artifact.branch.to_string(),
+                    shadow_branch: "shadow/retire-axes".into(),
+                }))
+                .await
+                .expect("delete tool");
+            assert_eq!((out.nodes_closed, out.edges_closed), (2, 1));
+            let scope = Scope::Artifact(
+                ArtifactRef::new(artifact.artifact_id.as_str(), "shadow/retire-axes").unwrap(),
+            );
+            let before_close = Snapshot::committed(1).unwrap();
+            let nodes = nodes_at(&server, &scope, before_close).await;
+            assert_eq!(nodes.len(), 2);
+            for row in nodes {
+                assert_eq!(row.axes, expected);
+                assert_eq!(row.version.version_end, Some(Snapshot::new(out.closed_at)));
+            }
+            let mut edges = server.storage().edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                kinds: Vec::new(),
+                from: None,
+                to: None,
+                snapshot: Some(hylla_model::SnapshotPredicate::At(before_close)),
+                axes: None,
+            });
+            let retired = edges.next().await.unwrap().unwrap();
+            assert_eq!(retired.axes, expected);
+            assert!(edges.next().await.is_none());
+            assert!(scope_empty(&server, &scope).await);
+            assert!(open_edges(&server, &scope).await.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn shadow_delete_invalid_clocks_refuse_with_zero_writes() {
+        use hylla_model::TemporalAxis;
+
+        for (release, git, count, has_git, axis) in [
+            (3 << 42, None, 43, true, None),
+            (3 << 42, Some(29), 43, false, None),
+            (0, Some(29), 43, true, Some(TemporalAxis::Version)),
+            (3 << 42, Some(0), 43, true, Some(TemporalAxis::Git)),
+            (3 << 42, Some(29), 0, true, Some(TemporalAxis::Snapshot)),
+        ] {
+            let artifact = artifact();
+            let shadow =
+                ArtifactRef::new(artifact.artifact_id.as_str(), "shadow/invalid-axes").unwrap();
+            let scope = Scope::Artifact(shadow.clone());
+            let server = live_server(
+                vec![
+                    node(&shadow, "parent", "file.Source"),
+                    node(&shadow, "child", "code.Function"),
+                ],
+                vec![edge(&shadow, "parent", "child")],
+                scope.clone(),
+            )
+            .await;
+            let epoch = server
+                .storage()
+                .artifact_mutation_epoch(&shadow)
+                .await
+                .unwrap();
+            let high_water = server.storage().high_water(&scope).await.unwrap();
+            let mut params = delete_params(&artifact, "shadow/invalid-axes");
+            params.publication_position = publication_position(release, git, count);
+            params.scope_has_git = has_git;
+            let err = server
+                .run_shadow_delete(params)
+                .await
+                .expect_err("invalid close");
+            match axis {
+                Some(expected) => assert!(
+                    matches!(err, ShadowToolError::Temporal(hylla_model::TemporalError::Backward { axis, .. }) if axis == expected),
+                    "{err:?}"
+                ),
+                None => assert!(
+                    matches!(
+                        err,
+                        ShadowToolError::Temporal(
+                            hylla_model::TemporalError::GitAvailabilityChanged
+                        )
+                    ),
+                    "{err:?}"
+                ),
+            }
+            let wire = rmcp::ErrorData::from(err);
+            assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            assert_eq!(wire.data.unwrap()["hylla_error"], "temporal");
+            assert_eq!(
+                server
+                    .storage()
+                    .artifact_mutation_epoch(&shadow)
+                    .await
+                    .unwrap(),
+                epoch
+            );
+            assert_eq!(
+                server.storage().high_water(&scope).await.unwrap(),
+                high_water
+            );
+            let nodes = nodes_at(&server, &scope, Snapshot::new(1)).await;
+            assert_eq!(nodes.len(), 2);
+            for row in nodes {
+                assert_eq!(row.axes, fixture_axes());
+                assert_eq!(row.version.version_end, None);
+            }
+            let edges = open_edges(&server, &scope).await;
+            assert_eq!(edges.len(), 1);
+            assert_eq!(edges[0].axes, fixture_axes());
+            assert_eq!(edges[0].version.version_end, None);
+        }
     }
 
     #[test]
@@ -1005,6 +1390,7 @@ mod tests {
 
         let out = server
             .run_shadow_copy(ShadowCopyParams {
+                publication_position: publication_position(1 << 42, Some(17), 37),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 shadow_branch: Some("shadow/1".into()),
@@ -1048,6 +1434,7 @@ mod tests {
             from: None,
             to: None,
             snapshot: None,
+            axes: None,
         });
         let mut edge_count = 0u64;
         while let Some(edge) = edges.next().await {
@@ -1069,10 +1456,13 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let leaf = node(&artifact, "leaf", "code.Function");
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope,
                 evict_file_paths: Vec::new(),
                 nodes: vec![leaf],
@@ -1087,6 +1477,7 @@ mod tests {
 
         let out = server
             .run_shadow_copy(ShadowCopyParams {
+                publication_position: publication_position(1 << 42, Some(17), 37),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 shadow_branch: Some("shadow/2".into()),
@@ -1110,10 +1501,13 @@ mod tests {
         edges: Vec<Edge>,
     ) -> HyllaServer {
         use crate::authority::{AuthorityBinding, ShadowSessionIdentity, VersionPin};
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: seed_scope,
                 evict_file_paths: Vec::new(),
                 nodes,
@@ -1140,6 +1534,7 @@ mod tests {
             kinds: Vec::new(),
             file_path: None,
             snapshot: None,
+            axes: None,
         });
         rows.next().await.is_none()
     }
@@ -1162,6 +1557,7 @@ mod tests {
 
         let err = server
             .run_shadow_copy(ShadowCopyParams {
+                publication_position: publication_position(1 << 42, Some(17), 37),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 shadow_branch: Some("shadow/x".into()),
@@ -1204,6 +1600,7 @@ mod tests {
 
         let err = server
             .run_shadow_copy(ShadowCopyParams {
+                publication_position: publication_position(1 << 42, Some(17), 37),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 shadow_branch: Some("victim".into()),
@@ -1247,6 +1644,7 @@ mod tests {
 
         let out = server
             .run_shadow_copy(ShadowCopyParams {
+                publication_position: publication_position(1 << 42, Some(17), 37),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 // None → default `shadow/<uuid>` — the previously-bricked shape.
@@ -1286,6 +1684,7 @@ mod tests {
 
         let out = server
             .run_shadow_copy(ShadowCopyParams {
+                publication_position: publication_position(1 << 42, Some(17), 37),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 shadow_branch: Some("shadow/explicit".into()),
@@ -1306,6 +1705,7 @@ mod tests {
 
         let out = server
             .run_shadow_copy(ShadowCopyParams {
+                publication_position: publication_position(1 << 42, Some(17), 37),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 shadow_branch: Some("victim".into()),
@@ -1335,6 +1735,7 @@ mod tests {
 
         let err = server
             .run_shadow_merge(ShadowMergeParams {
+                publication_position: publication_position(2 << 42, Some(23), 41),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 shadow_branch: "shadow/m".into(),
@@ -1517,6 +1918,7 @@ mod tests {
 
         let err = server
             .run_shadow_merge(ShadowMergeParams {
+                publication_position: publication_position(2 << 42, Some(23), 41),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 shadow_branch: "dev".into(),
@@ -1556,6 +1958,7 @@ mod tests {
 
         let out = server
             .run_shadow_merge(ShadowMergeParams {
+                publication_position: publication_position(2 << 42, Some(23), 41),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 shadow_branch: "shadow/ok".into(),
@@ -1604,6 +2007,7 @@ mod tests {
         server
             .storage()
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: shadow_scope,
                 evict_file_paths: Vec::new(),
                 nodes: vec![renamed, added],
@@ -1635,6 +2039,7 @@ mod tests {
 
         server
             .run_shadow_copy(ShadowCopyParams {
+                publication_position: publication_position(1 << 42, Some(17), 37),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 shadow_branch: Some("shadow/4".into()),
@@ -1649,6 +2054,7 @@ mod tests {
         server
             .storage()
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: shadow_scope,
                 evict_file_paths: Vec::new(),
                 nodes: vec![new_in_shadow],
@@ -1659,6 +2065,7 @@ mod tests {
 
         let out = server
             .run_shadow_merge(ShadowMergeParams {
+                publication_position: publication_position(2 << 42, Some(23), 41),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 shadow_branch: "shadow/4".into(),
@@ -1712,6 +2119,7 @@ mod tests {
 
         server
             .run_shadow_copy(ShadowCopyParams {
+                publication_position: publication_position(1 << 42, Some(17), 37),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 shadow_branch: Some("shadow/5".into()),
@@ -1727,6 +2135,7 @@ mod tests {
         server
             .storage()
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: shadow_scope,
                 evict_file_paths: Vec::new(),
                 nodes: vec![child],
@@ -1737,6 +2146,7 @@ mod tests {
 
         let out = server
             .run_shadow_merge(ShadowMergeParams {
+                publication_position: publication_position(2 << 42, Some(23), 41),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 shadow_branch: "shadow/5".into(),
@@ -1784,6 +2194,7 @@ mod tests {
             from: None,
             to: None,
             snapshot: None,
+            axes: None,
         });
         let mut edge_survived = false;
         while let Some(e) = edges.next().await {
@@ -1798,6 +2209,8 @@ mod tests {
 
     fn delete_params(artifact: &ArtifactRef, shadow_branch: &str) -> ShadowDeleteParams {
         ShadowDeleteParams {
+            publication_position: publication_position(3 << 42, Some(29), 43),
+            scope_has_git: true,
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
             shadow_branch: shadow_branch.into(),
@@ -1812,6 +2225,7 @@ mod tests {
             from: None,
             to: None,
             snapshot: None,
+            axes: None,
         });
         let mut out = Vec::new();
         while let Some(edge) = rows.next().await {
@@ -1828,6 +2242,7 @@ mod tests {
             kinds: Vec::new(),
             file_path: None,
             snapshot: Some(hylla_model::SnapshotPredicate::At(at)),
+            axes: None,
         });
         let mut out = Vec::new();
         while let Some(node) = rows.next().await {
@@ -1851,6 +2266,7 @@ mod tests {
         .await;
         server
             .run_shadow_copy(ShadowCopyParams {
+                publication_position: publication_position(1 << 42, Some(17), 37),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 shadow_branch: Some("shadow/d".into()),
@@ -1947,6 +2363,7 @@ mod tests {
 
         server
             .run_shadow_copy(ShadowCopyParams {
+                publication_position: publication_position(1 << 42, Some(17), 37),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 shadow_branch: Some("shadow/twice".into()),
@@ -1974,10 +2391,13 @@ mod tests {
         let artifact = artifact();
         let shadow = ArtifactRef::new(artifact.artifact_id.as_str(), "shadow/k").unwrap();
         let shadow_scope = Scope::Artifact(shadow.clone());
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: shadow_scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![
@@ -2171,9 +2591,11 @@ mod tests {
         b.version = SnapshotWindow::open(c1);
         let server = live_server(vec![a, b.clone()], vec![], shadow_scope.clone()).await;
         b.version = b.version.close(c3).unwrap();
+        b.axes = fixture_closed_axes();
         server
             .storage()
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: shadow_scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![b],
@@ -2212,9 +2634,11 @@ mod tests {
         gone.version = SnapshotWindow::open(c1);
         let server = live_server(vec![kept, gone.clone()], vec![], live_scope.clone()).await;
         gone.version = gone.version.close(c3).unwrap();
+        gone.axes = fixture_closed_axes();
         server
             .storage()
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: live_scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![gone],
@@ -2228,6 +2652,7 @@ mod tests {
         server
             .storage()
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: Scope::Artifact(shadow),
                 evict_file_paths: Vec::new(),
                 nodes: vec![fresh],
@@ -2238,6 +2663,7 @@ mod tests {
 
         server
             .run_shadow_merge(ShadowMergeParams {
+                publication_position: publication_position(2 << 42, Some(23), 41),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 shadow_branch: "shadow/m2".into(),
@@ -2334,10 +2760,13 @@ mod tests {
             for e in &mut edges {
                 e.version = SnapshotWindow::open(c1);
             }
-            let inner = SqliteStorage::open_in_memory().await.expect("open");
+            let inner = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("open");
             inner.ensure_schema().await.expect("ensure_schema");
             inner
                 .apply(ChangeSet {
+                    position: fixture_position(),
                     scope: Scope::Artifact(shadow),
                     evict_file_paths: Vec::new(),
                     nodes: nodes.clone(),
@@ -2366,6 +2795,7 @@ mod tests {
                 kinds: Vec::new(),
                 file_path: None,
                 snapshot: None,
+                axes: None,
             });
             let mut ids = Vec::new();
             while let Some(row) = rows.next().await {
@@ -2383,12 +2813,14 @@ mod tests {
             let c2 = Snapshot::committed(2).unwrap();
             let (server, _, _) = raced(|nodes, edges| {
                 Some(ChangeSet {
+                    position: fixture_position(),
                     scope: Scope::Artifact(shadow()),
                     evict_file_paths: Vec::new(),
                     nodes: nodes
                         .iter()
                         .map(|n| Node {
                             version: n.version.close(c2).unwrap(),
+                            axes: fixture_closed_axes(),
                             ..n.clone()
                         })
                         .collect(),
@@ -2396,6 +2828,7 @@ mod tests {
                         .iter()
                         .map(|e| Edge {
                             version: e.version.close(c2).unwrap(),
+                            axes: fixture_closed_axes(),
                             ..e.clone()
                         })
                         .collect(),
@@ -2413,6 +2846,7 @@ mod tests {
                 kinds: Vec::new(),
                 file_path: None,
                 snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::new(0))),
+                axes: None,
             });
             let mut ends = Vec::new();
             while let Some(row) = history.next().await {
@@ -2436,6 +2870,7 @@ mod tests {
         async fn a_node_added_after_the_read_refuses_the_delete_and_closes_nothing() {
             let (server, _, _) = raced(|nodes, _| {
                 Some(ChangeSet {
+                    position: fixture_position(),
                     scope: Scope::Artifact(shadow()),
                     evict_file_paths: Vec::new(),
                     nodes: vec![Node {

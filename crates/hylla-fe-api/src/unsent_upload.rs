@@ -193,7 +193,9 @@ mod tests {
     /// A git project with a card holding `shot.png`, on settings as a fresh
     /// install declares them.
     async fn scene() -> Scene {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Work)
+            .await
+            .expect("open");
         let work = WorkGraph::from_storage(std::sync::Arc::new(storage))
             .await
             .expect("schema");

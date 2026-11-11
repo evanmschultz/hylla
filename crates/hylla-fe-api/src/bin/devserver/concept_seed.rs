@@ -51,6 +51,8 @@ pub(crate) struct ConceptDecl {
 pub(crate) struct ConceptSeedDecl {
     artifact_id: String,
     branch: String,
+    /// Declared shared-corpus mint position, independent of artifact membership.
+    corpus_position: hylla_model::IngestPosition,
     /// What the seeded groups do and do not represent. Read back into the log
     /// so the caveat reaches whoever reads a run, not only whoever opens the
     /// file.
@@ -90,6 +92,7 @@ async fn resolve_member(
         kinds: member.kind.iter().map(|k| k.as_str().into()).collect(),
         file_path: Some(member.file_path.clone()),
         snapshot: None,
+        axes: None,
     });
     let mut matched = Vec::new();
     let mut seen_in_file = 0usize;
@@ -194,7 +197,15 @@ pub(crate) async fn seed_concepts(
             return Err(format!("artifact {artifact} has no published ingest position; ingest it before seeding concepts").into());
         }
     };
-    let outcomes = submit_concepts(storage, &artifact, snapshot, position, requests).await?;
+    let outcomes = submit_concepts(
+        storage,
+        &artifact,
+        snapshot,
+        position,
+        decl.corpus_position,
+        requests,
+    )
+    .await?;
     for outcome in &outcomes {
         tracing::info!(
             slug = %outcome.slug,
@@ -278,7 +289,9 @@ mod tests {
     }
 
     async fn store_with(nodes: Vec<Node>) -> SqliteStorage {
-        let storage = SqliteStorage::open_in_memory().await.expect("store");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("store");
         storage
             .configure_embedding_dim(8.try_into().expect("dim"))
             .expect("dim");

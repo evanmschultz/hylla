@@ -32,6 +32,7 @@
       "ingest": {
         "artifact_id": "bench.hylla.local/golden-minic",
         "artifact_type": "code",
+        "release_scheme": "semver_bitpack",
         "prompt_set": "default",
         "mode": "structural"
       }

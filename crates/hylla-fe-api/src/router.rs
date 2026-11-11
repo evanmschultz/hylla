@@ -48,7 +48,7 @@ use crate::{
     parse_node_id,
     work_board::{
         CardChangeError, CardDeleteError, KanbanBoardError, kanban_board, kanban_card_archive,
-        kanban_card_delete, kanban_card_move,
+        kanban_card_delete_settled, kanban_card_move,
     },
     workflow_start::{DeclaredRunError, WorkflowStartError, WorkflowStarter},
 };
@@ -1112,7 +1112,14 @@ async fn card_delete_route(
     WireJson(req): WireJson<CardDeleteRequest>,
 ) -> Result<Json<CardDeleteOutcome>, SettingsHttpError> {
     Ok(Json(
-        kanban_card_delete(&state.work, &req.card_id, &req.card_version, &req.thread).await?,
+        kanban_card_delete_settled(
+            &state.work,
+            &state.settings,
+            &req.card_id,
+            &req.card_version,
+            &req.thread,
+        )
+        .await?,
     ))
 }
 
@@ -1982,9 +1989,8 @@ impl From<WorkflowStartError> for SettingsHttpError {
                 | DeclaredRunError::Work(_)
                 | DeclaredRunError::Runtime(_)
                 | DeclaredRunError::Unaudited { .. }
-                | DeclaredRunError::FailedUnaudited { .. } => {
-                    SettingsHttpError::Internal(e.to_string())
-                }
+                | DeclaredRunError::FailedUnaudited { .. }
+                | DeclaredRunError::Unprojected(_) => SettingsHttpError::Internal(e.to_string()),
             },
         }
     }
@@ -2009,7 +2015,8 @@ impl IntoResponse for SettingsHttpError {
             SettingsHttpError::Forbidden(m) => (StatusCode::FORBIDDEN, m),
             SettingsHttpError::Settings(e) => {
                 let status = match &e {
-                    SettingsError::RelativeTrustPath { .. }
+                    SettingsError::InvalidGddSessionBase { .. }
+                    | SettingsError::RelativeTrustPath { .. }
                     // Same class as the sibling above: a caller-supplied path
                     // that cannot anchor anything. The variant carries only the
                     // path the caller itself sent.
@@ -2026,6 +2033,8 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::InvalidBoardNames { .. }
                     // A recipient-picker window of no days.
                     | SettingsError::InvalidBoardSessions { .. }
+                    // A queue declaration it could not act on.
+                    | SettingsError::InvalidBoardQueue { .. }
                     // A thresholds row with a missing field, a blank model or
                     // a score outside 0 to 1.
                     | SettingsError::InvalidConceptAnalogyPolicy { .. }
@@ -3517,7 +3526,9 @@ mod tests {
 
     async fn empty_work() -> WorkGraph {
         WorkGraph::from_storage(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("work"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Work)
+                .await
+                .expect("work"),
         ))
         .await
         .expect("work schema")
@@ -3583,7 +3594,9 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&closed, open.join("src/leads-out")).expect("link");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let state = RouterState::new(api, settings, empty_work().await)
             .await
@@ -3869,7 +3882,9 @@ mod tests {
             .await
             .expect("attach");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let app = router(RouterState::new(api, settings, work).await.expect("state"));
         let get = |id: &str| {
@@ -4020,7 +4035,9 @@ mod tests {
             .expect("seed");
         assert!(settings.attachment_limits().await.expect("read").is_none());
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings, empty_work().await)
@@ -4059,7 +4076,9 @@ mod tests {
             .await
             .expect("seed");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings.clone(), empty_work().await)
@@ -4132,7 +4151,9 @@ mod tests {
             .await
             .expect("seed");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings.clone(), empty_work().await)
@@ -4272,7 +4293,9 @@ mod tests {
             .await
             .expect("bind");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let sessions = tempfile::tempdir().expect("sessions");
         let state = RouterState::new(api, settings.clone(), empty_work().await)
@@ -4391,7 +4414,9 @@ mod tests {
             .await
             .expect("delivery");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings.clone(), empty_work().await)
@@ -4455,7 +4480,9 @@ mod tests {
         .await
         .expect("card");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings.clone(), work)
@@ -4575,7 +4602,9 @@ mod tests {
             .expect("seed");
         settings.seed_default_board_search().await.expect("seed");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings.clone(), work)
@@ -4652,7 +4681,9 @@ mod tests {
             .await
             .expect("col");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings, empty_work().await)
@@ -4687,16 +4718,22 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let open = || async {
             WorkGraph::from_storage(Arc::new(
-                SqliteStorage::open_local(dir.path().join("work.db"))
-                    .await
-                    .expect("work"),
+                SqliteStorage::open_local(
+                    dir.path().join("work.db"),
+                    hylla_model::GraphRole::Work,
+                    None,
+                )
+                .await
+                .expect("work"),
             ))
             .await
             .expect("work schema")
         };
         let work = open().await;
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings, open().await)
@@ -4792,16 +4829,22 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let open = || async {
             WorkGraph::from_storage(Arc::new(
-                SqliteStorage::open_local(dir.path().join("work.db"))
-                    .await
-                    .expect("work"),
+                SqliteStorage::open_local(
+                    dir.path().join("work.db"),
+                    hylla_model::GraphRole::Work,
+                    None,
+                )
+                .await
+                .expect("work"),
             ))
             .await
             .expect("work schema")
         };
         let work = open().await;
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings.clone(), open().await)
@@ -4931,7 +4974,9 @@ mod tests {
         .await
         .expect("child");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let remark = work
             .create(
@@ -5010,7 +5055,9 @@ mod tests {
             .await
             .expect("card");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         // The move is written as the host's person; that the author lands is
         // the work-board suite's to prove, since this router owns the graph.
@@ -5107,7 +5154,11 @@ mod tests {
         settings.seed_default_harness_profiles().await.unwrap();
         settings.vocab_column_declare("todo", 1000).await.unwrap();
         settings.vocab_column_declare("done", 1010).await.unwrap();
-        let store = Arc::new(SqliteStorage::open_in_memory().await.unwrap());
+        let store = Arc::new(
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Work)
+                .await
+                .unwrap(),
+        );
         let work = WorkGraph::from_storage(store.clone()).await.unwrap();
         let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
         let card = work
@@ -5125,7 +5176,9 @@ mod tests {
             .await
             .unwrap();
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.unwrap(),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .unwrap(),
         )));
         for column in ["todo", "done"] {
             work.create_card(
@@ -5282,7 +5335,11 @@ mod tests {
         let to = hylla_settings::shipped_board_recipients()
             .expect("shipped recipients")
             .default;
-        let store = Arc::new(SqliteStorage::open_in_memory().await.expect("work"));
+        let store = Arc::new(
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Work)
+                .await
+                .expect("work"),
+        );
         let work = WorkGraph::from_storage(store.clone())
             .await
             .expect("work schema");
@@ -5310,7 +5367,9 @@ mod tests {
         .await
         .expect("mark");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let app = router(
             RouterState::new(
@@ -5436,7 +5495,9 @@ mod tests {
             );
         }
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let state = RouterState::new(api, settings.clone(), work)
             .await
@@ -5615,7 +5676,9 @@ mod tests {
             );
         }
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let mut cascade = hylla_config::Cascade::new();
         cascade.push(
@@ -5869,7 +5932,9 @@ mod tests {
         let shot = open.join("shot.png");
         std::fs::write(&shot, b"\x89PNG\r\n\x1a\nroute").expect("png");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let folders =
             || crate::attachment_save::OpenFolders::new([open.clone()]).expect("open folders");
@@ -5881,7 +5946,11 @@ mod tests {
         );
         // Two handles on one store: the router owns its graph, the test reads
         // what the routes wrote through the other.
-        let store = Arc::new(SqliteStorage::open_in_memory().await.expect("work"));
+        let store = Arc::new(
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Work)
+                .await
+                .expect("work"),
+        );
         let work = WorkGraph::from_storage(store.clone())
             .await
             .expect("work schema");
@@ -6075,9 +6144,15 @@ mod tests {
         let root = tempfile::tempdir().expect("root");
         let open = std::fs::canonicalize(root.path()).expect("real");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
-        let store = Arc::new(SqliteStorage::open_in_memory().await.expect("work"));
+        let store = Arc::new(
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Work)
+                .await
+                .expect("work"),
+        );
         let work = WorkGraph::from_storage(store.clone())
             .await
             .expect("work schema");
@@ -6248,7 +6323,9 @@ mod tests {
             .await
             .expect("seed");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings, empty_work().await)
@@ -6330,7 +6407,9 @@ mod tests {
             .await
             .expect("seed");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings.clone(), empty_work().await)
@@ -6409,7 +6488,9 @@ mod tests {
             .await
             .expect("seed");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings, empty_work().await)
@@ -6447,7 +6528,9 @@ mod tests {
             .await
             .expect("seed");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings, empty_work().await)
@@ -6481,7 +6564,9 @@ mod tests {
             .await
             .expect("seed");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings, empty_work().await)
@@ -6664,7 +6749,9 @@ mod tests {
     /// non-empty, so an empty `[]` from an unwired route cannot pass.
     #[tokio::test]
     async fn router_serves_list_artifacts_in_process() {
-        let storage = SqliteStorage::open_in_memory().await.expect("corpus");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("corpus");
         Storage::ensure_schema(&storage).await.expect("schema");
         let artifact = ArtifactRef::new("hylla-fixture/router", "main").expect("artifact");
         storage
@@ -6715,7 +6802,9 @@ mod tests {
     #[tokio::test]
     async fn router_state_refuses_an_unseeded_settings_db() {
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         assert!(matches!(
@@ -6944,7 +7033,9 @@ mod tests {
 
         let state = RouterState {
             api: Arc::new(LiveFeApi::new(Arc::new(
-                SqliteStorage::open_in_memory().await.expect("corpus"),
+                SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                    .await
+                    .expect("corpus"),
             ))),
             settings: Arc::new(db),
             harness_ts_donor: Arc::new(donor),
@@ -7034,7 +7125,9 @@ mod tests {
 
         let state = RouterState {
             api: Arc::new(LiveFeApi::new(Arc::new(
-                SqliteStorage::open_in_memory().await.expect("corpus"),
+                SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                    .await
+                    .expect("corpus"),
             ))),
             settings: Arc::new(db),
             harness_ts_donor: Arc::new(donor),
@@ -7201,7 +7294,9 @@ mod tests {
             .await
             .expect("seed");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let state = RouterState::new(api, settings, empty_work().await)
             .await
@@ -7503,7 +7598,9 @@ mod tests {
             .await
             .expect("seed");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings, empty_work().await)
@@ -7572,7 +7669,9 @@ mod tests {
             .await
             .expect("edit");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings, empty_work().await)
@@ -7960,7 +8059,9 @@ mod tests {
         let release = Arc::new(tokio::sync::Notify::new());
         let api: Arc<dyn FeApi> = Arc::new(
             LiveFeApi::new(Arc::new(
-                SqliteStorage::open_in_memory().await.expect("corpus"),
+                SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                    .await
+                    .expect("corpus"),
             ))
             .with_prompt_profile_gate(Arc::new(ParkedGate {
                 inner: crate::api::SettingsPromptGate::new(db.clone()),
@@ -8022,7 +8123,9 @@ mod tests {
         let db = SettingsDb::open_in_memory().await.expect("open settings");
         db.seed_default_harness_profiles().await.expect("seed");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("corpus"),
         )));
         RouterState::new(api, db, empty_work().await)
             .await

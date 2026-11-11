@@ -75,6 +75,7 @@ where
             kinds: vec![kind.clone()],
             file_path: None,
             snapshot: None,
+            axes: None,
         });
         let mut paths = Vec::new();
         while let Some(row) = rows.next().await {
@@ -117,6 +118,7 @@ where
         kinds: Vec::new(),
         file_path: None,
         snapshot: None,
+        axes: None,
     });
     let mut paths = BTreeSet::new();
     while let Some(row) = rows.next().await {
@@ -334,9 +336,13 @@ mod tests {
     /// the width is configured before the schema and the runtime attached.
     async fn ingest_fixture(code_roots: usize) -> Corpus {
         let db_dir = TempDir::new().expect("db tempdir");
-        let storage = SqliteStorage::open_local(db_dir.path().join("hylla.db"))
-            .await
-            .expect("open on-disk SQLite");
+        let storage = SqliteStorage::open_local(
+            db_dir.path().join("hylla.db"),
+            hylla_model::GraphRole::Corpus,
+            None,
+        )
+        .await
+        .expect("open on-disk SQLite");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("configure embedding dimension before schema");
@@ -445,9 +451,13 @@ mod tests {
     #[tokio::test]
     async fn located_arm_recovers_the_build_surface_root_the_kind_read_misses() {
         let db_dir = TempDir::new().expect("db tempdir");
-        let storage = SqliteStorage::open_local(db_dir.path().join("hylla.db"))
-            .await
-            .expect("open on-disk SQLite");
+        let storage = SqliteStorage::open_local(
+            db_dir.path().join("hylla.db"),
+            hylla_model::GraphRole::Corpus,
+            None,
+        )
+        .await
+        .expect("open on-disk SQLite");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("configure embedding dimension before schema");
@@ -554,9 +564,13 @@ mod tests {
     /// elements in a determinate order.
     async fn vanished_fixture() -> VanishedFixture {
         let db_dir = TempDir::new().expect("db tempdir");
-        let storage = SqliteStorage::open_local(db_dir.path().join("hylla.db"))
-            .await
-            .expect("open on-disk SQLite");
+        let storage = SqliteStorage::open_local(
+            db_dir.path().join("hylla.db"),
+            hylla_model::GraphRole::Corpus,
+            None,
+        )
+        .await
+        .expect("open on-disk SQLite");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("configure embedding dimension before schema");

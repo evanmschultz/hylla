@@ -26,6 +26,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::concepts::ConceptToolError;
+use super::publication_position::PublicationPosition;
 use crate::HyllaServer;
 
 /// The coordinates of the declared body an extract prompt renders.
@@ -67,6 +68,25 @@ pub struct ConceptFeedParams {
     /// Absent: the whole feed. Present: at most `max_units` items.
     #[serde(default)]
     pub claim: Option<ConceptClaimParam>,
+}
+
+/// Verdict-ready can recover recorded edges across the whole corpus, so it
+/// requires corpus provenance even when the requested artifact has no work.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConceptVerdictReadyParams {
+    /// Artifact whose queued pairs to list.
+    pub artifact_id: String,
+    /// Artifact branch.
+    pub branch: String,
+    /// Snapshot authority pin. Omit for latest.
+    pub version_pin: Option<String>,
+    /// Optional fixed diff window.
+    pub version_range: Option<String>,
+    /// Optional feed bound; items are not leased.
+    pub claim: Option<ConceptClaimParam>,
+    /// Explicit corpus operation clocks for global verdict recovery.
+    pub corpus_position: PublicationPosition,
 }
 
 /// One item of a concept feed.
@@ -162,9 +182,11 @@ pub struct ConceptContextOutput {
 }
 
 /// Wire params for `hylla_submit_concept_verdict`.
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SubmitConceptVerdictParams {
+    /// Explicit corpus operation clocks. Never the bound artifact's clock.
+    pub corpus_position: PublicationPosition,
     /// The artifact the judge is bound to.
     pub artifact_id: String,
     /// The artifact's branch.
@@ -249,6 +271,9 @@ pub struct SplitTargetParam {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConceptRefineParams {
+    /// Explicit corpus operation clocks. Each affected artifact instead uses
+    /// its own authoritative stored published ingest position.
+    pub corpus_position: PublicationPosition,
     /// The refine.
     pub refine: RefineOpParam,
     /// Committed band `N` the refine closes and opens rows at, encoded
@@ -366,11 +391,11 @@ impl HyllaServer {
     /// Lists the analogy pairs awaiting a verdict.
     #[tool(
         name = "hylla_concept_verdict_ready",
-        description = "Lists the analogy pairs the embeddings prefilter queued that still await a verdict, where the artifact expresses either concept, highest score first. claim bounds the count; items are not leased."
+        description = "Lists the analogy pairs the embeddings prefilter queued that still await a verdict, where the artifact expresses either concept, highest score first. Requires explicit corpus_position: recovery may land recorded verdict edges across the whole corpus. claim bounds the count; items are not leased."
     )]
     async fn hylla_concept_verdict_ready_tool(
         &self,
-        Parameters(params): Parameters<ConceptFeedParams>,
+        Parameters(params): Parameters<ConceptVerdictReadyParams>,
     ) -> Result<Json<VerdictReadyOutput>, rmcp::ErrorData> {
         self.scope().check_tool("hylla_concept_verdict_ready")?;
         self.run_concept_verdict_ready(params)
@@ -568,8 +593,9 @@ impl HyllaServer {
 
     pub(crate) async fn run_concept_verdict_ready(
         &self,
-        params: ConceptFeedParams,
+        params: ConceptVerdictReadyParams,
     ) -> Result<VerdictReadyOutput, ConceptToolError> {
+        let corpus_position = params.corpus_position.resolve()?;
         let bounded = self
             .resolve_authority(
                 params.artifact_id,
@@ -585,7 +611,7 @@ impl HyllaServer {
             self.scope()
                 .check_write(CONCEPT_KIND)
                 .map_err(|e| ConceptToolError::Authority(e.into()))?;
-            land_recorded_verdicts(self.storage()).await?
+            land_recorded_verdicts(self.storage(), corpus_position).await?
         } else {
             0
         };
@@ -680,6 +706,7 @@ impl HyllaServer {
         &self,
         params: SubmitConceptVerdictParams,
     ) -> Result<SubmitConceptVerdictOutput, ConceptToolError> {
+        let corpus_position = params.corpus_position.resolve()?;
         // A `Wm` write funnels the same authority gate every read does, so a
         // judge bound to one artifact cannot write a verdict for another's pair.
         let bounded = self
@@ -730,6 +757,7 @@ impl HyllaServer {
             &verdict,
             judge_threshold,
             &provenance,
+            corpus_position,
         )
         .await?;
         let (decision, reason) = match recorded.decision {
@@ -769,7 +797,47 @@ impl HyllaServer {
         if matches!(op, RefineOp::Split { .. } | RefineOp::Repoint { .. }) {
             self.content_embedding()?;
         }
-        let outcome = refine_concepts(self.storage(), &op, at).await?;
+        let corpus_position = params.corpus_position.resolve()?;
+        // Resolve only scopes the operation can rewrite. A member can occur in
+        // several artifact scopes; lowering opens its replacement in each one.
+        use futures::TryStreamExt as _;
+        let memberships: Vec<hylla_model::Edge> = self
+            .storage()
+            .edges(hylla_model::EdgeQuery {
+                kinds: vec!["expresses".into()],
+                ..Default::default()
+            })
+            .try_collect()
+            .await?;
+        let members: std::collections::BTreeSet<_> = match &op {
+            RefineOp::Merge { from, .. } => memberships
+                .iter()
+                .filter(|edge| edge.to == *from.as_node_id())
+                .map(|edge| edge.from.clone())
+                .collect(),
+            RefineOp::Split { targets, .. } => {
+                targets.iter().map(|(member, _)| member.clone()).collect()
+            }
+            RefineOp::Repoint { member_id, .. } => [member_id.clone()].into_iter().collect(),
+            RefineOp::Prune { .. } => Default::default(),
+        };
+        let mut positions =
+            std::collections::BTreeMap::from([((String::new(), String::new()), corpus_position)]);
+        for edge in memberships
+            .iter()
+            .filter(|edge| members.contains(&edge.from))
+        {
+            if let Scope::Artifact(artifact) = &edge.scope {
+                let key = (
+                    artifact.artifact_id.to_string(),
+                    artifact.branch.to_string(),
+                );
+                if !positions.contains_key(&key) {
+                    positions.insert(key, self.concept_artifact_position(artifact).await?);
+                }
+            }
+        }
+        let outcome = refine_concepts(self.storage(), &op, at, &positions).await?;
         // A pair joins senses no artifact expresses both of. A live sense that
         // LOST members may now be disjoint from senses it overlapped before,
         // and nothing else would ever queue those pairs. A sense that only
@@ -780,7 +848,7 @@ impl HyllaServer {
             RefineOp::Merge { .. } | RefineOp::Prune { .. } => Vec::new(),
         };
         let prefilter = self
-            .queue_analogy_candidates("hylla_concept_refine".to_owned(), &shrunk)
+            .queue_analogy_candidates("hylla_concept_refine".to_owned(), &shrunk, corpus_position)
             .await
             .map_err(|source| ConceptToolError::RefineRequeueFailed {
                 source: Box::new(source),
@@ -821,6 +889,9 @@ mod tests {
     use super::super::concepts::{
         ConceptRequestParam, SenseSelectionParam, SubmitConceptsOutput, SubmitConceptsParams,
     };
+    use super::super::concepts::{
+        artifact_position_fixture, corpus_position_fixture, publish_concept_artifact_fixture,
+    };
     use super::*;
     use crate::ScopeBinding;
 
@@ -829,6 +900,69 @@ mod tests {
     /// A second judging model whose declared threshold is stricter.
     const STRICT_MODEL: &str = "strict-model";
 
+    #[test]
+    fn concept_write_wire_requires_each_corpus_coordinate() {
+        fn check<T: serde::de::DeserializeOwned>(mut request: serde_json::Value) {
+            let position = serde_json::json!({
+                "release_value": 1, "release_scheme": "release_draft",
+                "draft": true, "git_ordinal": null, "ingest_count": 1
+            });
+            serde_json::from_value::<PublicationPosition>(position.clone())
+                .expect("wire coordinates")
+                .resolve()
+                .expect("valid corpus release/draft coordinates");
+            request["corpus_position"] = position.clone();
+            assert!(
+                serde_json::from_value::<T>(request.clone()).is_ok(),
+                "accepted control: {request}"
+            );
+            let mut absent = request.clone();
+            absent.as_object_mut().unwrap().remove("corpus_position");
+            assert!(serde_json::from_value::<T>(absent).is_err());
+            for field in [
+                "release_value",
+                "release_scheme",
+                "draft",
+                "git_ordinal",
+                "ingest_count",
+            ] {
+                let mut missing = request.clone();
+                missing["corpus_position"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(field);
+                assert!(
+                    serde_json::from_value::<T>(missing).is_err(),
+                    "missing {field}"
+                );
+            }
+        }
+        check::<SubmitConceptsParams>(serde_json::json!({
+            "artifact_id": "example/code", "branch": "main", "edge_version": 1,
+            "concepts": []
+        }));
+        check::<super::super::concepts::ConceptExtractMarkDoneParams>(serde_json::json!({
+            "artifact_id": "example/code", "branch": "main"
+        }));
+        check::<super::super::concepts::LinkCorpusParams>(serde_json::json!({
+            "concepts": [], "embed_provider": "embed", "embed_model": "embed-model",
+            "judge_provider": "judge", "judge_model": "judge-model", "judge_algo_id": "judge",
+            "judge_prompt": {"group": "example", "node_type": "concept", "action": "judge"},
+            "embed_algo_id": "embed", "run_id": "operation"
+        }));
+        check::<ConceptVerdictReadyParams>(serde_json::json!({
+            "artifact_id": "example/code", "branch": "main"
+        }));
+        check::<SubmitConceptVerdictParams>(serde_json::json!({
+            "artifact_id": "example/code", "branch": "main", "node_id": "pair",
+            "spawn_agent_type": "judge", "spawn_model": "judge-model",
+            "analogous": true, "confidence": 0.8, "rationale": "grounded"
+        }));
+        check::<ConceptRefineParams>(serde_json::json!({
+            "refine": {"op": "prune", "sense_id": "sense"}, "at_band": 2
+        }));
+    }
+
     fn verdict_params(
         a: &ArtifactRef,
         pair: &str,
@@ -836,6 +970,7 @@ mod tests {
         confidence: f64,
     ) -> SubmitConceptVerdictParams {
         SubmitConceptVerdictParams {
+            corpus_position: corpus_position_fixture(),
             artifact_id: a.artifact_id.to_string(),
             branch: a.branch.to_string(),
             node_id: pair.to_owned(),
@@ -870,6 +1005,7 @@ mod tests {
                 split_label: None,
                 structural_only: false,
             },
+            axes: hylla_model::AxisWindows::open(artifact_position_fixture()).unwrap(),
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: Some(Enrichment {
                 algo_provenance: "summarize@0.1.0".into(),
@@ -895,14 +1031,18 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             span: None,
+            axes: hylla_model::AxisWindows::open(artifact_position_fixture()).unwrap(),
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         }
     }
 
     /// One summarized file holding one summarized function.
     async fn seed_file(storage: &SqliteStorage, a: &ArtifactRef) {
-        storage
-            .apply(ChangeSet {
+        publish_concept_artifact_fixture(
+            storage,
+            a,
+            ChangeSet {
+                position: artifact_position_fixture(),
                 scope: Scope::Artifact(a.clone()),
                 evict_file_paths: Vec::new(),
                 nodes: vec![
@@ -910,9 +1050,9 @@ mod tests {
                     node(a, "lib.rs/f", "code.Function"),
                 ],
                 edges: vec![contains(a, "lib.rs", "lib.rs/f")],
-            })
-            .await
-            .expect("seed");
+            },
+        )
+        .await;
     }
 
     async fn settings(policy: bool) -> hylla_settings::SettingsDb {
@@ -946,7 +1086,9 @@ mod tests {
     ) -> (HyllaServer, ArtifactRef, ArtifactRef) {
         let code = artifact("github.com/me/code");
         let paper = artifact("github.com/me/paper");
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         seed_file(&storage, &code).await;
         seed_file(&storage, &paper).await;
@@ -967,6 +1109,7 @@ mod tests {
         node_ids: Vec<String>,
     ) -> SubmitConceptsParams {
         SubmitConceptsParams {
+            corpus_position: corpus_position_fixture(),
             artifact_id: a.artifact_id.to_string(),
             branch: a.branch.to_string(),
             edge_version: 1,
@@ -992,6 +1135,18 @@ mod tests {
                 max_units,
                 release: Vec::new(),
             }),
+        }
+    }
+
+    fn verdict_feed(a: &ArtifactRef, claim: Option<u32>) -> ConceptVerdictReadyParams {
+        let feed = feed(a, claim);
+        ConceptVerdictReadyParams {
+            artifact_id: feed.artifact_id,
+            branch: feed.branch,
+            version_pin: feed.version_pin,
+            version_range: feed.version_range,
+            claim: feed.claim,
+            corpus_position: corpus_position_fixture(),
         }
     }
 
@@ -1074,7 +1229,7 @@ mod tests {
         assert_eq!(corpus_edges(&server, "analogy-candidate").await.len(), 1);
 
         let ready = server
-            .run_concept_verdict_ready(feed(&code, Some(5)))
+            .run_concept_verdict_ready(verdict_feed(&code, Some(5)))
             .await
             .unwrap();
         assert_eq!(ready.totals.pending, 1);
@@ -1107,7 +1262,7 @@ mod tests {
         );
 
         let after = server
-            .run_concept_verdict_ready(feed(&code, None))
+            .run_concept_verdict_ready(verdict_feed(&code, None))
             .await
             .unwrap();
         assert!(after.units.is_empty());
@@ -1135,7 +1290,7 @@ mod tests {
                 .unwrap();
             let pair = items(
                 &server
-                    .run_concept_verdict_ready(feed(&code, None))
+                    .run_concept_verdict_ready(verdict_feed(&code, None))
                     .await
                     .unwrap()
                     .units,
@@ -1144,7 +1299,7 @@ mod tests {
 
             let mut blank = verdict_params(&code, &pair, " ", 0.8);
             let err = server
-                .run_submit_concept_verdict(blank.clone())
+                .run_submit_concept_verdict(verdict_params(&code, &pair, " ", 0.8))
                 .await
                 .expect_err("blank model");
             assert_eq!(
@@ -1311,7 +1466,7 @@ mod tests {
             .unwrap();
         let pair = items(
             &server
-                .run_concept_verdict_ready(feed(&code, None))
+                .run_concept_verdict_ready(verdict_feed(&code, None))
                 .await
                 .unwrap()
                 .units,
@@ -1342,7 +1497,9 @@ mod tests {
 
         // A second queued pair, judged by a spawn bound to a third artifact.
         let other = artifact("github.com/me/other");
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         for a in [&code, &paper, &other] {
             seed_file(&storage, a).await;
@@ -1360,7 +1517,7 @@ mod tests {
             .unwrap();
         let pair = items(
             &unbound
-                .run_concept_verdict_ready(feed(&code, None))
+                .run_concept_verdict_ready(verdict_feed(&code, None))
                 .await
                 .unwrap()
                 .units,
@@ -1442,6 +1599,7 @@ mod tests {
 
         let out = server
             .run_concept_refine(ConceptRefineParams {
+                corpus_position: corpus_position_fixture(),
                 refine: RefineOpParam::Repoint {
                     member_id: id(&paper, "lib.rs").to_string(),
                     from: halving,
@@ -1487,6 +1645,7 @@ mod tests {
             .remove(0)
             .sense_id;
         let params = || ConceptRefineParams {
+            corpus_position: corpus_position_fixture(),
             refine: RefineOpParam::Merge {
                 from: a.clone(),
                 to: b.clone(),

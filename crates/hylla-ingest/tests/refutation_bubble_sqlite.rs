@@ -113,7 +113,9 @@ fn contains_edge(from: &str, to: &str) -> Edge {
 /// - `citer` ──cites──▶ `refuted`                → CLEAN (undeclared verb)
 /// - `stranger`                                  → CLEAN (unconnected)
 async fn seed() -> SqliteStorage {
-    let store = SqliteStorage::open_in_memory().await.expect("open");
+    let store = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+        .await
+        .expect("open");
     store.ensure_schema().await.expect("ensure_schema");
 
     let nodes = [

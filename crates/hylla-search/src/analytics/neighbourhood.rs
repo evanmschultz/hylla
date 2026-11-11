@@ -218,6 +218,7 @@ async fn followable(
             from: Some(node.clone()),
             to: None,
             snapshot: Some(at),
+            axes: None,
         });
         while let Some(edge) = edges.next().await {
             let edge = edge?;
@@ -232,6 +233,7 @@ async fn followable(
             from: None,
             to: Some(node.clone()),
             snapshot: Some(at),
+            axes: None,
         });
         while let Some(edge) = edges.next().await {
             let edge = edge?;
@@ -347,7 +349,9 @@ mod tests {
     }
 
     async fn store(nodes: Vec<Node>, edges: Vec<Edge>) -> SqliteStorage {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {

@@ -17,14 +17,18 @@ use hylla_test_support::fixtures::make_located_node;
 use tempfile::TempDir;
 
 async fn store() -> SqliteStorage {
-    let storage = SqliteStorage::open_in_memory().await.expect("open");
+    let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+        .await
+        .expect("open");
     storage.ensure_schema().await.expect("ensure_schema");
     storage
 }
 
 /// Store matching the shared fixture declaration's vector width.
 async fn embedding_store() -> SqliteStorage {
-    let storage = SqliteStorage::open_in_memory().await.expect("open");
+    let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+        .await
+        .expect("open");
     storage
         .configure_embedding_dim(testing::dimension())
         .expect("configure embedding dimension before schema");
@@ -715,9 +719,13 @@ async fn every_ingested_node_window_is_dated_through_its_snapshots() {
     use hylla_model::{NodeQuery, Scope};
 
     let db_dir = TempDir::new().expect("tempdir");
-    let storage = SqliteStorage::open_local(db_dir.path().join("hylla.db"))
-        .await
-        .expect("open");
+    let storage = SqliteStorage::open_local(
+        db_dir.path().join("hylla.db"),
+        hylla_model::GraphRole::Corpus,
+        None,
+    )
+    .await
+    .expect("open");
     storage
         .configure_embedding_dim(testing::dimension())
         .expect("configure embedding dimension before schema");
@@ -931,7 +939,10 @@ async fn non_committed_ingest_rejects_above_reconcile() {
     );
     Storage::advance_working_set(
         &storage,
-        vec![WorkingSetOp::Open(WorkingOpen { node: residue })],
+        vec![WorkingSetOp::Open(WorkingOpen {
+            position: hylla_test_support::fixtures::fixture_position(),
+            node: residue,
+        })],
     )
     .await
     .expect("seed open working residue");
@@ -1036,7 +1047,9 @@ async fn polluted_meta_latest_version_is_typed_reject() {
 async fn reingest_refuses_and_the_open_edit_session_survives_on_disk() {
     let db_dir = TempDir::new().expect("tempdir");
     let db_path = db_dir.path().join("hylla.db");
-    let storage = SqliteStorage::open_local(&db_path).await.expect("open");
+    let storage = SqliteStorage::open_local(&db_path, hylla_model::GraphRole::Corpus, None)
+        .await
+        .expect("open");
     storage
         .configure_embedding_dim(testing::dimension())
         .expect("configure embedding dimension before schema");
@@ -1062,7 +1075,10 @@ async fn reingest_refuses_and_the_open_edit_session_survives_on_disk() {
     );
     Storage::advance_working_set(
         &storage,
-        vec![WorkingSetOp::Open(WorkingOpen { node: edited })],
+        vec![WorkingSetOp::Open(WorkingOpen {
+            position: hylla_test_support::fixtures::fixture_position(),
+            node: edited,
+        })],
     )
     .await
     .expect("open an edit session");
@@ -1086,7 +1102,7 @@ async fn reingest_refuses_and_the_open_edit_session_survives_on_disk() {
     // Read the rows back from a fresh connection to the same file: the session
     // is still on disk, unswept.
     drop(storage);
-    let reopened = SqliteStorage::open_local(&db_path)
+    let reopened = SqliteStorage::open_local(&db_path, hylla_model::GraphRole::Corpus, None)
         .await
         .expect("reopen the same file");
     let after = Storage::working_band_state(&reopened, &artifact)

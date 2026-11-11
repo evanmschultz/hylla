@@ -154,7 +154,9 @@ mod tests {
     #[tokio::test]
     async fn a_working_row_is_present_at_a_working_pin_absent_at_a_committed_pin_and_a_legacy_raw_row_is_kept()
      {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
 
         let artifact = ArtifactRef::new("github.com/hylla-io/endpoint-fixture", "main").unwrap();
@@ -173,6 +175,7 @@ mod tests {
                 split_label: None,
                 structural_only: false,
             },
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(Snapshot::new(7)),
             enrichment: None,
         };
@@ -190,12 +193,14 @@ mod tests {
                 split_label: None,
                 structural_only: false,
             },
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(Snapshot::working(1, 1).unwrap()),
             enrichment: None,
         };
 
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![legacy.clone()],
@@ -204,7 +209,10 @@ mod tests {
             .await
             .expect("legacy apply");
         storage
-            .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node: wip.clone() })])
+            .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen {
+                position: hylla_test_support::fixtures::fixture_position(),
+                node: wip.clone(),
+            })])
             .await
             .expect("working open");
 

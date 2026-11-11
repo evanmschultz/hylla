@@ -87,12 +87,19 @@ async fn fixture_on_declaration(
             ..Default::default()
         },
         version: hylla_model::SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+        axes: hylla_model::WorkEditPosition::windows(hylla_model::SnapshotWindow::open(
+            Snapshot::committed(1).unwrap(),
+        ))
+        .unwrap(),
         enrichment: None,
     };
-    hylla_storage::Storage::apply(
+    hylla_storage::Storage::apply_work_edit(
         &store,
         hylla_model::ChangeSet {
             scope: hylla_model::Scope::Artifact(scope),
+            position: hylla_model::WorkEditPosition {
+                edit: Snapshot::committed(1).unwrap(),
+            },
             nodes: vec![node.clone()],
             edges: vec![],
             evict_file_paths: vec![],

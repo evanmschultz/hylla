@@ -111,9 +111,15 @@ async fn comment_on_card_survives_reopen_and_never_reaches_a_corpus_search() {
         work_hits.items
     );
 
-    let corpus = SqliteStorage::open_local(dirs.corpus_db.path.as_std_path())
-        .await
-        .expect("open corpus db");
+    let corpus = SqliteStorage::open_local(
+        dirs.corpus_db.path.as_std_path(),
+        hylla_model::GraphRole::Corpus,
+        Some(hylla_storage_sqlite::WriteContention::from(
+            hylla_settings::declared_lock_policy(&cascade).expect("storage policy"),
+        )),
+    )
+    .await
+    .expect("open corpus db");
     Storage::ensure_schema(&corpus)
         .await
         .expect("corpus schema");

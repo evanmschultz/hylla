@@ -1147,7 +1147,9 @@ version = "2.0.0"
         );
 
         // Fold ships in ONE atomic apply.
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
             .apply(ChangeSet {
@@ -1285,7 +1287,9 @@ version = "2.0.1"
 
         // The whole batch applies CLEAN through real SQLite — the reject that
         // broke self-ingest never fires.
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
             .apply(ChangeSet {

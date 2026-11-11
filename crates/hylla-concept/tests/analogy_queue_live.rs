@@ -134,6 +134,7 @@ async fn sense(
         artifact,
         Snapshot::committed(1).unwrap(),
         positions::initial(),
+        positions::corpus(),
         vec![SelectedSubmitConceptRequest {
             name: SmolStr::from(name),
             summary: SmolStr::from(summary),
@@ -219,7 +220,9 @@ async fn real_embeddings_queue_the_analogous_pair_and_a_real_judge_accepts_it() 
         .expect("the analogy-judge body ships");
 
     for run in 1..=2 {
-        let store = SqliteStorage::open_in_memory().await.expect("open");
+        let store = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         store.ensure_schema().await.expect("schema");
         let (search, bisect, _trade) = queued_by_real_embeddings(&store, &key).await;
         let pair = AnalogyPairId::new(search, bisect).unwrap();

@@ -27,7 +27,9 @@ fn artifact() -> ArtifactRef {
 }
 
 async fn fresh() -> (SqliteStorage, ArtifactRef) {
-    let store = SqliteStorage::open_in_memory().await.expect("open");
+    let store = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+        .await
+        .expect("open");
     store.ensure_schema().await.expect("schema");
     (store, artifact())
 }
@@ -159,8 +161,12 @@ async fn promote_restamps_open_working_edge_and_deletes_closed_residue() {
     // Open both edges in one working fold.
     store
         .advance_working_set(vec![
-            WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge: keep.clone() }),
             WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                position: hylla_test_support::fixtures::fixture_position(),
+                edge: keep.clone(),
+            }),
+            WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                position: hylla_test_support::fixtures::fixture_position(),
                 edge: ghost.clone(),
             }),
         ])
@@ -188,6 +194,7 @@ async fn promote_restamps_open_working_edge_and_deletes_closed_residue() {
             version: None,
             label: None,
             git_hash: None,
+            source_git_hash: None,
         })
         .await
         .expect("promote");
@@ -251,6 +258,7 @@ async fn promote_folds_node_and_edge_restamp_counts() {
     // A fresh working edge in the same band.
     store
         .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            position: hylla_test_support::fixtures::fixture_position(),
             edge: edge_at(&a, "n", "dep", Snapshot::working(2, 1).unwrap().value()),
         })])
         .await
@@ -264,6 +272,7 @@ async fn promote_folds_node_and_edge_restamp_counts() {
             version: None,
             label: None,
             git_hash: None,
+            source_git_hash: None,
         })
         .await
         .expect("promote");
@@ -285,6 +294,7 @@ async fn reconcile_sweeps_stranded_working_edge() {
     seed_committed_head(&store, &a, 2).await;
     store
         .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            position: hylla_test_support::fixtures::fixture_position(),
             edge: edge_at(&a, "src", "dep", Snapshot::working(2, 1).unwrap().value()),
         })])
         .await
@@ -333,6 +343,7 @@ async fn reconcile_edge_band_swept_and_not_false_flagged_ahead_of_stale_floor() 
     seed_committed_head(&store, &a, 3).await;
     store
         .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            position: hylla_test_support::fixtures::fixture_position(),
             edge: edge_at(&a, "src", "dep", Snapshot::working(3, 1).unwrap().value()),
         })])
         .await
@@ -388,6 +399,7 @@ async fn abandon_discards_working_nodes_and_edges_and_restores_head() {
         .expect("first edit");
     store
         .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            position: hylla_test_support::fixtures::fixture_position(),
             edge: edge_at(&a, "keep", "dep", Snapshot::working(2, 1).unwrap().value()),
         })])
         .await
@@ -426,6 +438,7 @@ async fn committed_as_of_excludes_working_edge_but_head_keeps_it() {
     let w = Snapshot::working(1, 1).unwrap();
     store
         .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            position: hylla_test_support::fixtures::fixture_position(),
             edge: edge_at(&a, "src", "dep", w.value()),
         })])
         .await
@@ -532,6 +545,7 @@ async fn clean_promote_then_abandon_resurrects_nothing() {
         .expect("first edit");
     store
         .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            position: hylla_test_support::fixtures::fixture_position(),
             edge: edge_at(&a, "n", "dep", Snapshot::working(2, 1).unwrap().value()),
         })])
         .await
@@ -545,6 +559,7 @@ async fn clean_promote_then_abandon_resurrects_nothing() {
             version: None,
             label: None,
             git_hash: None,
+            source_git_hash: None,
         })
         .await
         .expect("promote");

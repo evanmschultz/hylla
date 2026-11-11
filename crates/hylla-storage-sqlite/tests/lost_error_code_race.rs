@@ -79,7 +79,13 @@ fn declared_contention() -> WriteContention {
 }
 
 async fn racing_handle(path: &std::path::Path) -> SqliteStorage {
-    let storage = SqliteStorage::open_local(path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(
+        path,
+        hylla_model::GraphRole::Corpus,
+        Some(declared_contention()),
+    )
+    .await
+    .expect("open_local");
     storage
         .configure_write_contention(declared_contention())
         .await

@@ -121,7 +121,14 @@ use crate::db::{Connection, Query, Transaction, TransactionBehavior, Value};
 use crate::{SealDriverError, SettingsError, retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = BOARD_COMMENT_TIMEOUT_STEP;
+pub const SCHEMA_VERSION: i64 = GDD_SESSION_BASE_STEP;
+
+/// Exact committed GDD bases cannot be recovered from a working band number.
+/// Nullable with no default: existing owners retain an explicitly missing base.
+pub(crate) const GDD_SESSION_BASE_STEP: i64 = BOARD_COMMENT_TIMEOUT_STEP + 1;
+
+const DDL_V66_GDD_SESSION_BASE: &str = "ALTER TABLE gdd_sessions ADD COLUMN base_snapshot INTEGER
+    CHECK (base_snapshot IS NULL OR (typeof(base_snapshot) = 'integer' AND base_snapshot >= 0));";
 
 /// Existing board sync declarations need an editable comment confirmation wait.
 pub(crate) const BOARD_COMMENT_TIMEOUT_STEP: i64 = BOARD_SEARCH_DEADLINE_STEP + 1;
@@ -2992,6 +2999,13 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
                 .seal()?;
             }
         }
+        from if from == GDD_SESSION_BASE_STEP - 1 => {
+            if table_exists(tx, "gdd_sessions")?
+                && !column_exists(tx, "gdd_sessions", "base_snapshot")?
+            {
+                tx.execute_batch(DDL_V66_GDD_SESSION_BASE).seal()?;
+            }
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -3000,6 +3014,142 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod gdd_base_migration_tests {
+    use super::*;
+    use crate::{GddSession, SessionAdopt, SessionBind, SettingsDb};
+    use hylla_model::Snapshot;
+
+    #[tokio::test]
+    async fn v65_file_keeps_legacy_base_missing_and_reopens_without_backfill() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        // Build the actual preceding schema, not a current schema with a rewound
+        // stamp. This fixture must lack the new column before opening it.
+        let conn = Connection::open(path.as_std_path())
+            .await
+            .expect("open fixture");
+        conn.with_conn(|conn| {
+            enable_foreign_keys(conn)?;
+            for from in 0..GDD_SESSION_BASE_STEP - 1 {
+                let tx = begin_migration_tx(conn)?;
+                apply_step_on(&tx, from, true)?;
+                tx.execute_batch(&stamp_sql(from + 1)).seal()?;
+                commit_migration_tx(tx)?;
+            }
+            assert_eq!(user_version(conn)?, 65);
+            assert!(!column_exists(conn, "gdd_sessions", "base_snapshot")?);
+            conn.execute_batch(
+                "INSERT INTO gdd_sessions
+                 (artifact_id, branch, band, session_id, shadow_id, bound_at, generation)
+                 VALUES ('old', 'main', 0, 'owner', NULL, 'original-stamp', 123),
+                        ('unbound', 'main', 0, NULL, NULL, 'unbound-stamp', 124);",
+            )
+            .seal()?;
+            Ok::<(), SettingsError>(())
+        })
+        .await
+        .expect("create v65 fixture");
+        drop(conn);
+
+        let legacy = GddSession {
+            session_id: Some("owner".into()),
+            shadow_id: None,
+            generation: 123,
+            base: None,
+        };
+        let unbound = GddSession {
+            session_id: None,
+            shadow_id: None,
+            generation: 124,
+            base: None,
+        };
+        let db = SettingsDb::open(&path).await.expect("migrate v65");
+        db.conn()
+            .with_conn(|conn| {
+                assert_eq!(user_version(conn)?, 66);
+                assert!(column_exists(conn, "gdd_sessions", "base_snapshot")?);
+                let stamp: String = conn
+                    .query_row(
+                        "SELECT bound_at FROM gdd_sessions WHERE artifact_id = 'old'",
+                        (),
+                        |row| row.get(0),
+                    )
+                    .seal()?;
+                assert_eq!(stamp, "original-stamp");
+                Ok::<(), SettingsError>(())
+            })
+            .await
+            .expect("inspect migrated file");
+        assert_eq!(
+            db.gdd_session_get("old", "main", 0).await.expect("read"),
+            Some(legacy.clone())
+        );
+        assert_eq!(
+            db.gdd_session_bind_or_check("old", "main", 0, Some("owner"), None, Snapshot::new(7))
+                .await
+                .expect("missing base refusal"),
+            SessionBind::MissingBase
+        );
+        assert_eq!(
+            db.gdd_session_bind_or_check("unbound", "main", 0, None, None, Snapshot::new(7))
+                .await
+                .expect("unbound missing base refusal"),
+            SessionBind::MissingBase
+        );
+        assert_eq!(
+            db.gdd_session_adopt("old", "main", 0, 123, Some("resume"), None)
+                .await
+                .expect("adoption refusal"),
+            SessionAdopt::MissingBase
+        );
+        assert_eq!(
+            db.gdd_session_get("old", "main", 0)
+                .await
+                .expect("unchanged"),
+            Some(legacy.clone())
+        );
+        assert_eq!(
+            db.gdd_session_get("unbound", "main", 0)
+                .await
+                .expect("unchanged"),
+            Some(unbound.clone())
+        );
+        assert!(matches!(
+            db.gdd_session_bind_or_check("new", "main", 0, None, None, Snapshot::new(7))
+                .await
+                .expect("new control"),
+            SessionBind::Bound {
+                base: Snapshot(7),
+                ..
+            }
+        ));
+        drop(db);
+        let db = SettingsDb::open(&path).await.expect("reopen migrated file");
+        assert_eq!(
+            db.gdd_session_get("old", "main", 0)
+                .await
+                .expect("legacy read"),
+            Some(legacy)
+        );
+        assert_eq!(
+            db.gdd_session_get("unbound", "main", 0)
+                .await
+                .expect("unbound read"),
+            Some(unbound)
+        );
+        assert_eq!(
+            db.gdd_session_get("new", "main", 0)
+                .await
+                .expect("new read")
+                .expect("owner")
+                .base,
+            Some(Snapshot::new(7))
+        );
+    }
 }
 
 /// Legacy fixtures must omit command tables as well as their version stamp.
@@ -6854,7 +7004,7 @@ mod tests {
             .await
             .expect("version");
         let version: String = rows.next().expect("row").get(0).expect("text");
-        assert_eq!(version, "3.53.2");
+        assert_eq!(version, "3.54.1");
         // Only the replaced engine defines this function.
         assert_eq!(
             code(conn.query("SELECT libsql_version()", ()).await),
@@ -7194,7 +7344,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, BOARD_COMMENT_TIMEOUT_STEP);
+        assert_eq!(SCHEMA_VERSION, GDD_SESSION_BASE_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await

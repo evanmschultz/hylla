@@ -154,9 +154,13 @@ impl Ingested {
 /// Ingests `root` (spelled exactly as given) into a fresh on-disk store.
 async fn ingest(root: &Utf8Path) -> Ingested {
     let work = TempDir::new().expect("store tempdir");
-    let storage = SqliteStorage::open_local(work.path().join("corpus.db"))
-        .await
-        .expect("open corpus file");
+    let storage = SqliteStorage::open_local(
+        work.path().join("corpus.db"),
+        hylla_model::GraphRole::Corpus,
+        None,
+    )
+    .await
+    .expect("open corpus file");
     storage
         .configure_embedding_dim(testing::dimension())
         .expect("configure embedding dimension");

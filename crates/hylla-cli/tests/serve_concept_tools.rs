@@ -17,7 +17,8 @@ use std::path::Path;
 use std::process::Stdio;
 
 use hylla_model::{
-    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder, Scope,
+    ArtifactRef, AxisWindows, ChangeSet, ConfidenceTier, Edge, EdgeFamily, IngestCount,
+    IngestPosition, Node, NodeCore, NodeIdBuilder, ReleaseAxisScheme, ReleasePosition, Scope,
     Snapshot, SnapshotWindow,
 };
 use serde_json::{Value, json};
@@ -41,6 +42,106 @@ fn artifact_scope() -> Scope {
     Scope::Artifact(artifact())
 }
 
+fn artifact_position(band: i64) -> IngestPosition {
+    IngestPosition {
+        release: ReleasePosition {
+            scheme: ReleaseAxisScheme::SemverBitpack,
+            value: 0,
+            draft: true,
+        },
+        git: None,
+        snapshot: IngestCount::try_from(band).expect("artifact ingest count"),
+    }
+}
+
+fn corpus_position() -> IngestPosition {
+    IngestPosition {
+        release: ReleasePosition::release_draft(0, 1).expect("corpus draft"),
+        git: None,
+        snapshot: IngestCount::try_from(7).expect("corpus ingest count"),
+    }
+}
+
+fn corpus_position_wire() -> Value {
+    let position = corpus_position();
+    json!({
+        "release_value": position.release.value,
+        "release_scheme": position.release.scheme,
+        "draft": position.release.draft,
+        "git_ordinal": position.git,
+        "ingest_count": position.snapshot.value(),
+    })
+}
+
+/// Publish real gitless ingest provenance before the wire tools use artifact positions.
+async fn publish_members(
+    storage: &hylla_storage_sqlite::SqliteStorage,
+    band: i64,
+    nodes: Vec<Node>,
+    edges: Vec<Edge>,
+) {
+    use hylla_storage::{
+        INGEST_RECEIPT_PAYLOAD_VERSION, IngestCandidateApply, IngestDigest, IngestFinalize,
+        IngestGit, IngestPositionRequest,
+    };
+
+    let position_request = IngestPositionRequest {
+        scheme: ReleaseAxisScheme::SemverBitpack,
+        release: None,
+        git: IngestGit::Gitless,
+    };
+    let resolved = storage
+        .ingest_producer_state(&artifact())
+        .await
+        .expect("read published producer state")
+        .resolve(&position_request)
+        .expect("resolve next ingest position");
+    assert_eq!(resolved.position, artifact_position(band));
+    let request_digest = IngestDigest::new(format!("{band:064x}")).expect("request digest");
+    let candidate = committed(band);
+    let expected_mutation_epoch = storage
+        .artifact_mutation_epoch(&artifact())
+        .await
+        .expect("read artifact mutation epoch");
+    storage
+        .apply_ingest_candidate(IngestCandidateApply {
+            position_request,
+            artifact: artifact(),
+            expected_base: (band > 1).then(|| committed(band - 1)),
+            expected_mutation_epoch,
+            candidate,
+            publication_mapping: None,
+            request_digest: request_digest.clone(),
+            write_digest: IngestDigest::new("b".repeat(64)).expect("write digest"),
+            changes: ChangeSet {
+                scope: artifact_scope(),
+                position: resolved.position,
+                evict_file_paths: Vec::new(),
+                nodes,
+                edges,
+            },
+            retained_summary_invalidations: Vec::new(),
+            embeddings: Vec::new(),
+            payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
+            receipt_seed: vec![1],
+        })
+        .await
+        .expect("apply artifact ingest candidate");
+    storage
+        .finalize_ingest_candidate(IngestFinalize {
+            artifact: artifact(),
+            candidate,
+            publication_mapping: None,
+            request_digest,
+            payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
+            result_receipt: vec![2],
+            split_label: None,
+            structural_only: true,
+        })
+        .await
+        .expect("publish artifact ingest");
+}
+
 /// A code node inside the fixture artifact, live from `band`.
 fn member_node(segment: &str, window: SnapshotWindow) -> Node {
     Node {
@@ -58,6 +159,8 @@ fn member_node(segment: &str, window: SnapshotWindow) -> Node {
             structural_only: false,
         },
         version: window,
+        axes: AxisWindows::open(artifact_position(window.version_start.band()))
+            .expect("member axes"),
         enrichment: None,
     }
 }
@@ -83,6 +186,7 @@ fn concept_node(slug: &str) -> Node {
             structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::committed(1).expect("band 1")),
+        axes: AxisWindows::open(corpus_position()).expect("concept axes"),
         enrichment: None,
     }
 }
@@ -100,6 +204,7 @@ fn expresses_edge(from: &Node, to: &Node) -> Edge {
         veracity: None,
         span: None,
         version: SnapshotWindow::open(Snapshot::committed(1).expect("band 1")),
+        axes: AxisWindows::open(artifact_position(1)).expect("expresses axes"),
     }
 }
 
@@ -135,9 +240,13 @@ where
 {
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
     runtime.block_on(async {
-        let storage = hylla_storage_sqlite::SqliteStorage::open_local(db_path)
-            .await
-            .expect("open corpus");
+        let storage = hylla_storage_sqlite::SqliteStorage::open_local(
+            db_path,
+            hylla_model::GraphRole::Corpus,
+            None,
+        )
+        .await
+        .expect("open corpus");
         storage.ensure_schema().await.expect("ensure_schema");
         seed(&storage).await;
     });
@@ -296,18 +405,16 @@ fn submit_and_list_return_the_result_shape_a_client_reads() {
 
     seed_corpus(&db_path, |storage| {
         Box::pin(async move {
-            storage
-                .apply(ChangeSet {
-                    scope: artifact_scope(),
-                    evict_file_paths: Vec::new(),
-                    nodes: vec![
-                        member_node("a.rs", open_at(1)),
-                        member_node("b.rs", open_at(1)),
-                    ],
-                    edges: Vec::new(),
-                })
-                .await
-                .expect("seed members");
+            publish_members(
+                storage,
+                1,
+                vec![
+                    member_node("a.rs", open_at(1)),
+                    member_node("b.rs", open_at(1)),
+                ],
+                Vec::new(),
+            )
+            .await;
         })
     });
 
@@ -318,6 +425,7 @@ fn submit_and_list_return_the_result_shape_a_client_reads() {
             "artifact_id": ARTIFACT,
             "branch": BRANCH,
             "edge_version": 1,
+            "corpus_position": corpus_position_wire(),
             "concepts": [{
                 "name": "Binary Search",
                 "summary": "halves a sorted range each step until the key is found",
@@ -397,15 +505,13 @@ fn a_sense_lookup_never_guesses_across_zero_one_and_many() {
 
     seed_corpus(&db_path, |storage| {
         Box::pin(async move {
-            storage
-                .apply(ChangeSet {
-                    scope: artifact_scope(),
-                    evict_file_paths: Vec::new(),
-                    nodes: vec![member_node("s.rs", open_at(1))],
-                    edges: Vec::new(),
-                })
-                .await
-                .expect("seed member");
+            publish_members(
+                storage,
+                1,
+                vec![member_node("s.rs", open_at(1))],
+                Vec::new(),
+            )
+            .await;
         })
     });
 
@@ -433,6 +539,7 @@ fn a_sense_lookup_never_guesses_across_zero_one_and_many() {
             "artifact_id": ARTIFACT,
             "branch": BRANCH,
             "edge_version": 1,
+            "corpus_position": corpus_position_wire(),
             "concepts": [body],
         })
     };
@@ -519,40 +626,49 @@ fn a_concept_group_read_with_no_temporal_pin_returns_only_open_windows() {
             let concept = concept_node("temporal-probe");
             let retired = member_node("retired.rs", open_at(1));
             let live = member_node("live.rs", open_at(1));
-            // Raises the artifact's committed head to band 3 so `@LATEST` is a
-            // snapshot the retired member's window no longer contains.
-            let head = member_node("head.rs", open_at(3));
 
             storage
                 .apply(ChangeSet {
                     scope: Scope::Corpus,
+                    position: corpus_position(),
                     evict_file_paths: Vec::new(),
                     nodes: vec![concept.clone()],
                     edges: Vec::new(),
                 })
                 .await
                 .expect("seed concept");
-            storage
-                .apply(ChangeSet {
-                    scope: artifact_scope(),
-                    evict_file_paths: Vec::new(),
-                    nodes: vec![retired.clone(), live.clone(), head],
-                    edges: vec![
-                        expresses_edge(&retired, &concept),
-                        expresses_edge(&live, &concept),
-                    ],
-                })
-                .await
-                .expect("seed members");
+            publish_members(
+                storage,
+                1,
+                vec![retired.clone(), live.clone()],
+                vec![
+                    expresses_edge(&retired, &concept),
+                    expresses_edge(&live, &concept),
+                ],
+            )
+            .await;
+            publish_members(storage, 2, Vec::new(), Vec::new()).await;
+            publish_members(
+                storage,
+                3,
+                vec![member_node("head.rs", open_at(3))],
+                Vec::new(),
+            )
+            .await;
 
             // Node-only retirement: a pre-closed window with NO eviction, so the
             // expresses edge stays open and the exclusion can only come from the
             // temporal read.
             let mut closed = retired;
             closed.version = open_at(1).close(committed(3)).expect("close window");
+            closed.axes = closed
+                .axes
+                .close(artifact_position(3), false)
+                .expect("close member axes");
             storage
                 .apply(ChangeSet {
                     scope: artifact_scope(),
+                    position: artifact_position(3),
                     evict_file_paths: Vec::new(),
                     nodes: vec![closed],
                     edges: Vec::new(),
@@ -614,6 +730,7 @@ fn a_concept_group_read_drains_every_concept_and_every_member() {
             storage
                 .apply(ChangeSet {
                     scope: Scope::Corpus,
+                    position: corpus_position(),
                     evict_file_paths: Vec::new(),
                     nodes: concepts.clone(),
                     edges: Vec::new(),
@@ -629,15 +746,7 @@ fn a_concept_group_read_drains_every_concept_and_every_member() {
                 .iter()
                 .map(|member| expresses_edge(member, &concepts[0]))
                 .collect();
-            storage
-                .apply(ChangeSet {
-                    scope: artifact_scope(),
-                    evict_file_paths: Vec::new(),
-                    nodes: members,
-                    edges,
-                })
-                .await
-                .expect("seed wide membership");
+            publish_members(storage, 1, members, edges).await;
         })
     });
 

@@ -342,7 +342,9 @@ async fn assert_seeded_orphan(
 async fn promote_sweep_retires_only_the_promoted_scope() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("promote-sweep-scope.sqlite3");
-    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+        .await
+        .expect("open_local");
     storage
         .configure_embedding_dim(NonZeroU32::new(DIM as u32).expect("dim"))
         .expect("configure dim");
@@ -464,6 +466,7 @@ async fn promote_sweep_retires_only_the_promoted_scope() {
             version: None,
             label: None,
             git_hash: Some("deadbeef".into()),
+            source_git_hash: None,
         })
         .await;
 
@@ -531,7 +534,9 @@ async fn promote_sweep_retires_only_the_promoted_scope() {
 async fn promote_sweep_bounds_each_embedding_by_its_own_scope_node() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("promote-sweep-correlation.sqlite3");
-    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+        .await
+        .expect("open_local");
     storage
         .configure_embedding_dim(NonZeroU32::new(DIM as u32).expect("dim"))
         .expect("configure dim");
@@ -635,6 +640,7 @@ async fn promote_sweep_bounds_each_embedding_by_its_own_scope_node() {
             version: None,
             label: None,
             git_hash: Some("deadbeef".into()),
+            source_git_hash: None,
         })
         .await;
 
@@ -687,7 +693,9 @@ async fn promote_sweep_verification_uses_the_embeddings_own_scope_node() {
     let path = dir
         .path()
         .join("promote-sweep-verification-correlation.sqlite3");
-    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+        .await
+        .expect("open_local");
     storage
         .configure_embedding_dim(NonZeroU32::new(DIM as u32).expect("dim"))
         .expect("configure dim");
@@ -847,6 +855,7 @@ async fn promote_sweep_verification_uses_the_embeddings_own_scope_node() {
             version: None,
             label: None,
             git_hash: Some("deadbeef".into()),
+            source_git_hash: None,
         })
         .await;
 

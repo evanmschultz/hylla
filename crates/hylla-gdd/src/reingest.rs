@@ -30,8 +30,8 @@ use bage::parser::{Adapter, Lang, ParseError, ParserPort as _};
 use bage::region::{EditResult, hash_region};
 use hylla_ingest::builder::MARKDOWN_SECTION_KIND;
 use hylla_model::{
-    ChangeSet, HashHex, HashHexError, LocatorError, ModelError, Node, Scope, Snapshot,
-    SnapshotWindow,
+    AxisWindows, ChangeSet, HashHex, HashHexError, IngestPosition, LocatorError, ModelError, Node,
+    Scope, Snapshot, SnapshotWindow, TemporalError,
 };
 use hylla_storage::{CasExpectation, CasIntent, WorkingAdvance, WorkingClose, WorkingSetOp};
 use thiserror::Error;
@@ -223,6 +223,9 @@ pub enum ReingestError {
     /// forward-only invariant — caller passed a non-forward `next_version`.
     #[error(transparent)]
     Model(#[from] ModelError),
+    /// Invalid or backward corpus coordinates, including changed git availability.
+    #[error(transparent)]
+    Temporal(#[from] TemporalError),
 }
 
 /// Folds `edit` into `existing`, producing the updated [`Node`] that should
@@ -287,6 +290,10 @@ pub fn reingest_node(
 /// `Storage::apply` call needs — structural re-ingest is one atomic write,
 /// same as every other GDD graph-leg transition.
 ///
+/// `position` and `scope_has_git` come from the caller's resolved scope and
+/// publication provenance. Neither has a default. Git ordinal zero is valid;
+/// it does not establish that a scope is gitless.
+///
 /// # Errors
 /// See [`ReingestError`].
 pub fn reingest_changeset(
@@ -294,10 +301,14 @@ pub fn reingest_changeset(
     existing: &Node,
     edit: &EditResult,
     next_version: Snapshot,
+    position: IngestPosition,
+    scope_has_git: bool,
 ) -> Result<ChangeSet, ReingestError> {
-    let node = reingest_node(existing, edit, next_version)?;
+    let mut node = reingest_node(existing, edit, next_version)?;
+    set_committed_axes(&mut node, position, scope_has_git)?;
     Ok(ChangeSet {
         scope,
+        position,
         evict_file_paths: Vec::new(),
         nodes: vec![node],
         edges: Vec::new(),
@@ -388,12 +399,17 @@ pub fn cas_expectation(existing: &Node) -> Result<CasExpectation, ReingestError>
 /// `version_start`) so `apply()`'s forward-only window-close accepts the whole
 /// batch.
 ///
+/// `position` and `scope_has_git` are authoritative values from the caller's
+/// resolved scope/publication provenance, never inferred from stored git starts
+/// (zero is a valid ordinal) and never defaulted.
+///
 /// # Errors
 /// See [`ReingestError`] — notably [`ReingestError::EditedNodeAbsent`] if
 /// `edited_id` is not in `same_file_nodes`,
 /// [`ReingestError::StaleGraphShift`]/[`ReingestError::StaleSiblingRange`] on
 /// a stale graph, and [`ReingestError::AmbiguousOverlap`]/
 /// [`ReingestError::ShiftUnderflow`] for spans the fold cannot honor.
+#[allow(clippy::too_many_arguments)]
 pub fn reingest_intersection_changeset(
     scope: Scope,
     edited_id: &hylla_model::NodeId,
@@ -401,7 +417,46 @@ pub fn reingest_intersection_changeset(
     edit: &EditResult,
     post_bytes: &[u8],
     next_version: Snapshot,
+    position: IngestPosition,
+    scope_has_git: bool,
 ) -> Result<ChangeSet, ReingestError> {
+    let mut nodes =
+        reingest_intersection_nodes(edited_id, same_file_nodes, edit, post_bytes, next_version)?;
+    for node in &mut nodes {
+        set_committed_axes(node, position, scope_has_git)?;
+    }
+    Ok(ChangeSet {
+        scope,
+        position,
+        evict_file_paths: Vec::new(),
+        nodes,
+        edges: Vec::new(),
+    })
+}
+
+fn set_committed_axes(
+    node: &mut Node,
+    position: IngestPosition,
+    scope_has_git: bool,
+) -> Result<(), TemporalError> {
+    if scope_has_git != position.git.is_some() {
+        return Err(TemporalError::GitAvailabilityChanged);
+    }
+    node.axes = if node.version.is_open() {
+        AxisWindows::open(position)?
+    } else {
+        node.axes.close(position, scope_has_git)?
+    };
+    Ok(())
+}
+
+fn reingest_intersection_nodes(
+    edited_id: &hylla_model::NodeId,
+    same_file_nodes: &[Node],
+    edit: &EditResult,
+    post_bytes: &[u8],
+    next_version: Snapshot,
+) -> Result<Vec<Node>, ReingestError> {
     // Changed range in GRAPH coordinates = the edited node's CURRENT span; the
     // delta is how much longer/shorter its region became.
     let edited = same_file_nodes
@@ -512,12 +567,7 @@ pub fn reingest_intersection_changeset(
         next_version,
     )?);
 
-    Ok(ChangeSet {
-        scope,
-        evict_file_paths: Vec::new(),
-        nodes,
-        edges: Vec::new(),
-    })
+    Ok(nodes)
 }
 
 /// Folds one file-leg `edit` into EVERY open node of the edited file as a GDD
@@ -539,15 +589,11 @@ pub fn reingest_intersection_changeset(
 /// so this fold never carries a session flag) and its pre-edit `region_hash`
 /// (the per-node content OCC anchor).
 ///
-/// The intersection CLASSIFICATION is delegated wholesale to
-/// [`reingest_intersection_changeset`] — the single source of the five-case fold
-/// plus contained-group identity resolution — then re-projected: an OPEN folded
-/// node → advance, a CLOSED one → close. That changeset's `next_version`
-/// argument is a THROWAWAY here: the advance path IGNORES [`Node::version`] (the
-/// adapter derives `working(N, seq)`) and the close path re-derives its own
-/// closing snapshot, so the value only satisfies the classification's internal
-/// forward-only close guard and never reaches storage — zero committed mints on
-/// the session path.
+/// A private node fold shares the intersection classification with the committed
+/// builder. An OPEN folded node becomes an advance; a CLOSED one becomes a close.
+/// The fold's temporary edit-clock value only satisfies its forward-only close
+/// guard. The adapter derives the working snapshot, and no corpus position or
+/// committed changeset is constructed on this path. Corpus axes stay unchanged.
 ///
 /// # Errors
 /// Every [`ReingestError`] [`reingest_intersection_changeset`] can raise
@@ -555,7 +601,7 @@ pub fn reingest_intersection_changeset(
 /// plus [`ReingestError::SiblingNotByteAddressable`] if a folded node carries no
 /// locator (no `region_hash` to anchor its CAS against).
 pub fn reingest_intersection_working_set(
-    scope: Scope,
+    _scope: Scope,
     edited_id: &hylla_model::NodeId,
     same_file_nodes: &[Node],
     edit: &EditResult,
@@ -579,14 +625,8 @@ pub fn reingest_intersection_working_set(
             .unwrap_or(0)
             + 1,
     );
-    let folded = reingest_intersection_changeset(
-        scope,
-        edited_id,
-        same_file_nodes,
-        edit,
-        post_bytes,
-        throwaway,
-    )?;
+    let folded =
+        reingest_intersection_nodes(edited_id, same_file_nodes, edit, post_bytes, throwaway)?;
 
     // Index the PRE-EDIT rows by identity for each op's CAS expectation. Every
     // folded output id came from `same_file_nodes` (the classification produces
@@ -594,8 +634,8 @@ pub fn reingest_intersection_working_set(
     let pre_edit: BTreeMap<&hylla_model::NodeId, &Node> =
         same_file_nodes.iter().map(|n| (&n.core.id, n)).collect();
 
-    let mut ops = Vec::with_capacity(folded.nodes.len());
-    for node in folded.nodes {
+    let mut ops = Vec::with_capacity(folded.len());
+    for node in folded {
         let original = pre_edit
             .get(&node.core.id)
             .expect("folded node id is always one of same_file_nodes");
@@ -1441,6 +1481,18 @@ mod tests {
 
     const SRC: &str = "package main\n\nfunc a() {}\n\nfunc b() {}\n";
 
+    fn position(snapshot: i64) -> IngestPosition {
+        IngestPosition {
+            release: hylla_model::ReleasePosition {
+                scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+                value: 17 + snapshot,
+                draft: true,
+            },
+            git: Some(snapshot - 1),
+            snapshot: snapshot.try_into().unwrap(),
+        }
+    }
+
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/me/foo", "main").unwrap()
     }
@@ -1479,6 +1531,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
+            axes: AxisWindows::open(position(1)).unwrap(),
             enrichment: Some(Enrichment {
                 algo_provenance: "summarize@0.1.0".into(),
                 algo_version: "v1".into(),
@@ -1582,6 +1635,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
+            axes: AxisWindows::open(position(1)).unwrap(),
             enrichment: None,
         }
     }
@@ -1606,6 +1660,8 @@ mod tests {
             &edit,
             post.as_bytes(),
             Snapshot::new(2),
+            position(2),
+            true,
         )
         .unwrap();
 
@@ -1648,6 +1704,8 @@ mod tests {
             &edit,
             post.as_bytes(),
             Snapshot::new(2),
+            position(2),
+            true,
         )
         .unwrap();
 
@@ -1676,6 +1734,8 @@ mod tests {
             &edit,
             post.as_bytes(),
             Snapshot::new(2),
+            position(2),
+            true,
         )
         .unwrap_err();
         assert!(matches!(err, ReingestError::EditedNodeAbsent(_)));
@@ -1703,6 +1763,8 @@ mod tests {
             &edit,
             post.as_bytes(),
             Snapshot::new(2),
+            position(2),
+            true,
         )
         .unwrap_err();
         assert!(matches!(err, ReingestError::AmbiguousOverlap { .. }));
@@ -1735,6 +1797,8 @@ mod tests {
             &edit,
             post.as_bytes(),
             Snapshot::new(2),
+            position(2),
+            true,
         )
         .unwrap();
 
@@ -1799,6 +1863,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
+            axes: AxisWindows::open(position(1)).unwrap(),
             enrichment: None,
         };
         let imp = mk("lib.rs/impl", "code.impl_item", "S", impl_start, impl_end);
@@ -1825,6 +1890,8 @@ mod tests {
             &edit,
             post.as_bytes(),
             Snapshot::new(2),
+            position(2),
+            true,
         )
         .expect("contained child is re-ingested, not rejected");
 
@@ -1875,6 +1942,8 @@ mod tests {
             &edit2,
             post2.as_bytes(),
             Snapshot::new(2),
+            position(2),
+            true,
         )
         .expect("deleted child closes, never errors");
         let out_m2 = cs2.nodes.iter().find(|n| n.core.id == m.core.id).unwrap();
@@ -1926,6 +1995,10 @@ mod tests {
         let WorkingSetOp::Advance(a_adv) = a_op else {
             unreachable!("a survives as an advance")
         };
+        assert_eq!(
+            a_adv.node.axes, a.axes,
+            "working edits retain corpus provenance"
+        );
         assert_eq!(
             a_adv
                 .node
@@ -1987,6 +2060,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
+            axes: AxisWindows::open(position(1)).unwrap(),
             enrichment: None,
         };
         let imp = mk("lib.rs/impl", "code.impl_item", "S", impl_start, impl_end);
@@ -2080,6 +2154,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
+            axes: AxisWindows::open(position(1)).unwrap(),
             enrichment: None,
         };
         // Edited node spans the whole file, so both decls fold as CONTAINED.
@@ -2113,6 +2188,8 @@ mod tests {
             &edit,
             post.as_bytes(),
             Snapshot::new(2),
+            position(2),
+            true,
         )
         .unwrap();
 
@@ -2203,6 +2280,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
+            axes: AxisWindows::open(position(1)).unwrap(),
             enrichment: None,
         };
         let outer = mk("lib.rs/outer", "code.source_file", "lib.rs", 0, src.len());
@@ -2231,6 +2309,8 @@ mod tests {
             &edit,
             post.as_bytes(),
             Snapshot::new(2),
+            position(2),
+            true,
         )
         .unwrap_err();
         assert!(
@@ -2258,6 +2338,8 @@ mod tests {
             &edit,
             renamed.as_bytes(),
             Snapshot::new(2),
+            position(2),
+            true,
         )
         .unwrap_err();
         assert!(
@@ -2313,6 +2395,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
+            axes: AxisWindows::open(position(1)).unwrap(),
             enrichment: None,
         };
         let outer = mk("lib.rs/outer", "code.source_file", "lib.rs", (0, src.len()));
@@ -2346,6 +2429,8 @@ mod tests {
             &edit,
             post.as_bytes(),
             Snapshot::new(2),
+            position(2),
+            true,
         )
         .expect("chain-qualified fold resolves without contention");
 
@@ -2415,6 +2500,8 @@ mod tests {
             &edit,
             post.as_bytes(),
             Snapshot::new(2),
+            position(2),
+            true,
         )
         .unwrap_err();
         assert!(
@@ -2447,6 +2534,8 @@ mod tests {
             &edit,
             post.as_bytes(),
             Snapshot::new(2),
+            position(2),
+            true,
         )
         .unwrap_err();
         assert!(
@@ -2456,13 +2545,87 @@ mod tests {
     }
 
     #[test]
+    fn committed_reingest_opens_and_retires_with_explicit_axes() {
+        for git in [None, Some(0)] {
+            let mut existing = enriched_node("main.go");
+            let mut birth = position(1);
+            birth.git = git;
+            existing.axes = AxisWindows::open(birth).unwrap();
+            let mut publication = position(2);
+            publication.git = git;
+            for replacement in ["func a() { return }", ""] {
+                let edit = edit_result("main.go", replacement);
+                let cs = reingest_changeset(
+                    existing.core.scope.clone(),
+                    &existing,
+                    &edit,
+                    Snapshot::new(2),
+                    publication,
+                    git.is_some(),
+                )
+                .unwrap();
+                cs.validate().unwrap();
+                let expected = if replacement.is_empty() {
+                    existing.axes.close(publication, git.is_some()).unwrap()
+                } else {
+                    AxisWindows::open(publication).unwrap()
+                };
+                assert_eq!(cs.position, publication);
+                assert_eq!(cs.nodes[0].axes, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn committed_reingest_propagates_temporal_errors() {
+        let existing = enriched_node("main.go");
+        let edit = edit_result("main.go", "");
+        let mut backward = position(2);
+        backward.release.value = 0;
+        let err = reingest_changeset(
+            existing.core.scope.clone(),
+            &existing,
+            &edit,
+            Snapshot::new(2),
+            backward,
+            true,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            ReingestError::Temporal(TemporalError::Backward { .. })
+        ));
+        let err = reingest_changeset(
+            existing.core.scope.clone(),
+            &existing,
+            &edit,
+            Snapshot::new(2),
+            position(2),
+            false,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            ReingestError::Temporal(TemporalError::GitAvailabilityChanged)
+        ));
+    }
+
+    #[test]
     fn reingest_changeset_wraps_the_updated_node_alone() {
         let path = "main.go";
         let existing = enriched_node(path);
         let edit = edit_result(path, "func a() { return }");
         let scope = existing.core.scope.clone();
 
-        let cs = reingest_changeset(scope.clone(), &existing, &edit, Snapshot::new(2)).unwrap();
+        let cs = reingest_changeset(
+            scope.clone(),
+            &existing,
+            &edit,
+            Snapshot::new(2),
+            position(2),
+            true,
+        )
+        .unwrap();
 
         assert_eq!(cs.scope, scope);
         assert_eq!(cs.nodes.len(), 1);

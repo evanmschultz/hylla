@@ -124,7 +124,9 @@ fn digest(seed: char) -> IngestDigest {
 }
 
 async fn open_store(path: &std::path::Path) -> SqliteStorage {
-    let storage = SqliteStorage::open_local(path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(path, hylla_model::GraphRole::Corpus, None)
+        .await
+        .expect("open_local");
     storage
         .configure_embedding_dim(NonZeroU32::new(DIM as u32).expect("dim"))
         .expect("configure dim");
@@ -738,6 +740,7 @@ async fn promotion_leaves_disjoint_embedding_windows() {
             version: None,
             label: None,
             git_hash: Some("deadbeef".into()),
+            source_git_hash: None,
         })
         .await
         .expect("promote the working close");

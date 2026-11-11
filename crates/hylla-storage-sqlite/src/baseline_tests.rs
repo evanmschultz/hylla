@@ -79,7 +79,9 @@ async fn open_copy() -> (tempfile::TempDir, SqliteStorage) {
     let path = scratch.path().join("hylla.db");
     std::fs::copy(fixtures().join("data/hylla.db"), &path).expect("copy the corpus");
 
-    let storage = SqliteStorage::open_local(&path).await.expect("open");
+    let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+        .await
+        .expect("open");
     storage
         .configure_embedding_dim(NonZeroU32::new(DIM).expect("dim"))
         .expect("configure dim");

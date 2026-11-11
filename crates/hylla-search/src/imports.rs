@@ -259,6 +259,7 @@ mod tests {
                 split_label: None,
                 structural_only: false,
             },
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
@@ -295,6 +296,7 @@ mod tests {
                 split_label: None,
                 structural_only: false,
             },
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
@@ -312,12 +314,15 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             span: None,
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(Snapshot::new(1)),
         }
     }
 
     async fn store() -> SqliteStorage {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
     }
@@ -334,6 +339,7 @@ mod tests {
 
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![importer.clone(), package],
@@ -362,6 +368,7 @@ mod tests {
 
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![importer, unrelated_package],
@@ -398,11 +405,13 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             span: None,
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(Snapshot::new(1)),
         };
 
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![caller, callee],
@@ -436,6 +445,7 @@ mod tests {
 
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![evicted_importer.clone(), live_importer.clone(), package],
@@ -456,6 +466,7 @@ mod tests {
         let bump = node(&artifact, "bump", "code.Marker", "bump");
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: vec!["main.rs".into()],
                 nodes: vec![Node {
@@ -501,6 +512,7 @@ mod tests {
 
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![importer.clone(), package],
@@ -557,6 +569,7 @@ mod tests {
 
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![early.clone(), late.clone(), package.clone()],
@@ -570,6 +583,7 @@ mod tests {
                 name: "glamour2".into(),
                 ..package.core.clone()
             },
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(c2),
             enrichment: None,
         };
@@ -577,6 +591,7 @@ mod tests {
         late_edge.version = SnapshotWindow::open(c2);
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![renamed],
@@ -641,6 +656,7 @@ mod tests {
 
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![importer.clone(), package],
@@ -655,11 +671,13 @@ mod tests {
                 kind: "code.Module".into(),
                 ..importer.core.clone()
             },
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(c2),
             enrichment: None,
         };
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![renamed_importer],
@@ -727,6 +745,7 @@ mod tests {
 
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![importer.clone(), package.clone()],
@@ -740,6 +759,7 @@ mod tests {
                 name: "glamour2".into(),
                 ..package.core.clone()
             },
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(c2),
             enrichment: None,
         };
@@ -749,6 +769,7 @@ mod tests {
                 kind: "code.Module".into(),
                 ..importer.core.clone()
             },
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(c2),
             enrichment: None,
         };
@@ -756,6 +777,7 @@ mod tests {
         band_two_edge.version = SnapshotWindow::open(c2);
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![renamed_package, renamed_importer],
@@ -917,6 +939,7 @@ mod tests {
 
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![package.clone(), legacy_importer.clone()],
@@ -930,8 +953,14 @@ mod tests {
         wip_edge.version = SnapshotWindow::open(working);
         storage
             .advance_working_set(vec![
-                WorkingSetOp::Open(WorkingOpen { node: wip.clone() }),
-                WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge: wip_edge }),
+                WorkingSetOp::Open(WorkingOpen {
+                    position: hylla_test_support::fixtures::fixture_position(),
+                    node: wip.clone(),
+                }),
+                WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                    position: hylla_test_support::fixtures::fixture_position(),
+                    edge: wip_edge,
+                }),
             ])
             .await
             .expect("working open");

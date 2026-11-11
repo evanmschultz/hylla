@@ -6,7 +6,13 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ArtifactRef, Version};
+use crate::{Scope, Version};
+
+/// Persisted discriminator for the WORK edit clock.
+pub const WORK_TEMPORAL_DOMAIN: &str = "work_edit";
+
+/// Persisted discriminator for independent corpus coordinates.
+pub const CORPUS_TEMPORAL_DOMAIN: &str = "corpus";
 
 /// Infinity is not a usable position on any axis.
 pub const OPEN_END: i64 = i64::MAX;
@@ -33,14 +39,18 @@ pub enum TemporalError {
     Exhausted { axis: TemporalAxis },
     #[error("release_draft requires release and draft < 2^21; release zero requires a draft")]
     InvalidReleaseDraft,
-    #[error("scope {artifact:?} has no git axis")]
-    NoGitAxis { artifact: ArtifactRef },
+    #[error("scope {scope:?} has no git axis")]
+    NoGitAxis { scope: Scope },
     #[error("the selected scopes use different version schemes")]
     MixedVersionSchemes,
     #[error("the requested version scheme does not match the selected scopes")]
     VersionSchemeMismatch,
     #[error("a temporal query requires a nonempty resolved scope set")]
     EmptyScopeSet,
+    #[error("legacy snapshot and independent axes cannot be queried together")]
+    ConflictingQueryClocks,
+    #[error("scope {scope:?} was not validated for this axis query")]
+    UnvalidatedQueryScope { scope: crate::Scope },
     #[error("row start positions disagree with the batch position")]
     BatchPositionMismatch,
     #[error("a row window is already closed")]
@@ -445,7 +455,7 @@ pub struct TemporalEdge {
 }
 
 /// Comparisons apply directly to the named endpoint, not to a mapped snapshot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AxisComparison {
     Before(i64),
     AtOrBefore(i64),
@@ -455,7 +465,7 @@ pub enum AxisComparison {
 }
 
 impl AxisComparison {
-    fn value(self) -> i64 {
+    pub fn value(self) -> i64 {
         match self {
             Self::Before(value)
             | Self::AtOrBefore(value)
@@ -466,13 +476,13 @@ impl AxisComparison {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AxisEndpoint {
     Start,
     End,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AxisFilter {
     pub axis: TemporalAxis,
     pub endpoint: AxisEndpoint,
@@ -480,9 +490,10 @@ pub struct AxisFilter {
 }
 
 /// Resolved metadata for every scope selected by a query, not only its first row.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ScopeAxes {
-    pub artifact: ArtifactRef,
+    pub scope: Scope,
     pub scheme: ReleaseAxisScheme,
     pub has_git: bool,
 }
@@ -495,10 +506,40 @@ pub enum ReleaseQueryWarning {
 }
 
 /// A storage read plan cannot be constructed until every selected scope agrees.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "AxisQueryInput", into = "AxisQueryInput")]
 pub struct ValidatedAxisQuery {
     filters: Vec<AxisFilter>,
+    version_scheme: Option<ReleaseAxisScheme>,
+    scopes: Vec<ScopeAxes>,
     warning: Option<ReleaseQueryWarning>,
+}
+
+/// Wire input always passes through the same validation as Rust callers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AxisQueryInput {
+    filters: Vec<AxisFilter>,
+    version_scheme: Option<ReleaseAxisScheme>,
+    scopes: Vec<ScopeAxes>,
+}
+
+impl TryFrom<AxisQueryInput> for ValidatedAxisQuery {
+    type Error = TemporalError;
+
+    fn try_from(input: AxisQueryInput) -> Result<Self, Self::Error> {
+        Self::new(input.filters, input.version_scheme, &input.scopes)
+    }
+}
+
+impl From<ValidatedAxisQuery> for AxisQueryInput {
+    fn from(query: ValidatedAxisQuery) -> Self {
+        Self {
+            filters: query.filters,
+            version_scheme: query.version_scheme,
+            scopes: query.scopes,
+        }
+    }
 }
 
 impl ValidatedAxisQuery {
@@ -532,14 +573,32 @@ impl ValidatedAxisQuery {
                 && let Some(scope) = scopes.iter().find(|scope| !scope.has_git)
             {
                 return Err(TemporalError::NoGitAxis {
-                    artifact: scope.artifact.clone(),
+                    scope: scope.scope.clone(),
                 });
             }
         }
         Ok(Self {
             filters,
+            version_scheme,
+            scopes: scopes.to_vec(),
             warning: version_query.then_some(ReleaseQueryWarning::RecordedIngestedTipsOnly),
         })
+    }
+
+    pub fn scopes(&self) -> &[ScopeAxes] {
+        &self.scopes
+    }
+
+    /// No explicit scope means exactly the resolved scope list, never the database.
+    pub fn validate_scope(&self, scope: Option<&crate::Scope>) -> Result<(), TemporalError> {
+        if let Some(scope) = scope
+            && !self.scopes.iter().any(|selected| &selected.scope == scope)
+        {
+            return Err(TemporalError::UnvalidatedQueryScope {
+                scope: scope.clone(),
+            });
+        }
+        Ok(())
     }
 
     pub fn filters(&self) -> &[AxisFilter] {
@@ -559,6 +618,7 @@ impl ValidatedAxisQuery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ArtifactRef;
 
     fn at(version: i64, git: Option<i64>, snapshot: i64) -> IngestPosition {
         IngestPosition {
@@ -574,7 +634,7 @@ mod tests {
 
     fn scope(name: &str, scheme: ReleaseAxisScheme, has_git: bool) -> ScopeAxes {
         ScopeAxes {
-            artifact: ArtifactRef::new(name, "main").unwrap(),
+            scope: Scope::Artifact(ArtifactRef::new(name, "main").unwrap()),
             scheme,
             has_git,
         }
@@ -586,6 +646,89 @@ mod tests {
             endpoint: AxisEndpoint::Start,
             comparison: AxisComparison::Equal(1),
         }
+    }
+
+    #[test]
+    fn persisted_temporal_domain_bytes_match_the_schema_and_wire() {
+        assert_eq!(WORK_TEMPORAL_DOMAIN, "work_edit");
+        assert_eq!(CORPUS_TEMPORAL_DOMAIN, "corpus");
+        let work = OperationPosition::WorkEdit(WorkEditPosition {
+            edit: crate::Snapshot::committed(1).unwrap(),
+        });
+        assert_eq!(
+            serde_json::to_value(work).unwrap()["domain"],
+            WORK_TEMPORAL_DOMAIN
+        );
+        assert_eq!(
+            serde_json::to_value(OperationPosition::Corpus(at(0, None, 0))).unwrap()["domain"],
+            CORPUS_TEMPORAL_DOMAIN
+        );
+    }
+
+    #[test]
+    fn shared_corpus_scope_is_explicit_validated_and_serde_bound() {
+        let code = scope("code", ReleaseAxisScheme::SemverBitpack, true);
+        let shared = ScopeAxes {
+            scope: Scope::Corpus,
+            scheme: ReleaseAxisScheme::SemverBitpack,
+            has_git: false,
+        };
+        let scopes = [code.clone(), shared.clone()];
+        let query = ValidatedAxisQuery::new(vec![], None, &scopes).unwrap();
+        assert_eq!(query.scopes(), scopes.as_slice());
+        assert!(query.validate_scope(None).is_ok());
+        assert!(query.validate_scope(Some(&Scope::Corpus)).is_ok());
+        assert!(query.validate_scope(Some(&code.scope)).is_ok());
+        let wire = serde_json::to_value(&query).unwrap();
+        assert_eq!(wire["scopes"][1]["scope"], "Corpus");
+        assert_eq!(
+            serde_json::from_value::<ValidatedAxisQuery>(wire.clone()).unwrap(),
+            query
+        );
+        let mut undeclared = wire;
+        undeclared["scopes"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("scope");
+        assert!(serde_json::from_value::<ValidatedAxisQuery>(undeclared).is_err());
+        assert!(matches!(
+            ValidatedAxisQuery::new(vec![filter(TemporalAxis::Git)], None, &scopes),
+            Err(TemporalError::NoGitAxis {
+                scope: Scope::Corpus
+            })
+        ));
+        let mixed = [
+            code.clone(),
+            ScopeAxes {
+                scheme: ReleaseAxisScheme::ReleaseDraft,
+                ..shared
+            },
+        ];
+        assert_eq!(
+            ValidatedAxisQuery::new(
+                vec![filter(TemporalAxis::Version)],
+                Some(code.scheme),
+                &mixed
+            ),
+            Err(TemporalError::MixedVersionSchemes)
+        );
+        let valid = ValidatedAxisQuery::new(
+            vec![filter(TemporalAxis::Version)],
+            Some(code.scheme),
+            &scopes,
+        )
+        .unwrap();
+        let mut mixed_wire = serde_json::to_value(valid).unwrap();
+        mixed_wire["scopes"][1]["scheme"] = "release_draft".into();
+        assert!(serde_json::from_value::<ValidatedAxisQuery>(mixed_wire).is_err());
+        let git_query =
+            ValidatedAxisQuery::new(vec![filter(TemporalAxis::Git)], None, &[code]).unwrap();
+        let mut git_wire = serde_json::to_value(git_query).unwrap();
+        git_wire["scopes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::to_value(&scopes[1]).unwrap());
+        assert!(serde_json::from_value::<ValidatedAxisQuery>(git_wire).is_err());
     }
 
     #[test]
@@ -719,7 +862,7 @@ mod tests {
             scope("paper", ReleaseAxisScheme::SemverBitpack, false),
         ];
         assert!(
-            matches!(ValidatedAxisQuery::new(vec![filter(TemporalAxis::Git)], None, &scopes), Err(TemporalError::NoGitAxis { artifact }) if artifact == scopes[1].artifact)
+            matches!(ValidatedAxisQuery::new(vec![filter(TemporalAxis::Git)], None, &scopes), Err(TemporalError::NoGitAxis { scope }) if scope == scopes[1].scope)
         );
     }
 
@@ -794,6 +937,64 @@ mod tests {
             ValidatedAxisQuery::new(vec![], None, &[]),
             Err(TemporalError::EmptyScopeSet)
         );
+    }
+
+    #[test]
+    fn axis_query_serde_revalidates_scopes_values_and_scheme() {
+        let code = scope("code", ReleaseAxisScheme::SemverBitpack, true);
+        let query = ValidatedAxisQuery::new(
+            vec![filter(TemporalAxis::Version)],
+            Some(code.scheme),
+            &[code.clone()],
+        )
+        .unwrap();
+        let wire = serde_json::to_value(&query).unwrap();
+        assert_eq!(
+            serde_json::from_value::<ValidatedAxisQuery>(wire.clone()).unwrap(),
+            query
+        );
+        for (field, replacement) in [
+            ("scopes", serde_json::json!([])),
+            ("version_scheme", serde_json::Value::Null),
+            (
+                "filters",
+                serde_json::json!([{"axis":"version", "endpoint":"Start", "comparison":{"Equal":-1}}]),
+            ),
+            (
+                "filters",
+                serde_json::json!([{"axis":"version", "endpoint":"Start", "comparison":{"Equal":OPEN_END}}]),
+            ),
+        ] {
+            let mut invalid = wire.clone();
+            invalid[field] = replacement;
+            assert!(serde_json::from_value::<ValidatedAxisQuery>(invalid).is_err());
+        }
+        let mut gitless = serde_json::to_value(
+            ValidatedAxisQuery::new(vec![filter(TemporalAxis::Git)], None, &[code]).unwrap(),
+        )
+        .unwrap();
+        gitless["scopes"][0]["has_git"] = false.into();
+        assert!(serde_json::from_value::<ValidatedAxisQuery>(gitless).is_err());
+        let mut forged = wire;
+        forged["warning"] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<ValidatedAxisQuery>(forged).is_err());
+    }
+
+    #[test]
+    fn axis_query_scope_binding_cannot_widen_to_a_foreign_or_shared_scope() {
+        let code = scope("code", ReleaseAxisScheme::SemverBitpack, false);
+        let query = ValidatedAxisQuery::new(vec![], None, &[code.clone()]).unwrap();
+        assert!(query.validate_scope(None).is_ok());
+        assert!(query.validate_scope(Some(&code.scope)).is_ok());
+        for foreign in [
+            crate::Scope::Corpus,
+            crate::Scope::Artifact(ArtifactRef::new("other", "main").unwrap()),
+        ] {
+            assert!(matches!(
+                query.validate_scope(Some(&foreign)),
+                Err(TemporalError::UnvalidatedQueryScope { .. })
+            ));
+        }
     }
 
     #[test]

@@ -52,9 +52,13 @@ async fn locator_less_doc_doc_root_reaches_the_kind_read_from_a_real_pipeline_in
         return;
     };
     let db_dir = TempDir::new().expect("db tempdir");
-    let storage = SqliteStorage::open_local(db_dir.path().join("hylla.db"))
-        .await
-        .expect("open on-disk SQLite");
+    let storage = SqliteStorage::open_local(
+        db_dir.path().join("hylla.db"),
+        hylla_model::GraphRole::Corpus,
+        None,
+    )
+    .await
+    .expect("open on-disk SQLite");
     // `open_local` yields a vector-LESS adapter, and an ingest carrying
     // eligible content is rejected before any write without a declaration.
     storage
@@ -100,6 +104,7 @@ async fn locator_less_doc_doc_root_reaches_the_kind_read_from_a_real_pipeline_in
         kinds: vec!["doc.Page".into()],
         file_path: None,
         snapshot: None,
+        axes: None,
     });
     let mut page_count = 0_usize;
     while let Some(row) = pages.next().await {

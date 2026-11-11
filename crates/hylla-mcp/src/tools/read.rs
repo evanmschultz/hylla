@@ -182,7 +182,7 @@ mod tests {
     };
     use hylla_storage::WorkingAdvance;
     use hylla_storage_sqlite::SqliteStorage;
-    use hylla_test_support::fixtures::make_located_node;
+    use hylla_test_support::fixtures::{fixture_axes, fixture_position, make_located_node};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -239,6 +239,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(snap),
+            axes: fixture_axes(),
             enrichment: None,
         }
     }
@@ -250,12 +251,15 @@ mod tests {
     /// Applies each node in its OWN changeset (forward-only per artifact+branch)
     /// so a fixture can span multiple committed bands and branches.
     async fn server_with_bands(nodes: Vec<Node>, scope: ScopeBinding) -> HyllaServer {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         for n in nodes {
             let node_scope = n.core.scope.clone();
             storage
                 .apply(ChangeSet {
+                    position: fixture_position(),
                     scope: node_scope,
                     evict_file_paths: Vec::new(),
                     nodes: vec![n],
@@ -552,7 +556,9 @@ mod tests {
     #[tokio::test]
     async fn hylla_node_full_working_row_never_surfaces() {
         let artifact = artifact();
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let scope = Scope::Artifact(artifact.clone());
         let mut seed = make_located_node(
@@ -565,6 +571,7 @@ mod tests {
         let seed_id = seed.core.id.clone();
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope,
                 evict_file_paths: Vec::new(),
                 nodes: vec![seed],

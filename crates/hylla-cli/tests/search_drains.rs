@@ -20,7 +20,9 @@ async fn default_search_drains_every_identity_and_explicit_limit_reports_the_cut
     settings_rows::declare_embedding(&data);
     let artifact =
         ArtifactRef::new("github.com/hylla-io/cli-drain-fixture", "main").expect("artifact");
-    let storage = SqliteStorage::open_local(&db).await.expect("open corpus");
+    let storage = SqliteStorage::open_local(&db, hylla_model::GraphRole::Corpus, None)
+        .await
+        .expect("open corpus");
     Storage::ensure_schema(&storage).await.expect("schema");
     let mut expected = BTreeSet::new();
     // More than one production page, with insertion order unlike key order.
@@ -48,6 +50,7 @@ async fn default_search_drains_every_identity_and_explicit_limit_reports_the_cut
                     structural_only: false,
                 },
                 version: SnapshotWindow::open(Snapshot::committed(1).expect("snapshot")),
+                axes: hylla_test_support::fixtures::fixture_axes(),
                 enrichment: None,
             }
         })
@@ -55,6 +58,7 @@ async fn default_search_drains_every_identity_and_explicit_limit_reports_the_cut
     storage
         .apply(ChangeSet {
             scope: Scope::Artifact(artifact),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes,
             edges: Vec::new(),

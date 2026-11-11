@@ -623,7 +623,9 @@ mod tests {
     }
 
     async fn fresh() -> (SqliteStorage, ArtifactRef) {
-        let store = SqliteStorage::open_in_memory().await.expect("open");
+        let store = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         store.ensure_schema().await.expect("schema");
         (store, artifact())
     }
@@ -1143,10 +1145,10 @@ mod tests {
                     "INSERT INTO nodes
                         (scope_kind, artifact_id, branch, node_id, kind, name,
                          edit_start, edit_end,
-                         version_start, version_end, git_start, git_end, snapshot_start, snapshot_end)
+                         version_start, version_end, git_start, git_end, snapshot_start, snapshot_end, temporal_domain)
                      VALUES (?1, ?2, ?3, ?4, 'code.Function', 'del', ?5, ?6,
                              17, 9223372036854775807, 41, 9223372036854775807,
-                             7, 9223372036854775807)",
+                             7, 9223372036854775807, 'corpus')",
                     (sk, aid, br, id.as_str(), vs, ve),
                 )
                 .await
@@ -1269,10 +1271,10 @@ mod tests {
                 "INSERT INTO nodes
                     (scope_kind, artifact_id, branch, node_id, kind, name,
                      edit_start, edit_end,
-                     version_start, version_end, git_start, git_end, snapshot_start, snapshot_end)
+                     version_start, version_end, git_start, git_end, snapshot_start, snapshot_end, temporal_domain)
                  VALUES (?1, ?2, ?3, ?4, 'code.Function', 'del', 5, 7,
                          17, 9223372036854775807, 41, 9223372036854775807,
-                         7, 9223372036854775807)",
+                         7, 9223372036854775807, 'corpus')",
                 (sk, aid, br, id.as_str()),
             )
             .await
@@ -1503,11 +1505,65 @@ mod tests {
         out
     }
 
-    /// One committed node and a two-edit GDD session over it; returns the
+    fn session_position_request() -> hylla_storage::IngestPositionRequest {
+        hylla_storage::IngestPositionRequest {
+            scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+            release: None,
+            git: hylla_storage::IngestGit::Gitless,
+        }
+    }
+
+    /// One published node and a two-edit GDD session over it; returns the
     /// session's working snapshots, each dated while the session is open.
     async fn session(store: &SqliteStorage, a: &ArtifactRef) -> Vec<i64> {
         let c1 = Snapshot::committed(1).unwrap();
-        seed(store, a, "edit", c1.value(), "v0").await;
+        let position_request = session_position_request();
+        let position = store
+            .ingest_producer_state(a)
+            .await
+            .expect("initial producer state")
+            .resolve(&position_request)
+            .expect("initial ingest position")
+            .position;
+        let mut node = located_node(a, "edit", c1.value(), "v0");
+        node.axes = hylla_model::AxisWindows::open(position).expect("initial ingest axes");
+        let mut changes = changeset(a, node);
+        changes.position = position;
+        let request_digest = hylla_storage::IngestDigest::new("a".repeat(64)).unwrap();
+        store
+            .apply_ingest_candidate(hylla_storage::IngestCandidateApply {
+                position_request,
+                artifact: a.clone(),
+                expected_base: None,
+                expected_mutation_epoch: store
+                    .artifact_mutation_epoch(a)
+                    .await
+                    .expect("initial mutation epoch"),
+                candidate: c1,
+                publication_mapping: None,
+                request_digest: request_digest.clone(),
+                write_digest: hylla_storage::IngestDigest::new("b".repeat(64)).unwrap(),
+                changes,
+                retained_summary_invalidations: Vec::new(),
+                embeddings: Vec::new(),
+                payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+                receipt_seed: vec![1],
+            })
+            .await
+            .expect("apply initial ingest");
+        store
+            .finalize_ingest_candidate(hylla_storage::IngestFinalize {
+                artifact: a.clone(),
+                candidate: c1,
+                publication_mapping: None,
+                request_digest,
+                payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+                result_receipt: vec![1],
+                split_label: None,
+                structural_only: false,
+            })
+            .await
+            .expect("publish initial ingest");
         let first = store
             .advance_working(WorkingAdvance {
                 node: located_node(a, "edit", 0, "v1"),
@@ -1580,12 +1636,19 @@ mod tests {
         let working = session(&store, &a).await;
         let report = store
             .promote_working(hylla_storage::PromoteWorking {
-                position: hylla_test_support::fixtures::fixture_publication_position(),
+                position: store
+                    .ingest_producer_state(&a)
+                    .await
+                    .expect("published producer state")
+                    .resolve_edit(&session_position_request())
+                    .expect("gitless edit publication position")
+                    .position,
                 artifact: a.clone(),
                 band: 1,
                 version: None,
                 label: None,
                 git_hash: None,
+                source_git_hash: None,
             })
             .await
             .expect("promote");
@@ -1626,12 +1689,19 @@ mod tests {
         seed(&store, &a, "stranded", stranded, "residue").await;
         let report = store
             .promote_working(hylla_storage::PromoteWorking {
-                position: hylla_test_support::fixtures::fixture_publication_position(),
+                position: store
+                    .ingest_producer_state(&a)
+                    .await
+                    .expect("published producer state")
+                    .resolve_edit(&session_position_request())
+                    .expect("gitless edit publication position")
+                    .position,
                 artifact: a.clone(),
                 band: 1,
                 version: None,
                 label: None,
                 git_hash: None,
+                source_git_hash: None,
             })
             .await
             .expect("promote band 1");

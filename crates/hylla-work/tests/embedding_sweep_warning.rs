@@ -11,8 +11,8 @@ use hylla_model::Snapshot;
 use hylla_storage_sqlite::SqliteStorage;
 use hylla_work::{Author, DeclaredColumns, NewCard, WorkGraph};
 
-const ARTIFACT: &str = "github.com/hylla-io/corrupt-vector";
-const NODE: &str = "github.com/hylla-io/corrupt-vector@main/broken";
+const ARTIFACT: &str = hylla_model::WORK_ARTIFACT_ID;
+const NODE: &str = "hylla.work@main/broken";
 
 fn cascade() -> Cascade {
     let mut cascade = Cascade::new();
@@ -23,9 +23,15 @@ fn cascade() -> Cascade {
 
 /// A file with a vector table, made the way a host makes one.
 async fn seed_vector_table(path: &Utf8Path) {
-    let seed = SqliteStorage::open_local(path.as_std_path())
-        .await
-        .expect("open the seed store");
+    let seed = SqliteStorage::open_local(
+        path.as_std_path(),
+        hylla_model::GraphRole::Work,
+        Some(hylla_storage_sqlite::WriteContention::from(
+            hylla_settings::declared_lock_policy(&cascade()).expect("storage policy"),
+        )),
+    )
+    .await
+    .expect("open the seed store");
     seed.configure_embedding_dim(NonZeroU32::new(8).expect("non-zero"))
         .expect("configure the width");
     seed.ensure_schema().await.expect("schema");
@@ -46,13 +52,17 @@ async fn work_db_opens_with_a_corrupt_embedding_row_and_carries_the_warning() {
         let conn = rusqlite::Connection::open(path.as_std_path()).expect("plain connection");
         conn.execute(
             "INSERT INTO nodes
-                (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
-             VALUES ('artifact', ?1, 'main', ?2, 'fn', 'broken', ?3, NULL)",
+                (scope_kind, artifact_id, branch, node_id, kind, name,
+                 version_start, version_end, git_start, git_end, snapshot_start, snapshot_end,
+                 edit_start, edit_end, temporal_domain)
+             VALUES ('artifact', ?1, 'main', ?2, 'fn', 'broken',
+                     0, 9223372036854775807, 0, 9223372036854775807, 0, 9223372036854775807,
+                     ?3, NULL, 'work_edit')",
             rusqlite::params![ARTIFACT, NODE, start],
         )
         .expect("the node");
         conn.execute(
-            "UPDATE nodes SET version_end = -1
+            "UPDATE nodes SET edit_end = -1
              WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = 'main'
                AND node_id = ?2",
             rusqlite::params![ARTIFACT, NODE],
@@ -141,9 +151,9 @@ async fn a_board_write_closing_a_card_with_a_corrupt_vector_refuses_loud() {
         let conn = rusqlite::Connection::open(path.as_std_path()).expect("plain connection");
         let changed = conn
             .execute(
-                "UPDATE nodes SET version_end = -1
+                "UPDATE nodes SET edit_end = -1
                  WHERE node_id = ?1
-                   AND version_start = (SELECT MIN(version_start) FROM nodes WHERE node_id = ?1)",
+                   AND edit_start = (SELECT MIN(edit_start) FROM nodes WHERE node_id = ?1)",
                 [&id],
             )
             .expect("the corrupt close");
@@ -153,13 +163,13 @@ async fn a_board_write_closing_a_card_with_a_corrupt_vector_refuses_loud() {
                 (scope_kind, artifact_id, branch, node_id, facet, embedding,
                  version_start, version_end)
              SELECT scope_kind, artifact_id, branch, node_id, 'content', zeroblob(32),
-                    version_start, NULL
-             FROM nodes WHERE node_id = ?1 AND version_end = -1",
+                    edit_start, NULL
+             FROM nodes WHERE node_id = ?1 AND edit_end = -1",
             [&id],
         )
         .expect("its open vector");
         conn.query_row(
-            "SELECT version_start FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+            "SELECT edit_start FROM nodes WHERE node_id = ?1 AND edit_end IS NULL",
             [&id],
             |row| row.get(0),
         )
@@ -187,7 +197,7 @@ async fn a_board_write_closing_a_card_with_a_corrupt_vector_refuses_loud() {
 
     let conn = rusqlite::Connection::open(path.as_std_path()).expect("plain connection");
     let open: Vec<i64> = conn
-        .prepare("SELECT version_start FROM nodes WHERE node_id = ?1 AND version_end IS NULL")
+        .prepare("SELECT edit_start FROM nodes WHERE node_id = ?1 AND edit_end IS NULL")
         .expect("prepare")
         .query_map([&id], |row| row.get(0))
         .expect("query")

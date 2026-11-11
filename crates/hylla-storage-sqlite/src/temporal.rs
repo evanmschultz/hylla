@@ -161,7 +161,82 @@ pub(crate) fn publish_provenance(
     Ok(())
 }
 
+fn validate_committed_head(head: hylla_model::Snapshot) -> Result<(), SqliteError> {
+    if head.value() < 0 || crate::apply::is_gdd_working_band(head) {
+        return Err(IngestPositionError::InvalidCommittedHead { head }.into());
+    }
+    Ok(())
+}
+
+pub(crate) fn committed_head_position(
+    conn: &Connection,
+    artifact: &ArtifactRef,
+    head: hylla_model::Snapshot,
+) -> Result<hylla_model::IngestPosition, SqliteError> {
+    validate_committed_head(head)?;
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT position FROM committed_head_positions WHERE artifact_id=?1 AND branch=?2 AND head=?3",
+            (artifact.artifact_id.as_str(), artifact.branch.as_str(), head.value()),
+            |row| row.get(0),
+        )
+        .optional()?;
+    let raw = raw.ok_or_else(|| IngestPositionError::MissingCommittedHead {
+        artifact: artifact.clone(),
+        head,
+    })?;
+    let position: hylla_model::IngestPosition = serde_json::from_str(&raw).map_err(|error| {
+        SqliteError::CorruptRow(format!("invalid committed-head position: {error}"))
+    })?;
+    position.validate()?;
+    Ok(position)
+}
+
+/// Called only inside the transaction that publishes this head.
+/// Conflict never changes the identity's first recorded position.
+pub(crate) fn record_committed_head_position(
+    conn: &Connection,
+    artifact: &ArtifactRef,
+    head: hylla_model::Snapshot,
+    position: hylla_model::IngestPosition,
+) -> Result<(), SqliteError> {
+    validate_committed_head(head)?;
+    position.validate()?;
+    let raw = serde_json::to_string(&position).map_err(|error| {
+        SqliteError::CorruptRow(format!("invalid committed-head position: {error}"))
+    })?;
+    conn.execute(
+        "INSERT INTO committed_head_positions(artifact_id,branch,head,position) VALUES(?1,?2,?3,?4)
+         ON CONFLICT(artifact_id,branch,head) DO NOTHING",
+        (
+            artifact.artifact_id.as_str(),
+            artifact.branch.as_str(),
+            head.value(),
+            raw,
+        ),
+    )?;
+    if committed_head_position(conn, artifact, head)? != position {
+        return Err(IngestPositionError::CommittedHeadConflict {
+            artifact: artifact.clone(),
+            head,
+        }
+        .into());
+    }
+    Ok(())
+}
+
 impl SqliteStorage {
+    pub async fn committed_head_position(
+        &self,
+        artifact: &ArtifactRef,
+        head: hylla_model::Snapshot,
+    ) -> Result<hylla_model::IngestPosition, SqliteError> {
+        let artifact = artifact.clone();
+        self.conn
+            .with_read(move |conn| committed_head_position(conn, &artifact, head))
+            .await
+    }
+
     pub async fn ingest_producer_state(
         &self,
         artifact: &ArtifactRef,
@@ -191,7 +266,9 @@ mod producer_tests {
     }
 
     async fn store() -> SqliteStorage {
-        let store = SqliteStorage::open_in_memory().await.unwrap();
+        let store = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         store.ensure_schema().await.unwrap();
         store
     }
@@ -236,6 +313,246 @@ mod producer_tests {
             split_label: None,
             structural_only: true,
         }
+    }
+
+    #[tokio::test]
+    async fn exact_head_positions_survive_reopen_without_backfill() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("head-positions.db");
+        let artifact = ArtifactRef::new("head-positions", "main").unwrap();
+        let first_head = Snapshot::committed(1).unwrap();
+        let second_head = Snapshot::committed(2).unwrap();
+        let third_head = Snapshot::committed(3).unwrap();
+        let store = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .unwrap();
+        store.ensure_schema().await.unwrap();
+        let first = IngestProducerState::FreshScope
+            .resolve(&declaration())
+            .unwrap();
+        let ingest = candidate(&artifact, declaration(), first.position, 'a');
+        store.apply_ingest_candidate(ingest.clone()).await.unwrap();
+        assert!(matches!(
+            store.committed_head_position(&artifact, first_head).await,
+            Err(SqliteError::IngestPosition(
+                IngestPositionError::MissingCommittedHead { .. }
+            ))
+        ));
+        store
+            .finalize_ingest_candidate(finalize(&ingest))
+            .await
+            .unwrap();
+        let edit_request = IngestPositionRequest {
+            release: Some(42),
+            ..declaration()
+        };
+        let edit = store
+            .ingest_producer_state(&artifact)
+            .await
+            .unwrap()
+            .resolve_edit(&edit_request)
+            .unwrap();
+        store
+            .promote_working(hylla_storage::PromoteWorking {
+                artifact: artifact.clone(),
+                band: 1,
+                position: edit.position,
+                version: Some(hylla_model::ReleaseStamp::semver_bitpack(42)),
+                label: None,
+                git_hash: None,
+                source_git_hash: None,
+            })
+            .await
+            .unwrap();
+        assert_ne!(first.position, edit.position);
+        assert_eq!(first.position.snapshot, edit.position.snapshot);
+        // A later full ingest must not replace either historic head's position.
+        let mut next = candidate(&artifact, declaration(), first.position, 'c');
+        next.candidate = third_head;
+        next.position_request.release = Some(43);
+        next.expected_base = Some(second_head);
+        next.expected_mutation_epoch = store.artifact_mutation_epoch(&artifact).await.unwrap();
+        let next_position = store
+            .ingest_producer_state(&artifact)
+            .await
+            .unwrap()
+            .resolve(&next.position_request)
+            .unwrap()
+            .position;
+        next.changes.position = next_position;
+        store.apply_ingest_candidate(next.clone()).await.unwrap();
+        store
+            .finalize_ingest_candidate(finalize(&next))
+            .await
+            .unwrap();
+        drop(store);
+
+        let reopened = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .unwrap();
+        reopened.ensure_schema().await.unwrap();
+        let port: &dyn hylla_storage::Storage = &reopened;
+        assert_eq!(
+            port.committed_head_position(&artifact, first_head)
+                .await
+                .unwrap(),
+            first.position
+        );
+        assert_eq!(
+            port.committed_head_position(&artifact, second_head)
+                .await
+                .unwrap(),
+            edit.position
+        );
+        assert_eq!(
+            port.committed_head_position(&artifact, third_head)
+                .await
+                .unwrap(),
+            next_position
+        );
+        let foreign = ArtifactRef::new("head-positions", "other").unwrap();
+        assert!(matches!(
+            reopened.committed_head_position(&foreign, first_head).await,
+            Err(SqliteError::IngestPosition(
+                IngestPositionError::MissingCommittedHead { .. }
+            ))
+        ));
+        assert!(matches!(
+            reopened
+                .committed_head_position(&artifact, Snapshot::working(1, 1).unwrap())
+                .await,
+            Err(SqliteError::IngestPosition(
+                IngestPositionError::InvalidCommittedHead { .. }
+            ))
+        ));
+        // Current-schema additive DDL creates an empty evidence table, never guesses
+        // evidence from the retained producer state, graph, or snapshot mappings.
+        reopened
+            .conn
+            .with_conn(|conn| {
+                conn.execute_batch("DROP TABLE committed_head_positions")?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        reopened.ensure_schema().await.unwrap();
+        assert_eq!(
+            reopened.schema_version().await.unwrap(),
+            crate::schema::CORPUS_SCHEMA_VERSION
+        );
+        assert!(matches!(
+            reopened
+                .committed_head_position(&artifact, third_head)
+                .await,
+            Err(SqliteError::IngestPosition(
+                IngestPositionError::MissingCommittedHead { .. }
+            ))
+        ));
+        assert!(matches!(
+            reopened.finalize_ingest_candidate(finalize(&next)).await,
+            Err(SqliteError::IngestPosition(
+                IngestPositionError::MissingCommittedHead { .. }
+            ))
+        ));
+    }
+
+    #[tokio::test]
+    async fn conflicting_head_evidence_rolls_back_full_ingest_publication_and_promotion() {
+        let store = store().await;
+        let artifact = ArtifactRef::new("head-conflict", "main").unwrap();
+        let first = IngestProducerState::FreshScope
+            .resolve(&declaration())
+            .unwrap();
+        let ingest = candidate(&artifact, declaration(), first.position, 'a');
+        store.apply_ingest_candidate(ingest.clone()).await.unwrap();
+        let wrong = hylla_model::IngestPosition {
+            snapshot: first.position.snapshot.next().unwrap(),
+            ..first.position
+        };
+        let key = artifact.clone();
+        store
+            .conn
+            .with_conn(move |conn| {
+                record_committed_head_position(conn, &key, Snapshot::committed(1)?, wrong)
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            store.finalize_ingest_candidate(finalize(&ingest)).await,
+            Err(SqliteError::IngestPosition(
+                IngestPositionError::CommittedHeadConflict { .. }
+            ))
+        ));
+        assert_eq!(
+            store.ingest_producer_state(&artifact).await.unwrap(),
+            IngestProducerState::FreshScope
+        );
+        assert_eq!(
+            store
+                .ingest_checkpoint(&artifact)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            hylla_storage::IngestCheckpointState::Applied
+        );
+        let key = artifact.clone();
+        store
+            .conn
+            .with_conn(move |conn| {
+                conn.execute(
+                    "DELETE FROM committed_head_positions WHERE artifact_id=?1 AND branch=?2",
+                    (key.artifact_id.as_str(), key.branch.as_str()),
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        store
+            .finalize_ingest_candidate(finalize(&ingest))
+            .await
+            .unwrap();
+        let before_epoch = store.artifact_mutation_epoch(&artifact).await.unwrap();
+        let key = artifact.clone();
+        store
+            .conn
+            .with_conn(move |conn| {
+                record_committed_head_position(conn, &key, Snapshot::committed(2)?, wrong)
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            store
+                .promote_working(hylla_storage::PromoteWorking {
+                    artifact: artifact.clone(),
+                    band: 1,
+                    position: first.position,
+                    version: None,
+                    label: None,
+                    git_hash: None,
+                    source_git_hash: None,
+                })
+                .await,
+            Err(SqliteError::IngestPosition(
+                IngestPositionError::CommittedHeadConflict { .. }
+            ))
+        ));
+        assert!(store.snapshot_versions(&artifact).await.unwrap().is_empty());
+        assert_eq!(
+            store.get_artifact(&artifact).await.unwrap().latest_version,
+            Snapshot::committed(1).unwrap()
+        );
+        assert_eq!(
+            store.artifact_mutation_epoch(&artifact).await.unwrap(),
+            before_epoch
+        );
+        assert_eq!(
+            store
+                .committed_head_position(&artifact, Snapshot::committed(2).unwrap())
+                .await
+                .unwrap(),
+            wrong
+        );
     }
 
     #[tokio::test]
@@ -325,6 +642,7 @@ mod producer_tests {
             version: None,
             label: None,
             git_hash: None,
+            source_git_hash: None,
         };
         let mut fabricated_count = promote.clone();
         fabricated_count.position.snapshot = first.position.snapshot.next().unwrap();
@@ -515,14 +833,34 @@ mod producer_tests {
     }
 }
 
+/// Bind only the declared operation domain, never its numeric coordinates.
+pub(crate) fn domain(position: hylla_model::OperationPosition) -> &'static str {
+    match position {
+        hylla_model::OperationPosition::Corpus(_) => hylla_model::temporal::CORPUS_TEMPORAL_DOMAIN,
+        hylla_model::OperationPosition::WorkEdit(_) => hylla_model::temporal::WORK_TEMPORAL_DOMAIN,
+    }
+}
+
+/// Called inside the schema replacement transaction; unchanged indexes stay warm.
 pub(crate) fn ensure_indexes(conn: &Connection) -> Result<(), SqliteError> {
     for table in ["nodes", "edges"] {
         for axis in ["version", "git", "snapshot"] {
             for endpoint in ["start", "end"] {
-                conn.execute_batch(&format!(
-                    "CREATE INDEX IF NOT EXISTS idx_{table}_axis_{axis}_{endpoint}
-                     ON {table}(scope_kind,artifact_id,branch,{axis}_{endpoint});"
-                ))?;
+                let name = format!("idx_{table}_axis_{axis}_{endpoint}");
+                let expected = format!(
+                    "CREATE INDEX {name} ON {table}(scope_kind,artifact_id,branch,{axis}_{endpoint}) WHERE temporal_domain='{}'",
+                    hylla_model::temporal::CORPUS_TEMPORAL_DOMAIN,
+                );
+                let existing: Option<String> = conn
+                    .query_row(
+                        "SELECT sql FROM sqlite_master WHERE type='index' AND name=?1",
+                        [&name],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if existing.as_deref() != Some(expected.as_str()) {
+                    conn.execute_batch(&format!("DROP INDEX IF EXISTS {name}; {expected};"))?;
+                }
             }
         }
     }

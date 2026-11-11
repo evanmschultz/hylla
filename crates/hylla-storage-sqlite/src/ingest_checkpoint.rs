@@ -61,16 +61,27 @@ use hylla_storage::{
     IngestOwnedDate as OwnedDate,
 };
 
+fn date_table(namespace: hylla_storage::IngestDateNamespace) -> (&'static str, &'static str) {
+    match namespace {
+        hylla_storage::IngestDateNamespace::Edit => ("snapshots", "snapshot"),
+        hylla_storage::IngestDateNamespace::Ingest => ("ingest_dates", "ingest_count"),
+    }
+}
+
 fn date_identity(
     tx: &Connection,
     artifact: &ArtifactRef,
+    namespace: hylla_storage::IngestDateNamespace,
     snapshot: i64,
 ) -> Result<Option<DateIdentity>, SqliteError> {
     use rusqlite::OptionalExtension;
+    let (table, key) = date_table(namespace);
     Ok(tx
         .query_row(
-            "SELECT uuid,created_at,backfilled FROM snapshots WHERE scope_kind='artifact' \
-         AND artifact_id=?1 AND branch=?2 AND snapshot=?3",
+            &format!(
+                "SELECT uuid,created_at,backfilled FROM {table} WHERE scope_kind='artifact' \
+         AND artifact_id=?1 AND branch=?2 AND {key}=?3"
+            ),
             (
                 artifact.artifact_id.as_str(),
                 artifact.branch.as_str(),
@@ -92,16 +103,18 @@ fn capture_date_ownership(
     request: &IngestCandidateApply,
     provenance: &hylla_storage::IngestProvenance,
 ) -> Result<DateOwnership, SqliteError> {
+    use hylla_storage::IngestDateNamespace::{Edit, Ingest};
     let keys = std::collections::BTreeSet::from([
-        provenance.position.snapshot.value(),
-        request.candidate.value(),
+        (Ingest, provenance.position.snapshot.value()),
+        (Edit, request.candidate.value()),
     ]);
     let dates = keys
         .into_iter()
-        .map(|snapshot| {
+        .map(|(namespace, snapshot)| {
             Ok(OwnedDate {
+                namespace,
                 snapshot,
-                outcome: if date_identity(tx, &request.artifact, snapshot)?.is_some() {
+                outcome: if date_identity(tx, &request.artifact, namespace, snapshot)?.is_some() {
                     DateOutcome::Preexisting
                 } else {
                     DateOutcome::NotCreated
@@ -110,7 +123,7 @@ fn capture_date_ownership(
         })
         .collect::<Result<Vec<_>, SqliteError>>()?;
     Ok(DateOwnership {
-        version: 1,
+        version: 2,
         artifact: request.artifact.clone(),
         candidate: request.candidate.value(),
         dates,
@@ -124,7 +137,7 @@ fn record_created_dates(
 ) -> Result<(), SqliteError> {
     for date in &mut ownership.dates {
         if matches!(&date.outcome, DateOutcome::NotCreated) {
-            date.outcome = match date_identity(tx, artifact, date.snapshot)? {
+            date.outcome = match date_identity(tx, artifact, date.namespace, date.snapshot)? {
                 Some(created) => DateOutcome::Created { created },
                 None => DateOutcome::NotCreated,
             };
@@ -148,17 +161,27 @@ fn cleanup_owned_dates(
             artifact.branch.as_str(),
             date.snapshot,
         );
+        let (table, key) = date_table(date.namespace);
+        let (start, end, extra) = match date.namespace {
+            hylla_storage::IngestDateNamespace::Edit => (
+                "edit_start", "edit_end",
+                "UNION ALL SELECT 1 FROM snapshot_versions WHERE artifact_id=?1 AND branch=?2 AND snapshot=?3
+                 UNION ALL SELECT 1 FROM artifacts WHERE artifact_id=?1 AND branch=?2 AND latest_version=?3",
+            ),
+            hylla_storage::IngestDateNamespace::Ingest => (
+                "snapshot_start", "snapshot_end",
+                "UNION ALL SELECT 1 FROM ingest_producer_state WHERE artifact_id=?1 AND branch=?2 AND ingest_count=?3",
+            ),
+        };
         let referenced: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM nodes WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 \
-                 AND (snapshot_start=?3 OR snapshot_end=?3) UNION ALL \
-                 SELECT 1 FROM edges WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 \
-                 AND (snapshot_start=?3 OR snapshot_end=?3) UNION ALL \
-                 SELECT 1 FROM snapshot_versions WHERE artifact_id=?1 AND branch=?2 AND snapshot=?3 UNION ALL \
-                 SELECT 1 FROM artifacts WHERE artifact_id=?1 AND branch=?2 AND latest_version=?3 UNION ALL \
-                 SELECT 1 FROM ingest_producer_state WHERE artifact_id=?1 AND branch=?2 AND ingest_count=?3)",
-                args, |row| row.get(0),
-            )?;
-        let vector_reference = embeddings
+            &format!("SELECT EXISTS(SELECT 1 FROM nodes WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2
+                AND ({start}=?3 OR {end}=?3) UNION ALL
+                SELECT 1 FROM edges WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2
+                AND ({start}=?3 OR {end}=?3) {extra})"),
+            args, |row| row.get(0),
+        )?;
+        let vector_reference = date.namespace == hylla_storage::IngestDateNamespace::Edit
+            && embeddings
             && tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM node_embeddings WHERE scope_kind='artifact' \
                  AND artifact_id=?1 AND branch=?2 AND (version_start=?3 OR version_end=?3))",
@@ -167,8 +190,8 @@ fn cleanup_owned_dates(
             )?;
         if !referenced && !vector_reference {
             tx.execute(
-                    "DELETE FROM snapshots WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 \
-                     AND snapshot=?3 AND uuid=?4 AND created_at=?5 AND backfilled=?6",
+                    &format!("DELETE FROM {table} WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 \
+                     AND {key}=?3 AND uuid=?4 AND created_at=?5 AND backfilled=?6"),
                     rusqlite::params![args.0, args.1, args.2, identity.uuid, identity.created_at, identity.backfilled],
                 )?;
         }
@@ -193,11 +216,17 @@ fn decode_date_ownership(
     let Some(ownership) = payload.date_ownership else {
         return Ok(None);
     };
-    let expected =
-        std::collections::BTreeSet::from([provenance.position.snapshot.value(), candidate]);
-    let actual: std::collections::BTreeSet<_> =
-        ownership.dates.iter().map(|date| date.snapshot).collect();
-    if ownership.version != 1
+    use hylla_storage::IngestDateNamespace::{Edit, Ingest};
+    let expected = std::collections::BTreeSet::from([
+        (Ingest, provenance.position.snapshot.value()),
+        (Edit, candidate),
+    ]);
+    let actual: std::collections::BTreeSet<_> = ownership
+        .dates
+        .iter()
+        .map(|date| (date.namespace, date.snapshot))
+        .collect();
+    if ownership.version != 2
         || ownership.artifact != *artifact
         || ownership.candidate != candidate
         || expected != actual
@@ -503,6 +532,19 @@ impl SqliteStorage {
                     });
                 }
                 if checkpoint.state == IngestCheckpointState::Finalized {
+                    // A retry verifies publication evidence; it cannot backfill a head.
+                    if crate::temporal::committed_head_position(
+                        &tx,
+                        &request.artifact,
+                        request.candidate,
+                    )? != checkpoint.provenance.position
+                    {
+                        return Err(hylla_storage::IngestPositionError::CommittedHeadConflict {
+                            artifact: request.artifact.clone(),
+                            head: request.candidate,
+                        }
+                        .into());
+                    }
                     if crate::temporal::producer_state(&tx, &request.artifact)?
                         != hylla_storage::IngestProducerState::Published(
                             checkpoint.provenance.clone(),
@@ -547,6 +589,12 @@ impl SqliteStorage {
                     )?;
                 }
 
+                crate::temporal::record_committed_head_position(
+                    &tx,
+                    &request.artifact,
+                    request.candidate,
+                    checkpoint.provenance.position,
+                )?;
                 crate::temporal::publish_provenance(
                     &tx,
                     &request.artifact,
@@ -1984,7 +2032,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("fixture");
         let path = dir.path().join("corpus.db");
         for _ in 0..2 {
-            let storage = SqliteStorage::open_local(&path).await.expect("open");
+            let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+                .await
+                .expect("open");
             storage.ensure_schema().await.expect("schema");
             storage.conn.with_conn(|conn| {
                 let present: i64 = conn.query_row(
@@ -1998,7 +2048,9 @@ mod tests {
     }
 
     async fn permissive_storage() -> SqliteStorage {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
             .conn
@@ -2039,14 +2091,14 @@ mod tests {
     async fn independent_vector_handles() -> (tempfile::TempDir, SqliteStorage, SqliteStorage) {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("candidate-mapping-guard.db");
-        let first = SqliteStorage::open_local(&path)
+        let first = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
             .await
             .expect("first handle");
         first
             .configure_embedding_dim(NonZeroU32::new(3).expect("dim"))
             .expect("configure first handle");
         first.ensure_schema().await.expect("schema");
-        let second = SqliteStorage::open_local(&path)
+        let second = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
             .await
             .expect("second handle");
         (dir, first, second)
@@ -2056,7 +2108,9 @@ mod tests {
     async fn replacement_due_apply_replay_and_abandon_preserve_accepted_summary() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("replacement.db");
-        let storage = SqliteStorage::open_local(&path).await.unwrap();
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .unwrap();
         storage
             .configure_embedding_dim(NonZeroU32::new(3).unwrap())
             .unwrap();
@@ -2199,7 +2253,9 @@ mod tests {
             .unwrap();
         assert!(applied.newly_applied);
         drop(storage);
-        let storage = SqliteStorage::open_local(&path).await.unwrap();
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .unwrap();
         storage
             .configure_embedding_dim(NonZeroU32::new(3).unwrap())
             .unwrap();
@@ -2295,7 +2351,9 @@ mod tests {
 
     #[tokio::test]
     async fn vectorless_apply_is_head_last_and_finalize_replays_lost_ack() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let candidate = Snapshot::committed(7).expect("candidate edit ordinal");
         let request_digest = digest('a');
@@ -2429,7 +2487,9 @@ mod tests {
 
     #[tokio::test]
     async fn publication_mapping_is_hydrated_and_exact_across_apply_and_finalize_replay() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let candidate = Snapshot::committed(7).expect("candidate edit ordinal");
         let mapping = SnapshotVersion {
@@ -2580,7 +2640,9 @@ mod tests {
     /// finalize, the rows would land first and the checkpoint stick `Applied`.
     #[tokio::test]
     async fn candidate_reusing_a_published_commit_hash_writes_nothing() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let c1 = Snapshot::committed(1).expect("c1");
         let c2 = Snapshot::committed(2).expect("c2");
@@ -2677,7 +2739,9 @@ mod tests {
 
     #[tokio::test]
     async fn differing_mapping_conflict_leaves_applied_checkpoint_epoch_and_head_unchanged() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let candidate = Snapshot::committed(1).expect("c1");
         let mapping = SnapshotVersion {
@@ -2757,7 +2821,9 @@ mod tests {
 
     #[tokio::test]
     async fn strict_head_drift_rolls_mapping_receipt_and_epoch_back_together() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let base = Snapshot::committed(1).expect("base");
         let candidate = Snapshot::committed(2).expect("candidate");
@@ -2917,7 +2983,9 @@ mod tests {
 
     #[tokio::test]
     async fn next_candidate_cannot_begin_until_publication_mapping_precedes_finalized_state() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let first = Snapshot::committed(1).expect("c1");
         let second = Snapshot::committed(2).expect("c2");
@@ -3028,7 +3096,9 @@ mod tests {
 
     #[tokio::test]
     async fn finalized_mapping_replay_fails_loud_when_mapping_is_missing_or_corrupt() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let candidate = Snapshot::committed(1).expect("candidate");
         let request_digest = digest('b');
@@ -3136,7 +3206,9 @@ mod tests {
 
     #[tokio::test]
     async fn configured_vector_candidate_commits_structure_vector_and_checkpoint_atomically() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .configure_embedding_dim(NonZeroU32::new(3).expect("dim"))
             .expect("configure");
@@ -3301,7 +3373,9 @@ mod tests {
 
     #[tokio::test]
     async fn older_finalized_checkpoint_replaces_only_from_exact_current_base() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let c1 = Snapshot::committed(1).expect("c1");
         let c2 = Snapshot::committed(2).expect("c2");
@@ -3401,7 +3475,9 @@ mod tests {
 
     #[tokio::test]
     async fn late_vector_failure_rolls_back_structure_vector_and_checkpoint() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .configure_embedding_dim(NonZeroU32::new(2).expect("dim"))
             .expect("configure");
@@ -3442,7 +3518,7 @@ mod tests {
         )
         .await;
         let before = database_dump(&storage).await;
-        assert_eq!(before.len(), 9, "all rollback tables must be present");
+        assert_eq!(before.len(), 10, "all rollback tables must be present");
         let producer = storage.ingest_producer_state(&artifact()).await.unwrap();
         let epoch = epoch_of(&storage, &artifact()).await;
         let error = storage
@@ -3492,7 +3568,9 @@ mod tests {
     /// candidate snapshot.
     #[tokio::test]
     async fn an_eviction_only_candidate_closes_the_file_at_its_candidate() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .configure_embedding_dim(NonZeroU32::new(2).expect("dim"))
             .expect("configure");
@@ -3582,7 +3660,9 @@ mod tests {
     /// this close, so only the sweep can retire the vector.
     #[tokio::test]
     async fn a_reversioning_candidate_closes_the_prior_generation_vector() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .configure_embedding_dim(NonZeroU32::new(2).expect("dim"))
             .expect("configure");
@@ -3663,7 +3743,9 @@ mod tests {
 
     #[tokio::test]
     async fn candidate_file_eviction_rolls_back_with_checkpoint_failure_then_closes_vector_head() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .configure_embedding_dim(NonZeroU32::new(2).expect("dim"))
             .expect("configure");
@@ -3753,7 +3835,7 @@ mod tests {
         eviction.changes.evict_file_paths.push(evicted_path.into());
         assert_node_axes(&storage, prior.core.id.as_str(), &[retained_axes]).await;
         let before = database_dump(&storage).await;
-        assert_eq!(before.len(), 9, "all rollback tables must be present");
+        assert_eq!(before.len(), 10, "all rollback tables must be present");
         let producer = storage.ingest_producer_state(&artifact()).await.unwrap();
         storage
             .conn
@@ -3876,7 +3958,9 @@ mod tests {
 
     #[tokio::test]
     async fn same_candidate_digest_conflict_and_different_applied_candidate_block() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let c1 = Snapshot::committed(1).expect("c1");
         let c2 = Snapshot::committed(2).expect("c2");
@@ -3969,11 +4053,11 @@ mod tests {
                     scope_kind, artifact_id, branch, node_id, kind, name, content,
                     version_start, version_end, git_start, git_end,
                     snapshot_start, snapshot_end, edit_start, edit_end,
-                    embedding_rejected
+                    embedding_rejected, temporal_domain
                  ) SELECT scope_kind, artifact_id, branch, 'open-edit', kind,
                           'open-edit', content, version_start, version_end,
                           git_start, git_end, snapshot_start, snapshot_end,
-                          ?4, NULL, 0
+                          ?4, NULL, 0, temporal_domain
                    FROM nodes WHERE scope_kind = 'artifact' AND artifact_id = ?1
                      AND branch = ?2 AND node_id = ?3 AND edit_start = ?5",
                 (
@@ -4062,7 +4146,9 @@ mod tests {
     /// An open session takes precedence over a stale caller epoch.
     #[tokio::test]
     async fn working_rows_refuse_candidate_ahead_of_a_stale_epoch() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let request = candidate_over_working_overlay(&storage).await;
         let epoch = epoch_of(&storage, &artifact()).await;
@@ -4100,7 +4186,9 @@ mod tests {
 
     #[tokio::test]
     async fn working_rows_block_candidate_without_writes() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let request = candidate_over_working_overlay(&storage).await;
         let epoch = epoch_of(&storage, &artifact()).await;
@@ -4134,7 +4222,9 @@ mod tests {
 
     #[tokio::test]
     async fn candidate_and_finalize_head_drift_leave_checkpoint_consistent() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let c1 = Snapshot::committed(1).expect("c1");
         let c2 = Snapshot::committed(2).expect("c2");
@@ -4273,7 +4363,9 @@ mod tests {
 
     #[tokio::test]
     async fn hydrates_applied_checkpoint_through_storage_port() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         insert_row(
             &storage,
@@ -4316,7 +4408,9 @@ mod tests {
 
     #[tokio::test]
     async fn hydrates_finalized_checkpoint_with_exact_receipt() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         insert_row(
             &storage,
@@ -4547,7 +4641,9 @@ mod tests {
         // Subject is the LEGACY version, derived from the constant: a literal
         // stops naming the legacy case at the next bump.
         let superseded = INGEST_RECEIPT_PAYLOAD_VERSION - 1;
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let c1 = Snapshot::committed(1).expect("c1");
         let c2 = Snapshot::committed(2).expect("c2");
@@ -4684,7 +4780,9 @@ mod tests {
     #[tokio::test]
     async fn superseded_applied_checkpoint_still_fails_loud() {
         let superseded = INGEST_RECEIPT_PAYLOAD_VERSION - 1;
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         insert_row(&storage, "applied", i64::from(superseded), vec![1], None).await;
 
@@ -4955,7 +5053,7 @@ mod tests {
     /// Every table an ingest candidate can write, in a deterministic order so two
     /// dumps compare exactly. `SELECT *` deliberately: a column added later joins
     /// the residue lock without touching this list.
-    const DUMPED_TABLES: [(&str, &str); 9] = [
+    const DUMPED_TABLES: [(&str, &str); 10] = [
         (
             "summary_replacements_due",
             "SELECT * FROM summary_replacements_due ORDER BY artifact_id, branch, node_id, version_start, invalidated_at",
@@ -4963,6 +5061,10 @@ mod tests {
         (
             "snapshots",
             "SELECT * FROM snapshots ORDER BY scope_kind, artifact_id, branch, snapshot",
+        ),
+        (
+            "ingest_dates",
+            "SELECT * FROM ingest_dates ORDER BY scope_kind, artifact_id, branch, ingest_count",
         ),
         (
             "artifacts",
@@ -5058,7 +5160,9 @@ mod tests {
     async fn finalized_apply_replay_after_reopen_retains_original_provenance() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("finalized-apply-replay.db");
-        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let candidate = Snapshot::committed(7).expect("edit ordinal");
         let original = resolve_candidate(
@@ -5111,7 +5215,9 @@ mod tests {
         let epoch = epoch_of(&storage, &artifact()).await;
         drop(storage);
 
-        let recovery = SqliteStorage::open_local(&path).await.expect("reopen");
+        let recovery = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("reopen");
         assert_eq!(database_dump(&recovery).await, before);
         // A lost acknowledgement retries the saved request, not a new allocation.
         let replay = Storage::apply_ingest_candidate(&recovery, original.clone())
@@ -5131,7 +5237,9 @@ mod tests {
 
     #[tokio::test]
     async fn abandon_preserves_published_provenance_and_bystander_exactly() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let c1 = Snapshot::committed(1).unwrap();
         publish_round(
@@ -5213,7 +5321,9 @@ mod tests {
 
     #[tokio::test]
     async fn abandon_removes_ingest_count_date_without_redating_bystander() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let c1 = Snapshot::committed(1).unwrap();
         publish_round(
@@ -5285,7 +5395,9 @@ mod tests {
             .execute(
                 "INSERT INTO snapshots
                     (scope_kind, artifact_id, branch, snapshot, created_at, backfilled)
-                 VALUES ('artifact', ?1, ?2, ?3, '2001-02-03T04:05:06.007Z', 1)",
+                 VALUES ('artifact', ?1, ?2, ?3, '2001-02-03T04:05:06.007Z', 1)
+                 ON CONFLICT(scope_kind,artifact_id,branch,snapshot)
+                 DO UPDATE SET created_at=excluded.created_at, backfilled=excluded.backfilled",
                 (target.artifact_id.as_str(), target.branch.as_str(), date),
             )
             .await
@@ -5339,12 +5451,22 @@ mod tests {
         request
     }
 
-    async fn assert_abandon_preserves_preexisting_date(date: i64) {
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+    async fn assert_abandon_preserves_preexisting_date(
+        namespace: hylla_storage::IngestDateNamespace,
+        date: i64,
+    ) {
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         storage.ensure_schema().await.unwrap();
         let request = date_ownership_fixture(&storage).await;
         for target in [artifact(), bystander()] {
-            seed_unreferenced_date(&storage, &target, date).await;
+            let (table, key) = date_table(namespace);
+            storage.conn.execute(
+                &format!("INSERT INTO {table} (scope_kind,artifact_id,branch,{key},created_at,backfilled)
+                    VALUES ('artifact',?1,?2,?3,'2001-02-03T04:05:06.007Z',1)"),
+                (target.artifact_id.as_str(), target.branch.as_str(), date),
+            ).await.expect("preexisting date in its own namespace");
         }
         let before = database_dump(&storage).await;
         let epoch = epoch_of(&storage, &artifact()).await;
@@ -5387,17 +5509,27 @@ mod tests {
 
     #[tokio::test]
     async fn abandon_preserves_preexisting_unreferenced_edit_date_exactly() {
-        assert_abandon_preserves_preexisting_date(Snapshot::committed(9).unwrap().value()).await;
+        assert_abandon_preserves_preexisting_date(
+            hylla_storage::IngestDateNamespace::Edit,
+            Snapshot::committed(9).unwrap().value(),
+        )
+        .await;
     }
 
     #[tokio::test]
     async fn abandon_preserves_preexisting_unreferenced_count_date_exactly() {
-        assert_abandon_preserves_preexisting_date(IngestCount::try_from(2).unwrap().value()).await;
+        assert_abandon_preserves_preexisting_date(
+            hylla_storage::IngestDateNamespace::Ingest,
+            IngestCount::try_from(2).unwrap().value(),
+        )
+        .await;
     }
 
     #[tokio::test]
     async fn abandon_preserves_count_date_still_referenced_by_retained_edit() {
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         storage.ensure_schema().await.unwrap();
         let first = Snapshot::committed(2).unwrap();
         publish_round(
@@ -5438,8 +5570,8 @@ mod tests {
             .conn
             .with_conn(move |conn| {
                 let date: i64 = conn.query_row(
-                    "SELECT snapshot FROM snapshots WHERE scope_kind='artifact' \
-                 AND artifact_id=?1 AND branch=?2 AND snapshot=?3",
+                    "SELECT ingest_count FROM ingest_dates WHERE scope_kind='artifact' \
+                 AND artifact_id=?1 AND branch=?2 AND ingest_count=?3",
                     (
                         artifact().artifact_id.as_str(),
                         artifact().branch.as_str(),
@@ -5505,7 +5637,9 @@ mod tests {
 
     #[tokio::test]
     async fn apply_checkpoint_failure_rolls_back_dates_and_provenance_exactly() {
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         storage.ensure_schema().await.unwrap();
         let request = date_ownership_fixture(&storage).await;
         seed_unreferenced_date(&storage, &artifact(), request.candidate.value()).await;
@@ -5554,7 +5688,9 @@ mod tests {
     async fn modern_date_ownership_survives_reopen_and_replay() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ownership.db");
-        let storage = SqliteStorage::open_local(&path).await.unwrap();
+        let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .unwrap();
         storage.ensure_schema().await.unwrap();
         let request = date_ownership_fixture(&storage).await;
         let before = database_dump(&storage).await;
@@ -5562,7 +5698,9 @@ mod tests {
             .await
             .unwrap();
         drop(storage);
-        let recovery = SqliteStorage::open_local(&path).await.unwrap();
+        let recovery = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .unwrap();
         let replay = Storage::apply_ingest_candidate(&recovery, request.clone())
             .await
             .unwrap();
@@ -5572,10 +5710,9 @@ mod tests {
             .await
             .unwrap();
         let after = database_dump(&recovery).await;
-        assert_eq!(
-            table_rows(&after, "snapshots"),
-            table_rows(&before, "snapshots")
-        );
+        for table in ["snapshots", "ingest_dates"] {
+            assert_eq!(table_rows(&after, table), table_rows(&before, table));
+        }
     }
 
     #[tokio::test]
@@ -5595,8 +5732,13 @@ mod tests {
             "duplicate_state",
             "duplicate_outcome",
             "duplicate_ownership",
+            "legacy_version",
+            "missing_namespace",
+            "unknown_namespace",
         ] {
-            let storage = SqliteStorage::open_in_memory().await.unwrap();
+            let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .unwrap();
             storage.ensure_schema().await.unwrap();
             let request = date_ownership_fixture(&storage).await;
             Storage::apply_ingest_candidate(&storage, request.clone())
@@ -5618,6 +5760,11 @@ mod tests {
                         dates.push(dates[0].clone());
                     }
                     "malformed" => payload["date_ownership"] = serde_json::json!({"version": "bad"}),
+                    "legacy_version" => payload["date_ownership"]["version"] = serde_json::json!(1),
+                    "missing_namespace" => {
+                        payload["date_ownership"]["dates"][0].as_object_mut().unwrap().remove("namespace");
+                    }
+                    "unknown_namespace" => payload["date_ownership"]["dates"][0]["namespace"] = serde_json::json!("Unknown"),
                     "missing_outcome" => {
                         payload["date_ownership"]["dates"][0].as_object_mut().unwrap().remove("outcome");
                     }
@@ -5700,7 +5847,9 @@ mod tests {
     }
 
     async fn assert_missing_created_date_identity_refuses_abandon(omit: bool) {
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         storage.ensure_schema().await.unwrap();
         let request = date_ownership_fixture(&storage).await;
         let count = request.changes.position.snapshot.value();
@@ -5708,7 +5857,15 @@ mod tests {
         storage
             .conn
             .with_conn(move |conn| {
-                assert!(date_identity(conn, &target, count)?.is_none());
+                assert!(
+                    date_identity(
+                        conn,
+                        &target,
+                        hylla_storage::IngestDateNamespace::Ingest,
+                        count
+                    )?
+                    .is_none()
+                );
                 Ok(())
             })
             .await
@@ -5725,13 +5882,15 @@ mod tests {
             )?;
             let payload: CheckpointPayload = serde_json::from_str(&raw)?;
             let ownership = payload.date_ownership.as_ref().expect("modern ownership");
-            let index = ownership.dates.iter().position(|date| date.snapshot == count)
+            let index = ownership.dates.iter().position(|date| {
+                date.namespace == hylla_storage::IngestDateNamespace::Ingest && date.snapshot == count
+            })
                 .expect("ingest-count date ownership");
             let date = &ownership.dates[index];
             let DateOutcome::Created { created } = &date.outcome else {
                 panic!("real apply created the scoped date");
             };
-            let durable = date_identity(conn, &artifact(), count)?.expect("created date exists");
+            let durable = date_identity(conn, &artifact(), hylla_storage::IngestDateNamespace::Ingest, count)?.expect("created date exists");
             assert_eq!(created.uuid, durable.uuid);
             assert_eq!(created.created_at, durable.created_at);
             assert_eq!(created.backfilled, durable.backfilled);
@@ -5807,7 +5966,9 @@ mod tests {
 
     #[tokio::test]
     async fn empty_candidate_without_created_dates_accepts_abandon() {
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         storage.ensure_schema().await.unwrap();
         let mut request = date_ownership_fixture(&storage).await;
         request.changes.nodes.clear();
@@ -5830,7 +5991,7 @@ mod tests {
             assert!(!ownership.dates.is_empty());
             for date in ownership.dates {
                 assert!(matches!(date.outcome, DateOutcome::NotCreated));
-                assert!(date_identity(conn, &artifact(), date.snapshot)?.is_none());
+                assert!(date_identity(conn, &artifact(), date.namespace, date.snapshot)?.is_none());
             }
             Ok(())
         }).await.unwrap();
@@ -5859,10 +6020,12 @@ mod tests {
     #[tokio::test]
     async fn replacement_and_mapping_referenced_dates_survive_abandon() {
         for replacement in [false, true] {
-            let storage = SqliteStorage::open_in_memory().await.unwrap();
+            let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .unwrap();
             storage.ensure_schema().await.unwrap();
             let request = date_ownership_fixture(&storage).await;
-            let count = request.changes.position.snapshot.value();
+            let count = request.candidate.value();
             Storage::apply_ingest_candidate(&storage, request.clone())
                 .await
                 .unwrap();
@@ -5890,8 +6053,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replacement_ingest_date_survives_abandon_without_preserving_owned_edit_date() {
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let request = date_ownership_fixture(&storage).await;
+        let count = request.changes.position.snapshot;
+        let candidate = request.candidate;
+        Storage::apply_ingest_candidate(&storage, request)
+            .await
+            .unwrap();
+        storage
+            .conn
+            .execute(
+                "UPDATE ingest_dates SET uuid='replacement-ingest-date',
+                created_at='2001-02-03T04:05:06.007Z',backfilled=1
+             WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND ingest_count=?3",
+                (
+                    artifact().artifact_id.as_str(),
+                    artifact().branch.as_str(),
+                    count.value(),
+                ),
+            )
+            .await
+            .unwrap();
+        let before = database_dump(&storage).await;
+        Storage::abandon_ingest_candidate(&storage, &artifact(), candidate)
+            .await
+            .unwrap();
+        let after = database_dump(&storage).await;
+        assert_eq!(
+            table_rows(&after, "ingest_dates"),
+            table_rows(&before, "ingest_dates")
+        );
+        let target = artifact();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                let replacement = date_identity(
+                    conn,
+                    &target,
+                    hylla_storage::IngestDateNamespace::Ingest,
+                    count.value(),
+                )?
+                .unwrap();
+                assert_eq!(replacement.uuid, "replacement-ingest-date");
+                assert_eq!(replacement.created_at, "2001-02-03T04:05:06.007Z");
+                assert!(replacement.backfilled);
+                assert!(
+                    date_identity(
+                        conn,
+                        &target,
+                        hylla_storage::IngestDateNamespace::Edit,
+                        candidate.value()
+                    )?
+                    .is_none()
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn opaque_receipt_seed_replay_baseline_pending_ownership_discriminator() {
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         storage.ensure_schema().await.unwrap();
         let request = date_ownership_fixture(&storage).await;
         let applied = Storage::apply_ingest_candidate(&storage, request.clone())
@@ -5920,7 +6149,9 @@ mod tests {
 
     #[tokio::test]
     async fn abandon_date_cleanup_failure_rolls_back_candidate_and_checkpoint_exactly() {
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .unwrap();
         storage
             .configure_embedding_dim(NonZeroU32::new(3).unwrap())
             .unwrap();
@@ -6122,7 +6353,7 @@ mod tests {
         let c1 = Snapshot::committed(1).expect("c1");
         let c2 = Snapshot::committed(2).expect("c2");
 
-        let ingesting = SqliteStorage::open_local(&path)
+        let ingesting = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
             .await
             .expect("ingest handle");
         ingesting
@@ -6207,7 +6438,7 @@ mod tests {
         // THE CRASH: finalization never runs and the process dies.
         drop(ingesting);
 
-        let recovery = SqliteStorage::open_local(&path)
+        let recovery = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
             .await
             .expect("recovery handle");
 
@@ -6341,7 +6572,9 @@ mod tests {
     /// recovery while the genuinely wedged artifact stays wedged.
     #[tokio::test]
     async fn abandon_with_nothing_stranded_fails_typed_with_zero_effect() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let c1 = Snapshot::committed(1).expect("c1");
         let c2 = Snapshot::committed(2).expect("c2");
@@ -6380,7 +6613,9 @@ mod tests {
     /// forward-only. The receipt is the only thing an operator can be wedged on.
     #[tokio::test]
     async fn abandon_clears_finalized_receipt_without_retracting_history() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let c1 = Snapshot::committed(1).expect("c1");
         publish_round(
@@ -6427,7 +6662,9 @@ mod tests {
     /// deliberately left in place for the operator to re-inspect.
     #[tokio::test]
     async fn abandon_candidate_mismatch_refuses_and_leaves_the_wedge() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let c2 = Snapshot::committed(2).expect("c2");
         let c3 = Snapshot::committed(3).expect("c3");
@@ -6461,7 +6698,9 @@ mod tests {
     /// re-publishing destroyed work.
     #[tokio::test]
     async fn abandon_then_stale_finalize_fails_loud() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let c2 = Snapshot::committed(2).expect("c2");
         stranded_at_c2(&storage).await;
@@ -6496,7 +6735,9 @@ mod tests {
     /// planning token is stale.
     #[tokio::test]
     async fn abandon_then_stale_apply_retry_fails_epoch_drift() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let c2 = Snapshot::committed(2).expect("c2");
         let stranded = stranded_at_c2(&storage).await;

@@ -1,41 +1,24 @@
-//! GDD edit-session identity registry (D7/D8, DL-82(5) full-equality binding).
+//! Durable GDD working-band ownership and its exact committed base.
 //!
-//! Closes the DL-84 S2 cross-shadow-session clobber: the pre-D7 authority gate
-//! only PRESENCE-checked a bound spawn's [`crate::TrustBinding`]-adjacent shadow
-//! identity, so TWO distinct session identities computing the SAME working band
-//! (identical artifact head) could each land open rows in it — the second
-//! silently clobbering the first's uncommitted work. This table pins a working
-//! band to the FIRST identity that writes it: a later write by a DIFFERENT
-//! identity is a fail-loud [`SessionBind::Conflict`], never a silent adoption.
-//!
-//! KEY = `(artifact_id, branch, band)` (the band a session's writes target),
-//! VALUE = the pinning `(session_id, shadow_id)` identity. Band-keyed (NOT
-//! identity-keyed) is load-bearing: S2 is the band→identity direction (one band,
-//! two identities), which an identity-keyed row cannot detect. The MCP GDD
-//! commit + abandon legs CLEAR the row for a promoted/discarded band so the next
-//! session rebinds cleanly.
+//! The base is supplied from a committed corpus read. A working band's number
+//! cannot recover that snapshot: raw committed snapshots can share one band.
+//! Legacy rows keep a missing base and cannot authorize new-node writes.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use hylla_model::Snapshot;
 
 use crate::db::Value;
 use crate::retry::count_returned_with_lock_retry;
 use crate::util;
 use crate::{SealDriverError, SettingsDb, SettingsError};
 
-/// A fresh, process-monotone OWNER TOKEN for a session-pin bind/continuation
-/// (finding 3). Seeded ONCE from wall-clock nanos so distinct PROCESSES start far
-/// apart (a prior process's captured generation can never collide with — and thus
-/// never spuriously clear — this process's pin), then strictly increments per
-/// call so two binds within THIS process are always distinguishable. The value is
-/// only ever compared for equality by the generation-conditioned clear; its
-/// magnitude is irrelevant.
 fn next_generation() -> i64 {
     static BASE: OnceLock<i64> = OnceLock::new();
     static SEQ: AtomicI64 = AtomicI64::new(0);
     let base = *BASE.get_or_init(|| {
-        // Nanos fit a positive i64 until year 2262; a clock error floors to 0.
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX / 2))
@@ -43,71 +26,88 @@ fn next_generation() -> i64 {
     base.wrapping_add(SEQ.fetch_add(1, Ordering::Relaxed))
 }
 
-/// Outcome of a [`SettingsDb::gdd_session_bind_or_check`] first-or-equal probe.
-///
-/// The registry is a full-equality gate: the FIRST write for a band BINDS its
-/// identity; every later write must present the SAME identity. A divergent
-/// identity is [`Self::Conflict`] (the S2 clobber the caller maps to a typed
-/// fail-loud reject), never a silent overwrite.
-///
-/// [`Self::Bound`]/[`Self::Matched`] BOTH carry the fresh `generation` this call
-/// ATOMICALLY claimed on the row (finding 3): the caller captures it and clears
-/// ONLY `WHERE generation = <captured>`, so a stale async clear from a prior
-/// bind — whose generation this claim has since superseded — no-ops instead of
-/// erasing a live successor's pin.
+fn optional_text(value: Option<&str>) -> Value {
+    value.map_or(Value::Null, |value| Value::Text(value.to_owned()))
+}
+
+/// One durable band owner. `base = None` means the base was never recorded.
+/// Neither a reader nor adoption may fill it from the band's number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GddSession {
+    /// The session identity; both identity axes may be absent for an unbound caller.
+    pub session_id: Option<String>,
+    /// The shadow identity, compared with NULL-safe equality.
+    pub shadow_id: Option<String>,
+    /// Owner token for generation-conditioned release and adoption.
+    pub generation: i64,
+    /// Exact committed snapshot, including raw, unscaled committed values.
+    pub base: Option<Snapshot>,
+}
+
+/// Outcome of an explicit identity-and-base claim. Refusals do not change the row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionBind {
-    /// The band was unbound — this write BOUND its identity (first write wins).
-    /// Carries the freshly-claimed owner `generation`.
+    /// First owner. Capture this generation for release on write failure.
     Bound {
-        /// The owner token this bind stamped on the row (release clears `WHERE`
-        /// it).
+        /// Fresh owner token.
         generation: i64,
+        /// Exact durable committed base.
+        base: Snapshot,
     },
-    /// The band was already bound to the SAME identity — this write is a
-    /// legitimate continuation. It ATOMICALLY re-stamped a FRESH `generation`, so
-    /// any earlier binder's pending generation-conditioned clear is now invalid
-    /// (finding 3 ABA close).
+    /// Same identity and exact base. Supersedes any earlier release token.
     Matched {
-        /// The owner token this continuation re-stamped on the row.
+        /// Fresh owner token.
         generation: i64,
+        /// Exact durable committed base.
+        base: Snapshot,
     },
-    /// The band is bound to a DIFFERENT identity — the presenting write is a
-    /// rival session clobbering another's band. Carries the identity currently
-    /// pinned so the caller's typed reject names it.
+    /// Another identity owns this band.
     Conflict {
-        /// The `session_id` currently pinned to the band (`None` if unpinned on
-        /// that axis).
+        /// Current session identity.
         session_id: Option<String>,
-        /// The `shadow_id` currently pinned to the band (`None` if unpinned).
+        /// Current shadow identity.
         shadow_id: Option<String>,
     },
+    /// Same identity, but the supplied base differs. The original base stays put.
+    BaseConflict {
+        /// The base already pinned to this band.
+        base: Snapshot,
+    },
+    /// A legacy owner has no proven base. Refuse new-node writes; never backfill.
+    MissingBase,
+}
+
+/// Resume changes ownership without clearing the base or opening a rebind gap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionAdopt {
+    /// The captured owner was still current and its base was preserved.
+    Adopted {
+        /// Fresh owner token; the former owner's pending release now no-ops.
+        generation: i64,
+        /// Exact durable committed base.
+        base: Snapshot,
+    },
+    /// The captured generation no longer owns the row, or the row is absent.
+    Stale,
+    /// The current row has no proven base. Ownership is unchanged.
+    MissingBase,
 }
 
 impl SettingsDb {
-    /// Binds `(session_id, shadow_id)` to `(artifact_id, branch, band)` on the
-    /// FIRST write, or verifies a later write presents the SAME identity
-    /// (DL-82(5) full equality) — and in BOTH cases ATOMICALLY claims a FRESH
-    /// owner `generation` on the row (finding 3):
+    /// Claims a band with an explicit exact committed `base`.
     ///
-    /// - `INSERT ... ON CONFLICT DO NOTHING` is the atomic bind primitive: exactly
-    ///   one racing first-writer's insert lands (a returned row ⇒
-    ///   [`SessionBind::Bound`], stamping this call's generation);
-    /// - on conflict, a single `UPDATE ... WHERE <identity matches> RETURNING
-    ///   generation` claims a fresh generation for the SAME-identity continuation
-    ///   ([`SessionBind::Matched`]) in ONE statement — no read-then-write window,
-    ///   so a same-identity continuation's claim atomically supersedes any earlier
-    ///   binder's captured generation (whose async clear then no-ops);
-    /// - a `RETURNING`-empty update means the row is bound to a DIFFERENT identity
-    ///   (or vanished): a follow-up `SELECT` classifies [`SessionBind::Conflict`]
-    ///   (row present, divergent) vs a raced clear (row absent → fail-loud).
+    /// The caller must obtain `base` from committed corpus state, not from
+    /// `Snapshot::committed(band)`. Raw committed snapshots are valid; modulo
+    /// arithmetic cannot distinguish them from scaled working snapshots here.
+    /// `(None, None)` is supported and compared like every other identity.
     ///
-    /// Identity comparison is NULL-safe (`IS`), so a `(session, NULL)` continuation
-    /// matches its own bind. At least one of `session_id`/`shadow_id` is `Some`
-    /// (the caller's non-hollow presence gate); a fully-null identity pins nothing.
+    /// A continuation updates its generation only when BOTH identity and base
+    /// match in the same SQL statement. Legacy NULL bases stay missing even when
+    /// the caller supplies a candidate. Only Bound/Matched authorize a write
+    /// that needs the base. A vanished row fails loud instead of authorizing it.
     ///
     /// # Errors
-    /// Driver failures on the insert/update/select or a corrupt reconstructed row.
+    /// Negative base, database/time failures, or a row lost during classification.
     pub async fn gdd_session_bind_or_check(
         &self,
         artifact_id: &str,
@@ -115,151 +115,209 @@ impl SettingsDb {
         band: i64,
         session_id: Option<&str>,
         shadow_id: Option<&str>,
+        base: Snapshot,
     ) -> Result<SessionBind, SettingsError> {
+        if base.value() < 0 {
+            return Err(SettingsError::InvalidGddSessionBase {
+                value: base.value(),
+            });
+        }
         let now = util::now_rfc3339()?;
         let generation = next_generation();
-        let opt = |v: Option<&str>| v.map_or(Value::Null, |s| Value::Text(s.to_string()));
-        // Bound once and cloned per attempt: the retry re-executes the same
-        // statement, so the values must outlive a single call.
-        let bind_params = vec![
-            Value::Text(artifact_id.to_string()),
-            Value::Text(branch.to_string()),
+        let params = vec![
+            Value::Text(artifact_id.to_owned()),
+            Value::Text(branch.to_owned()),
             Value::Integer(band),
-            opt(session_id),
-            opt(shadow_id),
-            Value::Text(now.clone()),
+            optional_text(session_id),
+            optional_text(shadow_id),
+            Value::Text(now),
             Value::Integer(generation),
+            Value::Integer(base.value()),
         ];
-        let affected = count_returned_with_lock_retry(
+        let inserted = count_returned_with_lock_retry(
             || {
                 self.conn().query(
                     "INSERT INTO gdd_sessions
-                     (artifact_id, branch, band, session_id, shadow_id, bound_at, generation)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT(artifact_id, branch, band) DO NOTHING
-                 RETURNING generation",
-                    bind_params.clone(),
-                )
-            },
-            |_| std::future::ready(()),
-        )
-        .await?;
-        if affected == 1 {
-            return Ok(SessionBind::Bound { generation });
-        }
-        // Already bound: ATOMICALLY re-stamp the fresh generation IFF the pinned
-        // identity matches (NULL-safe `IS`). A returned row ⇒ same-identity
-        // continuation; the single statement leaves no read->write window for a
-        // concurrent clear to slip through.
-        // Bound once and cloned per attempt: the retry re-executes the same
-        // statement, so the values must outlive a single call.
-        let claim_params = vec![
-            Value::Text(artifact_id.to_string()),
-            Value::Text(branch.to_string()),
-            Value::Integer(band),
-            opt(session_id),
-            opt(shadow_id),
-            Value::Text(now),
-            Value::Integer(generation),
-        ];
-        let updated = count_returned_with_lock_retry(
-            || {
-                self.conn().query(
-                    "UPDATE gdd_sessions
-                    SET generation = ?7, bound_at = ?6
-                  WHERE artifact_id = ?1 AND branch = ?2 AND band = ?3
-                    AND session_id IS ?4 AND shadow_id IS ?5
-                RETURNING generation",
-                    claim_params.clone(),
-                )
-            },
-            |_| std::future::ready(()),
-        )
-        .await?;
-        if updated == 1 {
-            return Ok(SessionBind::Matched { generation });
-        }
-        // No row updated: either a DIFFERENT identity holds the band, or a
-        // concurrent clear removed it between the insert and the update. Read to
-        // classify.
-        let mut rows = self
-            .conn()
-            .query(
-                "SELECT session_id, shadow_id FROM gdd_sessions
-                 WHERE artifact_id = ?1 AND branch = ?2 AND band = ?3",
-                [
-                    Value::Text(artifact_id.to_string()),
-                    Value::Text(branch.to_string()),
-                    Value::Integer(band),
-                ],
-            )
-            .await
-            .seal()?;
-        let row = rows.next().ok_or_else(|| {
-            // The row vanished between the insert-noop and this select — a
-            // concurrent clear raced in. Fail LOUD (the retry re-binds cleanly),
-            // never coerce.
-            SettingsError::CorruptRow(format!(
-                "gdd_sessions row for ({artifact_id}, {branch}, {band}) vanished between bind and check"
-            ))
-        })?;
-        Ok(SessionBind::Conflict {
-            session_id: row.get(0).seal()?,
-            shadow_id: row.get(1).seal()?,
-        })
-    }
-
-    /// Clears the registry row pinning `(artifact_id, branch, band)`
-    /// UNCONDITIONALLY, returning `true` iff a row existed. Called by the GDD
-    /// commit (band promoted) + abandon (band discarded) + resume (pin handed off)
-    /// legs — a band-RESOLVING op removes the pin regardless of its current owner
-    /// generation. Idempotent: a second clear is a `false` return, never an error.
-    ///
-    /// The GENERATION-CONDITIONED variant [`Self::gdd_session_clear_generation`] is
-    /// what the release-on-FAILURE guard uses instead (finding 3), so a stale
-    /// async clear cannot erase a live successor's pin.
-    ///
-    /// # Errors
-    /// Driver failures on the delete.
-    pub async fn gdd_session_clear(
-        &self,
-        artifact_id: &str,
-        branch: &str,
-        band: i64,
-    ) -> Result<bool, SettingsError> {
-        // Bound once and cloned per attempt: the retry re-executes the same
-        // statement, so the values must outlive a single call.
-        let params = vec![
-            Value::Text(artifact_id.to_string()),
-            Value::Text(branch.to_string()),
-            Value::Integer(band),
-        ];
-        let affected = count_returned_with_lock_retry(
-            || {
-                self.conn().query(
-                    "DELETE FROM gdd_sessions
-                 WHERE artifact_id = ?1 AND branch = ?2 AND band = ?3
-                 RETURNING band",
+                     (artifact_id, branch, band, session_id, shadow_id, bound_at, generation, base_snapshot)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     ON CONFLICT(artifact_id, branch, band) DO NOTHING
+                     RETURNING generation",
                     params.clone(),
                 )
             },
             |_| std::future::ready(()),
         )
         .await?;
+        if inserted == 1 {
+            return Ok(SessionBind::Bound { generation, base });
+        }
+        let updated = count_returned_with_lock_retry(
+            || {
+                self.conn().query(
+                    "UPDATE gdd_sessions SET generation = ?7, bound_at = ?6
+                     WHERE artifact_id = ?1 AND branch = ?2 AND band = ?3
+                       AND session_id IS ?4 AND shadow_id IS ?5
+                       AND base_snapshot = ?8
+                     RETURNING generation",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
+        if updated == 1 {
+            return Ok(SessionBind::Matched { generation, base });
+        }
+        let current = self.gdd_session_get(artifact_id, branch, band).await?
+            .ok_or_else(|| SettingsError::CorruptRow(format!(
+                "gdd_sessions row for ({artifact_id}, {branch}, {band}) vanished between bind and check"
+            )))?;
+        if current.session_id.as_deref() != session_id || current.shadow_id.as_deref() != shadow_id
+        {
+            return Ok(SessionBind::Conflict {
+                session_id: current.session_id,
+                shadow_id: current.shadow_id,
+            });
+        }
+        match current.base {
+            None => Ok(SessionBind::MissingBase),
+            Some(pinned) if pinned != base => Ok(SessionBind::BaseConflict { base: pinned }),
+            // A concurrent adopter can restore this identity after our UPDATE
+            // refused it. A read alone must never grant a generation claim.
+            Some(_) => Err(SettingsError::CorruptRow(format!(
+                "gdd_sessions row for ({artifact_id}, {branch}, {band}) changed during claim"
+            ))),
+        }
+    }
+
+    /// Reads ownership and the exact base without claiming a new generation.
+    ///
+    /// # Errors
+    /// Database failures or a corrupt stored base.
+    pub async fn gdd_session_get(
+        &self,
+        artifact_id: &str,
+        branch: &str,
+        band: i64,
+    ) -> Result<Option<GddSession>, SettingsError> {
+        let mut rows = self
+            .conn()
+            .query(
+                "SELECT session_id, shadow_id, generation, base_snapshot FROM gdd_sessions
+             WHERE artifact_id = ?1 AND branch = ?2 AND band = ?3",
+                [
+                    Value::Text(artifact_id.to_owned()),
+                    Value::Text(branch.to_owned()),
+                    Value::Integer(band),
+                ],
+            )
+            .await
+            .seal()?;
+        let Some(row) = rows.next() else {
+            return Ok(None);
+        };
+        let base: Option<i64> = row.get(3).seal()?;
+        if base.is_some_and(|value| value < 0) {
+            return Err(SettingsError::CorruptRow(
+                "negative gdd_sessions.base_snapshot".into(),
+            ));
+        }
+        Ok(Some(GddSession {
+            session_id: row.get(0).seal()?,
+            shadow_id: row.get(1).seal()?,
+            generation: row.get(2).seal()?,
+            base: base.map(Snapshot::new),
+        }))
+    }
+
+    /// Adopts the owner read by `gdd_session_get` using its captured generation.
+    /// The base is preserved in place, never supplied or reconstructed by resume.
+    /// Only the authorized resume path should call this ownership-changing API.
+    /// Both new identity axes may be absent for an unbound caller.
+    ///
+    /// # Errors
+    /// Database/time failures or a corrupt stored base.
+    pub async fn gdd_session_adopt(
+        &self,
+        artifact_id: &str,
+        branch: &str,
+        band: i64,
+        expected_generation: i64,
+        session_id: Option<&str>,
+        shadow_id: Option<&str>,
+    ) -> Result<SessionAdopt, SettingsError> {
+        let generation = next_generation();
+        let params = vec![
+            Value::Text(artifact_id.to_owned()),
+            Value::Text(branch.to_owned()),
+            Value::Integer(band),
+            Value::Integer(expected_generation),
+            optional_text(session_id),
+            optional_text(shadow_id),
+            Value::Integer(generation),
+            Value::Text(util::now_rfc3339()?),
+        ];
+        // RETURNING reads the preserved base in the same atomic claim, not in a
+        // later read that could observe another owner's row.
+        let mut rows = self
+            .conn()
+            .query(
+                "UPDATE gdd_sessions
+             SET session_id = ?5, shadow_id = ?6, generation = ?7, bound_at = ?8
+             WHERE artifact_id = ?1 AND branch = ?2 AND band = ?3 AND generation = ?4
+               AND base_snapshot IS NOT NULL AND base_snapshot >= 0
+             RETURNING base_snapshot",
+                params,
+            )
+            .await
+            .seal()?;
+        if let Some(row) = rows.next() {
+            let base: i64 = row.get(0).seal()?;
+            return Ok(SessionAdopt::Adopted {
+                generation,
+                base: Snapshot::new(base),
+            });
+        }
+        match self.gdd_session_get(artifact_id, branch, band).await? {
+            Some(current)
+                if current.generation == expected_generation && current.base.is_none() =>
+            {
+                Ok(SessionAdopt::MissingBase)
+            }
+            _ => Ok(SessionAdopt::Stale),
+        }
+    }
+
+    /// Resolves a promoted or abandoned band. Resume uses adoption, not clear.
+    /// For write-failure cleanup, use the generation-conditioned variant instead.
+    ///
+    /// # Errors
+    /// Database failures.
+    pub async fn gdd_session_clear(
+        &self,
+        artifact_id: &str,
+        branch: &str,
+        band: i64,
+    ) -> Result<bool, SettingsError> {
+        let params = vec![
+            Value::Text(artifact_id.to_owned()),
+            Value::Text(branch.to_owned()),
+            Value::Integer(band),
+        ];
+        let affected = count_returned_with_lock_retry(
+            || self.conn().query(
+                "DELETE FROM gdd_sessions WHERE artifact_id = ?1 AND branch = ?2 AND band = ?3 RETURNING band",
+                params.clone(),
+            ),
+            |_| std::future::ready(()),
+        ).await?;
         Ok(affected > 0)
     }
 
-    /// GENERATION-CONDITIONED clear (finding 3): deletes the pin row ONLY while its
-    /// `generation` still equals `generation` — the owner token the releasing guard
-    /// captured when it bound. Returns `true` iff a row was deleted. This is the
-    /// release-on-FAILURE primitive for the first-write session-pin guard: if a
-    /// same-identity successor has since re-stamped a FRESH generation (a
-    /// continuation that LANDED rows), the stale token no longer matches and the
-    /// clear no-ops — so a delayed async drop-clear from a refused first write can
-    /// never erase the successor's live pin (the ABA the key-only clear allowed).
+    /// Releases only the captured owner, never a successor's claim (ABA safety).
     ///
     /// # Errors
-    /// Driver failures on the delete.
+    /// Database failures.
     pub async fn gdd_session_clear_generation(
         &self,
         artifact_id: &str,
@@ -267,27 +325,19 @@ impl SettingsDb {
         band: i64,
         generation: i64,
     ) -> Result<bool, SettingsError> {
-        // Bound once and cloned per attempt: the retry re-executes the same
-        // statement, so the values must outlive a single call.
         let params = vec![
-            Value::Text(artifact_id.to_string()),
-            Value::Text(branch.to_string()),
+            Value::Text(artifact_id.to_owned()),
+            Value::Text(branch.to_owned()),
             Value::Integer(band),
             Value::Integer(generation),
         ];
         let affected = count_returned_with_lock_retry(
-            || {
-                self.conn().query(
-                    "DELETE FROM gdd_sessions
-                 WHERE artifact_id = ?1 AND branch = ?2 AND band = ?3
-                   AND generation = ?4
-                 RETURNING band",
-                    params.clone(),
-                )
-            },
+            || self.conn().query(
+                "DELETE FROM gdd_sessions WHERE artifact_id = ?1 AND branch = ?2 AND band = ?3 AND generation = ?4 RETURNING band",
+                params.clone(),
+            ),
             |_| std::future::ready(()),
-        )
-        .await?;
+        ).await?;
         Ok(affected > 0)
     }
 }
@@ -296,144 +346,267 @@ impl SettingsDb {
 mod tests {
     use super::*;
 
-    async fn db() -> SettingsDb {
-        SettingsDb::open_in_memory().await.expect("open")
+    fn file() -> (tempfile::TempDir, camino::Utf8PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        (dir, path)
     }
 
-    /// First write BINDS; a same-identity re-write MATCHES with a FRESH generation
-    /// (strictly newer than the bind's); a divergent identity CONFLICTS naming the
-    /// pinned identity (DL-84 S2 clobber reject).
     #[tokio::test]
-    async fn bind_then_match_then_conflict() {
-        let db = db().await;
-        let SessionBind::Bound { generation: g1 } = db
-            .gdd_session_bind_or_check("art", "main", 1, Some("sess-a"), None)
-            .await
-            .expect("bind")
-        else {
-            panic!("first write must BIND");
+    async fn exact_base_survives_reopen_and_refuses_same_band_drift_without_mutation() {
+        let (_dir, path) = file();
+        // Raw committed values 7 and 8 share band zero. Neither is committed(0).
+        let base = Snapshot::new(7);
+        let g1 = {
+            let db = SettingsDb::open(&path).await.expect("open");
+            let SessionBind::Bound {
+                generation,
+                base: stored,
+            } = db
+                .gdd_session_bind_or_check("art", "main", 0, Some("s"), None, base)
+                .await
+                .expect("bind")
+            else {
+                panic!("bound")
+            };
+            assert_eq!(stored, base);
+            generation
         };
-        let SessionBind::Matched { generation: g2 } = db
-            .gdd_session_bind_or_check("art", "main", 1, Some("sess-a"), None)
+        let db = SettingsDb::open(&path).await.expect("reopen");
+        let before = db
+            .gdd_session_get("art", "main", 0)
             .await
-            .expect("match")
-        else {
-            panic!("same-identity re-write must MATCH");
-        };
-        assert!(g2 > g1, "the continuation claims a fresh, newer generation");
+            .expect("read")
+            .expect("owner");
+        assert_eq!(before.base, Some(base));
+        assert_eq!(before.generation, g1);
         assert_eq!(
-            db.gdd_session_bind_or_check("art", "main", 1, Some("sess-b"), None)
+            db.gdd_session_bind_or_check("art", "main", 0, Some("s"), None, Snapshot::new(8))
                 .await
-                .expect("conflict"),
-            SessionBind::Conflict {
-                session_id: Some("sess-a".into()),
-                shadow_id: None,
-            }
+                .expect("refuse"),
+            SessionBind::BaseConflict { base }
         );
-    }
-
-    /// A different BAND is an independent slot — same identity binds each.
-    #[tokio::test]
-    async fn distinct_bands_bind_independently() {
-        let db = db().await;
-        assert!(matches!(
-            db.gdd_session_bind_or_check("art", "main", 1, Some("s"), None)
-                .await
-                .expect("band 1"),
-            SessionBind::Bound { .. }
-        ));
-        assert!(matches!(
-            db.gdd_session_bind_or_check("art", "main", 2, Some("s"), None)
-                .await
-                .expect("band 2"),
-            SessionBind::Bound { .. }
-        ));
-    }
-
-    /// Clearing a band lets the NEXT identity rebind it (commit/abandon cleanup).
-    #[tokio::test]
-    async fn clear_frees_the_band_for_rebind() {
-        let db = db().await;
-        db.gdd_session_bind_or_check("art", "main", 1, Some("sess-a"), None)
-            .await
-            .expect("bind");
-        assert!(db.gdd_session_clear("art", "main", 1).await.expect("clear"));
-        assert!(
-            !db.gdd_session_clear("art", "main", 1)
-                .await
-                .expect("idempotent")
-        );
-        // A fresh identity now binds the freed band.
-        assert!(matches!(
-            db.gdd_session_bind_or_check("art", "main", 1, Some("sess-b"), None)
-                .await
-                .expect("rebind"),
-            SessionBind::Bound { .. }
-        ));
-    }
-
-    /// The shadow_id axis participates in equality: same session_id but a
-    /// divergent shadow_id still CONFLICTS.
-    #[tokio::test]
-    async fn shadow_id_participates_in_equality() {
-        let db = db().await;
-        db.gdd_session_bind_or_check("art", "main", 1, Some("s"), Some("shadow-a"))
-            .await
-            .expect("bind");
         assert_eq!(
-            db.gdd_session_bind_or_check("art", "main", 1, Some("s"), Some("shadow-b"))
+            db.gdd_session_get("art", "main", 0).await.expect("read"),
+            Some(before.clone())
+        );
+        assert_eq!(
+            db.gdd_session_bind_or_check("art", "main", 0, Some("s"), Some("rival-shadow"), base)
                 .await
-                .expect("conflict"),
+                .expect("shadow conflict"),
             SessionBind::Conflict {
                 session_id: Some("s".into()),
-                shadow_id: Some("shadow-a".into()),
+                shadow_id: None
             }
+        );
+        assert_eq!(
+            db.gdd_session_bind_or_check("art", "main", 0, Some("rival"), None, base)
+                .await
+                .expect("session conflict"),
+            SessionBind::Conflict {
+                session_id: Some("s".into()),
+                shadow_id: None
+            }
+        );
+        assert_eq!(
+            db.gdd_session_get("art", "main", 0).await.expect("read"),
+            Some(before)
+        );
+        let SessionBind::Matched {
+            generation: g2,
+            base: stored,
+        } = db
+            .gdd_session_bind_or_check("art", "main", 0, Some("s"), None, base)
+            .await
+            .expect("continue")
+        else {
+            panic!("matched")
+        };
+        assert_eq!(stored, base);
+        assert_ne!(g1, g2);
+        assert!(
+            !db.gdd_session_clear_generation("art", "main", 0, g1)
+                .await
+                .expect("stale release")
+        );
+        assert!(
+            db.gdd_session_clear_generation("art", "main", 0, g2)
+                .await
+                .expect("release")
+        );
+        assert!(
+            !db.gdd_session_clear("art", "main", 0)
+                .await
+                .expect("idempotent clear")
+        );
+        assert!(matches!(
+            db.gdd_session_bind_or_check("art", "main", 0, Some("next"), None, Snapshot::new(8))
+                .await
+                .expect("new owner"),
+            SessionBind::Bound {
+                base: Snapshot(8),
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn unbound_owner_and_resume_preserve_base_and_invalidate_old_release() {
+        let (_dir, path) = file();
+        let db = SettingsDb::open(&path).await.expect("open");
+        let base = Snapshot::new(23);
+        let SessionBind::Bound { generation: g1, .. } = db
+            .gdd_session_bind_or_check("art", "main", 0, None, None, base)
+            .await
+            .expect("unbound owner")
+        else {
+            panic!("bound")
+        };
+        let SessionBind::Matched {
+            generation: g2,
+            base: stored,
+        } = db
+            .gdd_session_bind_or_check("art", "main", 0, None, None, base)
+            .await
+            .expect("unbound continuation")
+        else {
+            panic!("matched")
+        };
+        assert_eq!(stored, base);
+        assert!(
+            !db.gdd_session_clear_generation("art", "main", 0, g1)
+                .await
+                .expect("stale release")
+        );
+        assert_eq!(
+            db.gdd_session_adopt("art", "main", 0, g1, Some("resume"), None)
+                .await
+                .expect("stale adoption"),
+            SessionAdopt::Stale
+        );
+        let SessionAdopt::Adopted {
+            generation: g3,
+            base: adopted,
+        } = db
+            .gdd_session_adopt("art", "main", 0, g2, Some("resume"), Some("shadow"))
+            .await
+            .expect("adopt")
+        else {
+            panic!("adopted")
+        };
+        assert_eq!(adopted, base);
+        assert_ne!(g2, g3);
+        assert!(
+            !db.gdd_session_clear_generation("art", "main", 0, g2)
+                .await
+                .expect("old owner's release")
+        );
+        drop(db);
+        let db = SettingsDb::open(&path).await.expect("reopen");
+        assert_eq!(
+            db.gdd_session_get("art", "main", 0).await.expect("read"),
+            Some(GddSession {
+                session_id: Some("resume".into()),
+                shadow_id: Some("shadow".into()),
+                generation: g3,
+                base: Some(base),
+            })
+        );
+        let SessionAdopt::Adopted {
+            generation: g4,
+            base: adopted,
+        } = db
+            .gdd_session_adopt("art", "main", 0, g3, None, None)
+            .await
+            .expect("adopt to unbound")
+        else {
+            panic!("adopted")
+        };
+        assert_eq!(adopted, base);
+        assert!(
+            !db.gdd_session_clear_generation("art", "main", 0, g3)
+                .await
+                .expect("stale release")
+        );
+        assert!(
+            db.gdd_session_clear_generation("art", "main", 0, g4)
+                .await
+                .expect("current release")
         );
     }
 
-    /// FINDING 3 (ABA): a stale generation-conditioned clear from an earlier
-    /// binder must NOT erase a live successor's pin. `A` binds (gen g1); a
-    /// same-identity continuation `B` re-stamps a fresh generation (g2 > g1);
-    /// `A`'s delayed `clear_generation(g1)` then NO-OPS (row is g2), so the pin
-    /// survives — while a clear at the CURRENT generation still removes it.
     #[tokio::test]
-    async fn stale_generation_clear_is_a_noop_but_current_generation_clears() {
-        let db = db().await;
-        let SessionBind::Bound { generation: g1 } = db
-            .gdd_session_bind_or_check("art", "main", 1, Some("sess-a"), None)
-            .await
-            .expect("bind A")
-        else {
-            panic!("bind");
-        };
-        let SessionBind::Matched { generation: g2 } = db
-            .gdd_session_bind_or_check("art", "main", 1, Some("sess-a"), None)
-            .await
-            .expect("continue B")
-        else {
-            panic!("match");
-        };
-        assert!(g2 > g1);
-        // A's stale clear (captured g1) must NOT delete B's live pin.
-        assert!(
-            !db.gdd_session_clear_generation("art", "main", 1, g1)
-                .await
-                .expect("stale clear"),
-            "a stale-generation clear must no-op"
+    async fn independent_keys_keep_their_own_exact_bases() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        for (artifact, branch, band, value) in [
+            ("a", "main", 0, 7),
+            ("a", "main", 1, 8),
+            ("a", "side", 0, 9),
+            ("b", "main", 0, 10),
+        ] {
+            let base = Snapshot::new(value);
+            assert!(
+                matches!(db.gdd_session_bind_or_check(artifact, branch, band, None, None, base)
+                .await.expect("bind"), SessionBind::Bound { base: stored, .. } if stored == base)
+            );
+            assert_eq!(
+                db.gdd_session_get(artifact, branch, band)
+                    .await
+                    .expect("read")
+                    .expect("owner")
+                    .base,
+                Some(base)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn independent_connections_cannot_claim_two_bases_for_one_identity() {
+        let (_dir, path) = file();
+        let first = SettingsDb::open(&path).await.expect("first connection");
+        let second = SettingsDb::open(&path).await.expect("second connection");
+        let (left, right) = tokio::join!(
+            first.gdd_session_bind_or_check("a", "main", 0, Some("s"), None, Snapshot::new(7)),
+            second.gdd_session_bind_or_check("a", "main", 0, Some("s"), None, Snapshot::new(8)),
         );
-        // The pin is still live: a divergent identity still CONFLICTS.
+        let (generation, base) = match (left.expect("left"), right.expect("right")) {
+            (
+                SessionBind::Bound { generation, base },
+                SessionBind::BaseConflict { base: refused },
+            )
+            | (
+                SessionBind::BaseConflict { base: refused },
+                SessionBind::Bound { generation, base },
+            ) => {
+                assert_eq!(refused, base);
+                (generation, base)
+            }
+            outcomes => panic!("one exact base must win, got {outcomes:?}"),
+        };
+        let current = first
+            .gdd_session_get("a", "main", 0)
+            .await
+            .expect("read")
+            .expect("owner");
+        assert_eq!(current.base, Some(base));
+        assert_eq!(
+            current.generation, generation,
+            "refusal cannot refresh ownership"
+        );
+    }
+
+    #[tokio::test]
+    async fn negative_base_is_refused_before_any_row_is_written() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
         assert!(matches!(
-            db.gdd_session_bind_or_check("art", "main", 1, Some("rival"), None)
-                .await
-                .expect("still bound"),
-            SessionBind::Conflict { .. }
+            db.gdd_session_bind_or_check("a", "main", 0, None, None, Snapshot::new(-1))
+                .await,
+            Err(SettingsError::InvalidGddSessionBase { value: -1 })
         ));
-        // A clear at the CURRENT generation removes it.
-        assert!(
-            db.gdd_session_clear_generation("art", "main", 1, g2)
-                .await
-                .expect("current clear"),
-            "the current-generation clear removes the pin"
+        assert_eq!(
+            db.gdd_session_get("a", "main", 0).await.expect("read"),
+            None
         );
     }
 }

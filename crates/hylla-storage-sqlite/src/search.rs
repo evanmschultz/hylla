@@ -87,7 +87,10 @@ use crate::{SqliteError, SqliteStorage, scope_columns};
 /// through the `'delete'` command carrying the OLD values — a plain `DELETE`
 /// cannot, because the index no longer holds the text it would need to
 /// un-tokenize. `node_id UNINDEXED` stays so bm25's column layout, and with it
-/// every score, is unchanged.
+/// every score, is unchanged. Temporal-only updates and equal-value upserts
+/// do not change indexed values. The NULL-safe guard avoids re-tokenizing them.
+/// Callers replace the update trigger inside the schema transaction, without
+/// dropping or rebuilding an existing external-content index.
 const SEARCH_SCHEMA_SQL: &str = r#"
 CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
     node_id UNINDEXED,
@@ -101,7 +104,13 @@ CREATE TRIGGER IF NOT EXISTS nodes_fts_ai AFTER INSERT ON nodes BEGIN
     INSERT INTO nodes_fts(rowid, node_id, name, content) VALUES (new.rowid, new.node_id, new.name, new.content);
 END;
 
-CREATE TRIGGER IF NOT EXISTS nodes_fts_au AFTER UPDATE ON nodes BEGIN
+DROP TRIGGER IF EXISTS nodes_fts_au;
+CREATE TRIGGER nodes_fts_au AFTER UPDATE ON nodes
+WHEN old.rowid IS NOT new.rowid
+    OR old.node_id IS NOT new.node_id
+    OR old.name IS NOT new.name
+    OR old.content IS NOT new.content
+BEGIN
     INSERT INTO nodes_fts(nodes_fts, rowid, node_id, name, content) VALUES ('delete', old.rowid, old.node_id, old.name, old.content);
     INSERT INTO nodes_fts(rowid, node_id, name, content) VALUES (new.rowid, new.node_id, new.name, new.content);
 END;
@@ -180,8 +189,9 @@ impl SqliteStorage {
         };
         match classify_fts(ddl.as_deref()) {
             FtsShape::ExternalContent => {
-                // Re-running the IF NOT EXISTS DDL restores a dropped trigger
-                // without touching an intact index.
+                // Replace the update trigger in this transaction so existing
+                // databases get the indexed-value guard without a rebuild.
+                // IF NOT EXISTS restores missing insert/delete triggers.
                 tx.execute_batch(SEARCH_SCHEMA_SQL)?;
             }
             FtsShape::Absent | FtsShape::SelfContained => {
@@ -641,7 +651,9 @@ mod tests {
     use super::*;
 
     async fn store() -> SqliteStorage {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .ensure_search_schema()
@@ -712,7 +724,9 @@ mod tests {
     /// higher-level `search()` tests below.
     #[tokio::test]
     async fn fts5_virtual_table_creation_and_match_query_syntax_works_live() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage
             .conn
             .execute_batch("CREATE VIRTUAL TABLE probe_fts USING fts5(body)")
@@ -752,6 +766,148 @@ mod tests {
             .ensure_search_schema()
             .await
             .expect("second ensure_search_schema call must not error");
+    }
+
+    // Exercise the production FTS DDL on real SQLite, without temporal read
+    // filters hiding stale terms. Only content is nullable in the nodes schema.
+    fn create_fts_update_fixture(conn: &mut Connection) {
+        conn.execute_batch(
+            "CREATE TABLE nodes (
+                node_id TEXT NOT NULL, name TEXT NOT NULL, content TEXT,
+                version_end INTEGER, edit_end INTEGER
+            );
+            INSERT INTO nodes(rowid, node_id, name, content)
+                VALUES (1, 'identity', 'qzvoldname', 'qzvoldbody');",
+        )
+        .expect("nodes fixture");
+        SqliteStorage::ensure_search_schema_ungated(conn).expect("create search schema");
+    }
+
+    fn fts_rowids(conn: &Connection, token: &str) -> Vec<i64> {
+        conn.prepare("SELECT rowid FROM nodes_fts WHERE nodes_fts MATCH ? ORDER BY rowid")
+            .expect("prepare MATCH")
+            .query_map([token], |row| row.get(0))
+            .expect("MATCH")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("rowids")
+    }
+
+    fn assert_fts_integrity(conn: &Connection) {
+        conn.execute(
+            "INSERT INTO nodes_fts(nodes_fts, rank) VALUES ('integrity-check', 1)",
+            (),
+        )
+        .expect("index matches external content");
+    }
+
+    fn update_fts_fixture(conn: &Connection, sql: &str, indexed_change: bool) {
+        let before = conn.total_changes();
+        assert_eq!(conn.execute(sql, ()).expect("update node"), 1);
+        let writes = conn.total_changes() - before;
+        if indexed_change {
+            assert!(writes > 1, "indexed update must also write FTS shadows");
+        } else {
+            assert_eq!(writes, 1, "only nodes may change, not FTS shadow tables");
+        }
+        assert_fts_integrity(conn);
+    }
+
+    #[test]
+    fn temporal_and_equal_value_updates_do_not_write_fts_shadows() {
+        let mut conn = Connection::open_in_memory().expect("open");
+        create_fts_update_fixture(&mut conn);
+        update_fts_fixture(
+            &conn,
+            "UPDATE nodes SET version_end = 42, edit_end = 43",
+            false,
+        );
+        update_fts_fixture(
+            &conn,
+            "UPDATE nodes SET node_id = node_id, name = name, content = content",
+            false,
+        );
+        let before = conn.total_changes();
+        conn.execute_batch(
+            "INSERT INTO nodes(rowid, node_id, name, content)
+                VALUES (1, 'identity', 'qzvoldname', 'qzvoldbody')
+             ON CONFLICT(rowid) DO UPDATE SET
+                node_id = excluded.node_id, name = excluded.name, content = excluded.content;",
+        )
+        .expect("equal content upsert");
+        assert_eq!(conn.total_changes() - before, 1, "upsert wrote FTS shadows");
+        assert_eq!(fts_rowids(&conn, "qzvoldname"), vec![1]);
+        assert_eq!(fts_rowids(&conn, "qzvoldbody"), vec![1]);
+        assert_fts_integrity(&conn);
+    }
+
+    #[test]
+    fn indexed_updates_keep_terms_identity_and_null_transitions_in_sync() {
+        let mut conn = Connection::open_in_memory().expect("open");
+        create_fts_update_fixture(&mut conn);
+        update_fts_fixture(&conn, "UPDATE nodes SET name = 'qzvnewname'", true);
+        assert!(fts_rowids(&conn, "qzvoldname").is_empty());
+        assert_eq!(fts_rowids(&conn, "qzvnewname"), vec![1]);
+        update_fts_fixture(&conn, "UPDATE nodes SET content = 'qzvnewbody'", true);
+        assert!(fts_rowids(&conn, "qzvoldbody").is_empty());
+        assert_eq!(fts_rowids(&conn, "qzvnewbody"), vec![1]);
+        update_fts_fixture(&conn, "UPDATE nodes SET content = NULL", true);
+        assert!(fts_rowids(&conn, "qzvnewbody").is_empty());
+        update_fts_fixture(&conn, "UPDATE nodes SET content = NULL", false);
+        update_fts_fixture(&conn, "UPDATE nodes SET content = 'qzvrestored'", true);
+        assert_eq!(fts_rowids(&conn, "qzvrestored"), vec![1]);
+        update_fts_fixture(&conn, "UPDATE nodes SET node_id = 'newidentity'", true);
+        let identity: String = conn
+            .query_row(
+                "SELECT node_id FROM nodes_fts WHERE nodes_fts MATCH 'qzvrestored'",
+                (),
+                |row| row.get(0),
+            )
+            .expect("indexed identity");
+        assert_eq!(identity, "newidentity");
+        update_fts_fixture(&conn, "UPDATE nodes SET rowid = 2", true);
+        assert_eq!(fts_rowids(&conn, "qzvnewname"), vec![2]);
+        assert_eq!(fts_rowids(&conn, "qzvrestored"), vec![2]);
+    }
+
+    #[test]
+    fn legacy_unconditional_update_trigger_is_replaced_without_rebuilding_on_reopen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("fts-trigger.db");
+        {
+            let mut conn = Connection::open(&path).expect("create file database");
+            create_fts_update_fixture(&mut conn);
+            conn.execute_batch(
+                "DROP TRIGGER nodes_fts_au;
+                 CREATE TRIGGER nodes_fts_au AFTER UPDATE ON nodes BEGIN
+                    INSERT INTO nodes_fts(nodes_fts, rowid, node_id, name, content)
+                        VALUES ('delete', old.rowid, old.node_id, old.name, old.content);
+                    INSERT INTO nodes_fts(rowid, node_id, name, content)
+                        VALUES (new.rowid, new.node_id, new.name, new.content);
+                 END;",
+            )
+            .expect("install legacy external-content trigger");
+            // Accepted control: the legacy trigger really writes shadow tables.
+            update_fts_fixture(&conn, "UPDATE nodes SET edit_end = 1", true);
+        }
+        for pass in 0..2 {
+            let mut conn = Connection::open(&path).expect("reopen file database");
+            let before = conn.total_changes();
+            SqliteStorage::ensure_search_schema_ungated(&mut conn).expect("upgrade or ensure");
+            assert_eq!(
+                conn.total_changes(),
+                before,
+                "ensure must not rebuild or write the existing FTS corpus"
+            );
+            update_fts_fixture(&conn, "UPDATE nodes SET edit_end = 2", false);
+            assert_eq!(fts_rowids(&conn, "qzvoldname"), vec![1]);
+            if pass == 0 {
+                assert_eq!(fts_rowids(&conn, "qzvoldbody"), vec![1]);
+                update_fts_fixture(&conn, "UPDATE nodes SET content = 'qzvpersisted'", true);
+            }
+            assert_eq!(fts_rowids(&conn, "qzvpersisted"), vec![1]);
+            assert!(fts_rowids(&conn, "qzvoldbody").is_empty());
+            assert_fts_integrity(&conn);
+        }
     }
 
     #[tokio::test]

@@ -272,7 +272,9 @@ mod tests {
     }
 
     async fn store() -> SqliteStorage {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .ensure_search_schema()
@@ -310,6 +312,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(start),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         }
     }
@@ -318,6 +321,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: Scope::Artifact(artifact()),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes,
                 edges: Vec::new(),
@@ -579,6 +583,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: Scope::Artifact(other),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![foreign],
                 edges: Vec::new(),

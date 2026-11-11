@@ -203,8 +203,7 @@ impl std::fmt::Display for ClobberRemedy {
 /// outcome": a fresh read, a different request, the GDD session resolving, or
 /// nothing short of repairing stored state.
 ///
-/// Matched exhaustively by design; a new cause is a compile error at every
-/// branching caller rather than a silent fall-through.
+/// A new cause breaks only exhaustive matches; `WorkError::is_raw_cas_race` reads it as a fault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CasDriftCause {
     /// Live state read inside the write transaction no longer matches what the
@@ -333,6 +332,9 @@ pub enum IngestDigestError {
 /// replacing the Go MVP's ambiguous zero-value-vs-error return shape.
 #[derive(Debug, Error)]
 pub enum StorageError {
+    /// The graph's declared and durable roles must agree.
+    #[error(transparent)]
+    GraphRole(#[from] hylla_model::GraphRoleError),
     #[error(transparent)]
     IngestPosition(#[from] crate::IngestPositionError),
     /// Durable Work job ownership was refused.

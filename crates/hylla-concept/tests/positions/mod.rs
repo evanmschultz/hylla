@@ -14,6 +14,14 @@ pub fn initial() -> IngestPosition {
     }
 }
 
+/// Corpus fixtures have no artifact commit ordinal.
+pub fn corpus() -> IngestPosition {
+    IngestPosition {
+        git: None,
+        ..initial()
+    }
+}
+
 pub fn later() -> IngestPosition {
     IngestPosition {
         release: initial().release,

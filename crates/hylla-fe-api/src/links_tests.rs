@@ -35,7 +35,9 @@ async fn world(files: &[(&str, &[u8])]) -> World {
     repo.commit("main", None, files);
     repo.checkout("main", files);
     let settings = SettingsDb::open_in_memory().await.expect("settings");
-    let storage = SqliteStorage::open_in_memory().await.expect("open");
+    let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Work)
+        .await
+        .expect("open");
     // As every surface that writes opens it: each writer stored by id.
     let work = WorkGraph::from_storage(std::sync::Arc::new(storage))
         .await

@@ -91,9 +91,10 @@ impl World {
     }
 
     async fn serve(&self, pin: Option<CardPin>) -> HyllaServer {
-        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-            .await
-            .expect("storage");
+        let storage =
+            hylla_storage_sqlite::SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+                .await
+                .expect("storage");
         let work = WorkGraph::open_at(&self.work_db, &cascade(STORAGE_WRITE_DEFAULTS_TOML))
             .await
             .expect("work.db");

@@ -120,7 +120,9 @@ async fn open_node_rows(path: &std::path::Path, id: &NodeId) -> i64 {
 }
 
 async fn on_disk_store(path: &std::path::Path) -> SqliteStorage {
-    let storage = SqliteStorage::open_local(path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(path, hylla_model::GraphRole::Corpus, None)
+        .await
+        .expect("open_local");
     storage
         .configure_embedding_dim(NonZeroU32::new(DIM as u32).expect("dim"))
         .expect("configure dim");

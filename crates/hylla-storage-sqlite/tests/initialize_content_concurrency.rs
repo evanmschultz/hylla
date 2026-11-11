@@ -143,7 +143,13 @@ fn declared_contention() -> WriteContention {
 }
 
 async fn racing_handle(path: &std::path::Path) -> SqliteStorage {
-    let storage = SqliteStorage::open_local(path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(
+        path,
+        hylla_model::GraphRole::Corpus,
+        Some(declared_contention()),
+    )
+    .await
+    .expect("open_local");
     storage
         .configure_write_contention(declared_contention())
         .await
@@ -202,7 +208,21 @@ async fn sixteen_racers_on_two_handles_yield_one_winner_and_typed_drift_for_ever
 async fn contention_outliving_the_declared_budget_is_a_typed_exhaustion_never_raw_busy() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("initialize-exhausted.db");
-    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(
+        &path,
+        hylla_model::GraphRole::Corpus,
+        Some(
+            WriteContention::new(
+                Duration::from_millis(20),
+                NonZeroU32::new(3).expect("attempts"),
+                Duration::from_millis(1),
+                Duration::from_millis(4),
+            )
+            .expect("valid policy"),
+        ),
+    )
+    .await
+    .expect("open_local");
     storage.ensure_schema().await.expect("ensure schema");
     storage
         .configure_write_contention(
@@ -246,7 +266,21 @@ async fn contention_outliving_the_declared_budget_is_a_typed_exhaustion_never_ra
 async fn the_declared_busy_timeout_waits_out_a_briefly_held_rival_lock() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("initialize-waits.db");
-    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(
+        &path,
+        hylla_model::GraphRole::Corpus,
+        Some(
+            WriteContention::new(
+                Duration::from_millis(5_000),
+                NonZeroU32::new(1).expect("attempts"),
+                Duration::ZERO,
+                Duration::ZERO,
+            )
+            .expect("valid policy"),
+        ),
+    )
+    .await
+    .expect("open_local");
     storage.ensure_schema().await.expect("ensure schema");
     storage
         .configure_write_contention(
@@ -291,7 +325,21 @@ async fn the_declared_busy_timeout_waits_out_a_briefly_held_rival_lock() {
 async fn the_declared_backoff_sleeps_and_doubles_between_attempts_until_the_rival_releases() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("initialize-backoff.db");
-    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(
+        &path,
+        hylla_model::GraphRole::Corpus,
+        Some(
+            WriteContention::new(
+                Duration::ZERO,
+                NonZeroU32::new(3).expect("attempts"),
+                Duration::from_millis(200),
+                Duration::from_millis(400),
+            )
+            .expect("valid policy"),
+        ),
+    )
+    .await
+    .expect("open_local");
     storage.ensure_schema().await.expect("ensure schema");
     let base = Duration::from_millis(200);
     let ceiling = Duration::from_millis(400);
@@ -343,7 +391,9 @@ async fn the_declared_backoff_sleeps_and_doubles_between_attempts_until_the_riva
 async fn contention_on_an_undeclared_store_names_the_missing_declaration() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("initialize-undeclared.db");
-    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+        .await
+        .expect("open_local");
     storage.ensure_schema().await.expect("ensure schema");
     assert_eq!(storage.write_contention(), None, "nothing declared");
 
@@ -375,7 +425,9 @@ async fn contention_on_an_undeclared_store_names_the_missing_declaration() {
 
 #[tokio::test]
 async fn a_declared_policy_is_readable_back_from_the_store() {
-    let storage = SqliteStorage::open_in_memory().await.expect("open");
+    let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+        .await
+        .expect("open");
     let policy = declared_contention();
     storage
         .configure_write_contention(policy)
@@ -416,7 +468,9 @@ fn a_backoff_base_above_its_ceiling_is_refused() {
 async fn initialize_content_creates_the_node_with_its_outgoing_edges_in_one_write() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("initialize-with-edges.db");
-    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+        .await
+        .expect("open_local");
     storage.ensure_schema().await.expect("ensure schema");
 
     let id = concept_id("created-with-links");
@@ -444,7 +498,9 @@ async fn initialize_content_creates_the_node_with_its_outgoing_edges_in_one_writ
 async fn initialize_content_with_edges_that_fails_mid_write_lands_neither() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("initialize-forced-failure.db");
-    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+        .await
+        .expect("open_local");
     storage.ensure_schema().await.expect("ensure schema");
 
     let poison = concept_id("poison-target");
@@ -502,7 +558,9 @@ async fn edge_provenances_from(path: &std::path::Path, id: &NodeId) -> Vec<(Stri
 async fn initialize_content_refuses_to_overwrite_a_rival_edge_from_the_new_id() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("initialize-rival-edge.db");
-    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+        .await
+        .expect("open_local");
     storage.ensure_schema().await.expect("ensure schema");
 
     let id = concept_id("not-yet-created");
@@ -555,7 +613,9 @@ async fn initialize_content_refuses_to_overwrite_a_rival_edge_from_the_new_id() 
 async fn initialize_content_refuses_when_closed_edge_history_from_the_new_id_exists() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("initialize-closed-rival-edge.db");
-    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+        .await
+        .expect("open_local");
     storage.ensure_schema().await.expect("ensure schema");
 
     let id = concept_id("history-only");
@@ -632,7 +692,9 @@ async fn initialize_content_refuses_when_closed_edge_history_from_the_new_id_exi
 async fn initialize_content_refuses_an_edge_whose_source_is_not_the_new_node() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("initialize-foreign-edge.db");
-    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+        .await
+        .expect("open_local");
     storage.ensure_schema().await.expect("ensure schema");
 
     let id = concept_id("owner");
@@ -665,7 +727,9 @@ async fn initialize_content_refuses_an_edge_whose_source_is_not_the_new_node() {
 async fn a_forward_write_at_or_below_the_recorded_mark_is_refused_and_writes_nothing() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("forward-landing.db");
-    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+        .await
+        .expect("open_local");
     storage.ensure_schema().await.expect("ensure schema");
     let at = |band: i64| Snapshot::committed(band).expect("band");
     let placed = |segment: &str, band: i64| Node {
@@ -777,11 +841,11 @@ async fn a_forward_write_at_or_below_the_recorded_mark_is_refused_and_writes_not
 async fn a_write_pinned_to_an_epoch_refuses_once_another_handle_writes_the_artifact() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("epoch-pin.db");
-    let pinned = SqliteStorage::open_local(&path)
+    let pinned = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
         .await
         .expect("pinned handle");
     pinned.ensure_schema().await.expect("ensure schema");
-    let rival = SqliteStorage::open_local(&path)
+    let rival = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
         .await
         .expect("rival handle");
     let artifact =

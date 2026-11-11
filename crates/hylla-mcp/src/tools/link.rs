@@ -484,7 +484,7 @@ mod tests {
     };
     use hylla_storage::WorkingAdvance;
     use hylla_storage_sqlite::SqliteStorage;
-    use hylla_test_support::fixtures::make_located_node;
+    use hylla_test_support::fixtures::{fixture_axes, fixture_position, make_located_node};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -550,6 +550,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(snap),
+            axes: fixture_axes(),
             enrichment: None,
         }
     }
@@ -567,6 +568,7 @@ mod tests {
             veracity: None,
             span: None,
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+            axes: fixture_axes(),
         }
     }
 
@@ -576,10 +578,13 @@ mod tests {
         scope: Scope,
         binding: ScopeBinding,
     ) -> HyllaServer {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope,
                 evict_file_paths: Vec::new(),
                 nodes,
@@ -711,10 +716,13 @@ mod tests {
         let scope = Scope::Artifact(artifact.clone());
         let start = node(&artifact, "start.rs", "code.Function", "start");
         let old = node(&artifact, "old.rs", "code.Function", "old");
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![start.clone(), old.clone()],
@@ -733,6 +741,7 @@ mod tests {
         late.version = SnapshotWindow::open(Snapshot::committed(2).unwrap());
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![new.clone()],
@@ -839,10 +848,13 @@ mod tests {
         // Edge lives in the MAIN scope but its `to` endpoint is the dev node id.
         let cross = edge(main_scope.clone(), &start, &dev_target, "calls");
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: main_scope,
                 evict_file_paths: Vec::new(),
                 nodes: vec![start.clone()],
@@ -852,6 +864,7 @@ mod tests {
             .expect("apply main");
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: Scope::Artifact(dev.clone()),
                 evict_file_paths: Vec::new(),
                 nodes: vec![dev_target.clone()],
@@ -890,7 +903,9 @@ mod tests {
         let mut late_edge = edge(scope.clone(), &start, &late, "calls");
         late_edge.version = SnapshotWindow::open(Snapshot::committed(2).unwrap());
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         for (nodes, edges) in [
             (vec![start.clone()], Vec::new()),
@@ -898,6 +913,7 @@ mod tests {
         ] {
             storage
                 .apply(ChangeSet {
+                    position: fixture_position(),
                     scope: scope.clone(),
                     evict_file_paths: Vec::new(),
                     nodes,
@@ -985,10 +1001,13 @@ mod tests {
         let glamour = node(&artifact, "pkg-glamour", "code.Import", "glamour");
         let imports_edge = edge(scope.clone(), &importer_v1, &glamour, "imports");
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![importer_v1.clone(), glamour],
@@ -1007,6 +1026,7 @@ mod tests {
         );
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![importer_v2],
@@ -1081,10 +1101,13 @@ mod tests {
         let glamour = node(&artifact, "pkg-glamour", "code.Import", "glamour");
         let imports_edge = edge(scope.clone(), &importer, &glamour, "imports");
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![importer.clone(), glamour],
@@ -1137,10 +1160,13 @@ mod tests {
         let main_edge = edge(main_scope.clone(), &main_importer, &main_glamour, "imports");
         let dev_edge = edge(dev_scope.clone(), &dev_importer, &dev_glamour, "imports");
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: main_scope,
                 evict_file_paths: Vec::new(),
                 nodes: vec![main_importer.clone(), main_glamour],
@@ -1150,6 +1176,7 @@ mod tests {
             .expect("apply main");
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: dev_scope,
                 evict_file_paths: Vec::new(),
                 nodes: vec![dev_importer, dev_glamour],

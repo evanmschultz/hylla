@@ -456,7 +456,7 @@ mod tests {
     };
     use hylla_storage::WorkingAdvance;
     use hylla_storage_sqlite::SqliteStorage;
-    use hylla_test_support::fixtures::make_located_node;
+    use hylla_test_support::fixtures::{fixture_axes, fixture_position, make_located_node};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -509,6 +509,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(snap),
+            axes: fixture_axes(),
             enrichment: None,
         }
     }
@@ -530,6 +531,7 @@ mod tests {
             veracity: None,
             span: None,
             version: SnapshotWindow::open(snap),
+            axes: fixture_axes(),
         }
     }
 
@@ -581,10 +583,13 @@ mod tests {
         scope: Scope,
         binding: ScopeBinding,
     ) -> HyllaServer {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope,
                 evict_file_paths: Vec::new(),
                 nodes,
@@ -602,11 +607,14 @@ mod tests {
         changesets: Vec<(Scope, Vec<Node>, Vec<Edge>)>,
         binding: ScopeBinding,
     ) -> HyllaServer {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         for (scope, nodes, edges) in changesets {
             storage
                 .apply(ChangeSet {
+                    position: fixture_position(),
                     scope,
                     evict_file_paths: Vec::new(),
                     nodes,
@@ -857,7 +865,9 @@ mod tests {
     async fn hylla_god_nodes_working_row_never_surfaces() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         // Committed located node + a leaf it links to, so it ranks by degree.
         let mut hub = make_located_node(
@@ -870,6 +880,7 @@ mod tests {
         let leaf = node(&artifact, "leaf.rs", "code.Function", "leaf");
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![hub.clone(), leaf.clone()],
@@ -966,7 +977,9 @@ mod tests {
     async fn hylla_graph_stats_working_row_never_surfaces() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let seed = make_located_node(
             &artifact,
@@ -976,6 +989,7 @@ mod tests {
         );
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![seed.clone()],
@@ -1084,7 +1098,9 @@ mod tests {
     async fn hylla_shortest_path_working_row_never_surfaces() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         // Committed a -> b (b located so it can take a working advance).
         let a = node(&artifact, "a.rs", "code.Function", "a");
@@ -1097,6 +1113,7 @@ mod tests {
         b.core.name = "committedbname".into();
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![a.clone(), b.clone()],
@@ -1181,6 +1198,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+            axes: fixture_axes(),
             enrichment: None,
         };
         let member = node(&artifact, "member.rs", "code.Function", "member");
@@ -1196,12 +1214,16 @@ mod tests {
             veracity: None,
             span: None,
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+            axes: fixture_axes(),
         };
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![concept.clone()],
@@ -1211,6 +1233,7 @@ mod tests {
             .expect("concept apply");
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: Scope::Artifact(artifact.clone()),
                 evict_file_paths: Vec::new(),
                 nodes: vec![member.clone()],
@@ -1289,6 +1312,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+            axes: fixture_axes(),
             enrichment: None,
         };
         let two = Snapshot::committed(2).unwrap();
@@ -1307,6 +1331,7 @@ mod tests {
             veracity: None,
             span: None,
             version: SnapshotWindow::open(snap),
+            axes: fixture_axes(),
         };
         let one = Snapshot::committed(1).unwrap();
         let server = server_with_bands(
@@ -1441,7 +1466,9 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let concept_artifact = corpus_concept_namespace();
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let concept = Node {
             core: NodeCore {
@@ -1460,6 +1487,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+            axes: fixture_axes(),
             enrichment: None,
         };
         // Committed located member + its committed expresses edge.
@@ -1482,9 +1510,11 @@ mod tests {
             veracity: None,
             span: None,
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+            axes: fixture_axes(),
         };
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![concept.clone()],
@@ -1494,6 +1524,7 @@ mod tests {
             .expect("concept apply");
         storage
             .apply(ChangeSet {
+                position: fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![member.clone()],

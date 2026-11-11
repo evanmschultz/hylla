@@ -75,7 +75,9 @@ fn embedded_write(node: &Node) -> EmbeddingWrite {
 async fn assert_content_round_trips(db_name: &str, segment: &str, content: &str) {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join(db_name);
-    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+        .await
+        .expect("open_local");
     storage
         .configure_embedding_dim(NonZeroU32::new(DIM as u32).expect("dim"))
         .expect("configure dim");
@@ -166,7 +168,9 @@ async fn assert_contained_pair_round_trips(
 ) {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join(db_name);
-    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+        .await
+        .expect("open_local");
     storage
         .configure_embedding_dim(NonZeroU32::new(DIM as u32).expect("dim"))
         .expect("configure dim");

@@ -1310,7 +1310,9 @@ mod tests {
     }
 
     async fn work() -> WorkGraph {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Work)
+            .await
+            .expect("open");
         WorkGraph::from_storage(std::sync::Arc::new(storage))
             .await
             .expect("schema")

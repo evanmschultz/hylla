@@ -115,15 +115,19 @@ impl Fixture {
             String::from_utf8_lossy(&out.stderr)
         );
         // Precondition: every pin below names the snapshot the function was committed at.
-        let committed = hylla_storage_sqlite::SqliteStorage::open_local(&state.join("hylla.db"))
-            .await
-            .expect("reopen the corpus")
-            .get_node(
-                &Scope::Artifact(ArtifactRef::new(ARTIFACT, BRANCH).expect("ref")),
-                &serde_json::from_value::<NodeId>(json!(node_id())).expect("node id"),
-            )
-            .await
-            .expect("the ingested function");
+        let committed = hylla_storage_sqlite::SqliteStorage::open_local(
+            &state.join("hylla.db"),
+            hylla_model::GraphRole::Corpus,
+            None,
+        )
+        .await
+        .expect("reopen the corpus")
+        .get_node(
+            &Scope::Artifact(ArtifactRef::new(ARTIFACT, BRANCH).expect("ref")),
+            &serde_json::from_value::<NodeId>(json!(node_id())).expect("node id"),
+        )
+        .await
+        .expect("the ingested function");
         assert_eq!(
             committed.version.version_start.0,
             snapshot(),
@@ -780,7 +784,7 @@ async fn prove(
                         .collect();
                 }
             }
-            Ok(answer) if tool == "hylla_board_pending" => {
+            Ok(answer) if tool == "hylla_board_pending" || tool == "hylla_board_next" => {
                 if answer["error"]["data"]["hylla_error"] != "board-channel-off" {
                     fail(format!(
                         "channel-only read {tool} returned unexpected refusal: {answer}"

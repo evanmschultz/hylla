@@ -25,6 +25,8 @@ pub mod page;
 pub mod query;
 pub mod release;
 pub mod report;
+pub mod role;
+pub use role::{GraphRole, GraphRoleError, WORK_ARTIFACT_ID, WORK_BRANCH};
 pub mod scope;
 pub mod search_types;
 pub mod slug;

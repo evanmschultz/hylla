@@ -439,7 +439,9 @@ mod tests {
     /// One real ingest through the shared runtime, yielding the store, the
     /// scope it wrote under, and the ingest's own reported prepared count.
     async fn ingest_with_shared_runtime() -> (SqliteStorage, ArtifactRef, u64) {
-        let storage = SqliteStorage::open_in_memory().await.expect("open SQLite");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open SQLite");
         storage
             .configure_embedding_dim(dimension())
             .expect("configure embedding dimension before schema");

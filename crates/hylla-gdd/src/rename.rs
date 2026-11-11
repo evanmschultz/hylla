@@ -15,7 +15,10 @@
 
 #[cfg(test)]
 use hylla_model::EdgeFamily;
-use hylla_model::{ChangeSet, Edge, ModelError, Node, NodeId, Scope, Snapshot, SnapshotWindow};
+use hylla_model::{
+    AxisWindows, ChangeSet, Edge, IngestPosition, ModelError, Node, NodeId, Scope, Snapshot,
+    SnapshotWindow, TemporalError,
+};
 use thiserror::Error;
 
 /// Errors building a rename [`ChangeSet`].
@@ -27,6 +30,9 @@ pub enum RenameError {
     /// `apply()` layer itself enforces.
     #[error(transparent)]
     NonForwardVersion(#[from] ModelError),
+    /// Invalid or backward corpus coordinates, including changed git availability.
+    #[error(transparent)]
+    Temporal(#[from] TemporalError),
 }
 
 /// The inputs a rename transition needs: the node's OLD row (still open,
@@ -45,6 +51,11 @@ pub struct RenamePlan {
     /// The version this whole transition lands at — strictly forward of
     /// `old`'s (and every touching edge's) current `version_start`.
     pub next_version: Snapshot,
+    /// Corpus coordinates resolved by the caller from publication provenance.
+    pub position: IngestPosition,
+    /// Authoritative git availability from the caller's resolved scope.
+    /// Never infer this from a stored git start: ordinal zero is valid.
+    pub scope_has_git: bool,
     /// Every edge whose `from` or `to` is `old.core.id` (both directions;
     /// the caller may pass either endpoint's edges or both).
     pub touching_edges: Vec<Edge>,
@@ -66,15 +77,19 @@ pub fn rename_changeset(plan: RenamePlan) -> Result<ChangeSet, RenameError> {
         old,
         new_id,
         next_version,
+        position,
+        scope_has_git,
         touching_edges,
     } = plan;
 
     let mut close_old_node = old.clone();
     close_old_node.version = old.version.close(next_version)?;
+    close_old_node.axes = old.axes.close(position, scope_has_git)?;
 
     let mut open_new_node = old.clone();
     open_new_node.core.id = new_id.clone();
     open_new_node.version = SnapshotWindow::open(next_version);
+    open_new_node.axes = AxisWindows::open(position)?;
 
     let nodes = vec![close_old_node, open_new_node];
 
@@ -82,6 +97,7 @@ pub fn rename_changeset(plan: RenamePlan) -> Result<ChangeSet, RenameError> {
     for edge in touching_edges {
         let mut close_old_edge = edge.clone();
         close_old_edge.version = edge.version.close(next_version)?;
+        close_old_edge.axes = edge.axes.close(position, scope_has_git)?;
         edges.push(close_old_edge);
 
         let mut migrated = edge;
@@ -92,11 +108,13 @@ pub fn rename_changeset(plan: RenamePlan) -> Result<ChangeSet, RenameError> {
             migrated.to = new_id.clone();
         }
         migrated.version = SnapshotWindow::open(next_version);
+        migrated.axes = AxisWindows::open(position)?;
         edges.push(migrated);
     }
 
     Ok(ChangeSet {
         scope,
+        position,
         evict_file_paths: Vec::new(),
         nodes,
         edges,
@@ -109,6 +127,18 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    fn position(snapshot: i64) -> IngestPosition {
+        IngestPosition {
+            release: hylla_model::ReleasePosition {
+                scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+                value: 17 + snapshot,
+                draft: true,
+            },
+            git: Some(snapshot - 1),
+            snapshot: snapshot.try_into().unwrap(),
+        }
+    }
 
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/me/foo", "main").unwrap()
@@ -131,6 +161,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(version)),
+            axes: AxisWindows::open(position(version)).unwrap(),
             enrichment: None,
         }
     }
@@ -148,6 +179,7 @@ mod tests {
             veracity: None,
             span: None,
             version: SnapshotWindow::open(Snapshot::new(version)),
+            axes: AxisWindows::open(position(version)).unwrap(),
         }
     }
 
@@ -161,6 +193,8 @@ mod tests {
             old: old.clone(),
             new_id: new_id.clone(),
             next_version: Snapshot::new(2),
+            position: position(2),
+            scope_has_git: true,
             touching_edges: Vec::new(),
         })
         .unwrap();
@@ -191,6 +225,8 @@ mod tests {
             old: old.clone(),
             new_id: new_id.clone(),
             next_version: Snapshot::new(2),
+            position: position(2),
+            scope_has_git: true,
             touching_edges: vec![out_edge.clone(), in_edge.clone()],
         })
         .unwrap();
@@ -227,6 +263,57 @@ mod tests {
     }
 
     #[test]
+    fn rename_axes_cover_gitless_and_ordinal_zero_scopes() {
+        for git in [None, Some(0)] {
+            let mut old = node("old.go/a", 1);
+            let other = node("b.go/b", 1);
+            let mut birth = position(1);
+            birth.git = git;
+            old.axes = AxisWindows::open(birth).unwrap();
+            let mut touching = edge(&old.core.id, &other.core.id, 1);
+            touching.axes = old.axes;
+            let mut publication = position(2);
+            publication.git = git;
+            let cs = rename_changeset(RenamePlan {
+                scope: old.core.scope.clone(),
+                old: old.clone(),
+                new_id: NodeIdBuilder::new(&artifact()).segment("new.go/a").build(),
+                next_version: Snapshot::new(2),
+                position: publication,
+                scope_has_git: git.is_some(),
+                touching_edges: vec![touching],
+            })
+            .unwrap();
+            cs.validate().unwrap();
+            let closed = old.axes.close(publication, git.is_some()).unwrap();
+            let opened = AxisWindows::open(publication).unwrap();
+            assert_eq!(cs.nodes[0].axes, closed);
+            assert_eq!(cs.nodes[1].axes, opened);
+            assert_eq!(cs.edges[0].axes, closed);
+            assert_eq!(cs.edges[1].axes, opened);
+        }
+    }
+
+    #[test]
+    fn rename_propagates_temporal_errors() {
+        let old = node("old.go/a", 1);
+        let err = rename_changeset(RenamePlan {
+            scope: old.core.scope.clone(),
+            old,
+            new_id: NodeIdBuilder::new(&artifact()).segment("new.go/a").build(),
+            next_version: Snapshot::new(2),
+            position: position(2),
+            scope_has_git: false,
+            touching_edges: vec![],
+        })
+        .unwrap_err();
+        assert_eq!(
+            err,
+            RenameError::Temporal(TemporalError::GitAvailabilityChanged)
+        );
+    }
+
+    #[test]
     fn non_forward_version_is_a_typed_rejection() {
         let old = node("old.go/a", 5);
         let new_id = NodeIdBuilder::new(&artifact()).segment("new.go/a").build();
@@ -236,6 +323,8 @@ mod tests {
             old,
             new_id,
             next_version: Snapshot::new(5),
+            position: position(5),
+            scope_has_git: true,
             touching_edges: Vec::new(),
         })
         .unwrap_err();

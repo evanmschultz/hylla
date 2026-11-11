@@ -238,6 +238,7 @@ mod tests {
                 split_label: None,
                 structural_only: false,
             },
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(snap),
             enrichment: None,
         }
@@ -259,12 +260,15 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             span: None,
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(snap),
         }
     }
 
     async fn store() -> SqliteStorage {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
     }
@@ -283,6 +287,7 @@ mod tests {
         // make this test pass even with a broken pathfinder).
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![a.clone(), b.clone(), c.clone(), d.clone()],
@@ -323,6 +328,7 @@ mod tests {
         let isolated = node(&artifact, "isolated.rs");
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![a.clone(), b.clone(), isolated.clone()],
@@ -353,6 +359,7 @@ mod tests {
         // sibling below owns.
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: a.core.scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![a.clone()],
@@ -379,6 +386,7 @@ mod tests {
             .collect();
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope,
                 evict_file_paths: Vec::new(),
                 nodes: nodes.clone(),
@@ -486,6 +494,7 @@ mod tests {
         let to = node(&artifact, "to.rs");
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![a.clone(), to.clone()],
@@ -498,6 +507,7 @@ mod tests {
         let mid = node_at(&artifact, "mid.rs", two);
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![mid.clone()],
@@ -552,11 +562,13 @@ mod tests {
         let a = node(&artifact, "a.rs");
         let to = node(&artifact, "to.rs");
         let mut mid = node(&artifact, "mid.rs");
+        mid.axes = hylla_test_support::fixtures::fixture_closed_axes();
         mid.version = SnapshotWindow::open(one)
             .close(two)
             .expect("forward window");
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![a.clone(), mid.clone(), to.clone()],
@@ -612,11 +624,13 @@ mod tests {
 
         let a = node(&artifact, "a.rs");
         let mut to = node(&artifact, "to.rs");
+        to.axes = hylla_test_support::fixtures::fixture_closed_axes();
         to.version = SnapshotWindow::open(one)
             .close(two)
             .expect("forward window");
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![a.clone(), to.clone()],
@@ -652,12 +666,14 @@ mod tests {
         let two = Snapshot::committed(2).unwrap();
 
         let mut a = node(&artifact, "a.rs");
+        a.axes = hylla_test_support::fixtures::fixture_closed_axes();
         a.version = SnapshotWindow::open(one)
             .close(two)
             .expect("forward window");
         let b = node(&artifact, "b.rs");
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![a.clone(), b.clone()],
@@ -696,6 +712,7 @@ mod tests {
         let to = node(&artifact, "to.rs");
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![a.clone(), to.clone()],
@@ -707,11 +724,16 @@ mod tests {
         let wip = node_at(&artifact, "wip.rs", working);
         storage
             .advance_working_set(vec![
-                WorkingSetOp::Open(WorkingOpen { node: wip.clone() }),
+                WorkingSetOp::Open(WorkingOpen {
+                    position: hylla_test_support::fixtures::fixture_position(),
+                    node: wip.clone(),
+                }),
                 WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     edge: edge_at(scope.clone(), &a, &wip, working),
                 }),
                 WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     edge: edge_at(scope.clone(), &wip, &to, working),
                 }),
             ])
@@ -761,11 +783,13 @@ mod tests {
         let two = Snapshot::committed(2).unwrap();
 
         let mut a = node(&artifact, "a.rs");
+        a.axes = hylla_test_support::fixtures::fixture_closed_axes();
         a.version = SnapshotWindow::open(one)
             .close(two)
             .expect("forward window");
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![a.clone()],
@@ -817,11 +841,13 @@ mod tests {
         let b = node(&artifact, "b.rs");
         let c = node(&artifact, "c.rs");
         let mut ghost = node(&artifact, "ghost.rs");
+        ghost.axes = hylla_test_support::fixtures::fixture_closed_axes();
         ghost.version = SnapshotWindow::open(one)
             .close(two)
             .expect("forward window");
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![a.clone(), b.clone(), c.clone(), ghost.clone()],

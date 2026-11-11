@@ -169,23 +169,23 @@ pub(crate) fn reject_unpublished_committed_state(
 
     let mut stmt = tx.prepare(
         "SELECT MAX(snapshot) FROM (
-                 SELECT MAX(version_start) AS snapshot FROM nodes
+                 SELECT MAX(edit_start) AS snapshot FROM nodes
                   WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                    AND (version_start < ?3 OR version_start % ?3 = 0)
+                    AND (edit_start < ?3 OR edit_start % ?3 = 0)
                  UNION ALL
-                 SELECT MAX(version_end) FROM nodes
+                 SELECT MAX(edit_end) FROM nodes
                   WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                    AND version_end IS NOT NULL
-                    AND (version_end < ?3 OR version_end % ?3 = 0)
+                    AND edit_end IS NOT NULL
+                    AND (edit_end < ?3 OR edit_end % ?3 = 0)
                  UNION ALL
-                 SELECT MAX(version_start) FROM edges
+                 SELECT MAX(edit_start) FROM edges
                   WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                    AND (version_start < ?3 OR version_start % ?3 = 0)
+                    AND (edit_start < ?3 OR edit_start % ?3 = 0)
                  UNION ALL
-                 SELECT MAX(version_end) FROM edges
+                 SELECT MAX(edit_end) FROM edges
                   WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                    AND version_end IS NOT NULL
-                    AND (version_end < ?3 OR version_end % ?3 = 0)
+                    AND edit_end IS NOT NULL
+                    AND (edit_end < ?3 OR edit_end % ?3 = 0)
                  UNION ALL
                  SELECT MAX(snapshot) FROM snapshot_versions
                   WHERE artifact_id = ?1 AND branch = ?2
@@ -306,12 +306,26 @@ mod tests {
         segment: &str,
         token: char,
     ) -> IngestCandidateApply {
+        let position_request = hylla_storage::IngestPositionRequest {
+            scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+            release: None,
+            git: hylla_storage::IngestGit::Gitless,
+        };
+        // Every artifact these tests ingest holds no full ingest yet, so its first
+        // candidate takes the first count the producer state resolves.
+        let position = hylla_storage::IngestProducerState::FreshScope
+            .resolve(&position_request)
+            .expect("first ingest position")
+            .position;
+        let mut written = node(artifact, segment, candidate);
+        written.axes = hylla_model::AxisWindows::open(position).expect("newborn axes");
+        let mut changes = hylla_test_support::fixtures::make_changeset(
+            Scope::Artifact(artifact.clone()),
+            vec![written],
+        );
+        changes.position = position;
         IngestCandidateApply {
-            position_request: hylla_storage::IngestPositionRequest {
-                scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
-                release: None,
-                git: hylla_storage::IngestGit::Gitless,
-            },
+            position_request,
             artifact: artifact.clone(),
             expected_base,
             expected_mutation_epoch,
@@ -319,10 +333,7 @@ mod tests {
             publication_mapping: None,
             request_digest: digest(token),
             write_digest: digest(char::from_u32(token as u32 + 1).expect("next token")),
-            changes: hylla_test_support::fixtures::make_changeset(
-                Scope::Artifact(artifact.clone()),
-                vec![node(artifact, segment, candidate)],
-            ),
+            changes,
             retained_summary_invalidations: Vec::new(),
             embeddings: Vec::new(),
             payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
@@ -330,11 +341,51 @@ mod tests {
         }
     }
 
+    /// Publishes the artifact's first full ingest, so its head has the provenance
+    /// a later candidate is resolved from.
+    async fn publish_first_ingest(storage: &SqliteStorage, artifact: &ArtifactRef) {
+        let request = candidate(artifact, None, 0, Snapshot::new(0), "unused", '8');
+        let provenance = hylla_storage::IngestProducerState::FreshScope
+            .resolve(&request.position_request)
+            .expect("first ingest provenance");
+        let artifact = artifact.clone();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                crate::temporal::publish_provenance(conn, &artifact, &provenance)
+            })
+            .await
+            .expect("publish the first ingest");
+    }
+
+    /// `request` at the next position the artifact's producer state resolves.
+    async fn resolved(
+        storage: &SqliteStorage,
+        mut request: IngestCandidateApply,
+    ) -> IngestCandidateApply {
+        let position = storage
+            .ingest_producer_state(&request.artifact)
+            .await
+            .expect("producer state")
+            .resolve(&request.position_request)
+            .expect("next ingest position")
+            .position;
+        request.changes.position = position;
+        for node in &mut request.changes.nodes {
+            node.axes = hylla_model::AxisWindows::open(position).expect("newborn axes");
+        }
+        request
+    }
+
     async fn independent_handles() -> (tempfile::TempDir, SqliteStorage, SqliteStorage) {
         let dir = tempdir().expect("tempdir");
         let path = dir.path().join("artifact-mutation.db");
-        let first = SqliteStorage::open_local(&path).await.expect("first");
-        let second = SqliteStorage::open_local(&path).await.expect("second");
+        let first = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("first");
+        let second = SqliteStorage::open_local(&path, hylla_model::GraphRole::Corpus, None)
+            .await
+            .expect("second");
         first.ensure_schema().await.expect("schema");
         (dir, first, second)
     }
@@ -538,7 +589,9 @@ mod tests {
 
     #[tokio::test]
     async fn clean_reconcile_and_abandon_do_not_advance_the_epoch() {
-        let storage = SqliteStorage::open_in_memory().await.expect("store");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("store");
         storage.ensure_schema().await.expect("schema");
         let target = artifact("clean-recovery");
 
@@ -585,8 +638,9 @@ mod tests {
             .execute(
                 "INSERT INTO nodes
                     (scope_kind, artifact_id, branch, node_id, kind, name,
-                     content, version_start, embedding_rejected)
-                 VALUES ('artifact', ?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
+                     content, version_start, git_start, snapshot_start, edit_start,
+                     embedding_rejected, temporal_domain)
+                 VALUES ('artifact', ?1, ?2, ?3, ?4, ?5, ?6, 0, 0, 1, ?7, 0, 'corpus')",
                 (
                     headed.artifact_id.as_str(),
                     headed.branch.as_str(),
@@ -600,20 +654,26 @@ mod tests {
             .await
             .expect("simulate unpublished committed graph state");
 
-        let error = Storage::apply_ingest_candidate(
+        publish_first_ingest(&first, &headed).await;
+        let request = resolved(
             &first,
             candidate(&headed, Some(c1), 1, c3, "candidate", 'e'),
         )
-        .await
-        .expect_err("committed state above head rejects");
-        assert!(matches!(
-            error,
-            StorageError::IngestUnpublishedStateDrift {
-                ref artifact,
-                expected_head: Some(head),
-                actual_max,
-            } if artifact == &headed && head == c1.value() && actual_max == c2.value()
-        ));
+        .await;
+        let error = Storage::apply_ingest_candidate(&first, request)
+            .await
+            .expect_err("committed state above head rejects");
+        assert!(
+            matches!(
+                error,
+                StorageError::IngestUnpublishedStateDrift {
+                    ref artifact,
+                    expected_head: Some(head),
+                    actual_max,
+                } if artifact == &headed && head == c1.value() && actual_max == c2.value()
+            ),
+            "{error:?}"
+        );
         assert_eq!(first.artifact_mutation_epoch(&headed).await.unwrap(), 1);
         assert_eq!(scoped_node_count(&first, &headed).await, 1);
         assert!(first.ingest_checkpoint(&headed).await.unwrap().is_none());
@@ -653,7 +713,9 @@ mod tests {
 
     #[tokio::test]
     async fn exhausted_epoch_is_typed_and_rolls_back_the_ordinary_mutation() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory(hylla_model::GraphRole::Corpus)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         let target = artifact("epoch-overflow");
         let c1 = Snapshot::committed(1).expect("c1");
