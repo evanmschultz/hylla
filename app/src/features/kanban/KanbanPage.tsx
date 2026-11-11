@@ -108,6 +108,7 @@ import { BOARD_DOWN, FEED_DOWN, LoadError } from "./LoadError";
 import { UnsentMarkup } from "./markup/PhoneMarkupViews";
 import { NewCardPanel } from "./NewCard";
 import { sentTo } from "./recipients";
+import { SubCardsSwitch } from "./SubCardsSwitch";
 import {
   countCommentsOnce,
   forgetClosed,
@@ -1060,6 +1061,25 @@ export default function KanbanPage({
                 ) : null}
                 {actions}
               </div>
+              {/* A view choice, under Columns at the row's end: on a line of
+                its own, cut to one line, so it never splits the header's
+                buttons over more lines (DL-701). */}
+              {!searching && board !== null && !away && (
+                <div className="flex w-full min-w-0 justify-end">
+                  <SubCardsSwitch
+                    client={seam}
+                    separate={board.sub_cards_separate === true}
+                    writesOff={writesOff}
+                    onChanged={async () => {
+                      if (!(await refresh())) {
+                        throw new Error(
+                          "View saved, but the board could not refresh. Try again.",
+                        );
+                      }
+                    }}
+                  />
+                </div>
+              )}
             </div>
           </header>
         )}
@@ -1402,6 +1422,7 @@ export default function KanbanPage({
           threadLoaded={threadLoaded}
           gone={openCardGone}
           columns={board?.columns}
+          kinds={board?.card_kinds}
           person={board?.person ?? null}
           recipientsDefault={board?.recipients_default}
           participants={board?.participants}

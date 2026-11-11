@@ -1858,6 +1858,43 @@ describe("the pinned box's To row on a narrow screen", () => {
     }
   });
 
+  it("keeps the thread given way where a settled window still has no room for its least, and gives it back where it has", async () => {
+    // The card's own rules, as the stylesheet draws them: the thread scrolls
+    // and keeps 96 px, the fieldset round the pinned area is drawn as
+    // nothing. jsdom loads no stylesheet of the app's.
+    const sheet = document.createElement("style");
+    sheet.textContent =
+      '[data-testid="kanban-card-body"] { overflow-y: auto; min-height: 96px; } fieldset { display: contents; }';
+    document.head.append(sheet);
+    const area = { room: 100 };
+    const restore = smallestWindow(area);
+    try {
+      const form = await refuseLong();
+      expect(form.hasAttribute("data-composer-squeezed")).toBe(true);
+      vi.useFakeTimers();
+      // Settled no taller: the thread back would leave the area 4 px, so it
+      // stays given way, and the "To" row stays held over the words.
+      fireEvent(window, new Event("resize"));
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+      expect(form.hasAttribute("data-composer-squeezed")).toBe(true);
+      const to = within(form).getByRole("group", { name: "To" });
+      expect((to.parentElement as HTMLElement).className).toContain("sticky");
+      // Settled at 1400x900, the thread's least back leaves room for all.
+      area.room = 649;
+      fireEvent(window, new Event("resize"));
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+      expect(form.hasAttribute("data-composer-squeezed")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      restore();
+      sheet.remove();
+    }
+  });
+
   it("leaves a refusal whole where it, the To row and the box all fit", async () => {
     const restore = pinnedAreaOf(400);
     try {
