@@ -6459,8 +6459,8 @@ mod tests {
     /// Every row of a batch runs on a statement the connection caches: a fresh
     /// scope's nodes on the full-chunk statement, and on a scope holding rows
     /// each node's open-window read and write, and every edge write. Each node
-    /// written also fires its role guard, keyword-index and snapshot-time insert
-    /// triggers, which SQLite counts as runs of the statement that fired them.
+    /// written also fires its role guard, keyword-index, edit-date and ingest-date
+    /// insert triggers, which SQLite counts as runs of the statement that fired them.
     #[tokio::test]
     async fn every_row_of_a_batch_runs_on_one_cached_statement() {
         const ROWS: usize = 2 * FRESH_NODE_ROWS + 3;
@@ -6493,10 +6493,10 @@ mod tests {
             2 * ROWS as u64,
             "every v1 window closed"
         );
-        // Node inserts fire role, keyword-index and snapshot-time triggers.
-        // Each edge close/open pair also fires its update/insert role guards.
-        assert_eq!(cached_runs(&storage, NODE_UPSERT_SQL).await, 4 * rows);
-        assert_eq!(cached_runs(&storage, EDGE_UPSERT_SQL).await, 6 * rows);
+        // Node inserts fire role, keyword-index, edit-date and ingest-date triggers.
+        // Edge close/open pairs each fire role, edit-date and ingest-date programs.
+        assert_eq!(cached_runs(&storage, NODE_UPSERT_SQL).await, 5 * rows);
+        assert_eq!(cached_runs(&storage, EDGE_UPSERT_SQL).await, 8 * rows);
         assert_eq!(
             cached_runs(&storage, OPEN_NODE_WINDOW_SQL).await,
             rows,
