@@ -168,12 +168,12 @@ pub async fn kanban_board_since(
     let nothing_held = KanbanBoardHeld::default();
     let held = if whole { &nothing_held } else { &request.held };
 
-    let mut reached = Vec::new();
-    for id in view.head.ids_of(WorkNodeKind::Card) {
-        if view.head.card_touched(&id)? > since || ahead.contains(&id) {
-            reached.push(id);
-        }
-    }
+    let touched_now = std::sync::Arc::clone(&view.touched);
+    let reached: Vec<NodeId> = touched_now
+        .iter()
+        .filter(|(id, touched)| **touched > since || ahead.contains(*id))
+        .map(|(id, _)| id.clone())
+        .collect();
     view.head
         .prepare_card_question_words(&Sight::person(), &reached)
         .await?;
@@ -184,16 +184,17 @@ pub async fn kanban_board_since(
     let mut open = BTreeSet::new();
     let mut on_board: Vec<(NodeId, i64)> = Vec::new();
     let names = settings.board_names().await?;
-    for id in view.head.ids_of(WorkNodeKind::Card) {
+    for (id, &touched) in touched_now.iter() {
+        let id = id.clone();
         open.insert(id.clone());
-        let touched = view.head.card_touched(&id)?;
-        if !view.head.node(&id)?.archived {
+        let held_archived = view.head.node_ref(&id)?.archived;
+        if !held_archived {
             on_board.push((id.clone(), write_number(touched)));
         }
         if touched <= since && !ahead.contains(&id) {
-            // Counted without being built: an unchanged card costs one
-            // in-memory walk of its thread and nothing more.
-            if view.head.node(&id)?.archived {
+            // Counted without being built: an unchanged card costs a
+            // lookup and nothing more.
+            if held_archived {
                 archived_count += 1;
             }
             continue;

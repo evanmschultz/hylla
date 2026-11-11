@@ -95,12 +95,21 @@ async fn question_history_preparation_batches_deduplicates_and_reuses_pairs() {
 #[path = "question_words_measure.rs"]
 mod question_words_measure;
 
+#[path = "phone_check_measure.rs"]
+mod phone_check_measure;
+
+#[path = "board_head_tests.rs"]
+mod board_head_tests;
+
 /// Counts every storage call a read makes, over the real adapter, changing
 /// nothing it forwards.
 pub(crate) struct CallCount {
     inner: Arc<dyn Storage>,
     pub(crate) calls: AtomicUsize,
     pub(crate) streams: AtomicUsize,
+    /// Reads whose size grows with the whole graph or every card's history
+    /// rather than with what changed: what a check must never repeat.
+    pub(crate) scans: AtomicUsize,
     history_pairs: AtomicUsize,
     /// Runs once, before the next edge read starts: a write landing between
     /// two reads of one board read.
@@ -113,6 +122,7 @@ impl CallCount {
             inner,
             calls: AtomicUsize::new(0),
             streams: AtomicUsize::new(0),
+            scans: AtomicUsize::new(0),
             history_pairs: AtomicUsize::new(0),
             before_edges: std::sync::Mutex::new(None),
         }
@@ -134,6 +144,28 @@ impl CallCount {
             self.streams.swap(0, Ordering::SeqCst),
         )
     }
+
+    /// Whole-graph or whole-history reads since the last call.
+    pub(crate) fn take_scans(&self) -> usize {
+        self.scans.swap(0, Ordering::SeqCst)
+    }
+}
+
+/// Whether a read's size follows the whole graph rather than one change: no
+/// endpoint or file to narrow it, and a pin or history predicate rather than
+/// "opened or closed since". A kind filter narrows it only to the column
+/// order rows, one per column; every other kind grows with the board.
+fn scans_whole<K: AsRef<str>>(
+    snapshot: Option<&hylla_model::SnapshotPredicate>,
+    kinds: &[K],
+) -> bool {
+    use hylla_model::SnapshotPredicate as P;
+    let delta = matches!(snapshot, Some(P::After(_) | P::ClosedAfter(_)));
+    let few = !kinds.is_empty()
+        && kinds
+            .iter()
+            .all(|kind| kind.as_ref() == WorkNodeKind::Order.as_str());
+    !delta && !few
 }
 
 #[async_trait]
@@ -327,6 +359,9 @@ impl Storage for CallCount {
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         self.call();
         self.streams.fetch_add(1, Ordering::SeqCst);
+        if q.file_path.is_none() && scans_whole(q.snapshot.as_ref(), &q.kinds) {
+            self.scans.fetch_add(1, Ordering::SeqCst);
+        }
         self.inner.nodes(q)
     }
     async fn nodes_page(
@@ -342,6 +377,9 @@ impl Storage for CallCount {
         use futures::StreamExt;
         self.call();
         self.streams.fetch_add(1, Ordering::SeqCst);
+        if q.from.is_none() && q.to.is_none() && scans_whole(q.snapshot.as_ref(), &q.kinds) {
+            self.scans.fetch_add(1, Ordering::SeqCst);
+        }
         match self.before_edges.lock().expect("hook").take() {
             Some(write) => futures::stream::once(write)
                 .flat_map(move |()| self.inner.edges(q.clone()))
@@ -692,7 +730,9 @@ async fn answered_automatic_preparation_cost_is_measured_interleaved() {
             let elapsed = start.elapsed().as_secs_f64() * 1000.0;
             let (calls, drains) = spy.take();
             assert_eq!(board.free_cards.len(), 490);
-            assert_eq!((calls, drains), (5 + usize::from(*changed > 0), 3));
+            // The mark, the open settings requests, and the batch of answered
+            // questions' history: the graph already holds the board itself.
+            assert_eq!((calls, drains), (2 + usize::from(*changed > 0), 0));
             samples.push(elapsed);
         }
     }
@@ -975,6 +1015,17 @@ async fn a_delete_between_the_node_and_edge_reads_is_not_half_seen() {
         "seeded with two comments and a question"
     );
 
+    // A write before the read, so the read moves the held board forward and
+    // the delete lands between that move's node and edge reads.
+    work.create(
+        node(WorkNodeKind::Comment, "c-before-race", "Before the race."),
+        &[(
+            WorkEdgeKind::On,
+            work.id_for(WorkNodeKind::Card, "card-3").unwrap(),
+        )],
+    )
+    .await
+    .unwrap();
     let path = dir.path().join("work.db");
     let gone = target.clone();
     spy.before_next_edges(Box::pin(async move {
@@ -1094,9 +1145,11 @@ async fn one_card_reads_as_the_board_shows_it() {
         let read = kanban_card(&work, &free.id).await.unwrap();
         assert_eq!(read.free_card.as_ref(), Some(free));
         assert_eq!(read.card, None);
+        // The board read above left the graph holding the board, and nothing
+        // was written since: the open only checks the mark.
         assert_eq!(
             spy.take(),
-            (4, 3),
+            (1, 0),
             "one card costs one view, not one per row"
         );
     }
