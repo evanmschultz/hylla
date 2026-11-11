@@ -1895,6 +1895,7 @@ fn close_failure(cause: &hylla_audit::AuditError) -> String {
         // wait can each come before the run is read, and the rest never come from a close.
         // Each is listed, so a new cause is judged here before it can claim anything.
         A::UnsupportedSchemaVersion { .. }
+        | A::NotWriteAhead { .. }
         | A::EmptyRunId
         | A::PaddedRunId { .. }
         | A::WorkflowAuditExists { .. }

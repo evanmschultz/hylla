@@ -521,7 +521,8 @@ test.describe("a new file (live devserver)", () => {
     ).toBe(true);
     // Nothing loose at the project's root.
     expect(readdirSync(plain)).toEqual([".hylla"]);
-    await page.reload();
+    // openCard's goto is the fresh load: a reload first would be cut off by
+    // it mid-load, and its cancelled recovery read is a page error.
     const again = await openCard(page, card.nodeId, plain);
     await expect(
       (await commentBox(again)).getByTestId("add-files-place"),

@@ -6405,7 +6405,14 @@ mod tests {
             if wired {
                 outcome.expect("the declared module opens the real server gate");
                 assert!(summary.lsp_warmup_ms > 0, "{summary:?}");
-                assert!(summary.lsp_queries_ms > 0, "{summary:?}");
+                // The questions are proven asked by the edge their answers
+                // made, never by their time: once the server has loaded, they
+                // can all be answered inside one millisecond.
+                assert_eq!(
+                    call_edges(&storage, &artifact).await,
+                    [("f".to_owned(), "assist".to_owned())],
+                    "{summary:?}"
+                );
                 assert!(Storage::get_artifact(&storage, &artifact).await.is_ok());
             } else {
                 assert!(
@@ -6788,6 +6795,70 @@ while True:
             time: "1700000001 +0000",
         };
         repo.commit_as(sig, sig, "HEAD", "next", tree, [head.id])
+            .expect("commit");
+    }
+
+    /// Commits exactly `files`, whose paths may name directories, as `main`'s
+    /// next head, starting the repository on the first call, and checks them
+    /// out. A server kept warm then follows each new head, as it does for a
+    /// person's checkout; a plain directory is never reused.
+    fn commit_files(root: &Utf8Path, files: &[(&str, &str)]) {
+        #[derive(Default)]
+        struct Dir {
+            files: BTreeMap<String, gix::ObjectId>,
+            dirs: BTreeMap<String, Dir>,
+        }
+        fn write(repo: &gix::Repository, dir: &Dir) -> gix::ObjectId {
+            let mut tree = gix::objs::Tree::empty();
+            for (name, oid) in &dir.files {
+                tree.entries.push(gix::objs::tree::Entry {
+                    mode: gix::objs::tree::EntryKind::Blob.into(),
+                    filename: name.as_str().into(),
+                    oid: *oid,
+                });
+            }
+            for (name, sub) in &dir.dirs {
+                tree.entries.push(gix::objs::tree::Entry {
+                    mode: gix::objs::tree::EntryKind::Tree.into(),
+                    filename: name.as_str().into(),
+                    oid: write(repo, sub),
+                });
+            }
+            tree.entries.sort();
+            repo.write_object(&tree).expect("tree").detach()
+        }
+        let repo = gix::open(root.as_std_path()).unwrap_or_else(|_| {
+            let repo = gix::init(root.as_std_path()).expect("gix init");
+            std::fs::write(
+                root.join(".git/HEAD").as_std_path(),
+                "ref: refs/heads/main\n",
+            )
+            .expect("HEAD on main");
+            repo
+        });
+        let mut top = Dir::default();
+        for (path, body) in files {
+            let full = root.join(path);
+            std::fs::create_dir_all(full.parent().expect("parent")).expect("dirs");
+            std::fs::write(&full, body).expect("checkout");
+            let mut parts: Vec<&str> = path.split('/').collect();
+            let name = parts.pop().expect("a file name");
+            let dir = parts.into_iter().fold(&mut top, |dir, part| {
+                dir.dirs.entry(part.to_owned()).or_default()
+            });
+            dir.files.insert(
+                name.to_owned(),
+                repo.write_blob(body.as_bytes()).expect("blob").detach(),
+            );
+        }
+        let tree = write(&repo, &top);
+        let parent = repo.head_id().ok().map(gix::Id::detach);
+        let sig = gix::actor::SignatureRef {
+            name: "T".into(),
+            email: "t@t.test".into(),
+            time: "1700000000 +0000",
+        };
+        repo.commit_as(sig, sig, "HEAD", "commit", tree, parent)
             .expect("commit");
     }
 
@@ -7782,19 +7853,22 @@ while True:
     async fn unchanged_rows_are_kept_and_a_one_file_change_writes_only_what_depends_on_it() {
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
-        std::fs::create_dir_all(root.join("rust/src")).expect("src dir");
         let lib = format!("{CALLS_LIB}\nmod extra;\n");
-        for (path, body) in [
-            (
-                "rust/Cargo.toml",
-                "[package]\nname = \"calls_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
-            ),
-            ("rust/src/lib.rs", lib.as_str()),
-            ("rust/src/shapes.rs", CALLS_SHAPES),
-            ("rust/src/extra.rs", "pub fn extra() -> i32 {\n    3\n}\n"),
-        ] {
-            std::fs::write(root.join(path), body).expect("write fixture");
-        }
+        let manifest = "[package]\nname = \"calls_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n";
+        let extra = "pub fn extra() -> i32 {\n    3\n}\n";
+        let edited_shapes = CALLS_SHAPES.replace("side * side", "side * side * 1.0");
+        let commit = |shapes: &str| {
+            commit_files(
+                &root,
+                &[
+                    ("rust/Cargo.toml", manifest),
+                    ("rust/src/lib.rs", lib.as_str()),
+                    ("rust/src/shapes.rs", shapes),
+                    ("rust/src/extra.rs", extra),
+                ],
+            );
+        };
+        commit(CALLS_SHAPES);
         let (_ws, workspace) = workspace_base();
         let artifact = ArtifactRef::new("github.com/me/unchanged", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
@@ -7802,6 +7876,7 @@ while True:
         let (blobs, _bd) = blob_store();
         let mut bounds = session_bounds(std::time::Duration::from_secs(60));
         bounds.ready_deadline = std::time::Duration::from_secs(120);
+        let pool = crate::LspSessionPool::new();
         let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::content_embedding_runtime())
@@ -7810,15 +7885,18 @@ while True:
                 rust_analyzer()
                     .in_workspace_root(workspace)
                     .with_session_bounds(bounds)
-                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
-            );
+                    // Kept warm across commits, as the shipped pool keeps it.
+                    .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
+            )
+            .with_session_pool(pool.clone());
         let ingest = |at: i64| {
             let pipeline = &pipeline;
             let root = root.clone();
             let artifact = artifact.clone();
             async move {
                 pipeline
-                    .ingest(&root, artifact, Snapshot::committed(at).unwrap())
+                    // `commit_files` writes no index, so git reports the tree dirty.
+                    .ingest_allow_dirty(&root, artifact, Snapshot::committed(at).unwrap(), true)
                     .await
                     .expect("ingest with rust-analyzer")
             }
@@ -7901,12 +7979,13 @@ while True:
         // change (DL-217, DL-348 item 3), restated with its whole file — and
         // the artifact above both. Every row of a file holding no dependant
         // keeps the window it opened at snapshot 1.
-        std::fs::write(
-            root.join("rust/src/shapes.rs"),
-            CALLS_SHAPES.replace("side * side", "side * side * 1.0"),
-        )
-        .expect("edit fixture");
+        commit(&edited_shapes);
         let third = ingest(3).await;
+        assert_eq!(
+            pool.spawned().len(),
+            1,
+            "one warm server follows every head: no ingest started it over"
+        );
         assert!(third.nodes_written > 0, "{third:?}");
         let open = node_rows(&storage, &scope, None).await;
         let rewritten: Vec<&Node> = open
@@ -8093,8 +8172,7 @@ while True:
     async fn a_dependant_of_a_changed_node_is_restated_and_owes_a_new_summary() {
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
-        std::fs::create_dir_all(root.join("rust/src")).expect("src dir");
-        let fixture = [
+        let mut fixture = [
             (
                 "rust/Cargo.toml",
                 "[package]\nname = \"dependants\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
@@ -8114,9 +8192,7 @@ while True:
             ),
             ("rust/src/d.rs", "pub fn lone() -> i32 {\n    7\n}\n"),
         ];
-        for (path, body) in fixture {
-            std::fs::write(root.join(path), body).expect("write fixture");
-        }
+        commit_files(&root, &fixture);
         let (_ws, workspace) = workspace_base();
         let artifact = ArtifactRef::new("github.com/me/dependants", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
@@ -8124,6 +8200,7 @@ while True:
         let (blobs, _bd) = blob_store();
         let mut bounds = session_bounds(std::time::Duration::from_secs(60));
         bounds.ready_deadline = std::time::Duration::from_secs(120);
+        let pool = crate::LspSessionPool::new();
         let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
@@ -8131,8 +8208,10 @@ while True:
                 rust_analyzer()
                     .in_workspace_root(workspace)
                     .with_session_bounds(bounds)
-                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
-            );
+                    // Kept warm across commits, as the shipped pool keeps it.
+                    .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
+            )
+            .with_session_pool(pool.clone());
         let unit = |name: &str| {
             let file = match name {
                 "f" => "a",
@@ -8146,8 +8225,14 @@ while True:
                 .build()
         };
 
+        // `commit_files` writes no index, so git reports the tree dirty.
         pipeline
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest_allow_dirty(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                true,
+            )
             .await
             .expect("first ingest");
         let calls: BTreeSet<(String, String)> =
@@ -8160,15 +8245,22 @@ while True:
         }
         summarize(&storage, &scope, &unit("f"), "f returns g").await;
 
-        std::fs::write(
-            root.join("rust/src/b.rs"),
-            "pub fn g() -> i32 {\n    2\n}\n",
-        )
-        .expect("edit g");
+        fixture[3].1 = "pub fn g() -> i32 {\n    2\n}\n";
+        commit_files(&root, &fixture);
         let second = pipeline
-            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+            .ingest_allow_dirty(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(2).unwrap(),
+                true,
+            )
             .await
             .expect("second ingest");
+        assert_eq!(
+            pool.spawned().len(),
+            1,
+            "the warm server follows the new head: the second ingest started none"
+        );
 
         let at = |snapshot: i64| Snapshot::committed(snapshot).unwrap();
         for name in ["f", "k"] {
