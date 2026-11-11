@@ -1,7 +1,7 @@
-import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
 import type { KanbanColumn, KanbanFreeCard, KanbanTag } from "@/lib/hylla";
 import { boardColourToken } from "@/modules/theme/boardColours";
+import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import type { CSSProperties, ReactElement, ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { columnLabel } from "./board";
@@ -67,7 +67,7 @@ export function StateChip({
   );
   if (!onMove)
     return (
-      <span className="inline-flex min-h-6 max-w-full min-w-0 shrink items-center gap-1 rounded-full border bg-card px-2 text-small">
+      <span className="inline-flex min-h-6 max-w-full min-w-0 shrink items-center gap-1 rounded-md border bg-card px-2 text-small">
         {dot}
         <span data-card-state="" className="min-w-0 truncate" title={words}>
           {words}
@@ -81,7 +81,7 @@ export function StateChip({
     >
       <span
         title={words}
-        className="pointer-events-none inline-flex min-h-6 min-w-0 items-center gap-1 rounded-full border bg-card px-2 text-small group-hover:bg-accent group-has-[select:disabled]:opacity-60 group-has-[select:focus-visible]:outline-2 group-has-[select:focus-visible]:outline-ring"
+        className="pointer-events-none inline-flex min-h-6 min-w-0 items-center gap-1 rounded-md border bg-card px-2 text-small group-hover:bg-accent group-has-[select:disabled]:opacity-60 group-has-[select:focus-visible]:outline-2 group-has-[select:focus-visible]:outline-ring"
       >
         {dot}
         <span aria-hidden className="min-w-0 truncate">
@@ -167,8 +167,8 @@ export function CardHeader({
       style={colourStyle(kind.colour)}
       className={
         compact
-          ? "max-w-full shrink-0 rounded border border-l-4 px-1 text-small text-foreground wrap-anywhere"
-          : "w-fit max-w-full rounded border border-l-4 px-1 text-small text-foreground wrap-anywhere"
+          ? "max-w-full shrink-0 rounded-md border border-l-4 px-1 text-small text-foreground wrap-anywhere"
+          : "w-fit max-w-full rounded-md border border-l-4 px-1 text-small text-foreground wrap-anywhere"
       }
       title={kind.label ?? kind.name}
     >

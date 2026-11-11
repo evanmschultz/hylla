@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 
 import { fieldDraftKey, writeFieldDraft } from "@/lib/fieldDraft";
-import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import {
+  installUnopenedDrafts,
+  stubDraftStorage,
+} from "@/lib/fieldDraft.test-support";
 import type { KanbanFreeCard } from "@/lib/hylla";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -113,7 +116,7 @@ it("keeps open questions and answer drafts visible while collapsed", () => {
       .getAttribute("aria-expanded"),
   ).toBe("false");
 });
-it("retains comment-only drafts and reports unavailable draft storage", () => {
+it("retains comment-only drafts and reports unavailable draft storage", async () => {
   writeFieldDraft(fieldDraftKey("board-comment", card.id), "Keep this comment");
   const view = render(
     <SubCardRow
@@ -128,14 +131,7 @@ it("retains comment-only drafts and reports unavailable draft storage", () => {
   const mark = view.container.querySelector("[data-sub-card-attention]");
   expect(mark?.getAttribute("title")).toBe("Unsent draft");
   view.unmount();
-  vi.stubGlobal("localStorage", {
-    getItem: () => {
-      throw new Error("unavailable");
-    },
-    get length() {
-      throw new Error("unavailable");
-    },
-  });
+  await installUnopenedDrafts("unavailable");
   render(
     <SubCardRow
       card={card}
@@ -236,7 +232,7 @@ it("shows a short mark on the folded row and the full words once expanded", () =
   expect(mark().textContent).toBe("1 open question · Unsent draft");
   expect(mark().querySelector(".sr-only")).toBeNull();
 });
-it("marks unavailable draft storage briefly, and nothing for a quiet card", () => {
+it("marks unavailable draft storage briefly, and nothing for a quiet card", async () => {
   const quiet = render(
     <SubCardRow
       card={card}
@@ -247,14 +243,7 @@ it("marks unavailable draft storage briefly, and nothing for a quiet card", () =
   );
   expect(quiet.container.querySelector("[data-sub-card-attention]")).toBeNull();
   quiet.unmount();
-  vi.stubGlobal("localStorage", {
-    getItem: () => {
-      throw new Error("unavailable");
-    },
-    get length() {
-      throw new Error("unavailable");
-    },
-  });
+  await installUnopenedDrafts("unavailable");
   const view = render(
     <SubCardRow
       card={card}

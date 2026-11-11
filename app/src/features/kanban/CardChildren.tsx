@@ -30,7 +30,7 @@ export function CardChildren({
         type="button"
         aria-label={`${expanded ? "Collapse" : "Expand"} sub-cards of ${title}`}
         aria-expanded={expanded}
-        className="min-h-(--touch-target) rounded text-left text-small text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        className="min-h-(--touch-target) rounded-md text-left text-small text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring"
         onClick={() => {
           const next = !expanded;
           setExpanded(next);
