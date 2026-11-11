@@ -391,6 +391,191 @@ fn a_launch_whose_app_ends_before_it_is_seen_says_it_ended() {
     }
 }
 
+/// A build dir of `tag`'s own beside this suite, on the binary's volume where
+/// the copy clones, holding a copy of this suite as the app and as the
+/// daemon's program: a wrapper of it runs this suite as either. Given only the
+/// launch folder as an argument, the suite runs no test and exits at once.
+fn suite_build(tag: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let here = std::env::current_exe().expect("this suite's binary");
+    let deps = here.parent().expect("a suite sits in a deps dir");
+    let build = tempfile::Builder::new()
+        .prefix(tag)
+        .tempdir_in(deps)
+        .expect("a build dir beside this suite");
+    let suite = build
+        .path()
+        .join(here.file_name().expect("a suite file name"));
+    std::fs::copy(&here, &suite).expect("this suite in its own build dir");
+    std::fs::copy(&here, build.path().join(background::DAEMON_PROGRAM))
+        .expect("this suite as the daemon's program");
+    (build, suite)
+}
+
+/// A relaunch keeps the claim on its id from the first launch to the second,
+/// so another lane's run of the same test can never take the id in between:
+/// that run would replace the shared wrapper under the kept terminals and, at
+/// its end, reap the daemon serving them.
+#[test]
+fn a_relaunch_holds_its_id_from_one_launch_to_the_next() {
+    let (_build, suite) = suite_build("held-id");
+    let id = background::site("hylla-app::background_exit", "held-id", 0).id;
+    let dir = background::shared_dir();
+    let taken = || background::claim(dir, &id, Duration::ZERO).is_ok();
+    let first =
+        background::launch_looking(&suite, &[], None, &id, background::FirstLook::OnceEnded);
+    assert!(!taken(), "another run could take {id} while it launched");
+    let held = first.hand_over();
+    assert!(
+        !taken(),
+        "another run could take {id} between the first launch and the relaunch"
+    );
+    let second = background::launch_held(&suite, &[], None, held, background::FirstLook::OnceEnded);
+    assert!(!taken(), "another run could take {id} from the relaunch");
+    drop(second);
+    assert!(taken(), "{id} stayed held after the relaunch ended");
+}
+
+/// Run only by [`a_launch_reaps_its_own_daemons_and_never_another_runs`]: a
+/// stand-in daemon that stays up until it is ended, bounded so a lost parent
+/// never leaves it.
+#[test]
+#[ignore = "a child of a_launch_reaps_its_own_daemons_and_never_another_runs, run only by it"]
+fn daemon_stand_in() {
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+/// A stand-in daemon, killed if the test leaves before it ends.
+struct StandIn(std::process::Child);
+
+impl StandIn {
+    fn start(program: &Path) -> Self {
+        let child = std::process::Command::new(background::this_suite(program))
+            .args(["daemon_stand_in", "--exact", "--ignored"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap_or_else(|e| panic!("run {}: {e}", program.display()));
+        Self(child)
+    }
+
+    fn pid(&self) -> u32 {
+        self.0.id()
+    }
+
+    fn running(&mut self) -> bool {
+        matches!(self.0.try_wait(), Ok(None))
+    }
+}
+
+impl Drop for StandIn {
+    fn drop(&mut self) {
+        // Best effort: the child is this test's own and may be gone.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A launch's drop ends the daemons its own launch started, and only those.
+/// Four stand-ins run from the one wrapper path every run of this test
+/// shares: one the first launch logged that still serves after the relaunch
+/// (its pid survives a handover of the id, and the relaunch's log never
+/// names it), one the first launch logged that the relaunch moved its
+/// terminals from, the successor the relaunch logged moving them to, and one
+/// no launch here logged, standing for another run's daemon from the same
+/// wrapper. The relaunch's drop ends the first three and never the fourth.
+#[test]
+fn a_launch_reaps_its_own_daemons_and_never_another_runs() {
+    let (build, suite) = suite_build("owned-daemons");
+    let id = background::site("hylla-app::background_exit", "owned-daemons", 0).id;
+    let (first_log, second_log) = (
+        build.path().join("first.log"),
+        build.path().join("second.log"),
+    );
+    let append = |log: &Path, text: &str| {
+        use std::io::Write as _;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .and_then(|mut f| f.write_all(text.as_bytes()))
+            .unwrap_or_else(|e| panic!("write {}: {e}", log.display()));
+    };
+    let first = background::launch_looking(
+        &suite,
+        &[],
+        Some(&first_log),
+        &id,
+        background::FirstLook::OnceEnded,
+    );
+    let program = first
+        .wrapper_path()
+        .expect("a background launch has a wrapper")
+        .join("Contents/MacOS")
+        .join(background::DAEMON_PROGRAM);
+    let mut kept = StandIn::start(&program);
+    let mut moved_from = StandIn::start(&program);
+    let mut successor = StandIn::start(&program);
+    let mut foreign = StandIn::start(&program);
+    append(
+        &first_log,
+        &format!(
+            "[INFO] terminal sessions: started daemon pid {} on /x/sessions.sock\n\
+             [INFO] terminal sessions: started daemon pid {} on /x/sessions.sock\n",
+            kept.pid(),
+            moved_from.pid()
+        ),
+    );
+    let held = first.hand_over();
+    let second = background::launch_held(
+        &suite,
+        &[],
+        Some(&second_log),
+        held,
+        background::FirstLook::OnceEnded,
+    );
+    append(
+        &second_log,
+        &format!(
+            "[INFO] terminal sessions: moved every terminal from pid {} to this version's \
+             terminal service, pid {}\n",
+            moved_from.pid(),
+            successor.pid()
+        ),
+    );
+    for (name, stand_in) in [
+        ("kept", &mut kept),
+        ("moved-from", &mut moved_from),
+        ("successor", &mut successor),
+        ("foreign", &mut foreign),
+    ] {
+        assert!(
+            stand_in.running(),
+            "the {name} stand-in ended before the drop"
+        );
+    }
+    drop(second);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    for (name, stand_in) in [
+        ("kept", &mut kept),
+        ("moved-from", &mut moved_from),
+        ("successor", &mut successor),
+    ] {
+        while stand_in.running() {
+            assert!(
+                Instant::now() < deadline,
+                "the drop left the launch's own {name} daemon {} running",
+                stand_in.pid()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    assert!(
+        foreign.running(),
+        "the drop ended {}, a daemon from the same wrapper that no launch here started",
+        foreign.pid()
+    );
+}
+
 /// An `open` that cannot launch the app at all fails the launch, saying what
 /// `open` said, even though `open` wrote that complaint: only the app's own
 /// output shows that it ran. Here the wrapped file is not executable, so no
