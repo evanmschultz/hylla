@@ -46,7 +46,8 @@ pub struct Listing<T> {
 /// `limit + 1` and reporting truncation (explicit limit).
 ///
 /// `base_sql` MUST end after its `ORDER BY`; this appends the `LIMIT` clause.
-/// `row_to` reconstructs one domain value per row.
+/// It must only read: it runs on the handle's query-only reader, which
+/// refuses a write. `row_to` reconstructs one domain value per row.
 ///
 /// The statement rides the shared write budget
 /// ([`query_rows_with_lock_retry`]): every list surface in this crate races
@@ -123,7 +124,7 @@ where
             let mut bound = params;
             bound.push(Value::Integer(probe as i64));
             let rows =
-                query_rows_with_lock_retry(|| conn.query(&sql, bound.clone()), on_retry).await?;
+                query_rows_with_lock_retry(|| conn.read(&sql, bound.clone()), on_retry).await?;
             // The page is sized by the rows read, never by `limit`: a
             // caller-supplied `usize::MAX` must not become an allocation.
             let truncated = rows.len() > n;
@@ -135,9 +136,8 @@ where
         }
         // No limit: every row the statement produced; truncation is impossible.
         None => {
-            let rows =
-                query_rows_with_lock_retry(|| conn.query(base_sql, params.clone()), on_retry)
-                    .await?;
+            let rows = query_rows_with_lock_retry(|| conn.read(base_sql, params.clone()), on_retry)
+                .await?;
             Ok(Listing {
                 items: rows.map(|row| row_to(&row)).collect::<Result<_, _>>()?,
                 truncated: false,
@@ -153,7 +153,7 @@ mod tests {
 
     use crate::retry::LOCK_RETRY_MAX_ATTEMPTS;
     use crate::retry::contention::{
-        hold_exclusive_lock_forever, open_contending_pair, release_write_lock,
+        hold_exclusive_lock_forever, open_rollback_journal_pair, release_write_lock,
     };
     use crate::{SettingsDb, SettingsError};
 
@@ -185,7 +185,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn list_reads_exhaust_the_shared_cap_under_a_held_exclusive_lock() {
         for limit in LIMITS {
-            let (_dir, holder, contender) = open_contending_pair().await;
+            let (_dir, holder, contender) = open_rollback_journal_pair().await;
             seed_profiles(&holder).await;
             hold_exclusive_lock_forever(&holder).await;
 
@@ -236,7 +236,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn list_reads_return_their_rows_once_a_real_lock_clears_inside_the_budget() {
         for limit in LIMITS {
-            let (_dir, holder, contender) = open_contending_pair().await;
+            let (_dir, holder, contender) = open_rollback_journal_pair().await;
             let seeded = seed_profiles(&holder).await;
             assert!(seeded > 1, "the truncation arm needs more than one row");
             hold_exclusive_lock_forever(&holder).await;

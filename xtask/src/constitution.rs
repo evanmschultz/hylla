@@ -943,6 +943,7 @@ mod tests {
                 disable_model_invocation: false,
                 index: "I".into(),
                 requires: vec!["shared".into()],
+                roles: vec![],
                 rules: vec![rule("b-a")],
             }],
         };

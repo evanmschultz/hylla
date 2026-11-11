@@ -1,13 +1,8 @@
-//! `cargo xtask ci-job <name>`: every hosted CI job's checks as a local entry point.
+//! `cargo xtask ci-job <name>`: local check groups.
 //!
-//! The workflow YAML keeps only runner setup and calls these entry points, so a contributor runs
-//! byte-for-byte what GitHub runs before spending runner minutes on it. `workflow_drift` fails the
-//! lint job if a workflow job stops calling its entry point or runs checks of its own. The one
-//! job that cannot call its entry point says so in its registration ([`Hosted::InlineScript`]).
-//!
-//! Which jobs a change runs is the gate map's answer (`gate_map::HOSTED`, DL-676 item 1): the
-//! workflow's `changes` job asks `cargo xtask gate-plan --github-output`, and `ci-job changed` asks
-//! the same map locally, so no second list exists.
+//! `ci-job changed` uses the gate map to select complete check groups for the working tree.
+//! A merge receipt requires every selected group to pass on the exact tree and resolved base.
+//! Local runs do not establish hosted-platform coverage.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -19,23 +14,9 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 use crate::{
-    COVERAGE_FLOOR, act, action_pins, advisory_ignores, case_guard, dep_hygiene, dependency_guard,
-    env_guard, exact_pins, fmt_gate, foundation, gate_map, licences, prepush, test_doubles_guard,
-    tree_leaks, workflow_drift,
+    COVERAGE_FLOOR, advisory_ignores, case_guard, dep_hygiene, env_guard, exact_pins, fmt_gate,
+    foundation, gate_map, licences, prepush, test_doubles_guard, tree_leaks,
 };
-
-pub const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
-pub const COVERAGE_WORKFLOW: &str = ".github/workflows/coverage.yml";
-pub const SECURITY_WORKFLOW: &str = ".github/workflows/security.yml";
-pub const DEPENDENCY_GUARD_WORKFLOW: &str = ".github/workflows/dependency-guard.yml";
-/// The one workflow that publishes rather than checks: it owes no `ci-job` entry point, and it is
-/// the only one whose token may hold a write scope.
-pub const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
-/// Opens an issue when a scheduled run fails. It checks out and runs no repository code, so it
-/// owes no entry point, and its token writes issues and nothing else.
-pub const SCHEDULED_FAILURE_WORKFLOW: &str = ".github/workflows/scheduled-failure.yml";
-/// The weekly read of upstream repository advisories that no advisory database holds.
-pub const UPSTREAM_ADVISORIES_WORKFLOW: &str = ".github/workflows/upstream-advisories.yml";
 
 /// Every lockfile we ship, scanned by `deps-security`. A lockfile missing here is never scanned,
 /// so `every_shipped_lockfile_is_scanned` fails when a tracked one is absent.
@@ -54,22 +35,6 @@ pub const DENY_MANIFESTS: &[&str] = &[
 ];
 /// The vitest projects `frontend-unit` runs.
 pub const VITEST_PROJECTS: &[&str] = &["app", "mobile"];
-/// The build-only job a merge into main runs to warm the shared cache (DL-676 item 7).
-pub const CACHE_WARM_WORKFLOW: &str = ".github/workflows/cache-warm.yml";
-/// The workflow job that asks the gate map which jobs a pull request runs. A meta job, not a
-/// check.
-pub const SELECTOR_JOB: &str = "changes";
-/// The workflow job that rolls every job's result into one required check, so a job the map
-/// skipped never blocks a merge and a failed or cancelled one always does (DL-676 item 6).
-pub const ROLLUP_JOB: &str = "ci-result";
-/// The roll-up's one script: every result of `needs` must be success or skipped. A failed
-/// `changes` job is among them, so a selector that failed fails the roll-up.
-pub const ROLLUP_SCRIPT: &str = "echo \"results: $RESULTS\"\n\
-     for r in $RESULTS; do\n  \
-     case \"$r\" in success|skipped) ;; *) echo \"a job ended $r\"; exit 1 ;; esac\n\
-     done";
-/// The env line feeding [`ROLLUP_SCRIPT`].
-pub const ROLLUP_RESULTS: &str = "RESULTS: ${{ join(needs.*.result, ' ') }}";
 /// The packages the hosted `test` job runs, as `gate-plan --github-output` writes them: names
 /// separated by spaces, or `--workspace`. Unset or empty runs the whole workspace, so a missing
 /// selection never narrows a run.
@@ -99,36 +64,13 @@ pub struct Tool {
     pub hint: &'static str,
 }
 
-/// How the hosted job reaches the checks its entry point runs.
-#[derive(Clone, Copy)]
-pub enum Hosted {
-    /// Runner setup, then one `cargo xtask ci-job <name>` step.
-    EntryPoint,
-    /// One inline script and nothing else. For a job that judges a pull request and so must never
-    /// run code from it: calling the entry point takes a checkout and a build of that branch. The
-    /// function returns what is wrong with the script, which is how `workflow_drift` holds it to
-    /// the rule the entry point runs.
-    InlineScript(fn(&str) -> Vec<String>),
-}
-
 pub struct Job {
     pub name: &'static str,
-    pub workflow: &'static str,
     pub host: Host,
-    pub hosted: Hosted,
-    /// Part of `all` and `changed`. Nightly coverage is run by name only: an instrumented build is
-    /// a third artifact tree nobody should pay for on every push. The dependency guard is too: it
-    /// judges a pull request, a local run stands as the maintainer and cannot go red, and act has
-    /// no pull request to ask the API about.
+    /// Part of `all` and `changed`. Coverage is by name only because instrumentation needs a
+    /// separate artifact tree.
     pub per_push: bool,
     pub tools: &'static [Tool],
-}
-
-impl Job {
-    /// The `GITHUB_OUTPUT` key: expressions cannot dereference a hyphenated output with `.`.
-    pub fn output_key(&self) -> String {
-        self.name.replace('-', "_")
-    }
 }
 
 const NEXTEST: Tool = Tool {
@@ -149,7 +91,7 @@ const CLIPPY: Tool = Tool {
 const CARGO_DENY: Tool = Tool {
     what: "cargo-deny",
     probe: Probe::Runs("cargo", &["deny", "--version"]),
-    hint: "install cargo-deny 0.20.2 (the version the workflows pin): \
+    hint: "install cargo-deny 0.20.2: \
            cargo install --locked cargo-deny@0.20.2",
 };
 
@@ -158,18 +100,15 @@ const CARGO_DENY: Tool = Tool {
 const CARGO_SHEAR: Tool = Tool {
     what: "cargo-shear",
     probe: Probe::Reports("cargo", &["shear", "--version"], "Version: 1.14.0"),
-    hint: "install cargo-shear 1.14.0 (the version .github/workflows/ci.yml pins): \
+    hint: "install cargo-shear 1.14.0: \
            cargo install --locked cargo-shear --version =1.14.0",
 };
 
-/// The dev tooling's Python, pinned exactly (DL-533 item 1): the version every `python-version:`
-/// in ci.yml installs. Reports, not OnPath: a suite green under another interpreter proves
-/// nothing about CI's.
+/// The retained guard suites need one interpreter version for reproducible local checks.
 pub const PYTHON: Tool = Tool {
     what: "python3 3.14.10",
     probe: Probe::Reports("python3", &["--version"], "Python 3.14.10"),
-    hint: "install CPython 3.14.10, the version .github/workflows/ci.yml pins (DL-533), and put \
-           it first on PATH as python3",
+    hint: "install CPython 3.14.10 and put it first on PATH as python3",
 };
 
 /// The crates the Tauri suites build, each with the `CARGO_TARGET_DIR` suffix that keeps it off
@@ -223,9 +162,7 @@ const E2E_TOOLS: &[Tool] = &[
 pub const JOBS: &[Job] = &[
     Job {
         name: "lint",
-        workflow: CI_WORKFLOW,
         host: Host::Any,
-        hosted: Hosted::EntryPoint,
         per_push: true,
         tools: &[
             // Reports, not Runs: the shim exits 0 with empty stdout when the binary behind it
@@ -244,9 +181,7 @@ pub const JOBS: &[Job] = &[
     },
     Job {
         name: "frontend-static",
-        workflow: CI_WORKFLOW,
         host: Host::Any,
-        hosted: Hosted::EntryPoint,
         per_push: true,
         tools: &[
             Tool {
@@ -273,9 +208,7 @@ pub const JOBS: &[Job] = &[
     },
     Job {
         name: FRONTEND_UNIT,
-        workflow: CI_WORKFLOW,
         host: Host::Any,
-        hosted: Hosted::EntryPoint,
         per_push: true,
         tools: &[
             Tool {
@@ -293,27 +226,19 @@ pub const JOBS: &[Job] = &[
                 probe: Probe::File("mobile/node_modules/.bin/vitest"),
                 hint: "cd mobile && pnpm install --frozen-lockfile",
             },
-            Tool {
-                what: "python3",
-                probe: Probe::OnPath(&["python3"]),
-                hint: "install Python 3; the hook guard suites run on it",
-            },
         ],
     },
     // `per_push: true` blocks a push while an advisory is open, which is the tier working. An open
     // advisory is answered by the dependency bump, never by demoting the tier that found it.
     Job {
         name: "deps-security",
-        workflow: SECURITY_WORKFLOW,
         host: Host::Any,
-        hosted: Hosted::EntryPoint,
         per_push: true,
         tools: &[
             Tool {
                 what: "osv-scanner",
                 probe: Probe::Runs("osv-scanner", &["--version"]),
-                hint: "install osv-scanner 2.6.0 (the version .github/workflows/security.yml \
-                       pins): brew install osv-scanner, or \
+                hint: "install osv-scanner 2.6.0: brew install osv-scanner, or \
                        https://github.com/google/osv-scanner/releases",
             },
             CARGO_DENY,
@@ -321,9 +246,7 @@ pub const JOBS: &[Job] = &[
     },
     Job {
         name: TEST,
-        workflow: CI_WORKFLOW,
         host: Host::Any,
-        hosted: Hosted::EntryPoint,
         per_push: true,
         tools: &[
             NEXTEST,
@@ -342,8 +265,7 @@ pub const JOBS: &[Job] = &[
             Tool {
                 what: "TypeScript 7 (`tsc --version` reporting Version 7.x)",
                 probe: Probe::Reports("tsc", &["--version"], "Version 7."),
-                hint: "npm install -g typescript@7 (the version .github/actions/language-servers \
-                       installs), and put it ahead of any older tsc on PATH",
+                hint: "npm install -g typescript@7, and put it ahead of any older tsc on PATH",
             },
             Tool {
                 what: "a Python language server",
@@ -354,9 +276,7 @@ pub const JOBS: &[Job] = &[
     },
     Job {
         name: "tauri-suites",
-        workflow: CI_WORKFLOW,
         host: Host::MacOs,
-        hosted: Hosted::EntryPoint,
         per_push: true,
         // Node and app's vitest: `app/src-tauri/src/modules/remote/link_contract.rs` runs the
         // phone's TypeScript link client against the real desktop it serves, and
@@ -382,9 +302,7 @@ pub const JOBS: &[Job] = &[
     // runs one WebKit project (DL-716 item 3); the whole matrix is `e2e-full`, below.
     Job {
         name: E2E,
-        workflow: CI_WORKFLOW,
         host: Host::Any,
-        hosted: Hosted::EntryPoint,
         per_push: true,
         tools: E2E_TOOLS,
     },
@@ -393,17 +311,13 @@ pub const JOBS: &[Job] = &[
     // batch (DL-683).
     Job {
         name: E2E_FULL,
-        workflow: E2E_FULL_WORKFLOW,
         host: Host::Any,
-        hosted: Hosted::EntryPoint,
         per_push: false,
         tools: E2E_TOOLS,
     },
     Job {
         name: "coverage",
-        workflow: COVERAGE_WORKFLOW,
         host: Host::Any,
-        hosted: Hosted::EntryPoint,
         per_push: false,
         tools: &[
             NEXTEST,
@@ -417,41 +331,12 @@ pub const JOBS: &[Job] = &[
     // By name only: a merge into main runs it, and a local run would only build.
     Job {
         name: CACHE_WARM,
-        workflow: CACHE_WARM_WORKFLOW,
         host: Host::Any,
-        hosted: Hosted::EntryPoint,
         per_push: false,
         tools: &[NEXTEST],
     },
-    Job {
-        name: dependency_guard::JOB,
-        workflow: DEPENDENCY_GUARD_WORKFLOW,
-        host: Host::Any,
-        hosted: Hosted::InlineScript(dependency_guard::script_problems),
-        per_push: false,
-        tools: &[],
-    },
-    // By name only: it reads GitHub's API, and an advisory published upstream is answered by the
-    // dependency bump on its own schedule, not by blocking an unrelated push.
-    Job {
-        name: UPSTREAM_ADVISORIES,
-        workflow: UPSTREAM_ADVISORIES_WORKFLOW,
-        host: Host::Any,
-        hosted: Hosted::EntryPoint,
-        per_push: false,
-        tools: &[
-            PYTHON,
-            Tool {
-                what: "gh",
-                probe: Probe::Runs("gh", &["--version"]),
-                hint: "install the GitHub CLI and sign in (gh auth login), or set GH_TOKEN",
-            },
-        ],
-    },
 ];
 
-/// The job that reads upstream repository advisories.
-pub const UPSTREAM_ADVISORIES: &str = "upstream-advisories";
 /// The build-only job on main.
 pub const CACHE_WARM: &str = "cache-warm";
 /// The hosted browser tier on a pull request: one WebKit project (DL-716 item 3).
@@ -459,7 +344,6 @@ pub const E2E: &str = "e2e";
 /// The whole browser matrix: every other night (DL-741), on dispatch, and before a release
 /// publishes (DL-716 item 3).
 pub const E2E_FULL: &str = "e2e-full";
-pub const E2E_FULL_WORKFLOW: &str = ".github/workflows/e2e-full.yml";
 /// The one Playwright project a pull request runs. An exact name, never a wildcard: Playwright
 /// refuses an exact name no project carries ("Project(s) … not found"), while a wildcard runs
 /// whatever names match it, so a project renamed into or out of the pattern changes what a pull
@@ -490,17 +374,11 @@ const E2E_SETUP_CONFIGS: [&str; 2] = [
 /// a test that fails every time.
 const E2E_FAIL_ON_FLAKY: &str = "--fail-on-flaky-tests";
 
-/// How many hosted jobs a pull request's e2e run is split across. One: `webkit-1280x800` measured
-/// about 20 minutes of test time against about 10.5 minutes of fixed setup per shard, so a second
-/// shard would add a setup's runner-minutes and not shorten the pull request, whose test job
-/// already takes longer. `workflow_drift` holds ci.yml's shard list and each shard's
-/// [`E2E_SHARD_ENV`] to this number.
-pub const E2E_SHARDS: u32 = 1;
+#[cfg(test)]
+const E2E_SHARDS: u32 = 1;
 
-/// How many hosted jobs the whole matrix ([`E2E_FULL`]) is split across. One 2-core runner cannot
-/// finish it inside a job's time limit; each shard is its own runner, and together they still run
-/// every test of every config. `workflow_drift` holds e2e-full.yml's shard list to this number.
-pub const E2E_FULL_SHARDS: u32 = 6;
+#[cfg(test)]
+const E2E_FULL_SHARDS: u32 = 6;
 
 /// What an e2e run covers: a pull request's one project, or the whole matrix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -546,13 +424,8 @@ fn e2e_shard_refused(_: &Path) -> Result<()> {
 /// The test job's entry point.
 pub const TEST: &str = "test";
 
-/// How many hosted jobs the test tier's run is split across. Unsplit, the workspace's nextest run
-/// on a 4-core hosted runner passed `.config/nextest.toml`'s 20-minute global timeout: 7122 of
-/// 8552 tests ran in 1200 s, so the whole run needs about 1440 s. Three shards put each near
-/// 480 s, well inside the timeout; a shard that nears it takes another shard, never a larger
-/// timeout. `workflow_drift` holds ci.yml's shard list and each shard's [`TEST_SHARD_ENV`] to
-/// this number.
-pub const TEST_SHARDS: u32 = 3;
+#[cfg(test)]
+const TEST_SHARDS: u32 = 3;
 
 /// The one shard a hosted test job runs, as `<index>/<total>`; nextest gets it as
 /// `--partition hash:<index>/<total>`. Unset or empty runs every test unsharded, as a local
@@ -581,12 +454,8 @@ fn test_job_steps(root: &Path, packages: Option<&str>, shard: Option<&str>) -> V
 /// The frontend unit job's entry point.
 pub const FRONTEND_UNIT: &str = "frontend-unit";
 
-/// How many hosted jobs the frontend unit tier is split across. Unsplit, app's vitest alone ran
-/// past the job's 35-minute limit on a 4-core hosted runner, so mobile's suite never started. Each
-/// shard runs a third of app's spec files (vitest splits by file); the first also runs mobile's
-/// suite. `workflow_drift` holds ci.yml's shard list and
-/// each shard's [`FRONTEND_UNIT_SHARD_ENV`] to this number.
-pub const FRONTEND_UNIT_SHARDS: u32 = 3;
+#[cfg(test)]
+const FRONTEND_UNIT_SHARDS: u32 = 3;
 
 /// The one shard a hosted frontend unit job runs, as `<index>/<total>` (vitest's `--shard` form).
 /// Unset or empty runs every suite unsharded, as a local `ci-job frontend-unit` and the gate want.
@@ -787,7 +656,7 @@ fn e2e_bins_problems(src: &str) -> Vec<String> {
 
 /// The hosted e2e jobs and the warm build against what the app declares: the full job against
 /// `pnpm test:e2e`'s script, the pull request's project against the Playwright config, and the
-/// warm build against the config's builds. In `ci-job lint` (workflow drift), because a change to
+/// warm build against the config's builds. In `ci-job lint`, because a change to
 /// any of these files is front end, which runs no xtask test locally or on the pull request
 /// (DL-440).
 pub fn e2e_parity_problems(root: &Path) -> Vec<String> {
@@ -1001,15 +870,13 @@ fn with_env(mut step: Step, key: &'static str, value: &'static str) -> Step {
     step
 }
 
-/// The upstream-advisories job has no checker: its Python tool was removed and no native one is
-/// built yet. It fails loudly so no run reads as "no advisory", and the check is owed by hand.
-fn upstream_advisories_unchecked(_root: &Path) -> Result<()> {
-    anyhow::bail!(
-        "upstream-advisories: no checker runs. The Python checker was removed and no native one \
-         is built yet, so `.github/upstream-advisories.toml`'s repositories are NOT checked. \
-         Check them by hand until the native check lands (card \
-         remove-all-python-tools-2026-11-08)."
-    )
+fn e2e_parity(root: &Path) -> Result<()> {
+    let mut problems = e2e_parity_problems(root);
+    problems.extend(crate::gate_flakes::vitest_pin_problems(root));
+    if !problems.is_empty() {
+        bail!("e2e parity:\n{}", problems.join("\n"));
+    }
+    Ok(())
 }
 
 fn task(label: &str, f: fn(&Path) -> Result<()>) -> Step {
@@ -1109,14 +976,12 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
             "RUSTDOCFLAGS",
             RUSTDOC_FLAGS,
         ),
-        // The hook that keeps cargo builds on the scratch volume; a refusal nothing runs is
-        // a refusal that has quietly stopped firing.
+        // A retained refusal needs a reached suite to prove it still fires.
         cmd(
             root,
             "python3",
             &["-B", ".claude/hooks/cargo_target_guard_test.py"],
         ),
-        // The hook that keeps API keys out of commands and process listings.
         cmd(
             root,
             "python3",
@@ -1132,9 +997,7 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
     .collect()
 }
 
-/// The remaining guards' suites: each refusal is one no other gate re-checks. The first proves a
-/// crashing PreToolUse guard denies, since Claude Code runs a call whose hook exits 1. The
-/// `.githooks/` suites drive the commit hook through real `git commit`s.
+/// Each retained guard needs its refusal checked; the git suites exercise the commit hook.
 const HOOK_GUARD_SUITES: [&str; 13] = [
     ".claude/hooks/fail_closed_test.py",
     ".claude/hooks/app_control_guard_test.py",
@@ -1145,8 +1008,7 @@ const HOOK_GUARD_SUITES: [&str; 13] = [
     ".claude/hooks/pipe_head_tail_guard_test.py",
     ".claude/hooks/tcc_guard_test.py",
     ".claude/hooks/signal_guard_test.py",
-    // The shared shell reader itself: one parser eight hooks import, so a
-    // defect here is a defect in eight hooks at once.
+    // A parser defect affects every guard that imports it.
     ".claude/hooks/shell_words_test.py",
     ".githooks/commit_fmt_guard_test.py",
     ".githooks/image_location_guard_test.py",
@@ -1155,6 +1017,28 @@ const HOOK_GUARD_SUITES: [&str; 13] = [
 
 fn steps(job: &Job, root: &Path) -> Vec<Step> {
     steps_with_packages(job, root, None)
+}
+
+/// Only identical external commands qualify; internal tasks need their own proof.
+pub(crate) fn frontend_static_commands() -> serde_json::Value {
+    let root = Path::new("/");
+    let commands: Vec<_> = steps(job("frontend-static").expect("registered job"), root)
+        .into_iter()
+        .filter_map(|step| match step.action {
+            Action::Cmd {
+                program,
+                args,
+                cwd,
+                target_dir,
+                env,
+            } => Some(serde_json::json!({
+                "program": program, "args": args, "cwd": cwd,
+                "target_dir": target_dir, "env": env,
+            })),
+            Action::Task(_) => None,
+        })
+        .collect();
+    serde_json::json!(commands)
 }
 
 /// What the gate map narrows a merge run to: the test job's packages and the e2e job's specs.
@@ -1177,8 +1061,7 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
     match job.name {
         "lint" => {
             let mut out = vec![
-                task("workflow drift", workflow_drift::check),
-                task("action pins", action_pins::check),
+                task("e2e parity", e2e_parity),
                 // With the advisory ignores: `deps-security` is the tier an ignore silences, and an
                 // ignore no date governs is the one nobody re-reads.
                 task("advisory ignores", advisory_ignores::check),
@@ -1403,12 +1286,6 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 task("tree leaks", tree_leaks::check),
             ]
         }
-        dependency_guard::JOB => vec![task("dependency guard", dependency_guard::check)],
-        // The declared repositories live in `.github/upstream-advisories.toml`, not here.
-        UPSTREAM_ADVISORIES => vec![task(
-            "upstream advisories (no checker)",
-            upstream_advisories_unchecked,
-        )],
         other => unreachable!("job {other} is registered without steps"),
     }
 }
@@ -1672,14 +1549,13 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             &|s| !is_workspace_build(s),
         ),
         Some("pre-push") => prepush::run(root),
-        Some("act") => act_only(root, &args[1..]),
         Some("release-check") => release_check(root),
         Some("list") => {
             for j in JOBS {
                 println!(
-                    "{:<16} {}{}",
+                    "{:<16} {:?}{}",
                     j.name,
-                    j.workflow,
+                    j.host,
                     if j.per_push { "" } else { "  (by name only)" }
                 );
             }
@@ -1696,7 +1572,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
 fn usage() -> String {
     let names: Vec<_> = JOBS.iter().map(|j| j.name).collect();
     format!(
-        "usage: cargo xtask ci-job <{}|all|changed [--base <rev>] [--with-act]|act [<job>...]\
+        "usage: cargo xtask ci-job <{}|all|changed [--base <rev>]\
          |lint-no-clippy|pre-push|release-check|list>",
         names.join("|")
     )
@@ -1710,7 +1586,7 @@ fn host_skip(job: &Job) -> Option<String> {
     match job.host {
         Host::MacOs if std::env::consts::OS != "macos" => Some(format!(
             "needs macOS (Tauri's Apple WebKit targets); this host is {}. \
-             Hosted CI still runs it",
+             This local run does not cover it",
             std::env::consts::OS
         )),
         _ => None,
@@ -1745,12 +1621,132 @@ fn run_jobs_keeping(
     run_jobs_results(root, jobs, not_selected, keep, None).map(|_| ())
 }
 
+/// Keeps process substitution outside planning, internal checks and completion evidence.
+struct CommandRunner<'a> {
+    status: &'a mut dyn FnMut(&mut Command) -> std::io::Result<std::process::ExitStatus>,
+    output: &'a mut dyn FnMut(&mut Command) -> std::io::Result<std::process::Output>,
+}
+
 fn run_jobs_results(
     root: &Path,
     jobs: &[&'static Job],
     not_selected: &[(&'static Job, String)],
     keep: &dyn Fn(&Step) -> bool,
     mapped: Option<&Mapped>,
+) -> Result<Vec<(String, Verdict)>> {
+    run_jobs_results_with(
+        root,
+        jobs,
+        not_selected,
+        keep,
+        mapped,
+        &mut CommandRunner {
+            status: &mut Command::status,
+            output: &mut Command::output,
+        },
+    )
+}
+
+fn run_jobs_results_with(
+    root: &Path,
+    jobs: &[&'static Job],
+    not_selected: &[(&'static Job, String)],
+    keep: &dyn Fn(&Step) -> bool,
+    mapped: Option<&Mapped>,
+    runner: &mut CommandRunner<'_>,
+) -> Result<Vec<(String, Verdict)>> {
+    run_jobs_reusing_with(root, jobs, not_selected, keep, mapped, runner, None)
+}
+
+/// A recipe pass covers only explicitly equal commands, never a job's internal checks.
+struct RecipeReuse {
+    scope: serde_json::Value,
+    producer: serde_json::Value,
+    stamp: Option<crate::gate_stamp::Stamp>,
+    reused: Vec<serde_json::Value>,
+}
+
+impl RecipeReuse {
+    fn load(root: &Path, mut scope: serde_json::Value) -> Result<Self> {
+        let producer = crate::gate_stamp::recipe_producer(root)?;
+        scope["recipe_producer"] = producer.clone();
+        let tree = producer["identity"]["tree"]
+            .as_str()
+            .context("no recipe tree")?;
+        let stamp = crate::gate_stamp::load(root, tree)?;
+        Ok(Self {
+            scope,
+            producer,
+            stamp,
+            reused: Vec::new(),
+        })
+    }
+
+    fn covers(&mut self, root: &Path, job: &str, step: &Step) -> bool {
+        // The recipe invokes this exact external group. No equivalence is declared for
+        // rustdoc, feature variants, related vitest, internal tasks or browser steps.
+        if job != "frontend-static" {
+            return false;
+        }
+        let Action::Cmd {
+            program,
+            args,
+            cwd,
+            target_dir,
+            env,
+        } = &step.action
+        else {
+            return false;
+        };
+        let relative = |path: &Path| path.strip_prefix(root).ok().map(|p| Path::new("/").join(p));
+        let (Some(program), Some(cwd)) = (relative(program), relative(cwd)) else {
+            return false;
+        };
+        let command = serde_json::json!({
+            "program": program, "args": args, "cwd": cwd,
+            "target_dir": target_dir, "env": env,
+        });
+        if !frontend_static_commands()
+            .as_array()
+            .is_some_and(|commands| commands.contains(&command))
+        {
+            return false;
+        }
+        let Some(stamp) = &self.stamp else {
+            return false;
+        };
+        let Some(pass) = crate::gate_stamp::qualified_pass(
+            stamp,
+            "frontend-static",
+            &self.scope,
+            &self.producer,
+        ) else {
+            return false;
+        };
+        println!(
+            "  REUSE {} from {} ({})",
+            step.label,
+            pass.gate,
+            stamp.path.display()
+        );
+        self.reused.push(serde_json::json!({
+            "job": job, "tier": "frontend-static", "command": command,
+            "stamp": stamp.path, "tree": stamp.tree,
+            "source_pass": {"head": pass.head, "gate": pass.gate, "tiers": pass.tiers,
+                "scope": pass.scope, "flakes": pass.flakes},
+        }));
+        true
+    }
+}
+
+fn run_jobs_reusing_with(
+    root: &Path,
+    jobs: &[&'static Job],
+    not_selected: &[(&'static Job, String)],
+    keep: &dyn Fn(&Step) -> bool,
+    mapped: Option<&Mapped>,
+    runner: &mut CommandRunner<'_>,
+    mut reuse: Option<&mut RecipeReuse>,
 ) -> Result<Vec<(String, Verdict)>> {
     let mut plan: Vec<(&Job, Option<String>)> = jobs.iter().map(|j| (*j, host_skip(j))).collect();
     plan.sort_by_key(|(j, _)| JOBS.iter().position(|k| k.name == j.name));
@@ -1762,7 +1758,7 @@ fn run_jobs_results(
             continue;
         }
         for tool in j.tools {
-            if probed.insert(tool.what) && !probe(root, &tool.probe) {
+            if probed.insert(tool.what) && !probe_with(root, &tool.probe, runner) {
                 let users: Vec<_> = plan
                     .iter()
                     .filter(|(k, s)| s.is_none() && k.tools.iter().any(|t| t.what == tool.what))
@@ -1801,9 +1797,21 @@ fn run_jobs_results(
         .into_iter()
         .filter(|s| keep(s))
         .collect();
-        let verdict = match run_steps(root, &kept) {
-            Ok(()) => Verdict::Pass,
-            Err(e) => Verdict::Fail(format!("{e:#}")),
+        let verdict = if kept.is_empty() {
+            Verdict::Fail("no admitted steps; empty filtering cannot prove a job".to_owned())
+        } else {
+            let uncovered: Vec<_> = kept
+                .into_iter()
+                .filter(|step| {
+                    !reuse
+                        .as_deref_mut()
+                        .is_some_and(|r| r.covers(root, j.name, step))
+                })
+                .collect();
+            match run_steps_with(root, &uncovered, runner) {
+                Ok(()) => Verdict::Pass,
+                Err(e) => Verdict::Fail(format!("{e:#}")),
+            }
         };
         results.push((j.name, verdict));
     }
@@ -1846,11 +1854,23 @@ fn run_jobs_results(
         .collect())
 }
 
+#[cfg(test)]
 fn run_steps(root: &Path, steps: &[Step]) -> Result<()> {
+    run_steps_with(
+        root,
+        steps,
+        &mut CommandRunner {
+            status: &mut Command::status,
+            output: &mut Command::output,
+        },
+    )
+}
+
+fn run_steps_with(root: &Path, steps: &[Step], runner: &mut CommandRunner<'_>) -> Result<()> {
     let mut failed: Vec<&str> = Vec::new();
     for step in steps {
         println!("\n\x1b[1m▶ {}\x1b[0m", step.label);
-        if let Err(e) = run_step(root, step) {
+        if let Err(e) = run_step(root, step, runner) {
             eprintln!("\x1b[31m{e:#}\x1b[0m");
             failed.push(&step.label);
             if !step.independent {
@@ -1864,7 +1884,7 @@ fn run_steps(root: &Path, steps: &[Step]) -> Result<()> {
     }
 }
 
-fn run_step(root: &Path, step: &Step) -> Result<()> {
+fn run_step(root: &Path, step: &Step, runner: &mut CommandRunner<'_>) -> Result<()> {
     match &step.action {
         Action::Task(f) => f(root).with_context(|| format!("step failed: {}", step.label)),
         Action::Cmd {
@@ -1880,8 +1900,7 @@ fn run_step(root: &Path, step: &Step) -> Result<()> {
                 println!("  CARGO_TARGET_DIR={}", dir.display());
                 c.env("CARGO_TARGET_DIR", dir);
             }
-            let status = c
-                .status()
+            let status = (runner.status)(&mut c)
                 .with_context(|| format!("failed to spawn `{}`", step.label))?;
             if !status.success() {
                 bail!("step failed: `{}` exited with {status}", step.label);
@@ -1892,27 +1911,40 @@ fn run_step(root: &Path, step: &Step) -> Result<()> {
 }
 
 pub(crate) fn probe(root: &Path, p: &Probe) -> bool {
+    probe_with(
+        root,
+        p,
+        &mut CommandRunner {
+            status: &mut Command::status,
+            output: &mut Command::output,
+        },
+    )
+}
+
+fn probe_with(root: &Path, p: &Probe, runner: &mut CommandRunner<'_>) -> bool {
     match p {
         Probe::OnPath(names) => names.iter().any(|n| on_path(n)),
-        Probe::Runs(program, args) => Command::new(program)
-            .args(*args)
-            .current_dir(root)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false),
-        Probe::Reports(program, args, prefix) => Command::new(program)
-            .args(*args)
-            .current_dir(root)
-            .stderr(std::process::Stdio::null())
-            .output()
-            .is_ok_and(|o| {
-                o.status.success()
-                    && String::from_utf8_lossy(&o.stdout)
-                        .trim()
-                        .starts_with(prefix)
-            }),
+        Probe::Runs(program, args) => (runner.status)(
+            Command::new(program)
+                .args(*args)
+                .current_dir(root)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null()),
+        )
+        .map(|s| s.success())
+        .unwrap_or(false),
+        Probe::Reports(program, args, prefix) => (runner.output)(
+            Command::new(program)
+                .args(*args)
+                .current_dir(root)
+                .stderr(std::process::Stdio::null()),
+        )
+        .is_ok_and(|o| {
+            o.status.success()
+                && String::from_utf8_lossy(&o.stdout)
+                    .trim()
+                    .starts_with(prefix)
+        }),
         Probe::File(rel) => root.join(rel).is_file(),
     }
 }
@@ -2076,14 +2108,9 @@ pub(crate) fn local_base(root: &Path) -> Result<Option<(String, String)>> {
     Ok(None)
 }
 
-/// `ci-job changed [--base <rev>] [--with-act]`: per-push jobs whose filters match the change
-/// set against `<rev>` (default: the upstream or `origin/main` merge-base). The working tree is
-/// compared, not only commits, because the checks run on the working tree. `--with-act` also
-/// runs the Linux jobs in act when [`act::reasons`] finds a Linux-only change; the pre-push hook
-/// passes it.
+/// Select full local check groups against the resolved base, including working-tree changes.
 fn changed(root: &Path, args: &[String]) -> Result<()> {
     let mut explicit_base = None;
-    let mut with_act = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -2095,7 +2122,6 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
                         .clone(),
                 )
             }
-            "--with-act" => with_act = true,
             other => bail!("ci-job changed: unexpected argument '{other}'"),
         }
     }
@@ -2118,40 +2144,50 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
         files.len(),
         &base[..base.len().min(12)]
     );
-    let why_act = if with_act {
-        act::reasons(&files, |f| std::fs::read_to_string(root.join(f)).ok())
-    } else {
-        Vec::new()
-    };
-    let runner = if why_act.is_empty() {
-        None
-    } else {
-        println!("ci-job changed: the Linux jobs also run in act, because:");
-        for r in &why_act {
-            println!("  {r}");
-        }
-        Some(act::preflight()?)
-    };
     let (run, skip) = partition(&plan);
     let packages = gate_map::test_packages(&pkgs, &plan);
     if run.iter().any(|j| j.name == TEST) && packages.is_empty() {
         bail!("ci-job changed: selected test job has no mapped packages");
     }
     let selection = mapped(&packages, &plan);
-    let results = run_jobs_results(root, &run, &skip, &|_| true, Some(&selection))?;
-    require_selected_passes(&run.iter().map(|j| j.name).collect::<Vec<_>>(), &results)?;
-    if let Some(r) = runner {
-        act::run_jobs(root, r, &act::linux_jobs())?;
-    }
     let merge_base = git(root, &["merge-base", "HEAD", &base])?.context("no merge base")?;
     let mut scope = gate_map::stamp_scope(&pkgs, &plan, &merge_base);
     scope["backend_base"] = before["base"].clone();
+    let mut reuse = RecipeReuse::load(root, scope)?;
+    if reuse.producer["identity"] != before {
+        bail!("ci-job changed: identity moved before execution");
+    }
+    let results = run_jobs_reusing_with(
+        root,
+        &run,
+        &skip,
+        &|_| true,
+        Some(&selection),
+        &mut CommandRunner {
+            status: &mut Command::status,
+            output: &mut Command::output,
+        },
+        Some(&mut reuse),
+    )?;
+    require_selected_passes(&run.iter().map(|j| j.name).collect::<Vec<_>>(), &results)?;
     let jobs: Vec<_> = run.iter().map(|j| j.name).collect();
-    let path = complete_changed(root, &before, &scope, &jobs, &results)?;
+    let path = complete_changed_reusing(root, &before, &reuse, &jobs, &results)?;
     println!("changed-job receipt: {}", path.display());
     Ok(())
 }
 
+fn complete_changed_reusing(
+    root: &Path,
+    before: &serde_json::Value,
+    reuse: &RecipeReuse,
+    jobs: &[&str],
+    results: &[(String, Verdict)],
+) -> Result<PathBuf> {
+    require_selected_passes(jobs, results)?;
+    crate::gate_stamp::record_changed_reusing(root, before, &reuse.scope, jobs, &reuse.reused)
+}
+
+#[cfg(test)]
 fn complete_changed(
     root: &Path,
     before: &serde_json::Value,
@@ -2189,50 +2225,9 @@ fn require_selected_passes(jobs: &[&str], results: &[(String, Verdict)]) -> Resu
     Ok(())
 }
 
-/// Both halves always run, so one invocation reports every red; either failing fails the whole.
-fn both(local: Result<()>, linux: Result<()>) -> Result<()> {
-    match (local, linux) {
-        (Ok(()), Ok(())) => Ok(()),
-        (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
-        (Err(l), Err(a)) => bail!("{l:#}; {a:#}"),
-    }
-}
-
-/// `ci-job act [<job>...]`: the named Linux jobs in act alone, default all of them. The Linux
-/// half of `changed --with-act` without its local half, so one job's container behaviour can be
-/// exercised on its own.
-fn act_only(root: &Path, names: &[String]) -> Result<()> {
-    let linux = act::linux_jobs();
-    let jobs: Vec<&'static Job> = if names.is_empty() {
-        linux
-    } else {
-        names
-            .iter()
-            .map(|n| {
-                linux
-                    .iter()
-                    .copied()
-                    .find(|j| j.name == *n)
-                    .with_context(|| {
-                        let have: Vec<_> = linux.iter().map(|j| j.name).collect();
-                        format!(
-                            "ci-job act: '{n}' is not a Linux job; have {}",
-                            have.join(", ")
-                        )
-                    })
-            })
-            .collect::<Result<_>>()?
-    };
-    act::run_jobs(root, act::preflight()?, &jobs)
-}
-
-/// `ci-job release-check`: every per-push job locally AND every Linux job in act. A host
-/// without act or Docker fails before anything runs: a release check that skipped Linux is not one.
+/// Every per-push check on the local host; no hosted-platform proof is implied.
 fn release_check(root: &Path) -> Result<()> {
-    let runner = act::preflight().context("release-check runs every Linux job in act")?;
-    let local = run_jobs(root, &per_push_jobs(), &[]);
-    let linux = act::run_jobs(root, runner, &act::linux_jobs());
-    let result = both(local, linux);
+    let result = run_jobs(root, &per_push_jobs(), &[]);
     println!(
         "RELEASE_CHECK_RESULT: {}",
         if result.is_ok() { "PASS" } else { "FAIL" }
@@ -2491,6 +2486,7 @@ pub(crate) mod tests {
         );
         let mut scope = gate_map::stamp_scope(&pkgs, &plan, before["base"].as_str().unwrap());
         scope["backend_base"] = before["base"].clone();
+        scope["recipe_producer"] = crate::gate_stamp::recipe_producer(root).unwrap();
         let mut lines = vec![
             format!(
                 "GATE_STAMP_SCOPE={}",
@@ -2509,14 +2505,14 @@ pub(crate) mod tests {
             &Ok(before["tree"].as_str().unwrap().to_owned()),
         ));
         assert!(lines.iter().any(|l| l.starts_with("GATE_STAMP_SCOPE=")));
-        let recipe = || {
+        let recipe = |scope: &serde_json::Value| {
             let tree = crate::gate_stamp::clean_tree(root).unwrap().unwrap();
             let tiers: Vec<_> = decisions
                 .iter()
                 .filter(|(_, r)| r.is_ok())
                 .map(|(tier, _)| tier.name().to_owned())
                 .collect();
-            crate::gate_stamp::record_scoped(root, &tree, "recipe", &tiers, &scope, &[])
+            crate::gate_stamp::record_scoped(root, &tree, "recipe", &tiers, scope, &[])
                 .unwrap()
                 .unwrap()
         };
@@ -2524,12 +2520,45 @@ pub(crate) mod tests {
             .iter()
             .map(|name| ((*name).to_owned(), Verdict::Pass))
             .collect();
-        let recipe_path = recipe();
+        let recipe_path = recipe(&scope);
         assert!(recipe_path.exists());
         let changed_path = complete_changed(root, &before, &scope, &jobs, &passes).unwrap();
         let receipt: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&changed_path).unwrap()).unwrap();
         assert!(receipt.is_object(), "{receipt}");
+        let valid_recipe = std::fs::read(&recipe_path).unwrap();
+        let mut recipe_doc: serde_json::Value = serde_json::from_slice(&valid_recipe).unwrap();
+        assert_eq!(recipe_doc["schema"], 3);
+        recipe_doc["schema"] = serde_json::json!(2);
+        std::fs::write(&recipe_path, recipe_doc.to_string()).unwrap();
+        let legacy = crate::gate_stamp::load(root, before["tree"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        for tier in &legacy.passes[0].tiers {
+            assert!(crate::gate_stamp::qualified_pass(
+                &legacy, tier, &scope, &scope["recipe_producer"],
+            ).is_none(), "schema 2 cannot authorize changed reuse");
+        }
+        for schema in [
+            serde_json::Value::Null,
+            serde_json::json!(true),
+            serde_json::json!("3"),
+            serde_json::json!(3.0),
+            serde_json::json!(1),
+            serde_json::json!(4),
+        ] {
+            recipe_doc["schema"] = schema.clone();
+            std::fs::write(&recipe_path, recipe_doc.to_string()).unwrap();
+            assert!(
+                crate::gate_stamp::load(root, before["tree"].as_str().unwrap())
+                    .unwrap()
+                    .is_none(),
+                "schema {schema} must not load as a recipe record"
+            );
+        }
+        std::fs::write(&recipe_path, "{not json").unwrap();
+        assert!(crate::gate_stamp::load(root, before["tree"].as_str().unwrap()).is_err());
+        std::fs::write(&recipe_path, &valid_recipe).unwrap();
         std::fs::remove_file(&changed_path).unwrap();
         let skipped: Vec<_> = jobs
             .iter()
@@ -2561,9 +2590,279 @@ pub(crate) mod tests {
         git(&["checkout", "--", "README.md"]);
         complete_changed(root, &before, &scope, &jobs, &passes).unwrap();
         git(&["commit", "-q", "--allow-empty", "-m", "new head"]);
-        recipe();
+        assert!(
+            crate::gate_stamp::record_scoped(
+                root,
+                before["tree"].as_str().unwrap(),
+                "recipe",
+                &[],
+                &scope,
+                &[],
+            )
+            .is_err()
+        );
+        scope["recipe_producer"] = crate::gate_stamp::recipe_producer(root).unwrap();
+        recipe(&scope);
         let moved = crate::gate_stamp::completion_identity(root).unwrap();
         complete_changed(root, &moved, &scope, &jobs, &passes).unwrap();
+    }
+
+    #[test]
+    fn recipe_covered_frontend_static_commands_do_not_dispatch_again() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(root)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::create_dir_all(root.join("app/src")).unwrap();
+        std::fs::write(root.join("app/src/App.tsx"), "export {};\n").unwrap();
+        std::fs::create_dir_all(root.join("mobile")).unwrap();
+        for project in ["app", "mobile"] {
+            std::fs::write(root.join(project).join("package.json"), "{}").unwrap();
+        }
+        git(&["add", "."]);
+        git(&["commit", "-qm", "fixture"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        std::fs::write(root.join("app/src/App.tsx"), "export const app = 1;\n").unwrap();
+        git(&["commit", "-qam", "change"]);
+        // File probes remain real; only spawning external programs is replaced.
+        let bin = root.join("app/node_modules/.bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for name in ["tsc", "biome"] {
+            std::fs::write(bin.join(name), "external command boundary\n").unwrap();
+        }
+        git(&["config", "core.excludesFile", "/dev/null"]);
+        std::fs::write(root.join(".git/info/exclude"), "app/node_modules/\n").unwrap();
+        let before = crate::gate_stamp::completion_identity(root).unwrap();
+        let pkgs = gate_map::Packages(Vec::new(), Default::default());
+        let (_, files, plan) = gate_map::plan_since(root, &pkgs, Some("origin/main")).unwrap();
+        assert_eq!(files, ["app/src/App.tsx"]);
+        let (selected, _) = partition(&plan);
+        assert!(selected.iter().any(|j| j.name == "frontend-static"));
+        let mut scope = gate_map::stamp_scope(&pkgs, &plan, before["base"].as_str().unwrap());
+        scope["backend_base"] = before["base"].clone();
+        let producer = crate::gate_stamp::recipe_producer(root).unwrap();
+        scope["recipe_producer"] = producer.clone();
+        let jobs = [job("frontend-static").unwrap()];
+        let expected: Vec<_> = steps(jobs[0], root)
+            .into_iter()
+            .filter_map(|s| match s.action {
+                Action::Cmd { program, args, .. } => Some((program, args)),
+                Action::Task(_) => None,
+            })
+            .collect();
+        assert!(!expected.is_empty());
+        let execute = |fail_dispatch: bool| {
+            let mut reuse = RecipeReuse::load(root, scope.clone()).unwrap();
+            let mut dispatched = Vec::new();
+            let mut status = |command: &mut Command| {
+                let args: Vec<_> = command
+                    .get_args()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect();
+                if args != ["--version"] {
+                    dispatched.push((PathBuf::from(command.get_program()), args));
+                    if fail_dispatch {
+                        return Err(std::io::Error::other("recipe-covered command dispatched"));
+                    }
+                }
+                Ok(std::process::ExitStatus::from_raw(0))
+            };
+            let result = run_jobs_reusing_with(
+                root,
+                &jobs,
+                &[],
+                &|step| matches!(&step.action, Action::Cmd { .. }),
+                None,
+                &mut CommandRunner {
+                    status: &mut status,
+                    output: &mut |_| panic!("frontend-static has no output probe"),
+                },
+                Some(&mut reuse),
+            );
+            (result, dispatched)
+        };
+        let (control, dispatched) = execute(false);
+        control.expect("without coverage the production command group must pass at the boundary");
+        assert_eq!(dispatched, expected);
+        let tree = before["tree"].as_str().unwrap();
+        crate::gate_stamp::record_scoped(
+            root,
+            tree,
+            "recipe",
+            &[gate_map::Tier::FrontendStatic.name().to_owned()],
+            &scope,
+            &[],
+        )
+        .unwrap()
+        .unwrap();
+        let stamp = crate::gate_stamp::load(root, tree).unwrap().unwrap();
+        assert!(
+            crate::gate_stamp::qualified_pass(&stamp, "frontend-static", &scope, &producer)
+                .is_some()
+        );
+        let mut other_scope = scope.clone();
+        other_scope["features"] = serde_json::json!(["different-features"]);
+        assert!(
+            crate::gate_stamp::qualified_pass(&stamp, "frontend-static", &other_scope, &producer)
+                .is_none()
+        );
+        let mut other_scope = scope.clone();
+        other_scope["frontend_static_commands"][0]["args"] =
+            serde_json::json!(["different-command"]);
+        assert!(
+            crate::gate_stamp::qualified_pass(&stamp, "frontend-static", &other_scope, &producer)
+                .is_none()
+        );
+        let mut other_producer = producer.clone();
+        other_producer["toolchain"]["node"] = serde_json::json!("different-node");
+        assert!(
+            crate::gate_stamp::qualified_pass(&stamp, "frontend-static", &scope, &other_producer)
+                .is_none()
+        );
+        // A legacy cache entry remains readable but cannot authorize changed-job reuse.
+        let original = std::fs::read(&stamp.path).unwrap();
+        let mut legacy: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        legacy["schema"] = serde_json::json!(2);
+        std::fs::write(&stamp.path, legacy.to_string()).unwrap();
+        let legacy = crate::gate_stamp::load(root, tree).unwrap().unwrap();
+        assert!(legacy.passed("frontend-static").is_some());
+        assert!(
+            crate::gate_stamp::qualified_pass(&legacy, "frontend-static", &scope, &producer)
+                .is_none()
+        );
+        let (legacy_control, dispatched) = execute(false);
+        legacy_control.expect("unqualified evidence must dispatch the command group");
+        assert_eq!(dispatched, expected);
+        std::fs::write(&stamp.path, original).unwrap();
+        let (covered, dispatched) = execute(true);
+        assert!(
+            covered.is_ok(),
+            "qualified frontend-static commands must not spawn again: {:?}; error: {:?}",
+            dispatched,
+            covered.err()
+        );
+        assert!(dispatched.is_empty(), "{dispatched:?}");
+
+        // This bounded executor test keeps the real source check as its uncovered work.
+        // The production changed caller admits every step, including assets and licences.
+        let mut reuse = RecipeReuse::load(root, scope.clone()).unwrap();
+        let mut status = |_: &mut Command| Ok(std::process::ExitStatus::from_raw(0));
+        let mut output = |_: &mut Command| panic!("no output probe");
+        let mut runner = CommandRunner {
+            status: &mut status,
+            output: &mut output,
+        };
+        let results = run_jobs_reusing_with(
+            root,
+            &jobs,
+            &[],
+            &|step| {
+                matches!(&step.action, Action::Cmd { .. })
+                    || step.label == "no font sources or declared font packages"
+            },
+            None,
+            &mut runner,
+            Some(&mut reuse),
+        )
+        .unwrap();
+        assert_eq!(reuse.reused.len(), expected.len());
+        let receipt =
+            complete_changed_reusing(root, &before, &reuse, &["frontend-static"], &results)
+                .unwrap();
+        let doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+        assert_eq!(doc["reused"], serde_json::json!(reuse.reused));
+        assert_eq!(doc["reused"][0]["stamp"], serde_json::json!(stamp.path));
+        assert_eq!(doc["reused"][0]["source_pass"]["scope"], scope);
+        std::fs::remove_file(&receipt).unwrap();
+
+        // Missing output must still fail the real internal asset check after reuse.
+        let failed = run_jobs_reusing_with(
+            root,
+            &jobs,
+            &[],
+            &|step| step.label != "licence lists current",
+            None,
+            &mut runner,
+            Some(&mut reuse),
+        );
+        assert!(
+            failed.is_err(),
+            "internal asset check was credited by command coverage"
+        );
+        assert!(!receipt.exists());
+        assert!(
+            run_jobs_reusing_with(
+                root,
+                &jobs,
+                &[],
+                &|_| false,
+                None,
+                &mut runner,
+                Some(&mut reuse),
+            )
+            .is_err(),
+            "empty filtering passed"
+        );
+
+        for field in [
+            "features",
+            "frontend_static_commands",
+            "environment",
+            "merge_base",
+            "backend_base",
+        ] {
+            let mut unequal = RecipeReuse::load(root, scope.clone()).unwrap();
+            unequal.scope[field] = serde_json::json!("unequal");
+            for step in steps(jobs[0], root) {
+                assert!(!unequal.covers(root, jobs[0].name, &step), "{field}");
+            }
+        }
+        let command = in_dir(
+            cmd(root, bin.join("vite"), &["build", "--unequal"]),
+            root.join("app"),
+        );
+        assert!(!reuse.covers(root, "frontend-static", &command));
+        assert!(!reuse.covers(root, FRONTEND_UNIT, &command));
+        assert!(!reuse.covers(root, "frontend-static", &task("unclassified", |_| Ok(()))));
+        let mut changed_tools = RecipeReuse::load(root, scope.clone()).unwrap();
+        changed_tools.scope["recipe_producer"]["toolchain"]["node"] = serde_json::json!("changed");
+        assert!(
+            complete_changed_reusing(
+                root,
+                &before,
+                &changed_tools,
+                &["frontend-static"],
+                &results,
+            )
+            .is_err()
+        );
+        assert!(!receipt.exists());
+        std::fs::write(root.join("app/src/App.tsx"), "dirty").unwrap();
+        assert!(RecipeReuse::load(root, scope).is_err());
+        assert!(
+            complete_changed_reusing(root, &before, &reuse, &["frontend-static"], &results,)
+                .is_err()
+        );
+        assert!(!receipt.exists());
     }
 
     #[test]
@@ -2627,10 +2926,9 @@ pub(crate) mod tests {
     }
 
     /// `run`'s selection modes; a job named after one would be unreachable.
-    const MODES: [&str; 7] = [
+    const MODES: [&str; 6] = [
         "all",
         "changed",
-        "act",
         LINT_NO_CLIPPY,
         "pre-push",
         "release-check",
@@ -2856,8 +3154,13 @@ pub(crate) mod tests {
     #[test]
     fn the_e2e_job_and_the_warm_build_agree_with_the_app() {
         assert_eq!(e2e_parity_problems(&root()), Vec::<String>::new());
-        let lint = std::fs::read_to_string(root().join("xtask/src/workflow_drift.rs")).unwrap();
-        assert!(lint.contains("ci_job::e2e_parity_problems(root)"));
+        let lint = steps(job("lint").unwrap(), &root());
+        assert!(
+            lint.iter()
+                .any(|step| matches!(step.action, Action::Task(check)
+            if std::ptr::fn_addr_eq(check, e2e_parity as fn(&Path) -> Result<()>)))
+        );
+        e2e_parity(&root()).unwrap();
     }
 
     /// The warm job's e2e builds are the ones the Playwright config runs: a binary added to
@@ -3391,7 +3694,6 @@ pub(crate) mod tests {
     #[test]
     fn e2e_full_is_registered_off_the_push_path() {
         let j = job(E2E_FULL).expect("e2e-full is registered");
-        assert_eq!(j.workflow, E2E_FULL_WORKFLOW);
         assert!(!j.per_push, "the full matrix never runs per push");
         assert!(j.host == Host::Any);
         let tools = |j: &Job| j.tools.iter().map(|t| t.what).collect::<Vec<_>>();
@@ -3568,8 +3870,31 @@ pub(crate) mod tests {
         }
     }
 
-    /// A hook suite dropped from `lint` is a set of refusals no gate runs; a tools suite in it is
-    /// one hosted CI runs against a Mac it is not (DL-533 item 5).
+    #[test]
+    fn lint_keeps_native_build_checks_with_retained_guard_suites() {
+        let steps = lint_build_steps(&root());
+        assert_eq!(steps.len(), 5 + HOOK_GUARD_SUITES.len());
+        assert_eq!(steps[0].label, "cargo fmt --all -- --check");
+        let Action::Task(check) = &steps[0].action else {
+            panic!("formatting must use the native rustfmt proof");
+        };
+        assert!(std::ptr::fn_addr_eq(
+            *check,
+            fmt_gate::check as fn(&Path) -> Result<()>
+        ));
+        assert_eq!(
+            steps[1].label,
+            format!("cargo {}", WORKSPACE_CLIPPY.join(" "))
+        );
+        assert_eq!(
+            steps[2].label,
+            format!(
+                "RUSTDOCFLAGS=\"{RUSTDOC_FLAGS}\" cargo {}",
+                WORKSPACE_DOC.join(" ")
+            )
+        );
+    }
+
     #[test]
     fn lint_runs_every_guard_suite() {
         let l = labels("lint");
@@ -3585,6 +3910,7 @@ pub(crate) mod tests {
             ".claude/hooks/pipe_head_tail_guard_test.py",
             ".claude/hooks/tcc_guard_test.py",
             ".claude/hooks/signal_guard_test.py",
+            ".claude/hooks/shell_words_test.py",
             ".githooks/commit_fmt_guard_test.py",
             ".githooks/image_location_guard_test.py",
             ".githooks/image_location_guard_e2e_test.py",
@@ -3594,13 +3920,11 @@ pub(crate) mod tests {
         }
     }
 
-    /// A hook suite added beside the others is one no gate runs until someone lists it, so each
-    /// directory is the list: every one runs in `lint`.
+    /// An unlisted guard suite leaves its refusal untested.
     #[test]
     fn lint_runs_every_hook_suite_on_disk() {
         let l = labels("lint");
-        // Positive control per directory: an empty or unreadable one must not pass as "all
-        // listed".
+        // Empty or unreadable directories must not pass as fully covered.
         for (rel, at_least) in [(".claude/hooks", 7), (".githooks", 3)] {
             let dir = root().join(rel);
             let mut seen = 0;
@@ -3925,45 +4249,44 @@ pub(crate) mod tests {
         assert!(tools.contains(&"cargo-shear"), "{tools:?}");
     }
 
-    /// The local probe and the hosted install name one version, so a local run judges what CI
-    /// judges.
     #[test]
-    fn the_cargo_shear_pin_matches_the_hosted_install() {
+    fn the_cargo_shear_install_hint_matches_the_required_version() {
         let Probe::Reports(_, _, want) = CARGO_SHEAR.probe else {
             panic!("cargo-shear's probe must read the version");
         };
         let version = want.strip_prefix("Version: ").unwrap();
-        let yaml = std::fs::read_to_string(root().join(CI_WORKFLOW)).unwrap();
         let install = format!("cargo install --locked cargo-shear --version ={version}");
-        assert!(
-            yaml.contains(&install),
-            "{CI_WORKFLOW} does not run `{install}`"
-        );
         assert!(CARGO_SHEAR.hint.contains(&install), "{}", CARGO_SHEAR.hint);
     }
 
-    /// The local probe and every hosted install name one Python, so a hook suite green here is
-    /// green under CI's interpreter.
     #[test]
-    fn the_python_pin_matches_every_hosted_install() {
-        let Probe::Reports("python3", _, want) = PYTHON.probe else {
+    fn only_retained_guard_suites_require_the_pinned_python_interpreter() {
+        let Probe::Reports("python3", args, want) = PYTHON.probe else {
             panic!("the Python probe must read python3's version");
         };
+        assert_eq!(args, ["--version"]);
         let version = want.strip_prefix("Python ").unwrap();
         assert!(PYTHON.hint.contains(version), "{}", PYTHON.hint);
-        let yaml = std::fs::read_to_string(root().join(CI_WORKFLOW)).unwrap();
-        let installs: Vec<&str> = yaml
-            .lines()
-            .filter_map(|l| l.trim().strip_prefix("python-version:"))
-            .map(|v| v.trim().trim_matches(['"', '\'']))
+        let python_jobs: Vec<_> = JOBS
+            .iter()
+            .filter(|job| {
+                job.tools.iter().any(|tool| match tool.probe {
+                    Probe::OnPath(names) => names.contains(&"python3"),
+                    Probe::Runs(program, _) | Probe::Reports(program, _, _) => program == "python3",
+                    Probe::File(_) => false,
+                })
+            })
+            .map(|job| job.name)
             .collect();
-        assert!(!installs.is_empty(), "{CI_WORKFLOW} installs no Python");
-        assert!(
-            installs.iter().all(|v| *v == version),
-            "{CI_WORKFLOW} installs {installs:?}; the probe pins {version}"
-        );
-        let lint: Vec<&str> = job("lint").unwrap().tools.iter().map(|t| t.what).collect();
-        assert!(lint.contains(&PYTHON.what), "{lint:?}");
+        assert_eq!(python_jobs, ["lint"]);
+        assert!(job("lint").unwrap().tools.iter().any(|tool| {
+            tool.what == PYTHON.what
+                && matches!(tool.probe, Probe::Reports("python3", _, prefix) if prefix == want)
+        }));
+        assert!(job(TEST).unwrap().tools.iter().any(|tool| {
+            matches!(tool.probe, Probe::OnPath(names)
+                if names == ["basedpyright-langserver", "pyright-langserver"])
+        }));
     }
 
     /// osv-scanner judges vulnerabilities; cargo-deny judges yanked crates, licences and sources.
@@ -4251,24 +4574,11 @@ pub(crate) mod tests {
         assert!(job("coverage").is_some());
     }
 
-    /// It judges a pull request, and locally there is none: whoever runs it stands as the
-    /// maintainer and it cannot go red. In act it would ask the API about a pull request that
-    /// does not exist.
     #[test]
-    fn the_dependency_guard_runs_by_name_only_and_never_in_act() {
-        let j = job("dependency-guard").expect("the dependency guard has an entry point");
-        assert_eq!(j.workflow, DEPENDENCY_GUARD_WORKFLOW);
-        assert!(!per_push_jobs().iter().any(|k| k.name == j.name));
-        assert!(!act::linux_jobs().iter().any(|k| k.name == j.name));
-        let s = steps(j, &root());
-        assert_eq!(s.len(), 1);
-        let Action::Task(f) = s[0].action else {
-            panic!("the dependency guard step is not a task");
-        };
-        assert!(std::ptr::fn_addr_eq(
-            f,
-            dependency_guard::check as fn(&Path) -> Result<()>
-        ));
+    fn deleted_automation_jobs_are_not_registered() {
+        for name in ["dependency-guard", "upstream-advisories"] {
+            assert!(job(name).is_none(), "obsolete job {name}");
+        }
     }
 
     #[test]

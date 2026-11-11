@@ -2699,19 +2699,61 @@ mod tests {
 
     const LOCK_HOLD: std::time::Duration = std::time::Duration::from_millis(200);
 
-    /// A raw second connection holding EXCLUSIVE on a current-schema file: a
-    /// rival process in its commit phase. RESERVED would still admit the open's
-    /// reads.
+    /// A raw second connection in exclusive locking mode holding a write on a
+    /// current-schema file: the rival a WAL file's open still meets, because
+    /// it refuses every other connection's read. A plain writer would not do:
+    /// in WAL it admits the open's reads.
+    ///
+    /// The locking mode is the holder's FIRST statement: set before a
+    /// connection first touches a WAL file, SQLite uses no shared wal-index
+    /// and the connection holds the file's lock alone, and the mode cannot go
+    /// back to NORMAL while the file is in WAL, so only closing the connection
+    /// lets the lock go. The journal mode is read on a probe that closes
+    /// before the holder opens, and the hold is proven by a control read
+    /// that must be refused.
     async fn exclusive_holder(path: &Utf8Path) -> rusqlite::Connection {
         drop(
             SettingsDb::open(path)
                 .await
                 .expect("migrate the file current"),
         );
+        let mode: String = rusqlite::Connection::open(path.as_std_path())
+            .expect("probe open")
+            .query_row("PRAGMA journal_mode", (), |row| row.get(0))
+            .expect("journal mode");
+        assert_eq!(mode, "wal", "the file as every open leaves it");
         let holder = rusqlite::Connection::open(path.as_std_path()).expect("open holder");
+        holder
+            .query_row("PRAGMA locking_mode=EXCLUSIVE", (), |row| {
+                row.get::<_, String>(0)
+            })
+            .expect("exclusive locking mode");
         holder
             .execute_batch("BEGIN EXCLUSIVE")
             .expect("take the exclusive lock");
+
+        // CONTROL: without a refused plain read, an open that "waited out"
+        // the hold could have met no lock at all.
+        let control = rusqlite::Connection::open(path.as_std_path()).expect("control open");
+        control
+            .busy_timeout(std::time::Duration::ZERO)
+            .expect("no control wait");
+        let refusal = control
+            .query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .expect_err("the hold must refuse a plain read on another connection");
+        assert!(
+            matches!(
+                &refusal,
+                rusqlite::Error::SqliteFailure(code, _)
+                    if matches!(
+                        code.code,
+                        rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                    )
+            ),
+            "the control must fail from lock contention, got {refusal:?}"
+        );
         holder
     }
 
@@ -2740,15 +2782,17 @@ mod tests {
         let holder = exclusive_holder(&dirs.settings_db.path).await;
         let started = std::time::Instant::now();
 
-        let (built, released) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            tokio::join!(build_cascade_with_settings(Some(base.as_path())), async {
-                tokio::time::sleep(LOCK_HOLD).await;
-                holder.execute_batch("COMMIT")
-            })
+        let (built, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(
+                build_cascade_with_settings(Some(base.as_path())),
+                async move {
+                    tokio::time::sleep(LOCK_HOLD).await;
+                    drop(holder);
+                }
+            )
         })
         .await
         .expect("the contended open must not hang");
-        released.expect("release");
         if let Err(err) = built {
             panic!("a lock released inside the budget must open: {err}");
         }
@@ -2804,15 +2848,17 @@ mod tests {
         let holder = exclusive_holder(&dirs.settings_db.path).await;
         let started = std::time::Instant::now();
 
-        let (built, released) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            tokio::join!(build_state_from(explicit_cascade(""), Some(base)), async {
-                tokio::time::sleep(LOCK_HOLD).await;
-                holder.execute_batch("COMMIT")
-            })
+        let (built, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(
+                build_state_from(explicit_cascade(""), Some(base)),
+                async move {
+                    tokio::time::sleep(LOCK_HOLD).await;
+                    drop(holder);
+                }
+            )
         })
         .await
         .expect("the contended open must not hang");
-        released.expect("release");
         if let Err(err) = built {
             panic!("a lock released inside the budget must open: {err}");
         }

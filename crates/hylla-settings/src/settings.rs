@@ -140,9 +140,9 @@ impl SettingsDb {
     /// Fetches one setting; a miss is `Ok(None)` (not an error — settings are
     /// optional, callers layer defaults elsewhere).
     ///
-    /// A read contends too: under `journal_mode=delete` a rival holding
-    /// `EXCLUSIVE` refuses readers, so the read spends the per-statement lock
-    /// budget before a brief lock can read as a fault.
+    /// A read can contend too: the locks that still refuse a reader in WAL
+    /// (see `retry::query_rows_with_lock_retry`) are met inside the
+    /// per-statement lock budget before a brief lock can read as a fault.
     ///
     /// # Errors
     /// JSON/timestamp reconstruction, driver failures, or
@@ -151,7 +151,7 @@ impl SettingsDb {
         let params = vec![Value::Text(key.to_string())];
         let row = query_first_row_with_lock_retry(
             || {
-                self.conn().query(
+                self.conn().read(
                     "SELECT key, value, updated_at FROM settings WHERE key = ?1",
                     params.clone(),
                 )
@@ -357,9 +357,9 @@ mod tests {
     #[tokio::test]
     async fn a_read_waits_out_a_brief_exclusive_lock() {
         use crate::retry::contention::{
-            hold_exclusive_lock_forever, open_contending_pair, release_write_lock,
+            hold_exclusive_lock_forever, open_rollback_journal_pair, release_write_lock,
         };
-        let (_dir, holder, reader) = open_contending_pair().await;
+        let (_dir, holder, reader) = open_rollback_journal_pair().await;
         holder.setting_set("k", &json!(1)).await.expect("seed");
         hold_exclusive_lock_forever(&holder).await;
 
@@ -375,8 +375,8 @@ mod tests {
     /// fault a caller would read as a broken file.
     #[tokio::test]
     async fn a_read_under_a_held_exclusive_lock_exhausts_the_budget() {
-        use crate::retry::contention::{hold_exclusive_lock_forever, open_contending_pair};
-        let (_dir, holder, reader) = open_contending_pair().await;
+        use crate::retry::contention::{hold_exclusive_lock_forever, open_rollback_journal_pair};
+        let (_dir, holder, reader) = open_rollback_journal_pair().await;
         hold_exclusive_lock_forever(&holder).await;
 
         let read = reader.setting_get("k").await;

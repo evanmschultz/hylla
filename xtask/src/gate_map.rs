@@ -319,18 +319,18 @@ pub const RULES: &[Rule] = &[
     },
     Rule {
         pat: Pat::Under(".claude/hooks/"),
-        effects: &[T(Tier::Lint)],
-        why: "hook guards, whose suites the lint tier runs",
+        effects: &[T(Tier::Lint), T(Tier::GateTests)],
+        why: "contributor hooks reach the native gate's configuration checks",
     },
     Rule {
         pat: Pat::Under(".githooks/"),
-        effects: &[T(Tier::Lint)],
-        why: "git hook guards, whose suites the lint tier runs",
+        effects: &[T(Tier::Lint), T(Tier::GateTests)],
+        why: "git hooks reach the native gate's checks",
     },
     Rule {
         pat: Pat::Under(".claude/"),
-        effects: &[T(Tier::Lint)],
-        why: "Claude Code settings the hook suites may read",
+        effects: &[T(Tier::Lint), T(Tier::GateTests)],
+        why: "contributor configuration reaches the native gate's checks",
     },
     // `licence lists current` (frontend-static) reads both Tauri graphs through cargo metadata.
     Rule {
@@ -1017,23 +1017,9 @@ pub const PATH_JOBS: &[PathJob] = &[PathJob {
     why: "a dependency manifest, a lockfile, the scanners' configuration or a workflow",
 }];
 
-/// Every hosted job the map selects: by tier ([`HOSTED`]) or by path ([`PATH_JOBS`]).
-pub fn mapped_jobs() -> Vec<&'static str> {
-    HOSTED
-        .iter()
-        .map(|(j, _)| *j)
-        .chain(PATH_JOBS.iter().map(|j| j.job))
-        .collect()
-}
-
 /// The hosted jobs the map does not select, each with when it runs instead.
 pub const NOT_MAPPED: &[(&str, &str)] = &[
     ("coverage", "weekly and on dispatch (DL-591 item 2, DL-716)"),
-    (
-        "dependency-guard",
-        "every pull request: it judges the dependency change itself",
-    ),
-    ("upstream-advisories", "weekly and on dispatch"),
     (
         "cache-warm",
         "every merge into main, weekly, and on dispatch, building the test artifacts only when \
@@ -1251,8 +1237,8 @@ pub fn test_packages(pkgs: &Packages, p: &Plan) -> String {
     names.into_iter().collect::<Vec<_>>().join(" ")
 }
 
-/// The `GITHUB_OUTPUT` lines for a workflow's `changes` job: `<job>=true|false` per mapped job
-/// ([`mapped_jobs`]), keyed as `ci_job::Job::output_key` keys it, then `test_packages`.
+/// The compatibility output for `gate-plan --github`: `<job>=true|false` per mapped job,
+/// with hyphens replaced by underscores, then `test_packages`.
 pub fn github_output(pkgs: &Packages, p: &Plan) -> Vec<String> {
     let mut out: Vec<String> = hosted_selection(p)
         .into_iter()
@@ -2103,6 +2089,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             problems.join("\n  ")
         );
     }
+    let producer = if shell_out && paths.is_empty() && gate_stamp::clean_tree(root)?.is_ok() {
+        Some(gate_stamp::recipe_producer(root)?)
+    } else {
+        None
+    };
     let pkgs = Packages::load(root)?;
     let resolved_base = match base_arg.as_deref() {
         Some(rev) => {
@@ -2153,6 +2144,9 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         }
     }
     let mut scope = stamp_scope(&pkgs, &p, &resolved_base);
+    if let Some(producer) = producer {
+        scope["recipe_producer"] = producer;
+    }
     // Only the shell plan executes shared binaries from the base tip, not its merge-base.
     let backend_commit = if shell_out {
         let backend_ref = base_arg.as_deref().unwrap_or("origin/main");
@@ -2265,6 +2259,7 @@ pub(crate) fn stamp_scope(pkgs: &Packages, p: &Plan, merge_base: &str) -> serde_
         "arguments": args,
         "environment": config,
         "features": ["workspace:all-features", "tauri:default", "mobile:default", "real-app:wdio,tauri/custom-protocol"],
+        "frontend_static_commands": ci_job::frontend_static_commands(),
         "config": "tracked recipe and tier configuration are bound by the tree id",
     })
 }
@@ -2600,19 +2595,22 @@ mod tests {
         );
     }
 
-    /// The hook suites run in lint, so a hooks-only or settings-only change runs lint and no
-    /// Rust test.
+    /// Contributor configuration reaches the gate checks, not product test suites.
     #[test]
-    fn a_hook_change_runs_lint_and_no_rust_test() {
+    fn contributor_configuration_runs_lint_and_native_gate_tests() {
         let pkgs = real();
         for f in [
             ".claude/hooks/cargo_target_guard.py",
             ".claude/settings.json",
+            ".githooks/pre-commit",
         ] {
             let p = of(&pkgs, &[f]);
             assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
             let runs = run_set(&p);
-            assert!(runs.contains("lint"), "{f}: {runs:?}");
+            assert!(
+                runs.contains("lint") && runs.contains("gate-tests"),
+                "{f}: {runs:?}"
+            );
             assert!(
                 !runs.contains("tests") && !runs.contains("vitest-app"),
                 "{f}: {runs:?}"
@@ -3645,9 +3643,6 @@ GATE_FAILURES=''
             let job = ci_job::job(j).unwrap();
             assert!(job.per_push, "{j} is selected per change but not per push");
         }
-        for (j, _) in HOSTED {
-            assert_eq!(ci_job::job(j).unwrap().workflow, ci_job::CI_WORKFLOW, "{j}");
-        }
         for t in Tier::ALL {
             let hosted = HOSTED.iter().filter(|(_, ts)| ts.contains(&t)).count();
             let local = LOCAL_ONLY.iter().filter(|(l, _)| *l == t).count();
@@ -3738,6 +3733,14 @@ GATE_FAILURES=''
         }
     }
 
+    fn mapped_jobs() -> Vec<&'static str> {
+        HOSTED
+            .iter()
+            .map(|(job, _)| *job)
+            .chain(PATH_JOBS.iter().map(|job| job.job))
+            .collect()
+    }
+
     fn outputs(pkgs: &Packages, p: &Plan) -> BTreeMap<String, String> {
         github_output(pkgs, p)
             .into_iter()
@@ -3754,7 +3757,7 @@ GATE_FAILURES=''
         let pkgs = real();
         let docs = outputs(&pkgs, &of(&pkgs, &["docs/notes.md"]));
         for job in mapped_jobs() {
-            let key = ci_job::job(job).unwrap().output_key();
+            let key = job.replace('-', "_");
             assert_eq!(
                 docs.get(&key).map(String::as_str),
                 Some("false"),

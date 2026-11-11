@@ -208,6 +208,59 @@ pub enum LaunchError {
     RulesAboveHome { path: PathBuf },
     #[error("the worktree {path} does not exist")]
     WorktreeMissing { path: PathBuf },
+    #[error(
+        "{name} has no worktree; pass --worktree with one `wt list` shows, or pick one with \
+         `hylla-agent pick`"
+    )]
+    NoWorktree { name: String },
+    #[error(
+        "the worktree {path} is not one `wt list` shows for {source_repo}; make it with `wt` first"
+    )]
+    WorktreeNotListed { path: PathBuf, source_repo: PathBuf },
+    #[error("running {program} list: {source}")]
+    WorktrunkSpawn {
+        program: String,
+        source: std::io::Error,
+    },
+    #[error("{program} list failed (exit {code:?}): {stderr}")]
+    WorktrunkFailed {
+        program: String,
+        code: Option<i32>,
+        stderr: String,
+    },
+    #[error("{program} list --format=json gave output the launcher cannot read: {why}")]
+    WorktrunkOutput { program: String, why: String },
+    #[error(
+        "no settings for the role {role}: write {path} (it must turn the sandbox on), or pass \
+         --settings"
+    )]
+    NoRoleSettings { role: String, path: PathBuf },
+    #[error("no constitutions/hylla.json in {dir} or any folder above it; pass --source")]
+    NoSource { dir: PathBuf },
+    #[error("{path} is refused: {why}")]
+    PluginsDefault { path: PathBuf, why: String },
+    #[error("{path} is refused: {why}")]
+    ProfilesDefault { path: PathBuf, why: String },
+    #[error("no profile {profile} in {path}; the known ones are own and {known:?}")]
+    UnknownProfile {
+        profile: String,
+        path: PathBuf,
+        known: Vec<String>,
+    },
+    #[error("the profile {profile}'s config folder {path} does not exist or is not a folder")]
+    ProfileFolderMissing { profile: String, path: PathBuf },
+    #[error("the plugin folder {path} does not exist or is not a folder")]
+    PluginDirMissing { path: PathBuf },
+    #[error("the plugin folder {path} now resolves to {now}; record it again")]
+    PluginDirMoved { path: PathBuf, now: PathBuf },
+    #[error("the plugin folder {path} is, holds or sits inside {other}")]
+    PluginDirOverlaps { path: PathBuf, other: PathBuf },
+    #[error("the plugin folder {path} has no plain name ([a-z0-9][a-z0-9-]*)")]
+    BadPluginDirName { path: PathBuf },
+    #[error("two plugin folders are named {name}")]
+    PluginNameTaken { name: String },
+    #[error("the plugin folder {path} holds no .claude-plugin/plugin.json")]
+    PluginDirNoManifest { path: PathBuf },
     #[error("the worktree {path} is not a folder")]
     WorktreeNotDir { path: PathBuf },
     #[error("the worktree carries {path}; Claude Code loads it from an added folder")]
@@ -258,6 +311,54 @@ pub enum LaunchError {
         "{program} claim printed {stdout:?}, not one line CARGO_TARGET_DIR=<absolute path>; the start is refused"
     )]
     BuildClaimOutput { program: String, stdout: String },
+    #[error(
+        "the card key {key:?} is empty, starts with '-', or holds whitespace or a control \
+         character"
+    )]
+    BadCardKey { key: String },
+    #[error(
+        "--card {key} needs a fresh session; a resumed or restarted one already has its first \
+         message"
+    )]
+    CardNeedsFreshStart { key: String },
+    #[error(
+        "{name} already has a live session (pid {pid}); a second one would take its board name \
+         and its run dir. Stop it first, or work it where it runs"
+    )]
+    LiveSession { name: String, pid: u32 },
+    #[error("checking pid {pid} with ps: {why}")]
+    Ps { pid: u32, why: String },
+    #[error("running {program} to open the session's terminal: {source}")]
+    TerminalSpawn {
+        program: String,
+        source: std::io::Error,
+    },
+    #[error("{program} could not open the session's terminal (exit {code:?}): {stderr}")]
+    TerminalFailed {
+        program: String,
+        code: Option<i32>,
+        stderr: String,
+    },
+    #[error(
+        "{name}'s spawned session wrote no pid to {path} within {secs} s; it may still start, \
+         unrecorded. Check the terminal before spawning it again"
+    )]
+    SpawnNoPid {
+        name: String,
+        path: PathBuf,
+        secs: u64,
+    },
+    #[error("{path} holds {text:?}, not a process id")]
+    BadPid { path: PathBuf, text: String },
+    #[error(
+        "{name}'s spawned session (pid {pid}) exited before it became claude; read its terminal"
+    )]
+    SpawnExited { name: String, pid: u32 },
+    #[error(
+        "{name}'s spawned session (pid {pid}) did not become claude within {secs} s; nothing was \
+         recorded"
+    )]
+    SpawnNoSession { name: String, pid: u32, secs: u64 },
 }
 
 /// Every way one board post fails. None of them stops the agent: the hook records it and goes on.

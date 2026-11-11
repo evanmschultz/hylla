@@ -339,38 +339,6 @@ impl Drop for ReusedCheckout {
     }
 }
 
-/// Whether `root` is the reused checkout under `scratch` AND a push holds it now: the one checkout
-/// whose files only git moves while an act job reads them, so the one whose build act may keep.
-///
-/// "Held" is read by trying the lock: a run that takes it is no push's, and lets it go at once.
-/// Anything this cannot open or resolve is an error, which the caller treats as `false`.
-pub fn reused_checkout_in_use(scratch: &Path, root: &Path) -> Result<bool> {
-    let reused = scratch.join(REUSED_DIR).join(CHECKOUT);
-    let Ok(reused) = reused.canonicalize() else {
-        return Ok(false);
-    };
-    let here = root
-        .canonicalize()
-        .with_context(|| format!("resolving {}", root.display()))?;
-    if here != reused {
-        return Ok(false);
-    }
-    let p = scratch.join(REUSED_LOCK);
-    let f = match std::fs::File::open(&p) {
-        Ok(f) => f,
-        // No push has ever locked it, so none holds it.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e).with_context(|| format!("opening {}", p.display())),
-    };
-    match f.try_lock() {
-        Ok(()) => Ok(false),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
-        Err(std::fs::TryLockError::Error(e)) => {
-            Err(e).with_context(|| format!("locking {}", p.display()))
-        }
-    }
-}
-
 fn git_ok(cwd: &Path, args: &[&str]) -> Result<()> {
     let s = git_cmd(cwd).args(args).status().with_context(|| {
         format!(
@@ -402,11 +370,11 @@ pub fn with_clean_checkout<T>(
     result
 }
 
-/// The checkout's own `ci-job changed --with-act`: the pushed commit judges itself, building into
+/// The checkout's own local checks judge the pushed commit, building into
 /// `target` (and, through `with_sibling_target`, its `-tauri`/`-mobile` siblings).
 fn checkout_cargo(checkout: &Path, target: &Path, base: Option<&str>) -> Command {
     let mut c = Command::new("cargo");
-    c.args(["xtask", "ci-job", "changed", "--with-act"])
+    c.args(["xtask", "ci-job", "changed"])
         .current_dir(checkout)
         .env("CARGO_TARGET_DIR", target);
     if let Some(b) = base {
@@ -418,8 +386,8 @@ fn checkout_cargo(checkout: &Path, target: &Path, base: Option<&str>) -> Command
     c
 }
 
-/// Setup the hosted jobs do in YAML, then the checkout's own `ci-job changed --with-act`.
-/// Returns the tiers that could not be provisioned, so the final verdict can name them.
+/// Install the frontend dependencies before the checkout's own local checks.
+/// A failed prerequisite or selected check fails the push.
 fn check_checkout(checkout: &Path, target: &Path, base: Option<&str>) -> Result<Vec<String>> {
     // Every vitest project, not only app/: `frontend-unit` runs mobile/'s suite too.
     for project in crate::ci_job::VITEST_PROJECTS {
@@ -441,13 +409,13 @@ fn check_checkout(checkout: &Path, target: &Path, base: Option<&str>) -> Result<
             );
         }
     }
-    let c = checkout_cargo(checkout, target, base);
-    let (status, scan) = crate::act::run_scanning(c)
+    let status = checkout_cargo(checkout, target, base)
+        .status()
         .with_context(|| format!("failed to spawn cargo in {}", checkout.display()))?;
     if !status.success() {
         bail!("ci-job changed on the clean checkout exited with {status}");
     }
-    Ok(scan.into_not_covered())
+    Ok(Vec::new())
 }
 
 pub fn run(root: &Path) -> Result<()> {
@@ -506,9 +474,10 @@ fn run_input_at(root: &Path, input: &str, scratch: impl FnOnce() -> Result<PathB
             println!("PRE_PUSH_RESULT: PASS");
         } else {
             println!(
-                "PRE_PUSH_RESULT: PASS (NOT COVERED locally, hosted CI still judges them: {})",
+                "PRE_PUSH_RESULT: FAIL (NOT COVERED: {})",
                 not_covered.join(", ")
             );
+            bail!("pre-push checks did not cover {}", not_covered.join(", "));
         }
         Ok(())
     } else {
@@ -1033,36 +1002,6 @@ mod tests {
         );
         assert_eq!(target, &caller);
         assert_eq!(content, "committed");
-    }
-
-    /// Only the reused checkout, and only while a push holds it, may keep act's build of our
-    /// crates: any other path, and the same path with no push holding it, may not.
-    #[test]
-    fn only_the_reused_checkout_held_by_a_push_counts_as_in_use() {
-        let s = tempfile::tempdir().unwrap();
-        let s = s.path();
-        let elsewhere = tempfile::tempdir().unwrap();
-        assert!(!reused_checkout_in_use(s, elsewhere.path()).unwrap());
-        let push = ReusedCheckout::take(s).unwrap().unwrap();
-        let co = push.path();
-        std::fs::create_dir_all(&co).unwrap();
-        assert!(reused_checkout_in_use(s, &co).unwrap());
-        assert!(
-            reused_checkout_in_use(s, &co.join("..").join(CHECKOUT)).unwrap(),
-            "another spelling of the same directory"
-        );
-        assert!(!reused_checkout_in_use(s, elsewhere.path()).unwrap());
-        assert!(!reused_checkout_in_use(s, &s.join(REUSED_DIR)).unwrap());
-        assert!(!reused_checkout_in_use(s, &co.join("sub")).is_ok_and(|r| r));
-
-        // A scratch root whose checkout no push holds. Never locked by this test before the
-        // check, so no lock of ours can linger in it.
-        let idle = tempfile::tempdir().unwrap();
-        let idle_co = idle.path().join(REUSED_DIR).join(CHECKOUT);
-        std::fs::create_dir_all(&idle_co).unwrap();
-        std::fs::write(idle.path().join(REUSED_LOCK), "").unwrap();
-        assert!(!reused_checkout_in_use(idle.path(), &idle_co).unwrap());
-        drop(push);
     }
 
     /// A scratch root that is undeclared or refused stops the push before any checkout, lock or

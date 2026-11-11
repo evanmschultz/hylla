@@ -21735,6 +21735,20 @@ before release.
 Broken if: a heavy hosted workflow runs before release without his yes; a merge lands without both
 local receipts on its exact head; the release tag is cut with hosted CI still off.
 
+## DL-769 · `ci-job changed` MAY REUSE THE RECIPE'S RESULT FOR THE SAME HEAD, TREE, SCOPE AND FEATURES (dev-ruled 2026-11-07, answer "Yes" to T11 on card q-triage-audit-decisions-2026-11-07; work on card merge-path-duplicate-work-triage-2026-11-07; amends DL-768 item 2)
+
+1. **A tier the recipe already passed is not run again by `ci-job changed`** when the head, the
+   tree, the selected scope, the features and the toolchain are identical and the tree is quiet.
+   The `changed` receipt names each reused tier and the recipe stamp it reused.
+2. **Any difference runs the tier.** A different head, a dirty tree, another scope or feature set,
+   or a toolchain change refuses reuse.
+3. **Both checkpoints stay:** the merge proof still needs the recipe's exact-head PASS and the
+   `changed` completion receipt (DL-768 item 2). Reuse saves the duplicate test run, not the
+   receipt.
+
+Broken if: `changed` reuses a stamp from another head, tree, scope or feature set; a merge lands on
+one receipt alone; a reused tier is not named in the receipt.
+
 ## DL-770 · MAIN IS WHERE AGENTS ARE CALLED; THE BARE ROOT IS NEVER A SESSION ROOT; THE DIRECTORY SETUP IS REBUILT ON CLAUDE CODE'S WORKTREE PRACTICE (dev-ruled 2026-11-07, Q11 on card q-dropped-work-decisions-2026-11-07: "yes. main is where we call agents. we need to overhaul our whole dir setup up, completely, and use claude code best practices for worktrees!"; supersedes DL-129's "all future orchestration starts from the bare Git root")
 
 1. **Every session starts in `main/` or in a lane checkout.** Orch's root is `main/`. No session

@@ -8,6 +8,8 @@
 
 pub mod board;
 pub mod constitution;
+pub mod defaults;
+pub mod dispatch;
 pub mod error;
 pub mod gate;
 pub mod home;
@@ -15,18 +17,20 @@ pub mod isolation;
 pub mod launch;
 pub mod record;
 pub mod render;
+pub mod session;
 pub mod settings;
+pub mod worktrunk;
 
 pub use error::{BoardError, LaunchError, MintError};
 pub use gate::ceiling_for_role;
 pub use home::{
-    Compacted, NewAgent, Place, check_selection, compacted, generated, new_agent, prepare, show,
-    worktree_add, worktree_drop,
+    Compacted, NewAgent, Place, check_selection, compacted, generated, new_agent, prepare,
+    set_profile, show, start_worktrees, worktree_add, worktree_drop,
 };
 pub use isolation::Environment;
 pub use launch::{
-    DEFAULT_BUILD_CLAIM, DEFAULT_PROGRAM, Launch, Mode, TARGET_DIR_VAR, argv, claim_build_dir,
-    parse_claim,
+    DEFAULT_BUILD_CLAIM, DEFAULT_PROGRAM, Launch, Mode, TARGET_DIR_VAR, argv, card_prompt,
+    claim_build_dir, override_start, parse_claim, with_card,
 };
 pub use record::{
     AgentRecord, DEFAULT_BOARD_SERVER, DEFAULT_BOARD_TIMEOUT_SECS, DEFAULT_COMPACTION_ALARM,

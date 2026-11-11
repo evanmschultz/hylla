@@ -21,6 +21,15 @@ pub const OLD_LAUNCHER_DIR: &str = ".launcher";
 /// Each below the agent's records folder.
 pub const RECORD_FILE: &str = "agent.json";
 pub const STAMP_FILE: &str = "stamp.json";
+/// The digest of each plugin file copied into the agent's config folder.
+pub const PLUGIN_STAMP_FILE: &str = "plugin-stamp.json";
+/// The folder beside a project's homes holding each agent's own Claude Code config folder, the
+/// one `CLAUDE_CONFIG_DIR` names, so no personal user config reaches an agent. Its name is no
+/// slug, so no agent can be named after it.
+pub const CONFIG_DIR: &str = ".claude-config";
+/// Below an agent's config folder: the plugins copied in, one folder each, loaded with
+/// `--plugin-dir`.
+pub const PLUGINS_DIR: &str = "plugins";
 pub const STATE_FILE: &str = "state.json";
 pub const NOTICE_FILE: &str = "notice.json";
 /// The owner's settings as declared at `new`; the owner edits this copy.
@@ -99,6 +108,16 @@ pub struct AgentRecord {
     /// Canonical paths of skill folders copied whole into the home; each folder's name is the
     /// skill's name.
     pub skill_dirs: Vec<Utf8PathBuf>,
+    /// Canonical paths of plugin folders, each copied whole into the agent's config folder on
+    /// every start and loaded with `--plugin-dir`; each folder's name is the plugin's.
+    #[serde(default)]
+    pub plugin_dirs: Vec<Utf8PathBuf>,
+    /// The Claude Code profile the agent runs with, by its name in the source's
+    /// `.hylla/launcher/profiles.json`. None is the agent's own config folder, which holds only
+    /// what the launcher copies in; a named profile brings that profile's skills, plugins and
+    /// login, and the copied plugins are not loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     pub model: Option<String>,
     /// Extra claude arguments, passed as declared.
     pub args: Vec<String>,
@@ -146,7 +165,18 @@ pub struct State {
     /// its own mint has succeeded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_dir: Option<Utf8PathBuf>,
+    /// The process id of the session the last start or spawn ran. It counts as live only while
+    /// that process still carries this agent's `--name=` argument, so a reused id is not taken
+    /// for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
 }
+
+/// The file in an agent's records a spawned session writes its process id to, before it becomes
+/// claude.
+pub const SPAWN_PID_FILE: &str = "spawn.pid";
+/// The script a spawn hands the terminal: it records its pid, enters the home and execs claude.
+pub const SPAWN_SCRIPT_FILE: &str = "spawn.sh";
 
 /// How loud one compaction's notice is. Each level fires once, on the compaction that reaches
 /// it, so the owner is told once per level and never on every compaction after.
@@ -208,6 +238,14 @@ pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Lau
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), LaunchError> {
     write_with_mode(path, bytes, RECORDS_FILE_MODE)
 }
+
+/// Writes a records file the owner alone may read and run.
+pub(crate) fn write_owner_script(path: &Path, bytes: &[u8]) -> Result<(), LaunchError> {
+    write_with_mode(path, bytes, RECORDS_SCRIPT_MODE)
+}
+
+/// The mode of the spawn script in the records.
+const RECORDS_SCRIPT_MODE: u32 = 0o700;
 
 /// Writes a file in the home.
 pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> Result<(), LaunchError> {

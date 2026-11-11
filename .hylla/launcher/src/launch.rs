@@ -3,7 +3,7 @@
 use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::error::LaunchError;
-use crate::record::{AgentRecord, MCP_FILE, SETTINGS_FILE};
+use crate::record::{AgentRecord, MCP_FILE, PLUGINS_DIR, SETTINGS_FILE};
 
 /// The program run when none is declared.
 pub const DEFAULT_PROGRAM: &str = "claude";
@@ -30,6 +30,10 @@ pub struct Launch {
 
 /// The variable `hylla-build claim` prints, and the one cargo reads.
 pub const TARGET_DIR_VAR: &str = "CARGO_TARGET_DIR";
+
+/// The variable naming Claude Code's user config folder; each agent gets its own, so nothing of
+/// the caller's personal config reaches it.
+pub const CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
 
 /// The build-folder tool run when none is declared.
 pub const DEFAULT_BUILD_CLAIM: &str = "hylla-build";
@@ -95,7 +99,10 @@ const MCP_FLAGS: [&str; 3] = ["--mcp-config", "--strict-mcp-config", "--agents"]
 /// second settings layer or other setting sources, which the sandbox and write-scope checks
 /// never read; a mode other than the record's; a folder added past the records check; and allow
 /// rules, since an `Edit` allow rule widens what the sandbox lets the agent write.
-const AUTHORITY_FLAGS: [&str; 8] = [
+const AUTHORITY_FLAGS: [&str; 10] = [
+    // A plugin's hooks run outside the sandbox; plugins come only from the launcher's own copy.
+    "--plugin-dir",
+    "--plugin-url",
     "--settings",
     "--setting-sources",
     "--permission-mode",
@@ -132,16 +139,37 @@ pub fn check_args(args: &[String]) -> Result<(), LaunchError> {
 }
 
 /// The argv, one token per value: the program, the agent's name, its model, one `--add-dir` per
-/// worktree in record order, the merged settings, the record's permission mode, the minted MCP
-/// config alone, both files from the agent's records outside its home, the declared extra
-/// arguments, then `--continue`, or `--` and the restart prompt.
-pub fn argv(record: &AgentRecord, records: &Utf8Path, mode: Mode, program: &str) -> Vec<String> {
+/// worktree in record order, one `--plugin-dir` per plugin copied into the agent's config folder
+/// `config`, the merged settings, the record's permission mode, the minted MCP config alone,
+/// both files from the agent's records outside its home, the declared extra arguments, then
+/// `--continue`, or `--` and the restart prompt.
+pub fn argv(
+    record: &AgentRecord,
+    records: &Utf8Path,
+    config: &Utf8Path,
+    mode: Mode,
+    program: &str,
+) -> Vec<String> {
     let mut argv = vec![program.to_owned(), format!("--name={}", record.name)];
     if let Some(model) = &record.model {
         argv.push(format!("--model={model}"));
     }
     for wt in &record.worktrees {
         argv.push(format!("--add-dir={wt}"));
+    }
+    // A named profile brings its own plugins; the copies load only with the agent's own folder.
+    let own_plugins = if record.profile.is_none() {
+        &record.plugin_dirs[..]
+    } else {
+        &[]
+    };
+    for dir in own_plugins {
+        if let Some(name) = dir.file_name() {
+            argv.push(format!(
+                "--plugin-dir={}",
+                config.join(PLUGINS_DIR).join(name)
+            ));
+        }
     }
     argv.push(format!("--settings={}", records.join(SETTINGS_FILE)));
     argv.push(format!("--permission-mode={}", record.permission_mode));
@@ -159,6 +187,62 @@ pub fn argv(record: &AgentRecord, records: &Utf8Path, mode: Mode, program: &str)
         }
     }
     argv
+}
+
+/// Changes one start's argv without touching the record: `model` replaces the recorded model,
+/// and `args` go after the recorded ones, before `--continue` or the restart prompt. The extra
+/// arguments pass the same check as recorded ones.
+pub fn override_start(
+    launch: &mut Launch,
+    model: Option<&str>,
+    args: &[String],
+) -> Result<(), LaunchError> {
+    check_args(args)?;
+    if let Some(model) = model {
+        let token = format!("--model={model}");
+        match launch.argv.iter().position(|a| a.starts_with("--model=")) {
+            Some(at) => launch.argv[at] = token,
+            // Right after the name, where `argv` puts a recorded model.
+            None => launch.argv.insert(2.min(launch.argv.len()), token),
+        }
+    }
+    let tail = launch
+        .argv
+        .iter()
+        .position(|a| a == "--continue" || a == "--")
+        .unwrap_or(launch.argv.len());
+    for (i, arg) in args.iter().enumerate() {
+        launch.argv.insert(tail + i, arg.clone());
+    }
+    Ok(())
+}
+
+/// The first message of a fresh session started on a card: the agent reads its work from the
+/// board's queue, not from this prompt.
+pub fn card_prompt(key: &str) -> String {
+    format!("Work card {key}: call hylla_board_next")
+}
+
+/// Ends a fresh start's argv with `--` and [`card_prompt`]. Refuses a key that is empty or holds
+/// whitespace or a control character, and an argv that already resumes or carries a prompt: a
+/// card is given only to a fresh session.
+pub fn with_card(argv: &mut Vec<String>, key: &str) -> Result<(), LaunchError> {
+    if key.is_empty()
+        || key.starts_with('-')
+        || key.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(LaunchError::BadCardKey {
+            key: key.to_owned(),
+        });
+    }
+    if argv.iter().any(|a| a == "--continue" || a == "--") {
+        return Err(LaunchError::CardNeedsFreshStart {
+            key: key.to_owned(),
+        });
+    }
+    argv.push("--".to_owned());
+    argv.push(card_prompt(key));
+    Ok(())
 }
 
 /// Replaces this process with the agent, in its home, with this process's environment plus the

@@ -17,9 +17,9 @@
 > and visible focus, accessible names and roles, contrast, motion, screen-reader output, target size.
 > Research current best practice and apply it; fixes land in the FE components so the DEFAULTS are
 > right rather than each screen re-deciding. **Automated accessibility checks are REQUIRED, and a
-> check that no gate RUNS is not one** — an a11y tier reached by neither hosted CI nor the pre-push
-> gate enforces nothing, however good its assertions. Whether a given tier runs is state: derive it
-> from `.github/workflows/`, `xtask/src/ci_job.rs` and §2.1, never from this file.
+> check that no gate RUNS is not one** — an a11y tier reached by neither local checkpoint
+> enforces nothing, however good its assertions. No hosted checks run. Whether a given tier runs
+> is state: derive it from `xtask/src/ci_job.rs`, the gate map and §2.1, never from this file.
 >
 > **3. NO AGENT SHIPS A SURFACE IT HAS NOT RUN AND SEEN.** Every agent and every
 > workflow step: run the real app, or a simulator running the real thing, use it as a person would,
@@ -105,8 +105,9 @@ not a method this file restates** (DL-355, DL-368). What belongs here is only wh
 - **A mutating agent works in its own lane and build dir** — never the live tree, never a lane another
   agent holds. A mutation on a shared tree poisons every suite run against it.
 - **LANES POOL FREELY; HEAVY RUNS GO THROUGH THE ONE LOAD-AWARE QUEUE (DL-704, amending DL-431 and
-  DL-600).** Builds, tests, real-app, simulator and e2e runs wait their turn in `lanes.py run`; its
-  threshold and admission are declared data.
+  DL-600).** Builds, tests, real-app, simulator and e2e runs require load-aware admission.
+  The Python process helpers are gone; `lanes.py run` is not an available queue.
+  Use the current board lane procedure. A replacement queue is not proven by this rule.
   - A front-end-only lane closes with no cargo test, clippy or nextest step, because no Rust changed.
   - A check confirms no Rust file changed before its closing tests run. If one did, it is a Rust lane
     and takes the Rust gate.
@@ -160,5 +161,10 @@ not a method this file restates** (DL-355, DL-368). What belongs here is only wh
 3. Re-read the loaded constitution + the board (running and waiting columns, the newest order card) +
 `docs/DEFERRED.md` by search, never whole. For dependency state read `Cargo.lock`, never a doc.
 4. Refresh Graphify, then run the appropriate quiet-tree gate before pushing.
-5. Run `python3 -B .claude/tools/scheduled_runs.py`. A scheduled run that failed since the last
-check becomes a card at once. Exit 2 means it could not read, never "all clear".
+5. No hosted schedule or Python scheduled-run helper remains. Scheduled security, advisory,
+coverage and browser duties, and delivery of their failures, remain owed. Check their current
+board work and recorded evidence; no run or unreadable evidence never means "all clear".
+6. Before merge, require the canonical local recipe's exact-head PASS and the distinct
+`cargo xtask ci-job changed --base origin/main` completion receipt (§2.1). No hosted check supplies
+or replaces either proof. Check active settings separately; automation deletion does not establish
+which hooks a running session uses.

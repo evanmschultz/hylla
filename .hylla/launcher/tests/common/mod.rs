@@ -27,6 +27,7 @@ fn skill(name: &str, requires: &[&str]) -> Skill {
         disable_model_invocation: false,
         index: format!("Index {name}"),
         requires: requires.iter().map(|r| (*r).to_owned()).collect(),
+        roles: vec![],
         rules: vec![rule(&format!("{name}-a"))],
     }
 }
@@ -111,7 +112,8 @@ pub fn script(path: &Path, body: &str) {
 ///
 /// `FAKE_MINT=fail` refuses the mint and `FAKE_MINT=hang` hangs it. `BOARD_MODE=exit` closes at
 /// once, `hang` hangs, `wrapper` hangs in a child of its own (its pid in `$PIDFILE`), and
-/// `tool-error` makes the tool result an error.
+/// `tool-error` makes the tool result an error. With `$BOARD_REPLIES` set, a call of a tool with a
+/// file `$BOARD_REPLIES/<tool>.json` gets that file, one line of JSON, as its structured result.
 pub const FAKE_HYLLA: &str = r#"case "$1" in
 policy)
   printf '%s\n' "$*" >> "$HYLLA_DATA_DIR/mint.log"
@@ -150,7 +152,12 @@ lagom-gate)
         printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"stand-in","version":"0"}}}\n' "$id" ;;
       *'"method":"tools/call"'*)
         if [ "$BOARD_MODE" = tool-error ]; then err=true; else err=false; fi
-        printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"done"}],"isError":%s}}\n' "$id" "$err" ;;
+        tool=$(printf '%s' "$line" | sed -n 's/.*"name":"\([a-z_]*\)".*/\1/p')
+        if [ -n "$BOARD_REPLIES" ] && [ -f "$BOARD_REPLIES/$tool.json" ]; then
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"ok"}],"structuredContent":%s,"isError":%s}}\n' "$id" "$(cat "$BOARD_REPLIES/$tool.json")" "$err"
+        else
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"done"}],"isError":%s}}\n' "$id" "$err"
+        fi ;;
     esac
   done
   ;;
@@ -266,6 +273,8 @@ impl World {
             hylla_program: self.hylla.clone(),
             skills: skills.iter().map(|s| (*s).to_owned()).collect(),
             skill_dirs: vec![],
+            plugin_dirs: vec![],
+            profile: None,
             model: None,
             permission_mode: None,
             args: vec![],

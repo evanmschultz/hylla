@@ -241,8 +241,6 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "explorer-bridge-error.spec.ts": "not-readiness",
   "fake-keyboard.ts": "not-readiness",
   "fixtures/embedding-declaration.json": "not-readiness",
-  "fixtures/make-ask-first.py": "not-readiness",
-  "fixtures/make-twelve-pages.py": "not-readiness",
   "fixtures/reload-control.html": "not-readiness",
   // Builds a PDF naming the standard 14 fonts; it reads no renderer state.
   "fixtures/standard14Pdf.ts": "not-readiness",
