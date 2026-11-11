@@ -629,6 +629,8 @@ pub const READS: &[(&str, &str)] = &[
     ),
     // The desktop crate's tests hold its Rust to the front end's own copies. Nothing depends on
     // the desktop crate, so a compiled-in read selects everything it reaches as well.
+    // The shipped-command lock checks recovery registration in both hosts.
+    ("app/src-tauri/", "mobile/src-tauri/src/lib.rs"),
     ("app/src-tauri/", "app/src/lib/appStore.ts"),
     ("app/src-tauri/", "app/src/app/hooks/useAppCloseGuard.ts"),
     ("app/src-tauri/", "app/src/modules/terminal/lib/reattach.ts"),
