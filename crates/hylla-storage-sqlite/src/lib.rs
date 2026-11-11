@@ -1479,6 +1479,27 @@ impl SqliteStorage {
         self.conn.use_write_ahead_log().await
     }
 
+    /// Sets `PRAGMA synchronous` on the write connection to `level`, or keeps
+    /// it as opened when `None`, and answers the level it now runs at, so a
+    /// measurement can time the same real write at each level of disk sync.
+    ///
+    /// # Errors
+    /// SQLite's refusal of the pragma.
+    #[cfg(feature = "measure")]
+    pub async fn measure_with_synchronous(
+        &self,
+        level: Option<&'static str>,
+    ) -> Result<i64, SqliteError> {
+        self.conn
+            .with_conn(move |conn| {
+                if let Some(level) = level {
+                    conn.pragma_update(None, "synchronous", level)?;
+                }
+                Ok(conn.pragma_query_value(None, "synchronous", |row| row.get(0))?)
+            })
+            .await
+    }
+
     /// Cumulative whole-operation retry observations for reads and writes.
     ///
     /// Clones share counts; independently opened stores do not. SQLite's internal

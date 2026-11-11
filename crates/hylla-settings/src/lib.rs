@@ -648,6 +648,9 @@ impl SettingsDb {
 }
 
 #[cfg(test)]
+mod write_cost_measure;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

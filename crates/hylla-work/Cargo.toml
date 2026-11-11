@@ -47,6 +47,8 @@ hylla-test-support = { path = "../hylla-test-support" }
 hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
 # A plain connection reads the journal mode the file itself carries.
 rusqlite = { workspace = true }
+# The write-cost measurement sets each disk-sync level on the real adapter.
+hylla-storage-sqlite = { path = "../hylla-storage-sqlite", features = ["measure"] }
 
 [lints]
 workspace = true

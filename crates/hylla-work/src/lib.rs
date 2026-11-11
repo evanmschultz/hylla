@@ -7557,6 +7557,9 @@ pub(crate) fn receipt_from(item: &NodeId, node: WorkNode) -> Result<Receipt, Wor
 }
 
 #[cfg(test)]
+mod write_cost_measure;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
