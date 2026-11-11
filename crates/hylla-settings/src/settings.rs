@@ -151,7 +151,7 @@ impl SettingsDb {
         let params = vec![Value::Text(key.to_string())];
         let row = query_first_row_with_lock_retry(
             || {
-                self.conn().query(
+                self.conn().read(
                     "SELECT key, value, updated_at FROM settings WHERE key = ?1",
                     params.clone(),
                 )

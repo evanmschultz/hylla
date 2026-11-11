@@ -1,10 +1,11 @@
-//! How this crate reaches SQLite: one connection per handle, one operation at a
-//! time on it, through the seam every Hylla database shares
-//! ([`hylla_sqlite::Conn`]).
+//! How this crate reaches SQLite: one write connection per handle, one
+//! operation at a time on it, through the seam every Hylla database shares
+//! ([`hylla_sqlite::Conn`]). A file handle in WAL also keeps a query-only
+//! reader, with its own turn order, for the reads named to it.
 //!
 //! 1. A single statement takes one turn: [`Connection::execute`],
-//!    [`Connection::query`]. The rows of a query leave the turn with it,
-//!    detached, so no cursor outlives the turn.
+//!    [`Connection::query`], [`Connection::read`]. The rows of a query leave
+//!    the turn with it, detached, so no cursor outlives the turn.
 //! 2. Anything that must be one transaction is ONE closure handed to
 //!    [`Connection::with_conn`]. The closure cannot await, so a transaction
 //!    cannot span a yield, and two callers of one handle can never have a
@@ -252,6 +253,11 @@ impl<E: From<SettingsError>> From<Error> for Turn<E> {
 #[derive(Clone)]
 pub(crate) struct Connection {
     seam: hylla_sqlite::Conn,
+    /// A query-only connection to the same file, for pure reads. A write
+    /// waiting out a rival's lock holds `seam`'s turn for the whole wait, and
+    /// in WAL a read on another connection needs no lock that write holds, so
+    /// reads here answer at once instead of queueing behind it.
+    reader: Option<hylla_sqlite::Conn>,
     queries: Arc<AtomicU64>,
     opening_permit: Option<OperationPermit>,
     admission_root: Option<RootAdmission>,
@@ -271,6 +277,7 @@ impl Connection {
         let seam = hylla_sqlite::Conn::open(move || rusqlite::Connection::open(path)).await?;
         Ok(Self {
             seam,
+            reader: None,
             queries: Arc::new(AtomicU64::new(0)),
             opening_permit: None,
             admission_root: None,
@@ -292,10 +299,60 @@ impl Connection {
             .await?;
         Ok(Self {
             seam,
+            reader: None,
             queries: Arc::new(AtomicU64::new(0)),
             opening_permit: Some(permit.clone()),
             admission_root: Some(root),
         })
+    }
+
+    /// Opens the query-only reader beside the write connection. Called only
+    /// once the file is migrated and in WAL: under the rollback journal a
+    /// second connection's read would block on the writer's lock and gain
+    /// nothing.
+    ///
+    /// `admitted` carries the root, its waits and the permit the open runs
+    /// under; the reader then joins the same root, so a root copy drains its
+    /// reads as it drains the writer's.
+    ///
+    /// # Errors
+    /// The driver's refusal of the open or of `query_only`, or
+    /// [`Error::Admission`] when the root refuses the permit.
+    pub(crate) async fn attach_reader(
+        &mut self,
+        path: &Path,
+        admitted: Option<(RootAdmission, Duration, Duration)>,
+    ) -> Result<(), Error> {
+        let path = path.to_path_buf();
+        let open = move || {
+            let conn = rusqlite::Connection::open(path)?;
+            // Refused by SQLite itself, so no read routed here can write.
+            conn.pragma_update(None, "query_only", true)?;
+            Ok(conn)
+        };
+        let reader = match admitted {
+            Some((root, wait, retry)) => {
+                // The open is nested work of the operation already admitted,
+                // never a fresh entry that a waiting root copy would refuse.
+                let permit = self.opening_permit.as_ref().ok_or(Error::Admission(
+                    hylla_sqlite::admission::AdmissionError::WrongRoot,
+                ))?;
+                hylla_sqlite::Conn::open_admitted(root, wait, retry, Some(permit), open).await?
+            }
+            None => hylla_sqlite::Conn::open(open).await?,
+        };
+        self.reader = Some(reader);
+        Ok(())
+    }
+
+    /// Whether pure reads have a connection of their own.
+    pub(crate) fn has_reader(&self) -> bool {
+        self.reader.is_some()
+    }
+
+    /// The connection a pure read takes: the reader when there is one.
+    fn read_seam(&self) -> &hylla_sqlite::Conn {
+        self.reader.as_ref().unwrap_or(&self.seam)
     }
 
     pub(crate) fn scoped_admission(&self, permit: &OperationPermit) -> Result<Self, Error> {
@@ -319,9 +376,18 @@ impl Connection {
         T: Send + 'static,
         E: From<Error> + Send + 'static,
     {
+        self.turn_on(&self.seam, operation).await
+    }
+
+    async fn turn_on<T, E, F>(&self, seam: &hylla_sqlite::Conn, operation: F) -> Result<T, E>
+    where
+        F: FnOnce(&mut rusqlite::Connection) -> Result<T, E> + Send + 'static,
+        T: Send + 'static,
+        E: From<Error> + Send + 'static,
+    {
         match &self.opening_permit {
-            Some(permit) => self.seam.with_conn_admitted(permit, operation).await,
-            None => self.seam.with_conn(operation).await,
+            Some(permit) => seam.with_conn_admitted(permit, operation).await,
+            None => seam.with_conn(operation).await,
         }
     }
 
@@ -333,6 +399,7 @@ impl Connection {
         let seam = hylla_sqlite::Conn::open(rusqlite::Connection::open_in_memory).await?;
         Ok(Self {
             seam,
+            reader: None,
             queries: Arc::new(AtomicU64::new(0)),
             opening_permit: None,
             admission_root: None,
@@ -357,6 +424,23 @@ impl Connection {
         E: From<SettingsError> + Send + 'static,
     {
         self.turn(move |conn| operation(conn).map_err(Turn))
+            .await
+            .map_err(|Turn(error)| error)
+    }
+
+    /// [`Self::with_conn`] for an operation that only reads, on the reader
+    /// when the handle has one. Its connection is query-only, so a write
+    /// here is refused by SQLite rather than stored.
+    ///
+    /// # Errors
+    /// As [`Self::with_conn`].
+    pub(crate) async fn with_read<T, E, F>(&self, operation: F) -> Result<T, E>
+    where
+        F: FnOnce(&rusqlite::Connection) -> Result<T, E> + Send + 'static,
+        T: Send + 'static,
+        E: From<SettingsError> + Send + 'static,
+    {
+        self.turn_on(self.read_seam(), move |conn| operation(conn).map_err(Turn))
             .await
             .map_err(|Turn(error)| error)
     }
@@ -389,16 +473,42 @@ impl Connection {
         .await
     }
 
+    /// [`Self::query`] for a statement that only reads, on the reader when the
+    /// handle has one. Counted with [`Self::query`]'s dispatches.
+    ///
+    /// # Errors
+    /// The driver's refusal of the statement or of any step; a write is
+    /// refused there as `SQLITE_READONLY`.
+    pub(crate) async fn read(&self, sql: &str, params: impl IntoParams) -> Result<Rows, Error> {
+        let sql = sql.to_owned();
+        let params = params.into_values();
+        let counter = Arc::clone(&self.queries);
+        self.turn_on(self.read_seam(), move |conn| {
+            let _previous = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                Some(n.saturating_add(1))
+            });
+            Ok(Query::query(&*conn, &sql, params)?)
+        })
+        .await
+    }
+
     pub(crate) fn query_count(&self) -> u64 {
         self.queries.load(Ordering::Relaxed)
     }
 
-    /// Sets how long SQLite itself waits on a rival's lock before refusing.
+    /// Sets how long SQLite itself waits on a rival's lock before refusing,
+    /// on the write connection and then the reader, so both wait alike.
     ///
     /// # Errors
     /// The driver's refusal of the wait.
     pub(crate) async fn busy_timeout(&self, wait: Duration) -> Result<(), Error> {
-        self.turn(move |conn| Ok(conn.busy_timeout(wait)?)).await
+        self.turn(move |conn| Ok::<_, Error>(conn.busy_timeout(wait)?))
+            .await?;
+        if let Some(reader) = &self.reader {
+            self.turn_on(reader, move |conn| Ok::<_, Error>(conn.busy_timeout(wait)?))
+                .await?;
+        }
+        Ok(())
     }
 }
 

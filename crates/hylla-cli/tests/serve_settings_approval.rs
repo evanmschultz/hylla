@@ -1234,11 +1234,6 @@ async fn a_board_read_never_waits_on_a_settings_db_writer() {
          (rival committed first: {fe_rival_done})\n{}",
         segments.report(&work),
     );
-    // KNOWN RED, AND IT BLOCKS MVP (slow, core): the serve's own reads below can
-    // queue behind a serve settings write that waits out the rival, so their time
-    // is reported, not bounded, until the serve reads settings on a connection of
-    // its own. Bound them again with that fix; card
-    // settings-reads-queue-behind-serve-settings-write-2026-11-10.
     let agent_search = serve.call("hylla_board_search", json!({"states": ["waiting"]}));
     segments.lap("serve hylla_board_search waiting");
     assert!(
@@ -1262,18 +1257,68 @@ async fn a_board_read_never_waits_on_a_settings_db_writer() {
         segments.report(&work),
     );
     let took = held_at.elapsed();
-    if took >= READ_BOUND {
-        eprintln!(
-            "KNOWN RED (blocks MVP; card settings-reads-queue-behind-serve-settings-write-2026-11-10): \
-             the serve's reads took the board read to {took:?} under settings.db's held lock\n{}",
-            segments.report(&work),
-        );
-    }
+    let rival_done = committed.load(std::sync::atomic::Ordering::SeqCst);
+    // A settings write by either call would wait on the rival for the
+    // declared busy timeout, longer than the hold, so this bound also refuses
+    // a call that writes settings under the lock.
+    assert!(
+        took < READ_BOUND && !rival_done,
+        "the serve's reads took the board read to {took:?} under settings.db's held lock \
+         (rival committed first: {rival_done})\n{}",
+        segments.report(&work),
+    );
     rival.join().expect("the rival");
     assert!(committed.load(std::sync::atomic::Ordering::SeqCst));
     eprintln!(
         "the board read under the held lock took {took:?}:\n{}",
         segments.report(&work)
+    );
+
+    // The file's own evidence that the two calls write no settings: a
+    // connection apart from the serve sees `data_version` move on any other
+    // connection's commit, and it does not move across the same calls once
+    // the serve's own pending writes have landed.
+    let probe = rusqlite::Connection::open(fixture.path().join("settings.db")).expect("open probe");
+    let data_version = || -> i64 {
+        probe
+            .pragma_query_value(None, "data_version", |row| row.get(0))
+            .expect("data_version")
+    };
+    let mut quiet = data_version();
+    let mut settled = false;
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let now = data_version();
+        settled = now == quiet;
+        if settled {
+            break;
+        }
+        quiet = now;
+    }
+    assert!(
+        settled,
+        "the serve kept writing settings.db after the rival"
+    );
+    serve.call("hylla_board_search", json!({"states": ["waiting"]}));
+    serve.call(
+        "hylla_card_get",
+        json!({"card_id": request.body["card_id"]}),
+    );
+    assert_eq!(
+        data_version(),
+        quiet,
+        "the serve's search and card read wrote settings.db"
+    );
+    // The control: another connection's commit is seen, so an unmoved
+    // version above is no blind instrument.
+    settings
+        .setting_set("probe.data_version", &json!(1))
+        .await
+        .expect("control write");
+    assert_ne!(
+        data_version(),
+        quiet,
+        "the probe must see another connection's commit"
     );
     serve.finish();
 }
