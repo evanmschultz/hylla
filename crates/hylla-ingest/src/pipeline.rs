@@ -6405,7 +6405,14 @@ mod tests {
             if wired {
                 outcome.expect("the declared module opens the real server gate");
                 assert!(summary.lsp_warmup_ms > 0, "{summary:?}");
-                assert!(summary.lsp_queries_ms > 0, "{summary:?}");
+                // The questions are proven asked by the edge their answers
+                // made, never by their time: once the server has loaded, they
+                // can all be answered inside one millisecond.
+                assert_eq!(
+                    call_edges(&storage, &artifact).await,
+                    [("f".to_owned(), "assist".to_owned())],
+                    "{summary:?}"
+                );
                 assert!(Storage::get_artifact(&storage, &artifact).await.is_ok());
             } else {
                 assert!(
