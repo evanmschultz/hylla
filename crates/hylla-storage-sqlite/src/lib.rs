@@ -1479,6 +1479,18 @@ impl SqliteStorage {
         self.conn.use_write_ahead_log().await
     }
 
+    /// Syncs the disk only at a write-ahead-log checkpoint, never on a commit:
+    /// a commit then never waits on the disk. A commit survives this process
+    /// ending however it ends, and the file is never corrupted; only an OS
+    /// crash or power cut can lose the commits since the last checkpoint. The
+    /// level is per handle, so every handle that writes the file takes it.
+    ///
+    /// # Errors
+    /// SQLite's refusal of the pragma.
+    pub async fn sync_at_checkpoints(&self) -> Result<(), SqliteError> {
+        self.conn.sync_at_checkpoints().await
+    }
+
     /// Sets `PRAGMA synchronous` on the write connection to `level`, or keeps
     /// it as opened when `None`, and answers the level it now runs at, so a
     /// measurement can time the same real write at each level of disk sync.

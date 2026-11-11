@@ -376,6 +376,20 @@ impl Conn {
         Ok(())
     }
 
+    /// Syncs the disk only at a write-ahead-log checkpoint, never on a commit.
+    /// The level is per connection and only the write connection commits, so
+    /// it alone takes it. Setting it takes no lock.
+    ///
+    /// # Errors
+    /// SQLite's refusal of the pragma.
+    pub(crate) async fn sync_at_checkpoints(&self) -> Result<(), SqliteError> {
+        self.seam
+            .with_conn(|conn| {
+                Ok::<_, SqliteError>(conn.pragma_update(None, "synchronous", "NORMAL")?)
+            })
+            .await
+    }
+
     /// Latches the DECLARED policy and sets the connection's lock wait from
     /// it. The same policy again is idempotent.
     ///

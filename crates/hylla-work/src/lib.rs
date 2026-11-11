@@ -2807,7 +2807,22 @@ pub async fn open_sqlite_at(
         .use_write_ahead_log()
         .await
         .map_err(StorageError::from)?;
+    sync_board_writes_at_checkpoints(&storage).await?;
     Ok(storage)
+}
+
+/// A synced commit on a busy disk can wait seconds, and every board write
+/// commits, so `work.db` syncs only at a checkpoint. A board write survives
+/// the app, serve or phone link ending however it ends; only an OS crash or
+/// power cut can lose the writes since the last checkpoint. Rare edge, card
+/// db-sync-normal-power-cut-loss-2026-11-11 (the developer's ruling, under
+/// release card 7a432ca1).
+async fn sync_board_writes_at_checkpoints(storage: &SqliteStorage) -> Result<(), WorkError> {
+    storage
+        .sync_at_checkpoints()
+        .await
+        .map_err(StorageError::from)
+        .map_err(WorkError::from)
 }
 
 fn addressed_route(row: &Node) -> Result<hylla_storage::WorkAddressedRoute, WorkError> {
@@ -3067,6 +3082,7 @@ impl WorkGraph {
             .configure_write_contention(once)
             .await
             .map_err(StorageError::from)?;
+        sync_board_writes_at_checkpoints(&storage).await?;
         self.over_held_index(Arc::new(storage), dim).await
     }
 
@@ -7562,6 +7578,33 @@ mod write_cost_measure;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every handle the product opens on `work.db` writes ahead and syncs the
+    /// disk only at a checkpoint: a board write never waits on a sync.
+    #[tokio::test]
+    async fn an_opened_work_db_syncs_the_disk_only_at_checkpoints() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
+        let mut cascade = Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+                .expect("storage definition"),
+        );
+        let graph = WorkGraph::open_at(&path, &cascade).await.expect("open");
+        let dim = NonZeroU32::new(8).expect("non-zero");
+        let vectors = graph.with_vectors(&cascade, dim).await.expect("vectors");
+        let trying = graph.trying_vectors(dim).await.expect("trying");
+        for (name, handle) in [("open", &graph), ("vectors", &vectors), ("trying", &trying)] {
+            let level = handle
+                .file
+                .as_ref()
+                .expect("opened from a file")
+                .measure_with_synchronous(None)
+                .await
+                .expect("level");
+            assert_eq!(level, 1, "{name}: synchronous = NORMAL");
+        }
+    }
 
     #[tokio::test]
     async fn addressed_compaction_preserves_only_semantic_step_bodies() {
