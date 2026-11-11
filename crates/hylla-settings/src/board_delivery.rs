@@ -166,7 +166,7 @@ impl SettingsDb {
     /// shared retry budget; other SQLite failures surface without retry.
     pub async fn board_delivery_token(&self) -> Result<BoardDeliveryToken, SettingsError> {
         self.conn()
-            .with_conn(|conn| {
+            .with_read(|conn| {
                 // The whole read reruns after a refusal: it writes nothing, so
                 // a rerun is a fresh sample, never a partial one.
                 crate::retry::run_in_turn_with_lock_retry(

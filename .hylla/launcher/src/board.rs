@@ -177,17 +177,34 @@ pub fn call_tool(
     deadline: Instant,
     secs: u64,
 ) -> Result<(), BoardError> {
-    let timeout = Duration::from_secs(secs);
+    let mut child = spawn_server(server, cwd)?;
+    let lines = read_lines(&mut child);
+    let result = match (child.stdin.take(), lines) {
+        (Some(mut stdin), Some(lines)) => {
+            let result = initialize(&mut stdin, &lines, deadline, secs)
+                .and_then(|()| tool_call(&mut stdin, &lines, 2, tool, arguments, deadline, secs));
+            // Closing stdin is how a stdio MCP server is told to exit.
+            drop(stdin);
+            result.map(drop)
+        }
+        _ => Err(BoardError::Closed),
+    };
+    reap(&mut child, result.is_ok(), deadline);
+    result
+}
+
+/// Starts `server` in `cwd` with piped stdio, in its own process group so a stop reaches what a
+/// wrapper script started as well as the wrapper. The hook entry's own timeout is set above the
+/// post's bound, so the hook, not Claude Code, is the one that stops the server. Were Claude Code
+/// ever to kill the hook, the kill would not reach this group: a rare edge, card
+/// compactwarn-rare-edges-2026-11-08.
+fn spawn_server(server: &Server, cwd: &Path) -> Result<Child, BoardError> {
     let mut command = Command::new(&server.command);
-    // Its own process group, so a stop reaches what a wrapper script started as well as the
-    // wrapper. The hook entry's own timeout is set above this post's bound, so the hook, not
-    // Claude Code, is the one that stops the server. Were Claude Code ever to kill the hook, the
-    // kill would not reach this group: a rare edge, card compactwarn-rare-edges-2026-11-08.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    // The server's stderr is not kept: inherited, a hung server would hold the hook's own
-    // stderr open after the hook has gone.
-    let mut child = command
+    // The server's stderr is not kept: inherited, a hung server would hold the caller's own
+    // stderr open after the caller has gone.
+    command
         .args(&server.args)
         .envs(&server.env)
         .current_dir(cwd)
@@ -198,19 +215,84 @@ pub fn call_tool(
         .map_err(|source| BoardError::Spawn {
             command: server.command.clone(),
             source,
-        })?;
-    let lines = read_lines(&mut child);
-    let result = match (child.stdin.take(), lines) {
-        (Some(mut stdin), Some(lines)) => {
-            let result = exchange(&mut stdin, &lines, tool, arguments, deadline, timeout);
-            // Closing stdin is how a stdio MCP server is told to exit.
+        })
+}
+
+/// One board server held open for several tool calls, each bounded by its own timeout. Dropped
+/// without [`Session::close`], its server is killed at once.
+pub struct Session {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: Receiver<std::io::Result<String>>,
+    next_id: u64,
+    secs: u64,
+}
+
+impl Session {
+    /// Starts `server` in `cwd` and completes the MCP handshake within `secs`.
+    pub fn start(server: &Server, cwd: &Path, secs: u64) -> Result<Self, BoardError> {
+        let deadline = deadline_in(secs)?;
+        let mut child = spawn_server(server, cwd)?;
+        let (Some(mut stdin), Some(lines)) = (child.stdin.take(), read_lines(&mut child)) else {
+            reap(&mut child, false, deadline);
+            return Err(BoardError::Closed);
+        };
+        if let Err(e) = initialize(&mut stdin, &lines, deadline, secs) {
             drop(stdin);
-            result
+            reap(&mut child, false, deadline);
+            return Err(e);
         }
-        _ => Err(BoardError::Closed),
-    };
-    reap(&mut child, result.is_ok(), deadline);
-    result
+        Ok(Self {
+            child,
+            stdin: Some(stdin),
+            lines,
+            next_id: 2,
+            secs,
+        })
+    }
+
+    /// One `tools/call`, its result object returned whole.
+    pub fn call(&mut self, tool: &str, arguments: Value) -> Result<Value, BoardError> {
+        let deadline = deadline_in(self.secs)?;
+        let id = self.next_id;
+        self.next_id += 1;
+        let stdin = self.stdin.as_mut().ok_or(BoardError::Closed)?;
+        tool_call(stdin, &self.lines, id, tool, arguments, deadline, self.secs)
+    }
+
+    /// Tells the server to exit by closing its input, and stops it once its grace runs out.
+    pub fn close(mut self) {
+        drop(self.stdin.take());
+        let deadline = Instant::now() + EXIT_GRACE;
+        reap(&mut self.child, true, deadline);
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if self.stdin.take().is_some() {
+            reap(&mut self.child, false, Instant::now());
+        }
+    }
+}
+
+fn deadline_in(secs: u64) -> Result<Instant, BoardError> {
+    Instant::now()
+        .checked_add(Duration::from_secs(secs))
+        .ok_or(BoardError::TimeoutTooLong { secs })
+}
+
+/// The JSON a tool returned: its `structuredContent`, else its first text item read as JSON.
+pub fn structured(result: &Value) -> Option<Value> {
+    if let Some(value) = result.get("structuredContent") {
+        return Some(value.clone());
+    }
+    let text = result
+        .get("content")?
+        .as_array()?
+        .iter()
+        .find_map(|c| c.get("text")?.as_str())?;
+    serde_json::from_str(text).ok()
 }
 
 /// Each line of the child's stdout, read on its own thread so a server that hangs mid-reply
@@ -228,15 +310,12 @@ fn read_lines(child: &mut Child) -> Option<Receiver<std::io::Result<String>>> {
     Some(rx)
 }
 
-fn exchange(
+fn initialize(
     stdin: &mut ChildStdin,
     lines: &Receiver<std::io::Result<String>>,
-    tool: &str,
-    arguments: Value,
     deadline: Instant,
-    timeout: Duration,
+    secs: u64,
 ) -> Result<(), BoardError> {
-    let secs = timeout.as_secs();
     send(
         stdin,
         &json!({
@@ -254,17 +333,30 @@ fn exchange(
     send(
         stdin,
         &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-    )?;
+    )
+}
+
+/// One `tools/call` as request `id`; a result the tool marks as an error is refused with its
+/// text.
+fn tool_call(
+    stdin: &mut ChildStdin,
+    lines: &Receiver<std::io::Result<String>>,
+    id: u64,
+    tool: &str,
+    arguments: Value,
+    deadline: Instant,
+    secs: u64,
+) -> Result<Value, BoardError> {
     send(
         stdin,
         &json!({
             "jsonrpc": "2.0",
-            "id": 2,
+            "id": id,
             "method": "tools/call",
             "params": {"name": tool, "arguments": arguments},
         }),
     )?;
-    let result = reply(lines, 2, "tools/call", deadline, secs)?;
+    let result = reply(lines, id, "tools/call", deadline, secs)?;
     if result.get("isError").and_then(Value::as_bool) == Some(true) {
         let text = result
             .get("content")
@@ -282,7 +374,7 @@ fn exchange(
             text,
         });
     }
-    Ok(())
+    Ok(result)
 }
 
 fn send(stdin: &mut ChildStdin, message: &Value) -> Result<(), BoardError> {

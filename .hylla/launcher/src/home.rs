@@ -53,6 +53,11 @@ impl Place {
         self.resolve(Some(name))
     }
 
+    /// The project folder, `<root>/<project>`, every existing part resolved.
+    pub fn project_dir(&self) -> Result<Utf8PathBuf, LaunchError> {
+        self.resolve(None)
+    }
+
     /// The folder holding every agent's records: the project folder resolved, then `.records`,
     /// which is never resolved, so a link there is seen and refused.
     pub fn records_root(&self) -> Result<Utf8PathBuf, LaunchError> {
@@ -873,7 +878,7 @@ pub fn check_selection(doc: &Document, role: &str, skills: &[String]) -> Result<
 /// The data root the declared MCP config names for the board, if any. Refuses any server but
 /// the board: only the board is minted through the gate, and an ungated server would reach the
 /// agent unnarrowed. Refuses any env on it but the data root, which the mint would drop.
-fn read_mcp_config(path: &Path, board: &str) -> Result<Option<Utf8PathBuf>, LaunchError> {
+pub fn read_mcp_config(path: &Path, board: &str) -> Result<Option<Utf8PathBuf>, LaunchError> {
     let bytes = std::fs::read(path).map_err(io(path))?;
     let value: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|source| LaunchError::McpConfigNotJson {
@@ -1063,7 +1068,7 @@ fn hook(
 const HOOK_MARGIN_SECS: u64 = 10;
 
 /// One shell word holding `s` exactly; the hook command runs through a shell.
-fn sh_quote(s: &str) -> String {
+pub(crate) fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 

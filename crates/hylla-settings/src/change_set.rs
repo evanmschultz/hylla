@@ -972,7 +972,7 @@ impl SettingsDb {
     /// Driver failures.
     pub async fn settings_decisions_mark(&self) -> Result<(i64, i64), SettingsError> {
         self.conn()
-            .with_conn(|conn| {
+            .with_read(|conn| {
                 let row = conn
                     .query(
                         "SELECT count(request), coalesce(max(rowid), 0) FROM settings_decisions",
@@ -998,7 +998,7 @@ impl SettingsDb {
     ) -> Result<Option<DecidedRequest>, SettingsError> {
         let request = request.to_owned();
         self.conn()
-            .with_conn(move |conn| decided_on(conn, &request))
+            .with_read(move |conn| decided_on(conn, &request))
             .await
     }
 }
