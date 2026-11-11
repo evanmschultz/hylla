@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
 
 import { TEST_BOARD_SYNC } from "@/lib/boardSync.test-support";
-import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import { installDeviceDrafts } from "@/lib/fieldDraft";
+import {
+  installUnopenedDrafts,
+  keptTypedTexts,
+  stubDraftStorage,
+} from "@/lib/fieldDraft.test-support";
 import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
 import { HTTP_TIMEOUT_MS } from "@/lib/hylla/transport";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
@@ -53,14 +58,8 @@ beforeEach(() => {
   kept = stubDraftStorage();
 });
 
-/** How many typed texts the device keeps; the same store holds other things. */
-function keptTexts(): number {
-  let n = 0;
-  for (let i = 0; i < kept.length; i++) {
-    if (kept.key(i)?.startsWith("hylla:field-draft:")) n += 1;
-  }
-  return n;
-}
+/** How many typed texts the device keeps (`keptTypedTexts`). */
+const keptTexts = keptTypedTexts;
 afterEach(() => {
   cleanup();
   clearMocks();
@@ -725,20 +724,13 @@ describe("a card open while somebody else changes the board", () => {
    * is known.
    */
   it.each([
-    [
-      "throws",
-      () => {
-        kept.key = () => {
-          throw new Error("the store is locked");
-        };
-      },
-    ],
-    ["is not there", () => vi.stubGlobal("localStorage", undefined)],
+    ["did not open", () => installUnopenedDrafts("the store is locked")],
+    ["is not there", async () => installDeviceDrafts(null)],
   ])(
     "says only that it could not check, when the store %s",
     async (_how, breakStore) => {
       const { change } = await openAndType();
-      breakStore();
+      await act(breakStore);
       change(() => null);
       const ask = await screen.findByRole(
         "alertdialog",

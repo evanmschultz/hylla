@@ -619,6 +619,7 @@ fn assert_sm_refusal(wire_name: &str, response: &Value) {
             | "hylla_board_purge_archived"
             | "hylla_card_pin"
             | "hylla_card_edit"
+            | "hylla_card_patch"
             | "hylla_card_style"
             | "hylla_assignment_set"
             | "hylla_card_reparent"

@@ -385,8 +385,9 @@ pub fn resolve_commit_identity(cascade: &Cascade) -> anyhow::Result<Option<Commi
 /// Single-sourced so `hylla serve` can open the db ONCE and wire BOTH the
 /// trust store ([`open_trust_gate`] → [`TrustGate`]) and the orch-only
 /// settings-admin family ([`HyllaServer::with_settings`](hylla_mcp::HyllaServer::with_settings)) off the same handle —
-/// two handles onto two independently-opened connections to the same file would
-/// drift under WAL and waste an fd. Every caller routes through this so the
+/// two handles would each keep their own write and read connections to the
+/// same file, so their turns and change tokens would not be shared, and they
+/// would waste fds. Every caller routes through this so the
 /// parent-create + resolved-location logic can never fork.
 pub async fn open_settings_db(env: &HostEnv) -> anyhow::Result<SettingsDb> {
     let cascade = build_cascade(env)?;
@@ -438,6 +439,10 @@ pub async fn open_settings_db(env: &HostEnv) -> anyhow::Result<SettingsDb> {
     db.seed_default_board_delivery()
         .await
         .with_context(|| format!("seed the board delivery exclusions into {path}"))?;
+    // Insert-if-absent: an edit that leaves out a link to a card is refused without it.
+    db.seed_default_board_settled()
+        .await
+        .with_context(|| format!("seed the board's settled columns into {path}"))?;
     // Insert-if-absent: older board names that still reach their session.
     db.seed_default_board_aliases()
         .await

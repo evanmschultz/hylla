@@ -636,6 +636,14 @@ async fn a_card_edit_holds_what_it_links_and_the_same_edit_writes_nothing() {
         "no thread line"
     );
 
+    // A resend may leave out a link only to a settled card; this board declares the held
+    // card's own column settled, so the unlink stands and its hold can be seen to go.
+    w.settings
+        .board_settled_set(&hylla_settings::BoardSettled {
+            settled_columns: vec!["todo".to_owned()],
+        })
+        .await
+        .expect("settled columns declared");
     crate::board_control::kanban_card_edit(
         &w.work,
         &w.settings,

@@ -791,6 +791,24 @@ impl<'a> Person<'a> {
         self.set_links(key, hylla_work::ItemLinks::none()).await;
     }
 
+    /// A links-only edit naming the links that go by key: the one way a link to a card whose
+    /// work is still open goes, since an edit resending the links refuses to drop it.
+    async fn remove_links(&self, key: &str, keys: &[&str]) {
+        let card = self.card(key).await;
+        self.board
+            .patch(
+                &card,
+                &Self::me(),
+                hylla_work::CardPatch {
+                    links_remove: keys.iter().map(|k| (*k).to_owned()).collect(),
+                    ..Default::default()
+                },
+                &self.limits,
+            )
+            .await
+            .expect("the person removes the links");
+    }
+
     async fn link_then_cut_a_file(&self, rig: &Rig, key: &str) {
         let _project = self.link_a_file(rig, key).await;
         self.cut_the_links(key).await;
@@ -2152,7 +2170,8 @@ async fn private_era_card_link_and_its_cut_both_say_the_links_changed() {
     let target = private_card_and_target(&person, "linking").await;
     person.link_a_card(&rig, "linking", &target).await;
     let linked = lines_of(&rig, "linking", links_edit).await;
-    person.cut_the_links("linking").await;
+    // `linked-to` is still open, so its link goes only by name.
+    person.remove_links("linking", &["c"]).await;
     let cut = new_links_line(&rig, "linking", &linked).await;
     person.move_to("linking", "ready").await;
     let [link] = linked.as_slice() else {
@@ -3311,7 +3330,7 @@ const LINE_ROUTES: [&str; 6] = [
 ];
 
 /// The other board tools. None of their output types holds a thread line.
-const NO_LINE_ROUTES: [&str; 23] = [
+const NO_LINE_ROUTES: [&str; 25] = [
     "hylla_board_batch",
     "hylla_board_column_change",
     "hylla_board_columns",
@@ -3329,6 +3348,8 @@ const NO_LINE_ROUTES: [&str; 23] = [
     "hylla_card_edit",
     "hylla_card_move",
     "hylla_card_outcome",
+    "hylla_card_outline",
+    "hylla_card_patch",
     "hylla_card_pin",
     "hylla_card_reparent",
     "hylla_card_style",
@@ -5369,12 +5390,36 @@ async fn write_route_every_listed_route_refuses_without_a_private_mark() {
             orch.run_card_edit(CardEditParams {
                 card_key: private_key(),
                 author: author(),
-                version: Some(version),
+                version: Some(version.clone()),
                 title: Some("Read it".into()),
                 body: None,
                 links: None,
                 to: None,
                 editors: None,
+            })
+            .await,
+        ),
+    ));
+    replies.push((
+        "hylla_card_outline",
+        said(
+            orch.run_card_outline(CardOutlineParams {
+                card_key: private_key(),
+            })
+            .await,
+        ),
+    ));
+    replies.push((
+        "hylla_card_patch",
+        said(
+            orch.run_card_patch(CardPatchParams {
+                card_key: private_key(),
+                author: author(),
+                version,
+                title: Some("Read it".into()),
+                ops: Vec::new(),
+                links_add: Vec::new(),
+                links_remove: Vec::new(),
             })
             .await,
         ),

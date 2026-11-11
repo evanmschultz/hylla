@@ -17,11 +17,14 @@
 //!   touching edge in the same atomic `ChangeSet` so none is left orphaned.
 //! - [`wal_home`] — one process's own locked write-ahead-log directory under
 //!   a root many processes share, so recovery replays only dead writers' logs.
+//! - [`text_units`] — the edit blocks of Markdown text held in memory, with the
+//!   same kinds, spans and region hashes a Markdown file's edits anchor by.
 
 pub mod coordinator;
 pub mod reingest;
 pub mod rename;
 pub mod resolve;
+pub mod text_units;
 pub mod wal_home;
 
 pub use coordinator::{AppliedEdit, Coordinator, CoordinatorError, Recovery};

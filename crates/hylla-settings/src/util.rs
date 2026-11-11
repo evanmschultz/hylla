@@ -46,7 +46,8 @@ pub struct Listing<T> {
 /// `limit + 1` and reporting truncation (explicit limit).
 ///
 /// `base_sql` MUST end after its `ORDER BY`; this appends the `LIMIT` clause.
-/// `row_to` reconstructs one domain value per row.
+/// It must only read: it runs on the handle's query-only reader, which
+/// refuses a write. `row_to` reconstructs one domain value per row.
 ///
 /// The statement rides the shared write budget
 /// ([`query_rows_with_lock_retry`]): every list surface in this crate races
@@ -123,7 +124,7 @@ where
             let mut bound = params;
             bound.push(Value::Integer(probe as i64));
             let rows =
-                query_rows_with_lock_retry(|| conn.query(&sql, bound.clone()), on_retry).await?;
+                query_rows_with_lock_retry(|| conn.read(&sql, bound.clone()), on_retry).await?;
             // The page is sized by the rows read, never by `limit`: a
             // caller-supplied `usize::MAX` must not become an allocation.
             let truncated = rows.len() > n;
@@ -135,9 +136,8 @@ where
         }
         // No limit: every row the statement produced; truncation is impossible.
         None => {
-            let rows =
-                query_rows_with_lock_retry(|| conn.query(base_sql, params.clone()), on_retry)
-                    .await?;
+            let rows = query_rows_with_lock_retry(|| conn.read(base_sql, params.clone()), on_retry)
+                .await?;
             Ok(Listing {
                 items: rows.map(|row| row_to(&row)).collect::<Result<_, _>>()?,
                 truncated: false,

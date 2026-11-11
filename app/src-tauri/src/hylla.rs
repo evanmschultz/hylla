@@ -850,6 +850,8 @@ async fn seed_and_capture_donor(
     settings.seed_default_board_search().await?;
     settings.seed_default_board_catchup().await?;
     settings.seed_default_board_delivery().await?;
+    // Insert-if-absent: an edit that leaves out a link to a card is refused without it.
+    settings.seed_default_board_settled().await?;
     // Insert-if-absent: a board view refuses to keep up without it.
     settings.seed_default_board_sync().await?;
     settings.seed_default_archive_purge().await?;

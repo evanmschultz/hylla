@@ -200,7 +200,7 @@ impl SettingsDb {
     ) -> Result<Option<EventNameDecl>, SettingsError> {
         let mut rows = self
             .conn()
-            .query(
+            .read(
                 "SELECT name, scope, board_column, uuid FROM workflow_event_names WHERE name = ?1",
                 [Value::Text(name.to_string())],
             )

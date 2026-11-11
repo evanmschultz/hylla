@@ -4,6 +4,8 @@ import { createRequire } from "node:module";
 import { createConnection } from "node:net";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { BOX, openComment } from "./links-relaunch";
+import { boardDraft } from "./quit-flush";
 import { WebDriver } from "./webdriver";
 
 /**
@@ -271,6 +273,111 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
   }
 
   it("holds a socket request while the file is unsaved, refuses it on Not now, and quits once saved", async () => {
+    // Sent where the board's own composer sends a new card: its declared
+    // default recipients, never the person writing, who is refused as a
+    // recipient of their own card.
+    const board = (await wd.invoke("hylla_kanban_board")) as {
+      ok?: { columns: { name: string }[]; recipients_default?: string[] };
+    };
+    expect(board, `board read: ${JSON.stringify(board)}`).toHaveProperty("ok");
+    const to = board.ok?.recipients_default ?? [];
+    expect(to, "the board declares whom a new card goes to").not.toEqual([]);
+    expect(to, "the writer is never their own recipient").not.toContain(
+      "developer",
+    );
+    const made = await wd.invoke("hylla_card_create", {
+      request: {
+        key: `update-recovery-${randomUUID()}`,
+        title: "Update recovery refusal",
+        body: "A comment whose device copy cannot be kept.",
+        column: board.ok?.columns[0]?.name,
+        to,
+      },
+    });
+    expect(
+      made,
+      `recovery card creation: ${JSON.stringify(made)}`,
+    ).toHaveProperty("ok");
+    const host = (made as { ok: { node_id: string } }).ok.node_id;
+    await openComment(wd, host);
+    const words = `Recovery refusal ${randomUUID()}`;
+    // Only the external IPC write is refused; the production drain and UI run unchanged.
+    await wd.run(`
+      const original = window.fetch.bind(window);
+      const write = window.__TAURI_INTERNALS__.convertFileSrc("hylla_recovery_write", "ipc");
+      window.__updateRecoveryFault = { writes: 0 };
+      window.fetch = (input, options) => {
+        if (input !== write) return original(input, options);
+        window.__updateRecoveryFault.writes++;
+        return Promise.resolve(new Response(JSON.stringify("recovery disk unavailable (test fault)"), {
+          headers: { "Content-Type": "application/json", "Tauri-Response": "error" },
+        }));
+      };
+      return true;
+    `);
+    await wd.type(await wd.until("the comment box", () => wd.find(BOX)), words);
+    await wd.until("the board copy before the recovery refusal", async () =>
+      (await boardDraft(wd, host))?.text === words ? true : null,
+    );
+    await wd.until("the recovery write refused at IPC", async () =>
+      (await wd.run<number>("return window.__updateRecoveryFault.writes;")) > 0
+        ? true
+        : null,
+    );
+    const warning = async () => {
+      const said = await wd.until(
+        "the update's recovery-loss alert and choices",
+        () =>
+          wd.run<string | null>(`
+          const panel = document.querySelector('[data-testid="updating-notice"]');
+          const alert = panel?.querySelector('[data-testid="update-drafts-not-saved"][role="alert"]');
+          const buttons = [...(panel?.querySelectorAll("button") ?? [])];
+          const ready = ["Continue", "Not now"].every((text) =>
+            buttons.some((button) => button.textContent.trim() === text && !button.disabled));
+          return alert && ready ? alert.textContent : null;
+        `),
+      );
+      expect(said).toContain(
+        `This device's draft (comment/${encodeURIComponent(host)})`,
+      );
+      expect(said).toContain("recovery disk unavailable (test fault)");
+      expect(said).toContain("These words may be lost if you continue");
+      await shot("update-recovery-not-saved");
+    };
+    const recovery = askToUpdate();
+    await warning();
+    await wd.until("the recovery request held natively", async () =>
+      recovery.waiting.length > 0 ? true : null,
+    );
+    await wd.run(`
+      [...document.querySelectorAll('[data-testid="updating-notice"] button')]
+        .find((button) => button.textContent.trim() === "Not now").click();
+      return true;
+    `);
+    expect(
+      await within(
+        "the recovery refusal after Not now",
+        REPLY_MS,
+        recovery.reply,
+      ),
+    ).toMatchObject({ ok: false });
+    await wd.until("the recovery warning dismissed", async () =>
+      (await wd.find('[data-testid="updating-notice"]')) === null ? true : null,
+    );
+    expect(
+      await wd.run<string>(
+        "return document.querySelector(arguments[0]).value;",
+        BOX,
+      ),
+    ).toBe(words);
+    expect(outcomes()).toEqual(["accepted", "waiting", "declined"]);
+
+    await wd.press("");
+    await wd.until("the card detail closed before editing a file", async () =>
+      (await wd.find('[data-testid="kanban-card-detail"]')) === null
+        ? true
+        : null,
+    );
     const TREE_ROW = (p: string) => `[role="tree"] [data-fs-path="${p}"]`;
     await wd.click(
       await wd.until(
@@ -332,7 +439,14 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
     // With auto save off, the change is still there, unsaved, to save.
     await editorHas("edited");
     expect(readFileSync(file, "utf8")).toBe("first line\n");
-    expect(outcomes()).toEqual(["accepted", "waiting", "declined"]);
+    expect(outcomes()).toEqual([
+      "accepted",
+      "waiting",
+      "declined",
+      "accepted",
+      "waiting",
+      "declined",
+    ]);
 
     // Changed again and asked again, then saved: the asker is answered yes,
     // and the app quits.
@@ -349,8 +463,15 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
       chars: "s",
       key_code: 1,
     });
+    await warning();
+    await shot("update-recovery-before-continue");
+    await wd.run(`
+      [...document.querySelectorAll('[data-testid="updating-notice"] button')]
+        .find((button) => button.textContent.trim() === "Continue").click();
+      return true;
+    `);
     const answer = await within(
-      "the yes after the file was saved",
+      "the yes after Continue accepted the recovery loss",
       REPLY_MS,
       second.reply,
     );
@@ -363,6 +484,6 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
       await new Promise((r) => setTimeout(r, 200));
     }
     expect(alive(pid)).toBe(false);
-    expect(outcomes().slice(3)).toEqual(["accepted", "waiting", "quitting"]);
+    expect(outcomes().slice(6)).toEqual(["accepted", "waiting", "quitting"]);
   }, 180_000);
 });

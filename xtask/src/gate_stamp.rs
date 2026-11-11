@@ -256,6 +256,19 @@ pub fn record_scoped(
     Ok(Some(stamp.path))
 }
 
+fn version_probe(root: &Path, program: &str, args: &[&str]) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command.args(args);
+    // pnpm resolves its self-managed version where the frontend commands run.
+    // Probing at the repo root can create a new package-manager lockfile.
+    if program == "pnpm" {
+        command.current_dir(root.join("app"));
+    } else {
+        command.current_dir(root);
+    }
+    command
+}
+
 /// Actual executables matter: tracked pins alone do not identify what ran.
 pub(crate) fn recipe_producer(root: &Path) -> Result<serde_json::Value> {
     let identity = completion_identity(root)?;
@@ -267,9 +280,7 @@ pub(crate) fn recipe_producer(root: &Path) -> Result<serde_json::Value> {
         ("pnpm", vec!["--version"]),
         ("python3", vec!["--version"]),
     ] {
-        let output = std::process::Command::new(program)
-            .args(args)
-            .current_dir(root)
+        let output = version_probe(root, program, &args)
             .output()
             .with_context(|| format!("gate-stamp: probing actual {program}"))?;
         let version = String::from_utf8(output.stdout)?;
@@ -373,6 +384,7 @@ mod tests {
     fn repo() -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         git(d.path(), &["init", "-q", "-b", "main"]);
+        std::fs::create_dir(d.path().join("app")).unwrap();
         std::fs::write(d.path().join("a.txt"), "a\n").unwrap();
         std::fs::write(d.path().join(".gitignore"), "target/\n").unwrap();
         git(d.path(), &["add", "-A"]);
@@ -516,6 +528,15 @@ mod tests {
         doc["passes"][0]["flakes"] = serde_json::json!([1]);
         std::fs::write(&s.path, doc.to_string()).unwrap();
         assert!(load(root, &tree).is_err());
+    }
+
+    #[test]
+    fn pnpm_version_probe_uses_the_frontends_package_directory() {
+        let root = Path::new("/checkout");
+        let pnpm = version_probe(root, "pnpm", &["--version"]);
+        assert_eq!(pnpm.get_current_dir(), Some(root.join("app").as_path()));
+        let cargo = version_probe(root, "cargo", &["-V"]);
+        assert_eq!(cargo.get_current_dir(), Some(root));
     }
 
     #[test]
