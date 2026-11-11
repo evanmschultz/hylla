@@ -1724,10 +1724,12 @@ pub(crate) struct BoardView {
     pub(crate) head: WorkHead,
     /// Run node id → (escaped key, run DTO).
     pub(crate) runs: BTreeMap<NodeId, (String, KanbanRun)>,
-    pub(crate) created: BTreeMap<NodeId, WorkNodeVersion>,
+    pub(crate) created: std::sync::Arc<BTreeMap<NodeId, WorkNodeVersion>>,
+    /// Every open card, in id order, with the latest write a board shows of it.
+    pub(crate) touched: std::sync::Arc<BTreeMap<NodeId, Snapshot>>,
     /// "Your order" at the same write, with every card a decision is ahead
     /// on where its answer will put it.
-    pub(crate) order: BoardOrder,
+    pub(crate) order: std::sync::Arc<BoardOrder>,
     /// The decisions `settings.db` holds whose answers `work.db` does not yet.
     pub(crate) ahead: DecisionsAhead,
 }
@@ -1743,17 +1745,21 @@ impl BoardView {
     ) -> Result<Self, KanbanBoardError> {
         let mut view = Self::read(work).await?;
         view.ahead = DecisionsAhead::read(work, &view.head, settings).await?;
-        view.ahead.reorder(&view.head, &mut view.order)?;
+        if !view.ahead.is_empty() {
+            view.ahead
+                .reorder(&view.head, std::sync::Arc::make_mut(&mut view.order))?;
+        }
         Ok(view)
     }
 
     /// `work.db` alone, with no decision laid over it: for what is about the
-    /// stored rows, never for what a screen shows.
+    /// stored rows, never for what a screen shows. The graph's held board,
+    /// moved forward to the latest write by what changed since.
     pub(crate) async fn read(work: &WorkGraph) -> Result<Self, KanbanBoardError> {
-        let head = work.head().await?;
-        // Read after the view, so every card in it has its first version here.
-        let created = work.first_versions(WorkNodeKind::Card).await?;
-        let order = head.board_order(&created)?;
+        let board = work.board_head().await?;
+        let order = std::sync::Arc::clone(board.order());
+        let touched = std::sync::Arc::clone(board.touched());
+        let hylla_work::BoardHead { head, created, .. } = board;
         let mut runs = BTreeMap::new();
         for id in head.ids_of(WorkNodeKind::Run) {
             let key = head.key(&id)?.to_owned();
@@ -1768,6 +1774,7 @@ impl BoardView {
             head,
             runs,
             created,
+            touched,
             order,
             ahead: DecisionsAhead::default(),
         })
