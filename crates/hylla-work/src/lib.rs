@@ -55,7 +55,7 @@ pub use draft::{
     DraftVersion, draft_version,
 };
 pub use embed::{BoardEmbedder, BoardVectors};
-pub use head::{BoardOrder, CardAt, WorkHead, added_order};
+pub use head::{BoardHead, BoardOrder, CardAt, WorkHead, added_order};
 pub use link::{
     Changed, FilePlace, ItemLinks, LINK_KEY_MAX_CHARS, LineRange, Link, LinkError, LinkPin,
     LinkTarget, NewLink, NewLinkTarget, PinnedFile, PinnedRead, RevisionReason, UnknownReason,
@@ -2909,6 +2909,10 @@ pub struct WorkGraph {
     // One corrupt generation must not make every channel tick scan receipt history.
     receipt_projection_failure: Arc<tokio::sync::Mutex<Option<ReceiptProjectionFailure>>>,
     addressed_projection_failure: Arc<tokio::sync::Mutex<Option<ReceiptProjectionFailure>>>,
+    /// The board [`board_head`](Self::board_head) last built, moved forward
+    /// on each call. Its lock also keeps two readers from reading the same
+    /// change twice.
+    board: tokio::sync::Mutex<Option<BoardHead>>,
 }
 
 impl WorkGraph {
@@ -3145,6 +3149,7 @@ impl WorkGraph {
             file: Some(storage),
             receipt_projection_failure: Arc::clone(&self.receipt_projection_failure),
             addressed_projection_failure: Arc::clone(&self.addressed_projection_failure),
+            board: tokio::sync::Mutex::new(None),
         })
     }
 
@@ -3211,6 +3216,7 @@ impl WorkGraph {
             file: None,
             receipt_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
             addressed_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
+            board: tokio::sync::Mutex::new(None),
         };
         match graph.refresh_receipt_projection().await {
             Ok(_) | Err(WorkError::Storage(StorageError::WorkReceiptProjectionUnsupported)) => {}
