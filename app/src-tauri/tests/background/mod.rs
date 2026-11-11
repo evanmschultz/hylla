@@ -71,6 +71,33 @@ pub struct Reaped {
     /// The claim on the id ([`claim`]), let go only after the drop has ended
     /// the app: fields drop after [`Drop::drop`] runs.
     claim: Option<Claim>,
+    /// The daemon pids the earlier launches of this id that handed it to
+    /// this one ([`Reaped::hand_over`]) logged: their log is gone once this
+    /// launch starts, and a daemon one of them started may still serve this
+    /// launch's terminals.
+    handed_daemons: Vec<u32>,
+}
+
+/// A launch's id, still claimed, handed to the next launch of the same id
+/// ([`launch_held`]), with what that launch must end or remove for it.
+pub struct HeldId {
+    id: String,
+    home: PathBuf,
+    made_home: Option<PathBuf>,
+    claim: Claim,
+    daemons: Vec<u32>,
+}
+
+impl HeldId {
+    /// The bundle id the next launch runs as.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The HOME the earlier launch's app was given.
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
 }
 
 impl Reaped {
@@ -85,6 +112,43 @@ impl Reaped {
     pub fn abandon(mut self) {
         drop(self.claim.take());
         std::mem::forget(self);
+    }
+
+    /// Gives this launch's id, still claimed, to the next launch of it, once
+    /// its app has quit by itself. Nothing macOS keeps under the id is
+    /// removed, the web view's store among it, so the next launch sees what
+    /// this one's page stored. The claim never lapses between the two: a run
+    /// of the same test in another lane that took it would replace the shared
+    /// wrapper and, at its end, reap what runs from it.
+    pub fn hand_over(mut self) -> HeldId {
+        let (_, id) = self
+            .wrapper
+            .clone()
+            .expect("only a background launch has an id to hand over");
+        let claim = self
+            .claim
+            .take()
+            .expect("a background launch holds its id until it ends");
+        if let Some(parker) = self.parker.take() {
+            parker.end();
+        }
+        if let Some(mut waiter) = self.waiter.take() {
+            // It ends by itself once the app has; a kill that fails means it
+            // already did.
+            let _ = waiter.kill();
+            let _ = waiter.wait();
+        }
+        let mut daemons = std::mem::take(&mut self.handed_daemons);
+        daemons.extend(logged_daemon_pids(&self.output()));
+        let held = HeldId {
+            id,
+            home: self.home.clone(),
+            made_home: self.made_home.take(),
+            claim,
+            daemons,
+        };
+        std::mem::forget(self);
+        held
     }
 
     /// Lets go of the claim on this launch's id once its app has ended, so
@@ -407,31 +471,41 @@ impl Drop for Reaped {
         }
         if let Some((wrapper, id)) = &self.wrapper {
             // The app's terminal-session daemon outlives the app by design.
-            // This launch's daemons are found whatever their name: by the
-            // wrapper's path, and by the pids the app logged starting, each
+            // Only this launch's own daemons are ended: those its app (or an
+            // earlier launch that handed it the id) logged, and the one that
+            // serves its own data dir's socket. Never every process run from
+            // the wrapper: the wrapper path is shared by every lane's run of
+            // this test, so that would reach another run's daemon. Each is
             // ended only when the file it runs is inside this launch's own
-            // folders, so no other test's process and nothing of the
-            // developer's is ever reached.
+            // folders, so a pid the system gave to another process since, and
+            // nothing of the developer's, is ever reached.
             // Resolved, as `ps` names a process's file.
             let mut roots = vec![resolved(wrapper)];
             roots.extend(self.made_home.as_deref().map(resolved));
             roots.extend(self.data_dir.clone());
-            let logged: Vec<(u32, String)> = logged_daemon_pids(&self.output())
+            let mut evidence = self.handed_daemons.clone();
+            evidence.extend(logged_daemon_pids(&self.output()));
+            evidence.extend(self.data_dir.as_deref().and_then(serving_daemon));
+            evidence.sort_unstable();
+            evidence.dedup();
+            let running: Vec<(u32, String)> = evidence
                 .into_iter()
                 .filter_map(|pid| exe_of(pid).map(|exe| (pid, exe)))
                 .collect();
-            let (ours, theirs) = owned_by(&logged, &roots);
+            let (ours, theirs) = owned_by(&running, &roots);
             for (pid, exe) in theirs {
                 eprintln!(
-                    "the app logged daemon pid {pid}, which now runs {exe}, outside this \
-                     launch's folders; left running"
+                    "daemon pid {pid}, named by this launch's log or data dir, now runs {exe}, \
+                     outside this launch's folders; left running"
                 );
             }
-            let mut pids = daemon_pids(wrapper);
-            pids.extend(ours);
-            pids.sort_unstable();
-            pids.dedup();
-            for pid in pids {
+            if !ours.is_empty() {
+                eprintln!(
+                    "reaping {id}: TERM to its own daemon pids {ours:?} (from {})",
+                    wrapper.display()
+                );
+            }
+            for pid in ours {
                 signal("-TERM", pid);
             }
             // The wrapper stays, so the next launch of this id, from any lane,
@@ -580,12 +654,22 @@ pub fn owned_by(candidates: &[(u32, String)], roots: &[PathBuf]) -> (Vec<u32>, V
     (ours, theirs)
 }
 
+/// The pid of the daemon serving the terminal-session socket in `data_dir`, a
+/// folder of this launch's own, when one answers.
+fn serving_daemon(data_dir: &Path) -> Option<u32> {
+    let socket = data_dir.join(hylla_config::TERMINAL_SESSIONS_SOCKET);
+    hylla_sessions::identify(&socket, Duration::from_secs(2))
+        .ok()
+        .map(|identity| identity.pid)
+}
+
 /// The pids the app's own log says it started a terminal-session daemon as,
-/// or moved its terminals to.
+/// or moved its terminals to, or found its terminals moved to.
 pub fn logged_daemon_pids(log: &str) -> Vec<u32> {
-    const SAID: [&str; 2] = [
+    const SAID: [&str; 3] = [
         "terminal sessions: started daemon pid ",
         "to this version's terminal service, pid ",
+        "the move to this version finished in pid ",
     ];
     let mut pids = Vec::new();
     for said in SAID {
@@ -1120,11 +1204,45 @@ pub fn launch_looking(
     id: &str,
     first_look: FirstLook,
 ) -> Reaped {
+    launch_with(bin, env, log, id, first_look, None)
+}
+
+/// [`launch_as`] under the id an earlier launch handed over
+/// ([`Reaped::hand_over`]), on the claim it still holds: no other run can
+/// take the id between the two launches.
+#[cfg(target_os = "macos")]
+pub fn launch_held(
+    bin: &Path,
+    env: &[(&str, String)],
+    log: Option<&Path>,
+    held: HeldId,
+    first_look: FirstLook,
+) -> Reaped {
+    let id = held.id.clone();
+    launch_with(bin, env, log, &id, first_look, Some(held))
+}
+
+#[cfg(target_os = "macos")]
+fn launch_with(
+    bin: &Path,
+    env: &[(&str, String)],
+    log: Option<&Path>,
+    id: &str,
+    first_look: FirstLook,
+    held: Option<HeldId>,
+) -> Reaped {
     let launched = Instant::now();
     assert!(is_launch_id(id), "{id:?} is not a launch's own bundle id");
     let id = id.to_owned();
     let dir = shared_dir();
-    let claim = claim(dir, &id, CLAIM_WAIT).unwrap_or_else(|e| panic!("{e}"));
+    let (claim, handed_daemons, handed_home) = match held {
+        Some(held) => (held.claim, held.daemons, held.made_home),
+        None => (
+            claim(dir, &id, CLAIM_WAIT).unwrap_or_else(|e| panic!("{e}")),
+            Vec::new(),
+            None,
+        ),
+    };
     end_leftover(dir, &id);
     let canon = std::fs::canonicalize(bin).unwrap_or_else(|e| panic!("{}: {e}", bin.display()));
     let wrapper = wrap_in(&canon, dir, &id);
@@ -1190,7 +1308,9 @@ pub fn launch_looking(
         child: None,
         wrapper: Some((wrapper, id.clone())),
         home: own.home,
-        made_home: own.made,
+        // The earlier launch's home, when it made one, is this one's to
+        // remove: the relaunch runs in it.
+        made_home: own.made.or(handed_home),
         data_dir: data_dir_in(env),
         parker: None,
         waiter: None,
@@ -1199,6 +1319,7 @@ pub fn launch_looking(
         open_log: Some(open_out.clone()),
         launched,
         claim: Some(claim),
+        handed_daemons,
     };
     let deadline = Instant::now() + FIRST_START;
     loop {
@@ -1431,6 +1552,7 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
         open_log: None,
         launched,
         claim: None,
+        handed_daemons: Vec::new(),
     }
 }
 
