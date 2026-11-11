@@ -192,6 +192,52 @@ export function coveredFoot(area: HTMLElement): number {
 }
 
 /**
+ * The scroller laid out just before `area`, as the card's thread is before
+ * its pinned area, or `null`. A parent drawn as `contents`, as the fieldset
+ * that switches the area off, is looked through.
+ */
+function scrollerBefore(area: HTMLElement): HTMLElement | null {
+  let at: Element = area;
+  while (
+    at.previousElementSibling === null &&
+    at.parentElement !== null &&
+    getComputedStyle(at.parentElement).display === "contents"
+  )
+    at = at.parentElement;
+  const before = at.previousElementSibling;
+  if (!(before instanceof HTMLElement)) return null;
+  return ["auto", "scroll"].includes(getComputedStyle(before).overflowY)
+    ? before
+    : null;
+}
+
+/** A `min-height` as resolved for `el`: px, a % of its parent, or `min()`. */
+function leastHeight(el: HTMLElement): number {
+  const of = (part: string): number => {
+    const value = part.trim();
+    if (value.endsWith("%"))
+      return ((el.parentElement?.clientHeight ?? 0) * px(value)) / 100;
+    return px(value);
+  };
+  const value = getComputedStyle(el).minHeight;
+  const min = /^min\((.*)\)$/.exec(value);
+  if (min === null) return of(value);
+  return Math.min(...min[1].split(",").map(of));
+}
+
+/**
+ * How much more height a pinned `area` can take from the thread over it, px:
+ * the thread gives way down to its least. The area is as tall as what it
+ * holds, so its own height alone says nothing of the room a growing box can
+ * have: capped at it, the box could not grow.
+ */
+export function roomAbove(area: HTMLElement): number {
+  const thread = scrollerBefore(area);
+  if (thread === null) return 0;
+  return Math.max(0, thread.clientHeight - leastHeight(thread));
+}
+
+/**
  * The Send row of a pinned box is not drawn while the card leaves the box
  * too little room (`data-card-tight`, `markTightPanel`), nothing in the box
  * has focus and nothing is written in it, as in a short window with the
@@ -2563,10 +2609,11 @@ export function Composer({
           squeeze: false,
         };
         // Held controls must not cover the editor when its text grows.
-        // Everything below it counts, including notices after Send.
+        // Everything below it counts, including notices after Send. The room
+        // is what the area has and what the thread over it can still give.
         if (!onPhone && fit.held !== "none" && shown !== null) {
           fit.boxMax = pinnedBoxRoom({
-            room,
+            room: room + roomAbove(area),
             held:
               fit.held === "both"
                 ? restRoom + whoRoom
@@ -2604,6 +2651,9 @@ export function Composer({
     observer.observe(top);
     observer.observe(form);
     observer.observe(area);
+    // The thread over the area: what it can give the box changes with it.
+    const thread = scrollerBefore(area);
+    if (thread !== null) observer.observe(thread);
     // The tab bar coming back as the keyboard goes covers the area's foot.
     const bar = document.querySelector(PHONE_TAB_BAR);
     if (bar !== null) observer.observe(bar);

@@ -13,6 +13,7 @@ import {
   pinnedBoxRoom,
   revealRefusal,
   revealTyping,
+  roomAbove,
   SendRefused,
   saidLeastOf,
 } from "./Composer";
@@ -288,6 +289,44 @@ describe("the pinned editor's room without a refusal", () => {
   it("returns room as the area grows and keeps one line in a smaller area", () => {
     expect(pinnedBoxRoom({ ...parts, held: 100, room: 649 })).toBe(356);
     expect(pinnedBoxRoom({ ...parts, held: 50, room: 200 })).toBe(44);
+  });
+});
+
+describe("the room a pinned area can take from the thread over it", () => {
+  // The card's shape: a panel holding the thread, then a `contents` fieldset
+  // holding the pinned area. jsdom lays nothing out, so heights are given.
+  const card = (threadLeast: string, overflow = "auto") => {
+    const panel = document.createElement("div");
+    const thread = document.createElement("div");
+    const fieldset = document.createElement("fieldset");
+    const area = document.createElement("div");
+    thread.style.minHeight = threadLeast;
+    thread.style.overflowY = overflow;
+    fieldset.style.display = "contents";
+    fieldset.append(area);
+    panel.append(thread, fieldset);
+    document.body.append(panel);
+    Object.defineProperty(panel, "clientHeight", { value: 800 });
+    Object.defineProperty(thread, "clientHeight", { value: 552 });
+    return area;
+  };
+  afterEach(() => document.body.replaceChildren());
+
+  it.each([
+    ["min(96px, 25%)", 552 - 96],
+    ["min(96px, 10%)", 552 - 80],
+    ["25%", 552 - 200],
+    ["0px", 552],
+  ])("with the thread's least at %s, gives the rest of the thread", (least, room) => {
+    expect(roomAbove(card(least))).toBe(room);
+  });
+
+  it("gives nothing from a thread already at its least, or from no scroller", () => {
+    expect(roomAbove(card("600px"))).toBe(0);
+    expect(roomAbove(card("0px", "visible"))).toBe(0);
+    const alone = document.createElement("div");
+    document.body.append(alone);
+    expect(roomAbove(alone)).toBe(0);
   });
 });
 
