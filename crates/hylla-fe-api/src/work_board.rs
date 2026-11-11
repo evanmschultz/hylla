@@ -2416,10 +2416,10 @@ impl CardChangeError {
             other @ (B::NotApproved { .. } | B::ApprovalUsed { .. }) => {
                 Self::NotApproved(Box::new(other))
             }
-            other
-            @ (B::NoRecipients { .. } | B::NotTheAuthor { .. } | B::EditorsRefused { .. }) => {
-                Self::NotAllowed(Box::new(other))
-            }
+            other @ (B::NoRecipients { .. }
+            | B::NotTheAuthor { .. }
+            | B::EditorsRefused { .. }
+            | B::LinkDropOpen { .. }) => Self::NotAllowed(Box::new(other)),
         }
     }
 }

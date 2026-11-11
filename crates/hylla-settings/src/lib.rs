@@ -44,6 +44,7 @@ mod board_recipients;
 mod board_search;
 pub use board_embedding::{BoardEmbeddingIdentity, BoardEmbeddingPublicationError};
 mod board_sessions;
+mod board_settled;
 mod board_sync;
 mod change_set;
 mod command;
@@ -128,6 +129,7 @@ pub use board_queue::{
 pub use board_recipients::{BOARD_RECIPIENTS_KEY, BoardRecipients, shipped_board_recipients};
 pub use board_search::{BOARD_SEARCH_KEY, BoardSearchSettings, shipped_board_search};
 pub use board_sessions::{BOARD_SESSIONS_KEY, BoardSessions, shipped_board_sessions};
+pub use board_settled::{BOARD_SETTLED_KEY, BoardSettled, shipped_board_settled};
 pub use board_sync::{BOARD_SYNC_KEY, BoardSync, shipped_board_sync};
 pub use change_set::{
     DecidedRequest, RowChange, ScratchCopy, SettingsChangeSet, SettingsDecision, ShownChange,

@@ -32,7 +32,7 @@ const CHANNEL_METHOD: &str = "notifications/claude/channel";
 const LAGOM_REFUSAL: i64 = -32001;
 
 /// Every tool the shipped `builder` ceiling keeps.
-const BUILDER: [&str; 18] = [
+const BUILDER: [&str; 19] = [
     "hylla_assignment_report",
     "hylla_board_available",
     "hylla_board_columns",
@@ -51,6 +51,7 @@ const BUILDER: [&str; 18] = [
     "hylla_card_get",
     "hylla_card_history",
     "hylla_card_move",
+    "hylla_card_outline",
 ];
 
 /// A data root with one corpus node, one card, the channel's cadence row and an embedding
