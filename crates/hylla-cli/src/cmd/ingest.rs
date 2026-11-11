@@ -1461,9 +1461,18 @@ mod tests {
         );
     }
 
+    /// A one-file repo in a language no server reads. The tests using it are
+    /// about what an ingest records (bands, release rows, the DOI bind, the
+    /// data root), not about any language, and a Rust crate would start a
+    /// cold rust-analyzer for each ingest: seconds alone, and far more on a
+    /// loaded machine. The Rust smoke test above keeps that path covered.
     fn tiny_repo() -> (tempfile::TempDir, camino::Utf8PathBuf) {
         let repo_dir = tempfile::tempdir().unwrap();
-        hylla_test_support::fixtures::write_rust_crate(repo_dir.path(), "pub fn f() {}\n");
+        std::fs::write(
+            repo_dir.path().join("NOTES.md"),
+            "# Notes\n\nOne paragraph to ingest.\n",
+        )
+        .unwrap();
         let repo = camino::Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).unwrap();
         (repo_dir, repo)
     }
@@ -2226,7 +2235,7 @@ mod tests {
         let (_config_dir, config_path) =
             write_file_db_config(&data_dir.path().join("db.sqlite3"), embed_declaration()).await;
 
-        // A tiny Rust repo produces NO `doc.Doc` root, so the post-commit
+        // A one-Markdown-file repo produces NO `doc.Doc` root, so the post-commit
         // `--doi` bind fails NoDocRoot — but the structural ingest already
         // committed and must survive.
         let report = run(
