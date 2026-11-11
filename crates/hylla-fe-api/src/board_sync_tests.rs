@@ -547,8 +547,10 @@ async fn a_write_landing_during_the_read_arrives_on_the_next_ask() {
     work.create_card(new_card("early"), &cols).await.unwrap();
     let mut reader = Reader::default();
     sync(&mut reader, &work, &settings).await;
+    // A write before the ask, so the ask moves the held board forward.
+    work.create_card(new_card("before"), &cols).await.unwrap();
 
-    // Landed between the node read and the edge read of the next ask, by a
+    // Landed between the node reads and the edge reads of that move, by a
     // second handle on the same file, as another process would.
     let writer = work_on_disk(dir.path()).await;
     spy.before_next_edges(Box::pin(async move {
@@ -558,8 +560,13 @@ async fn a_write_landing_during_the_read_arrives_on_the_next_ask() {
     let during = kanban_board_since(&work, &settings, None, &reader.ask())
         .await
         .expect("changes");
-    assert!(
-        during.free_cards.is_empty(),
+    assert_eq!(
+        during
+            .free_cards
+            .iter()
+            .map(|c| c.title.as_str())
+            .collect::<Vec<_>>(),
+        ["before"],
         "{:?}",
         ids(&during.free_cards)
     );
