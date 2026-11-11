@@ -29,6 +29,25 @@ use crate::embedding::{ContentEmbeddingRuntime, EmbeddingUnits};
 /// at a commit.
 pub mod git_repo;
 
+/// Explicit gitless declaration for fixture ingests without a release.
+#[must_use]
+pub fn gitless_position_request() -> hylla_storage::IngestPositionRequest {
+    hylla_storage::IngestPositionRequest {
+        scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+        release: None,
+        git: hylla_storage::IngestGit::Gitless,
+    }
+}
+
+/// The first full ingest of a fresh, gitless fixture scope.
+#[must_use]
+pub fn first_gitless_position() -> hylla_model::IngestPosition {
+    hylla_storage::IngestProducerState::FreshScope
+        .resolve(&gitless_position_request())
+        .expect("valid fixture declaration")
+        .position
+}
+
 /// How many times this thread has tried to open a git repository through
 /// this crate, so a test can show that a refusal read nothing. Per thread, so
 /// tests running side by side never see each other's opens.
@@ -465,10 +484,12 @@ mod tests {
             .with_language_servers(serverless_languages())
             .with_content_embedding(content_embedding_runtime())
             .with_embedding_units(shipped_embedding_units())
+            .with_position_request(gitless_position_request())
             .ingest(
                 &repo,
                 artifact.clone(),
                 Snapshot::committed(1).expect("committed snapshot"),
+                first_gitless_position(),
             )
             .await
             .expect("ingest through the shared runtime succeeds");

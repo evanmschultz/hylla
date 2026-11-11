@@ -129,53 +129,6 @@ pub async fn resolve_position(
     Ok((snapshot, provenance.position))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn missing_scheme_and_malformed_release_refuse_before_git_reads() {
-        let root = Utf8Path::new("/not-an-ingest-fixture");
-        assert!(matches!(
-            position_request(root, None, Some("1.2.3")),
-            Err(PositionInputError::Scheme)
-        ));
-        assert!(matches!(
-            position_request(root, Some(ReleaseSchemeInput::ReleaseDraft), Some("01")),
-            Err(PositionInputError::ReleaseNumber)
-        ));
-        assert!(matches!(
-            position_request(root, Some(ReleaseSchemeInput::SemverBitpack), Some("")),
-            Err(PositionInputError::Semver(_))
-        ));
-    }
-
-    #[test]
-    fn equal_release_is_a_new_draft_with_an_independent_ingest_count() {
-        let request = IngestPositionRequest {
-            scheme: ReleaseAxisScheme::SemverBitpack,
-            release: Some(Version::parse_semver("1.2.3").unwrap().value()),
-            git: IngestGit::Tip {
-                hash: "fixture-tip".into(),
-                ordinal: 7,
-            },
-        };
-        let first = hylla_storage::IngestProducerState::FreshScope
-            .resolve(&request)
-            .unwrap();
-        let next = hylla_storage::IngestProducerState::Published(first.clone())
-            .resolve(&request)
-            .unwrap();
-        assert!(next.position.release.draft);
-        assert_eq!(
-            next.position.release.value,
-            first.position.release.value + 1
-        );
-        assert_eq!(next.position.git, Some(7));
-        assert_eq!(next.position.snapshot.value(), 2);
-    }
-}
-
 /// Non-ingest writes use the last published clocks without advancing the ingest count.
 pub(crate) async fn published_position<S: Storage + ?Sized>(
     storage: &S,
@@ -241,4 +194,51 @@ pub async fn publication_mapping(
             IngestGit::Tip { hash, .. } => Some(hash.clone()),
         },
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_scheme_and_malformed_release_refuse_before_git_reads() {
+        let root = Utf8Path::new("/not-an-ingest-fixture");
+        assert!(matches!(
+            position_request(root, None, Some("1.2.3")),
+            Err(PositionInputError::Scheme)
+        ));
+        assert!(matches!(
+            position_request(root, Some(ReleaseSchemeInput::ReleaseDraft), Some("01")),
+            Err(PositionInputError::ReleaseNumber)
+        ));
+        assert!(matches!(
+            position_request(root, Some(ReleaseSchemeInput::SemverBitpack), Some("")),
+            Err(PositionInputError::Semver(_))
+        ));
+    }
+
+    #[test]
+    fn equal_release_is_a_new_draft_with_an_independent_ingest_count() {
+        let request = IngestPositionRequest {
+            scheme: ReleaseAxisScheme::SemverBitpack,
+            release: Some(Version::parse_semver("1.2.3").unwrap().value()),
+            git: IngestGit::Tip {
+                hash: "fixture-tip".into(),
+                ordinal: 7,
+            },
+        };
+        let first = hylla_storage::IngestProducerState::FreshScope
+            .resolve(&request)
+            .unwrap();
+        let next = hylla_storage::IngestProducerState::Published(first.clone())
+            .resolve(&request)
+            .unwrap();
+        assert!(next.position.release.draft);
+        assert_eq!(
+            next.position.release.value,
+            first.position.release.value + 1
+        );
+        assert_eq!(next.position.git, Some(7));
+        assert_eq!(next.position.snapshot.value(), 2);
+    }
 }

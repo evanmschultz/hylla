@@ -20,6 +20,7 @@ use hylla_storage_sqlite::SqliteStorage;
 use hylla_test_support::fixture_server::{EmbeddingsReply, spawn_embeddings_server};
 use tempfile::TempDir;
 
+use super::tests::{fixture_position, fixture_request};
 use super::{IngestError, IngestPipeline};
 use crate::embedding::ContentEmbeddingRuntime;
 
@@ -159,6 +160,7 @@ async fn applied_checkpoint_retry_finalizes_without_provider_or_temporal_drift()
     .expect("validated embedding runtime");
     let (blobs, _blob_dir) = blob_store();
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_position_request(fixture_request())
         .with_language_servers(crate::testing::serverless_languages())
         .with_content_embedding(runtime)
         .with_embedding_units(crate::testing::shipped_embedding_units());
@@ -169,7 +171,7 @@ async fn applied_checkpoint_retry_finalizes_without_provider_or_temporal_drift()
     let v2 = Snapshot::committed(2).expect("v2");
 
     pipeline
-        .ingest(&utf8_root(&repo), artifact.clone(), v1)
+        .ingest(&utf8_root(&repo), artifact.clone(), v1, fixture_position(1))
         .await
         .expect("baseline ingest");
     let v1_before = temporal_view(&storage, &scope, v1).await;
@@ -178,7 +180,7 @@ async fn applied_checkpoint_retry_finalizes_without_provider_or_temporal_drift()
     write_answer(&repo, 43);
     pipeline.arm_test_stop_after_candidate_apply();
     let error = pipeline
-        .ingest(&utf8_root(&repo), artifact.clone(), v2)
+        .ingest(&utf8_root(&repo), artifact.clone(), v2, fixture_position(2))
         .await
         .expect_err("test seam must stop between candidate apply and finalize");
     assert!(matches!(error, IngestError::TestStopAfterCandidateApply));
@@ -274,7 +276,7 @@ async fn applied_checkpoint_retry_finalizes_without_provider_or_temporal_drift()
     );
 
     let report = pipeline
-        .ingest(&utf8_root(&repo), artifact.clone(), v2)
+        .ingest(&utf8_root(&repo), artifact.clone(), v2, fixture_position(2))
         .await
         .expect("retry finalizes applied checkpoint");
     assert_eq!(
@@ -304,7 +306,7 @@ async fn applied_checkpoint_retry_finalizes_without_provider_or_temporal_drift()
         .expect("finalized receipt bytes");
 
     let replay = pipeline
-        .ingest(&utf8_root(&repo), artifact.clone(), v2)
+        .ingest(&utf8_root(&repo), artifact.clone(), v2, fixture_position(2))
         .await
         .expect("finalized lost-ack replay");
     assert_eq!(replay, report);

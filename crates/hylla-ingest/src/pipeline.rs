@@ -3603,6 +3603,44 @@ mod tests {
 
     const TEST_EMBEDDING_MODEL: &str = "test/publication-effects-v1";
 
+    /// These directory fixtures declare code drafts without a release or git tip.
+    pub(super) fn fixture_request() -> hylla_storage::IngestPositionRequest {
+        hylla_storage::IngestPositionRequest {
+            scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+            release: None,
+            git: hylla_storage::IngestGit::Gitless,
+        }
+    }
+
+    fn git_request(root: &Utf8Path) -> hylla_storage::IngestPositionRequest {
+        crate::position::position_request(
+            root,
+            Some(crate::position::ReleaseSchemeInput::SemverBitpack),
+            None,
+        )
+        .expect("fixture git provenance")
+    }
+
+    fn git_position(root: &Utf8Path, ingest_ordinal: i64) -> hylla_model::IngestPosition {
+        let request = git_request(root);
+        hylla_model::IngestPosition {
+            snapshot: hylla_model::IngestCount::try_from(ingest_ordinal).unwrap(),
+            ..hylla_storage::IngestProducerState::FreshScope
+                .resolve(&request)
+                .unwrap()
+                .position
+        }
+    }
+
+    /// The caller counts full ingests, not committed bands or working edits.
+    pub(super) fn fixture_position(ingest_ordinal: i64) -> hylla_model::IngestPosition {
+        hylla_model::IngestPosition {
+            release: hylla_model::ReleasePosition::code(None, None).unwrap(),
+            git: None,
+            snapshot: hylla_model::IngestCount::try_from(ingest_ordinal).unwrap(),
+        }
+    }
+
     /// Hylla's own client against a loopback provider answering a 2-wide zero
     /// vector per input, plus a count of the requests it received.
     fn counting_embedder() -> (BoundedEmbedder, Arc<AtomicUsize>) {
@@ -3778,6 +3816,7 @@ mod tests {
         blobs: FsBlobStore,
     ) -> IngestPipeline<SqliteStorage, PdfiumDocLoader, FsBlobStore> {
         IngestPipeline::new(storage, None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages())
     }
 
@@ -3812,7 +3851,13 @@ mod tests {
         pipeline.arm_test_stop_after_candidate_apply();
 
         let stopped = pipeline
-            .ingest_with_operation_identity(&root, artifact.clone(), version, b"release-operation")
+            .ingest_with_operation_identity(
+                &root,
+                artifact.clone(),
+                version,
+                fixture_position(1),
+                b"release-operation",
+            )
             .await
             .expect_err("test seam stops after candidate apply");
         assert!(matches!(stopped, IngestError::TestStopAfterCandidateApply));
@@ -3827,7 +3872,13 @@ mod tests {
         );
 
         let finalized = pipeline
-            .ingest_with_operation_identity(&root, artifact.clone(), version, b"release-operation")
+            .ingest_with_operation_identity(
+                &root,
+                artifact.clone(),
+                version,
+                fixture_position(1),
+                b"release-operation",
+            )
             .await
             .expect("retry finalizes applied candidate");
         assert_eq!(
@@ -3840,7 +3891,13 @@ mod tests {
             IngestCheckpointState::Finalized
         );
         let replay = pipeline
-            .ingest_with_operation_identity(&root, artifact, version, b"release-operation")
+            .ingest_with_operation_identity(
+                &root,
+                artifact,
+                version,
+                fixture_position(1),
+                b"release-operation",
+            )
             .await
             .expect("finalized retry replays");
         assert_eq!(replay, finalized);
@@ -3866,11 +3923,29 @@ mod tests {
         let storage = embedding_store().await;
         let observer = storage.clone();
         let (blobs, _blob_dir) = blob_store();
-        let pipeline = embedding_pipeline(storage, blobs);
+        let request = hylla_storage::IngestPositionRequest {
+            scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+            release: Some(42),
+            git: hylla_storage::IngestGit::Tip {
+                hash: "0123456789abcdef".into(),
+                ordinal: 1,
+            },
+        };
+        let position = hylla_storage::IngestProducerState::FreshScope
+            .resolve(&request)
+            .unwrap()
+            .position;
+        let pipeline = embedding_pipeline(storage, blobs).with_position_request(request);
         pipeline.arm_test_stop_after_candidate_apply();
 
         let stopped = pipeline
-            .ingest_with_publication(&root, artifact.clone(), candidate, Some(mapping.clone()))
+            .ingest_with_publication(
+                &root,
+                artifact.clone(),
+                candidate,
+                position,
+                Some(mapping.clone()),
+            )
             .await
             .expect_err("test seam stops after candidate apply");
         assert!(matches!(stopped, IngestError::TestStopAfterCandidateApply));
@@ -3887,7 +3962,13 @@ mod tests {
         );
 
         let finalized = pipeline
-            .ingest_with_publication(&root, artifact.clone(), candidate, Some(mapping.clone()))
+            .ingest_with_publication(
+                &root,
+                artifact.clone(),
+                candidate,
+                position,
+                Some(mapping.clone()),
+            )
             .await
             .expect("exact retry finalizes retained candidate");
         let finalized_checkpoint = observer
@@ -3909,7 +3990,7 @@ mod tests {
         );
 
         let replay = pipeline
-            .ingest_with_publication(&root, artifact, candidate, Some(mapping))
+            .ingest_with_publication(&root, artifact, candidate, position, Some(mapping))
             .await
             .expect("finalized checkpoint replays");
         assert_eq!(
@@ -3955,12 +4036,19 @@ mod tests {
         .expect("validated runtime");
         let (blobs, blob_dir) = blob_store();
         let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(runtime)
             .with_embedding_units(crate::testing::shipped_embedding_units());
 
         let error = pipeline
-            .ingest_with_publication(&root, artifact.clone(), candidate, Some(mapping))
+            .ingest_with_publication(
+                &root,
+                artifact.clone(),
+                candidate,
+                fixture_position(1),
+                Some(mapping),
+            )
             .await
             .expect_err("mapping mismatch must fail at the entry boundary");
         assert!(matches!(
@@ -4045,6 +4133,7 @@ mod tests {
                 &root,
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                fixture_position(1),
                 None,
                 Some(&declaration),
             )
@@ -4076,7 +4165,7 @@ mod tests {
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
                 IngestRunOptions {
-                    position: hylla_test_support::fixtures::fixture_position(),
+                    position: fixture_position(1),
                     cancel: &cancel,
                     concurrency: 1,
                     allow_dirty: false,
@@ -4138,7 +4227,7 @@ mod tests {
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
                 IngestRunOptions {
-                    position: hylla_test_support::fixtures::fixture_position(),
+                    position: fixture_position(1),
                     cancel: &cancel,
                     concurrency: 1,
                     allow_dirty: false,
@@ -4176,7 +4265,7 @@ mod tests {
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
                 IngestRunOptions {
-                    position: hylla_test_support::fixtures::fixture_position(),
+                    position: fixture_position(1),
                     cancel: &cancel,
                     concurrency: 1,
                     allow_dirty: false,
@@ -4196,7 +4285,7 @@ mod tests {
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
                 IngestRunOptions {
-                    position: hylla_test_support::fixtures::fixture_position(),
+                    position: fixture_position(1),
                     cancel: &cancel,
                     concurrency: 8,
                     allow_dirty: false,
@@ -4238,6 +4327,7 @@ mod tests {
                 &root,
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                fixture_position(1),
                 &cancel,
             )
             .await
@@ -4277,10 +4367,16 @@ mod tests {
         let storage = store().await;
         let (blobs, _bd) = blob_store();
         let p = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages());
 
         let err = p
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect_err("dirty tree must be rejected by default");
         match &err {
@@ -4324,6 +4420,7 @@ mod tests {
         let storage = store().await;
         let (blobs, _bd) = blob_store();
         let p = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_position_request(git_request(&root))
             .with_language_servers(crate::testing::serverless_languages());
 
         let err = p
@@ -4331,6 +4428,7 @@ mod tests {
                 &root,
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                git_position(&root, 1),
                 true,
             )
             .await
@@ -4407,13 +4505,15 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/dirty-ok", "main").unwrap();
         let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
-        let p = embedding_pipeline(storage.clone(), blobs);
+        let p =
+            embedding_pipeline(storage.clone(), blobs).with_position_request(git_request(&root));
 
         let report = p
             .ingest_allow_dirty(
                 &root,
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                git_position(&root, 1),
                 true,
             )
             .await
@@ -4450,7 +4550,8 @@ mod tests {
         let scope = Scope::Artifact(artifact.clone());
         let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
-        let p = embedding_pipeline(storage.clone(), blobs);
+        let mut p =
+            embedding_pipeline(storage.clone(), blobs).with_position_request(git_request(&root));
         let open_files = |rows: Vec<Node>| -> BTreeSet<String> {
             rows.iter()
                 .filter_map(|n| n.core.locator.as_ref())
@@ -4462,6 +4563,7 @@ mod tests {
             &root,
             artifact.clone(),
             Snapshot::committed(1).unwrap(),
+            git_position(&root, 1),
             true,
         )
         .await
@@ -4473,11 +4575,13 @@ mod tests {
         );
 
         commit_next(&root, &[(".ignore", "dropped.rs\n")]);
+        p = p.with_position_request(git_request(&root));
         let report = p
             .ingest_allow_dirty(
                 &root,
                 artifact.clone(),
                 Snapshot::committed(2).unwrap(),
+                git_position(&root, 2),
                 true,
             )
             .await
@@ -4533,11 +4637,13 @@ mod tests {
         let scope = Scope::Artifact(artifact.clone());
         let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
-        let p = embedding_pipeline(storage.clone(), blobs);
+        let mut p =
+            embedding_pipeline(storage.clone(), blobs).with_position_request(git_request(&root));
         p.ingest_allow_dirty(
             &root,
             artifact.clone(),
             Snapshot::committed(1).unwrap(),
+            git_position(&root, 1),
             true,
         )
         .await
@@ -4562,10 +4668,12 @@ mod tests {
         );
 
         commit_removing(&root, &["gone.rs", "empty.md"]);
+        p = p.with_position_request(git_request(&root));
         p.ingest_allow_dirty(
             &root,
             artifact.clone(),
             Snapshot::committed(2).unwrap(),
+            git_position(&root, 2),
             true,
         )
         .await
@@ -4602,6 +4710,7 @@ mod tests {
             &utf8_root(&alpha),
             artifact.clone(),
             Snapshot::committed(1).unwrap(),
+            fixture_position(1),
         )
         .await
         .expect("alpha");
@@ -4609,6 +4718,7 @@ mod tests {
             &utf8_root(&beta),
             artifact.clone(),
             Snapshot::committed(2).unwrap(),
+            fixture_position(2),
         )
         .await
         .expect("beta");
@@ -4638,11 +4748,13 @@ mod tests {
         let scope = Scope::Artifact(artifact.clone());
         let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
-        let p = embedding_pipeline(storage.clone(), blobs);
+        let mut p =
+            embedding_pipeline(storage.clone(), blobs).with_position_request(git_request(&root));
         p.ingest_allow_dirty(
             &root,
             artifact.clone(),
             Snapshot::committed(1).unwrap(),
+            git_position(&root, 1),
             true,
         )
         .await
@@ -4654,11 +4766,13 @@ mod tests {
         );
 
         commit_next(&root, &[(".ignore", "notes.md\n")]);
+        p = p.with_position_request(git_request(&root));
         let report = p
             .ingest_allow_dirty(
                 &root,
                 artifact.clone(),
                 Snapshot::committed(2).unwrap(),
+                git_position(&root, 2),
                 true,
             )
             .await
@@ -4709,12 +4823,14 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/diverged", "main").unwrap();
         let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
-        let p = embedding_pipeline(storage.clone(), blobs);
+        let p =
+            embedding_pipeline(storage.clone(), blobs).with_position_request(git_request(&root));
 
         p.ingest_allow_dirty(
             &root,
             artifact.clone(),
             Snapshot::committed(1).unwrap(),
+            git_position(&root, 1),
             true,
         )
         .await
@@ -4803,7 +4919,8 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/same-commit", "main").unwrap();
         let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
-        let p = embedding_pipeline(storage.clone(), blobs);
+        let p =
+            embedding_pipeline(storage.clone(), blobs).with_position_request(git_request(&root));
         let one = Snapshot::committed(1).unwrap();
         let two = Snapshot::committed(2).unwrap();
 
@@ -4811,6 +4928,7 @@ mod tests {
             &root,
             artifact.clone(),
             one,
+            git_position(&root, 1),
             Some(commit_mapping(one, &head)),
         )
         .await
@@ -4822,6 +4940,7 @@ mod tests {
                 &root,
                 artifact.clone(),
                 two,
+                git_position(&root, 2),
                 Some(commit_mapping(two, &head)),
             )
             .await
@@ -4848,14 +4967,27 @@ mod tests {
 
         // Control: a commit no snapshot holds publishes, so the refusal is
         // keyed on the hash and not on "any second ingest".
+        commit_next(&root, &[("lib.rs", "fn f() -> i32 {\n    2\n}\n")]);
+        let repo = gix::open(root.as_std_path()).expect("open next commit");
+        let next = repo.head_commit().expect("next head");
+        let tree = next.tree_id().expect("next tree").detach();
+        repo.index_from_tree(tree.as_ref())
+            .expect("next index")
+            .write(gix::index::write::Options::default())
+            .expect("write next index");
+        let next_hash = next.id.to_string();
+        let p = p.with_position_request(git_request(&root));
         p.ingest_with_publication(
             &root,
             artifact.clone(),
             two,
-            Some(commit_mapping(
-                two,
-                "ffffffffffffffffffffffffffffffffffffffff",
-            )),
+            git_position(&root, 2),
+            Some(SnapshotVersion {
+                version: Some(ReleaseStamp::git_ordinal(
+                    git_position(&root, 2).git.expect("next git ordinal"),
+                )),
+                ..commit_mapping(two, &next_hash)
+            }),
         )
         .await
         .expect("a new commit publishes");
@@ -4895,7 +5027,12 @@ mod tests {
 
         // Clean first ingest at committed band 1.
         let first = p
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect("first ingest");
         assert!(first.reconcile.is_clean(), "nothing to reconcile yet");
@@ -4935,7 +5072,12 @@ mod tests {
 
         // The re-ingest a user runs without realising the session is open.
         let err = p
-            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(2).unwrap(),
+                fixture_position(2),
+            )
             .await
             .expect_err("an open edit session must REFUSE the re-ingest");
         match &err {
@@ -4990,7 +5132,7 @@ mod tests {
         let (blobs, _bd) = blob_store();
         let p = embedding_pipeline(storage.clone(), blobs);
         let one = Snapshot::committed(1).unwrap();
-        p.ingest(&root, artifact.clone(), one)
+        p.ingest(&root, artifact.clone(), one, fixture_position(1))
             .await
             .expect("first ingest");
 
@@ -5028,7 +5170,12 @@ mod tests {
         );
 
         let err = p
-            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(2).unwrap(),
+                fixture_position(2),
+            )
             .await
             .expect_err("an edit landing mid-ingest must refuse the ingest");
         assert!(p.test_injection_fired(), "the edit was injected");
@@ -5107,7 +5254,12 @@ mod tests {
         let pl = embedding_pipeline(storage, blobs);
 
         let first = pl
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect("first ingest");
         // The lockfile graph + surface nodes landed on the first pass.
@@ -5118,7 +5270,12 @@ mod tests {
         // Unchanged surfaces at the next band are left open: nothing closes,
         // nothing is written.
         let unchanged = pl
-            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(2).unwrap(),
+                fixture_position(2),
+            )
             .await
             .expect("an unchanged re-ingest");
         assert_eq!(
@@ -5138,7 +5295,12 @@ mod tests {
         std::fs::write(p.join(".github/workflows/ci.yml"), "name: ci2\n").expect("ci.yml");
         std::fs::write(p.join("Dockerfile"), "FROM scratch\nUSER 1\n").expect("Dockerfile");
         let second = pl
-            .ingest(&root, artifact.clone(), Snapshot::committed(3).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(3).unwrap(),
+                fixture_position(3),
+            )
             .await
             .expect("re-ingest must not DuplicateNodeId on surface/deps nodes");
         assert_eq!(second.lockfile_dependencies.len(), 1);
@@ -5181,7 +5343,12 @@ mod tests {
         let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
         let report = embedding_pipeline(storage, blobs)
-            .ingest(&root, artifact, Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact,
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect("ingest");
 
@@ -5251,7 +5418,12 @@ mod tests {
         let (blobs, _bd) = blob_store();
         let report = embedding_pipeline(storage, blobs)
             .with_skip_list(declared.clone())
-            .ingest(&root, artifact, Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact,
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect("ingest");
 
@@ -5298,7 +5470,12 @@ mod tests {
             )
             .with_call_ignore(CallIgnore::new(&["go.mod"]).expect("pattern"));
         let report = pl
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect("ingest a tree whose language declares no server");
 
@@ -5437,10 +5614,16 @@ mod tests {
         let storage = store().await;
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages());
 
         let error = pl
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect_err("eligible content without a declaration must be rejected");
         assert!(
@@ -5480,10 +5663,16 @@ mod tests {
         let storage = vector_store(dimension).await;
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages());
 
         let report = pl
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect("a candidate with nothing embeddable stays publishable");
         // Two nodes: the file node, plus the artifact node every ingest mints
@@ -5545,7 +5734,12 @@ mod tests {
         let pl = pipeline(storage.clone(), blobs).with_structural_only();
 
         let report = pl
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect("a declared structural-only ingest publishes eligible content");
         assert!(report.embedding.is_vectorless(), "{report:?}");
@@ -5590,7 +5784,12 @@ mod tests {
         assert!(hits.is_empty(), "structural-only wrote a vector: {hits:?}");
 
         let again = pl
-            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(2).unwrap(),
+                fixture_position(2),
+            )
             .await
             .expect("structural-only over its own graph is allowed");
         assert!(again.structural_only.is_some(), "{again:?}");
@@ -5613,7 +5812,12 @@ mod tests {
         let (blobs, _bd) = blob_store();
         let error = embedding_pipeline(storage.clone(), blobs)
             .with_structural_only()
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect_err("both declarations must refuse");
         assert!(
@@ -5638,7 +5842,12 @@ mod tests {
         let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
         embedding_pipeline(storage.clone(), blobs)
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect("embedded ingest");
         let before = open_labels(&storage, &artifact).await;
@@ -5647,7 +5856,12 @@ mod tests {
         let (blobs, _bd2) = blob_store();
         let error = pipeline(storage.clone(), blobs)
             .with_structural_only()
-            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(2).unwrap(),
+                fixture_position(2),
+            )
             .await
             .expect_err("structural-only must not replace an embedded graph");
         assert!(
@@ -5674,7 +5888,12 @@ mod tests {
         let (blobs, _bd) = blob_store();
         pipeline(storage.clone(), blobs)
             .with_structural_only()
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect("structural-only ingest");
         // Precondition: there are labels to clear.
@@ -5693,7 +5912,12 @@ mod tests {
 
         let (blobs, _bd2) = blob_store();
         let report = embedding_pipeline(storage.clone(), blobs)
-            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(2).unwrap(),
+                fixture_position(2),
+            )
             .await
             .expect("embedding ingest over a structural graph");
         assert_eq!(report.structural_only, None, "{report:?}");
@@ -5755,10 +5979,16 @@ mod tests {
         .expect("validated runtime");
         let (declared_blobs, _db) = blob_store();
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, declared_blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(runtime)
             .with_embedding_units(crate::testing::shipped_embedding_units())
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect("declared ingest publishes");
         let committed_before = all_committed_rows(&storage, &scope).await.len();
@@ -5800,8 +6030,14 @@ mod tests {
 
         let (blobs, _bd) = blob_store();
         let error = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages())
-            .ingest(&root, artifact, Snapshot::committed(2).unwrap())
+            .ingest(
+                &root,
+                artifact,
+                Snapshot::committed(2).unwrap(),
+                fixture_position(2),
+            )
             .await
             .expect_err("a re-ingest over an open edit session must be rejected");
         assert!(
@@ -5994,6 +6230,7 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/no-workspace", "main").unwrap();
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
                 server("sleep", &["3600"])
@@ -6001,7 +6238,12 @@ mod tests {
                     .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
             );
         let error = pl
-            .ingest(&root, artifact, Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact,
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect_err("undeclared workspace root refuses");
         assert!(
@@ -6027,6 +6269,7 @@ mod tests {
         let storage = store().await;
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
                 server("sleep", &["3600"])
@@ -6037,7 +6280,12 @@ mod tests {
 
         let started = std::time::Instant::now();
         let error = pl
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect_err("a never-ready server refuses the ingest");
         // `sleep` answers neither `initialize` nor `shutdown`, so an orderly
@@ -6114,6 +6362,7 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/no-policy", "main").unwrap();
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
                 server("sleep", &["3600"])
@@ -6121,7 +6370,12 @@ mod tests {
                     .with_session_bounds(session_bounds(std::time::Duration::from_millis(60))),
             );
         let error = pl
-            .ingest(&root, artifact, Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact,
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect_err("undeclared policy refuses");
         assert!(
@@ -6160,6 +6414,7 @@ mod tests {
         for attempt in 1..=2 {
             let (blobs, _bd) = blob_store();
             let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+                .with_position_request(git_request(&root))
                 .with_language_servers(crate::testing::serverless_languages())
                 .with_language_servers(declared.clone())
                 .with_session_pool(pool.clone());
@@ -6169,6 +6424,7 @@ mod tests {
                     &root,
                     artifact.clone(),
                     Snapshot::committed(1).unwrap(),
+                    git_position(&root, 1),
                     true,
                 )
                 .await
@@ -6209,10 +6465,16 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/no-bounds", "main").unwrap();
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(server("sleep", &["3600"]));
         let error = pl
-            .ingest(&root, artifact, Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact,
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect_err("undeclared bounds refuse");
         assert!(
@@ -6239,6 +6501,7 @@ mod tests {
         let (blobs, _bd) = blob_store();
         let markers = vec!["Cargo.toml".to_owned(), "rust-project.json".to_owned()];
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
                 server("sleep", &["3600"])
@@ -6248,7 +6511,12 @@ mod tests {
             );
         let started = std::time::Instant::now();
         let error = pl
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect_err("a file outside every project refuses");
         assert!(
@@ -6313,6 +6581,7 @@ mod tests {
         let (blobs, _bd) = blob_store();
         let markers = vec!["Cargo.toml".to_owned()];
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(
                 server("sleep", &["3600"])
                     .with_root_markers([("rust".to_owned(), markers)])
@@ -6320,7 +6589,12 @@ mod tests {
                     .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
             );
         let error = pl
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect_err("three refusals");
         let IngestError::Refused(refused) = &error else {
@@ -6361,6 +6635,7 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/closed-on-error", "main").unwrap();
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
                 rust_analyzer()
@@ -6369,7 +6644,12 @@ mod tests {
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
             );
         let error = pl
-            .ingest(&root, artifact, Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact,
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect_err("vectorless eligible content refuses after sessions open");
         assert!(
@@ -6447,6 +6727,7 @@ mod tests {
         let mut bounds = session_bounds(std::time::Duration::from_secs(60));
         bounds.ready_deadline = ready_deadline;
         let outcome = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
@@ -6456,7 +6737,12 @@ mod tests {
                     .with_session_bounds(bounds)
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
             )
-            .ingest(root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await;
         (storage, outcome)
     }
@@ -6477,6 +6763,7 @@ mod tests {
             };
             let pipeline =
                 IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+                    .with_position_request(fixture_request())
                     .with_content_embedding(crate::testing::content_embedding_runtime())
                     .with_embedding_units(crate::testing::shipped_embedding_units())
                     .with_language_servers(
@@ -6495,7 +6782,7 @@ mod tests {
                     artifact.clone(),
                     Snapshot::committed(1).unwrap(),
                     IngestRunOptions {
-                        position: hylla_test_support::fixtures::fixture_position(),
+                        position: fixture_position(1),
                         cancel: &cancel,
                         concurrency: 1,
                         allow_dirty: false,
@@ -6964,13 +7251,14 @@ while True:
             .in_workspace_root(workspace)
             .with_session_bounds(bounds)
             .with_session_pool_policy(warm(std::time::Duration::from_secs(60)));
-        let ingest = |snapshot: i64| {
+        let ingest = |snapshot: i64, ingest_ordinal: i64| {
             let (storage, pool, declared) = (storage.clone(), pool.clone(), declared.clone());
             let root = root.clone();
             let artifact = artifact.clone();
             async move {
                 let (blobs, _bd) = blob_store();
                 IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs)
+                    .with_position_request(git_request(&root))
                     .with_language_servers(crate::testing::serverless_languages())
                     .with_content_embedding(crate::testing::content_embedding_runtime())
                     .with_embedding_units(crate::testing::shipped_embedding_units())
@@ -6981,13 +7269,14 @@ while True:
                         &root,
                         artifact,
                         Snapshot::committed(snapshot).unwrap(),
+                        git_position(&root, ingest_ordinal),
                         true,
                     )
                     .await
                     .expect("ingest with rust-analyzer");
             }
         };
-        ingest(1).await;
+        ingest(1, 1).await;
         assert_eq!(
             call_edges(&storage, &artifact).await,
             [("caller".to_owned(), "target".to_owned())]
@@ -7000,7 +7289,7 @@ while True:
                 "pub fn added() -> i32 {\n    0\n}\n\npub fn target() -> i32 {\n    1\n}\n",
             )],
         );
-        ingest(2).await;
+        ingest(2, 2).await;
         assert_eq!(
             pool.spawned().len(),
             1,
@@ -7122,6 +7411,7 @@ while True:
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
         let outcome = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
@@ -7131,7 +7421,12 @@ while True:
                     .with_session_bounds(bounds)
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
             )
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await;
         (storage, outcome)
     }
@@ -7573,13 +7868,20 @@ while True:
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
         let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs)
+            .with_position_request(fixture_request())
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(declared)
             .with_session_pool(pool.clone());
         let artifact = ArtifactRef::new("fixture/warm-missing", "main").expect("artifact");
         let result = pipeline
-            .ingest_allow_dirty(&root, artifact, Snapshot::committed(1).unwrap(), true)
+            .ingest_allow_dirty(
+                &root,
+                artifact,
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+                true,
+            )
             .await;
         let error = result.expect_err("server refuses");
         assert_eq!(error.missing_server_executable().is_some(), missing);
@@ -7914,6 +8216,7 @@ while True:
         let mut bounds = session_bounds(std::time::Duration::from_secs(60));
         bounds.ready_deadline = std::time::Duration::from_secs(120);
         let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
@@ -7923,13 +8226,18 @@ while True:
                     .with_session_bounds(bounds)
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
             );
-        let ingest = |at: i64| {
+        let ingest = |at: i64, ingest_ordinal: i64| {
             let pipeline = &pipeline;
             let root = root.clone();
             let artifact = artifact.clone();
             async move {
                 pipeline
-                    .ingest(&root, artifact, Snapshot::committed(at).unwrap())
+                    .ingest(
+                        &root,
+                        artifact,
+                        Snapshot::committed(at).unwrap(),
+                        fixture_position(ingest_ordinal),
+                    )
                     .await
                     .expect("ingest with rust-analyzer")
             }
@@ -7957,7 +8265,7 @@ while True:
                 .unwrap_or(0)
         };
 
-        let first = ingest(1).await;
+        let first = ingest(1, 1).await;
         assert!(
             first.nodes_written > 0 && first.edges_written > 0,
             "{first:?}"
@@ -7967,7 +8275,7 @@ while True:
 
         // Unchanged bytes at a new snapshot: no row written, no window closed,
         // nothing embedded again, and the store holds exactly what it held.
-        let second = ingest(2).await;
+        let second = ingest(2, 2).await;
         assert_eq!(
             (
                 second.nodes_written,
@@ -8017,7 +8325,7 @@ while True:
             CALLS_SHAPES.replace("side * side", "side * side * 1.0"),
         )
         .expect("edit fixture");
-        let third = ingest(3).await;
+        let third = ingest(3, 3).await;
         assert!(third.nodes_written > 0, "{third:?}");
         let open = node_rows(&storage, &scope, None).await;
         let rewritten: Vec<&Node> = open
@@ -8100,7 +8408,9 @@ while True:
             .apply_enrichment_submit(
                 ChangeSet {
                     scope: scope.clone(),
-                    position: hylla_test_support::fixtures::fixture_position(),
+                    position: crate::position::published_position(storage, scope)
+                        .await
+                        .expect("published enrichment position"),
                     evict_file_paths: Vec::new(),
                     nodes: vec![updated],
                     edges: Vec::new(),
@@ -8156,6 +8466,7 @@ while True:
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
         let error = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_position_request(fixture_request())
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
@@ -8164,7 +8475,12 @@ while True:
                     .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
             )
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect_err("a crate in no workspace refuses the ingest");
         let IngestError::LanguageServerSession(LanguageServerSessionError::ProjectNotLocated {
@@ -8237,6 +8553,7 @@ while True:
         let mut bounds = session_bounds(std::time::Duration::from_secs(60));
         bounds.ready_deadline = std::time::Duration::from_secs(120);
         let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_position_request(fixture_request())
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
@@ -8259,7 +8576,12 @@ while True:
         };
 
         pipeline
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect("first ingest");
         let calls: BTreeSet<(String, String)> =
@@ -8278,7 +8600,12 @@ while True:
         )
         .expect("edit g");
         let second = pipeline
-            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(2).unwrap(),
+                fixture_position(2),
+            )
             .await
             .expect("second ingest");
 
@@ -8331,6 +8658,7 @@ while True:
         let mut bounds = session_bounds(std::time::Duration::from_secs(60));
         bounds.ready_deadline = std::time::Duration::from_secs(120);
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
@@ -8340,7 +8668,12 @@ while True:
                     .with_session_bounds(bounds)
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
             )
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect("ingest with rust-analyzer");
 
@@ -8489,6 +8822,7 @@ while True:
         // Small enough that the body becomes several pieces, each holding calls.
         let runtime = crate::testing::split_content_embedding_runtime(90);
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(runtime)
             .with_embedding_units(crate::testing::shipped_embedding_units())
@@ -8498,7 +8832,12 @@ while True:
                     .with_session_bounds(bounds)
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
             )
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect("ingest with rust-analyzer");
 
@@ -8617,6 +8956,7 @@ while True:
         let mut bounds = session_bounds(std::time::Duration::from_secs(60));
         bounds.ready_deadline = std::time::Duration::from_secs(120);
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(90))
             .with_embedding_units(crate::testing::shipped_embedding_units())
@@ -8626,7 +8966,12 @@ while True:
                     .with_session_bounds(bounds)
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
             )
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect("ingest with rust-analyzer");
 
@@ -8735,6 +9080,7 @@ while True:
         let mut bounds = session_bounds(std::time::Duration::from_secs(60));
         bounds.ready_deadline = std::time::Duration::from_secs(120);
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(90))
             .with_embedding_units(crate::testing::shipped_embedding_units())
@@ -8744,7 +9090,12 @@ while True:
                     .with_session_bounds(bounds)
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
             )
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect("ingest with rust-analyzer");
 
@@ -8919,6 +9270,7 @@ while True:
         )])
         .with_language_requirements(shipped_requirements());
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(90))
             .with_embedding_units(crate::testing::shipped_embedding_units())
@@ -8927,7 +9279,12 @@ while True:
                     .with_session_bounds(bounds)
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
             )
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect("ingest with the TypeScript server");
 
@@ -9058,6 +9415,7 @@ while True:
             )])
             .with_language_requirements(shipped_requirements());
             IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+                .with_position_request(fixture_request())
                 .with_language_servers(crate::testing::serverless_languages())
                 .with_content_embedding(crate::testing::content_embedding_runtime())
                 .with_embedding_units(crate::testing::shipped_embedding_units())
@@ -9066,7 +9424,12 @@ while True:
                         .with_session_bounds(bounds)
                         .with_session_pool_policy(warm(std::time::Duration::ZERO)),
                 )
-                .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+                .ingest(
+                    &root,
+                    artifact.clone(),
+                    Snapshot::committed(1).unwrap(),
+                    fixture_position(1),
+                )
                 .await
                 .expect("ingest with the TypeScript server");
             let mut calls: BTreeMap<String, String> = BTreeMap::new();
@@ -9204,6 +9567,7 @@ while True:
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
         let outcome = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(4096))
             .with_embedding_units(crate::testing::shipped_embedding_units())
@@ -9214,7 +9578,12 @@ while True:
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
             )
             .with_call_ignore(CallIgnore::new(&["go.mod"]).expect("pattern"))
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await;
         (storage, outcome)
     }
@@ -9308,6 +9677,7 @@ while True:
         )])
         .with_language_requirements(shipped_requirements());
         let report = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(4096))
             .with_embedding_units(crate::testing::shipped_embedding_units())
@@ -9318,7 +9688,12 @@ while True:
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
             )
             .with_call_ignore(CallIgnore::new(&["go.mod"]).expect("pattern"))
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect("ingest with gopls");
 
@@ -9386,6 +9761,7 @@ while True:
         )])
         .with_language_requirements(shipped_requirements());
         let report = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(4096))
             .with_embedding_units(crate::testing::shipped_embedding_units())
@@ -9396,7 +9772,12 @@ while True:
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
             )
             .with_call_ignore(CallIgnore::new(&["go.mod"]).expect("pattern"))
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect("Go with types ingests under gopls");
         assert_eq!(report.files_ingested, 1, "shapes.go: {report:?}");
@@ -9483,6 +9864,7 @@ while True:
         )])
         .with_language_requirements(shipped_requirements());
         let err = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_position_request(fixture_request())
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(4096))
             .with_embedding_units(units)
@@ -9493,7 +9875,12 @@ while True:
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
             )
             .with_call_ignore(CallIgnore::new(&["go.mod"]).expect("pattern"))
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect_err("no declared call-hierarchy kind refuses");
         assert!(
@@ -9572,6 +9959,7 @@ while True:
                 &utf8_root(&repo),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                fixture_position(1),
             )
             .await
             .expect_err("a .jl file has no parse route");
@@ -9623,6 +10011,7 @@ while True:
                 &utf8_root(&repo),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                fixture_position(1),
             )
             .await
             .expect_err("C-family code is undeclared");
@@ -9677,6 +10066,7 @@ while True:
                 &utf8_root(&repo),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                fixture_position(1),
             )
             .await
             .expect("Rust and Markdown are declared");
@@ -9706,6 +10096,7 @@ while True:
                 &utf8_root(&repo),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                fixture_position(1),
             )
             .await
             .expect_err("no code language is declared");
@@ -9737,6 +10128,7 @@ while True:
                 &utf8_root(&repo),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                fixture_position(1),
             )
             .await
             .expect("the ignored file is out of the ingest");
@@ -9762,6 +10154,7 @@ while True:
                 &utf8_root(&repo),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                fixture_position(1),
             )
             .await
             .expect_err("no reader for the PDF");
@@ -9944,6 +10337,7 @@ while True:
             &utf8_root(&repo),
             ArtifactRef::new("github.com/me/parse-once", "main").unwrap(),
             Snapshot::committed(1).unwrap(),
+            fixture_position(1),
         )
         .await
         .expect("ingest");
@@ -10025,9 +10419,14 @@ while True:
         // Hylla reads no `go.mod`; the call leaves it out, as a user would.
         let pl = embedding_pipeline(storage.clone(), blobs)
             .with_call_ignore(CallIgnore::new(&["go.mod"]).expect("pattern"));
-        pl.ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
-            .await
-            .expect("first ingest");
+        pl.ingest(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(1).unwrap(),
+            fixture_position(1),
+        )
+        .await
+        .expect("first ingest");
         let first = open_graph(&storage, &artifact).await;
         assert!(
             first
@@ -10036,9 +10435,14 @@ while True:
                 .any(|row| row.contains(hylla_model::node::SLOT_ANCHOR_KIND)),
             "the fixture mints slot anchors, or this proves nothing"
         );
-        pl.ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
-            .await
-            .expect("second ingest");
+        pl.ingest(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(2).unwrap(),
+            fixture_position(2),
+        )
+        .await
+        .expect("second ingest");
         let second = open_graph(&storage, &artifact).await;
         let dropped: Vec<&String> = first
             .0
@@ -10099,16 +10503,22 @@ while True:
             root: &Utf8Path,
             artifact: &ArtifactRef,
             at: i64,
-            runtime: ContentEmbeddingRuntime,
-            units: crate::EmbeddingUnits,
+            ingest_ordinal: i64,
+            embedding: (ContentEmbeddingRuntime, crate::EmbeddingUnits),
         ) -> IngestReport {
+            let (runtime, units) = embedding;
             let blobs = FsBlobStore::new(
                 Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf()).expect("utf8"),
             );
             pipeline(storage.clone(), blobs)
                 .with_content_embedding(runtime)
                 .with_embedding_units(units)
-                .ingest(root, artifact.clone(), Snapshot::committed(at).unwrap())
+                .ingest(
+                    root,
+                    artifact.clone(),
+                    Snapshot::committed(at).unwrap(),
+                    fixture_position(ingest_ordinal),
+                )
                 .await
                 .expect("ingest")
         }
@@ -10132,8 +10542,8 @@ while True:
             &root,
             &artifact,
             1,
-            model_a(),
-            shipped(),
+            1,
+            (model_a(), shipped()),
         )
         .await;
         let written = first.nodes_written;
@@ -10144,8 +10554,8 @@ while True:
             &root,
             &artifact,
             2,
-            model_a(),
-            shipped(),
+            2,
+            (model_a(), shipped()),
         )
         .await;
         assert_eq!(
@@ -10160,8 +10570,8 @@ while True:
             &root,
             &artifact,
             3,
-            model_b(),
-            shipped(),
+            3,
+            (model_b(), shipped()),
         )
         .await;
         assert_eq!(
@@ -10179,8 +10589,8 @@ while True:
             &root,
             &artifact,
             4,
-            model_b(),
-            shipped(),
+            4,
+            (model_b(), shipped()),
         )
         .await;
         assert_eq!((again.nodes_written, again.unchanged.nodes), (0, written));
@@ -10191,8 +10601,8 @@ while True:
             &root,
             &artifact,
             5,
-            model_b(),
-            rust_rule_reclassified(),
+            5,
+            (model_b(), rust_rule_reclassified()),
         )
         .await;
         assert_eq!(
@@ -10213,11 +10623,12 @@ while True:
         let pl = embedding_pipeline(storage.clone(), blobs);
         let repo = repo_with(&[("lib.rs", "pub fn foo() -> i32 {\n    1\n}\n")]);
         let root = utf8_root(&repo);
-        for version in [1, 2] {
+        for (edit_band, ingest_ordinal) in [(1, 1), (2, 2)] {
             pl.ingest(
                 &root,
                 artifact.clone(),
-                Snapshot::committed(version).unwrap(),
+                Snapshot::committed(edit_band).unwrap(),
+                fixture_position(ingest_ordinal),
             )
             .await
             .expect("ingest foo");
@@ -10235,9 +10646,14 @@ while True:
             "pub fn bar() -> i32 {\n    1\n}\n",
         )
         .expect("rename");
-        pl.ingest(&root, artifact.clone(), Snapshot::committed(3).unwrap())
-            .await
-            .expect("ingest bar");
+        pl.ingest(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(3).unwrap(),
+            fixture_position(3),
+        )
+        .await
+        .expect("ingest bar");
         let (nodes, edges) = open_graph(&storage, &artifact).await;
         assert_eq!(
             function(&nodes),
@@ -10269,6 +10685,7 @@ while True:
                 &root,
                 artifact.clone(),
                 Snapshot::committed(n as i64 + 1).unwrap(),
+                fixture_position(n as i64 + 1),
             )
             .await
             .unwrap_or_else(|e| panic!("ingest {}: {e}", n + 1));
@@ -10525,7 +10942,7 @@ while True:
                 ArtifactRef::new("github.com/me/parse-bound", "main").unwrap(),
                 Snapshot::committed(1).unwrap(),
                 IngestRunOptions {
-                    position: hylla_test_support::fixtures::fixture_position(),
+                    position: fixture_position(1),
                     cancel: &cancel,
                     concurrency: BOUND,
                     allow_dirty: false,
@@ -10573,6 +10990,7 @@ while True:
                 &utf8_root(&repo),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                fixture_position(1),
             )
             .await
             .expect_err("refused");
@@ -10581,7 +10999,12 @@ while True:
 
         let err = pl
             .with_call_ignore(CallIgnore::new(&["*.jl"]).expect("pattern"))
-            .ingest(&utf8_root(&repo), artifact, Snapshot::committed(1).unwrap())
+            .ingest(
+                &utf8_root(&repo),
+                artifact,
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await
             .expect_err("the absent server refuses once the file is ignored");
         assert!(
@@ -10604,7 +11027,12 @@ while True:
                 let (blobs, _bd) = blob_store();
                 embedding_pipeline(storage, blobs)
                     .with_call_ignore(ignore)
-                    .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+                    .ingest(
+                        &root,
+                        artifact.clone(),
+                        Snapshot::committed(1).unwrap(),
+                        fixture_position(1),
+                    )
                     .await
                     .expect("ingest");
                 node_paths(&observer, &artifact).await
@@ -10642,6 +11070,7 @@ while True:
                 &utf8_root(&repo),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                fixture_position(1),
             )
             .await
             .expect_err("a paper type does not cover markdown");
@@ -10679,6 +11108,7 @@ while True:
                     &utf8_root(&repo),
                     artifact.clone(),
                     Snapshot::committed(1).unwrap(),
+                    fixture_position(1),
                 )
                 .await;
             (result, artifact_nodes(&observer, &artifact).await)
@@ -10752,12 +11182,14 @@ while True:
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
         IngestPipeline::new(storage.clone(), Some(loader), blobs)
+            .with_position_request(fixture_request())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(SIZE))
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .ingest(
                 &utf8_root(&repo),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                fixture_position(1),
             )
             .await
             .expect("ingest the paper");
@@ -10880,6 +11312,7 @@ while True:
                 let storage = vector_store(crate::testing::dimension()).await;
                 let (blobs, _bd) = blob_store();
                 IngestPipeline::new(storage.clone(), Some(loader), blobs)
+                    .with_position_request(fixture_request())
                     .with_content_embedding(crate::testing::split_content_embedding_runtime(SIZE))
                     .with_embedding_units(crate::testing::shipped_embedding_units())
                     .with_artifact_type(paper_type(type_split(splitter, SIZE)))
@@ -10887,6 +11320,7 @@ while True:
                         &utf8_root(&repo),
                         artifact.clone(),
                         Snapshot::committed(1).unwrap(),
+                        fixture_position(1),
                     )
                     .await
                     .expect("ingest the paper");
@@ -10944,6 +11378,7 @@ while True:
         let (blobs, _bd) = blob_store();
         let ingest = |chars: usize| {
             IngestPipeline::new(storage.clone(), Some(loader), blobs.clone())
+                .with_position_request(fixture_request())
                 .with_content_embedding(crate::testing::split_content_embedding_runtime(chars))
                 .with_embedding_units(crate::testing::shipped_embedding_units())
                 .with_artifact_type(paper_type(type_split(
@@ -10956,6 +11391,7 @@ while True:
                 &utf8_root(&repo),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                fixture_position(1),
             )
             .await
             .expect_err("120 is not the type's size");
@@ -10970,6 +11406,7 @@ while True:
                 &utf8_root(&repo),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                fixture_position(1),
             )
             .await
             .expect("the type's own size publishes");
@@ -11027,6 +11464,7 @@ while True:
                 &utf8_root(&repo),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                fixture_position(1),
             )
             .await
             .expect_err("no opt-in, no parser");
@@ -11067,6 +11505,7 @@ while True:
                 &utf8_root(&repo),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                fixture_position(1),
             )
             .await
             .expect("the opt-in ingests the text files");
@@ -11189,6 +11628,7 @@ while True:
                 &utf8_root(&repo),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                fixture_position(1),
             )
             .await
             .expect("an env template has a declared route");
@@ -11242,6 +11682,7 @@ while True:
                 &utf8_root(&repo),
                 artifact.clone(),
                 Snapshot::committed(2).unwrap(),
+                fixture_position(2),
             )
             .await
             .expect("the second ingest splits nothing");
@@ -11270,6 +11711,7 @@ while True:
                 &utf8_root(&repo),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                fixture_position(1),
             )
             .await
             .expect("jsonl has a declared route");
@@ -11304,6 +11746,7 @@ while True:
                 &utf8_root(&dir),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                fixture_position(1),
             )
             .await
             .expect_err("a zip is not text and the jsonl is broken");
@@ -11346,6 +11789,7 @@ while True:
                 &utf8_root(&dir),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                fixture_position(1),
             )
             .await
             .expect_err("line 2 is not a variable");
@@ -11379,6 +11823,7 @@ while True:
                 &utf8_root(&repo),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                fixture_position(1),
             )
             .await
             .expect_err("no size declared");
@@ -11412,6 +11857,7 @@ while True:
                 &utf8_root(&repo),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                fixture_position(1),
             )
             .await
             .expect("an env file is left out, never a refusal");
@@ -11471,6 +11917,7 @@ while True:
                 &utf8_root(&repo),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                fixture_position(1),
             )
             .await
             .expect("an env file is left out, never a refusal");
@@ -11534,6 +11981,7 @@ while True:
                 &utf8_root(&repo),
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
+                fixture_position(1),
             )
             .await
             .expect("an env file is left out, never a refusal");
@@ -11598,7 +12046,12 @@ while True:
             .with_content_embedding(runtime)
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_plain_text(true)
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await;
         let calls = calls.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(
@@ -11648,7 +12101,12 @@ while True:
             .with_content_embedding(runtime)
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_plain_text(true)
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                fixture_position(1),
+            )
             .await;
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert!(

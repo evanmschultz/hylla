@@ -1222,20 +1222,96 @@ mod tests {
                 split_label: None,
                 structural_only: false,
             },
+            axes: hylla_model::AxisWindows::open(crate::testing::first_gitless_position()).unwrap(),
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
         };
         let cs = ChangeSet {
+            position: crate::testing::first_gitless_position(),
             scope: scope.clone(),
             evict_file_paths: Vec::new(),
             nodes: vec![node],
             edges: Vec::new(),
         };
-        Storage::apply(&store, cs).await.expect("seed apply");
+        let candidate = Snapshot::committed(1).unwrap();
+        let request_digest = hylla_storage::IngestDigest::new("a".repeat(64)).unwrap();
+        store
+            .apply_ingest_candidate(hylla_storage::IngestCandidateApply {
+                position_request: crate::testing::gitless_position_request(),
+                artifact: artifact(),
+                expected_base: None,
+                expected_mutation_epoch: store.artifact_mutation_epoch(&artifact()).await.unwrap(),
+                candidate,
+                publication_mapping: None,
+                request_digest: request_digest.clone(),
+                write_digest: hylla_storage::IngestDigest::new("b".repeat(64)).unwrap(),
+                changes: cs,
+                retained_summary_invalidations: Vec::new(),
+                embeddings: Vec::new(),
+                payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+                receipt_seed: vec![1],
+            })
+            .await
+            .expect("seed apply");
+        store
+            .finalize_ingest_candidate(hylla_storage::IngestFinalize {
+                artifact: artifact(),
+                candidate,
+                publication_mapping: None,
+                request_digest,
+                payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+                result_receipt: vec![1],
+                split_label: None,
+                structural_only: false,
+            })
+            .await
+            .expect("seed publish");
         Storage::record_doi_binding(&store, doi, &scope, &paper_id())
             .await
             .expect("bind");
         store
+    }
+
+    /// Publishes provenance for raw graph fixtures before the retraction writer reads it.
+    async fn publish_fixture(store: &SqliteStorage, candidate: Snapshot) {
+        let request_digest = hylla_storage::IngestDigest::new("c".repeat(64)).unwrap();
+        store
+            .apply_ingest_candidate(hylla_storage::IngestCandidateApply {
+                position_request: crate::testing::gitless_position_request(),
+                artifact: artifact(),
+                expected_base: None,
+                expected_mutation_epoch: store.artifact_mutation_epoch(&artifact()).await.unwrap(),
+                candidate,
+                publication_mapping: None,
+                request_digest: request_digest.clone(),
+                write_digest: hylla_storage::IngestDigest::new("d".repeat(64)).unwrap(),
+                changes: ChangeSet {
+                    position: crate::testing::first_gitless_position(),
+                    scope: Scope::Artifact(artifact()),
+                    evict_file_paths: Vec::new(),
+                    nodes: Vec::new(),
+                    edges: Vec::new(),
+                },
+                retained_summary_invalidations: Vec::new(),
+                embeddings: Vec::new(),
+                payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+                receipt_seed: vec![1],
+            })
+            .await
+            .expect("apply fixture publication");
+        store
+            .finalize_ingest_candidate(hylla_storage::IngestFinalize {
+                artifact: artifact(),
+                candidate,
+                publication_mapping: None,
+                request_digest,
+                payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+                result_receipt: vec![1],
+                split_label: None,
+                structural_only: false,
+            })
+            .await
+            .expect("publish fixture provenance");
     }
 
     fn event(doi: &str, kind: RetractionKind) -> RetractionEvent {
@@ -2022,6 +2098,7 @@ mod tests {
             Storage::apply(
                 self.inner,
                 ChangeSet {
+                    position: crate::testing::first_gitless_position(),
                     scope: self.scope.clone(),
                     evict_file_paths: Vec::new(),
                     nodes: vec![mutated],
@@ -2102,6 +2179,12 @@ mod tests {
         }
         async fn get_artifact(&self, r: &ArtifactRef) -> Result<ArtifactMeta, StorageError> {
             Storage::get_artifact(self.inner, r).await
+        }
+        async fn ingest_producer_state(
+            &self,
+            r: &ArtifactRef,
+        ) -> Result<hylla_storage::IngestProducerState, StorageError> {
+            Storage::ingest_producer_state(self.inner, r).await
         }
         async fn delete_artifact(&self, _r: &ArtifactRef) -> Result<(), StorageError> {
             unimplemented!()
@@ -2310,6 +2393,7 @@ mod tests {
             .await
             .expect("open");
         store.ensure_schema().await.expect("schema");
+        publish_fixture(&store, Snapshot::committed(1).unwrap()).await;
         let scope = Scope::Artifact(artifact());
         let paper_a = NodeIdBuilder::new(&artifact())
             .segment("paperA.pdf")
@@ -2332,12 +2416,15 @@ mod tests {
                     split_label: None,
                     structural_only: false,
                 },
+                axes: hylla_model::AxisWindows::open(crate::testing::first_gitless_position())
+                    .unwrap(),
                 version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                 enrichment: None,
             };
             Storage::apply(
                 &store,
                 ChangeSet {
+                    position: crate::testing::first_gitless_position(),
                     scope: scope.clone(),
                     evict_file_paths: Vec::new(),
                     nodes: vec![node],
@@ -2457,12 +2544,14 @@ mod tests {
                 split_label: None,
                 structural_only: false,
             },
+            axes: hylla_model::AxisWindows::open(crate::testing::first_gitless_position()).unwrap(),
             version: SnapshotWindow::open(Snapshot::committed(2).unwrap()),
             enrichment: None,
         };
 
         // Well-formed: exactly the anchored root, no edges/eviction.
         let ok = ChangeSet {
+            position: crate::testing::first_gitless_position(),
             scope: scope.clone(),
             evict_file_paths: Vec::new(),
             nodes: vec![anchored_node.clone()],
@@ -2472,6 +2561,7 @@ mod tests {
 
         // Carries an edge → reject.
         let with_edge = ChangeSet {
+            position: crate::testing::first_gitless_position(),
             scope: scope.clone(),
             evict_file_paths: Vec::new(),
             nodes: vec![anchored_node.clone()],
@@ -2486,6 +2576,8 @@ mod tests {
                 confidence_tier: ConfidenceTier::Extracted,
                 veracity: None,
                 span: None,
+                axes: hylla_model::AxisWindows::open(crate::testing::first_gitless_position())
+                    .unwrap(),
                 version: SnapshotWindow::open(Snapshot::committed(2).unwrap()),
             }],
         };
@@ -2511,6 +2603,7 @@ mod tests {
                 split_label: None,
                 structural_only: false,
             },
+            axes: hylla_model::AxisWindows::open(crate::testing::first_gitless_position()).unwrap(),
             version: SnapshotWindow::open(Snapshot::committed(2).unwrap()),
             enrichment: None,
         });
@@ -2534,6 +2627,7 @@ mod tests {
         // L10: a batch carrying an EVICTION → reject (a veracity CAS batch must
         // carry ONLY its anchored root; an eviction is an unguarded side-write).
         let with_evict = ChangeSet {
+            position: crate::testing::first_gitless_position(),
             scope: Scope::Artifact(artifact()),
             evict_file_paths: vec![camino::Utf8PathBuf::from("src/paper.rs")],
             nodes: vec![anchored_node.clone()],
@@ -2862,6 +2956,7 @@ mod tests {
             .await
             .expect("open");
         store.ensure_schema().await.expect("schema");
+        publish_fixture(&store, Snapshot::committed(1).unwrap()).await;
         let scope = Scope::Artifact(artifact());
         let paper_a = NodeIdBuilder::new(&artifact()).segment("A.pdf").build();
         let paper_b = NodeIdBuilder::new(&artifact()).segment("B.pdf").build();
@@ -2870,6 +2965,7 @@ mod tests {
             Storage::apply(
                 &store,
                 ChangeSet {
+                    position: crate::testing::first_gitless_position(),
                     scope: scope.clone(),
                     evict_file_paths: Vec::new(),
                     nodes: vec![Node {
@@ -2886,6 +2982,10 @@ mod tests {
                             split_label: None,
                             structural_only: false,
                         },
+                        axes: hylla_model::AxisWindows::open(
+                            crate::testing::first_gitless_position(),
+                        )
+                        .unwrap(),
                         version: SnapshotWindow::open(Snapshot::committed(band).unwrap()),
                         enrichment: None,
                     }],
@@ -2972,6 +3072,7 @@ mod tests {
         Storage::apply(
             &store,
             ChangeSet {
+                position: crate::testing::first_gitless_position(),
                 scope: Scope::Artifact(artifact()),
                 evict_file_paths: Vec::new(),
                 nodes: vec![head],
@@ -3054,6 +3155,7 @@ mod tests {
         Storage::apply(
             &store,
             ChangeSet {
+                position: crate::testing::first_gitless_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![notice],
@@ -3103,6 +3205,7 @@ mod tests {
         Storage::apply(
             &store,
             ChangeSet {
+                position: crate::testing::first_gitless_position(),
                 scope: other_scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![Node {
@@ -3119,6 +3222,8 @@ mod tests {
                         split_label: None,
                         structural_only: false,
                     },
+                    axes: hylla_model::AxisWindows::open(crate::testing::first_gitless_position())
+                        .unwrap(),
                     version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                     enrichment: None,
                 }],
@@ -3168,6 +3273,7 @@ mod tests {
             .await
             .expect("open");
         store.ensure_schema().await.expect("schema");
+        publish_fixture(&store, Snapshot::committed(1).unwrap()).await;
         let scope = Scope::Artifact(artifact());
         let p1 = NodeIdBuilder::new(&artifact()).segment("one.pdf").build();
         let p2 = NodeIdBuilder::new(&artifact()).segment("two.pdf").build();
@@ -3175,6 +3281,7 @@ mod tests {
             Storage::apply(
                 &store,
                 ChangeSet {
+                    position: crate::testing::first_gitless_position(),
                     scope: scope.clone(),
                     evict_file_paths: Vec::new(),
                     nodes: vec![Node {
@@ -3191,6 +3298,10 @@ mod tests {
                             split_label: None,
                             structural_only: false,
                         },
+                        axes: hylla_model::AxisWindows::open(
+                            crate::testing::first_gitless_position(),
+                        )
+                        .unwrap(),
                         version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                         enrichment: None,
                     }],
@@ -3458,6 +3569,7 @@ mod tests {
             .await
             .expect("open");
         store.ensure_schema().await.expect("schema");
+        publish_fixture(&store, Snapshot::committed(1).unwrap()).await;
         let scope = Scope::Artifact(artifact());
         let region = HashHex::parse("ef46db3751d8e999").unwrap();
         let locator = Locator {
@@ -3486,6 +3598,7 @@ mod tests {
                 split_label: None,
                 structural_only: false,
             },
+            axes: hylla_model::AxisWindows::open(crate::testing::first_gitless_position()).unwrap(),
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
         };
@@ -3493,6 +3606,7 @@ mod tests {
         Storage::apply(
             &store,
             ChangeSet {
+                position: crate::testing::first_gitless_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![located("v0")],
@@ -3558,6 +3672,7 @@ mod tests {
         Storage::apply(
             &store,
             ChangeSet {
+                position: crate::testing::first_gitless_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![Node {
@@ -3574,6 +3689,8 @@ mod tests {
                         split_label: None,
                         structural_only: false,
                     },
+                    axes: hylla_model::AxisWindows::open(crate::testing::first_gitless_position())
+                        .unwrap(),
                     version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                     enrichment: None,
                 }],
@@ -3660,6 +3777,7 @@ mod tests {
             .await
             .expect("open");
         store.ensure_schema().await.expect("schema");
+        publish_fixture(&store, Snapshot::committed(1).unwrap()).await;
         let art = artifact();
         let scope = Scope::Artifact(art.clone());
         let p1 = NodeIdBuilder::new(&art).segment("one.pdf").build();
@@ -3668,6 +3786,7 @@ mod tests {
             Storage::apply(
                 &store,
                 ChangeSet {
+                    position: crate::testing::first_gitless_position(),
                     scope: scope.clone(),
                     evict_file_paths: Vec::new(),
                     nodes: vec![Node {
@@ -3684,6 +3803,10 @@ mod tests {
                             split_label: None,
                             structural_only: false,
                         },
+                        axes: hylla_model::AxisWindows::open(
+                            crate::testing::first_gitless_position(),
+                        )
+                        .unwrap(),
                         version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                         enrichment: None,
                     }],

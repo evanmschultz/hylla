@@ -377,10 +377,12 @@ mod tests {
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_position_request(crate::testing::gitless_position_request())
             .ingest(
                 &repo,
                 artifact.clone(),
                 Snapshot::committed(1).expect("committed snapshot"),
+                crate::testing::first_gitless_position(),
             )
             .await
             .expect("real ingest through the production pipeline");
@@ -493,10 +495,12 @@ mod tests {
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_position_request(crate::testing::gitless_position_request())
             .ingest(
                 &repo,
                 artifact.clone(),
                 Snapshot::committed(1).expect("committed snapshot"),
+                crate::testing::first_gitless_position(),
             )
             .await
             .expect("real ingest through the production pipeline");
@@ -641,10 +645,12 @@ mod tests {
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_position_request(crate::testing::gitless_position_request())
             .ingest(
                 &root,
                 artifact.clone(),
                 Snapshot::committed(1).expect("committed snapshot"),
+                crate::testing::first_gitless_position(),
             )
             .await
             .expect("real ingest through the production pipeline");

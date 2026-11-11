@@ -358,6 +358,8 @@ mod tests {
             .build_file(
                 &artifact,
                 Snapshot::committed(1).expect("snapshot"),
+                hylla_model::AxisWindows::open(crate::testing::first_gitless_position())
+                    .expect("fixture axes"),
                 &parsed,
             )
             .await
