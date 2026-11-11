@@ -1,20 +1,19 @@
 //! The person's bell: one node per notice, kept until they clear it or open
 //! what it points to. Nothing here caps how many are kept.
 //!
-//! A notice hangs on nothing and nothing hangs on it, so clearing one closes
-//! its window alone. Reading one is a new version of it, so its history says
-//! when it was read.
+//! Clearing a notice closes its device actions with it, so no open read edge
+//! can point at a retired notice.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hylla_model::{ChangeSet, Node, NodeId};
+use hylla_model::{ChangeSet, Edge, Node, NodeId};
 use hylla_storage::{CasDriftCause, CasExpectation, CasIntent, RetireAnchor, StorageError};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    Author, DEVELOPER, WorkError, WorkGraph, WorkNode, WorkNodeKind, WriteRetry, decode,
-    now_rfc3339,
+    Author, DEVELOPER, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind, WriteRetry,
+    decode, now_rfc3339,
 };
 
 /// Where a notice came from.
@@ -322,6 +321,26 @@ impl WorkGraph {
             let Some(first) = rows.first().map(|row| row.core.id.clone()) else {
                 return Ok(0);
             };
+            let notices = rows.len();
+            let mut edges = Vec::new();
+            let mut reads = BTreeSet::new();
+            for row in &rows {
+                for edge in self.open_edges(None, Some(&row.core.id)).await? {
+                    if edge.relation_kind.as_deref() == Some(WorkEdgeKind::ReadOf.as_str()) {
+                        reads.insert(edge.from.clone());
+                        edges.push(edge);
+                    }
+                }
+            }
+            for id in reads {
+                let row = self.storage.get_node(&self.scope, &id).await?;
+                if decode(&row)?.kind != WorkNodeKind::UserRead {
+                    return Err(WorkError::BadUserRead {
+                        reason: "a read_of source is not a user-read node".to_owned(),
+                    });
+                }
+                rows.push(row);
+            }
             let anchors: BTreeMap<NodeId, RetireAnchor> = rows
                 .iter()
                 .map(|row| {
@@ -350,20 +369,30 @@ impl WorkGraph {
                             scope: self.scope.clone(),
                             evict_file_paths: Vec::new(),
                             nodes,
-                            edges: Vec::new(),
+                            edges: edges
+                                .iter()
+                                .map(|edge| {
+                                    Ok(Edge {
+                                        version: edge.version.close(at)?,
+                                        ..edge.clone()
+                                    })
+                                })
+                                .collect::<Result<Vec<_>, WorkError>>()?,
                         },
                         CasExpectation {
                             node_id: first.clone(),
                             expected_version_start: anchors[&first].expected_version_start,
                             intent: CasIntent::Retire {
                                 anchors: anchors.clone(),
+                                absent: BTreeSet::new(),
+                                creates: BTreeSet::new(),
                             },
                         },
                     ))
                 })
                 .await?;
             match retired {
-                Ok(_) => return Ok(rows.len()),
+                Ok(_) => return Ok(notices),
                 Err(StorageError::CasDrift {
                     cause: CasDriftCause::AnchorDrift | CasDriftCause::TargetAbsent,
                     ..

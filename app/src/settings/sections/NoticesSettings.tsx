@@ -9,6 +9,8 @@ import { Switch } from "@/components/ui/switch";
 import {
   type DeviceNotices,
   type Notices,
+  noticeReadSyncGet,
+  noticeReadSyncSet,
   noticesGet,
   noticesSet,
 } from "@/modules/notices/api";
@@ -95,10 +97,25 @@ function TimeSelect({
 export function NoticesSettings() {
   const [notices, setNotices] = useState<Notices | null>(null);
   const [missing, setMissing] = useState(false);
+  const [readSync, setReadSync] = useState<boolean | null>(null);
+  const [savingReadSync, setSavingReadSync] = useState(false);
   const [fault, setFault] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
+    noticeReadSyncGet().then(
+      (view) => {
+        if (!alive) return;
+        if (view.preference === null) {
+          setFault("Read bubbles across devices is not set.");
+        } else {
+          setReadSync(view.preference.sync);
+        }
+      },
+      (e: unknown) => {
+        if (alive) setFault(e instanceof Error ? e.message : String(e));
+      },
+    );
     noticesGet().then(
       (view) => {
         if (!alive) return;
@@ -177,6 +194,31 @@ export function NoticesSettings() {
           Notices were not set. These are the defaults. Change one to save them.
         </p>
       )}
+      <SettingRow
+        title="Read bubbles across devices"
+        description="Opening an item clears it everywhere."
+      >
+        <Switch
+          aria-label="Read bubbles across devices"
+          checked={readSync === true}
+          disabled={readSync === null || savingReadSync}
+          onCheckedChange={async (sync) => {
+            if (savingReadSync || readSync === null) return;
+            setSavingReadSync(true);
+            try {
+              await noticeReadSyncSet({ sync });
+              setReadSync(sync);
+              setFault(null);
+            } catch (e: unknown) {
+              setFault(
+                `Not saved. ${e instanceof Error ? e.message : String(e)}`,
+              );
+            } finally {
+              setSavingReadSync(false);
+            }
+          }}
+        />
+      </SettingRow>
       {group("desktop", "On this computer")}
       {group("phone", "On your iPhone or iPad")}
       {notices && (

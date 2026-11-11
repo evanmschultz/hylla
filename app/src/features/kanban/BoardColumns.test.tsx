@@ -211,27 +211,11 @@ describe("BoardColumns", () => {
     ]);
   });
 
-  it("switches sub-cards to their own cards and back, through the desktop, the name a target too", async () => {
-    const { desk, onChanged, dialog } = open({
-      hylla_board_sub_cards: (args) => ({
-        separate: (args as { request: { separate: boolean } }).request.separate,
-      }),
-    });
-    const box = within(dialog).getByRole("checkbox", {
-      name: "Sub-cards as their own cards",
-      description: "Off: a sub-card shows inside its parent.",
-    });
-    expect(box.getAttribute("aria-checked")).toBe("false");
-    fireEvent.click(box);
-    await waitFor(() => expect(box.getAttribute("aria-checked")).toBe("true"));
-    fireEvent.click(within(dialog).getByText("Sub-cards as their own cards"));
-    await waitFor(() =>
-      expect(desk.calls("hylla_board_sub_cards")).toEqual([
-        { request: { separate: true } },
-        { request: { separate: false } },
-      ]),
-    );
-    expect(onChanged).toHaveBeenCalledTimes(2);
+  it("leaves the additive sub-card switch beside Columns, outside this dialog", () => {
+    const { dialog } = open();
+    expect(
+      within(dialog).queryByTestId("kanban-sub-cards-separate"),
+    ).toBeNull();
   });
 
   // Showing the lane is saved on the desktop: with no way to reach it, the
