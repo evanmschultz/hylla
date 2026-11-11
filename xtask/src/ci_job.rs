@@ -1019,6 +1019,28 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
     steps_with_packages(job, root, None)
 }
 
+/// Only identical external commands qualify; internal tasks need their own proof.
+pub(crate) fn frontend_static_commands() -> serde_json::Value {
+    let root = Path::new("/");
+    let commands: Vec<_> = steps(job("frontend-static").expect("registered job"), root)
+        .into_iter()
+        .filter_map(|step| match step.action {
+            Action::Cmd {
+                program,
+                args,
+                cwd,
+                target_dir,
+                env,
+            } => Some(serde_json::json!({
+                "program": program, "args": args, "cwd": cwd,
+                "target_dir": target_dir, "env": env,
+            })),
+            Action::Task(_) => None,
+        })
+        .collect();
+    serde_json::json!(commands)
+}
+
 /// What the gate map narrows a merge run to: the test job's packages and the e2e job's specs.
 struct Mapped<'a> {
     packages: &'a str,
@@ -1599,12 +1621,132 @@ fn run_jobs_keeping(
     run_jobs_results(root, jobs, not_selected, keep, None).map(|_| ())
 }
 
+/// Keeps process substitution outside planning, internal checks and completion evidence.
+struct CommandRunner<'a> {
+    status: &'a mut dyn FnMut(&mut Command) -> std::io::Result<std::process::ExitStatus>,
+    output: &'a mut dyn FnMut(&mut Command) -> std::io::Result<std::process::Output>,
+}
+
 fn run_jobs_results(
     root: &Path,
     jobs: &[&'static Job],
     not_selected: &[(&'static Job, String)],
     keep: &dyn Fn(&Step) -> bool,
     mapped: Option<&Mapped>,
+) -> Result<Vec<(String, Verdict)>> {
+    run_jobs_results_with(
+        root,
+        jobs,
+        not_selected,
+        keep,
+        mapped,
+        &mut CommandRunner {
+            status: &mut Command::status,
+            output: &mut Command::output,
+        },
+    )
+}
+
+fn run_jobs_results_with(
+    root: &Path,
+    jobs: &[&'static Job],
+    not_selected: &[(&'static Job, String)],
+    keep: &dyn Fn(&Step) -> bool,
+    mapped: Option<&Mapped>,
+    runner: &mut CommandRunner<'_>,
+) -> Result<Vec<(String, Verdict)>> {
+    run_jobs_reusing_with(root, jobs, not_selected, keep, mapped, runner, None)
+}
+
+/// A recipe pass covers only explicitly equal commands, never a job's internal checks.
+struct RecipeReuse {
+    scope: serde_json::Value,
+    producer: serde_json::Value,
+    stamp: Option<crate::gate_stamp::Stamp>,
+    reused: Vec<serde_json::Value>,
+}
+
+impl RecipeReuse {
+    fn load(root: &Path, mut scope: serde_json::Value) -> Result<Self> {
+        let producer = crate::gate_stamp::recipe_producer(root)?;
+        scope["recipe_producer"] = producer.clone();
+        let tree = producer["identity"]["tree"]
+            .as_str()
+            .context("no recipe tree")?;
+        let stamp = crate::gate_stamp::load(root, tree)?;
+        Ok(Self {
+            scope,
+            producer,
+            stamp,
+            reused: Vec::new(),
+        })
+    }
+
+    fn covers(&mut self, root: &Path, job: &str, step: &Step) -> bool {
+        // The recipe invokes this exact external group. No equivalence is declared for
+        // rustdoc, feature variants, related vitest, internal tasks or browser steps.
+        if job != "frontend-static" {
+            return false;
+        }
+        let Action::Cmd {
+            program,
+            args,
+            cwd,
+            target_dir,
+            env,
+        } = &step.action
+        else {
+            return false;
+        };
+        let relative = |path: &Path| path.strip_prefix(root).ok().map(|p| Path::new("/").join(p));
+        let (Some(program), Some(cwd)) = (relative(program), relative(cwd)) else {
+            return false;
+        };
+        let command = serde_json::json!({
+            "program": program, "args": args, "cwd": cwd,
+            "target_dir": target_dir, "env": env,
+        });
+        if !frontend_static_commands()
+            .as_array()
+            .is_some_and(|commands| commands.contains(&command))
+        {
+            return false;
+        }
+        let Some(stamp) = &self.stamp else {
+            return false;
+        };
+        let Some(pass) = crate::gate_stamp::qualified_pass(
+            stamp,
+            "frontend-static",
+            &self.scope,
+            &self.producer,
+        ) else {
+            return false;
+        };
+        println!(
+            "  REUSE {} from {} ({})",
+            step.label,
+            pass.gate,
+            stamp.path.display()
+        );
+        self.reused.push(serde_json::json!({
+            "job": job, "tier": "frontend-static", "command": command,
+            "stamp": stamp.path, "tree": stamp.tree,
+            "source_pass": {"head": pass.head, "gate": pass.gate, "tiers": pass.tiers,
+                "scope": pass.scope, "flakes": pass.flakes},
+        }));
+        true
+    }
+}
+
+fn run_jobs_reusing_with(
+    root: &Path,
+    jobs: &[&'static Job],
+    not_selected: &[(&'static Job, String)],
+    keep: &dyn Fn(&Step) -> bool,
+    mapped: Option<&Mapped>,
+    runner: &mut CommandRunner<'_>,
+    mut reuse: Option<&mut RecipeReuse>,
 ) -> Result<Vec<(String, Verdict)>> {
     let mut plan: Vec<(&Job, Option<String>)> = jobs.iter().map(|j| (*j, host_skip(j))).collect();
     plan.sort_by_key(|(j, _)| JOBS.iter().position(|k| k.name == j.name));
@@ -1616,7 +1758,7 @@ fn run_jobs_results(
             continue;
         }
         for tool in j.tools {
-            if probed.insert(tool.what) && !probe(root, &tool.probe) {
+            if probed.insert(tool.what) && !probe_with(root, &tool.probe, runner) {
                 let users: Vec<_> = plan
                     .iter()
                     .filter(|(k, s)| s.is_none() && k.tools.iter().any(|t| t.what == tool.what))
@@ -1655,9 +1797,21 @@ fn run_jobs_results(
         .into_iter()
         .filter(|s| keep(s))
         .collect();
-        let verdict = match run_steps(root, &kept) {
-            Ok(()) => Verdict::Pass,
-            Err(e) => Verdict::Fail(format!("{e:#}")),
+        let verdict = if kept.is_empty() {
+            Verdict::Fail("no admitted steps; empty filtering cannot prove a job".to_owned())
+        } else {
+            let uncovered: Vec<_> = kept
+                .into_iter()
+                .filter(|step| {
+                    !reuse
+                        .as_deref_mut()
+                        .is_some_and(|r| r.covers(root, j.name, step))
+                })
+                .collect();
+            match run_steps_with(root, &uncovered, runner) {
+                Ok(()) => Verdict::Pass,
+                Err(e) => Verdict::Fail(format!("{e:#}")),
+            }
         };
         results.push((j.name, verdict));
     }
@@ -1700,11 +1854,23 @@ fn run_jobs_results(
         .collect())
 }
 
+#[cfg(test)]
 fn run_steps(root: &Path, steps: &[Step]) -> Result<()> {
+    run_steps_with(
+        root,
+        steps,
+        &mut CommandRunner {
+            status: &mut Command::status,
+            output: &mut Command::output,
+        },
+    )
+}
+
+fn run_steps_with(root: &Path, steps: &[Step], runner: &mut CommandRunner<'_>) -> Result<()> {
     let mut failed: Vec<&str> = Vec::new();
     for step in steps {
         println!("\n\x1b[1m▶ {}\x1b[0m", step.label);
-        if let Err(e) = run_step(root, step) {
+        if let Err(e) = run_step(root, step, runner) {
             eprintln!("\x1b[31m{e:#}\x1b[0m");
             failed.push(&step.label);
             if !step.independent {
@@ -1718,7 +1884,7 @@ fn run_steps(root: &Path, steps: &[Step]) -> Result<()> {
     }
 }
 
-fn run_step(root: &Path, step: &Step) -> Result<()> {
+fn run_step(root: &Path, step: &Step, runner: &mut CommandRunner<'_>) -> Result<()> {
     match &step.action {
         Action::Task(f) => f(root).with_context(|| format!("step failed: {}", step.label)),
         Action::Cmd {
@@ -1734,8 +1900,7 @@ fn run_step(root: &Path, step: &Step) -> Result<()> {
                 println!("  CARGO_TARGET_DIR={}", dir.display());
                 c.env("CARGO_TARGET_DIR", dir);
             }
-            let status = c
-                .status()
+            let status = (runner.status)(&mut c)
                 .with_context(|| format!("failed to spawn `{}`", step.label))?;
             if !status.success() {
                 bail!("step failed: `{}` exited with {status}", step.label);
@@ -1746,27 +1911,40 @@ fn run_step(root: &Path, step: &Step) -> Result<()> {
 }
 
 pub(crate) fn probe(root: &Path, p: &Probe) -> bool {
+    probe_with(
+        root,
+        p,
+        &mut CommandRunner {
+            status: &mut Command::status,
+            output: &mut Command::output,
+        },
+    )
+}
+
+fn probe_with(root: &Path, p: &Probe, runner: &mut CommandRunner<'_>) -> bool {
     match p {
         Probe::OnPath(names) => names.iter().any(|n| on_path(n)),
-        Probe::Runs(program, args) => Command::new(program)
-            .args(*args)
-            .current_dir(root)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false),
-        Probe::Reports(program, args, prefix) => Command::new(program)
-            .args(*args)
-            .current_dir(root)
-            .stderr(std::process::Stdio::null())
-            .output()
-            .is_ok_and(|o| {
-                o.status.success()
-                    && String::from_utf8_lossy(&o.stdout)
-                        .trim()
-                        .starts_with(prefix)
-            }),
+        Probe::Runs(program, args) => (runner.status)(
+            Command::new(program)
+                .args(*args)
+                .current_dir(root)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null()),
+        )
+        .map(|s| s.success())
+        .unwrap_or(false),
+        Probe::Reports(program, args, prefix) => (runner.output)(
+            Command::new(program)
+                .args(*args)
+                .current_dir(root)
+                .stderr(std::process::Stdio::null()),
+        )
+        .is_ok_and(|o| {
+            o.status.success()
+                && String::from_utf8_lossy(&o.stdout)
+                    .trim()
+                    .starts_with(prefix)
+        }),
         Probe::File(rel) => root.join(rel).is_file(),
     }
 }
@@ -1972,17 +2150,44 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
         bail!("ci-job changed: selected test job has no mapped packages");
     }
     let selection = mapped(&packages, &plan);
-    let results = run_jobs_results(root, &run, &skip, &|_| true, Some(&selection))?;
-    require_selected_passes(&run.iter().map(|j| j.name).collect::<Vec<_>>(), &results)?;
     let merge_base = git(root, &["merge-base", "HEAD", &base])?.context("no merge base")?;
     let mut scope = gate_map::stamp_scope(&pkgs, &plan, &merge_base);
     scope["backend_base"] = before["base"].clone();
+    let mut reuse = RecipeReuse::load(root, scope)?;
+    if reuse.producer["identity"] != before {
+        bail!("ci-job changed: identity moved before execution");
+    }
+    let results = run_jobs_reusing_with(
+        root,
+        &run,
+        &skip,
+        &|_| true,
+        Some(&selection),
+        &mut CommandRunner {
+            status: &mut Command::status,
+            output: &mut Command::output,
+        },
+        Some(&mut reuse),
+    )?;
+    require_selected_passes(&run.iter().map(|j| j.name).collect::<Vec<_>>(), &results)?;
     let jobs: Vec<_> = run.iter().map(|j| j.name).collect();
-    let path = complete_changed(root, &before, &scope, &jobs, &results)?;
+    let path = complete_changed_reusing(root, &before, &reuse, &jobs, &results)?;
     println!("changed-job receipt: {}", path.display());
     Ok(())
 }
 
+fn complete_changed_reusing(
+    root: &Path,
+    before: &serde_json::Value,
+    reuse: &RecipeReuse,
+    jobs: &[&str],
+    results: &[(String, Verdict)],
+) -> Result<PathBuf> {
+    require_selected_passes(jobs, results)?;
+    crate::gate_stamp::record_changed_reusing(root, before, &reuse.scope, jobs, &reuse.reused)
+}
+
+#[cfg(test)]
 fn complete_changed(
     root: &Path,
     before: &serde_json::Value,
@@ -2281,6 +2486,7 @@ pub(crate) mod tests {
         );
         let mut scope = gate_map::stamp_scope(&pkgs, &plan, before["base"].as_str().unwrap());
         scope["backend_base"] = before["base"].clone();
+        scope["recipe_producer"] = crate::gate_stamp::recipe_producer(root).unwrap();
         let mut lines = vec![
             format!(
                 "GATE_STAMP_SCOPE={}",
@@ -2299,14 +2505,14 @@ pub(crate) mod tests {
             &Ok(before["tree"].as_str().unwrap().to_owned()),
         ));
         assert!(lines.iter().any(|l| l.starts_with("GATE_STAMP_SCOPE=")));
-        let recipe = || {
+        let recipe = |scope: &serde_json::Value| {
             let tree = crate::gate_stamp::clean_tree(root).unwrap().unwrap();
             let tiers: Vec<_> = decisions
                 .iter()
                 .filter(|(_, r)| r.is_ok())
                 .map(|(tier, _)| tier.name().to_owned())
                 .collect();
-            crate::gate_stamp::record_scoped(root, &tree, "recipe", &tiers, &scope, &[])
+            crate::gate_stamp::record_scoped(root, &tree, "recipe", &tiers, scope, &[])
                 .unwrap()
                 .unwrap()
         };
@@ -2314,12 +2520,45 @@ pub(crate) mod tests {
             .iter()
             .map(|name| ((*name).to_owned(), Verdict::Pass))
             .collect();
-        let recipe_path = recipe();
+        let recipe_path = recipe(&scope);
         assert!(recipe_path.exists());
         let changed_path = complete_changed(root, &before, &scope, &jobs, &passes).unwrap();
         let receipt: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&changed_path).unwrap()).unwrap();
         assert!(receipt.is_object(), "{receipt}");
+        let valid_recipe = std::fs::read(&recipe_path).unwrap();
+        let mut recipe_doc: serde_json::Value = serde_json::from_slice(&valid_recipe).unwrap();
+        assert_eq!(recipe_doc["schema"], 3);
+        recipe_doc["schema"] = serde_json::json!(2);
+        std::fs::write(&recipe_path, recipe_doc.to_string()).unwrap();
+        let legacy = crate::gate_stamp::load(root, before["tree"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        for tier in &legacy.passes[0].tiers {
+            assert!(crate::gate_stamp::qualified_pass(
+                &legacy, tier, &scope, &scope["recipe_producer"],
+            ).is_none(), "schema 2 cannot authorize changed reuse");
+        }
+        for schema in [
+            serde_json::Value::Null,
+            serde_json::json!(true),
+            serde_json::json!("3"),
+            serde_json::json!(3.0),
+            serde_json::json!(1),
+            serde_json::json!(4),
+        ] {
+            recipe_doc["schema"] = schema.clone();
+            std::fs::write(&recipe_path, recipe_doc.to_string()).unwrap();
+            assert!(
+                crate::gate_stamp::load(root, before["tree"].as_str().unwrap())
+                    .unwrap()
+                    .is_none(),
+                "schema {schema} must not load as a recipe record"
+            );
+        }
+        std::fs::write(&recipe_path, "{not json").unwrap();
+        assert!(crate::gate_stamp::load(root, before["tree"].as_str().unwrap()).is_err());
+        std::fs::write(&recipe_path, &valid_recipe).unwrap();
         std::fs::remove_file(&changed_path).unwrap();
         let skipped: Vec<_> = jobs
             .iter()
@@ -2351,9 +2590,279 @@ pub(crate) mod tests {
         git(&["checkout", "--", "README.md"]);
         complete_changed(root, &before, &scope, &jobs, &passes).unwrap();
         git(&["commit", "-q", "--allow-empty", "-m", "new head"]);
-        recipe();
+        assert!(
+            crate::gate_stamp::record_scoped(
+                root,
+                before["tree"].as_str().unwrap(),
+                "recipe",
+                &[],
+                &scope,
+                &[],
+            )
+            .is_err()
+        );
+        scope["recipe_producer"] = crate::gate_stamp::recipe_producer(root).unwrap();
+        recipe(&scope);
         let moved = crate::gate_stamp::completion_identity(root).unwrap();
         complete_changed(root, &moved, &scope, &jobs, &passes).unwrap();
+    }
+
+    #[test]
+    fn recipe_covered_frontend_static_commands_do_not_dispatch_again() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(root)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::create_dir_all(root.join("app/src")).unwrap();
+        std::fs::write(root.join("app/src/App.tsx"), "export {};\n").unwrap();
+        std::fs::create_dir_all(root.join("mobile")).unwrap();
+        for project in ["app", "mobile"] {
+            std::fs::write(root.join(project).join("package.json"), "{}").unwrap();
+        }
+        git(&["add", "."]);
+        git(&["commit", "-qm", "fixture"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        std::fs::write(root.join("app/src/App.tsx"), "export const app = 1;\n").unwrap();
+        git(&["commit", "-qam", "change"]);
+        // File probes remain real; only spawning external programs is replaced.
+        let bin = root.join("app/node_modules/.bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for name in ["tsc", "biome"] {
+            std::fs::write(bin.join(name), "external command boundary\n").unwrap();
+        }
+        git(&["config", "core.excludesFile", "/dev/null"]);
+        std::fs::write(root.join(".git/info/exclude"), "app/node_modules/\n").unwrap();
+        let before = crate::gate_stamp::completion_identity(root).unwrap();
+        let pkgs = gate_map::Packages(Vec::new(), Default::default());
+        let (_, files, plan) = gate_map::plan_since(root, &pkgs, Some("origin/main")).unwrap();
+        assert_eq!(files, ["app/src/App.tsx"]);
+        let (selected, _) = partition(&plan);
+        assert!(selected.iter().any(|j| j.name == "frontend-static"));
+        let mut scope = gate_map::stamp_scope(&pkgs, &plan, before["base"].as_str().unwrap());
+        scope["backend_base"] = before["base"].clone();
+        let producer = crate::gate_stamp::recipe_producer(root).unwrap();
+        scope["recipe_producer"] = producer.clone();
+        let jobs = [job("frontend-static").unwrap()];
+        let expected: Vec<_> = steps(jobs[0], root)
+            .into_iter()
+            .filter_map(|s| match s.action {
+                Action::Cmd { program, args, .. } => Some((program, args)),
+                Action::Task(_) => None,
+            })
+            .collect();
+        assert!(!expected.is_empty());
+        let execute = |fail_dispatch: bool| {
+            let mut reuse = RecipeReuse::load(root, scope.clone()).unwrap();
+            let mut dispatched = Vec::new();
+            let mut status = |command: &mut Command| {
+                let args: Vec<_> = command
+                    .get_args()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect();
+                if args != ["--version"] {
+                    dispatched.push((PathBuf::from(command.get_program()), args));
+                    if fail_dispatch {
+                        return Err(std::io::Error::other("recipe-covered command dispatched"));
+                    }
+                }
+                Ok(std::process::ExitStatus::from_raw(0))
+            };
+            let result = run_jobs_reusing_with(
+                root,
+                &jobs,
+                &[],
+                &|step| matches!(&step.action, Action::Cmd { .. }),
+                None,
+                &mut CommandRunner {
+                    status: &mut status,
+                    output: &mut |_| panic!("frontend-static has no output probe"),
+                },
+                Some(&mut reuse),
+            );
+            (result, dispatched)
+        };
+        let (control, dispatched) = execute(false);
+        control.expect("without coverage the production command group must pass at the boundary");
+        assert_eq!(dispatched, expected);
+        let tree = before["tree"].as_str().unwrap();
+        crate::gate_stamp::record_scoped(
+            root,
+            tree,
+            "recipe",
+            &[gate_map::Tier::FrontendStatic.name().to_owned()],
+            &scope,
+            &[],
+        )
+        .unwrap()
+        .unwrap();
+        let stamp = crate::gate_stamp::load(root, tree).unwrap().unwrap();
+        assert!(
+            crate::gate_stamp::qualified_pass(&stamp, "frontend-static", &scope, &producer)
+                .is_some()
+        );
+        let mut other_scope = scope.clone();
+        other_scope["features"] = serde_json::json!(["different-features"]);
+        assert!(
+            crate::gate_stamp::qualified_pass(&stamp, "frontend-static", &other_scope, &producer)
+                .is_none()
+        );
+        let mut other_scope = scope.clone();
+        other_scope["frontend_static_commands"][0]["args"] =
+            serde_json::json!(["different-command"]);
+        assert!(
+            crate::gate_stamp::qualified_pass(&stamp, "frontend-static", &other_scope, &producer)
+                .is_none()
+        );
+        let mut other_producer = producer.clone();
+        other_producer["toolchain"]["node"] = serde_json::json!("different-node");
+        assert!(
+            crate::gate_stamp::qualified_pass(&stamp, "frontend-static", &scope, &other_producer)
+                .is_none()
+        );
+        // A legacy cache entry remains readable but cannot authorize changed-job reuse.
+        let original = std::fs::read(&stamp.path).unwrap();
+        let mut legacy: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        legacy["schema"] = serde_json::json!(2);
+        std::fs::write(&stamp.path, legacy.to_string()).unwrap();
+        let legacy = crate::gate_stamp::load(root, tree).unwrap().unwrap();
+        assert!(legacy.passed("frontend-static").is_some());
+        assert!(
+            crate::gate_stamp::qualified_pass(&legacy, "frontend-static", &scope, &producer)
+                .is_none()
+        );
+        let (legacy_control, dispatched) = execute(false);
+        legacy_control.expect("unqualified evidence must dispatch the command group");
+        assert_eq!(dispatched, expected);
+        std::fs::write(&stamp.path, original).unwrap();
+        let (covered, dispatched) = execute(true);
+        assert!(
+            covered.is_ok(),
+            "qualified frontend-static commands must not spawn again: {:?}; error: {:?}",
+            dispatched,
+            covered.err()
+        );
+        assert!(dispatched.is_empty(), "{dispatched:?}");
+
+        // This bounded executor test keeps the real source check as its uncovered work.
+        // The production changed caller admits every step, including assets and licences.
+        let mut reuse = RecipeReuse::load(root, scope.clone()).unwrap();
+        let mut status = |_: &mut Command| Ok(std::process::ExitStatus::from_raw(0));
+        let mut output = |_: &mut Command| panic!("no output probe");
+        let mut runner = CommandRunner {
+            status: &mut status,
+            output: &mut output,
+        };
+        let results = run_jobs_reusing_with(
+            root,
+            &jobs,
+            &[],
+            &|step| {
+                matches!(&step.action, Action::Cmd { .. })
+                    || step.label == "no font sources or declared font packages"
+            },
+            None,
+            &mut runner,
+            Some(&mut reuse),
+        )
+        .unwrap();
+        assert_eq!(reuse.reused.len(), expected.len());
+        let receipt =
+            complete_changed_reusing(root, &before, &reuse, &["frontend-static"], &results)
+                .unwrap();
+        let doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+        assert_eq!(doc["reused"], serde_json::json!(reuse.reused));
+        assert_eq!(doc["reused"][0]["stamp"], serde_json::json!(stamp.path));
+        assert_eq!(doc["reused"][0]["source_pass"]["scope"], scope);
+        std::fs::remove_file(&receipt).unwrap();
+
+        // Missing output must still fail the real internal asset check after reuse.
+        let failed = run_jobs_reusing_with(
+            root,
+            &jobs,
+            &[],
+            &|step| step.label != "licence lists current",
+            None,
+            &mut runner,
+            Some(&mut reuse),
+        );
+        assert!(
+            failed.is_err(),
+            "internal asset check was credited by command coverage"
+        );
+        assert!(!receipt.exists());
+        assert!(
+            run_jobs_reusing_with(
+                root,
+                &jobs,
+                &[],
+                &|_| false,
+                None,
+                &mut runner,
+                Some(&mut reuse),
+            )
+            .is_err(),
+            "empty filtering passed"
+        );
+
+        for field in [
+            "features",
+            "frontend_static_commands",
+            "environment",
+            "merge_base",
+            "backend_base",
+        ] {
+            let mut unequal = RecipeReuse::load(root, scope.clone()).unwrap();
+            unequal.scope[field] = serde_json::json!("unequal");
+            for step in steps(jobs[0], root) {
+                assert!(!unequal.covers(root, jobs[0].name, &step), "{field}");
+            }
+        }
+        let command = in_dir(
+            cmd(root, bin.join("vite"), &["build", "--unequal"]),
+            root.join("app"),
+        );
+        assert!(!reuse.covers(root, "frontend-static", &command));
+        assert!(!reuse.covers(root, FRONTEND_UNIT, &command));
+        assert!(!reuse.covers(root, "frontend-static", &task("unclassified", |_| Ok(()))));
+        let mut changed_tools = RecipeReuse::load(root, scope.clone()).unwrap();
+        changed_tools.scope["recipe_producer"]["toolchain"]["node"] = serde_json::json!("changed");
+        assert!(
+            complete_changed_reusing(
+                root,
+                &before,
+                &changed_tools,
+                &["frontend-static"],
+                &results,
+            )
+            .is_err()
+        );
+        assert!(!receipt.exists());
+        std::fs::write(root.join("app/src/App.tsx"), "dirty").unwrap();
+        assert!(RecipeReuse::load(root, scope).is_err());
+        assert!(
+            complete_changed_reusing(root, &before, &reuse, &["frontend-static"], &results,)
+                .is_err()
+        );
+        assert!(!receipt.exists());
     }
 
     #[test]
