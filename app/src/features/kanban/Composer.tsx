@@ -2516,19 +2516,21 @@ export function Composer({
           phone ||
           document.querySelector(PHONE_TAB_BAR) !== null ||
           document.querySelector(KEYBOARD_BAR) !== null;
+        // What is held is chosen by Send's own row, as drawn. Counted with
+        // the notes under it, the choice flipped as the To list opened and
+        // after a pick, and each flip remounted the To row, taking the list
+        // and the keyboard's place. The notes still bound the box's height.
         const under =
           (Number.isFinite(boxRoom.current) ? boxRoom.current : 0) +
-          (onPhone
-            ? Math.max(0, sendBelow(shown, form) - gap)
-            : Math.max(0, footerRoom - gap) + footPadding);
+          Math.max(0, sendBelow(shown, form) - gap);
         // Folded into the label line, it stays folded while the box is
         // written in or its list is open: the thread gives the area its room
         // then, and unfolding into that room would take it back, folding the
         // row again under the person's eyes.
-        const writing =
-          form.contains(document.activeElement) ||
+        const listOpen =
           form.querySelector('[aria-haspopup="menu"][aria-expanded="true"]') !==
-            null;
+          null;
+        const writing = form.contains(document.activeElement) || listOpen;
         // On a phone, with Send's row drawn, the row alone held left the label
         // line over it to scroll away as Send was brought into view, and it
         // scrolled no further than Send needed: cut through, its words, its
@@ -2542,8 +2544,12 @@ export function Composer({
             ?.offsetHeight ?? 0) > 0;
         const foldsIn = hasTo.current && !lineSaysWho;
         fit = {
-          held:
-            heldNow.current === "line" && writing && !lineSaysWho
+          // Never moved while its list is open: the To row moves between the
+          // held top and the form's flow by remounting, which would take the
+          // open list, and the button the keyboard opened it from, with it.
+          held: listOpen
+            ? heldNow.current
+            : heldNow.current === "line" && writing && !lineSaysWho
               ? "line"
               : room >= restRoom + whoRoom + under
                 ? "both"

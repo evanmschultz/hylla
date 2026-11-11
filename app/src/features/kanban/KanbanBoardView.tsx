@@ -373,6 +373,7 @@ function BoardCard({
         card={card}
         columns={columns}
         kinds={kinds}
+        inline
         onMove={
           onMoveCard
             ? async (column) =>

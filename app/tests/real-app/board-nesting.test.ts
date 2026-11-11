@@ -474,7 +474,7 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
       }
     }, 60_000);
 
-    it("shows whole state words and moves through actions in the actual narrow card bar", async ({
+    it("keeps the state in the one card bar, narrow and wide, and moves through actions", async ({
       onTestFailed,
     }) => {
       onTestFailed(async () => {
@@ -507,7 +507,7 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
           head: string | null;
           state: string | null;
           stateVisible: boolean;
-          wordsFit: boolean;
+          shortShown: boolean;
           controls: Rect[];
           selectWidth: number;
           selectRequired: number;
@@ -525,9 +525,11 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
         const container = bar.parentElement;
         const box = e => { const r=e.getBoundingClientRect(); return {left:r.left,right:r.right,top:r.top,bottom:r.bottom}; };
         const visible = e => !!e && e.getClientRects().length > 0 && e.getBoundingClientRect().width > 0 && getComputedStyle(e).visibility !== 'hidden';
-        const state = bar.querySelector('[data-card-state]');
-        const words = state?.lastElementChild;
-        const select = detail.querySelector('[data-card-state-row] select');
+        const short = bar.querySelector('[data-card-state-short]');
+        const row = bar.querySelector('[data-card-state-row]');
+        const shortShown = visible(short);
+        const rowShown = visible(row);
+        const select = row?.querySelector('select') ?? null;
         let required = 0;
         if (select) {
           const styles = getComputedStyle(select);
@@ -541,13 +543,10 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
         }
         return {innerWidth,visibility:document.visibilityState,detailCount:document.querySelectorAll(arguments[0]).length,
           cardId:detail.getAttribute('data-card-id'),container:box(container),bar:box(bar),display:getComputedStyle(container).display,
-          head:detail.getAttribute('data-card-head'),state:words?.textContent ?? null,
-          stateVisible:visible(state),wordsFit:visible(words) && words.scrollWidth <= words.clientWidth && words.scrollHeight <= words.clientHeight
-            && words.getBoundingClientRect().left >= bar.getBoundingClientRect().left
-            && words.getBoundingClientRect().right <= bar.getBoundingClientRect().right
-            && words.getBoundingClientRect().top >= bar.getBoundingClientRect().top
-            && words.getBoundingClientRect().bottom <= bar.getBoundingClientRect().bottom,
-          controls:Array.from(bar.querySelectorAll('button')).filter(visible).map(box),
+          head:detail.getAttribute('data-card-head'),
+          state:shortShown ? short.getAttribute('title') : rowShown ? select?.selectedOptions[0]?.textContent ?? null : null,
+          stateVisible:shortShown || rowShown,shortShown,
+          controls:Array.from(bar.querySelectorAll('button, select')).filter(visible).map(box),
           selectWidth:select?.getBoundingClientRect().width ?? 0,selectRequired:required,
           selected:select?.selectedOptions[0].textContent ?? null,sizer:select?.previousElementSibling?.textContent ?? null,
           alert:detail.querySelector('[role="alert"], [data-tone="error"]')?.textContent ?? null};`,
@@ -567,9 +566,12 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
           evidence,
         ).toBeLessThanOrEqual(256);
         expect(at.display, evidence).not.toBe("none");
+        // Too narrow for the words beside the title: the state's colour and
+        // name stay in the one bar (DL-607), and "Move to…" changes it.
         expect(at.state, evidence).toBe(state);
         expect(at.stateVisible, evidence).toBe(true);
-        expect(at.wordsFit, evidence).toBe(true);
+        expect(at.shortShown, evidence).toBe(true);
+        expect(at.bar.bottom - at.bar.top, evidence).toBeLessThanOrEqual(56);
         expect(at.controls.length, evidence).toBeGreaterThanOrEqual(3);
         for (const control of at.controls) {
           expect(control.left, evidence).toBeGreaterThanOrEqual(at.bar.left);
@@ -630,7 +632,29 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
 
       // A window resize must enlarge the real container, not only an inner header.
       const narrowWidth = (await geometry()).container;
+      const narrowValue = await wd.run<string | null>(
+        `return document.querySelector(arguments[0]).closest('[data-slot="resizable-panel"]')
+          ?.previousElementSibling?.getAttribute('aria-valuenow') ?? null;`,
+        detail,
+      );
       await wd.setSize(1920, 900);
+      // A key on the separator acts on the layout the group last measured:
+      // pressed before the group has laid the new window out, it moves
+      // nothing. A person's key comes after the window has settled.
+      await wd.until("the panels laid out for the wider window", async () =>
+        (await wd.run<boolean>(
+          `const handle = document.querySelector(arguments[0]).closest('[data-slot="resizable-panel"]')
+            ?.previousElementSibling;
+          const group = handle?.parentElement;
+          const now = handle?.getAttribute('aria-valuenow') ?? null;
+          return innerWidth === 1920 && !!group && group.getBoundingClientRect().width > 1500
+            && now !== null && now !== arguments[1];`,
+          detail,
+          narrowValue,
+        ))
+          ? true
+          : null,
+      );
       const resizeHandle = await wd.run<string>(
         `const detail = document.querySelector(arguments[0]);
         const panel = detail.closest('[data-slot="resizable-panel"]');
@@ -701,6 +725,11 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
       expect(wide.selectWidth, JSON.stringify(wide)).toBeGreaterThanOrEqual(
         wide.selectRequired,
       );
+      expect(wide.shortShown, JSON.stringify(wide)).toBe(false);
+      expect(
+        wide.bar.bottom - wide.bar.top,
+        JSON.stringify(wide),
+      ).toBeLessThanOrEqual(56);
       for (const control of wide.controls) {
         expect(control.left, JSON.stringify(wide)).toBeGreaterThanOrEqual(
           wide.bar.left,
