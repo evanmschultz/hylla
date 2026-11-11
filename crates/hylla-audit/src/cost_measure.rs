@@ -96,6 +96,14 @@ async fn per_call_ms(mode: Mode) -> (f64, f64) {
         .expect("count");
     assert_eq!(recorded, CALLS as i64, "{mode:?}: every call finished");
     samples.sort_by(f64::total_cmp);
+    // A stalled sync shows only in the tail; the median hides it.
+    eprintln!(
+        "AUDIT_TAIL mode={mode:?} p99_ms={:.3} max_ms={:.3} over_100ms={} over_1s={}",
+        samples[CALLS * 99 / 100],
+        samples[CALLS - 1],
+        samples.iter().filter(|ms| **ms > 100.0).count(),
+        samples.iter().filter(|ms| **ms > 1000.0).count(),
+    );
     (samples[CALLS / 2], samples[CALLS * 95 / 100])
 }
 
