@@ -2227,15 +2227,20 @@ test.describe("answering a board question (live devserver)", () => {
       for (const picked of [[], ["e2e-orchestrator", "orch"]]) {
         expectBrowserErrors(errors, testInfo, `before picker ${picked.length}`);
         await picker.click();
+        // The shared board offers every session any spec has made, so the
+        // list is read once and only the names that must change are pressed.
         const choices = page.getByRole("menuitemcheckbox");
-        for (let i = 0; i < (await choices.count()); i += 1) {
-          const choice = choices.nth(i);
-          const name = (await choice.textContent())?.trim() ?? "";
-          if (
-            ((await choice.getAttribute("aria-checked")) === "true") !==
-            picked.includes(name)
-          )
-            await choice.click();
+        await expect(choices.first()).toBeVisible();
+        const offered = await choices.evaluateAll((els) =>
+          els.map((el) => ({
+            name: el.textContent?.trim() ?? "",
+            checked: el.getAttribute("aria-checked") === "true",
+          })),
+        );
+        for (const [i, { name, checked }] of offered.entries()) {
+          if (checked === picked.includes(name)) continue;
+          await expect(choices.nth(i)).toHaveText(name);
+          await choices.nth(i).click();
         }
         await page.keyboard.press("Escape");
         await expect(page.getByRole("menu")).toHaveCount(0);
