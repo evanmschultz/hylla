@@ -28,6 +28,7 @@
 
 pub mod admission;
 pub mod contention;
+pub mod stable_guard;
 pub mod utc;
 
 pub use contention::{InvalidLockPolicy, LockPolicy};

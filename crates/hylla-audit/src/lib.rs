@@ -98,6 +98,7 @@ impl AuditDb {
     pub async fn open(path: impl AsRef<Utf8Path>, policy: LockPolicy) -> Result<Self, AuditError> {
         let database: Arc<str> = path.as_ref().as_str().into();
         let path = path.as_ref().as_std_path().to_path_buf();
+        hylla_sqlite::stable_guard::preflight(&path, SCHEMA_VERSION)?;
         let conn = hylla_sqlite::Conn::open(move || Connection::open(path))
             .await
             .seal()?;
@@ -1759,6 +1760,33 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[tokio::test]
+    async fn a_foreign_stable_marker_refuses_migration_without_changing_file_bytes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8");
+        let raw = Connection::open(path.as_std_path()).expect("old database");
+        raw.execute_batch("PRAGMA user_version = 0;")
+            .expect("old schema");
+        drop(raw);
+        std::fs::write(
+            dir.path().join(".hylla-stable-build"),
+            "hylla-stable-build-v1\nforeign-installed-commit\nrelease\nclean\n",
+        )
+        .expect("installed build marker");
+        let before = std::fs::read(&path).expect("database bytes before");
+        let policy = LockPolicy::from_millis(0, 1, 0, 0).expect("policy");
+        let result = AuditDb::open(&path, policy).await;
+        assert!(
+            result.is_err(),
+            "a foreign build migrated stable's audit database"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("database bytes after"),
+            before,
+            "a refused migration changed stable's file"
+        );
+    }
 
     /// A file-backed audit.db, plus a rival connection on it holding an
     /// EXCLUSIVE lock, standing in for another process mid-write.

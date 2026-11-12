@@ -11,6 +11,10 @@ use thiserror::Error;
 /// Everything an `audit.db` call can fail with.
 #[derive(Debug, Error)]
 pub enum AuditError {
+    /// A foreign build may use, but never migrate, stable's database.
+    #[error(transparent)]
+    StableMigration(#[from] hylla_sqlite::stable_guard::GuardError),
+
     /// The opened database's `PRAGMA user_version` is newer than this build
     /// knows how to read. Refusing loudly (rather than reading a v(N+1) file
     /// through v(N) code) prevents silent misinterpretation of columns a
