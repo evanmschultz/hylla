@@ -135,6 +135,39 @@ describe("the board digest", () => {
     ).not.toBe(pinned);
   });
 
+  it("is FNV-1a 64 over every id and seq, for a large board of any ids", () => {
+    // FNV-1a 64 written plainly with BigInt, the definition the desktop's
+    // digest follows; the shipped one works in 32-bit halves for speed.
+    const plain = (pairs: [string, number][]): string => {
+      const utf8 = new TextEncoder();
+      const sorted = pairs
+        .map(([id, seq]) => [utf8.encode(id), seq] as const)
+        .sort(([a, x], [b, y]) => {
+          const n = Math.min(a.length, b.length);
+          for (let i = 0; i < n; i++) if (a[i] !== b[i]) return a[i] - b[i];
+          return a.length !== b.length ? a.length - b.length : x - y;
+        });
+      let h = 0xcbf29ce484222325n;
+      const feed = (bytes: Uint8Array) => {
+        for (const b of [...bytes, 0]) {
+          h ^= BigInt(b);
+          h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
+        }
+      };
+      for (const [id, seq] of sorted) {
+        feed(id);
+        feed(utf8.encode(String(seq)));
+      }
+      return h.toString(16).padStart(16, "0");
+    };
+    const pairs: [string, number][] = Array.from({ length: 3000 }, (_, i) => [
+      `hylla.work@main/card/${i % 7 === 0 ? "ünïcode-\u{1F600}-" : ""}k${i * 7919}`,
+      (i * 2654435761) % 4294967296,
+    ]);
+    for (let n = 0; n <= pairs.length; n += 250)
+      expect(boardDigest(pairs.slice(0, n))).toBe(plain(pairs.slice(0, n)));
+  });
+
   it("orders ids by their UTF-8 bytes, as Rust orders a str", () => {
     // By bytes U+FF21 (EF BC A1) comes before U+1F600 (F0 ...); by UTF-16
     // units it comes after (FF21 > D83D). The value is the byte order's.
