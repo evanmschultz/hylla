@@ -860,6 +860,163 @@ async fn a_moved_card_is_still_found_by_vector() {
     assert_eq!(page.report.embedded_now, 1);
 }
 
+/// Moves `card` to `done` the way board control does, writing its
+/// "Moved from …" line into the card's thread; returns that line's id.
+async fn move_with_line(
+    work: &WorkGraph,
+    card: &hylla_work::WorkNode,
+    body: &str,
+) -> hylla_model::NodeId {
+    use hylla_work::{BoardChange, CardChange, ChangeLine};
+    let from = card.column.clone().expect("a board card");
+    let moved = work
+        .change_card(
+            card,
+            CardChange {
+                column: Some("done".to_owned()),
+                ..CardChange::default()
+            },
+            Vec::new(),
+            ChangeLine {
+                author: orch(),
+                body: body.to_owned(),
+                change: BoardChange::Moved {
+                    from,
+                    to: "done".to_owned(),
+                    position: None,
+                    revealed: false,
+                    concealed: false,
+                },
+                to: Vec::new(),
+            },
+            &columns(),
+        )
+        .await
+        .expect("move");
+    let head = work.head().await.expect("head");
+    let lines: Vec<_> = head
+        .sources_into(&moved.id, WorkEdgeKind::On)
+        .into_iter()
+        .filter(|id| head.node(id).expect("entry").change.is_some())
+        .collect();
+    assert_eq!(lines.len(), 1, "control: the move wrote one change line");
+    lines.into_iter().next().expect("line")
+}
+
+/// A board-change line is the board's own record of a move or a pin, not
+/// anyone's words: meaning search never embeds it, yet keyword search still
+/// finds it.
+#[tokio::test]
+async fn a_change_line_is_never_embedded_and_keyword_still_finds_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let moving = card(&work, "m", "backlog", "moving card", "otters").await;
+    note(&work, WorkNodeKind::Comment, "m-c", &moving, "a remark").await;
+    let line = move_with_line(&work, &moving, "Moved from Backlog to Done.").await;
+    let f = fixture();
+    let vectors = vectors(&work, f.clone(), 8192).await;
+
+    let page = work
+        .search_board(
+            &search(Some(BoardQuery::Mixed {
+                text: "otters".to_owned(),
+                weights: mixed_weights(1.0, 1.0),
+            })),
+            Some(&vectors),
+        )
+        .await
+        .expect("mixed search");
+    assert_eq!(
+        page.report.embedded_now, 2,
+        "the card and its comment, never the change line"
+    );
+    assert_eq!(
+        f.embedded.load(Ordering::SeqCst),
+        3,
+        "two pieces and the query"
+    );
+    assert!(page.report.not_embedded.is_empty(), "{:?}", page.report);
+    assert_eq!(keys(&page), vec!["m"]);
+
+    let found = work
+        .search_board(&search(keyword("moved")), None)
+        .await
+        .expect("keyword search");
+    assert_eq!(keys(&found), vec!["m"]);
+    let reason = &found.cards[0].reasons[0];
+    assert_eq!(
+        (reason.via, reason.field, &reason.node),
+        (MatchVia::Keyword, MatchField::Comment, &line)
+    );
+}
+
+/// A board written before change lines stopped being embedded may hold their
+/// vectors; such a vector never makes its card a meaning match, while a real
+/// comment's vector still does.
+#[tokio::test]
+async fn a_stored_change_line_vector_never_scores() {
+    use futures::TryStreamExt;
+    use hylla_model::{ArtifactRef, EmbeddingFacet, NodeQuery, Scope};
+    use hylla_storage::{EmbeddingOutcome, EmbeddingWrite};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let said = card(&work, "said", "backlog", "first card", "otters").await;
+    note(&work, WorkNodeKind::Comment, "said-c", &said, "quokka").await;
+    let moved = card(&work, "moved", "backlog", "second card", "zebras").await;
+    let line = move_with_line(&work, &moved, "quokka").await;
+
+    let provider = fixture();
+    let client = OpenAiCompat::new(
+        format!("{}/v1", provider.base_url),
+        FIXTURE_MODEL,
+        None,
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+    )
+    .expect("client");
+    let pull = Embedder::embed(&client, &["quokka"])
+        .await
+        .expect("query vector")
+        .remove(0);
+    let vectors = vectors_above(&work, fixture(), 8192, 0.5).await;
+    let row = work
+        .storage()
+        .nodes(NodeQuery::default())
+        .try_collect::<Vec<hylla_model::Node>>()
+        .await
+        .expect("rows")
+        .into_iter()
+        .find(|row| row.core.id == line)
+        .expect("the change line's row");
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("artifact"));
+    hylla_search::vector::apply_embedding_outcomes(
+        vectors.graph().storage().as_ref(),
+        &scope,
+        vec![EmbeddingWrite {
+            node_id: line.clone(),
+            facet: EmbeddingFacet::Content,
+            expected_version_start: row.version.version_start,
+            expected_content_fingerprint: row.core.content_fingerprint(),
+            outcome: EmbeddingOutcome::Embedded(pull),
+        }],
+    )
+    .await
+    .expect("an old board's change-line vector");
+
+    let page = work
+        .search_board(&search(vector("quokka")), Some(&vectors))
+        .await
+        .expect("vector search");
+    assert_eq!(keys(&page), vec!["said"], "{:?}", page.cards);
+    let reason = &page.cards[0].reasons[0];
+    assert_eq!(
+        (reason.via, reason.field),
+        (MatchVia::Vector, MatchField::Comment)
+    );
+    assert_eq!(page.report.newer_than_view, 0);
+}
+
 /// Text the model's declared cap refuses is recorded as refused, named in
 /// every report, and never sent again.
 #[tokio::test]
