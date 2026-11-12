@@ -49,7 +49,9 @@ use std::collections::BTreeSet;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
-use crate::{SqliteError, SqliteStorage};
+use hylla_storage::{BoardFormat, WORK_FORMAT_COMPACT};
+
+use crate::{SqliteError, SqliteStorage, StoreRole};
 
 /// Column names of `table` in declaration order.
 ///
@@ -384,6 +386,15 @@ macro_rules! ingest_checkpoints_columns {
 /// assumptions it predates.
 pub const CORPUS_SCHEMA_VERSION: i64 = 2;
 
+// A Compact board file must read as newer than every corpus version, so each
+// build that predates Compact refuses it before writing.
+const _: () = assert!(WORK_FORMAT_COMPACT > CORPUS_SCHEMA_VERSION);
+
+/// [`SqliteStorage::board_format`] before any schema open read the stamp.
+pub(crate) const FORMAT_UNREAD: u8 = 0;
+const FORMAT_LEGACY: u8 = 1;
+const FORMAT_COMPACT: u8 = 2;
+
 /// The tables version 2 gives a uuid per row, each with its rebuild scratch
 /// name and full shape.
 const UUID_TABLES: [(&str, &str, &str); 6] = [
@@ -717,8 +728,9 @@ impl SqliteStorage {
         let this = self.clone();
         self.conn
             .with_conn(move |conn| {
-                // Before any DDL: a newer build's file is refused untouched.
-                read_schema_version(conn)?;
+                // Before any DDL: a newer build's file, or a Compact file
+                // outside the board role, is refused untouched.
+                let format = read_board_format(conn, this.role)?;
                 conn.execute_batch(SCHEMA_SQL)?;
                 ensure_enrichment_columns(conn)?;
                 ensure_snapshot_version_scheme_column(conn)?;
@@ -738,12 +750,17 @@ impl SqliteStorage {
                 conn.execute_batch(HIGH_WATER_INDEX_SQL)?;
                 conn.execute_batch(OPEN_NODE_INDEX_SQL)?;
                 conn.execute_batch(ENRICHMENT_INDEX_SQL)?;
-                Self::ensure_search_schema_ungated(conn)?;
+                ensure_search_schema_for(conn, format)?;
                 this.ensure_vector_schema_ungated(conn)?;
                 for table in ["nodes", "edges"] {
                     conn.execute_batch(&snapshot_trigger_sql(table))?;
                 }
-                stamp_schema_version(conn)?;
+                // A Compact file keeps its stamp; only a Legacy file is
+                // brought up to the corpus version.
+                if format == BoardFormat::Legacy {
+                    stamp_schema_version(conn, this.role)?;
+                }
+                this.record_board_format(format);
                 // A write sweeps only what it closed, so an orphan an older
                 // build left is retired here, once per open. After the stamp,
                 // so its closes never take an upgrade's backfill time. A row it
@@ -756,18 +773,88 @@ impl SqliteStorage {
     }
 
     /// The schema version stamped on this file: 0 before this build first
-    /// opened it, [`CORPUS_SCHEMA_VERSION`] after.
+    /// opened it, [`CORPUS_SCHEMA_VERSION`] after, or
+    /// [`WORK_FORMAT_COMPACT`] for a Compact board file.
     ///
     /// # Errors
-    /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote;
-    /// [`SqliteError::Backend`] on a driver failure.
+    /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote, or a
+    /// Compact file outside the board role; [`SqliteError::Backend`] on a
+    /// driver failure.
     pub async fn schema_version(&self) -> Result<i64, SqliteError> {
-        self.conn.with_read(|conn| read_schema_version(conn)).await
+        let role = self.role;
+        self.conn
+            .with_read(move |conn| read_schema_version(conn, role))
+            .await
+    }
+
+    /// The board format the last schema open found: the one answer every
+    /// Legacy-or-Compact choice in this adapter and above it consults.
+    /// `None` until [`ensure_schema`](Self::ensure_schema) or
+    /// [`load_board_format`](Self::load_board_format) has read the stamp. A
+    /// corpus file is always [`BoardFormat::Legacy`].
+    #[must_use]
+    pub fn board_format(&self) -> Option<BoardFormat> {
+        match self.board_format.load(std::sync::atomic::Ordering::Acquire) {
+            FORMAT_LEGACY => Some(BoardFormat::Legacy),
+            FORMAT_COMPACT => Some(BoardFormat::Compact),
+            _ => None,
+        }
+    }
+
+    /// Reads the stamp and records its format, with no DDL and no write:
+    /// for a second handle on a file another handle's schema open already
+    /// checked.
+    ///
+    /// # Errors
+    /// As [`schema_version`](Self::schema_version).
+    pub async fn load_board_format(&self) -> Result<BoardFormat, SqliteError> {
+        let role = self.role;
+        let format = self
+            .conn
+            .with_read(move |conn| read_board_format(conn, role))
+            .await?;
+        self.record_board_format(format);
+        Ok(format)
+    }
+
+    fn record_board_format(&self, format: BoardFormat) {
+        let stored = match format {
+            BoardFormat::Legacy => FORMAT_LEGACY,
+            BoardFormat::Compact => FORMAT_COMPACT,
+        };
+        self.board_format
+            .store(stored, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn is_compact(&self) -> bool {
+        self.board_format() == Some(BoardFormat::Compact)
+    }
+
+    /// Refuses `feature` on a Compact file, which has no storage for it yet.
+    pub(crate) fn refuse_on_compact(&self, feature: &'static str) -> Result<(), SqliteError> {
+        if self.is_compact() {
+            return Err(SqliteError::NotBuiltForCompact { feature });
+        }
+        Ok(())
+    }
+
+    /// Refuses a Legacy projection read or write on a Compact file, as a store
+    /// without the projection answers.
+    pub(crate) fn refuse_projection_on_compact(&self) -> Result<(), SqliteError> {
+        if self.is_compact() {
+            return Err(SqliteError::NoWorkProjectionOnCompact);
+        }
+        Ok(())
     }
 }
 
 impl SqliteStorage {
     pub async fn ensure_work_receipt_schema(&self) -> Result<(), SqliteError> {
+        if self.is_compact() {
+            // The projection flag stays unset: every board read takes its
+            // projection-free path, and the embedding queue refuses.
+            return self.conn.with_conn(ensure_compact_work_schema).await;
+        }
         self.conn
             .with_conn(|conn| {
                 ensure_work_receipt_projection(conn)?;
@@ -1005,15 +1092,64 @@ fn ensure_work_receipt_projection(conn: &mut Connection) -> Result<(), SqliteErr
     Ok(())
 }
 
-/// Reads `PRAGMA user_version`, refusing a file stamped by a newer build.
-fn read_schema_version(conn: &Connection) -> Result<i64, SqliteError> {
+/// The board objects a Compact file holds beside the graph tables. The board
+/// read indexes serve both shapes. The Compact receipt table (P7a), the routes
+/// filled by trigger (P8) and the notices table (P9) are created here when
+/// they land; the Legacy projection tables and triggers never are.
+fn ensure_compact_work_schema(conn: &mut Connection) -> Result<(), SqliteError> {
+    ensure_work_board_read_indexes(conn)
+}
+
+/// The keyword index the file's format keeps. A Legacy file gets today's
+/// external-content index, repaired or rebuilt as before. A Compact file keeps
+/// no Legacy index at all, so nothing here creates, drops or rebuilds one;
+/// its plain-text index (P5) is created here when it lands.
+pub(crate) fn ensure_search_schema_for(
+    conn: &mut Connection,
+    format: BoardFormat,
+) -> Result<(), SqliteError> {
+    match format {
+        BoardFormat::Legacy => SqliteStorage::ensure_search_schema_ungated(conn),
+        BoardFormat::Compact => Ok(()),
+    }
+}
+
+/// Reads `PRAGMA user_version` and decides the file's format, refusing a
+/// stamp this build cannot read before any DDL.
+///
+/// At or below [`CORPUS_SCHEMA_VERSION`]: Legacy, in either role. Exactly
+/// [`WORK_FORMAT_COMPACT`] in the work role: Compact. Anything else, and
+/// Compact in the corpus role, is [`SqliteError::SchemaTooNew`].
+pub(crate) fn read_board_format(
+    conn: &Connection,
+    role: StoreRole,
+) -> Result<BoardFormat, SqliteError> {
     let found: i64 = conn.query_row("PRAGMA user_version", (), |row| row.get(0))?;
-    if found > CORPUS_SCHEMA_VERSION {
-        return Err(SqliteError::SchemaTooNew {
+    format_of_stamp(found, role)
+}
+
+fn format_of_stamp(found: i64, role: StoreRole) -> Result<BoardFormat, SqliteError> {
+    if found <= CORPUS_SCHEMA_VERSION {
+        return Ok(BoardFormat::Legacy);
+    }
+    match role {
+        StoreRole::Work if found == WORK_FORMAT_COMPACT => Ok(BoardFormat::Compact),
+        StoreRole::Work if found > WORK_FORMAT_COMPACT => Err(SqliteError::SchemaTooNew {
+            found,
+            supported: WORK_FORMAT_COMPACT,
+        }),
+        StoreRole::Work | StoreRole::Corpus => Err(SqliteError::SchemaTooNew {
             found,
             supported: CORPUS_SCHEMA_VERSION,
-        });
+        }),
     }
+}
+
+/// Reads `PRAGMA user_version`, refusing a stamp this build cannot read in
+/// `role`.
+fn read_schema_version(conn: &Connection, role: StoreRole) -> Result<i64, SqliteError> {
+    let found: i64 = conn.query_row("PRAGMA user_version", (), |row| row.get(0))?;
+    format_of_stamp(found, role)?;
     Ok(found)
 }
 
@@ -1029,10 +1165,12 @@ fn read_schema_version(conn: &Connection) -> Result<i64, SqliteError> {
 ///
 /// The version read happens under the write lock, so two handles opening one
 /// legacy file cannot both run them.
-fn stamp_schema_version(conn: &mut Connection) -> Result<(), SqliteError> {
+///
+/// A file another handle stamped Compact meanwhile keeps that stamp.
+fn stamp_schema_version(conn: &mut Connection, role: StoreRole) -> Result<(), SqliteError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let found = read_schema_version(&tx)?;
-    if found == CORPUS_SCHEMA_VERSION {
+    let found = read_schema_version(&tx, role)?;
+    if found == CORPUS_SCHEMA_VERSION || found == WORK_FORMAT_COMPACT {
         return Ok(tx.commit()?);
     }
     if found < 1 {

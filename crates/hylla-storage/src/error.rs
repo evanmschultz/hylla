@@ -910,6 +910,23 @@ pub enum StorageError {
         supported: i64,
     },
 
+    /// `feature` has no Compact-format storage yet, and the board file is
+    /// Compact ([`crate::BoardFormat::Compact`]). Nothing was read or written.
+    /// Compact files are made only by tests until the cutover, which removes
+    /// every such refusal.
+    #[error("{feature} is not built for a Compact board file yet; nothing was read or written")]
+    NotBuiltForCompact {
+        /// What the caller asked for.
+        feature: &'static str,
+    },
+
+    /// The board graph was handed a store that reports no board format
+    /// ([`crate::Storage::board_format`] is `None`): a wrapper that does not
+    /// forward it, or a store whose schema was never opened. Refused rather
+    /// than assumed Legacy, so a Compact file never takes Legacy writes.
+    #[error("the storage reports no board format; a wrapper must forward board_format")]
+    BoardFormatUnreported,
+
     /// A read-only [`crate::traits::Storage`] VIEW refused `method`: the view
     /// answers content only AT ITS PIN, so a write, or a read it cannot pin,
     /// has no honest answer to give.

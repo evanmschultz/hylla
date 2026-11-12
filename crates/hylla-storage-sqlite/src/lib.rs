@@ -67,6 +67,7 @@ use crate::conn::Conn;
 pub use contention::WriteContention;
 pub use distance::vector_score;
 pub use hylla_sqlite::contention::RetrySnapshot;
+pub use hylla_storage::{BoardFormat, WORK_FORMAT_COMPACT};
 pub use vector::{EmbeddingSweepWarning, RefusedEmbeddingRow};
 
 /// What kind of fault the database file itself has, read from SQLite's
@@ -642,6 +643,23 @@ pub enum SqliteError {
         supported: i64,
     },
 
+    /// `feature` has no Compact-format storage yet and this board file is
+    /// Compact. Nothing was read or written. Mirrors
+    /// [`hylla_storage::StorageError::NotBuiltForCompact`].
+    #[error("{feature} is not built for a Compact board file yet; nothing was read or written")]
+    NotBuiltForCompact {
+        /// What the caller asked for.
+        feature: &'static str,
+    },
+
+    /// A Compact board file keeps none of the Legacy receipt and addressed
+    /// projections. Maps to
+    /// [`hylla_storage::StorageError::WorkReceiptProjectionUnsupported`], the
+    /// answer of a store without them, so the board graph takes its
+    /// projection-free path. Nothing was read or written.
+    #[error("a Compact board file keeps no Legacy work projection")]
+    NoWorkProjectionOnCompact,
+
     /// A time that has no stored form, or stored text that is not that form.
     #[error(transparent)]
     Time(#[from] hylla_sqlite::utc::TimeError),
@@ -1153,6 +1171,12 @@ impl From<SqliteError> for hylla_storage::StorageError {
             SqliteError::SchemaTooNew { found, supported } => {
                 hylla_storage::StorageError::SchemaTooNew { found, supported }
             }
+            SqliteError::NotBuiltForCompact { feature } => {
+                hylla_storage::StorageError::NotBuiltForCompact { feature }
+            }
+            SqliteError::NoWorkProjectionOnCompact => {
+                hylla_storage::StorageError::WorkReceiptProjectionUnsupported
+            }
             SqliteError::IngestCheckpointCorrupt { artifact, detail } => {
                 hylla_storage::StorageError::IngestCheckpointCorrupt { artifact, detail }
             }
@@ -1324,6 +1348,12 @@ pub struct SqliteStorage {
     reader_payload_rows: Arc<AtomicU64>,
     cas_commits: Arc<AtomicU64>,
     work_projection_schema: Arc<AtomicBool>,
+    /// Which file the opener says this is. It decides which stamps the schema
+    /// open accepts; only the board file may be Compact.
+    role: StoreRole,
+    /// The board format the last schema open found, shared by every clone;
+    /// see [`SqliteStorage::board_format`].
+    board_format: Arc<std::sync::atomic::AtomicU8>,
     /// The CONFIGURED vector width (components per embedding), or
     /// unset. Dim is a PARAMETER supplied via
     /// [`configure_embedding_dim`](Self::configure_embedding_dim) BEFORE
@@ -1366,7 +1396,33 @@ impl SqliteStorage {
     }
 }
 
+/// Which database file an opener holds. The two share one schema and one
+/// stamp line; only the board file may carry the Compact stamp
+/// ([`hylla_storage::WORK_FORMAT_COMPACT`]), so a corpus open refuses it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreRole {
+    /// The code corpus, `hylla.db`, and any store not named the board file.
+    Corpus,
+    /// The board file, `work.db`. Set only by the board's own openers in
+    /// `hylla-work`; a guard test there holds every production open to them.
+    Work,
+}
+
 impl SqliteStorage {
+    fn over(conn: Conn, role: StoreRole) -> Self {
+        Self {
+            conn,
+            embedding_dim: Arc::new(OnceLock::new()),
+            reader_high_water_queries: Arc::new(AtomicU64::new(0)),
+            reader_payload_rows: Arc::new(AtomicU64::new(0)),
+            cas_commits: Arc::new(AtomicU64::new(0)),
+            work_projection_schema: Arc::new(AtomicBool::new(false)),
+            role,
+            board_format: Arc::new(std::sync::atomic::AtomicU8::new(schema::FORMAT_UNREAD)),
+            embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
     /// Opens a purely in-memory database — the fast test tier's substrate
     /// (SPEC "embedded SQLite should be in-process-testable without Docker").
     /// Nothing survives past the returned value being dropped.
@@ -1379,18 +1435,11 @@ impl SqliteStorage {
     /// Returns [`SqliteError::Backend`] if SQLite fails to open the
     /// in-memory database.
     pub async fn open_in_memory() -> Result<Self, SqliteError> {
-        Ok(Self {
-            conn: Conn::open_in_memory().await?,
-            embedding_dim: Arc::new(OnceLock::new()),
-            reader_high_water_queries: Arc::new(AtomicU64::new(0)),
-            reader_payload_rows: Arc::new(AtomicU64::new(0)),
-            cas_commits: Arc::new(AtomicU64::new(0)),
-            work_projection_schema: Arc::new(AtomicBool::new(false)),
-            embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
-        })
+        Ok(Self::over(Conn::open_in_memory().await?, StoreRole::Corpus))
     }
 
-    /// Opens (creating if absent) a local on-disk database file.
+    /// Opens (creating if absent) a local on-disk database file in the
+    /// [`StoreRole::Corpus`] role.
     ///
     /// Another process may hold the same file, so a deployment declares its
     /// lock-wait and retry policy through
@@ -1402,15 +1451,18 @@ impl SqliteStorage {
     /// Returns [`SqliteError::Backend`] if SQLite fails to open the database
     /// file.
     pub async fn open_local(path: impl AsRef<Path>) -> Result<Self, SqliteError> {
-        Ok(Self {
-            conn: Conn::open_local(path).await?,
-            embedding_dim: Arc::new(OnceLock::new()),
-            reader_high_water_queries: Arc::new(AtomicU64::new(0)),
-            reader_payload_rows: Arc::new(AtomicU64::new(0)),
-            cas_commits: Arc::new(AtomicU64::new(0)),
-            work_projection_schema: Arc::new(AtomicBool::new(false)),
-            embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
-        })
+        Self::open_local_as(path, StoreRole::Corpus).await
+    }
+
+    /// [`open_local`](Self::open_local) in the given `role`.
+    ///
+    /// # Errors
+    /// As [`open_local`](Self::open_local).
+    pub async fn open_local_as(
+        path: impl AsRef<Path>,
+        role: StoreRole,
+    ) -> Result<Self, SqliteError> {
+        Ok(Self::over(Conn::open_local(path).await?, role))
     }
 
     /// Opens an existing database without write or create authority.
@@ -1419,15 +1471,16 @@ impl SqliteStorage {
     /// # Errors
     /// [`SqliteError::Backend`] if the existing database cannot be opened read-only.
     pub async fn open_read_only(path: impl AsRef<Path>) -> Result<Self, SqliteError> {
-        Ok(Self {
-            conn: Conn::open_read_only(path).await?,
-            embedding_dim: Arc::new(OnceLock::new()),
-            reader_high_water_queries: Arc::new(AtomicU64::new(0)),
-            reader_payload_rows: Arc::new(AtomicU64::new(0)),
-            cas_commits: Arc::new(AtomicU64::new(0)),
-            work_projection_schema: Arc::new(AtomicBool::new(false)),
-            embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
-        })
+        Ok(Self::over(
+            Conn::open_read_only(path).await?,
+            StoreRole::Corpus,
+        ))
+    }
+
+    /// The role this store was opened in.
+    #[must_use]
+    pub fn role(&self) -> StoreRole {
+        self.role
     }
 
     /// Checks the DECLARED vector index against what this store can serve.
@@ -1613,6 +1666,10 @@ impl Storage for SqliteStorage {
         SqliteStorage::ensure_schema(self)
             .await
             .map_err(StorageError::from)
+    }
+
+    fn board_format(&self) -> Option<hylla_storage::BoardFormat> {
+        SqliteStorage::board_format(self)
     }
 
     async fn upsert_artifact(&self, r: &ArtifactRef, m: &ArtifactMeta) -> Result<(), StorageError> {
