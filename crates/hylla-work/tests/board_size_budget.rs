@@ -11,7 +11,9 @@
 //! Bytes come from `dbstat` after a full checkpoint, on a copy whose full-text index
 //! is merged into one segment, so an action is charged for the index entries it
 //! writes and never for a segment merge that happens to land in its batch. File
-//! growth is the board's own file. Rows come from counts.
+//! growth is the board's own file. Pages and file growth are the median of
+//! [`BOARDS`] boards, as where random keys land moves them on any one board. Rows
+//! come from counts.
 //! Reads are counted in payload rows by the real adapter's reader.
 
 #[path = "support/seeded_board.rs"]
@@ -62,6 +64,17 @@ async fn seeded_board_matches_the_real_calls() {
 /// keep one page of noise under 82 bytes an action.
 const N: i64 = 50;
 
+/// Boards the write budgets are measured on, each seeded and written on its own.
+/// Every write mints random uuids, some of them keys of unique indexes (each row's
+/// own `uuid`, and the key of the comment a board change writes), so where those
+/// keys land in their B-trees, and so how many pages split, differs from one run of
+/// the same writes to the next: one board's batch of fifty card creates measured
+/// from 2,457 to 3,031 used bytes an action. Pages are judged on the median of
+/// these boards, which holds still where one board does not; a page more an action
+/// moves every board's batch, and so the median, by the whole page. Payload and
+/// rows are judged on every board, as they do not hang on where a key lands.
+const BOARDS: usize = 5;
+
 /// A budget allows this share of noise either way: the B-tree pages a random uuid
 /// lands on, and the last digits of a time.
 const PAYLOAD_TOLERANCE_PERCENT: i64 = 5;
@@ -89,6 +102,7 @@ struct WriteBudget {
 }
 
 /// What one batch of actions changed.
+#[derive(Clone)]
 struct Measured {
     used: i64,
     file: i64,
@@ -190,14 +204,26 @@ fn exact<V: PartialEq + std::fmt::Debug>(
     (*measured != budget).then(|| format!("{what}: measured {measured:?}, budget {budget:?}"))
 }
 
-fn check(budget: &WriteBudget, m: &Measured) -> Vec<String> {
-    let mut failures = Vec::new();
-    failures.extend(judged(
-        "used page bytes",
+/// The middle value of `values`, which are one per board.
+fn median(mut values: Vec<i64>) -> i64 {
+    values.sort_unstable();
+    values[values.len() / 2]
+}
+
+/// The used page bytes of `m`, the median of its boards, against `budget`.
+fn check_pages(budget: &WriteBudget, m: &Measured) -> Option<String> {
+    judged(
+        "used page bytes, the median of every board",
         m.used / N,
         budget.used,
         page_tolerance(budget.used, m.page_size, N),
-    ));
+    )
+    .map(|f| format!("{}: {f}", budget.action))
+}
+
+/// Payload and rows of one board's batch against `budget`.
+fn check_rows(budget: &WriteBudget, m: &Measured) -> Vec<String> {
+    let mut failures = Vec::new();
     let mut tables: Vec<&str> = m.payload.keys().map(String::as_str).collect();
     tables.extend(budget.payload.iter().map(|(t, _)| *t));
     tables.sort_unstable();
@@ -509,8 +535,16 @@ fn write_board() -> BoardShape {
     }
 }
 
-#[tokio::test]
-async fn each_board_write_stays_within_its_byte_and_row_budget() {
+/// What every write batch changed on one board, in [`WRITE_BUDGETS`] order, and
+/// the board's file growth per action over them all.
+struct BoardRun {
+    batches: Vec<Measured>,
+    file: i64,
+    page_size: i64,
+}
+
+/// Seeds one board and writes every batch of [`WRITE_BUDGETS`] on it in turn.
+async fn write_every_batch() -> BoardRun {
     let started = Instant::now();
     let SeededBoard {
         path,
@@ -538,7 +572,7 @@ async fn each_board_write_stays_within_its_byte_and_row_budget() {
     let mut untouched = cards.chunks(n).map(<[NodeId]>::to_vec);
     let mut next_cards = || untouched.next().expect("cards enough for every batch");
 
-    let mut results = Vec::new();
+    let mut batches = Vec::with_capacity(WRITE_BUDGETS.len());
     let first = BoardStats::read_merged(&path);
     let mut stats = first.clone();
     for budget in &WRITE_BUDGETS {
@@ -641,24 +675,68 @@ async fn each_board_write_stays_within_its_byte_and_row_budget() {
         }
         let ms = started.elapsed().as_secs_f64() * 1000.0;
         let after = BoardStats::read_merged(&path);
-        let m = measured(&stats, &after, ms);
-        print(budget, &m);
-        results.push((budget, m));
+        batches.push(measured(&stats, &after, ms));
         stats = after;
     }
+    BoardRun {
+        batches,
+        file: (file_bytes(&stats) - file_bytes(&first)) / (N * batch_count()),
+        page_size: stats.page_size,
+    }
+}
 
-    let mut failures: Vec<String> = results.iter().flat_map(|(b, m)| check(b, m)).collect();
-    let actions = N * i64::try_from(WRITE_BUDGETS.len()).expect("count");
-    let file = (file_bytes(&stats) - file_bytes(&first)) / actions;
-    println!("\nwork.db file growth over every batch: {file} B/action");
+fn batch_count() -> i64 {
+    i64::try_from(WRITE_BUDGETS.len()).expect("count")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_board_write_stays_within_its_byte_and_row_budget() {
+    let started = Instant::now();
+    // Each board is its own files and its own graph, so they are written at once.
+    let tasks: Vec<_> = (0..BOARDS)
+        .map(|_| tokio::spawn(write_every_batch()))
+        .collect();
+    let mut runs = Vec::with_capacity(BOARDS);
+    for task in tasks {
+        runs.push(task.await.expect("board run"));
+    }
+
+    let mut failures = Vec::new();
+    let mut results = Vec::new();
+    for (i, budget) in WRITE_BUDGETS.iter().enumerate() {
+        for (board, run) in runs.iter().enumerate() {
+            failures.extend(
+                check_rows(budget, &run.batches[i])
+                    .into_iter()
+                    .map(|f| format!("board {board}: {f}")),
+            );
+        }
+        let used: Vec<i64> = runs.iter().map(|run| run.batches[i].used).collect();
+        let m = Measured {
+            used: median(used.clone()),
+            ..runs[0].batches[i].clone()
+        };
+        print(budget, &m);
+        println!(
+            "  used pages B/action on each board: {:?}",
+            used.iter().map(|u| u / N).collect::<Vec<_>>()
+        );
+        failures.extend(check_pages(budget, &m));
+        results.push((budget, m));
+    }
+
+    let actions = N * batch_count();
+    let files: Vec<i64> = runs.iter().map(|run| run.file).collect();
+    let file = median(files.clone());
+    println!("\nwork.db file growth over every batch: {file} B/action, the median of {files:?}");
     failures.extend(judged(
-        "file growth over every batch, per action",
+        "file growth over every batch, per action, the median of every board",
         file,
         FILE_GROWTH,
-        page_tolerance(FILE_GROWTH, stats.page_size, actions),
+        page_tolerance(FILE_GROWTH, runs[0].page_size, actions),
     ));
     if !failures.is_empty() {
-        println!("\nmeasured budgets:");
+        println!("\nmeasured budgets, pages the median of every board:");
         for (budget, m) in &results {
             println!("{}", as_rust(budget.action, m));
         }
