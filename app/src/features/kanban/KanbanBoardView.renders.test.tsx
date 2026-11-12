@@ -87,6 +87,20 @@ describe("KanbanBoardView draws again only what changed", () => {
     expect(drawn.headers).toEqual(["k4"]);
   });
 
+  it("a read that changed one card draws no card under a parent it left alone", () => {
+    // Cards 0-9 are parents, each with three sub-cards; card 40 stands alone.
+    const cards = Array.from({ length: 41 }, (_, i) =>
+      i >= 10 && i < 40 ? { ...card(i), parent: `k${i % 10}` } : card(i),
+    );
+    const view = render(page(read(cards)));
+
+    drawn.headers = [];
+    const next = [...cards];
+    next[40] = { ...cards[40], title: "Changed", updated_seq: 999 };
+    act(() => view.rerender(page(read(next))));
+    expect(drawn.headers).toEqual(["k40"]);
+  });
+
   it("a read that changed nothing draws no card", () => {
     const cards = Array.from({ length: CARDS }, (_, i) => card(i));
     const view = render(page(read(cards)));

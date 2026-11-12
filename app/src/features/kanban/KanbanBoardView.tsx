@@ -26,11 +26,11 @@ import { PinIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   Fragment,
+  memo,
   type ReactElement,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
-  memo,
   useCallback,
   useId,
   useLayoutEffect,
@@ -463,9 +463,10 @@ function sameCounts(
  * phone slow (card phone-board-redraws-everything-slow-2026-11-12). The counts
  * are worked out anew on each draw, so they are compared by value.
  */
-const SteadyBoardCard = memo(
-  BoardCard,
-  (a: BoardCardProps, b: BoardCardProps) =>
+const SteadyBoardCard = memo(BoardCard, sameBoardCard);
+
+function sameBoardCard(a: BoardCardProps, b: BoardCardProps): boolean {
+  return (
     a.card === b.card &&
     a.unseen === b.unseen &&
     a.mark === b.mark &&
@@ -476,8 +477,9 @@ const SteadyBoardCard = memo(
     a.under === b.under &&
     a.columns === b.columns &&
     a.onMoveCard === b.onMoveCard &&
-    sameCounts(a.counts, b.counts),
-);
+    sameCounts(a.counts, b.counts)
+  );
+}
 
 /** A run's step card, drawn again only when what it shows changed. */
 const SteadyStepCard = memo(StepCard);
@@ -587,7 +589,8 @@ function descendantAttentionWords(card: KanbanFreeCard, nesting: Nesting) {
 function SubCardRows({
   parent,
   nesting,
-  board,
+  columns,
+  kinds,
   seen,
   marks,
   onOpenCard,
@@ -596,14 +599,14 @@ function SubCardRows({
   onMoveCard?: MoveCard;
   parent: KanbanFreeCard;
   nesting: Nesting;
-  board: KanbanBoard;
+  columns: readonly KanbanColumn[];
+  kinds: readonly KanbanTag[];
   seen?: ReadonlySet<string>;
   marks?: ReadonlyMap<string, MatchMark>;
   onOpenCard?: OpenCard;
 }): ReactElement | null {
   const rows = nesting.inside.get(parent.id) ?? [];
   if (rows.length === 0) return null;
-  const kinds = board.card_kinds ?? NO_KINDS;
   return (
     <ul
       aria-label={`Sub-cards of ${parent.title}`}
@@ -612,9 +615,9 @@ function SubCardRows({
     >
       {rows.map((child) => {
         const unseen = seen !== undefined && unseenOn(child, seen);
-        const where = columnLabel(board.columns, child.column);
+        const where = columnLabel(columns, child.column);
         const counts = childCounts(
-          board.columns,
+          columns,
           nesting.children.get(child.id) ?? [],
         );
         const m = cardMarks(child, marks?.get(child.id), kinds);
@@ -624,7 +627,7 @@ function SubCardRows({
               openLabel={`Open ${child.title}, sub-card in ${where}${m.pinned ? ", pinned" : ""}${restWords(m)}${childWords(counts)}${unseen ? NEW_WORDS : ""}`}
               card={child}
               attention={descendantAttentionWords(child, nesting)}
-              columns={board.columns}
+              columns={columns}
               unseen={unseen}
               kinds={kinds}
               onMove={
@@ -658,6 +661,131 @@ function SubCardRows({
     </ul>
   );
 }
+
+/**
+ * What a parent's tile shows of its sub-cards, in one list: every card under
+ * it with whether this reader has seen it, its search mark and its attention,
+ * then the cards drawn inside it, in order. Equal lists draw alike.
+ */
+function subtreeLook(
+  card: KanbanFreeCard,
+  nesting: Nesting,
+  seen: ReadonlySet<string> | undefined,
+  marks: ReadonlyMap<string, MatchMark> | undefined,
+): unknown[] {
+  const look: unknown[] = [];
+  const met = new Set([card.id]);
+  const pending = [...(nesting.children.get(card.id) ?? [])];
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    if (met.has(next.id)) continue;
+    met.add(next.id);
+    const attention = cardAttention(next);
+    look.push(
+      next,
+      seen !== undefined && unseenOn(next, seen),
+      marks?.get(next.id),
+      attention.questions,
+      attention.draft,
+    );
+    pending.push(...(nesting.children.get(next.id) ?? []));
+  }
+  look.push("inside", ...(nesting.inside.get(card.id) ?? []));
+  return look;
+}
+
+type ParentTileProps = Omit<BoardCardProps, "kinds"> & {
+  kinds: readonly KanbanTag[];
+  nesting: Nesting;
+  seen?: ReadonlySet<string>;
+  marks?: ReadonlyMap<string, MatchMark>;
+  /** {@link subtreeLook}: compared in place of the nesting, seen and marks. */
+  look: readonly unknown[];
+};
+
+/** A card drawn with its sub-cards inside its tile. */
+function ParentTile({
+  nesting,
+  seen,
+  marks,
+  look: _look,
+  ...tile
+}: ParentTileProps): ReactElement {
+  const { card, columns, kinds, onOpenCard, onMoveCard } = tile;
+  const inside = nesting.inside.get(card.id) ?? [];
+  return (
+    <CardChildren
+      id={card.id}
+      title={card.title}
+      header={<SteadyBoardCard {...tile} />}
+      attention={
+        <ul
+          aria-label={`Attention in sub-cards of ${card.title}`}
+          className="ml-2 flex flex-col gap-1"
+        >
+          {inside
+            .filter((child) => {
+              const own = cardAttention(child);
+              const below = descendantAttention(child, nesting);
+              return (
+                own.questions > 0 ||
+                own.draft ||
+                below.questions > 0 ||
+                below.draft
+              );
+            })
+            .map((child) => (
+              <li key={child.id}>
+                <SubCardRow
+                  card={child}
+                  attention={descendantAttentionWords(child, nesting)}
+                  columns={columns}
+                  kinds={kinds}
+                  title={child.title}
+                  onOpen={(button) => onOpenCard?.(child.id, button)}
+                  onMove={
+                    onMoveCard
+                      ? async (column) =>
+                          (await onMoveCard(child, {
+                            column,
+                            before: null,
+                          })) === "moved"
+                      : undefined
+                  }
+                />
+              </li>
+            ))}
+        </ul>
+      }
+    >
+      <SubCardRows
+        onMoveCard={onMoveCard}
+        parent={card}
+        nesting={nesting}
+        columns={columns}
+        kinds={kinds}
+        seen={seen}
+        marks={marks}
+        onOpenCard={onOpenCard}
+      />
+    </CardChildren>
+  );
+}
+
+function sameLooks(a: readonly unknown[], b: readonly unknown[]): boolean {
+  return a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
+}
+
+/**
+ * A parent's tile drawn again only when it or a card under it shows
+ * differently (card phone-board-redraws-everything-slow-2026-11-12).
+ */
+const SteadyParentTile = memo(
+  ParentTile,
+  (
+    { nesting: _n, seen: _s, marks: _m, look: lookA, ...a }: ParentTileProps,
+    { nesting: _n2, seen: _s2, marks: _m2, look: lookB, ...b }: ParentTileProps,
+  ) => sameBoardCard(a, b) && sameLooks(lookA, lookB),
+);
 
 /** A lane's count beside its name: round, one digit a circle (DL-551). */
 export function ColumnCount({
@@ -908,24 +1036,22 @@ export function KanbanBoardView({
             <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-1">
               {boardCards.map((card) => {
                 const parent = nesting.parents.get(card.id);
-                const tile = (
-                  <SteadyBoardCard
-                    columns={cardColumns}
-                    onMoveCard={moveCard}
-                    card={card}
-                    unseen={seen !== undefined && unseenOn(card, seen)}
-                    mark={marks?.get(card.id)}
-                    kinds={kinds}
-                    onOpenCard={openCard}
-                    mover={mover}
-                    dragged={dragging?.card.id === card.id}
-                    counts={childCounts(
-                      board.columns,
-                      nesting.children.get(card.id) ?? [],
-                    )}
-                    under={parent === undefined ? null : parent.title}
-                  />
-                );
+                const tile = {
+                  columns: cardColumns,
+                  onMoveCard: moveCard,
+                  card,
+                  unseen: seen !== undefined && unseenOn(card, seen),
+                  mark: marks?.get(card.id),
+                  kinds,
+                  onOpenCard: openCard,
+                  mover,
+                  dragged: dragging?.card.id === card.id,
+                  counts: childCounts(
+                    board.columns,
+                    nesting.children.get(card.id) ?? [],
+                  ),
+                  under: parent === undefined ? null : parent.title,
+                };
                 const inside = nesting.inside.get(card.id) ?? [];
                 return (
                   <Fragment key={card.id}>
@@ -933,70 +1059,15 @@ export function KanbanBoardView({
                       <DropLine />
                     )}
                     {inside.length === 0 ? (
-                      tile
+                      <SteadyBoardCard {...tile} />
                     ) : (
-                      <CardChildren
-                        id={card.id}
-                        title={card.title}
-                        header={tile}
-                        attention={
-                          <ul
-                            aria-label={`Attention in sub-cards of ${card.title}`}
-                            className="ml-2 flex flex-col gap-1"
-                          >
-                            {inside
-                              .filter((child) => {
-                                const own = cardAttention(child);
-                                const below = descendantAttention(
-                                  child,
-                                  nesting,
-                                );
-                                return (
-                                  own.questions > 0 ||
-                                  own.draft ||
-                                  below.questions > 0 ||
-                                  below.draft
-                                );
-                              })
-                              .map((child) => (
-                                <li key={child.id}>
-                                  <SubCardRow
-                                    card={child}
-                                    attention={descendantAttentionWords(
-                                      child,
-                                      nesting,
-                                    )}
-                                    columns={board.columns}
-                                    kinds={kinds}
-                                    title={child.title}
-                                    onOpen={(button) =>
-                                      onOpenCard?.(child.id, button)
-                                    }
-                                    onMove={
-                                      onMoveCard
-                                        ? async (column) =>
-                                            (await onMoveCard(child, {
-                                              column,
-                                              before: null,
-                                            })) === "moved"
-                                        : undefined
-                                    }
-                                  />
-                                </li>
-                              ))}
-                          </ul>
-                        }
-                      >
-                        <SubCardRows
-                          onMoveCard={onMoveCard}
-                          parent={card}
-                          nesting={nesting}
-                          board={board}
-                          seen={seen}
-                          marks={marks}
-                          onOpenCard={onOpenCard}
-                        />
-                      </CardChildren>
+                      <SteadyParentTile
+                        {...tile}
+                        nesting={nesting}
+                        seen={seen}
+                        marks={marks}
+                        look={subtreeLook(card, nesting, seen, marks)}
+                      />
                     )}
                   </Fragment>
                 );

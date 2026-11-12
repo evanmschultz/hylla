@@ -483,7 +483,9 @@ export class BoardReader {
    * board was written whole about once a second (card
    * phone-board-redraws-everything-slow-2026-11-12). One save at a time; a
    * copy newer than the one being saved, or one the store refused, waits for
-   * the next of those moments.
+   * the next of those moments. An app ended while the board is busy, and not
+   * put away first, starts from an older copy, shown stale until it reads:
+   * a rare edge, card phone-board-copy-older-after-kill-while-busy-2026-11-12.
    */
   private keepNewest(): void {
     if (this.store === null || this.keeping || this.unkept === null) return;
