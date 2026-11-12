@@ -6,6 +6,8 @@
 //! HYLLA_PHONE_SMOKE_SIMULATOR_NAME, HYLLA_PHONE_SMOKE_DEVICE_LABEL,
 //! HYLLA_PHONE_SMOKE_CARD_KEY,
 //! HYLLA_PHONE_SMOKE_COMMENT, and the existing HYLLA_REALAPP_BIN.
+//! Optional: HYLLA_PHONE_SMOKE_EXTRA_CARDS, cards seeded in this run's own
+//! work.db before launch, then one more a second while the phone is used.
 //! The simulator must already be booted under its tooling-owned cas-sim name.
 //! Never supply a pairing link or credentials through these variables.
 
@@ -195,6 +197,69 @@ window.__TAURI_INTERNALS__.invoke(command, args)
     answer["result"].clone()
 }
 
+/// The columns the extra cards are spread over: the shipped board's own.
+const SEED_COLUMNS: [&str; 4] = ["backlog", "ready", "running", "done"];
+
+/// How many cards beyond the smoke card the board holds: the optional
+/// `HYLLA_PHONE_SMOKE_EXTRA_CARDS`, so the phone is checked on a board of a
+/// working size, not one card. Absent, none.
+fn extra_cards() -> usize {
+    match std::env::var("HYLLA_PHONE_SMOKE_EXTRA_CARDS") {
+        Err(_) => 0,
+        Ok(n) => n
+            .trim()
+            .parse()
+            .expect("HYLLA_PHONE_SMOKE_EXTRA_CARDS is a whole number"),
+    }
+}
+
+/// One extra card, in the shipped columns in turn.
+async fn seed_card(graph: &WorkGraph, i: usize) -> hylla_work::WorkNode {
+    graph
+        .create_card(
+            NewCard {
+                key: format!("phone-smoke-extra-{i}"),
+                author: Author::new("orchestrator").expect("agent"),
+                title: format!("Board card {i}, a title of a usual length"),
+                column: SEED_COLUMNS[i % SEED_COLUMNS.len()].into(),
+                body: format!("Card {i} of the owned phone smoke board."),
+                to: Vec::new(),
+            },
+            &DeclaredColumns::new(SEED_COLUMNS).expect("columns"),
+        )
+        .await
+        .expect("seed extra card")
+}
+
+/// `n` cards in this run's own work.db, written before the app opens it.
+/// Every tenth is a sub-card of the card nine before it, so parents with
+/// sub-cards are drawn too.
+async fn seed_board(graph: &WorkGraph, n: usize) {
+    let mut made = Vec::with_capacity(n);
+    for i in 0..n {
+        let card = seed_card(graph, i).await;
+        if i % 10 == 9 {
+            graph
+                .reparent_card(
+                    &card,
+                    Some(&made[i - 9]),
+                    hylla_work::ChangeLine {
+                        author: Author::new("orchestrator").expect("agent"),
+                        body: "Put under another card.".into(),
+                        change: hylla_work::BoardChange::Reparented {
+                            from: None,
+                            to: Some(made[i - 9].clone()),
+                        },
+                        to: Vec::new(),
+                    },
+                )
+                .await
+                .expect("seed sub-card");
+        }
+        made.push(card.id);
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires an explicitly owned booted simulator, phone UI driver, and HYLLA_REALAPP_BIN"]
 async fn real_app_phone_comment_reaches_the_owned_desktop() {
@@ -233,9 +298,11 @@ async fn real_app_phone_comment_reaches_the_owned_desktop() {
     let mut cascade = Cascade::new();
     hylla_config::push_shipped_defaults(&mut cascade).expect("shipped definitions");
     let work_path = Utf8PathBuf::from_path_buf(data.path().join("work.db")).expect("work path");
-    let graph = WorkGraph::open_at(&work_path, &cascade)
-        .await
-        .expect("owned work graph");
+    let graph = std::sync::Arc::new(
+        WorkGraph::open_at(&work_path, &cascade)
+            .await
+            .expect("owned work graph"),
+    );
     let card = graph
         .create_card(
             NewCard {
@@ -250,6 +317,8 @@ async fn real_app_phone_comment_reaches_the_owned_desktop() {
         )
         .await
         .expect("seed owned card");
+    let extra = extra_cards();
+    seed_board(&graph, extra).await;
     let settings_path =
         Utf8PathBuf::from_path_buf(data.path().join("settings.db")).expect("settings path");
     let settings = SettingsDb::open(&settings_path)
@@ -272,6 +341,20 @@ async fn real_app_phone_comment_reaches_the_owned_desktop() {
     drop(listener);
 
     let app = RealApp::launch(&bin, data.path()).await;
+    // With a seeded board, one more card a second while the phone is used,
+    // as agents write all day: the phone is seen reading a busy board.
+    let busy = (extra > 0).then(|| {
+        let graph = std::sync::Arc::clone(&graph);
+        tokio::spawn(async move {
+            // Stopped by `abort` when the run ends.
+            let mut i = extra;
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                seed_card(&graph, i).await;
+                i += 1;
+            }
+        })
+    });
     // RealApp bounds each IPC request; phase deadlines bound the polling loops.
     // Do not cancel a simctl future while it still owns a child process.
     {
@@ -404,6 +487,9 @@ async fn real_app_phone_comment_reaches_the_owned_desktop() {
             );
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
+    }
+    if let Some(busy) = busy {
+        busy.abort();
     }
     drop(app.end().await);
 }
