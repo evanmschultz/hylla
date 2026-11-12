@@ -651,6 +651,7 @@ impl HyllaServer {
         // Only the columns declared open are an agent's to search: the
         // person's own, and any column settings.db does not declare, have
         // their cards neither returned nor counted (DL-574 item 3).
+        let started = std::time::Instant::now();
         let db = self
             .settings_db()
             .map_err(|_| BoardSearchToolError::SettingsNotConfigured)?;
@@ -658,6 +659,13 @@ impl HyllaServer {
             .await
             .map_err(BoardSearchRefusal::from)?
             .public();
+        let columns_took = started.elapsed();
+        if columns_took >= crate::SLOW_CALL {
+            tracing::warn!(took = ?columns_took, "a board search's column read was slow");
+        }
+        let started = std::time::Instant::now();
+        let reads_before = work.reader_timing();
+        let retries_before = work.lock_retry_snapshot();
         let page = hylla_work::search_board_withholding(
             work,
             Some(db),
@@ -669,6 +677,31 @@ impl HyllaServer {
         .map_err(|e| self.naming_unreadable(e))
         .map_err(|e| self.naming_index_failure(e))
         .map_err(sealing_raw_refusal)?;
+        let search_took = started.elapsed();
+        if search_took >= crate::SLOW_CALL {
+            // The work.db reader's gate, blocking-pool queue and operation
+            // time over the search say whether it waited on work.db or on
+            // something else.
+            let delta = match (reads_before, work.reader_timing()) {
+                (Some((g0, q0, o0)), Some((g1, q1, o1))) => {
+                    let ns = |a: u64, b: u64| std::time::Duration::from_nanos(b.saturating_sub(a));
+                    format!(
+                        "gate {:?}, queue {:?}, operation {:?}",
+                        ns(g0, g1),
+                        ns(q0, q1),
+                        ns(o0, o1)
+                    )
+                }
+                other => format!("unobserved: {other:?}"),
+            };
+            tracing::warn!(
+                took = ?search_took,
+                work_reader = %delta,
+                retries_before = ?retries_before,
+                retries_after = ?work.lock_retry_snapshot(),
+                "a board search was slow"
+            );
+        }
         Ok(output(page))
     }
 
