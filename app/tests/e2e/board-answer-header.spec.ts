@@ -4,6 +4,7 @@ import seedBoard from "../../../fixtures/e2e-seed-board.json" with {
 };
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
+import { boardCardInReach } from "./board-tile";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import {
@@ -103,8 +104,8 @@ async function open(
 ) {
   if (phone) await page.addInitScript(fakeKeyboard);
   await page.goto(KANBAN_URL);
-  const opener = page.locator(`[data-board-card-id="${card.id}"]`);
-  await expect(opener).toBeVisible({ timeout: 30_000 });
+  const opener = await boardCardInReach(page, card.column, card.id, 30_000);
+  await expect(opener).toBeVisible();
   await opener.click();
   if (phone) await mountPhoneHandling(page);
   const detail = page.getByTestId("kanban-card-detail");
@@ -2441,7 +2442,7 @@ test.describe("answering a board question (live devserver)", () => {
 
     // The page gone and back, as the app is after a relaunch.
     await page.reload();
-    await page.locator(`[data-board-card-id="${card.id}"]`).click();
+    await (await boardCardInReach(page, card.column, card.id)).click();
     await openPinnedBox(detail);
     await expect(box).toHaveValue(typed);
     await box.click();
@@ -2454,7 +2455,7 @@ test.describe("answering a board question (live devserver)", () => {
     await page.keyboard.press("Backspace");
     await expect(box).toHaveValue("");
     await page.reload();
-    await page.locator(`[data-board-card-id="${card.id}"]`).click();
+    await (await boardCardInReach(page, card.column, card.id)).click();
     await openPinnedBox(detail);
     await expect(box).toHaveValue("");
     await expect
@@ -2667,7 +2668,7 @@ test.describe("answering a board question (live devserver)", () => {
       ),
     });
 
-    await page.locator(`[data-board-card-id="${card.id}"]`).click();
+    await (await boardCardInReach(page, card.column, card.id)).click();
     const detail = page.getByTestId("kanban-card-detail");
     await expect(detail.locator('[data-slot="card-description"]')).toHaveText(
       "In Waiting on you",
