@@ -6410,13 +6410,18 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "camino",
  "hylla-agent-launch",
+ "hylla-config",
  "hylla-runtime",
+ "hylla-work",
  "libc",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.11.0",
  "tempfile",
+ "tokio",
  "toml",
 ]
 
