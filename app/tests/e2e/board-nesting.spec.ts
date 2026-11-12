@@ -4,6 +4,7 @@ import { AxeBuilder } from "./a11y-scan";
 import { backendRoute } from "./backend";
 import { ownCard } from "./board-own-card";
 import { ownStamp } from "./board-own-column";
+import { boardCardInReach, wholeColumnDrawn } from "./board-tile";
 import { openCardHeader, pickCardAction } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import {
@@ -229,8 +230,25 @@ test.describe("native-sized state picker (live devserver)", () => {
     }
     await tile.scrollIntoViewIfNeeded();
     const picker = tile.getByRole("combobox").first();
-    for (const label of ["Backlog", "Waiting on you"]) {
+    for (const [label, column] of [
+      ["Backlog", "backlog"],
+      ["Waiting on you", "waiting_on_human"],
+    ] as const) {
       await picker.selectOption({ label });
+      // A pick puts the card at the end of that column, even its own: the
+      // test's pick fires a change a person's same pick never does. On the
+      // shared board that end is past what the column draws, so the person
+      // scrolls down to it.
+      await expect(
+        page
+          .getByRole("status")
+          .filter({ hasText: `Moved “${parent.title}” to place` })
+          .filter({ hasText: ` in ${label}.` }),
+      ).toHaveCount(1);
+      // Said once the move is made, while the board is read again; the pick
+      // stays off until that read is drawn.
+      await expect(tile.locator("select[disabled]")).toHaveCount(0);
+      await boardCardInReach(page, column, parent.id);
       await expect(picker.locator("option:checked")).toHaveText(label);
       const measured = await picker.evaluate((select: HTMLSelectElement) => {
         const style = getComputedStyle(select);
@@ -397,6 +415,9 @@ test.describe("sub-cards (live devserver)", () => {
     ).toContainText("1 open question");
     // Column counts name the tiles in that column, not rows in another.
     for (const column of ["ready", "done"]) {
+      // A long column draws only what is near view; scrolled to its end, it
+      // draws every tile it holds.
+      await wholeColumnDrawn(page, column);
       await expect
         .poll(async () => {
           const count = Number(

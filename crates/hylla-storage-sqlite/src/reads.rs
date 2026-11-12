@@ -1214,7 +1214,14 @@ impl SqliteStorage {
         if ids.is_empty() {
             return Box::pin(futures::stream::empty());
         }
-        let read = Self::work_receipt_edge_read(scope, ids, recipients, at);
+        let read = if self.is_compact() {
+            // A Compact file keeps no Legacy receipt projection, so every
+            // receipt edge into `ids` is read, as on a Legacy file whose
+            // projection is not ready.
+            bulk_edge_keyset_read(scope, ids, true, &["receipt_of".into()], at)
+        } else {
+            Self::work_receipt_edge_read(scope, ids, recipients, at)
+        };
         Box::pin(row_stream(
             self.conn.clone(),
             read,

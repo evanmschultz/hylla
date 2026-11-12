@@ -80,23 +80,36 @@ function allColumns(strip: HTMLElement): DropColumn[] {
   return [...strip.querySelectorAll<HTMLElement>("section[data-column]")].map(
     (section) => {
       const box = section.getBoundingClientRect();
+      const cards = [
+        ...section.querySelectorAll<HTMLElement>("[data-board-card-id]"),
+      ].map((el) => {
+        const r = el.getBoundingClientRect();
+        return {
+          id: el.dataset.boardCardId ?? "",
+          top: r.top,
+          bottom: r.bottom,
+          pinned: el.hasAttribute("data-pinned"),
+        };
+      });
+      // A column draws only its first cards. The first one it does not draw
+      // takes everything below them, so a card put there lands above it,
+      // where the person put it, not at the column's very end.
+      const next = section.dataset.nextCardId;
+      if (next !== undefined) {
+        cards.push({
+          id: next,
+          top: cards[cards.length - 1]?.bottom ?? box.top,
+          bottom: Number.POSITIVE_INFINITY,
+          pinned: section.hasAttribute("data-next-pinned"),
+        });
+      }
       return {
         name: section.dataset.column ?? "",
         left: box.left,
         right: box.right,
         top: box.top,
         bottom: box.bottom,
-        cards: [
-          ...section.querySelectorAll<HTMLElement>("[data-board-card-id]"),
-        ].map((el) => {
-          const r = el.getBoundingClientRect();
-          return {
-            id: el.dataset.boardCardId ?? "",
-            top: r.top,
-            bottom: r.bottom,
-            pinned: el.hasAttribute("data-pinned"),
-          };
-        }),
+        cards,
       };
     },
   );
@@ -160,6 +173,9 @@ function pressCount(queue: readonly Burst[]): number {
 
 /**
  * @param strip the column strip; its sections and cards are read for places
+ * @param order every column's cards in the order shown, drawn or not
+ *   (`keyOrder`): where key presses move a card. Read only when a key or a
+ *   drop needs it, so a drag's every frame does not build it.
  * @param onMove told where the person put a card; absent, nothing moves
  * @param onSay told what a key press did when no move says it, in words to say
  * @param cards the board's cards as read now: presses made after a move are
@@ -167,6 +183,7 @@ function pressCount(queue: readonly Burst[]): number {
  */
 export function useCardMover(
   strip: RefObject<HTMLElement | null>,
+  order: () => readonly KeyColumn[],
   onMove: MoveCard | undefined,
   onSay: ((words: string) => void) | undefined,
   cards: readonly KanbanFreeCard[] = [],
@@ -201,15 +218,14 @@ export function useCardMover(
   // after it is drawn.
   const [settled, setSettled] = useState(0);
 
-  const keyColumns = useCallback((): KeyColumn[] => {
-    const el = strip.current;
-    if (el === null) return [];
-    // Every column, seen or scrolled away: a key reaches the next one either way.
-    return allColumns(el).map((c) => ({
-      name: c.name,
-      cards: c.cards.map(({ id, pinned }) => ({ id, pinned })),
-    }));
-  }, [strip]);
+  const orderRef = useRef(order);
+  orderRef.current = order;
+  // Every column, seen or scrolled away, and every card, drawn or not: a key
+  // reaches the next column either way, and past a column's drawn end.
+  const keyColumns = useCallback(
+    (): readonly KeyColumn[] => orderRef.current(),
+    [],
+  );
 
   /** Drops every press not yet made, and says why. */
   const dropQueue = useCallback((why: string): void => {

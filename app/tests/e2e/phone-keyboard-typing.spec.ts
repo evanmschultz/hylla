@@ -1,9 +1,10 @@
 import { BACKEND_URL } from "./backend";
-import { ownedLongCard } from "./owned-long-card";
 import { clearCardDrafts } from "./board-drafts";
+import { boardCardInReach } from "./board-tile";
 import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { framePhoneShell } from "./fake-keyboard";
+import { ownedLongCard } from "./owned-long-card";
 import { expect, type Page, type TestInfo, test } from "./protocol-capture";
 
 /**
@@ -29,6 +30,7 @@ const HEADLINE = "Which way should long board questions be shown?";
 
 interface FreeCard {
   id: string;
+  column: string;
   questions: { answers: unknown[] }[];
 }
 
@@ -233,8 +235,8 @@ async function expectSendShown(page: Page, what: string): Promise<void> {
 async function openOnPhone(page: Page, card: FreeCard) {
   await page.addInitScript(fakeKeyboard);
   await page.goto(KANBAN_URL);
-  const opener = page.locator(`[data-board-card-id="${card.id}"]`);
-  await expect(opener).toBeVisible({ timeout: 30_000 });
+  const opener = await boardCardInReach(page, card.column, card.id, 30_000);
+  await expect(opener).toBeVisible();
   await opener.click();
   // Mounted as the phone entry mounts it; Vite serves the modules as source.
   // After the card opens: the board page scrolls its document to reach a
@@ -422,8 +424,8 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     });
     await page.addInitScript(fakeKeyboard);
     await page.goto(KANBAN_URL);
-    const opener = page.locator(`[data-board-card-id="${card.id}"]`);
-    await expect(opener).toBeVisible({ timeout: 30_000 });
+    const opener = await boardCardInReach(page, card.column, card.id, 30_000);
+    await expect(opener).toBeVisible();
     await opener.click();
     await page.addScriptTag({
       type: "module",

@@ -32,6 +32,7 @@ import {
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
   useCallback,
+  useEffect,
   useId,
   useLayoutEffect,
   useMemo,
@@ -55,9 +56,10 @@ import {
   NO_FILTER,
   viewBoard,
 } from "./boardView";
+import { growStep, WINDOW_PAGE } from "./boardWindow";
 import { CardChildren } from "./CardChildren";
 import { CardHeader, colourStyle, UnseenBubble } from "./CardHeader";
-import { type Box, ghostBox } from "./cardDrag";
+import { type Box, ghostBox, keyOrder } from "./cardDrag";
 import { SubCardRow } from "./SubCardRow";
 import { unseenOn } from "./seen";
 import { type Dragging, type MoveCard, useCardMover } from "./useCardMover";
@@ -882,6 +884,182 @@ function DropLine(): ReactElement {
   );
 }
 
+/**
+ * How many tiles before the drawn end more are drawn: about a screen, so the
+ * reader never scrolls to an end that is not the column's.
+ */
+const WINDOW_LEAD = 10;
+/**
+ * The most tiles a column draws at once to reach a card: one open now, one
+ * moved by key or drag, or where key presses will leave one. Farther, the
+ * card is not drawn and focus goes to the column's heading: drawing hundreds
+ * of tiles at once freezes the board.
+ */
+const REACH_BOUND = 2 * WINDOW_PAGE;
+
+/**
+ * Whether the engine can say what is near view. Without it every card is
+ * drawn: slow on a large board, but no card is out of reach.
+ */
+function canWindow(): boolean {
+  return typeof IntersectionObserver !== "undefined";
+}
+
+/** A cut column's {@link ColumnRoom}, the last element of its list. */
+function roomOf(list: Element): Element | null {
+  const last = list.lastElementChild;
+  return last?.hasAttribute("data-window-room") === true ? last : null;
+}
+
+/**
+ * The free space a cut column's list holds below its drawn end. The board
+ * scrolls as one page, and every column stretches to the tallest, so a
+ * column cut short shows blank space down to the page's end: this element
+ * fills that space and nothing more (it grows from no size into what is
+ * free, and its margin takes back the column's gap), so it makes nothing
+ * taller. A column that scrolls in its own box has no free space, and this
+ * is empty at the drawn end. It is never a scroll anchor: anchored to it, the
+ * browser would hold the page end in place as the column grows, and each
+ * growth would draw more again.
+ */
+function ColumnRoom(): ReactElement {
+  return (
+    <div
+      data-window-room=""
+      aria-hidden
+      className="-mt-2 flex-1 [overflow-anchor:none]"
+    />
+  );
+}
+
+/**
+ * Asks for more of a column while any part of it from its tenth tile
+ * before the drawn end down to the bottom of its list is in view, so a cut
+ * column never shows blank space where cards should be. It sits before the
+ * first of the last {@link WINDOW_LEAD} drawn tiles; a band
+ * (`data-window-more`) spans from there to the drawn end, and the column's
+ * {@link ColumnRoom} spans from the drawn end to the list's bottom. Both are
+ * watched: an element that scrolls cuts each to what it shows, so they count
+ * in whichever element scrolls, a column clipped off to the side sees
+ * nothing, and a jump of any size that ends at or past the mark finds them.
+ *
+ * Keyed by how much is drawn, so each new end gets a new watch, and a region
+ * still in view after more is drawn asks again (a watch reports at once what
+ * it sees). Growth stops once the mark is below what the scroller shows.
+ */
+function NearEnd({
+  drawn,
+  onNear,
+}: {
+  drawn: number;
+  onNear: (by: number) => void;
+}): ReactElement {
+  const self = useRef<HTMLDivElement | null>(null);
+  const band = useRef<HTMLDivElement | null>(null);
+  const near = useRef(onNear);
+  useLayoutEffect(() => {
+    near.current = onNear;
+  });
+  // The band reaches the drawn end, the top of the column's room. Measured
+  // after each draw, and again when a tile after the mark changes size, so
+  // the band never ends short of the drawn end nor past it.
+  useLayoutEffect(() => {
+    const el = self.current;
+    const list = el?.parentElement;
+    if (el == null || list == null || band.current === null) return;
+    const span = band.current;
+    const room = roomOf(list);
+    const measure = (): void => {
+      const end = (room ?? list.lastElementChild)?.getBoundingClientRect()[
+        room === null ? "bottom" : "top"
+      ];
+      const top = el.getBoundingClientRect().top;
+      const height = `${Math.max(0, (end ?? top) - top)}px`;
+      if (span.style.height !== height) span.style.height = height;
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const sizes = new ResizeObserver(measure);
+    for (let s = el.nextElementSibling; s !== null; s = s.nextElementSibling)
+      if (s !== room) sizes.observe(s);
+    return () => sizes.disconnect();
+  });
+  // `drawn` is fixed for each mark: the mark is keyed by it.
+  useEffect(() => {
+    const el = band.current;
+    const list = self.current?.parentElement;
+    if (el === null || list == null || !canWindow()) return;
+    const room = roomOf(list);
+    const seen = new Map<Element, IntersectionObserverEntry>();
+    let asked = false;
+    const watch = new IntersectionObserver((entries) => {
+      for (const e of entries) seen.set(e.target, e);
+      if (asked) return;
+      const shown = [...seen.values()].filter((e) => e.isIntersecting);
+      if (shown.length === 0) return;
+      asked = true;
+      const bottom = Math.max(...shown.map((e) => e.intersectionRect.bottom));
+      const end =
+        room?.getBoundingClientRect().top ?? el.getBoundingClientRect().bottom;
+      near.current(
+        growStep(
+          drawn,
+          list.getBoundingClientRect().top - list.scrollTop,
+          end,
+          bottom,
+        ),
+      );
+    });
+    watch.observe(el);
+    if (room !== null) watch.observe(room);
+    return () => watch.disconnect();
+  }, [drawn]);
+  // No height and no gap of its own: the margin takes back the column's gap.
+  // The band is out of the flow and takes no pointer, so nothing moves. Like
+  // the room, it is never a scroll anchor.
+  return (
+    <div ref={self} aria-hidden className="relative -mt-2 h-0 shrink-0">
+      <div
+        ref={band}
+        data-window-more=""
+        className="pointer-events-none absolute inset-x-0 top-0 [overflow-anchor:none]"
+      />
+    </div>
+  );
+}
+
+/**
+ * The tile `id` shows in, as a column and a place in its tiles (its board
+ * cards, then its run's steps): a sub-card drawn inside its parent shows in
+ * the parent's tile. `null` when no column draws it.
+ */
+function tilePlace(
+  columns: readonly {
+    name: string;
+    boardCards: readonly KanbanFreeCard[];
+    cards: readonly KanbanCard[];
+  }[],
+  nesting: Nesting,
+  id: string,
+): { column: string; index: number } | null {
+  let tile = id;
+  const met = new Set<string>();
+  while (nesting.nested.has(tile) && !met.has(tile)) {
+    met.add(tile);
+    const parent = nesting.parents.get(tile);
+    if (parent === undefined) break;
+    tile = parent.id;
+  }
+  for (const c of columns) {
+    const board = c.boardCards.findIndex((k) => k.id === tile);
+    if (board !== -1) return { column: c.name, index: board };
+    const step = c.cards.findIndex((k) => k.id === id);
+    if (step !== -1)
+      return { column: c.name, index: c.boardCards.length + step };
+  }
+  return null;
+}
+
 export function KanbanBoardView({
   board,
   shown,
@@ -893,7 +1071,14 @@ export function KanbanBoardView({
   onMoveCard,
   onNotMoved,
   archivedLane,
+  reveal = null,
 }: {
+  /**
+   * A card that must be drawn wherever it is in its column, such as the one
+   * open now: the way back focuses it, and a card opened by a link may sit
+   * far below what the reader scrolled to. `null` for none.
+   */
+  reveal?: string | null;
   /**
    * The person put a card somewhere, by drag or by key. Absent, cards do
    * not move. A promise holds key presses made meanwhile until it settles.
@@ -948,7 +1133,44 @@ export function KanbanBoardView({
   const openCard = useSteadyCall(onOpenCard);
   const moveCard = useSteadyCall(onMoveCard);
   const strip = useRef<HTMLDivElement | null>(null);
-  const moving = useCardMover(strip, onMoveCard, onNotMoved, board.free_cards);
+  // A card moved by key or drag, while its move is on its way: focus
+  // follows a card moved by key, and a drop lands where the person sees, so
+  // the card is drawn where it lands. Cleared on the first draw after the
+  // move is done, so a later move by anyone else draws nothing more. A move
+  // by a state chip is not followed: focus stays off the card, and the
+  // notice says where it went.
+  const [followed, setFollowed] = useState<{
+    id: string;
+    done: boolean;
+  } | null>(null);
+  const followMove = useSteadyCall<Parameters<MoveCard>, ReturnType<MoveCard>>(
+    onMoveCard &&
+      ((card, to) => {
+        const mark = { id: card.id, done: false };
+        setFollowed(mark);
+        const sent = onMoveCard(card, to);
+        const settle = (): void =>
+          setFollowed((f) => (f === mark ? { ...mark, done: true } : f));
+        if (sent instanceof Promise) sent.then(settle, settle);
+        else settle();
+        return sent;
+      }),
+  );
+  // The board read after the move is drawn by the time the move settles: the
+  // move's own read is published first. Cleared after that draw commits, not
+  // while drawing: a read and its settling can come in one draw, and a clear
+  // while drawing would throw away the draw that marks a far card, whose
+  // column heading the page then focuses.
+  useEffect(() => {
+    if (followed?.done === true) setFollowed(null);
+  }, [followed]);
+  const moving = useCardMover(
+    strip,
+    () => keyOrder(columns),
+    followMove,
+    onNotMoved,
+    board.free_cards,
+  );
   const { dragging, onPointerDown, onKey, takeClick } = moving;
   const steadyMover = useMemo(
     () => ({ onPointerDown, onKey, takeClick }),
@@ -962,6 +1184,92 @@ export function KanbanBoardView({
     board.archived_lane_shown === true && onlyColumn === null
       ? archivedLane
       : null;
+  // How many tiles each column draws, by column; a column not named draws
+  // its first page. It only grows: a tile the reader has seen stays drawn,
+  // so scrolling back never jumps.
+  const [drawLimits, setDrawLimits] = useState<ReadonlyMap<string, number>>(
+    () => new Map(),
+  );
+  const windowed = canWindow();
+  const limitOf = (name: string): number =>
+    windowed ? (drawLimits.get(name) ?? WINDOW_PAGE) : Number.POSITIVE_INFINITY;
+  const drawMore = useCallback((name: string, by = WINDOW_PAGE): void => {
+    setDrawLimits((was) =>
+      new Map(was).set(name, (was.get(name) ?? WINDOW_PAGE) + by),
+    );
+  }, []);
+  // A card focused past a column's mark, as Tab walks down the column, draws
+  // more of it, so the next card is there to reach and to move past.
+  useEffect(() => {
+    const el = strip.current;
+    if (el === null) return;
+    const focused = (e: FocusEvent): void => {
+      const target = e.target as Element;
+      const section = target.closest<HTMLElement>("section[data-column]");
+      const mark = section?.querySelector("[data-window-more]");
+      if (
+        section?.dataset.column !== undefined &&
+        mark != null &&
+        mark.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING
+      )
+        drawMore(section.dataset.column);
+    };
+    el.addEventListener("focusin", focused);
+    return () => el.removeEventListener("focusin", focused);
+  }, [drawMore]);
+  /** Whether `n` tiles of `column` are within {@link REACH_BOUND} of drawn. */
+  const inReach = (column: string, n: number): boolean =>
+    n - limitOf(column) <= REACH_BOUND;
+  // Cards that must show but sit past the bound, by column: the column's
+  // heading takes focus in their place (`data-far-cards`).
+  const far = new Map<string, string[]>();
+  // Draws a card that must show, with a lead after it, so the way back finds
+  // it and keys can move it on. Set while drawing, so no frame lacks it. Its
+  // place is fixed, so a draw that reaches it never asks again.
+  const reachCard = (id: string): void => {
+    const place = tilePlace(columns, nesting, id);
+    if (place === null) return;
+    const n = place.index + 1 + WINDOW_LEAD;
+    if (limitOf(place.column) >= n) return;
+    if (!inReach(place.column, n)) {
+      far.set(place.column, [...(far.get(place.column) ?? []), id]);
+      return;
+    }
+    setDrawLimits((was) =>
+      new Map(was).set(
+        place.column,
+        Math.max(was.get(place.column) ?? WINDOW_PAGE, n),
+      ),
+    );
+  };
+  if (reveal !== null) reachCard(reveal);
+  if (followed !== null) reachCard(followed.id);
+  // Where key presses not yet made will leave their card is drawn, even past
+  // the drawn end, so the person sees the place before the move is made. Only
+  // while it is planned, and measured from what was drawn before the presses:
+  // a long burst steps one place at a time, and kept, each step would draw
+  // one more, past any bound. The move, once sent, draws its landing.
+  const plan = moving.planned;
+  let planned: { column: string; n: number } | null = null;
+  if (plan !== null) {
+    const at =
+      plan.before === null ? null : tilePlace(columns, nesting, plan.before);
+    const whole = columns.find((c) => c.name === plan.column);
+    const goal =
+      at !== null
+        ? { column: at.column, n: at.index + 1 + WINDOW_LEAD }
+        : plan.before === null && whole !== undefined
+          ? {
+              column: whole.name,
+              n: whole.boardCards.length + whole.cards.length,
+            }
+          : null;
+    if (goal !== null && inReach(goal.column, goal.n)) planned = goal;
+  }
+  const shownLimit = (name: string): number =>
+    planned?.column === name
+      ? Math.max(limitOf(name), planned.n)
+      : limitOf(name);
   return (
     <>
       {layout.undeclared.map(({ column, cards, boardCards }) => (
@@ -1009,84 +1317,119 @@ export function KanbanBoardView({
           dragging === null && "snap-x snap-mandatory",
         )}
       >
-        {columns.map(({ name, label, cards, boardCards, count }) => (
-          <section
-            key={name}
-            // The id is what cards and specs join on; the label is what a
-            // person reads.
-            data-column={name}
-            data-drop-target={landing?.column === name ? "" : undefined}
-            aria-label={label}
-            // Wide enough for a readable title beside its state, yet never
-            // wider than the strip, so on a narrow phone or a narrow desktop
-            // pane every state chip stays in view.
-            className={cn(
-              "flex w-[78%] min-w-[min(21rem,100%)] shrink-0 snap-start flex-col gap-2 rounded-lg border bg-card/40 p-2 @min-[28rem]:w-[44%] @min-[40rem]:w-84",
-              landing?.column === name && "border-primary",
-            )}
-          >
-            <div className="flex items-center justify-between px-1">
-              <span data-column-label="" className="text-section">
-                {label}
-              </span>
-              <ColumnCount name={name} count={count} />
-            </div>
-            {/* The padding holds a bubble that sits out over a card's
-                corner, which the scroller would otherwise cut off. */}
-            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-1">
-              {boardCards.map((card) => {
-                const parent = nesting.parents.get(card.id);
-                const tile = {
-                  columns: cardColumns,
-                  onMoveCard: moveCard,
-                  card,
-                  unseen: seen !== undefined && unseenOn(card, seen),
-                  mark: marks?.get(card.id),
-                  kinds,
-                  onOpenCard: openCard,
-                  mover,
-                  dragged: dragging?.card.id === card.id,
-                  counts: childCounts(
-                    board.columns,
-                    nesting.children.get(card.id) ?? [],
-                  ),
-                  under: parent === undefined ? null : parent.title,
-                };
-                const inside = nesting.inside.get(card.id) ?? [];
-                return (
-                  <Fragment key={card.id}>
-                    {landing?.column === name && landing.before === card.id && (
-                      <DropLine />
-                    )}
-                    {inside.length === 0 ? (
-                      <SteadyBoardCard {...tile} />
-                    ) : (
-                      <SteadyParentTile
-                        {...tile}
-                        nesting={nesting}
-                        seen={seen}
-                        marks={marks}
-                        look={subtreeLook(card, nesting, seen, marks)}
-                      />
-                    )}
-                  </Fragment>
-                );
-              })}
-              {landing?.column === name && landing.before === null && (
-                <DropLine />
+        {columns.map(({ name, label, cards, boardCards, count }) => {
+          const total = boardCards.length + cards.length;
+          const drawn = Math.min(total, shownLimit(name));
+          const drawnBoard = boardCards.slice(0, drawn);
+          const drawnSteps = cards.slice(0, drawn - drawnBoard.length);
+          // The mark that asks for more sits a lead before the drawn end.
+          const markAt = drawn < total ? Math.max(0, drawn - WINDOW_LEAD) : -1;
+          const nearEnd = (at: number) =>
+            at === markAt && (
+              <NearEnd
+                key={`more-${drawn}`}
+                drawn={drawn}
+                onNear={(by) => drawMore(name, by)}
+              />
+            );
+          // The first card not drawn: a drop below the drawn ones lands
+          // above it, not at the column's very end.
+          const next =
+            drawn < boardCards.length ? boardCards[drawn] : undefined;
+          return (
+            <section
+              key={name}
+              // The id is what cards and specs join on; the label is what a
+              // person reads.
+              data-column={name}
+              data-next-card-id={next?.id}
+              data-next-pinned={next?.pinned === true ? "" : undefined}
+              data-far-cards={far.get(name)?.join(" ")}
+              data-drop-target={landing?.column === name ? "" : undefined}
+              aria-label={label}
+              // Wide enough for a readable title beside its state, yet never
+              // wider than the strip, so on a narrow phone or a narrow desktop
+              // pane every state chip stays in view.
+              className={cn(
+                "flex w-[78%] min-w-[min(21rem,100%)] shrink-0 snap-start flex-col gap-2 rounded-lg border bg-card/40 p-2 @min-[28rem]:w-[44%] @min-[40rem]:w-84",
+                landing?.column === name && "border-primary",
               )}
-              {cards.map((card) => (
-                <SteadyStepCard
-                  key={card.id}
-                  card={card}
-                  unseen={seen !== undefined && unseenOn(card, seen)}
-                  mark={marks?.get(card.id)}
-                  onOpenCard={openCard}
-                />
-              ))}
-            </div>
-          </section>
-        ))}
+            >
+              {/* Takes focus in place of a card too far down to draw: it
+                  names the column and its count, so the person knows where
+                  the card is. Never in the Tab order. */}
+              <div
+                data-column-heading=""
+                tabIndex={-1}
+                className="flex items-center justify-between rounded-sm px-1 focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <span data-column-label="" className="text-section">
+                  {label}
+                </span>
+                <ColumnCount name={name} count={count} />
+              </div>
+              {/* The padding holds a bubble that sits out over a card's
+                corner, which the scroller would otherwise cut off. */}
+              <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-1">
+                {drawnBoard.map((card, at) => {
+                  const parent = nesting.parents.get(card.id);
+                  const tile = {
+                    columns: cardColumns,
+                    onMoveCard: moveCard,
+                    card,
+                    unseen: seen !== undefined && unseenOn(card, seen),
+                    mark: marks?.get(card.id),
+                    kinds,
+                    onOpenCard: openCard,
+                    mover,
+                    dragged: dragging?.card.id === card.id,
+                    counts: childCounts(
+                      board.columns,
+                      nesting.children.get(card.id) ?? [],
+                    ),
+                    under: parent === undefined ? null : parent.title,
+                  };
+                  const inside = nesting.inside.get(card.id) ?? [];
+                  return (
+                    <Fragment key={card.id}>
+                      {nearEnd(at)}
+                      {landing?.column === name &&
+                        landing.before === card.id && <DropLine />}
+                      {inside.length === 0 ? (
+                        <SteadyBoardCard {...tile} />
+                      ) : (
+                        <SteadyParentTile
+                          {...tile}
+                          nesting={nesting}
+                          seen={seen}
+                          marks={marks}
+                          look={subtreeLook(card, nesting, seen, marks)}
+                        />
+                      )}
+                    </Fragment>
+                  );
+                })}
+                {landing?.column === name &&
+                  (landing.before === null ||
+                    (next !== undefined && landing.before === next.id)) && (
+                    <DropLine />
+                  )}
+                {drawnSteps.map((card, at) => (
+                  <Fragment key={card.id}>
+                    {nearEnd(drawnBoard.length + at)}
+                    <SteadyStepCard
+                      card={card}
+                      unseen={seen !== undefined && unseenOn(card, seen)}
+                      mark={marks?.get(card.id)}
+                      onOpenCard={openCard}
+                    />
+                  </Fragment>
+                ))}
+                {drawn < total && <ColumnRoom />}
+              </div>
+            </section>
+          );
+        })}
         {archived}
       </div>
       {dragging !== null && (

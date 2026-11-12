@@ -193,6 +193,23 @@ export interface KeyColumn {
 }
 
 /**
+ * The columns as keys read them: every card each column shows, in order,
+ * drawn or not. A column draws only the cards near view, and a key press
+ * past the drawn end must land where it would with every card drawn.
+ */
+export function keyOrder(
+  columns: readonly {
+    name: string;
+    boardCards: readonly { id: string; pinned?: boolean }[];
+  }[],
+): KeyColumn[] {
+  return columns.map((c) => ({
+    name: c.name,
+    cards: c.boardCards.map((k) => ({ id: k.id, pinned: k.pinned === true })),
+  }));
+}
+
+/**
  * The columns with card `id` taken out of its place and put at `landing`;
  * unchanged when the card is on none of them.
  */
