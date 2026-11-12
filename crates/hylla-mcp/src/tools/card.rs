@@ -4219,8 +4219,13 @@ fn entry(
 ) -> Result<WorkEntryDto, WorkError> {
     let change = change_wire(&node, shows)?;
     // A parent the agent may not see is named only as a private card, and
-    // every other by its title now (DL-684 items 2-3).
-    let body = node.words(|id| head.line_name(id, shows(Subject::Card(id))?))?;
+    // every other by its title now (DL-684 items 2-3). One with no row here is
+    // gone, as the thread view reads every card a line names, and reads as
+    // removed, which says nothing of it.
+    let body = node.words(|id| {
+        let sees = !head.ids_contains(id) || shows(Subject::Card(id))?;
+        head.line_name(id, sees)
+    })?;
     Ok(WorkEntryDto {
         attachments: attachments_on(head, &node.id)?,
         links: link_dtos(head, names, &node.links, shows)?,
@@ -4516,14 +4521,18 @@ async fn card_view(
     questions.sort_by(|(a, qa), (b, qb)| a.cmp(b).then_with(|| qa.node_id.cmp(&qb.node_id)));
     let questions: Vec<QuestionDto> = questions.into_iter().map(|(_, q)| q).collect();
     // A parent in the person's own columns is not there to an agent, so the
-    // card reads as under none.
+    // card reads as under none. An open `child_of` edge over no row is damage,
+    // and the read fails on that row rather than reading as under none.
     let parent_card_id = match head
         .edges_from(&card.id)?
         .into_iter()
         .find(|e| e.kind == WorkEdgeKind::ChildOf)
     {
-        Some(parent) if shows(Subject::Card(&parent.to))? => Some(head.key(&parent.to)?.to_owned()),
-        Some(_) | None => None,
+        Some(parent) => {
+            let key = head.key(&parent.to)?;
+            shows(Subject::Card(&parent.to))?.then(|| key.to_owned())
+        }
+        None => None,
     };
     let counts = ThreadCounts {
         comments: comments.len(),
