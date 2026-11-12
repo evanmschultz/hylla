@@ -224,10 +224,10 @@ async fn a_card_edited_while_a_search_embeds_it_never_fails_the_search() {
     );
 
     // The stale vector was never saved, and the steady card's was: the next
-    // search embeds the card's new text and the edit's own thread line, a
-    // comment on the card, and nothing else.
+    // search embeds the card's new text and nothing else: the edit's own
+    // thread line is a change line, which is never embedded.
     let after = search(&w).await;
-    assert_eq!(after.filtered.embedded_now, 2, "{:?}", after.filtered);
+    assert_eq!(after.filtered.embedded_now, 1, "{:?}", after.filtered);
     assert!(after.filtered.changed_while_embedding.is_empty());
     let again = search(&w).await;
     assert_eq!(again.filtered.embedded_now, 0, "{:?}", again.filtered);
