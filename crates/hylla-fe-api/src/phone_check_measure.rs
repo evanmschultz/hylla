@@ -23,6 +23,14 @@ const HISTORY_ROUNDS: usize = 3;
 const ROUNDS: usize = 9;
 const COLUMNS: [&str; 3] = ["todo", "doing", "done"];
 
+/// Payload rows a check reads after one write of each kind, and a card open
+/// reads, at every board size this measures: today's cost, as a ratchet. A
+/// count that grows fails; one that falls fails until its budget is lowered.
+/// `crates/hylla-work/tests/board_size_budget.rs` holds the other hot reads.
+const CHECK_ROWS_AFTER_A_COMMENT: u64 = 2;
+const CHECK_ROWS_AFTER_A_MOVE: u64 = 6;
+const CARD_OPEN_ROWS: u64 = 0;
+
 /// The board behind the counting spy, with the store itself kept so the rows
 /// its reads decode can be counted. The spy does not pass the work schema
 /// call on, so the store is given its work indexes here, as the app's own
@@ -405,6 +413,26 @@ async fn phone_check(free_cards: usize) {
             again_cost.rows, 0,
             "round {round}: a check at the same write reads no row"
         );
+        let budget = if kind == "move" {
+            CHECK_ROWS_AFTER_A_MOVE
+        } else {
+            CHECK_ROWS_AFTER_A_COMMENT
+        };
+        assert_eq!(
+            since_cost.rows, budget,
+            "round {round}: a check after one {kind} read {} rows against a budget of {budget}; \
+             a lower count lowers the budget",
+            since_cost.rows
+        );
+        for (what, rows) in [
+            ("card open", card_cost.rows),
+            ("card open now", card_now_cost.rows),
+        ] {
+            assert_eq!(
+                rows, CARD_OPEN_ROWS,
+                "round {round}: a {what} read {rows} rows against a budget of {CARD_OPEN_ROWS}"
+            );
+        }
         let open_bound = u64::try_from(t_open + 2).unwrap();
         assert!(
             card_cost.rows <= open_bound,

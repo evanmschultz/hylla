@@ -1,0 +1,808 @@
+//! What each board action leaves in `work.db`, and what each hot read reads from it,
+//! held to budgets set at today's measured cost.
+//!
+//! The budgets are a ratchet. A cost above its budget fails, so no cost grows
+//! unseen; a cost well below it fails too, asking for the budget to be lowered, so
+//! each fix is held at the number it reached. Each failure prints the measured
+//! budget as Rust, ready to paste.
+//!
+//! Writes go through the real calls on a board [`seed_in_bulk`] made, so each
+//! carries its routes, its projections and its full-text rows as it does in the app.
+//! Bytes come from `dbstat` after a full checkpoint, on a copy whose full-text index
+//! is merged into one segment, so an action is charged for the index entries it
+//! writes and never for a segment merge that happens to land in its batch. File
+//! growth is the board's own file. Rows come from counts.
+//! Reads are counted in payload rows by the real adapter's reader.
+
+#[path = "support/seeded_board.rs"]
+mod seeded_board;
+
+use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+use std::time::Instant;
+
+use hylla_model::NodeId;
+use hylla_work::{
+    Board, BoardQuery, BoardSearch, NewWorkNode, ReceiptStage, WorkEdgeKind, WorkGraph, WorkLimits,
+    WorkNodeKind,
+};
+use seeded_board::{
+    BoardRows, BoardShape, BoardStats, CARD_BODY, COMMENT_BODY, RECIPIENT, SEGMENT_TABLES,
+    SeededBoard, WRITER, author, cascade, count_differences, seed_in_bulk, seed_through_real_calls,
+};
+
+#[tokio::test]
+async fn seeded_board_matches_the_real_calls() {
+    let shape = BoardShape {
+        columns: vec![("backlog".to_owned(), 5), ("ready".to_owned(), 3)],
+        plain_comments: 2,
+        addressed_comments: 2,
+    };
+    let real = seed_through_real_calls(&shape).await;
+    let bulk = seed_in_bulk(&shape).await;
+    assert_eq!(real.cards, bulk.cards, "the same cards in the same order");
+    let real_stats = BoardStats::read(&real.path);
+    let differences = count_differences(&real_stats, &BoardStats::read(&bulk.path));
+    assert!(differences.is_empty(), "{differences:#?}");
+    let real_rows = BoardRows::read(&real.path);
+    assert_eq!(real_rows, BoardRows::read(&bulk.path));
+    assert!(!real_rows.routes.is_empty(), "the routes are compared too");
+
+    // The comparison sees a board one comment a card short.
+    let short = seed_in_bulk(&BoardShape {
+        plain_comments: 1,
+        ..shape
+    })
+    .await;
+    assert!(!count_differences(&real_stats, &BoardStats::read(&short.path)).is_empty());
+    assert_ne!(real_rows, BoardRows::read(&short.path));
+}
+
+/// Actions in each measured batch. Each lands in a few milliseconds, and fifty
+/// keep one page of noise under 82 bytes an action.
+const N: i64 = 50;
+
+/// A budget allows this share of noise either way: the B-tree pages a random uuid
+/// lands on, and the last digits of a time.
+const PAYLOAD_TOLERANCE_PERCENT: i64 = 5;
+const PAYLOAD_TOLERANCE_BYTES: i64 = 16;
+/// Pages are counted whole, so a page split lands on whichever action makes it.
+const PAGE_TOLERANCE_PERCENT: i64 = 15;
+const PAGE_TOLERANCE_PAGES: i64 = 4;
+
+/// What one action may cost. Bytes are per action; rows are per batch of [`N`].
+struct WriteBudget {
+    action: &'static str,
+    /// Pages in use after a full checkpoint, with the full-text index merged, in
+    /// bytes: the file's growth, apart from pages an earlier action freed, which
+    /// the file reuses before it grows.
+    used: i64,
+    /// Payload bytes, by table with its indexes; a table left out must not grow.
+    payload: &'static [(&'static str, i64)],
+    /// Rows, by table, apart from [`SEGMENT_TABLES`]; a table left out gains none.
+    rows: &'static [(&'static str, i64)],
+    /// `(rows, open rows)` by node kind, every kind included, so a queue,
+    /// assignment or queue-event row a write adds cannot pass unseen.
+    kinds: &'static [(&'static str, i64, i64)],
+    /// `(rows, open rows)` by edge relation.
+    relations: &'static [(&'static str, i64, i64)],
+}
+
+/// What one batch of actions changed.
+struct Measured {
+    used: i64,
+    file: i64,
+    page_size: i64,
+    payload: BTreeMap<String, i64>,
+    rows: BTreeMap<String, i64>,
+    kinds: BTreeMap<String, (i64, i64)>,
+    relations: BTreeMap<String, (i64, i64)>,
+    ms: f64,
+}
+
+fn used_bytes(s: &BoardStats) -> i64 {
+    (s.page_count - s.freelist_count) * s.page_size
+}
+
+fn file_bytes(s: &BoardStats) -> i64 {
+    i64::try_from(s.file_bytes).expect("size")
+}
+
+fn page_tolerance(budget: i64, page_size: i64, actions: i64) -> i64 {
+    (budget * PAGE_TOLERANCE_PERCENT / 100).max(PAGE_TOLERANCE_PAGES * page_size / actions)
+}
+
+fn measured(before: &BoardStats, after: &BoardStats, ms: f64) -> Measured {
+    fn changed<K: Ord + Clone, V: Copy + Default + PartialEq>(
+        before: &BTreeMap<K, V>,
+        after: &BTreeMap<K, V>,
+        minus: impl Fn(V, V) -> V,
+    ) -> BTreeMap<K, V> {
+        after
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    minus(*v, before.get(k).copied().unwrap_or_default()),
+                )
+            })
+            .chain(
+                before
+                    .iter()
+                    .filter(|(k, _)| !after.contains_key(*k))
+                    .map(|(k, v)| (k.clone(), minus(V::default(), *v))),
+            )
+            .filter(|(_, v)| *v != V::default())
+            .collect()
+    }
+    let payload = |s: &BoardStats| -> BTreeMap<String, i64> {
+        s.table_bytes
+            .iter()
+            .map(|(t, (_, p))| (t.clone(), *p))
+            .collect()
+    };
+    let rows = |s: &BoardStats| -> BTreeMap<String, i64> {
+        s.table_rows
+            .iter()
+            .filter(|(t, _)| !SEGMENT_TABLES.contains(&t.as_str()))
+            .map(|(t, r)| (t.clone(), *r))
+            .collect()
+    };
+    let kinds = |s: &BoardStats| -> BTreeMap<String, (i64, i64)> {
+        s.kinds
+            .iter()
+            .map(|(k, (r, o, _))| (k.clone(), (*r, *o)))
+            .collect()
+    };
+    let pair = |a: (i64, i64), b: (i64, i64)| (a.0 - b.0, a.1 - b.1);
+    Measured {
+        used: used_bytes(after) - used_bytes(before),
+        file: file_bytes(after) - file_bytes(before),
+        page_size: after.page_size,
+        payload: changed(&payload(before), &payload(after), |a, b| (a - b) / N),
+        rows: changed(&rows(before), &rows(after), |a, b| a - b),
+        kinds: changed(&kinds(before), &kinds(after), pair),
+        relations: changed(&before.relations, &after.relations, pair),
+        ms,
+    }
+}
+
+/// A measured cost against its budget, both per action; `None` when within.
+fn judged(what: &str, measured: i64, budget: i64, tolerance: i64) -> Option<String> {
+    if measured > budget + tolerance {
+        Some(format!(
+            "{what}: {measured} is over its budget of {budget} (tolerance {tolerance})"
+        ))
+    } else if measured < budget - tolerance {
+        Some(format!(
+            "{what}: {measured} is under its budget of {budget} (tolerance {tolerance}); lower the budget"
+        ))
+    } else {
+        None
+    }
+}
+
+fn exact<V: PartialEq + std::fmt::Debug>(
+    what: &str,
+    measured: &BTreeMap<String, V>,
+    budget: BTreeMap<String, V>,
+) -> Option<String> {
+    (*measured != budget).then(|| format!("{what}: measured {measured:?}, budget {budget:?}"))
+}
+
+fn check(budget: &WriteBudget, m: &Measured) -> Vec<String> {
+    let mut failures = Vec::new();
+    failures.extend(judged(
+        "used page bytes",
+        m.used / N,
+        budget.used,
+        page_tolerance(budget.used, m.page_size, N),
+    ));
+    let mut tables: Vec<&str> = m.payload.keys().map(String::as_str).collect();
+    tables.extend(budget.payload.iter().map(|(t, _)| *t));
+    tables.sort_unstable();
+    tables.dedup();
+    for table in tables {
+        let measured = m.payload.get(table).copied().unwrap_or(0);
+        let allowed = budget
+            .payload
+            .iter()
+            .find(|(t, _)| *t == table)
+            .map_or(0, |(_, b)| *b);
+        let tolerance = allowed.abs() * PAYLOAD_TOLERANCE_PERCENT / 100 + PAYLOAD_TOLERANCE_BYTES;
+        failures.extend(judged(
+            &format!("{table} payload bytes"),
+            measured,
+            allowed,
+            tolerance,
+        ));
+    }
+    failures.extend(exact(
+        "rows by table",
+        &m.rows,
+        budget
+            .rows
+            .iter()
+            .map(|(t, r)| ((*t).to_owned(), *r))
+            .collect(),
+    ));
+    failures.extend(exact(
+        "rows by node kind",
+        &m.kinds,
+        budget
+            .kinds
+            .iter()
+            .map(|(k, r, o)| ((*k).to_owned(), (*r, *o)))
+            .collect(),
+    ));
+    failures.extend(exact(
+        "rows by edge relation",
+        &m.relations,
+        budget
+            .relations
+            .iter()
+            .map(|(k, r, o)| ((*k).to_owned(), (*r, *o)))
+            .collect(),
+    ));
+    failures
+        .into_iter()
+        .map(|f| format!("{}: {f}", budget.action))
+        .collect()
+}
+
+fn print(budget: &WriteBudget, m: &Measured) {
+    println!(
+        "\n{:<44} {:>6.1} ms/action  used pages {:>6} B/action  file {:>6} B/action",
+        budget.action,
+        m.ms / N as f64,
+        m.used / N,
+        m.file / N
+    );
+    println!(
+        "  {:<32} {:>16} {:>12}",
+        "table", "payload B/action", "rows/batch"
+    );
+    let mut tables: Vec<&String> = m.payload.keys().chain(m.rows.keys()).collect();
+    tables.sort_unstable();
+    tables.dedup();
+    for table in tables {
+        println!(
+            "  {table:<32} {:>16} {:>12}",
+            m.payload.get(table).copied().unwrap_or(0),
+            m.rows.get(table).copied().unwrap_or(0)
+        );
+    }
+    for (kind, (rows, open)) in &m.kinds {
+        println!("  node {kind:<27} rows/batch {rows:>5}  open/batch {open:>5}");
+    }
+    for (relation, (rows, open)) in &m.relations {
+        println!("  edge {relation:<27} rows/batch {rows:>5}  open/batch {open:>5}");
+    }
+}
+
+/// The measured cost as a budget literal.
+fn as_rust(action: &str, m: &Measured) -> String {
+    let list = |items: Vec<String>| items.join(", ");
+    format!(
+        "WriteBudget {{\n    action: {action:?},\n    used: {},\n    payload: &[{}],\n    rows: &[{}],\n    kinds: &[{}],\n    relations: &[{}],\n}},",
+        m.used / N,
+        list(
+            m.payload
+                .iter()
+                .map(|(t, b)| format!("({t:?}, {b})"))
+                .collect()
+        ),
+        list(
+            m.rows
+                .iter()
+                .map(|(t, r)| format!("({t:?}, {r})"))
+                .collect()
+        ),
+        list(
+            m.kinds
+                .iter()
+                .map(|(k, (r, o))| format!("({k:?}, {r}, {o})"))
+                .collect()
+        ),
+        list(
+            m.relations
+                .iter()
+                .map(|(k, (r, o))| format!("({k:?}, {r}, {o})"))
+                .collect()
+        ),
+    )
+}
+
+/// `work.db` file growth per action, over every batch below in turn: one file
+/// reuses what one action frees for the next, so the file is judged as a whole.
+const FILE_GROWTH: i64 = 11_468;
+
+const WRITE_BUDGETS: [WriteBudget; 8] = [
+    WriteBudget {
+        action: "card create",
+        used: 2457,
+        payload: &[
+            ("nodes", 1405),
+            ("nodes_fts", 320),
+            ("snapshots", 173),
+            ("work_addressed_versions", 339),
+        ],
+        rows: &[
+            ("nodes", 100),
+            ("nodes_fts", 100),
+            ("nodes_fts_docsize", 100),
+            ("snapshots", 50),
+            ("work_addressed_versions", 50),
+        ],
+        // Each card write closes its column's node and writes the next version.
+        kinds: &[("work.card", 50, 50), ("work.column", 50, 0)],
+        relations: &[],
+    },
+    WriteBudget {
+        action: "plain comment",
+        used: 2867,
+        payload: &[
+            ("edges", 681),
+            ("nodes", 663),
+            ("nodes_fts", 192),
+            ("snapshots", 173),
+            ("work_addressed_versions", 302),
+        ],
+        rows: &[
+            ("edges", 50),
+            ("nodes", 50),
+            ("nodes_fts", 50),
+            ("nodes_fts_docsize", 50),
+            ("snapshots", 50),
+            ("work_addressed_versions", 50),
+        ],
+        kinds: &[("work.comment", 50, 50)],
+        relations: &[("on", 50, 50)],
+    },
+    WriteBudget {
+        action: "addressed comment + Delivered + Received",
+        used: 9175,
+        payload: &[
+            ("edges", 2157),
+            ("nodes", 2425),
+            ("nodes_fts", 578),
+            ("snapshots", 519),
+            ("work_addressed_routes", 290),
+            ("work_addressed_versions", 324),
+            ("work_receipt_routes", 843),
+        ],
+        rows: &[
+            ("edges", 150),
+            ("nodes", 150),
+            ("nodes_fts", 150),
+            ("nodes_fts_docsize", 150),
+            ("snapshots", 150),
+            ("work_addressed_routes", 50),
+            ("work_addressed_versions", 50),
+            ("work_receipt_routes", 100),
+        ],
+        kinds: &[("work.comment", 50, 50), ("work.receipt", 100, 100)],
+        relations: &[("on", 50, 50), ("receipt_of", 100, 100)],
+    },
+    WriteBudget {
+        action: "move inside a 500-card column",
+        used: 29327,
+        // Each move writes the column's whole order, every card's id, again.
+        payload: &[
+            ("edges", 742),
+            ("nodes", 20253),
+            ("nodes_fts", 6286),
+            ("snapshots", 176),
+            ("work_addressed_versions", 423),
+        ],
+        rows: &[
+            ("edges", 50),
+            ("nodes", 101),
+            ("nodes_fts", 101),
+            ("nodes_fts_docsize", 101),
+            ("snapshots", 51),
+            ("work_addressed_versions", 50),
+        ],
+        kinds: &[("work.comment", 50, 50), ("work.order", 51, 1)],
+        relations: &[("on", 50, 50)],
+    },
+    WriteBudget {
+        action: "move across columns",
+        used: 30638,
+        // The card leaves the order the moves above wrote, so that order is
+        // written again, whole, on every move.
+        payload: &[
+            ("edges", 742),
+            ("nodes", 20694),
+            ("nodes_fts", 6261),
+            ("snapshots", 173),
+            ("work_addressed_versions", 743),
+        ],
+        rows: &[
+            ("edges", 50),
+            ("nodes", 200),
+            ("nodes_fts", 200),
+            ("nodes_fts_docsize", 200),
+            ("snapshots", 50),
+            ("work_addressed_versions", 100),
+        ],
+        kinds: &[
+            ("work.card", 50, 0),
+            ("work.column", 50, 1),
+            ("work.comment", 50, 50),
+            ("work.order", 50, 0),
+        ],
+        relations: &[("on", 50, 50)],
+    },
+    WriteBudget {
+        action: "card text edit, 2 KB body",
+        used: 7454,
+        payload: &[
+            ("edges", 742),
+            ("nodes", 3592),
+            ("nodes_fts", 450),
+            ("snapshots", 173),
+            ("work_addressed_versions", 742),
+        ],
+        rows: &[
+            ("edges", 50),
+            ("nodes", 100),
+            ("nodes_fts", 100),
+            ("nodes_fts_docsize", 100),
+            ("snapshots", 50),
+            ("work_addressed_versions", 100),
+        ],
+        kinds: &[("work.card", 50, 0), ("work.comment", 50, 50)],
+        relations: &[("on", 50, 50)],
+    },
+    WriteBudget {
+        action: "pin",
+        used: 4833,
+        payload: &[
+            ("edges", 742),
+            ("nodes", 1599),
+            ("nodes_fts", 456),
+            ("snapshots", 173),
+            ("work_addressed_versions", 730),
+        ],
+        rows: &[
+            ("edges", 50),
+            ("nodes", 100),
+            ("nodes_fts", 100),
+            ("nodes_fts_docsize", 100),
+            ("snapshots", 50),
+            ("work_addressed_versions", 100),
+        ],
+        kinds: &[("work.card", 50, 0), ("work.comment", 50, 50)],
+        relations: &[("on", 50, 50)],
+    },
+    WriteBudget {
+        action: "archive",
+        used: 4341,
+        payload: &[
+            ("edges", 742),
+            ("nodes", 1587),
+            ("nodes_fts", 440),
+            ("snapshots", 173),
+            ("work_addressed_versions", 734),
+        ],
+        rows: &[
+            ("edges", 50),
+            ("nodes", 100),
+            ("nodes_fts", 100),
+            ("nodes_fts_docsize", 100),
+            ("snapshots", 50),
+            ("work_addressed_versions", 100),
+        ],
+        kinds: &[("work.card", 50, 0), ("work.comment", 50, 50)],
+        relations: &[("on", 50, 50)],
+    },
+];
+
+/// The board every write budget is measured on: one 500-card column, each card
+/// with a plain comment and an addressed one its recipient has read.
+fn write_board() -> BoardShape {
+    BoardShape {
+        columns: vec![("backlog".to_owned(), 500)],
+        plain_comments: 1,
+        addressed_comments: 1,
+    }
+}
+
+#[tokio::test]
+async fn each_board_write_stays_within_its_byte_and_row_budget() {
+    let started = Instant::now();
+    let SeededBoard {
+        path,
+        work,
+        settings,
+        cards,
+        dir: _dir,
+    } = seed_in_bulk(&write_board()).await;
+    println!(
+        "seeded 500 cards in {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    let board = Board::new(&work, &settings);
+    let by = author(WRITER);
+    let recipient = author(RECIPIENT);
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let declared = hylla_work::board_columns(&settings)
+        .await
+        .expect("columns")
+        .declared()
+        .expect("declared");
+    let n = usize::try_from(N).expect("batch size");
+    // Each action takes cards no earlier one touched, so none finds its card
+    // already as asked.
+    let mut untouched = cards.chunks(n).map(<[NodeId]>::to_vec);
+    let mut next_cards = || untouched.next().expect("cards enough for every batch");
+
+    let mut results = Vec::new();
+    let first = BoardStats::read_merged(&path);
+    let mut stats = first.clone();
+    for budget in &WRITE_BUDGETS {
+        let picked = next_cards();
+        let started = Instant::now();
+        for (i, id) in picked.iter().enumerate() {
+            let comment = |key: String, to: Vec<String>| NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key,
+                author: by.clone(),
+                body: COMMENT_BODY.to_owned(),
+                to,
+            };
+            match budget.action {
+                "card create" => {
+                    work.create_card(
+                        hylla_work::NewCard {
+                            key: format!("measured-{i:05}"),
+                            author: by.clone(),
+                            title: format!("Measured card {i:05}"),
+                            column: "backlog".to_owned(),
+                            body: CARD_BODY.to_owned(),
+                            to: Vec::new(),
+                        },
+                        &declared,
+                    )
+                    .await
+                    .expect("card");
+                }
+                "plain comment" => {
+                    work.create(
+                        comment(format!("measured-plain-{i}"), Vec::new()),
+                        &[(WorkEdgeKind::On, id.clone())],
+                    )
+                    .await
+                    .expect("comment");
+                }
+                "addressed comment + Delivered + Received" => {
+                    let item = work
+                        .create(
+                            comment(
+                                format!("measured-addressed-{i}"),
+                                vec![RECIPIENT.to_owned()],
+                            ),
+                            &[(WorkEdgeKind::On, id.clone())],
+                        )
+                        .await
+                        .expect("addressed comment");
+                    // As the board channel records a hand-over, then `hylla_card_ack`.
+                    work.record_receipts(
+                        std::slice::from_ref(&item.id),
+                        &recipient,
+                        ReceiptStage::Delivered,
+                    )
+                    .await
+                    .expect("delivered");
+                    work.record_receipt(&item.id, &recipient, ReceiptStage::Received)
+                        .await
+                        .expect("received");
+                }
+                "move inside a 500-card column" => {
+                    let card = work.node(id).await.expect("card");
+                    let out = board
+                        .place_outcome(&card, &by, "backlog", Some(10 + 7 * i))
+                        .await
+                        .expect("move");
+                    assert!(out.changed, "the move lands");
+                }
+                "move across columns" => {
+                    let card = work.node(id).await.expect("card");
+                    let out = board
+                        .place_outcome(&card, &by, "ready", None)
+                        .await
+                        .expect("move");
+                    assert!(out.changed, "the move lands");
+                }
+                "card text edit, 2 KB body" => {
+                    let card = work.node(id).await.expect("card");
+                    board
+                        .edit(
+                            &card,
+                            &by,
+                            None,
+                            Some(format!("{i:05} {}", "x".repeat(2042))),
+                            &limits,
+                        )
+                        .await
+                        .expect("edit");
+                }
+                "pin" => {
+                    let card = work.node(id).await.expect("card");
+                    board.pin(&card, &by, true).await.expect("pin");
+                }
+                "archive" => {
+                    let card = work.node(id).await.expect("card");
+                    board.archive(&card, &by, true).await.expect("archive");
+                }
+                other => panic!("no action {other}"),
+            }
+        }
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        let after = BoardStats::read_merged(&path);
+        let m = measured(&stats, &after, ms);
+        print(budget, &m);
+        results.push((budget, m));
+        stats = after;
+    }
+
+    let mut failures: Vec<String> = results.iter().flat_map(|(b, m)| check(b, m)).collect();
+    let actions = N * i64::try_from(WRITE_BUDGETS.len()).expect("count");
+    let file = (file_bytes(&stats) - file_bytes(&first)) / actions;
+    println!("\nwork.db file growth over every batch: {file} B/action");
+    failures.extend(judged(
+        "file growth over every batch, per action",
+        file,
+        FILE_GROWTH,
+        page_tolerance(FILE_GROWTH, stats.page_size, actions),
+    ));
+    if !failures.is_empty() {
+        println!("\nmeasured budgets:");
+        for (budget, m) in &results {
+            println!("{}", as_rust(budget.action, m));
+        }
+    }
+    println!("\nwhole test {:.1} s", started.elapsed().as_secs_f64());
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Payload rows the real adapter's reader decodes during `read`.
+async fn rows_read<T>(work: &WorkGraph, read: impl std::future::Future<Output = T>) -> (T, u64) {
+    let before = work.reader_payload_row_count().expect("real adapter");
+    let out = read.await;
+    (
+        out,
+        work.reader_payload_row_count().expect("real adapter") - before,
+    )
+}
+
+/// What each hot read may read on a board of one size, in payload rows.
+#[derive(Debug, PartialEq, Eq)]
+struct ReadBudget {
+    /// One card's thread, as a card open reads it.
+    card_open: u64,
+    /// A keyword board search for one card's number.
+    keyword_search: u64,
+    /// The recipient read of one channel poll after one new addressed comment,
+    /// over the view the poll before it kept.
+    channel_poll: u64,
+    /// What a serve reads at start to finish settings decisions, with none to finish.
+    finish_decided: u64,
+}
+
+/// A board of `cards` spread over five columns, each card with two plain comments
+/// and one addressed comment its recipient has read.
+fn read_board(cards: usize) -> BoardShape {
+    let columns = ["backlog", "ready", "running", "blocked", "done"];
+    BoardShape {
+        columns: columns
+            .iter()
+            .enumerate()
+            .map(|(i, c)| ((*c).to_owned(), cards / 5 + usize::from(i < cards % 5)))
+            .collect(),
+        plain_comments: 2,
+        addressed_comments: 1,
+    }
+}
+
+async fn measure_reads(cards: usize) -> ReadBudget {
+    let started = Instant::now();
+    let board = seed_in_bulk(&read_board(cards)).await;
+    let seeded = started.elapsed();
+    let work = &board.work;
+    let at = work.high_water().await.expect("pin");
+
+    let (thread, card_open) = rows_read(work, work.card_thread_head_at(&board.cards[42], at)).await;
+    thread.expect("card open");
+
+    let search = BoardSearch {
+        query: Some(BoardQuery::Keyword("00042".to_owned())),
+        every_word: true,
+        limit: NonZeroUsize::new(20),
+        ..BoardSearch::default()
+    };
+    let (page, keyword_search) = rows_read(
+        work,
+        work.search_board_deciding(&search, None, Some(&board.settings)),
+    )
+    .await;
+    let page = page.expect("search");
+    assert!(
+        page.cards
+            .iter()
+            .any(|c| c.key == seeded_board::card_key(42)),
+        "the search finds its card"
+    );
+
+    let names = vec![RECIPIENT.to_owned()];
+    let (view, _, _) = work
+        .recipient_head_cached_at(&names, at, None)
+        .await
+        .expect("first poll");
+    work.create(
+        NewWorkNode {
+            kind: WorkNodeKind::Comment,
+            key: "polled".to_owned(),
+            author: author(WRITER),
+            body: COMMENT_BODY.to_owned(),
+            to: names.clone(),
+        },
+        &[(WorkEdgeKind::On, board.cards[7].clone())],
+    )
+    .await
+    .expect("addressed comment");
+    let at = work.high_water().await.expect("pin");
+    let (poll, channel_poll) =
+        rows_read(work, work.recipient_head_cached_at(&names, at, Some(&view))).await;
+    poll.expect("second poll");
+
+    let (finished, finish_decided) = rows_read(
+        work,
+        hylla_work::settings_request::finish_decided(work, &board.settings, &author("developer")),
+    )
+    .await;
+    assert!(finished.expect("finish decided").answered.is_empty());
+
+    let reads = ReadBudget {
+        card_open,
+        keyword_search,
+        channel_poll,
+        finish_decided,
+    };
+    println!(
+        "\nreads on {cards} cards (seeded in {:.1} s, whole test {:.1} s): {reads:?}",
+        seeded.as_secs_f64(),
+        started.elapsed().as_secs_f64()
+    );
+    reads
+}
+
+// Each card holds six rows: itself, its three comments and the two receipts.
+// Today the keyword search and the serve-start read read every one, and the
+// channel poll two a card, so each grows with the board; card
+// speed-3-card-scoped-reads-2026-11-12 brings them down to what they name, and
+// lowers these budgets as it does.
+const READS_AT_500: ReadBudget = ReadBudget {
+    card_open: 6,
+    keyword_search: 3_005,
+    channel_poll: 1_002,
+    finish_decided: 3_006,
+};
+
+const READS_AT_3500: ReadBudget = ReadBudget {
+    card_open: 6,
+    keyword_search: 21_005,
+    channel_poll: 7_002,
+    finish_decided: 21_006,
+};
+
+#[tokio::test]
+async fn each_hot_read_stays_within_its_row_budget_at_500_cards() {
+    assert_eq!(measure_reads(500).await, READS_AT_500);
+}
+
+#[tokio::test]
+async fn each_hot_read_stays_within_its_row_budget_at_3500_cards() {
+    assert_eq!(measure_reads(3_500).await, READS_AT_3500);
+}

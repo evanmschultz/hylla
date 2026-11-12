@@ -41,6 +41,22 @@ const MMAP_BYTES: i64 = 1 << 30;
 /// Private page cache per connection, in KiB. It grows only as pages are read.
 const CACHE_KIB: i64 = 64 * 1024;
 
+/// Bytes a log file keeps once SQLite resets it. Without a limit the write-ahead
+/// log stays as large as the largest write ever made.
+const JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
+
+/// Sets the log size limit. It is per connection and touches no page, so it
+/// keeps the open from reading or locking the file.
+fn limit_journal(conn: &Connection) -> rusqlite::Result<()> {
+    conn.pragma_update_and_check(
+        None,
+        "journal_size_limit",
+        JOURNAL_SIZE_LIMIT_BYTES,
+        |row| row.get::<_, i64>(0),
+    )?;
+    Ok(())
+}
+
 impl SqliteCode {
     /// The code SQLite attached to `error`, if any.
     ///
@@ -123,11 +139,17 @@ impl Conn {
         let path = path.as_ref().to_path_buf();
         let database = path.display().to_string().into();
         let write_path = path.clone();
-        let seam = open_seam(move || Connection::open(write_path)).await?;
+        let seam = open_seam(move || {
+            let conn = Connection::open(write_path)?;
+            limit_journal(&conn)?;
+            Ok(conn)
+        })
+        .await?;
         let reader = open_seam(move || {
             let conn = Connection::open(path)?;
             // Refused by SQLite itself, so no read routed here can write.
             conn.pragma_update(None, "query_only", true)?;
+            limit_journal(&conn)?;
             Ok(conn)
         })
         .await?;
@@ -968,6 +990,71 @@ mod tests {
             "reads must use the reader"
         );
         assert_eq!(store.with_read(tuning).await.unwrap(), want);
+    }
+
+    /// The board's file and a corpus file open through the same path, and each of
+    /// their connections limits its log.
+    #[tokio::test]
+    async fn every_file_connection_limits_its_log() {
+        fn limit(conn: &mut Connection) -> Result<i64, SqliteError> {
+            Ok(conn.pragma_query_value(None, "journal_size_limit", |row| row.get(0))?)
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let corpus = Conn::open_local(dir.path().join("hylla.db")).await.unwrap();
+        let work = Conn::open_local(dir.path().join("work.db")).await.unwrap();
+        work.use_write_ahead_log().await.unwrap();
+        for store in [&corpus, &work] {
+            store
+                .declare_contention(WriteContention::from_millis(0, 3, 0, 0).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(store.with_conn(limit).await.unwrap(), 64 * 1024 * 1024);
+            assert!(
+                store.reads_apart.get().is_some(),
+                "reads must use the reader"
+            );
+            assert_eq!(store.with_read(limit).await.unwrap(), 64 * 1024 * 1024);
+        }
+    }
+
+    /// A write larger than the limit grows the log past it; once a checkpoint has
+    /// copied the log back, the next commit cuts the file down to the limit.
+    #[tokio::test]
+    async fn the_log_returns_to_its_limit_after_a_checkpoint() {
+        const LIMIT: u64 = 64 * 1024 * 1024;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("work.db");
+        let log = dir.path().join("work.db-wal");
+        let store = Conn::open_local(&path).await.unwrap();
+        store.use_write_ahead_log().await.unwrap();
+        store
+            .with_conn(|conn| {
+                let tx = conn.transaction()?;
+                tx.execute_batch("CREATE TABLE IF NOT EXISTS bulk (body BLOB)")?;
+                for _ in 0..80 {
+                    tx.execute("INSERT INTO bulk VALUES (zeroblob(1048576))", ())?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let grown = std::fs::metadata(&log).unwrap().len();
+        assert!(grown > LIMIT, "setup: the log grew past the limit: {grown}");
+        store
+            .with_conn(|conn| {
+                let (busy, _, _): (i64, i64, i64) =
+                    conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", (), |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                    })?;
+                assert_eq!(busy, 0, "the checkpoint completed");
+                conn.execute("INSERT INTO bulk VALUES (zeroblob(16))", ())?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let kept = std::fs::metadata(&log).unwrap().len();
+        assert!(kept <= LIMIT, "the log kept {kept} bytes, over {LIMIT}");
     }
 
     /// An insert that counts how many times it ran.

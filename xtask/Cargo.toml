@@ -21,6 +21,11 @@ toml.workspace = true
 hylla-agent-launch = { path = "../.hylla/launcher" }
 # Reuse the production MCP handshake, bounded calls and child lifecycle.
 hylla-runtime = { path = "../crates/hylla-runtime" }
+# The app id that names the data folder `board-db-report` refuses to read.
+hylla-config = { path = "../crates/hylla-config" }
+# `board-db-report` reads a work.db copy's dbstat and counts; already in the workspace
+# graph through hylla-runtime, with dbstat and FTS5 built in.
+rusqlite.workspace = true
 
 # WHY: the mutant watchdog's footprints and pid walks are macOS-only libc
 # syscalls (`proc_listchildpids` is our own libSystem declaration); the same
@@ -30,3 +35,7 @@ libc = "=0.2.186"
 
 [dev-dependencies]
 tempfile.workspace = true
+# `board-db-report`'s fixture is a board the real writes make.
+hylla-work = { path = "../crates/hylla-work" }
+camino.workspace = true
+tokio.workspace = true
