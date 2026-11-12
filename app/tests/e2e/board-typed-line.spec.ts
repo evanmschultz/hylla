@@ -637,10 +637,6 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
         const id = mint(info, false, names);
         await seedPageBox(page, commentBox(id), { to: JSON.stringify(names) });
         const detail = await openFromSidebar(page, id, 420, 280, !failedSync);
-        page.on("console", (message) => {
-          if (message.text().startsWith("draft-command-rejected"))
-            console.log(message.text());
-        });
         await page.evaluate(() => {
           const w = window as typeof window & {
             __TAURI_INTERNALS__?: {

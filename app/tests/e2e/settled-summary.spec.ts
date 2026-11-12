@@ -183,11 +183,13 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   // Its `ready` is the board's Ready column, never the graph renderer.
   "board-card-actions.spec.ts": "not-readiness",
   "board-card-delete.spec.ts": "not-readiness",
+  "board-card-edit-version.spec.ts": "not-readiness",
   // Its `ready` is the board's Ready column, never the graph renderer.
   "board-card-in-place.spec.ts": "not-readiness",
   "board-card-load-error.spec.ts": "not-readiness",
   "board-card-markdown.spec.ts": "not-readiness",
   "board-columns-focus.spec.ts": "not-readiness",
+  "board-compose-oracle-pair.spec.ts": "not-readiness",
   "board-control-client.spec.ts": "not-readiness",
   "board-drafts.spec.ts": "not-readiness",
   "board-drafts.ts": "not-readiness",
@@ -197,6 +199,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-fold-keys.spec.ts": "not-readiness",
   // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
   "board-full-card.spec.ts": "not-readiness",
+  "board-kinds.spec.ts": "not-readiness",
   "board-long-question.spec.ts": "not-readiness",
   // Its `Ready` is the markup sheet's own words, never the graph renderer.
   "board-markup.spec.ts": "not-readiness",
@@ -223,6 +226,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   // A settings request decided on the board; it reads no renderer state.
   "board-settings-request.spec.ts": "not-readiness",
   "board-sort-filter.spec.ts": "not-readiness",
+  // A board seed helper; it writes cards and reads no renderer state.
+  "board-sync-seed.ts": "not-readiness",
   "board-touch-drag.spec.ts": "not-readiness",
   // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
   "board-typed-line.spec.ts": "not-readiness",
@@ -249,6 +254,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "fonts.spec.ts": "not-readiness",
   "graph-canvas.spec.ts": "not-readiness",
   "graph-data.spec.ts": claimant(1),
+  // The inspector comparison preview; it reads no renderer state.
+  "graph-inspection-comparison.spec.ts": "not-readiness",
   "graph-nav-breakpoints.spec.ts": "not-readiness",
   "graph-reachable.spec.ts": "not-readiness",
   // Seam flag plus parsed word, not a literal the bound can range over.
@@ -299,6 +306,10 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "mount/terminalKeys.tsx": "not-readiness",
   "mount/terminalOwner.tsx": "not-readiness",
   "mount/terminalSelect.tsx": "not-readiness",
+  "options-dialog-contrast.spec.ts": "not-readiness",
+  "options-dialog-contrast.ts": "not-readiness",
+  // The recipient-oracle diagnostic's own config; it reads no renderer state.
+  "oracle-pair.config.ts": "not-readiness",
   "palette-focus.spec.ts": "not-readiness",
   "palette.ts": "not-readiness",
   "panel-sizes.spec.ts": "not-readiness",
@@ -340,6 +351,9 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   // declared, not blessed: the declaration is what a dropped bound-check filter
   // would silently invalidate.
   "readiness-bound-lock.ts": claimant(1, ["renderer:\\s*ready"]),
+  // The page's and the devserver's draft stores; they read no renderer state.
+  "recovery-session.ts": "not-readiness",
+  "recovery-store.ts": "not-readiness",
   // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
   "resize-loop.spec.ts": "not-readiness",
   "run-workflow.spec.ts": "not-readiness",

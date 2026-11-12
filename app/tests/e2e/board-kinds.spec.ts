@@ -22,13 +22,17 @@ for (const [kind, label] of [
     });
     await page.goto("/kanban.html");
     const tile = page.locator(`[data-board-card-id="${card.id}"]`);
+    // The kind is named in the card's header, beside its title button.
+    const kindName = page
+      .locator("[data-card-header]", { has: tile })
+      .getByText(label, { exact: true });
     await expect(tile).toBeVisible({ timeout: 30_000 });
     await tile.scrollIntoViewIfNeeded();
-    await expect(tile.locator("[data-card-kind-mark]")).toHaveText(label);
+    await expect(kindName).toHaveText(label);
     await page.reload();
     await expect(tile).toBeVisible({ timeout: 30_000 });
     await tile.scrollIntoViewIfNeeded();
-    await expect(tile.locator("[data-card-kind-mark]")).toHaveText(label);
+    await expect(kindName).toHaveText(label);
     expect(
       await page.evaluate(
         () =>
