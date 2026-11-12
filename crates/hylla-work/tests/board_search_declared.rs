@@ -50,6 +50,7 @@ async fn settings(embeddings_on: bool) -> SettingsDb {
             keyword_weight: 1.0,
             vector_weight: 1.0,
             search_deadline_ms: Some(250),
+            embed_comments: false,
         })
         .await
         .expect("on");
@@ -104,6 +105,7 @@ async fn declared_search_deadline_bounds_successful_embedding_batches() {
             keyword_weight: 1.0,
             vector_weight: 1.0,
             search_deadline_ms: Some(budget_ms),
+            embed_comments: false,
         })
         .await
         .expect("explicit search budget");
@@ -168,6 +170,130 @@ async fn declared_search_deadline_bounds_successful_embedding_batches() {
                 "the deadline case must reach the successful external HTTP boundary"
             );
         }
+    }
+}
+
+/// Comments are embedded for meaning search only when `board.search` says so.
+/// The shipped default leaves them out: the card is embedded, the comment
+/// text is never sent to the model, and keyword still finds the comment. With
+/// `embed_comments` on, the same search embeds the comment too.
+#[tokio::test]
+async fn a_declared_search_embeds_comments_only_when_the_setting_turns_them_on() {
+    use hylla_test_support::fixture_server::{
+        EmbeddingsReply, bag_of_words_vector, spawn_embeddings_server,
+    };
+    use hylla_work::{
+        BoardEmbedder, BoardVectors, MatchField, MatchVia, NewWorkNode, WorkNodeKind,
+    };
+
+    const DIM: usize = 16;
+    const COMMENT: &str = "albatross migration";
+    for embed_comments in [None, Some(false), Some(true)] {
+        let dir = tempfile::tempdir().expect("fresh board per setting");
+        let work = board(&dir, 1).await;
+        let on = work
+            .node(&work.id_for(WorkNodeKind::Card, "c00").expect("id"))
+            .await
+            .expect("card");
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "c00-c".to_owned(),
+                author: Author::new("person").expect("author"),
+                body: COMMENT.to_owned(),
+                to: Vec::new(),
+            },
+            &[(hylla_work::WorkEdgeKind::On, on.id.clone())],
+        )
+        .await
+        .expect("comment");
+        let db = SettingsDb::open_in_memory().await.expect("settings");
+        let mut row = serde_json::json!({
+            "embeddings": true,
+            "embedding_model": "embed_board",
+            "similarity_threshold": -1.0,
+            "keyword_weight": 1.0,
+            "vector_weight": 1.0,
+            "search_deadline_ms": 30_000
+        });
+        if let Some(flag) = embed_comments {
+            row["embed_comments"] = serde_json::json!(flag);
+        }
+        db.setting_set(BOARD_SEARCH_KEY, &row)
+            .await
+            .expect("stored row");
+        let (url, calls) = spawn_embeddings_server(|call| {
+            EmbeddingsReply::Vectors(
+                call.inputs
+                    .iter()
+                    .map(|text| bag_of_words_vector(text, DIM))
+                    .collect(),
+            )
+        });
+        let mut declared = cascade();
+        declared.push(Layer::defaults(WEIGHTS_DEFAULTS_TOML).expect("ranking declaration"));
+        declared.push(
+            Layer::defaults(&format!(
+                "[models.embed_board]\nmodel = \"fx/comment-fixture\"\nembedding_dim = {DIM}\n\
+                 max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nmax_batch_tokens = 100000\n\
+                 [providers.fx]\nbase_url = \"{url}/v1\"\n\
+                 auth_mode = \"none\"\ntimeout_ms = 5000\nconnect_timeout_ms = 5000\n"
+            ))
+            .expect("loopback model declaration"),
+        );
+        let embedder = BoardEmbedder::resolve(&declared, "embed_board").expect("model route");
+        BoardVectors::open(&work, &declared, embedder, -1.0)
+            .await
+            .expect("vector index");
+
+        let answer = search_board_as_declared(
+            &work,
+            Some(&db),
+            Some(&declared),
+            BoardSearchRequest {
+                query: Some("albatross".to_owned()),
+                ..asking(SearchMode::Mixed)
+            },
+        )
+        .await
+        .expect("mixed search");
+        let sent: Vec<String> = calls
+            .lock()
+            .expect("HTTP log")
+            .iter()
+            .flat_map(|call| call.inputs.clone())
+            .collect();
+        let on = embed_comments == Some(true);
+        assert_eq!(
+            answer.filtered.embedded_now,
+            if on { 2 } else { 1 },
+            "{embed_comments:?}: the card, and the comment only when on"
+        );
+        assert_eq!(
+            sent.iter().any(|text| text == COMMENT),
+            on,
+            "{embed_comments:?}: {sent:?}"
+        );
+        assert!(
+            answer.filtered.not_embedded.is_empty(),
+            "{:?}",
+            answer.filtered
+        );
+        assert_eq!(answer.cards.len(), 1);
+        let reasons: Vec<(MatchVia, MatchField)> = answer.cards[0]
+            .reasons
+            .iter()
+            .map(|r| (r.via, r.field))
+            .collect();
+        assert!(
+            reasons.contains(&(MatchVia::Keyword, MatchField::Comment)),
+            "{embed_comments:?}: keyword still finds the comment: {reasons:?}"
+        );
+        assert_eq!(
+            reasons.contains(&(MatchVia::Vector, MatchField::Comment)),
+            on,
+            "{embed_comments:?}: {reasons:?}"
+        );
     }
 }
 

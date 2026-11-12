@@ -332,6 +332,7 @@ mod tests {
                     keyword_weight: 1.0,
                     vector_weight: 1.0,
                     search_deadline_ms: Some(250),
+                    embed_comments: false,
                 },
                 "embedding_model",
             ),
@@ -343,6 +344,7 @@ mod tests {
                     keyword_weight: 1.0,
                     vector_weight: 1.0,
                     search_deadline_ms: Some(250),
+                    embed_comments: false,
                 },
                 "similarity_threshold",
             ),
@@ -419,6 +421,7 @@ mod tests {
                 keyword_weight: 1.0,
                 vector_weight: 1.0,
                 search_deadline_ms: Some(250),
+                embed_comments: false,
             },
         )
         .await

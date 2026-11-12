@@ -4943,6 +4943,22 @@ mod tests {
                 .map(|s| s.keyword_weight),
             Some(0.5)
         );
+        assert!(
+            set.get("embed_comments").is_none(),
+            "off is not sent: {set}"
+        );
+
+        let (status, set) = call(
+            "POST",
+            "/board_search_settings",
+            r#"{"embeddings":false,"keyword_weight":0.5,"vector_weight":1,"search_deadline_ms":30000,"embed_comments":true}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{set}");
+        assert_eq!(set["embed_comments"], true, "{set}");
+        let (status, read) = call("GET", "/board_search_settings", "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(read["settings"]["embed_comments"], true, "{read}");
     }
 
     /// Saving the setting is no search: when the devserver cannot write its
