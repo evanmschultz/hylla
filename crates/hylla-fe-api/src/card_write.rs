@@ -405,7 +405,24 @@ async fn resolve_item_links(
     // Every target passes the one access check, keyed on the person writing,
     // before it is resolved (DL-691 item 3).
     let sight = Sight::of(Reader::Person, &hylla_work::board_columns(settings).await?);
-    let head = work.head().await?;
+    // Only the cards and entries the links name are read for that check. An id
+    // that does not parse is refused in its turn below.
+    let (mut cards, mut entries) = (Vec::new(), Vec::new());
+    for LinkRequest { target, .. } in &links {
+        match target {
+            LinkRequestTarget::Card { id } => cards.extend(crate::parse_node_id(id).ok()),
+            LinkRequestTarget::Comment { id } => entries.extend(crate::parse_node_id(id).ok()),
+            LinkRequestTarget::Person { .. } | LinkRequestTarget::File { .. } => {}
+        }
+    }
+    let subjects: Vec<Subject<'_>> = cards
+        .iter()
+        .map(Subject::Card)
+        .chain(entries.iter().map(Subject::Entry))
+        .collect();
+    let head = work
+        .sight_head_at(&subjects, work.high_water().await?)
+        .await?;
     let mut made = Vec::new();
     for LinkRequest { key, target } in links {
         let bad = |reason: String| CardWriteError::BadLink {
@@ -418,7 +435,7 @@ async fn resolve_item_links(
         // Said as an id that names nothing, so a refusal shows nothing of
         // what the writer may not see.
         let seen = |subject: Subject<'_>, id: &str| -> Result<(), CardWriteError> {
-            if sight.sees(&head, None, subject)? {
+            if sight.sees_in(&head, None, subject)? {
                 Ok(())
             } else {
                 Err(bad(format!("nothing on the board has the id {id:?}")))

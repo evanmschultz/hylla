@@ -8,7 +8,7 @@ use hylla_settings::SettingsDb;
 use hylla_work::settings_request::DecisionsAhead;
 use hylla_work::{
     AttachPolicy, AttachmentFile, Author, DraftTarget, DraftText, NewCard, NewWorkNode, Place,
-    Reader, Sight, Subject, WorkEdgeKind, WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
+    Reader, Sight, Subject, WorkEdgeKind, WorkError, WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
     board_columns,
 };
 
@@ -301,6 +301,203 @@ async fn a_stored_draft_is_seen_by_the_person_and_by_no_agent() {
             .await
             .expect("check"),
         "the agent sees the card the draft is for"
+    );
+}
+
+/// The narrow view a write checks its links on answers every subject as the whole
+/// board answers it, for every reader. Card speed-3-card-scoped-reads-2026-11-12.
+#[tokio::test]
+async fn the_narrow_view_answers_as_the_whole_board_for_every_subject_and_reader() {
+    let s = stores().await;
+    let open = card(&s, "open", "backlog").await;
+    let secret = card(&s, "secret", "ideas").await;
+    let doomed = card(&s, "doomed", "backlog").await;
+    let reparent = |child: WorkNode, parent: NodeId| {
+        let work = &s.work;
+        async move {
+            work.reparent_card(
+                &child,
+                Some(&parent),
+                hylla_work::ChangeLine {
+                    author: agent(),
+                    body: "nested".to_owned(),
+                    change: hylla_work::BoardChange::Pinned,
+                    to: Vec::new(),
+                },
+            )
+            .await
+            .expect("nested")
+        }
+    };
+    let child = reparent(card(&s, "child", "backlog").await, secret.id.clone()).await;
+    let grandchild = reparent(card(&s, "grandchild", "ready").await, child.id.clone()).await;
+    let mut entries = Vec::new();
+    for (on, side) in [(&secret.id, "secret"), (&open.id, "open")] {
+        let said = entry(
+            &s,
+            &format!("c-{side}"),
+            WorkNodeKind::Comment,
+            WorkEdgeKind::On,
+            on,
+        )
+        .await;
+        let asked = entry(
+            &s,
+            &format!("q-{side}"),
+            WorkNodeKind::Question,
+            WorkEdgeKind::On,
+            on,
+        )
+        .await;
+        let answered = entry(
+            &s,
+            &format!("a-{side}"),
+            WorkNodeKind::Answer,
+            WorkEdgeKind::Answers,
+            &asked.id,
+        )
+        .await;
+        let outcome = entry(
+            &s,
+            &format!("o-{side}"),
+            WorkNodeKind::Outcome,
+            WorkEdgeKind::On,
+            on,
+        )
+        .await;
+        entries.extend([said.id, asked.id, answered.id, outcome.id]);
+    }
+    let elsewhere = tempfile::tempdir().expect("tempdir");
+    let file = elsewhere.path().join("notes.md");
+    std::fs::write(&file, b"line 1\n").expect("a file");
+    let policy = AttachPolicy::new(std::num::NonZeroU64::new(1024).expect("non-zero"));
+    let attach = |on: NodeId| {
+        let probed = AttachmentFile::probe(&file, None, &policy).expect("probe");
+        let work = &s.work;
+        async move {
+            work.attach(&on, agent(), probed)
+                .await
+                .expect("attached")
+                .id
+        }
+    };
+    let mut files = Vec::new();
+    for on in [&open.id, &secret.id, &child.id, &grandchild.id, &doomed.id]
+        .into_iter()
+        .chain(&entries)
+    {
+        files.push(attach(on.clone()).await);
+    }
+    let on_secret = files[1].clone();
+    s.work.delete_card(&doomed).await.expect("deleted");
+    let gone = s.work.id_for(WorkNodeKind::Card, "never-made").expect("id");
+
+    let columns = board_columns(&s.settings).await.expect("columns");
+    let readers = [
+        Sight::of(Reader::Person, &columns),
+        Sight::person(),
+        Sight::of(Reader::Agent, &columns),
+        Sight::new(
+            Reader::Agent,
+            std::collections::BTreeSet::from(["ideas".to_owned()]),
+        ),
+        Sight::new(Reader::Agent, std::collections::BTreeSet::new()),
+    ];
+    let mut ids = vec![
+        open.id.clone(),
+        secret.id.clone(),
+        doomed.id.clone(),
+        child.id.clone(),
+        grandchild.id.clone(),
+        gone,
+    ];
+    ids.extend(entries);
+    ids.extend(files);
+    let at = s.work.high_water().await.expect("pin");
+    let whole = s.work.head_at(at).await.expect("whole board");
+    let subjects: Vec<Subject<'_>> = ids
+        .iter()
+        .flat_map(|id| {
+            [
+                Subject::Card(id),
+                Subject::Entry(id),
+                Subject::Attachment(id),
+            ]
+        })
+        .chain([Subject::Person, Subject::ProjectFile])
+        .collect();
+    let all = s.work.sight_head_at(&subjects, at).await.expect("narrow");
+    let mut pairs = 0;
+    let mut hidden = 0;
+    for subject in &subjects {
+        // A view read for this subject alone, and one read for every subject.
+        let alone = s
+            .work
+            .sight_head_at(std::slice::from_ref(subject), at)
+            .await
+            .expect("narrow");
+        for sight in &readers {
+            let there = sight.sees(&whole, None, *subject);
+            for (view, what) in [(&alone, "alone"), (&all, "with all")] {
+                let here = sight.sees_in(view, None, *subject);
+                assert_eq!(
+                    format!("{here:?}"),
+                    format!("{there:?}"),
+                    "{:?} on {subject:?}, read {what}: narrow against whole",
+                    sight.reader()
+                );
+                pairs += 1;
+            }
+            hidden += usize::from(matches!(there, Ok(false)));
+        }
+    }
+    assert_eq!(pairs, subjects.len() * readers.len() * 2);
+    // The two agent sights that know "ideas" is private each hide ten: the private
+    // card, its comment, question, answer and outcome, and the file on each of
+    // those five. Nested cards in open columns, and gone ones, are seen.
+    assert_eq!(hidden, 20, "the oracle's hidden subjects");
+    let on_secret = Subject::Attachment(&on_secret);
+    let alone = s
+        .work
+        .sight_head_at(&[on_secret], at)
+        .await
+        .expect("narrow");
+    assert!(
+        !readers[2]
+            .sees_in(&alone, None, on_secret)
+            .expect("read for"),
+        "a file on a private card"
+    );
+
+    // A subject the view was not read for is refused, never seen.
+    let agent_sight = &readers[2];
+    let lone = s
+        .work
+        .sight_head_at(&[Subject::Card(&open.id)], at)
+        .await
+        .expect("narrow");
+    for subject in [
+        Subject::Card(&secret.id),
+        Subject::Entry(&open.id),
+        Subject::Attachment(&ids[ids.len() - 1]),
+    ] {
+        assert!(
+            matches!(
+                agent_sight.sees_in(&lone, None, subject),
+                Err(WorkError::NotInSightView { .. })
+            ),
+            "{subject:?}"
+        );
+    }
+    assert!(
+        agent_sight
+            .sees_in(&lone, None, Subject::Card(&open.id))
+            .expect("read for")
+    );
+    assert!(
+        agent_sight
+            .sees_in(&lone, None, Subject::Person)
+            .expect("no row needed")
     );
 }
 
