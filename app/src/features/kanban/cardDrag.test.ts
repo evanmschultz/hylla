@@ -4,6 +4,7 @@ import {
   dropPlace,
   edgeScroll,
   ghostBox,
+  keyOrder,
   keyPlace,
   keysPlace,
   landIn,
@@ -275,6 +276,38 @@ describe("keysPlace", () => {
   it("is null when no press led anywhere", () => {
     expect(keysPlace(columns, "b", ["ArrowUp", "ArrowLeft"])).toBeNull();
     expect(keysPlace(columns, "missing", ["ArrowUp"])).toBeNull();
+  });
+});
+
+describe("keyOrder", () => {
+  // A column of 50 cards of which the board draws 40: keys work from all 50.
+  const ids = Array.from({ length: 50 }, (_, i) => `k${i}`);
+  const view = [
+    {
+      name: "now",
+      boardCards: ids.map((id) => ({ id, pinned: id === "k0" })),
+    },
+    { name: "later", boardCards: [{ id: "z" }] },
+  ];
+
+  it("holds every card of each column, drawn or not, with its pin", () => {
+    expect(keyOrder(view)).toEqual([
+      {
+        name: "now",
+        cards: ids.map((id) => ({ id, pinned: id === "k0" })),
+      },
+      { name: "later", cards: [{ id: "z", pinned: false }] },
+    ]);
+  });
+
+  it("moves a card past the drawn end to its place in the whole column", () => {
+    const down = (n: number) =>
+      keysPlace(keyOrder(view), "k28", Array(n).fill("ArrowDown"));
+    for (let n = 13; n <= 20; n++)
+      expect(down(n)).toEqual({ column: "now", before: `k${29 + n}` });
+    // Only past the column's true last card is it the end.
+    expect(down(21)).toEqual({ column: "now", before: null });
+    expect(down(40)).toEqual({ column: "now", before: null });
   });
 });
 

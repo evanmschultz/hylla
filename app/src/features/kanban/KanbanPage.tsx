@@ -182,6 +182,20 @@ function cardOnBoard(root: HTMLElement, cardId: string): HTMLElement | null {
   return null;
 }
 
+/**
+ * The heading of the column holding card `cardId` too far down to draw: it
+ * takes focus in the card's place, so focus never falls to the page.
+ */
+function farHeading(root: HTMLElement, cardId: string): HTMLElement | null {
+  for (const section of root.querySelectorAll<HTMLElement>(
+    "section[data-column][data-far-cards]",
+  )) {
+    if (section.dataset.farCards?.split(" ").includes(cardId))
+      return section.querySelector<HTMLElement>("[data-column-heading]");
+  }
+  return null;
+}
+
 const WRITES_OFF_ID = "kanban-writes-off";
 
 /**
@@ -419,6 +433,11 @@ export default function KanbanPage({
   const openCard = onBoard ?? kept;
   const openCardGone = board !== null && onBoard === null && kept !== null;
   const shownId = openCard?.id ?? null;
+  // The card the board must draw wherever it sits in its column: the one open
+  // now, which the way back focuses. The board draws only the cards near view
+  // otherwise, and draws a card it moves by key or drag itself.
+  const [reveal, setReveal] = useState<string | null>(null);
+  if (shownId !== null && shownId !== reveal) setReveal(shownId);
 
   // A card is shown in the board's own place (DL-460). The board stays mounted
   // and hidden behind it, and its scroll is kept for the way back.
@@ -472,6 +491,9 @@ export default function KanbanPage({
     if (left === null) return;
     lastShown.current = null;
     trail.current = [];
+    // This draw holds the card the way back reaches; after it, a later move
+    // of that card by anyone draws no more of where it goes.
+    setReveal(null);
     const onBoard =
       rootRef.current === null ? null : cardOnBoard(rootRef.current, left);
     if (homeAsked.current) {
@@ -488,8 +510,12 @@ export default function KanbanPage({
       noticeRef.current?.focus({ preventScroll: true });
       return;
     }
-    // Opened by a link, or from a list it has since left: the card itself.
-    const back = opener.current?.isConnected ? opener.current : onBoard;
+    // Opened by a link, or from a list it has since left: the card itself,
+    // or its column's heading where the card is too far down to draw.
+    const back = opener.current?.isConnected
+      ? opener.current
+      : (onBoard ??
+        (rootRef.current === null ? null : farHeading(rootRef.current, left)));
     back?.focus({ preventScroll: true });
   }, [shownId]);
 
@@ -609,13 +635,15 @@ export default function KanbanPage({
     if (past !== undefined && reads > past) setMoveError(null);
   }, [reads, moveError]);
   const moving = useRef(false);
-  // A card moved by key keeps focus, even where it changed column.
+  // A card moved by key keeps focus, even where it changed column; landed
+  // too far down to draw, its column's heading takes focus, and the notice
+  // says where it went.
   const keepFocus = useRef<string | null>(null);
   useLayoutEffect(() => {
     const id = keepFocus.current;
     const root = rootRef.current;
     if (id === null || root === null || board === null) return;
-    const el = cardOnBoard(root, id);
+    const el = cardOnBoard(root, id) ?? farHeading(root, id);
     if (el === null) return;
     if (!el.contains(document.activeElement))
       el.focus({ preventScroll: false });
@@ -1354,6 +1382,7 @@ export default function KanbanPage({
                 marks={view?.marks}
                 onlyColumn={filter.column}
                 runId={shownRunId}
+                reveal={reveal}
                 seen={seen}
                 onMoveCard={moveCard}
                 onNotMoved={setNotice}
