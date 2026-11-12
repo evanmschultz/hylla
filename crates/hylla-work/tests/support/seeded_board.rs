@@ -600,6 +600,35 @@ impl BoardStats {
             relations,
         }
     }
+
+    /// What a `work.db` holds with its full-text index merged into one segment,
+    /// read from a copy so the board itself keeps the segments its writes left.
+    /// FTS5 merges segments when their count crosses a threshold, so the bytes an
+    /// unmerged index holds depend on which batch the merge lands in; a merged
+    /// index holds what was written to it. `file_bytes` is the board's own file.
+    pub fn read_merged(path: &Utf8Path) -> Self {
+        let file_bytes = Self::read(path).file_bytes;
+        let copy = path.with_extension("merged.db");
+        for stale in ["", "-wal", "-shm"] {
+            match std::fs::remove_file(format!("{copy}{stale}")) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    panic!("remove the last merged copy: {error}")
+                }
+                _ => {}
+            }
+        }
+        // The read above checkpointed the whole log into the file, so the file alone
+        // is the board.
+        std::fs::copy(path, &copy).expect("copy work.db");
+        rusqlite::Connection::open(copy.as_std_path())
+            .expect("merged copy")
+            .execute_batch("INSERT INTO nodes_fts(nodes_fts) VALUES ('optimize')")
+            .expect("merge the full-text index");
+        Self {
+            file_bytes,
+            ..Self::read(&copy)
+        }
+    }
 }
 
 /// Every stored row a board's identity is made of, apart from the uuids, times

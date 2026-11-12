@@ -8,7 +8,10 @@
 //!
 //! Writes go through the real calls on a board [`seed_in_bulk`] made, so each
 //! carries its routes, its projections and its full-text rows as it does in the app.
-//! Bytes come from `dbstat` and the file after a full checkpoint, rows from counts.
+//! Bytes come from `dbstat` after a full checkpoint, on a copy whose full-text index
+//! is merged into one segment, so an action is charged for the index entries it
+//! writes and never for a segment merge that happens to land in its batch. File
+//! growth is the board's own file. Rows come from counts.
 //! Reads are counted in payload rows by the real adapter's reader.
 
 #[path = "support/seeded_board.rs"]
@@ -70,8 +73,9 @@ const PAGE_TOLERANCE_PAGES: i64 = 4;
 /// What one action may cost. Bytes are per action; rows are per batch of [`N`].
 struct WriteBudget {
     action: &'static str,
-    /// Pages in use after a full checkpoint, in bytes: the file's growth, apart
-    /// from pages an earlier action freed, which the file reuses before it grows.
+    /// Pages in use after a full checkpoint, with the full-text index merged, in
+    /// bytes: the file's growth, apart from pages an earlier action freed, which
+    /// the file reuses before it grows.
     used: i64,
     /// Payload bytes, by table with its indexes; a table left out must not grow.
     payload: &'static [(&'static str, i64)],
@@ -311,7 +315,7 @@ fn as_rust(action: &str, m: &Measured) -> String {
 
 /// `work.db` file growth per action, over every batch below in turn: one file
 /// reuses what one action frees for the next, so the file is judged as a whole.
-const FILE_GROWTH: i64 = 12_615;
+const FILE_GROWTH: i64 = 11_468;
 
 const WRITE_BUDGETS: [WriteBudget; 8] = [
     WriteBudget {
@@ -319,7 +323,7 @@ const WRITE_BUDGETS: [WriteBudget; 8] = [
         used: 2457,
         payload: &[
             ("nodes", 1405),
-            ("nodes_fts", 274),
+            ("nodes_fts", 320),
             ("snapshots", 173),
             ("work_addressed_versions", 339),
         ],
@@ -336,11 +340,11 @@ const WRITE_BUDGETS: [WriteBudget; 8] = [
     },
     WriteBudget {
         action: "plain comment",
-        used: 2949,
+        used: 2867,
         payload: &[
             ("edges", 681),
             ("nodes", 663),
-            ("nodes_fts", 226),
+            ("nodes_fts", 192),
             ("snapshots", 173),
             ("work_addressed_versions", 302),
         ],
@@ -357,11 +361,11 @@ const WRITE_BUDGETS: [WriteBudget; 8] = [
     },
     WriteBudget {
         action: "addressed comment + Delivered + Received",
-        used: 8765,
+        used: 9175,
         payload: &[
             ("edges", 2157),
             ("nodes", 2425),
-            ("nodes_fts", 621),
+            ("nodes_fts", 578),
             ("snapshots", 519),
             ("work_addressed_routes", 290),
             ("work_addressed_versions", 324),
@@ -382,12 +386,12 @@ const WRITE_BUDGETS: [WriteBudget; 8] = [
     },
     WriteBudget {
         action: "move inside a 500-card column",
-        used: 29655,
+        used: 29327,
         // Each move writes the column's whole order, every card's id, again.
         payload: &[
             ("edges", 742),
             ("nodes", 20253),
-            ("nodes_fts", 6445),
+            ("nodes_fts", 6286),
             ("snapshots", 176),
             ("work_addressed_versions", 423),
         ],
@@ -404,13 +408,13 @@ const WRITE_BUDGETS: [WriteBudget; 8] = [
     },
     WriteBudget {
         action: "move across columns",
-        used: 32112,
+        used: 30638,
         // The card leaves the order the moves above wrote, so that order is
         // written again, whole, on every move.
         payload: &[
             ("edges", 742),
             ("nodes", 20694),
-            ("nodes_fts", 7200),
+            ("nodes_fts", 6261),
             ("snapshots", 173),
             ("work_addressed_versions", 743),
         ],
@@ -432,11 +436,11 @@ const WRITE_BUDGETS: [WriteBudget; 8] = [
     },
     WriteBudget {
         action: "card text edit, 2 KB body",
-        used: 6062,
+        used: 7454,
         payload: &[
             ("edges", 742),
             ("nodes", 3592),
-            ("nodes_fts", -750),
+            ("nodes_fts", 450),
             ("snapshots", 173),
             ("work_addressed_versions", 742),
         ],
@@ -453,11 +457,11 @@ const WRITE_BUDGETS: [WriteBudget; 8] = [
     },
     WriteBudget {
         action: "pin",
-        used: 4997,
+        used: 4833,
         payload: &[
             ("edges", 742),
             ("nodes", 1599),
-            ("nodes_fts", 767),
+            ("nodes_fts", 456),
             ("snapshots", 173),
             ("work_addressed_versions", 730),
         ],
@@ -474,11 +478,11 @@ const WRITE_BUDGETS: [WriteBudget; 8] = [
     },
     WriteBudget {
         action: "archive",
-        used: 4587,
+        used: 4341,
         payload: &[
             ("edges", 742),
             ("nodes", 1587),
-            ("nodes_fts", 602),
+            ("nodes_fts", 440),
             ("snapshots", 173),
             ("work_addressed_versions", 734),
         ],
@@ -535,7 +539,7 @@ async fn each_board_write_stays_within_its_byte_and_row_budget() {
     let mut next_cards = || untouched.next().expect("cards enough for every batch");
 
     let mut results = Vec::new();
-    let first = BoardStats::read(&path);
+    let first = BoardStats::read_merged(&path);
     let mut stats = first.clone();
     for budget in &WRITE_BUDGETS {
         let picked = next_cards();
@@ -636,7 +640,7 @@ async fn each_board_write_stays_within_its_byte_and_row_budget() {
             }
         }
         let ms = started.elapsed().as_secs_f64() * 1000.0;
-        let after = BoardStats::read(&path);
+        let after = BoardStats::read_merged(&path);
         let m = measured(&stats, &after, ms);
         print(budget, &m);
         results.push((budget, m));
