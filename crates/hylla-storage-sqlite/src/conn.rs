@@ -118,6 +118,31 @@ pub(crate) struct Conn {
     reads_apart: Arc<OnceLock<()>>,
     /// Whole-operation retry observations shared by this handle's clones.
     retry_counters: RetryCounters,
+    /// VM steps the counted read statements ran, shared by this handle's clones.
+    read_steps: ReadSteps,
+}
+
+/// The VM steps of the read statements that report them: what a read cost
+/// SQLite, edges, indexes and full-text matches included, not only the rows it
+/// returned. Clones share the count; it saturates.
+#[derive(Clone, Default)]
+pub(crate) struct ReadSteps(Arc<std::sync::atomic::AtomicU64>);
+
+impl ReadSteps {
+    /// Adds the steps `statement` has run since it was prepared or reset.
+    pub(crate) fn add(&self, statement: &rusqlite::Statement<'_>) {
+        let steps =
+            u64::try_from(statement.get_status(rusqlite::StatementStatus::VmStep)).unwrap_or(0);
+        let _ = self.0.try_update(
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+            |count| Some(count.saturating_add(steps)),
+        );
+    }
+
+    pub(crate) fn count(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 impl Conn {
@@ -178,7 +203,13 @@ impl Conn {
             contention: Arc::new(OnceLock::new()),
             reads_apart: Arc::new(OnceLock::new()),
             retry_counters: RetryCounters::default(),
+            read_steps: ReadSteps::default(),
         }
+    }
+
+    /// The count every counted read statement adds its VM steps to.
+    pub(crate) fn read_steps(&self) -> ReadSteps {
+        self.read_steps.clone()
     }
 
     pub(crate) fn publication_seam(&self) -> &hylla_sqlite::Conn {

@@ -1496,6 +1496,15 @@ impl SqliteStorage {
         self.reader_payload_rows.load(Ordering::Relaxed)
     }
 
+    /// SQLite VM steps run by the stream, keyword and card-place reads, so a
+    /// read's cost counts the edges, index entries and matches it walked, not
+    /// only the rows it returned. Clones share a saturating count; independent
+    /// opens do not.
+    #[must_use]
+    pub fn reader_vm_step_count(&self) -> u64 {
+        self.conn.read_steps().count()
+    }
+
     /// Successful CAS transactions on this handle and its clones.
     #[must_use]
     pub fn cas_commit_count(&self) -> u64 {
@@ -1958,6 +1967,16 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    async fn work_card_places(
+        &self,
+        scope: &Scope,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardPlace>, StorageError> {
+        SqliteStorage::work_card_places(self, scope, at)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn get_node_at(
         &self,
         scope: &Scope,
@@ -2274,6 +2293,17 @@ impl Storage for SqliteStorage {
 
     async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
         SqliteStorage::search(self, q)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn keyword_prefix_ids(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+        at: Snapshot,
+    ) -> Result<Vec<NodeId>, StorageError> {
+        SqliteStorage::keyword_prefix_ids(self, scope, prefix, at)
             .await
             .map_err(StorageError::from)
     }
