@@ -791,6 +791,24 @@ impl<'a> Person<'a> {
         self.set_links(key, hylla_work::ItemLinks::none()).await;
     }
 
+    /// A links-only edit naming the links that go by key: the one way a link to a card whose
+    /// work is still open goes, since an edit resending the links refuses to drop it.
+    async fn remove_links(&self, key: &str, keys: &[&str]) {
+        let card = self.card(key).await;
+        self.board
+            .patch(
+                &card,
+                &Self::me(),
+                hylla_work::CardPatch {
+                    links_remove: keys.iter().map(|k| (*k).to_owned()).collect(),
+                    ..Default::default()
+                },
+                &self.limits,
+            )
+            .await
+            .expect("the person removes the links");
+    }
+
     async fn link_then_cut_a_file(&self, rig: &Rig, key: &str) {
         let _project = self.link_a_file(rig, key).await;
         self.cut_the_links(key).await;
@@ -2170,7 +2188,8 @@ async fn private_era_card_link_and_its_cut_both_say_the_links_changed() {
     let target = private_card_and_target(&person, "linking").await;
     person.link_a_card(&rig, "linking", &target).await;
     let linked = lines_of(&rig, "linking", links_edit).await;
-    person.cut_the_links("linking").await;
+    // `linked-to` is still open, so its link goes only by name.
+    person.remove_links("linking", &["c"]).await;
     let cut = new_links_line(&rig, "linking", &linked).await;
     person.move_to("linking", "ready").await;
     let [link] = linked.as_slice() else {
@@ -3329,10 +3348,11 @@ const LINE_ROUTES: [&str; 6] = [
 ];
 
 /// The other board tools. None of their output types holds a thread line.
-const NO_LINE_ROUTES: [&str; 22] = [
+const NO_LINE_ROUTES: [&str; 25] = [
     "hylla_board_batch",
     "hylla_board_column_change",
     "hylla_board_columns",
+    "hylla_board_purge_archived",
     "hylla_card_ack",
     "hylla_card_ack_batch",
     "hylla_card_archive",
@@ -3346,6 +3366,8 @@ const NO_LINE_ROUTES: [&str; 22] = [
     "hylla_card_edit",
     "hylla_card_move",
     "hylla_card_outcome",
+    "hylla_card_outline",
+    "hylla_card_patch",
     "hylla_card_pin",
     "hylla_card_reparent",
     "hylla_card_style",
@@ -5371,17 +5393,55 @@ async fn write_route_every_listed_route_refuses_without_a_private_mark() {
         ),
     ));
     replies.push((
+        "hylla_board_purge_archived",
+        said(
+            orch.run_archive_purge(ArchivePurgeParams {
+                keep_authors: vec![author()],
+                keep_commenters: Vec::new(),
+                keep_keys: vec![WALK_PUBLIC.to_owned()],
+                dry_run: true,
+                expected_selection: None,
+                project: "/nonexistent".to_owned(),
+            })
+            .await,
+        ),
+    ));
+    replies.push((
         "hylla_card_edit",
         said(
             orch.run_card_edit(CardEditParams {
                 card_key: private_key(),
                 author: author(),
-                version: Some(version),
+                version: Some(version.clone()),
                 title: Some("Read it".into()),
                 body: None,
                 links: None,
                 to: None,
                 editors: None,
+            })
+            .await,
+        ),
+    ));
+    replies.push((
+        "hylla_card_outline",
+        said(
+            orch.run_card_outline(CardOutlineParams {
+                card_key: private_key(),
+            })
+            .await,
+        ),
+    ));
+    replies.push((
+        "hylla_card_patch",
+        said(
+            orch.run_card_patch(CardPatchParams {
+                card_key: private_key(),
+                author: author(),
+                version,
+                title: Some("Read it".into()),
+                ops: Vec::new(),
+                links_add: Vec::new(),
+                links_remove: Vec::new(),
             })
             .await,
         ),
@@ -6654,30 +6714,9 @@ async fn write_route_drift_on_a_reparent_reads_alike() {
 
 #[tokio::test]
 async fn write_route_drift_on_a_delete_reads_alike() {
-    // A delete lands all its rows at one mark, and this rig declares no lock policy, so its
-    // first refusal is the stale mark: the raw arm, in the same sentence. A delete that
-    // loses on a row reads as drift in `delete_refuses_a_card_or_thread_changed_since_it_was_read`.
-    for private in [false, true] {
-        let mut rig = raced_rig().await;
-        RacedWrite::Delete.prepare(&rig).await;
-        let server = rig.server(None).await;
-        let person = Person::of(&rig);
-        rig.gate.arm();
-        let (written, ()) = tokio::join!(
-            RacedWrite::Delete.run(&server),
-            rig.while_held(person.move_to(KEY, taken_to(private)))
-        );
-        assert_eq!(rig.gate.reaches(), 1, "one write is held");
-        let wire: rmcp::ErrorData = written.expect_err("a stale card must not land").into();
-        assert_eq!(
-            &*wire.message,
-            "`hylla_card_delete` failed: another writer changed it first"
-        );
-        assert_eq!(
-            wire.data,
-            Some(serde_json::json!({"hylla_error": "work-graph-failed"}))
-        );
-    }
+    // A delete writes nothing before its one retire, so the held write is that retire, and
+    // it loses on the card's own anchored row like every other route here.
+    assert_loses_in_fixed_words(RacedWrite::Delete).await;
 }
 
 /// A move to a place loses on the column's order row. The stored words would name that

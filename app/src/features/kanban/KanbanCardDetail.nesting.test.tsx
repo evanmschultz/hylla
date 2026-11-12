@@ -393,10 +393,11 @@ describe("the card's immediate sub-cards", () => {
 });
 
 describe("the opened card's top", () => {
+  // The board's own state chip, inside the card's one bar (DL-607).
   const header = (title: string) =>
     screen
       .getByRole("region", { name: title })
-      .querySelector('[data-slot="card-header"] [data-card-header]');
+      .querySelector("[data-card-head-bar] [data-state-chip]");
 
   it("is the board's own header, with a breadcrumb to its parent", () => {
     const p = card("p", "ready");

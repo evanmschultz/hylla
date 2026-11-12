@@ -22,7 +22,8 @@ export function SubCardsSwitch({
     <div className="flex min-w-0 flex-col">
       <label
         htmlFor={id}
-        className="flex min-h-(--touch-target) cursor-pointer items-center gap-2 text-small"
+        title="Also show sub-cards in their own columns"
+        className="flex min-h-(--touch-target) min-w-0 cursor-pointer items-center gap-2 text-small"
       >
         <Checkbox
           id={id}
@@ -50,7 +51,9 @@ export function SubCardsSwitch({
             }
           }}
         />
-        Also show sub-cards in their own columns
+        <span className="min-w-0 truncate">
+          Also show sub-cards in their own columns
+        </span>
       </label>
       {failure && (
         <p role="alert" data-tone="error">

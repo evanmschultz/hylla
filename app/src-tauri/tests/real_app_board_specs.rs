@@ -34,7 +34,7 @@ use real_app::Writer;
 use run_card::seed_run_card;
 
 /// Each spec, and who besides the person writes on the board it reads.
-const SPECS: [(&str, Writer); 11] = [
+const SPECS: [(&str, Writer); 12] = [
     ("tests/real-app/board.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-send.test.ts", Writer::Orchestrator),
     ("tests/real-app/compose.test.ts", Writer::None),
@@ -649,6 +649,7 @@ async fn real_app_links_draft_survives_a_relaunch() {
         "HYLLA_REALAPP_LINKS_RELAUNCH",
         "HYLLA_REALAPP_LINKS_RELAUNCH_FILE",
         &[],
+        Ending::OwnExit,
     )
     .await;
 }
@@ -710,9 +711,256 @@ async fn real_app_quit_after_a_wait_keeps_the_board_draft() {
     .await;
 }
 
+/// Many localStorage writes in a row, the last just before an answered Quit,
+/// are all there after a relaunch, each as its last write left it.
+///
+/// This measures WebKit's own localStorage flush, which drafts no longer rely
+/// on: they are kept in the recovery store, proven by
+/// `real_app_quit_at_once_keeps_a_draft_box_on_this_device`. Declared skip:
+/// turn back on and fix once the feature is built; card
+/// quitflush-webkit-localstorage-flush-2026-11-09. The real-app tier runs
+/// ignored tests on purpose, so `GATE_REALAPP_FILTER` in
+/// `docs/constitution/gate.md` leaves it out by name as well.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "turn back on and fix once the feature is built; card quitflush-webkit-localstorage-flush-2026-11-09"]
+async fn real_app_quit_at_once_keeps_a_burst_of_stored_writes() {
+    quit_flush(
+        "real_app_quit_at_once_keeps_a_burst_of_stored_writes",
+        "burst",
+        "0",
+    )
+    .await;
+}
+
+/// The control for the test above: the same burst, the quit 3 s later.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_after_a_wait_keeps_a_burst_of_stored_writes() {
+    quit_flush(
+        "real_app_quit_after_a_wait_keeps_a_burst_of_stored_writes",
+        "burst",
+        "3000",
+    )
+    .await;
+}
+
+/// Words typed into a comment box are on this device after an answered Quit
+/// pressed in the same script as the last of them, and the relaunched box
+/// shows them. Each recovery-store write is held at the page's IPC
+/// (`holdRecoveryWrites` in `app/tests/real-app/quit-flush.ts`), so a quit
+/// that ends the app before the store answers loses the last words.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_at_once_keeps_a_draft_box_on_this_device() {
+    quit_flush(
+        "real_app_quit_at_once_keeps_a_draft_box_on_this_device",
+        "device",
+        "0",
+    )
+    .await;
+}
+
+/// A board the page cannot reach: "Quit Hylla?" says which draft it did not
+/// save and why, the app stays open until "Quit anyway", and the words are
+/// on this device after a relaunch.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_says_a_draft_an_unreachable_board_did_not_take() {
+    quit_flush(
+        "real_app_quit_says_a_draft_an_unreachable_board_did_not_take",
+        "offline",
+        "0",
+    )
+    .await;
+}
+
+/// A save the board took whose answer never came back: the quit says it had
+/// no answer, never that the words are saved, and the relaunched box takes
+/// the landed words for its own, with no clash.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_says_a_draft_whose_save_was_never_answered() {
+    quit_flush(
+        "real_app_quit_says_a_draft_whose_save_was_never_answered",
+        "lost",
+        "0",
+    )
+    .await;
+}
+
+/// Another device saved newer words first: the quit never writes over them,
+/// says so, and the relaunched box shows both.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_never_writes_over_another_devices_draft() {
+    quit_flush(
+        "real_app_quit_never_writes_over_another_devices_draft",
+        "newer",
+        "0",
+    )
+    .await;
+}
+
+/// The data folder moved away while the app runs, so settings.db and work.db
+/// refuse every write: Quit says the layout and the draft were not saved,
+/// and "Quit anyway" ends the app.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_still_quits_when_its_data_cannot_be_written() {
+    quit_flush(
+        "real_app_quit_still_quits_when_its_data_cannot_be_written",
+        "readonly",
+        "0",
+    )
+    .await;
+}
+
+/// Draft boxes typed into while the board cannot take their words, the page
+/// then busy writing 400 keys of its own, the app quit at once: after a
+/// relaunch every box holds its own words and link, at one generation.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_at_once_keeps_every_draft_box_through_a_busy_page() {
+    quit_flush(
+        "real_app_quit_at_once_keeps_every_draft_box_through_a_busy_page",
+        "drafts-burst",
+        "0",
+    )
+    .await;
+}
+
+/// Draft boxes as above, then in one script the page's own 400 keys written
+/// three times over, the open box's last words typed, and the quit at once:
+/// the raw burst's shape, a box's own write the last before the quit.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_at_once_keeps_a_box_typed_into_last() {
+    quit_flush(
+        "real_app_quit_at_once_keeps_a_box_typed_into_last",
+        "drafts-last",
+        "0",
+    )
+    .await;
+}
+
+/// [`real_app_quit_at_once_keeps_a_box_typed_into_last`] with the page's own
+/// keys written once: how far the loss reaches with less written before it.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_at_once_keeps_a_box_typed_into_last_after_one_burst() {
+    quit_flush(
+        "real_app_quit_at_once_keeps_a_box_typed_into_last_after_one_burst",
+        "drafts-last-1",
+        "0",
+    )
+    .await;
+}
+
+/// The same with nothing written before the box's last words but the boxes
+/// themselves: the loss with no burst made by the test.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_at_once_keeps_a_box_typed_into_last_with_no_burst() {
+    quit_flush(
+        "real_app_quit_at_once_keeps_a_box_typed_into_last_with_no_burst",
+        "drafts-last-0",
+        "0",
+    )
+    .await;
+}
+
+/// [`real_app_quit_at_once_keeps_a_box_typed_into_last`], but the app is
+/// killed (SIGKILL) at once after the last words instead of quitting: whether
+/// the loss is in the graceful quit's path or in any end of the app.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_killed_at_once_keeps_a_box_typed_into_last() {
+    quit_flush_ending(
+        "real_app_killed_at_once_keeps_a_box_typed_into_last",
+        "drafts-last-kill",
+        "0",
+        Ending::Kill,
+    )
+    .await;
+}
+
+/// The control for the test above: the same boxes, no burst.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_at_once_keeps_every_draft_box_with_no_burst() {
+    quit_flush(
+        "real_app_quit_at_once_keeps_every_draft_box_with_no_burst",
+        "drafts-quiet",
+        "0",
+    )
+    .await;
+}
+
+/// Draft boxes typed into, then the app killed (SIGKILL, no handler runs)
+/// once each box says its words are kept on this device: after a relaunch
+/// every box holds them.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_killed_app_keeps_every_draft_box_it_said_was_kept() {
+    quit_flush_ending(
+        "real_app_killed_app_keeps_every_draft_box_it_said_was_kept",
+        "drafts-kill",
+        "0",
+        Ending::Kill,
+    )
+    .await;
+}
+
+/// How the first launch of a relaunch proof ends.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    /// The spec quits the app through its own exit.
+    OwnExit,
+    /// The harness kills the app once the spec has returned.
+    Kill,
+}
+
+/// Logs every WebKit helper process on the machine (pid, parent, age,
+/// command), to read whether the storage process outlives a killed app. Read
+/// only: nothing here signals any of them, since which app each serves cannot
+/// be told from this list, and the person's own apps run on this machine.
+#[cfg(target_os = "macos")]
+fn webkit_processes(when: &str) {
+    let out = std::process::Command::new("ps")
+        .args(["-axo", "pid=,ppid=,etime=,comm="])
+        .output()
+        .expect("ps");
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if line.contains("com.apple.WebKit.") {
+            println!("QUIT_FLUSH_WEBKIT {when}: {}", line.trim());
+        }
+    }
+}
+
 /// The `quit-flush` specs on `mode`, the quit `wait_ms` after the last write.
 #[cfg(target_os = "macos")]
 async fn quit_flush(test: &str, mode: &str, wait_ms: &str) {
+    quit_flush_ending(test, mode, wait_ms, Ending::OwnExit).await;
+}
+
+/// [`quit_flush`], the first launch ending as `ending` says.
+#[cfg(target_os = "macos")]
+async fn quit_flush_ending(test: &str, mode: &str, wait_ms: &str, ending: Ending) {
     relaunch_between(
         test,
         "tests/real-app/quit-flush-before.test.ts",
@@ -723,6 +971,7 @@ async fn quit_flush(test: &str, mode: &str, wait_ms: &str) {
             ("HYLLA_REALAPP_QUIT_FLUSH_MODE", Path::new(mode)),
             ("HYLLA_REALAPP_QUIT_FLUSH_WAIT_MS", Path::new(wait_ms)),
         ],
+        ending,
     )
     .await;
 }
@@ -731,7 +980,9 @@ async fn quit_flush(test: &str, mode: &str, wait_ms: &str) {
 /// then `after_spec` on the app launched again on the same data dir, home and
 /// bundle id. Each phase is told its name in `phase_env` (`before` or
 /// `after`), and both are given `file_env` naming a file the first writes for
-/// the second, and `extra` as well.
+/// the second, and `extra` as well. With [`Ending::Kill`] the first app is
+/// killed once its spec returns, and the time since the spec's last write
+/// (`typedAt` in that file, in ms since the epoch) is logged.
 #[cfg(target_os = "macos")]
 async fn relaunch_between(
     test: &str,
@@ -740,6 +991,7 @@ async fn relaunch_between(
     phase_env: &str,
     file_env: &str,
     extra: &[(&str, &Path)],
+    ending: Ending,
 ) {
     use std::time::{Duration, Instant};
 
@@ -770,6 +1022,26 @@ async fn relaunch_between(
     }
     .run(&base, &home)
     .await;
+    if ending == Ending::Kill {
+        let made: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&made).expect("the first phase's file"))
+                .expect("the first phase's file is JSON");
+        let typed_at = made["typedAt"]
+            .as_u64()
+            .expect("typedAt in the first phase's file");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_millis();
+        let app_pid = first.pid;
+        webkit_processes("before the kill");
+        first.kill_now();
+        println!(
+            "QUIT_FLUSH_KILL app_pid={app_pid:?} gap_ms={}",
+            now.saturating_sub(u128::from(typed_at))
+        );
+        webkit_processes("after the kill");
+    }
     // The spec quits the app through its own exit, so the web view keeps
     // what it stored; a kill could lose it.
     let deadline = Instant::now() + Duration::from_secs(30);

@@ -47,6 +47,7 @@ mod board_recipients;
 mod board_search;
 pub use board_embedding::{BoardEmbeddingIdentity, BoardEmbeddingPublicationError};
 mod board_sessions;
+mod board_settled;
 mod board_sync;
 mod change_set;
 mod command;
@@ -140,6 +141,7 @@ pub use board_queue::{
 pub use board_recipients::{BOARD_RECIPIENTS_KEY, BoardRecipients, shipped_board_recipients};
 pub use board_search::{BOARD_SEARCH_KEY, BoardSearchSettings, shipped_board_search};
 pub use board_sessions::{BOARD_SESSIONS_KEY, BoardSessions, shipped_board_sessions};
+pub use board_settled::{BOARD_SETTLED_KEY, BoardSettled, shipped_board_settled};
 pub use board_sync::{BOARD_SYNC_KEY, BoardSync, shipped_board_sync};
 pub use change_set::{
     DecidedRequest, RowChange, ScratchCopy, SettingsChangeSet, SettingsDecision, ShownChange,
@@ -318,9 +320,11 @@ use camino::Utf8Path;
 
 use crate::db::Connection;
 
-/// Handle to an open `settings.db`. Wraps one connection, shared by every
+/// Handle to an open `settings.db`. Wraps one write connection, shared by every
 /// clone, on which one operation runs at a time: a transaction begins and ends
 /// inside one operation, so two callers of one handle never meet inside one.
+/// A file in WAL also gets a query-only reader for pure reads, so a write that
+/// waits on another process's lock does not hold those reads up.
 #[derive(Clone)]
 pub struct SettingsDb {
     conn: Box<Connection>,
@@ -336,6 +340,12 @@ pub struct SettingsDb {
 ///
 /// File commits from other connections and writes through this handle each
 /// invalidate it, including a write that restores the previous value.
+///
+/// A handle with a reader samples only the reader's `data_version`: the reader
+/// is a connection apart from the one this handle writes on, so this handle's
+/// commits move it as other connections' do. A handle without one samples its
+/// only connection, whose `data_version` misses its own commits, so it adds
+/// that connection's `total_changes`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SettingsChangeToken {
     data_version: i64,
@@ -343,9 +353,11 @@ pub struct SettingsChangeToken {
 }
 
 impl SettingsDb {
-    /// Samples external commits and this handle's writes in one connection turn.
-    /// Callers sample before their reads and keep the token only after success,
-    /// so a write that races a read remains visible on the next sample.
+    /// Samples external commits and this handle's writes in one connection turn,
+    /// on the reader when the handle has one, so a sample never waits behind a
+    /// write of this handle that waits on a rival's lock. Callers sample before
+    /// their reads and keep the token only after success, so a write that races
+    /// a read remains visible on the next sample.
     ///
     /// # Errors
     /// [`SettingsError::LockRetryExhausted`] when a rival's lock outlasts the
@@ -361,6 +373,31 @@ impl SettingsDb {
     where
         OnRetry: FnMut(u32) + Send + 'static,
     {
+        if self.conn.has_reader() {
+            return self
+                .conn
+                .with_read(move |conn| {
+                    retry::run_in_turn_with_lock_retry(
+                        || {
+                            Ok(SettingsChangeToken {
+                                data_version: conn.pragma_query_value(
+                                    None,
+                                    "data_version",
+                                    |row| row.get(0),
+                                )?,
+                                // The reader is not the connection this handle
+                                // writes on, so its `data_version` already moves
+                                // on this handle's commits. The writer's count
+                                // is behind the writer's turn, which a waiting
+                                // write holds, so it is not read here.
+                                total_changes: 0,
+                            })
+                        },
+                        on_retry,
+                    )
+                })
+                .await;
+        }
         self.conn
             .with_conn(move |conn| {
                 // Both counters belong to one turn, including a fresh sample
@@ -393,9 +430,12 @@ impl SettingsDb {
     /// an unsupported on-disk schema version), or
     /// [`SettingsError::WriteAheadLogUnavailable`].
     pub async fn open(path: impl AsRef<Utf8Path>) -> Result<Self, SettingsError> {
-        let conn = Connection::open(path.as_ref().as_std_path()).await.seal()?;
+        let mut conn = Connection::open(path.as_ref().as_std_path()).await.seal()?;
         migrate::migrate(&conn).await?;
         conn.with_conn(migrate::enable_wal).await?;
+        conn.attach_reader(path.as_ref().as_std_path(), None)
+            .await
+            .seal()?;
         Ok(Self {
             conn: Box::new(conn),
             lock_budget: None,
@@ -426,7 +466,7 @@ impl SettingsDb {
         // blocking thread for more than one pause; the declared wait would
         // stretch that further, `max_attempts` times over.
         let path = path.as_ref().as_std_path();
-        let conn = retry::open_with_lock_budget(&budget, |pause| async move {
+        let mut conn = retry::open_with_lock_budget(&budget, |pause| async move {
             let conn = Connection::open(path).await.seal()?;
             conn.busy_timeout(pause).await.seal()?;
             migrate::migrate(&conn).await?;
@@ -436,6 +476,8 @@ impl SettingsDb {
             Ok(conn)
         })
         .await?;
+        // Before the declared wait, so the reader takes it too.
+        conn.attach_reader(path, None).await.seal()?;
         conn.busy_timeout(budget.busy_timeout()).await.seal()?;
         Ok(Self {
             conn: Box::new(conn),
@@ -526,6 +568,11 @@ impl SettingsDb {
             }
         })
         .await?;
+        // Under the accepted permit and before the declared wait, so the
+        // reader joins the root and takes the wait too.
+        conn.attach_reader(path, Some((root, wait, retry)))
+            .await
+            .seal()?;
         conn.busy_timeout(budget.busy_timeout()).await.seal()?;
         conn.finish_open();
         Ok(Self {
@@ -600,9 +647,10 @@ impl SettingsDb {
         self.enrichment_claim_retry_counters.snapshot()
     }
 
-    /// Cumulative dispatches through the settings connection's `query` route.
-    /// Excludes raw `with_conn` SQL, writes and change-token probes. Clones share
-    /// counts; independent opens do not. Saturates at `u64::MAX`.
+    /// Cumulative dispatches through the settings connection's query and read
+    /// routes. Excludes raw `with_conn` and `with_read` SQL, plain writes and
+    /// change-token probes. Clones share counts; independent opens do not.
+    /// Saturates at `u64::MAX`.
     #[must_use]
     pub fn connection_query_count(&self) -> u64 {
         self.conn.query_count()
@@ -1069,6 +1117,122 @@ mod tests {
             .expect("pragma");
         let ms: i64 = rows.next().expect("some").get(0).expect("i64");
         assert_eq!(ms, 4321);
+    }
+
+    async fn pragma_on(db: &SettingsDb, pragma: &'static str, reader: bool) -> i64 {
+        let read = move |conn: &rusqlite::Connection| {
+            conn.pragma_query_value(None, pragma, |row| row.get(0))
+                .map_err(|e| SettingsError::CorruptRow(e.to_string()))
+        };
+        if reader {
+            db.conn()
+                .with_read(read)
+                .await
+                .expect("pragma on the reader")
+        } else {
+            db.conn()
+                .with_conn(read)
+                .await
+                .expect("pragma on the writer")
+        }
+    }
+
+    fn budget_waiting(wait: std::time::Duration) -> OpenLockBudget {
+        OpenLockBudget::new(
+            std::num::NonZeroU32::new(3).expect("nonzero"),
+            std::time::Duration::from_millis(1),
+            std::time::Duration::from_millis(5),
+        )
+        .with_busy_timeout(wait)
+    }
+
+    /// The reader is query-only and SQLite itself refuses a write there, so
+    /// no read routed to it can store anything. The write connection is not,
+    /// and an unsplit handle reads on the writer.
+    #[tokio::test]
+    async fn the_reader_is_query_only_and_waits_as_the_writer_does() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let db = SettingsDb::open_with_lock_budget(
+            &path,
+            budget_waiting(std::time::Duration::from_millis(1234)),
+        )
+        .await
+        .expect("open");
+        assert!(db.conn().has_reader(), "a WAL file handle keeps a reader");
+        assert_eq!(pragma_on(&db, "query_only", true).await, 1);
+        assert_eq!(pragma_on(&db, "query_only", false).await, 0);
+        assert_eq!(pragma_on(&db, "busy_timeout", true).await, 1234);
+        assert_eq!(pragma_on(&db, "busy_timeout", false).await, 1234);
+
+        let refused: Result<usize, rusqlite::Error> = db
+            .conn()
+            .with_read(|conn| {
+                Ok::<_, SettingsError>(conn.execute(
+                    "INSERT INTO settings (key, value, updated_at) VALUES ('x', '1', 'now')",
+                    (),
+                ))
+            })
+            .await
+            .expect("the turn ran");
+        match refused {
+            Err(rusqlite::Error::SqliteFailure(code, _)) => {
+                assert_eq!(code.extended_code & 0xff, 8, "SQLITE_READONLY: {code:?}");
+            }
+            other => panic!("a write on the reader must be refused, got {other:?}"),
+        }
+        assert_eq!(
+            db.setting_get("x").await.expect("read"),
+            None,
+            "nothing stored"
+        );
+
+        let plain = SettingsDb::open(&path).await.expect("open");
+        assert!(plain.conn().has_reader());
+        let memory = SettingsDb::open_in_memory().await.expect("memory");
+        assert!(!memory.conn().has_reader());
+        assert_eq!(pragma_on(&memory, "query_only", true).await, 0);
+    }
+
+    /// On a split handle the token samples the reader, a connection of its
+    /// own, so this handle's commits move it as another process's do.
+    #[tokio::test]
+    async fn a_split_handles_token_moves_on_its_own_writes_and_on_others() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let db =
+            SettingsDb::open_with_lock_budget(&path, budget_waiting(std::time::Duration::ZERO))
+                .await
+                .expect("open");
+        assert!(db.conn().has_reader());
+        db.setting_set("k", &serde_json::json!(1))
+            .await
+            .expect("seed");
+        let idle = db.change_token().await.expect("token");
+        assert_eq!(db.change_token().await.expect("token"), idle, "stable");
+        assert_eq!(db.clone().change_token().await.expect("token"), idle);
+
+        db.setting_set("k", &serde_json::json!(2))
+            .await
+            .expect("write");
+        let changed = db.change_token().await.expect("token");
+        assert_ne!(changed, idle, "an own write moves the token");
+        db.setting_set("k", &serde_json::json!(1))
+            .await
+            .expect("write back");
+        let restored = db.change_token().await.expect("token");
+        assert_ne!(restored, changed, "writing the old value back moves it");
+        assert_ne!(restored, idle, "and never returns it to an earlier token");
+
+        let other = rusqlite::Connection::open(path.as_std_path()).expect("other");
+        other
+            .execute("UPDATE settings SET value = '3' WHERE key = 'k'", ())
+            .expect("external commit");
+        let external = db.change_token().await.expect("token");
+        assert_ne!(external, restored, "an external commit moves it");
+        assert_eq!(db.change_token().await.expect("token"), external);
     }
 
     /// Reads `PRAGMA user_version` as an `i64` (test helper).

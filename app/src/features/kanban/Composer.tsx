@@ -192,6 +192,79 @@ export function coveredFoot(area: HTMLElement): number {
 }
 
 /**
+ * The scroller laid out just before `area`, as the card's thread is before
+ * its pinned area, or `null`. A parent drawn as `contents`, as the fieldset
+ * that switches the area off, is looked through.
+ */
+function scrollerBefore(area: HTMLElement): HTMLElement | null {
+  let at: Element = area;
+  while (
+    at.previousElementSibling === null &&
+    at.parentElement !== null &&
+    getComputedStyle(at.parentElement).display === "contents"
+  )
+    at = at.parentElement;
+  const before = at.previousElementSibling;
+  if (!(before instanceof HTMLElement)) return null;
+  return ["auto", "scroll"].includes(getComputedStyle(before).overflowY)
+    ? before
+    : null;
+}
+
+/**
+ * A `min-height` as resolved for `el`: px, a % of its parent, or `min()`.
+ * Its own by default; `value` is one read from it earlier, as the thread's
+ * least before it gave way, resolved against its parent as it is now.
+ */
+function leastHeight(
+  el: HTMLElement,
+  value: string = getComputedStyle(el).minHeight,
+): number {
+  const of = (part: string): number => {
+    const value = part.trim();
+    if (value.endsWith("%"))
+      return ((el.parentElement?.clientHeight ?? 0) * px(value)) / 100;
+    return px(value);
+  };
+  const min = /^min\((.*)\)$/.exec(value);
+  if (min === null) return of(value);
+  return Math.min(...min[1].split(",").map(of));
+}
+
+/**
+ * How much more height a pinned `area` can take from the thread over it, px:
+ * the thread gives way down to its least. The area is as tall as what it
+ * holds, so its own height alone says nothing of the room a growing box can
+ * have: capped at it, the box could not grow.
+ */
+export function roomAbove(area: HTMLElement): number {
+  const thread = scrollerBefore(area);
+  if (thread === null) return 0;
+  return Math.max(0, thread.clientHeight - leastHeight(thread));
+}
+
+/**
+ * Whether a pinned `area` whose thread gave way would still have `need` px
+ * once the thread takes its least back: the area keeps what it has and what
+ * the thread holds now, less the thread's least (`floor`, its `min-height`
+ * read before it gave way). Unknown, it is tried: the thread comes back, and
+ * gives way again only if it must.
+ */
+export function fitsWithThread(
+  area: HTMLElement,
+  need: number | null,
+  floor: string | null,
+): boolean {
+  const thread = scrollerBefore(area);
+  if (need === null || floor === null || thread === null) return true;
+  const room =
+    area.clientHeight -
+    (Number.parseFloat(getComputedStyle(area).paddingTop) || 0) -
+    coveredFoot(area);
+  return room + thread.clientHeight - leastHeight(thread, floor) >= need;
+}
+
+/**
  * The Send row of a pinned box is not drawn while the card leaves the box
  * too little room (`data-card-tight`, `markTightPanel`), nothing in the box
  * has focus and nothing is written in it, as in a short window with the
@@ -493,7 +566,7 @@ export function fitPinned(p: PinnedParts): PinnedFit {
   if (p.room >= whole)
     return { held: "row", saidMax: null, boxMax: null, squeeze: false };
   const left = p.room - p.row - p.gap - p.send - (p.foot ?? 0);
-  if (left >= p.saidLeast + p.boxLeast) {
+  if (p.room >= leastUnsqueezed(p)) {
     const extra = left - p.saidLeast - p.boxLeast;
     let box = Math.min(p.box, p.boxLeast + Math.floor(extra / 2));
     const said = Math.min(p.said, left - box);
@@ -517,6 +590,14 @@ export function fitPinned(p: PinnedParts): PinnedFit {
   return { held: "none", saidMax: null, boxMax: null, squeeze: true };
 }
 
+/**
+ * The least room in which `fitPinned` asks nothing of the thread: the "To"
+ * row, the least of the words and of the box, and Send under them.
+ */
+export function leastUnsqueezed(p: PinnedParts): number {
+  return p.row + p.gap + p.send + (p.foot ?? 0) + p.saidLeast + p.boxLeast;
+}
+
 /** The editor's share after the held controls and all following content. */
 export function pinnedBoxRoom(p: {
   room: number;
@@ -530,24 +611,6 @@ export function pinnedBoxRoom(p: {
     p.boxLeast,
     Math.floor(p.room - p.held - p.gap - p.send - p.foot),
   );
-}
-
-/**
- * How much more room the open card's thread can give the pinned area before
- * it is at its least: `min(6rem, 25%)` of the card, as the thread's own
- * `min-h` in `KanbanCardDetail`. 0 outside an open card, or not laid out.
- */
-function threadSpare(form: HTMLElement): number {
-  const body = form
-    .closest('[data-testid="kanban-card-detail"]')
-    ?.querySelector<HTMLElement>('[data-testid="kanban-card-body"]');
-  const card = body?.parentElement;
-  if (body == null || card == null || body.offsetHeight === 0) return 0;
-  const rem =
-    Number.parseFloat(getComputedStyle(document.documentElement).fontSize) ||
-    16;
-  const least = Math.min(6 * rem, 0.25 * card.clientHeight);
-  return Math.max(0, Math.floor(body.offsetHeight - least));
 }
 
 /** How long a window keeps one size before it counts as resized. */
@@ -2426,6 +2489,15 @@ export function Composer({
   // The thread above gives way while a refusal shows where not even the
   // least of each part fits (`fitPinned`).
   const [squeezed, setSqueezed] = useState(false);
+  // The least room in which a refusal asks nothing of the thread, as last
+  // fitted (null: none shows), and the thread's least as read before it gave
+  // way: a settled window gives the thread back only where that room is left
+  // (`fitsWithThread`). Given back blindly, the thread took its room and the
+  // area asked for it again, a frame or more on, the "To" row let go and held
+  // again under the person's eyes, the area scrolled under it.
+  const squeezeNeed = useRef<number | null>(null);
+  const threadFloor = useRef<string | null>(null);
+  const areaOf = useRef<HTMLElement | null>(null);
   // Measured again the moment a refusal shows, before it is drawn: what is
   // held leaves it and the box room, or the first frame puts the box out of
   // sight.
@@ -2449,8 +2521,14 @@ export function Composer({
       typeof ResizeObserver === "undefined"
     )
       return;
+    areaOf.current = area;
+    // The thread over the area: what it can give the box changes with it.
+    const thread = scrollerBefore(area);
     const place = () => {
       const gap = Number.parseFloat(getComputedStyle(form).rowGap) || 0;
+      if (thread !== null && !form.hasAttribute("data-composer-squeezed"))
+        threadFloor.current = getComputedStyle(thread).minHeight;
+      squeezeNeed.current = null;
       const row = form.querySelector<HTMLElement>("[data-composer-to]");
       // Hidden, as over the phone's keyboard, it takes no room.
       if (row !== null)
@@ -2594,7 +2672,7 @@ export function Composer({
           );
         }
         const saidWhole = said.scrollHeight + edgeTop + edgeBottom;
-        fit = fitPinned({
+        const parts: PinnedParts = {
           room,
           gap,
           head: restRoom,
@@ -2614,7 +2692,9 @@ export function Composer({
           boxLeast: boxRoom.current,
           send: sendFoot(form, gap),
           foot: Number.parseFloat(getComputedStyle(area).paddingBottom) || 0,
-        });
+        };
+        squeezeNeed.current = leastUnsqueezed(parts);
+        fit = fitPinned(parts);
       } else {
         // The box at its shortest, so a box that grows as text is typed
         // never moves the "To" about under the person's eyes, and Send's
@@ -2627,20 +2707,22 @@ export function Composer({
           phone ||
           document.querySelector(PHONE_TAB_BAR) !== null ||
           document.querySelector(KEYBOARD_BAR) !== null;
+        // What is held is chosen by Send's own row, as drawn. Counted with
+        // the notes under it, the choice flipped as the To list opened and
+        // after a pick, and each flip remounted the To row, taking the list
+        // and the keyboard's place. The notes still bound the box's height.
         const under =
           (Number.isFinite(boxRoom.current) ? boxRoom.current : 0) +
           gap +
-          (onPhone
-            ? Math.max(0, sendBelow(shown, form) - gap)
-            : Math.max(0, footerRoom - gap) + footPadding);
+          Math.max(0, sendBelow(shown, form) - gap);
         // Folded into the label line, it stays folded while the box is
         // written in or its list is open: the thread gives the area its room
         // then, and unfolding into that room would take it back, folding the
         // row again under the person's eyes.
-        const writing =
-          form.contains(document.activeElement) ||
+        const listOpen =
           form.querySelector('[aria-haspopup="menu"][aria-expanded="true"]') !==
-            null;
+          null;
+        const writing = form.contains(document.activeElement) || listOpen;
         // On a phone, with Send's row drawn, the row alone held left the label
         // line over it to scroll away as Send was brought into view, and it
         // scrolled no further than Send needed: cut through, its words, its
@@ -2654,8 +2736,12 @@ export function Composer({
             ?.offsetHeight ?? 0) > 0;
         const foldsIn = hasTo.current && !lineSaysWho;
         fit = {
-          held:
-            heldNow.current === "line" && writing && !lineSaysWho
+          // Never moved while its list is open: the To row moves between the
+          // held top and the form's flow by remounting, which would take the
+          // open list, and the button the keyboard opened it from, with it.
+          held: listOpen
+            ? heldNow.current
+            : heldNow.current === "line" && writing && !lineSaysWho
               ? "line"
               : room >= restRoom + whoRoom + under
                 ? "both"
@@ -2672,7 +2758,7 @@ export function Composer({
         // The area is as tall as what it holds until the thread above is down
         // to its least, so its own height is no limit while the thread can
         // still give room: capped by it, the box could never grow.
-        const grow = room + threadSpare(form);
+        const grow = room + roomAbove(area);
         const followingRoom = onPhone
           ? sendBelow(shown, form)
           : footerRoom + footPadding;
@@ -2720,7 +2806,8 @@ export function Composer({
           setRecipientSqueezed(false);
         }
         // Held controls must not cover the editor when its text grows.
-        // Everything below it counts, including notices after Send.
+        // Everything below it counts, including notices after Send. The room
+        // is what the area has and what the thread over it can still give.
         if (!onPhone && fit.held !== "none" && shown !== null) {
           fit.boxMax = pinnedBoxRoom({
             room: grow,
@@ -2761,17 +2848,19 @@ export function Composer({
     observer.observe(top);
     observer.observe(form);
     observer.observe(area);
+    if (thread !== null) observer.observe(thread);
     // The tab bar coming back as the keyboard goes covers the area's foot.
     const bar = document.querySelector(PHONE_TAB_BAR);
     if (bar !== null) observer.observe(bar);
     place();
     return () => observer.disconnect();
   }, [top, refusing, writing, pickerOpen]);
-  // The thread gets its room back when the refusal goes, and is tried in
-  // place again once the window has settled at a new size: a taller one may
-  // fit it all. Settled, not as it changes: the app's panes take their new
-  // widths a frame or more after the window, and the card squeezed narrow on
-  // the way wraps the words long enough to ask for the room, and keep it.
+  // The thread gets its room back when the refusal goes, and once the window
+  // has settled at a new size where the refusal still fits with the thread's
+  // least back (`fitsWithThread`): a taller one may fit it all. Settled, not
+  // as it changes: the app's panes take their new widths a frame or more
+  // after the window, and the card squeezed narrow on the way wraps the words
+  // long enough to ask for the room, and keep it.
   // Listened for all the while a refusal shows: the window's resize comes
   // before the narrow step that asks for the room.
   useEffect(() => {
@@ -2782,7 +2871,14 @@ export function Composer({
     let settle = 0;
     const retry = () => {
       window.clearTimeout(settle);
-      settle = window.setTimeout(() => setSqueezed(false), RESIZE_SETTLE_MS);
+      settle = window.setTimeout(() => {
+        const area = areaOf.current;
+        if (
+          area === null ||
+          fitsWithThread(area, squeezeNeed.current, threadFloor.current)
+        )
+          setSqueezed(false);
+      }, RESIZE_SETTLE_MS);
     };
     window.addEventListener("resize", retry);
     return () => {
@@ -3288,7 +3384,10 @@ export function Composer({
               // padding and its share of the screen, or the cap a refusal
               // leaves it. Taller, Send went under the pinned area's foot.
               style={{
-                maxHeight: `min(${boxMax !== null ? `${boxMax}px, ` : ""}calc(${maxLines}lh + 1.5rem + 2px), ${GROW_SHARE * 100}dvh)`,
+                maxHeight:
+                  boxMax !== null
+                    ? `${boxMax}px`
+                    : `min(calc(${maxLines}lh + 1.5rem + 2px), ${GROW_SHARE * 100}dvh)`,
               }}
               className="overflow-y-auto rounded-2xl border px-4 py-3 focus-visible:outline-2 focus-visible:outline-ring"
             >

@@ -109,6 +109,39 @@ pub enum BoardControlError {
         /// Why, in the board's words.
         reason: String,
     },
+    /// An edit resending a card's links left out a link to a card whose work is still open.
+    /// A card's links say what work it points at, so such a link goes only when the edit
+    /// names it to go, by its key.
+    #[error(
+        "this edit drops {}, whose work is still open. Keep the link, settle that card first, or remove the link by its key. Nothing was changed",
+        dropped_links(dropped)
+    )]
+    LinkDropOpen {
+        /// Each link left out to an open card, in the card's order.
+        dropped: Vec<OpenLink>,
+    },
+}
+
+/// A link an edit would drop to a card whose work is still open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenLink {
+    /// The link's key on the edited card.
+    pub key: String,
+    /// The target card's key; `None` when the editor may not see that card, so the refusal
+    /// names only the link.
+    pub card: Option<String>,
+}
+
+/// "the link `k` to card `c`", joined, for a drop refusal.
+fn dropped_links(dropped: &[OpenLink]) -> String {
+    let each: Vec<String> = dropped
+        .iter()
+        .map(|link| match &link.card {
+            Some(card) => format!("the link `{}` to card `{card}`", link.key),
+            None => format!("the link `{}` to a card you cannot see", link.key),
+        })
+        .collect();
+    spoken_list(&each)
 }
 
 /// What a refused column removal says the column holds, naming nothing it was
@@ -352,6 +385,31 @@ fn spoken_list(names: &[String]) -> String {
         [one] => one.clone(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
+}
+
+/// What [`Board::patch`] changes on a card: its title and text when given, and its links by
+/// key. Every field left at its default changes nothing.
+#[derive(Debug, Clone, Default)]
+pub struct CardPatch {
+    /// The new title, one line.
+    pub title: Option<String>,
+    /// The new text.
+    pub body: Option<String>,
+    /// Links that join the card, each under a key it does not hold.
+    pub links_add: crate::ItemLinks,
+    /// Keys of links that go, each one the card holds.
+    pub links_remove: Vec<String>,
+}
+
+/// How a card edit changes its links.
+enum LinkEdit {
+    /// These replace every link the card holds.
+    Replace(crate::ItemLinks),
+    /// These join and these keys go; every other link stays as stored.
+    ByKey {
+        add: crate::ItemLinks,
+        remove: Vec<String>,
+    },
 }
 
 /// A move's or an archive's card state and whether it wrote anything.
@@ -994,9 +1052,18 @@ impl<'a> Board<'a> {
     /// The same edit permissions and maker identity rules apply as for
     /// [`edit`](Self::edit).
     ///
+    /// A link left out to a card whose work is still open is refused: such a
+    /// link goes only through [`patch`](Self::patch), which names it by key.
+    /// A card is settled when it is archived, or in a column `board.settled`
+    /// declares. Each left-out card is looked up alone, so the check costs one
+    /// row per link dropped, never a read of the board.
+    ///
     /// # Errors
     /// As [`edit`](Self::edit), plus every refusal of
-    /// [`LinkError`](crate::LinkError) a link meets.
+    /// [`LinkError`](crate::LinkError) a link meets,
+    /// [`BoardControlError::LinkDropOpen`], and
+    /// [`SettingsError::Undeclared`] when a card link is left out on a board
+    /// that declares no settled columns.
     pub async fn edit_with_links(
         &self,
         card: &WorkNode,
@@ -1006,8 +1073,119 @@ impl<'a> Board<'a> {
         links: Option<crate::ItemLinks>,
         limits: &WorkLimits,
     ) -> Result<WorkNode, BoardControlError> {
+        self.edit_links_as(card, by, title, body, links.map(LinkEdit::Replace), limits)
+            .await
+    }
+
+    /// Changes `card`'s title, text and links by key, as one write: each key
+    /// in `patch.links_remove` goes, each link in `patch.links_add` joins, and
+    /// every other link stays exactly as stored, its file pin and person id
+    /// untouched. Naming a link to go is how a link to an open card goes.
+    ///
+    /// # Errors
+    /// As [`edit`](Self::edit), plus [`LinkError::KeyUnknown`](crate::LinkError::KeyUnknown),
+    /// [`LinkError::KeyTaken`](crate::LinkError::KeyTaken) and every refusal of
+    /// [`LinkError`](crate::LinkError) an added link meets.
+    pub async fn patch(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        patch: CardPatch,
+        limits: &WorkLimits,
+    ) -> Result<WorkNode, BoardControlError> {
+        let CardPatch {
+            title,
+            body,
+            links_add,
+            links_remove,
+        } = patch;
+        let links =
+            (!links_add.links.is_empty() || !links_remove.is_empty()).then_some(LinkEdit::ByKey {
+                add: links_add,
+                remove: links_remove,
+            });
+        self.edit_links_as(card, by, title, body, links, limits)
+            .await
+    }
+
+    /// Refuses `links` replacing `card`'s when they leave out a link to a card
+    /// whose work is still open, naming each such link. A card the editor may
+    /// not see is named by the link's key alone.
+    async fn refuse_open_drops(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        links: &crate::ItemLinks,
+    ) -> Result<(), BoardControlError> {
+        let kept: BTreeSet<&NodeId> = links
+            .links
+            .iter()
+            .filter_map(|l| match &l.target {
+                crate::NewLinkTarget::Card(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        let dropped: Vec<(&str, &NodeId)> = card
+            .links
+            .iter()
+            .filter_map(|l| match &l.target {
+                crate::LinkTarget::Card { id } if !kept.contains(id) => Some((l.key.as_str(), id)),
+                _ => None,
+            })
+            .collect();
+        if dropped.is_empty() {
+            return Ok(());
+        }
+        let settled = self.settings.require_board_settled().await?;
+        let columns = board_columns(self.settings).await?;
+        let sight = Sight::of(
+            if by.is_developer() {
+                Reader::Person
+            } else {
+                Reader::Agent
+            },
+            &columns,
+        );
+        let at = self.work.high_water().await?;
+        let mut open = Vec::new();
+        for (key, id) in dropped {
+            // A card no longer on the board has no work left open.
+            let Some(target) = self.work.card_at(id, at).await? else {
+                continue;
+            };
+            if settled.settles(target.node.archived, target.column.as_deref()) {
+                continue;
+            }
+            let seen = sight.sees_place(Place::Card {
+                column: target.column.as_deref(),
+            });
+            open.push(OpenLink {
+                key: key.to_owned(),
+                card: seen.then_some(target.key),
+            });
+        }
+        if open.is_empty() {
+            Ok(())
+        } else {
+            Err(BoardControlError::LinkDropOpen { dropped: open })
+        }
+    }
+
+    /// [`edit`](Self::edit) with `links` changing the card's links in the same write.
+    async fn edit_links_as(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        title: Option<String>,
+        body: Option<String>,
+        links: Option<LinkEdit>,
+        limits: &WorkLimits,
+    ) -> Result<WorkNode, BoardControlError> {
         let column = Self::column_of(card)?.to_owned();
         self.check_writer(card, by).await?;
+        if let Some(LinkEdit::Replace(links)) = &links {
+            self.refuse_open_drops(card, by, links).await?;
+        }
         let title = title.filter(|t| card.title.as_deref() != Some(t.as_str()));
         let body = body.filter(|b| *b != card.body);
         if let Some(title) = &title {
@@ -1030,12 +1208,24 @@ impl<'a> Board<'a> {
         // written while private says what kind of thing changed, never what
         // it was. A title or text edit that also changes a file says only the
         // title or text words.
-        let line_text = match (&title, &body, &links) {
-            (None, None, Some(links))
-                if private && self.work.links_change_files(card, links).await? =>
-            {
-                "Changed its files.".to_owned()
+        let links_only = private && title.is_none() && body.is_none();
+        let changes_files = match &links {
+            Some(LinkEdit::Replace(links)) if links_only => {
+                self.work.links_change_files(card, links).await?
             }
+            Some(LinkEdit::ByKey { add, remove }) if links_only => {
+                add.links
+                    .iter()
+                    .any(|l| matches!(l.target, crate::NewLinkTarget::File { .. }))
+                    || card.links.iter().any(|l| {
+                        remove.contains(&l.key)
+                            && matches!(l.target, crate::LinkTarget::File { .. })
+                    })
+            }
+            _ => false,
+        };
+        let line_text = match (&title, &body, &links) {
+            (None, None, Some(_)) if changes_files => "Changed its files.".to_owned(),
             (None, None, _) => "Edited the links.".to_owned(),
             (Some(_), None, _) if private => crate::PRIVATE_TITLE_WORDS.to_owned(),
             (Some(title), None, _) => format!(
@@ -1066,9 +1256,13 @@ impl<'a> Board<'a> {
         };
         match links {
             None => self.write(card, change, Vec::new(), line, &columns).await,
-            Some(links) => Ok(self
+            Some(LinkEdit::Replace(links)) => Ok(self
                 .work
                 .change_card_with_links(card, change, line, &columns.declared()?, links)
+                .await?),
+            Some(LinkEdit::ByKey { add, remove }) => Ok(self
+                .work
+                .change_card_links_by_key(card, change, line, &columns.declared()?, add, remove)
                 .await?),
         }
     }

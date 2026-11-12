@@ -14,7 +14,15 @@
 
 import { Button } from "@/components/ui/button";
 import { onBoardRead } from "@/lib/boardReader";
-import { warnNotKept } from "@/lib/fieldDraft";
+import {
+  type FieldSet,
+  fieldPaused,
+  placeOf,
+  readPart,
+  useBoxChanges,
+  warnNotKept,
+  writeParts,
+} from "@/lib/fieldDraft";
 import {
   type DraftTarget,
   draftRefusalKind,
@@ -65,41 +73,63 @@ interface Meta {
 
 const NO_META: Meta = { base: null, synced: null, sent: null };
 
+/** A box whose words the board does not hold as the box does. */
+export interface UnsavedDraft {
+  /** The draft on the board: its card, and its question for an answer. */
+  id: string;
+  /** Which box, in the words the person knows it by. */
+  what: string;
+  /** Why the board does not hold its words. */
+  why: string;
+}
+
+/** What a quit asks of each open box. */
+interface OwedBox {
+  /** Saves now what the box owes the board, and waits for saves on their way. */
+  flush: () => Promise<void>;
+  /** Why the board does not hold the box's words now; `null` when it does. */
+  unsaved: () => UnsavedDraft | null;
+}
+
 /**
- * Every open box's way to save now what it owes the board. A quit ends the
- * page at once, so a save still waiting for typing to rest would never run:
- * the board would keep older words than this device, and every other device
- * would open those.
+ * Every open box, for a quit. A quit ends the page at once, so a save still
+ * waiting for typing to rest would never run: the board would keep older
+ * words than this device, and every other device would open those.
  */
-const owed = new Set<() => Promise<void>>();
+const owed = new Set<OwedBox>();
+
+/**
+ * Every open box whose words the board does not hold as the box does, now.
+ * Read at any moment, a save still on its way included, so a quit that stops
+ * waiting can still say what it leaves behind.
+ */
+export function unsavedBoardDrafts(): UnsavedDraft[] {
+  return [...owed].flatMap((box) => {
+    const left = box.unsaved();
+    return left === null ? [] : [left];
+  });
+}
 
 /**
  * Saves now what every open box owes the board, and waits for saves already
- * on their way. A save the board refuses or cannot take is kept here as
- * always, so this never throws; the caller bounds how long it waits.
+ * on their way; then says which boxes the board still does not hold. A save
+ * the board refuses or cannot take is kept on this device as always, so this
+ * never throws; the caller bounds how long it waits.
  */
-export async function flushBoardDrafts(): Promise<void> {
-  await Promise.all([...owed].map((flush) => flush()));
+export async function flushBoardDrafts(): Promise<UnsavedDraft[]> {
+  await Promise.all([...owed].map((box) => box.flush()));
+  return unsavedBoardDrafts();
 }
 
 /**
- * Where this device keeps a box's place with the board: apart from the
- * typed text's own store, since it is no text the person typed, and any
- * reader of what is typed must never count it as such.
+ * Where this device keeps a box's place with the board: the `place` part of
+ * the box's own record (`fieldDraft.placeOf`), apart from the typed text, so
+ * no reader of what is typed counts it as text; in the same record, so the
+ * place is never on disk at another generation than the words.
  */
-const META_PREFIX = "hylla:board-draft:";
-
-function store(): Storage | null {
-  try {
-    return typeof localStorage === "undefined" ? null : localStorage;
-  } catch {
-    return null;
-  }
-}
-
 function readMeta(key: string): Meta {
   try {
-    const raw: unknown = JSON.parse(store()?.getItem(META_PREFIX + key) ?? "");
+    const raw: unknown = JSON.parse(readPart(placeOf(key)) || "null");
     if (typeof raw !== "object" || raw === null) return NO_META;
     const m = raw as Record<string, unknown>;
     const str = (v: unknown) => (typeof v === "string" ? v : null);
@@ -124,24 +154,23 @@ function writeMeta(key: string, meta: Meta): void {
     meta.sent === null &&
     pending === null &&
     !posted;
+  const { box, part } = placeOf(key);
   try {
-    const s = store();
-    if (empty) {
-      s?.removeItem(META_PREFIX + key);
-      return;
-    }
-    if (s === null) throw new Error("this device has no local storage");
     // Kept as small as it can be: what is not set is left out.
-    s.setItem(
-      META_PREFIX + key,
-      JSON.stringify({
-        base: meta.base,
-        synced: meta.synced,
-        sent: meta.sent,
-        ...(pending === null ? {} : { pending }),
-        ...(posted ? { posted } : {}),
-      }),
-    );
+    writeParts(box, [
+      [
+        part,
+        empty
+          ? ""
+          : JSON.stringify({
+              base: meta.base,
+              synced: meta.synced,
+              sent: meta.sent,
+              ...(pending === null ? {} : { pending }),
+              ...(posted ? { posted } : {}),
+            }),
+      ],
+    ]);
   } catch (e) {
     warnNotKept(e);
   }
@@ -261,12 +290,14 @@ export interface BoardDraft {
 /**
  * Keeps the box's text, recipients and links on the board under `target`,
  * as one draft every device opens. `key` names this box's own copy.
- * `target` `null` keeps the box on this device alone.
+ * `target` `null` keeps the box on this device alone. `label` names the box
+ * where a quit says its words did not reach the board.
  */
 export function useBoardDraft({
   client,
   target,
   key,
+  label = "A draft",
   text,
   setText,
   to,
@@ -277,15 +308,26 @@ export function useBoardDraft({
   client: HyllaClient;
   target: DraftTarget | null;
   key: string;
+  /** The box, as a quit names it: "Your comment on “Plan”". */
+  label?: string;
   text: string;
-  setText: (text: string) => void;
+  /** Sets the box's text; the board's copy is set as not typed. */
+  setText: (text: string, how?: FieldSet) => void;
   to: readonly string[];
   setTo: (to: string[]) => void;
   links: readonly LinkRequest[];
   setLinks: (links: LinkRequest[]) => void;
 }): BoardDraft {
   const [clash, setClash] = useState<DraftClash | null>(null);
-  const [unsaved, setUnsaved] = useState<string | null>(null);
+  const [unsaved, showUnsaved] = useState<string | null>(null);
+  // Read by a quit, which may ask before the page renders again.
+  const unsavedRef = useRef<string | null>(null);
+  const setUnsaved = useCallback((why: string | null): void => {
+    unsavedRef.current = why;
+    showUnsaved(why);
+  }, []);
+  const labelRef = useRef(label);
+  labelRef.current = label;
   const [gone, setGone] = useState(false);
   const [archived, setArchived] = useState<string | null>(null);
   const [refused, setRefused] = useState<HeldRefusal | null>(null);
@@ -324,6 +366,20 @@ export function useBoardDraft({
   // The newest save, for a save of an earlier target to hand its owed
   // follow-up on to.
   const latestSave = useRef<() => Promise<void>>(async () => {});
+  // Set when the box was opened, or a save asked for, while this device's
+  // copy could not be read: its words and place with the board read as none
+  // then, so the choice between the two copies was made without them. Once
+  // the copy can be read the box is opened again, and chooses with it.
+  const blind = useRef(false);
+  // Whether the board held a copy at the last open; unknown counts as held,
+  // so a save never goes out unversioned over a copy not yet read.
+  const boardHeld = useRef(true);
+  const [sighted, setSighted] = useState(0);
+  useBoxChanges(key, () => {
+    if (!blind.current || fieldPaused(key)) return;
+    blind.current = false;
+    setSighted((n) => n + 1);
+  });
 
   const stopTimer = useCallback((): void => {
     if (timer.current !== undefined) clearTimeout(timer.current);
@@ -343,7 +399,7 @@ export function useBoardDraft({
         links: draft?.links ?? [],
       };
       content.current = taken;
-      setters.current.setText(taken.text);
+      setters.current.setText(taken.text, { typed: false });
       if (draft !== null) setters.current.setTo([...draft.to]);
       setters.current.setLinks([...taken.links]);
       writeMeta(key, {
@@ -450,6 +506,14 @@ export function useBoardDraft({
     if (on === null || clashing.current || goneRef.current) return;
     if (busy.current) {
       again.current = true;
+      return;
+    }
+    // Over a board copy, a save now would name no version and could carry
+    // words older than the ones this device keeps, so the box waits and opens
+    // again once it can read. With no board copy, the save is the only place
+    // the words are kept, and another device's copy makes the board refuse it.
+    if (fieldPaused(key) && boardHeld.current) {
+      blind.current = true;
       return;
     }
     const ask = probe.current;
@@ -662,6 +726,7 @@ export function useBoardDraft({
     awake,
     follow,
     removeSent,
+    setUnsaved,
     showClash,
     stopTimer,
     take,
@@ -684,16 +749,66 @@ export function useBoardDraft({
         while (flight.current !== null) await flight.current;
       }
     };
-    owed.add(flush);
+    // Whether the board holds what the box holds, read from what this device
+    // knows: a save the board answered "saved" holds; one it has not
+    // answered, or could not take, does not.
+    const unsaved = (): UnsavedDraft | null => {
+      const on = targetRef.current;
+      if (on === null) return null;
+      const now = content.current;
+      // Nothing typed here is left to lose.
+      if (now.text.trim() === "" && now.links.length === 0) return null;
+      const left = (why: string): UnsavedDraft => ({
+        id: `${on.card_id}|${on.question_id ?? ""}`,
+        what: labelRef.current,
+        why,
+      });
+      if (goneRef.current) {
+        return left("Its card was deleted, so the board keeps no draft of it.");
+      }
+      if (archivedRef.current) {
+        return left("Its card is archived, so the board takes no draft of it.");
+      }
+      if (clashing.current) {
+        return left(
+          "It changed on another device. The board keeps the other device's text; yours was not written over it.",
+        );
+      }
+      const meta = readMeta(key);
+      // Sent from here: the words are a comment now, not a draft.
+      if (meta.sent !== null || meta.posted === true) return null;
+      const reach = unsavedRef.current;
+      if (busy.current) return left("The board had not answered its save.");
+      // Said as what happened, not why: an unreachable board and one that
+      // cannot write fail the same way here.
+      if (!opened.current) {
+        return left(
+          reach === null
+            ? "The board had not been read for it yet."
+            : `The board did not take it: ${reach}`,
+        );
+      }
+      if (!changed(now, meta)) return null;
+      return left(
+        reach === null
+          ? "It was not saved yet."
+          : `The board did not take it: ${reach}`,
+      );
+    };
+    const box: OwedBox = { flush, unsaved };
+    owed.add(box);
     return () => {
-      owed.delete(flush);
+      owed.delete(box);
     };
   }, [targetKey]);
 
   // Opening the box: the board's copy, or this device's where it is newer.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: opened once per target; `targetKey` names it
+  // Opened again once a choice made without this device's copy can see it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: opened once per target and per `sighted`; `targetKey` names the target
   useEffect(() => {
     opened.current = false;
+    blind.current = false;
+    boardHeld.current = true;
     showClash(null);
     setUnsaved(null);
     setRefused(null);
@@ -732,12 +847,26 @@ export function useBoardDraft({
       }
       if (!live) return;
       setUnsaved(null);
+      boardHeld.current = board !== null;
+      // The board's copy is shown meanwhile, never saved over this device's.
+      if (fieldPaused(key)) blind.current = true;
       const now = content.current;
       const meta = readMeta(key);
       if (meta.sent !== null || meta.posted === true) {
         // Sent from here, its copy still to go: the copy is not a draft.
         opened.current = true;
         void save();
+        return;
+      }
+      // This device's own save, landed with its answer lost, as when a quit
+      // stopped waiting for it: the board's copy is this box's words, never
+      // another device's.
+      const lost = meta.pending ?? null;
+      if (board !== null && lost !== null && signatureOf(board) === lost) {
+        const own: Meta = { base: board.version, synced: lost, sent: null };
+        writeMeta(key, own);
+        opened.current = true;
+        if (changed(now, own)) void save();
         return;
       }
       const dirty = changed(now, meta);
@@ -764,7 +893,7 @@ export function useBoardDraft({
       live = false;
       close();
     };
-  }, [targetKey, client, key]);
+  }, [targetKey, client, key, sighted]);
 
   // Typing: the board's copy follows once typing rests.
   // biome-ignore lint/correctness/useExhaustiveDependencies: what is typed is read through `content`
@@ -903,7 +1032,17 @@ export function useBoardDraft({
       give();
       follow();
     }
-  }, [key, awake, follow, removeSent, save, showClash, stopTimer, take]);
+  }, [
+    key,
+    awake,
+    follow,
+    removeSent,
+    save,
+    setUnsaved,
+    showClash,
+    stopTimer,
+    take,
+  ]);
 
   return {
     clash,

@@ -138,6 +138,12 @@ const ANSWERS: Record<string, (args: Args) => unknown> = {
     mark: `${project().id}:${linksOn() ? "links" : "no-links"}`,
   }),
   hylla_kanban_board_since: () => wholeBoard(boardNow()),
+  // The switch sits on the board itself: a refusal would stay under it as an
+  // alert. Said instead, and answered with the view as it still is.
+  hylla_board_sub_cards: () => {
+    raiseNotice("That change (hylla_board_sub_cards)");
+    return { separate: boardNow().sub_cards_separate === true };
+  },
   hylla_kanban_card: (args) => {
     const id = args.cardId;
     return {
@@ -228,12 +234,6 @@ const ANSWERS: Record<string, (args: Args) => unknown> = {
   // Null is the app's own "no authority" state: built-in themes stand, and a
   // partial answer would fail its decoder and draw an alert.
   theme_authority_snapshot: () => null,
-  // The board's own sub-cards switch is pressed in plain view: it says so and
-  // keeps the view as it was, since a refusal would stand on the page as an alert.
-  hylla_board_sub_cards: () => {
-    raiseNotice("That change (hylla_board_sub_cards)");
-    return { separate: boardNow().sub_cards_separate === true };
-  },
 };
 
 /**
@@ -241,7 +241,7 @@ const ANSWERS: Record<string, (args: Args) => unknown> = {
  * read at boot never reads as a person's act.
  */
 const WRITE =
-  /^(git_(stage|unstage|discard|commit|fetch|pull_ff_only|push|checkout_branch)|fs_(rename|delete|copy|create_file|create_dir)|hylla_card_(?!history$)\w+|hylla_board_(column|archived_lane|sub_cards|tag|session_remove)|fs_search|open_settings_window|plugin:opener\|\w+)$|_(set|upsert|delete|save|reset|revoke)$/;
+  /^(git_(stage|unstage|discard|commit|fetch|pull_ff_only|push|checkout_branch)|fs_(rename|delete|copy|create_file|create_dir)|hylla_card_(?!history$)\w+|hylla_board_(column|archived_lane|tag|session_remove)|fs_search|open_settings_window|plugin:opener\|\w+)$|_(set|upsert|delete|save|reset|revoke)$/;
 
 /**
  * Commands whose callers read the answer and show a failure: an empty answer

@@ -1409,35 +1409,80 @@ mod tests {
         (config_dir, env)
     }
 
-    #[test]
-    fn a_file_db_config_leaves_nothing_behind() {
-        for test in [
-            "allow_dirty_records_no_mapping_row_even_with_release_version",
-            "default_snapshot_is_monotonic_ingest_count_across_repeat_ingests",
-            "doi_bind_failure_is_reported_not_fatal_report_prints_but_exits_nonzero",
-            "malformed_release_version_rejected_before_any_write_leaves_no_artifact",
-            "non_numeric_release_version_rejected_before_any_write_leaves_no_artifact",
-            "release_label_only_records_a_version_null_labelled_row",
-            "release_version_bitpacks_into_a_write_once_mapping_row",
-        ] {
-            let left = hylla_test_support::tmp_leak::left_in_tmp(
-                &format!("cmd::ingest::tests::{test}"),
-                false,
-            );
-            assert_eq!(
-                left,
-                Vec::<String>::new(),
-                "{test}: a data root outlived it"
-            );
-        }
+    fn assert_file_db_config_leaves_nothing_behind(test: &str) {
+        let left = hylla_test_support::tmp_leak::left_in_tmp(
+            &format!("cmd::ingest::tests::{test}"),
+            false,
+        );
+        assert_eq!(
+            left,
+            Vec::<String>::new(),
+            "{test}: a data root outlived it"
+        );
     }
 
-    /// A one-file Markdown repo. The tests on it read snapshot bands, mapping
-    /// rows and the `--doi` line, never code edges, so it needs no language
-    /// server and no test here pays for a cold one.
+    // Each child needs its own test budget and post-exit cleanup check.
+    #[test]
+    fn file_db_config_leaves_nothing_behind_after_allow_dirty() {
+        assert_file_db_config_leaves_nothing_behind(
+            "allow_dirty_records_no_mapping_row_even_with_release_version",
+        );
+    }
+
+    #[test]
+    fn file_db_config_leaves_nothing_behind_after_repeat_ingests() {
+        assert_file_db_config_leaves_nothing_behind(
+            "default_snapshot_is_monotonic_ingest_count_across_repeat_ingests",
+        );
+    }
+
+    #[test]
+    fn file_db_config_leaves_nothing_behind_after_doi_bind_failure() {
+        assert_file_db_config_leaves_nothing_behind(
+            "doi_bind_failure_is_reported_not_fatal_report_prints_but_exits_nonzero",
+        );
+    }
+
+    #[test]
+    fn file_db_config_leaves_nothing_behind_after_malformed_release_version() {
+        assert_file_db_config_leaves_nothing_behind(
+            "malformed_release_version_rejected_before_any_write_leaves_no_artifact",
+        );
+    }
+
+    #[test]
+    fn file_db_config_leaves_nothing_behind_after_non_numeric_release_version() {
+        assert_file_db_config_leaves_nothing_behind(
+            "non_numeric_release_version_rejected_before_any_write_leaves_no_artifact",
+        );
+    }
+
+    #[test]
+    fn file_db_config_leaves_nothing_behind_after_release_label() {
+        assert_file_db_config_leaves_nothing_behind(
+            "release_label_only_records_a_version_null_labelled_row",
+        );
+    }
+
+    #[test]
+    fn file_db_config_leaves_nothing_behind_after_release_version() {
+        assert_file_db_config_leaves_nothing_behind(
+            "release_version_bitpacks_into_a_write_once_mapping_row",
+        );
+    }
+
+    /// A one-file repo in a language no server reads. The tests using it are
+    /// about what an ingest records (bands, release rows, the DOI bind, the
+    /// data root), not about any language, and a Rust crate would start a
+    /// cold rust-analyzer for each ingest: seconds alone, and far more on a
+    /// loaded machine. The Rust smoke test above keeps that path covered.
     fn tiny_repo() -> (tempfile::TempDir, camino::Utf8PathBuf) {
         let repo_dir = tempfile::tempdir().unwrap();
-        std::fs::write(repo_dir.path().join("README.md"), "# Tiny\n\nSome prose.\n").unwrap();
+        std::fs::write(
+            repo_dir.path().join("NOTES.md"),
+            "# Notes\n\nOne paragraph to ingest.\n",
+        )
+        .unwrap();
         let repo = camino::Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).unwrap();
         (repo_dir, repo)
     }
@@ -2201,9 +2246,9 @@ mod tests {
         let (_config_dir, config_path) =
             write_file_db_config(&data_dir.path().join("db.sqlite3"), embed_declaration()).await;
 
-        // A Markdown file is a `doc.File`, never a paged `doc.Doc` root, so
-        // the post-commit `--doi` bind fails NoDocRoot — but the structural
-        // ingest already committed and must survive.
+        // A one-Markdown-file repo produces NO `doc.Doc` root, so the post-commit
+        // `--doi` bind fails NoDocRoot — but the structural ingest already
+        // committed and must survive.
         let report = run(
             &config_path,
             IngestArgs {

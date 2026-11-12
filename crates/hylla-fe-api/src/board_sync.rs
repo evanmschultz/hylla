@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hylla_model::{NodeId, Snapshot};
 use hylla_settings::SettingsDb;
-use hylla_work::{Author, WorkGraph, WorkNodeKind};
+use hylla_work::{Author, Sight, WorkGraph, WorkNodeKind};
 
 use crate::dto::{
     BoardSyncDecl, KanbanArchivedPage, KanbanBoardChanges, KanbanBoardHeld, KanbanBoardLooks,
@@ -24,7 +24,7 @@ use crate::dto::{
     KanbanQuestion, KanbanRun,
 };
 use crate::work_board::{
-    BoardEntry, BoardFacts, BoardPeople, KanbanBoardError, board_looks, board_people,
+    BoardEntry, BoardFacts, BoardPeople, BoardView, KanbanBoardError, board_looks, board_people,
     columns_fingerprint, declared_columns, default_recipients, looks_fingerprint,
     names_fingerprint, write_number,
 };
@@ -117,6 +117,23 @@ fn people_fingerprint(people: &BoardPeople) -> u64 {
     names_fingerprint(&names)
 }
 
+/// Which `work.db` a view reads: the first version id of the earliest card it
+/// ever held. Rows are never removed, only closed, so this never changes for
+/// one store, and another store (a new data dir) has another. Empty while no
+/// card was ever made.
+fn store_id(view: &BoardView) -> String {
+    view.created
+        .values()
+        .min_by_key(|first| {
+            (
+                first.window.version_start,
+                first.node.id.as_str().to_owned(),
+            )
+        })
+        .map(|first| first.node.uuid.to_string())
+        .unwrap_or_default()
+}
+
 /// Everything on the board that changed after `request.since`: the cards on
 /// the board touched since, with their threads' texts left out; the cards
 /// archived or deleted since, by id; and each declaration whose fingerprint
@@ -135,15 +152,13 @@ pub async fn kanban_board_since(
     request: &KanbanBoardSinceRequest,
 ) -> Result<KanbanBoardChanges, KanbanBoardError> {
     snapshot_of(request.since)?;
-    // Every card's compact facts, never every thread: a poll that finds a few
-    // cards changed reads those cards' threads and nothing else's.
-    let board = BoardFacts::read_now(work, settings).await?;
+    let mut view = BoardView::read_now(work, settings).await?;
     // A card a decision is ahead on reads differently from the copy the
     // reader holds, though `work.db` did not change it: it travels until its
     // answer lands, which then moves its seq.
-    let ahead = board.ahead.cards();
-    let at = board.at;
-    let store = board.store_id(work).await?;
+    let ahead = view.ahead.cards();
+    let at = view.head.at();
+    let store = store_id(&view);
     let whole = request.since == 0
         || request.since > write_number(at)
         || request.store_id.as_deref() != Some(store.as_str());
@@ -153,58 +168,39 @@ pub async fn kanban_board_since(
     let nothing_held = KanbanBoardHeld::default();
     let held = if whole { &nothing_held } else { &request.held };
 
-    // Answered whole, every card travels and carries its own seq; otherwise
-    // each card's seq is read from its thread's shape, without its text.
-    let touched = if whole {
-        BTreeMap::new()
-    } else {
-        work.cards_touched_at(&board.facts, at).await?
-    };
-    let touched_of = |id: &NodeId| -> Result<Snapshot, KanbanBoardError> {
-        touched
-            .get(id)
-            .copied()
-            .ok_or_else(|| KanbanBoardError::Corrupt {
-                id: id.as_str().to_owned(),
-                reason: "card at the pin has no touched seq".to_owned(),
-            })
-    };
-    let mut reached = Vec::new();
+    let touched_now = std::sync::Arc::clone(&view.touched);
+    let reached: Vec<NodeId> = touched_now
+        .iter()
+        .filter(|(id, touched)| **touched > since || ahead.contains(*id))
+        .map(|(id, _)| id.clone())
+        .collect();
+    view.head
+        .prepare_card_question_words(&Sight::person(), &reached)
+        .await?;
+    let mut cards = Vec::new();
+    let mut free_cards = Vec::new();
     let mut archived = Vec::new();
     let mut archived_count = 0;
     let mut open = BTreeSet::new();
     let mut on_board: Vec<(NodeId, i64)> = Vec::new();
-    for fact in &board.facts {
-        open.insert(fact.id.clone());
-        let changed = whole || touched_of(&fact.id)? > since || ahead.contains(&fact.id);
-        // An archived card off any run is only counted, and named when it left
-        // since the reader's copy: its thread is read when its lane is opened.
-        if fact.archived && fact.column.is_some() {
-            archived_count += 1;
-            // A reader answered whole holds nothing to take off; one sent it
-            // already because a decision is ahead on it holds it off.
-            if !whole && touched_of(&fact.id)? > since {
-                archived.push(fact.id.as_str().to_owned());
+    let names = settings.board_names().await?;
+    for (id, &touched) in touched_now.iter() {
+        let id = id.clone();
+        open.insert(id.clone());
+        let held_archived = view.head.node_ref(&id)?.archived;
+        if !held_archived {
+            on_board.push((id.clone(), write_number(touched)));
+        }
+        if touched <= since && !ahead.contains(&id) {
+            // Counted without being built: an unchanged card costs a
+            // lookup and nothing more.
+            if held_archived {
+                archived_count += 1;
             }
             continue;
         }
-        if changed {
-            reached.push(fact);
-        } else if fact.archived {
-            archived_count += 1;
-        } else {
-            on_board.push((fact.id.clone(), write_number(touched_of(&fact.id)?)));
-        }
-    }
-    let mut cards = Vec::new();
-    let mut free_cards = Vec::new();
-    let names = settings.board_names().await?;
-    for (fact, entry) in reached.iter().zip(board.entries(work, &reached).await?) {
-        match entry {
+        match view.entry(&id).await? {
             Some(BoardEntry::Run(mut card)) => {
-                if !fact.archived {
-                    on_board.push((fact.id.clone(), card.touched_seq));
-                }
                 withhold_run(&mut card);
                 crate::work_board::settings_requests_now(work, settings, &mut card.questions)
                     .await?;
@@ -212,7 +208,6 @@ pub async fn kanban_board_since(
                 cards.push(card);
             }
             Some(BoardEntry::Free(mut card)) => {
-                on_board.push((fact.id.clone(), card.touched_seq));
                 withhold_free(&mut card);
                 crate::work_board::settings_requests_now(work, settings, &mut card.questions)
                     .await?;
@@ -221,7 +216,9 @@ pub async fn kanban_board_since(
             }
             Some(BoardEntry::Archived(card)) => {
                 archived_count += 1;
-                if !whole && touched_of(&fact.id)? > since {
+                // A reader answered whole holds nothing to take off; one sent
+                // it already because a decision is ahead on it holds it off.
+                if !whole && touched > since {
                     archived.push(card.id);
                 }
             }
@@ -249,7 +246,7 @@ pub async fn kanban_board_since(
     let mut orders = BTreeMap::new();
     let mut orders_now = BTreeMap::new();
     for column in &mut columns {
-        let order: Vec<String> = board
+        let order: Vec<String> = view
             .order
             .columns
             .get(&column.name)
@@ -264,7 +261,7 @@ pub async fn kanban_board_since(
         // the columns.
         column.order = Vec::new();
     }
-    let mut runs: Vec<KanbanRun> = board.runs.into_values().map(|(_, run)| run).collect();
+    let mut runs: Vec<KanbanRun> = view.runs.into_values().map(|(_, run)| run).collect();
     runs.sort_by(|a, b| a.run_id.cmp(&b.run_id));
     let runs_now = runs_fingerprint(&runs);
     let recipients = default_recipients(settings).await?;

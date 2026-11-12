@@ -357,7 +357,8 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
     // The same short window must still offer the full state when its pane has room.
     await page.mouse.move(grip.x + grip.width / 2, y);
     await page.mouse.down();
-    await page.mouse.move(480, y, { steps: 6 });
+    // A 440 px pane: room for the state's words in the one bar.
+    await page.mouse.move(360, y, { steps: 6 });
     await page.mouse.up();
     await transitionsDone(page);
     expect(page.viewportSize()).toEqual({ width: 800, height: 600 });
@@ -493,7 +494,8 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
       ).toBe(true);
     };
 
-    await resize(480);
+    // A 440 px pane: room for the state's words in the one bar.
+    await resize(360);
     await fullState();
     const wideHeader = await headerShape();
     await shot(page, info, "state-row-1-wide");
@@ -530,47 +532,24 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
     for (const control of [back, toggle, actions]) {
       await control.click({ trial: true });
     }
-    const compactState = header
-      .locator("[data-card-head-bar]")
-      .getByText("Backlog", { exact: true })
-      .filter({ visible: true });
+    // Too narrow for the words beside the title: the one bar (DL-607) keeps
+    // the state's colour dot, named for a screen reader and on hover; the
+    // words are in the details, and "Move to…" changes it.
+    const compactState = header.locator(
+      "[data-card-head-bar] [data-card-state-short]",
+    );
     await expect(
       compactState,
-      "the compact header keeps the state in visible words",
-    ).toHaveCount(1);
-    await expect(compactState).toBeVisible();
+      "the compact header keeps the state in its one bar",
+    ).toBeVisible();
+    await expect(compactState).toHaveAttribute("title", "Backlog");
+    await expect(compactState).toContainText("State: Backlog");
     expect(
-      await compactState.evaluate((el) => {
-        const bar = el.closest("[data-card-head-bar]");
-        if (bar === null) return false;
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        const word = range.getBoundingClientRect();
-        const bounds = [el, bar].map((node) => node.getBoundingClientRect());
-        return (
-          word.width > 0 &&
-          word.height > 0 &&
-          word.left >= 0 &&
-          word.right <= window.innerWidth &&
-          word.top >= 0 &&
-          word.bottom <= window.innerHeight &&
-          bounds.every(
-            (box) =>
-              word.left >= box.left - 1 &&
-              word.right <= box.right + 1 &&
-              word.top >= box.top - 1 &&
-              word.bottom <= box.bottom + 1,
-          ) &&
-          [word.left + 1, (word.left + word.right) / 2, word.right - 1].every(
-            (x) =>
-              el.contains(
-                document.elementFromPoint(x, (word.top + word.bottom) / 2),
-              ),
-          )
-        );
-      }),
-      "the whole Backlog word fits and is not clipped or covered",
-    ).toBe(true);
+      await header
+        .locator("[data-card-head-bar]")
+        .evaluate((bar) => bar.getBoundingClientRect().height),
+      "one bar",
+    ).toBeLessThanOrEqual(56);
     // The title remains the next keyboard stop after Back and still opens.
     await back.press("Tab");
     await expect(toggle).toBeFocused();
@@ -579,7 +558,7 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
     await page.keyboard.press("Enter");
     await expect(detail).toHaveAttribute("data-card-head", "hidden");
 
-    await resize(480);
+    await resize(360);
     await fullState();
     expect((await headerShape()).colour).toBe(wideHeader.colour);
     await shot(page, info, "state-row-3-wide-again");

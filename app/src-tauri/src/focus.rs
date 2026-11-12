@@ -264,7 +264,7 @@ pub fn read_back_line(identifier: &str, read: &ReadBack) -> String {
 pub enum ReleaseError {
     /// The runtime could not be told.
     Runtime(tauri::Error),
-    /// The native call could not be made, or AppKit returned NO.
+    /// The native call could not be made, or its readback did not match.
     Native(String),
     /// AppKit could not be read, or read back something other than a regular
     /// app with a main menu.
@@ -304,8 +304,7 @@ impl<R: tauri::Runtime> Activation for tauri::App<R> {
     fn policy_now(&self, policy: Policy) -> Result<(), ReleaseError> {
         #[cfg(target_os = "macos")]
         {
-            // Tao's runtime setter only calls this native setter and discards
-            // its BOOL. One call here keeps rejection distinct from readback.
+            // One native call preserves its BOOL while readback proves the policy.
             appkit_policy_now(policy, "release-in-setup")
         }
         #[cfg(not(target_os = "macos"))]
@@ -355,8 +354,8 @@ fn appkit_read_back() -> Result<ReadBack, String> {
     }
 }
 
-/// AppKit's BOOL distinguishes a rejected request from an accepted request
-/// whose state is wrong later. A second setter call would hide that distinction.
+/// Readback proves the requested policy. Keep the setter result for diagnosis;
+/// do not repeat the setter or bring the app forward.
 #[cfg(target_os = "macos")]
 fn appkit_policy_now(policy: Policy, position: &str) -> Result<(), ReleaseError> {
     use objc2::runtime::{AnyClass, AnyObject, Bool};
@@ -391,11 +390,11 @@ fn appkit_policy_now(policy: Policy, position: &str) -> Result<(), ReleaseError>
         let accepted: Bool = msg_send![app, setActivationPolicy: value];
         (accepted.as_bool(), running.as_bool())
     };
+    let read = appkit_read_back();
     eprintln!(
-        "focus: native-policy position={position} requested={policy:?} accepted={accepted} main_thread={main_thread} is_running={running} immediate={:?}",
-        appkit_read_back()
+        "focus: native-policy position={position} requested={policy:?} accepted={accepted} main_thread={main_thread} is_running={running} immediate={read:?}"
     );
-    native_policy_result(policy, position, accepted)
+    native_policy_result(policy, position, accepted, read)
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -403,14 +402,30 @@ fn native_policy_result(
     policy: Policy,
     position: &str,
     accepted: bool,
+    read: Result<ReadBack, String>,
 ) -> Result<(), ReleaseError> {
-    if accepted {
-        Ok(())
-    } else {
-        Err(ReleaseError::Native(format!(
-            "focus: {position}: AppKit refused the activation policy {policy:?} (setActivationPolicy returned NO)"
-        )))
+    let read = read.map_err(|why| {
+        ReleaseError::Native(format!(
+            "focus: {position}: activation policy readback failed: {why}"
+        ))
+    })?;
+    let expected = match policy {
+        Policy::Regular => 0,
+        Policy::Prohibited => 2,
+    };
+    if read.policy != expected {
+        return Err(ReleaseError::Native(format!(
+            "focus: {position}: requested {policy:?} ({expected}), read back {}; setActivationPolicy accepted={accepted}",
+            read.policy
+        )));
     }
+    if !accepted {
+        log::warn!(
+            "focus: {position}: setActivationPolicy returned NO for requested {policy:?} ({expected}); readback {} matches",
+            read.policy
+        );
+    }
+    Ok(())
 }
 
 /// A later lifecycle read distinguishes an immediate success from an overwrite.
@@ -578,6 +593,7 @@ mod tests {
                 policy,
                 "release-in-setup",
                 self.native_accepted.unwrap_or(true),
+                self.read_back(),
             )
         }
         fn read_back(&self) -> Result<ReadBack, String> {
@@ -788,18 +804,27 @@ mod tests {
     }
 
     #[test]
-    fn native_rejection_is_not_hidden_by_a_regular_readback() {
+    fn native_rejection_with_a_matching_readback_succeeds() {
         let app = Held {
             native_accepted: Some(false),
             read: Some(Ok(REGULAR_WITH_MENU)),
             ..Held::default()
         };
-        let error = release_after_launch(&app, LANE).expect_err("AppKit returned NO");
-        assert!(matches!(&error, ReleaseError::Native(_)));
-        assert!(error
-            .to_string()
-            .contains("setActivationPolicy returned NO"));
+        release_after_launch(&app, LANE).expect("the requested policy is in effect");
         assert_eq!(app.calls.into_inner(), [("now", Policy::Regular)]);
+    }
+
+    #[test]
+    fn native_rejection_with_a_mismatched_readback_fails() {
+        let app = Held {
+            native_accepted: Some(false),
+            read: Some(Ok(ReadBack {
+                policy: 2,
+                menu_items: Some(6),
+            })),
+            ..Held::default()
+        };
+        assert!(release_after_launch(&app, LANE).is_err());
     }
 
     #[test]
@@ -814,7 +839,7 @@ mod tests {
         };
         assert!(matches!(
             release_after_launch(&app, LANE),
-            Err(ReleaseError::NotRegular(_))
+            Err(ReleaseError::Native(_))
         ));
     }
 
@@ -853,17 +878,17 @@ mod tests {
             ),
             ("unreadable", Err("no AppKit".to_owned())),
         ] {
+            let policy_matches = read.as_ref().is_ok_and(|read| read.policy == 0);
             let app = Held {
                 read: Some(read),
                 ..Held::default()
             };
-            assert!(
-                matches!(
-                    release_after_launch(&app, LANE),
-                    Err(ReleaseError::NotRegular(_))
-                ),
-                "{name}"
-            );
+            let error = release_after_launch(&app, LANE).expect_err(name);
+            if policy_matches {
+                assert!(matches!(error, ReleaseError::NotRegular(_)), "{name}");
+            } else {
+                assert!(matches!(error, ReleaseError::Native(_)), "{name}");
+            }
         }
     }
 

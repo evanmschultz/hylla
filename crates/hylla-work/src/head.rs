@@ -26,18 +26,48 @@ type QuestionWordResult = Result<(Option<String>, String), Arc<WorkError>>;
 ///
 /// Rows are decoded when asked for, so a malformed row fails only the reader
 /// that reaches it, as it would on a read of that node alone.
+///
+/// The row and edge maps are shared between clones and copied only when a
+/// clone is moved forward, so handing a held board to each reader costs no
+/// copy of the board.
 #[derive(Clone)]
 pub struct WorkHead {
     at: Snapshot,
     scope: Scope,
-    rows: HashMap<NodeId, Arc<Node>>,
-    from: HashMap<NodeId, Vec<Arc<Edge>>>,
-    into: HashMap<NodeId, Vec<Arc<Edge>>>,
+    rows: Arc<HashMap<NodeId, Arc<Node>>>,
+    from: Arc<HashMap<NodeId, Vec<Arc<Edge>>>>,
+    into: Arc<HashMap<NodeId, Vec<Arc<Edge>>>>,
     decode_calls: Arc<std::sync::atomic::AtomicU64>,
-    decoded: HashMap<NodeId, Arc<std::sync::OnceLock<WorkNode>>>,
+    decoded: Arc<HashMap<NodeId, Arc<std::sync::OnceLock<WorkNode>>>>,
     storage: Arc<dyn hylla_storage::Storage>,
     question_words: HashMap<(NodeId, NodeId), QuestionWordResult>,
     delivery_candidates: Option<std::collections::HashSet<NodeId>>,
+}
+
+/// What writes changed between a view's pin and the pin it moves to.
+struct Delta {
+    /// Rows opened, earliest first, including any closed again by then.
+    opened_nodes: Vec<Node>,
+    closed_nodes: Vec<Node>,
+    opened_edges: Vec<Edge>,
+    closed_edges: Vec<Edge>,
+}
+
+impl Delta {
+    /// Every node a row or edge here names.
+    fn touched_ids(&self) -> std::collections::HashSet<NodeId> {
+        self.opened_nodes
+            .iter()
+            .chain(&self.closed_nodes)
+            .map(|row| row.core.id.clone())
+            .chain(
+                self.opened_edges
+                    .iter()
+                    .chain(&self.closed_edges)
+                    .flat_map(|edge| [edge.from.clone(), edge.to.clone()]),
+            )
+            .collect()
+    }
 }
 
 enum QuestionWords {
@@ -51,6 +81,19 @@ impl WorkHead {
     /// # Errors
     /// Storage failure. The view stays unchanged if any read fails.
     pub async fn refresh(&mut self, work: &WorkGraph, at: Snapshot) -> Result<usize, WorkError> {
+        self.refresh_seeing(work, at, |_, _| {}).await
+    }
+
+    /// As [`refresh`](Self::refresh), and shows `seen` the view as it stood
+    /// and every row and edge opened or closed since, before the view moves:
+    /// a node made and changed between two refreshes is there with its first
+    /// version, and a node deleted still has the edges that placed it.
+    async fn refresh_seeing(
+        &mut self,
+        work: &WorkGraph,
+        at: Snapshot,
+        seen: impl FnOnce(&Self, &Delta),
+    ) -> Result<usize, WorkError> {
         let since = self.at;
         if at <= since {
             return Ok(0);
@@ -96,31 +139,53 @@ impl WorkHead {
             .await?;
         let read =
             opened_nodes.len() + closed_nodes.len() + opened_edges.len() + closed_edges.len();
-        for row in closed_nodes
-            .into_iter()
-            .filter(|row| row.version.version_end.is_some_and(|end| end <= at))
-        {
-            if self
-                .rows
+        // Rows a write landing during the reads opened or closed past `at`
+        // belong to the next move, not this one.
+        opened_nodes.retain(|row| row.version.version_start <= at);
+        opened_nodes.sort_by_key(|row| row.version.version_start);
+        let delta = Delta {
+            opened_nodes,
+            closed_nodes: closed_nodes
+                .into_iter()
+                .filter(|row| row.version.version_end.is_some_and(|end| end <= at))
+                .collect(),
+            opened_edges: opened_edges
+                .into_iter()
+                .filter(|edge| edge.version.version_start <= at)
+                .collect(),
+            closed_edges: closed_edges
+                .into_iter()
+                .filter(|edge| edge.version.version_end.is_some_and(|end| end <= at))
+                .collect(),
+        };
+        seen(self, &delta);
+        let Delta {
+            opened_nodes,
+            closed_nodes,
+            opened_edges,
+            closed_edges,
+        } = delta;
+        let rows = Arc::make_mut(&mut self.rows);
+        let decoded = Arc::make_mut(&mut self.decoded);
+        for row in closed_nodes {
+            if rows
                 .get(&row.core.id)
                 .is_some_and(|held| held.version.version_start == row.version.version_start)
             {
-                self.rows.remove(&row.core.id);
-                self.decoded.remove(&row.core.id);
+                rows.remove(&row.core.id);
+                decoded.remove(&row.core.id);
             }
         }
-        opened_nodes.sort_by_key(|row| row.version.version_start);
-        for row in opened_nodes.into_iter().filter(|row| {
-            row.version.version_start <= at && row.version.version_end.is_none_or(|end| end > at)
-        }) {
-            self.decoded
-                .insert(row.core.id.clone(), Arc::new(std::sync::OnceLock::new()));
-            self.rows.insert(row.core.id.clone(), Arc::new(row));
-        }
-        for edge in closed_edges
+        for row in opened_nodes
             .into_iter()
-            .filter(|edge| edge.version.version_end.is_some_and(|end| end <= at))
+            .filter(|row| row.version.version_end.is_none_or(|end| end > at))
         {
+            decoded.insert(row.core.id.clone(), Arc::new(std::sync::OnceLock::new()));
+            rows.insert(row.core.id.clone(), Arc::new(row));
+        }
+        let from = Arc::make_mut(&mut self.from);
+        let into = Arc::make_mut(&mut self.into);
+        for edge in closed_edges {
             let same = |held: &Edge| {
                 held.from == edge.from
                     && held.to == edge.to
@@ -130,22 +195,22 @@ impl WorkHead {
                     && held.span == edge.span
                     && held.version.version_start == edge.version.version_start
             };
-            if let Some(edges) = self.from.get_mut(&edge.from) {
+            if let Some(edges) = from.get_mut(&edge.from) {
                 edges.retain(|held| !same(held));
             }
-            if let Some(edges) = self.into.get_mut(&edge.to) {
+            if let Some(edges) = into.get_mut(&edge.to) {
                 edges.retain(|held| !same(held));
             }
         }
-        for edge in opened_edges.into_iter().filter(|edge| {
-            edge.version.version_start <= at && edge.version.version_end.is_none_or(|end| end > at)
-        }) {
+        for edge in opened_edges
+            .into_iter()
+            .filter(|edge| edge.version.version_end.is_none_or(|end| end > at))
+        {
             let edge = Arc::new(edge);
-            self.into
-                .entry(edge.to.clone())
+            into.entry(edge.to.clone())
                 .or_default()
                 .push(Arc::clone(&edge));
-            self.from.entry(edge.from.clone()).or_default().push(edge);
+            from.entry(edge.from.clone()).or_default().push(edge);
         }
         self.question_words.clear();
         self.at = at;
@@ -678,15 +743,15 @@ impl WorkHead {
     /// A missing or malformed row, or an edge of a kind the graph does not
     /// write.
     pub fn column_of(&self, id: &NodeId) -> Result<Option<String>, WorkError> {
-        let card = self.node(id)?;
+        let card = self.node_ref(id)?;
         if card.column.is_some() {
-            return Ok(card.column);
+            return Ok(card.column.clone());
         }
         let step = self
             .edges_from(id)?
             .iter()
             .any(|e| e.kind == WorkEdgeKind::StepOf);
-        Ok(step.then_some(card.body))
+        Ok(step.then(|| card.body.clone()))
     }
 
     /// The latest write to card `id` or to its thread: an edit, a move, a
@@ -785,40 +850,78 @@ impl WorkHead {
     ) -> Result<BoardOrder, WorkError> {
         let mut facts = Vec::new();
         for id in self.ids_of(WorkNodeKind::Card) {
-            let Some(column) = self.column_of(&id)? else {
-                continue;
-            };
-            let read = self.version(&id)?;
-            let first = if read.node.archived {
-                read.window.version_start
-            } else {
-                created
-                    .get(&id)
-                    .ok_or_else(|| WorkError::Corrupt {
-                        id: id.clone(),
-                        reason: "card at HEAD has no first version".to_owned(),
-                    })?
-                    .window
-                    .version_start
-            };
-            let active = if read.node.archived {
-                first
-            } else {
-                self.active_at(&id, first)?
-            };
-            facts.push(hylla_storage::WorkCardFacts {
-                key: self.key(&id)?.to_owned(),
-                id,
-                column: Some(column),
-                step_column: None,
-                archived: read.node.archived,
-                pinned: read.node.pinned,
-                current_start: read.window.version_start,
-                first_start: first,
-                thread_latest: active,
-            });
+            if let Some(fact) = self.card_fact(&id, created)? {
+                facts.push(fact);
+            }
         }
         self.board_order_from_facts(&facts)
+    }
+
+    /// What ordering needs of card `id`: `None` for a card on no column.
+    fn card_fact(
+        &self,
+        id: &NodeId,
+        created: &BTreeMap<NodeId, WorkNodeVersion>,
+    ) -> Result<Option<hylla_storage::WorkCardFacts>, WorkError> {
+        let Some(column) = self.column_of(id)? else {
+            return Ok(None);
+        };
+        let node = self.node_ref(id)?;
+        let start = self.row(id)?.version.version_start;
+        let first = if node.archived {
+            start
+        } else {
+            created
+                .get(id)
+                .ok_or_else(|| WorkError::Corrupt {
+                    id: id.clone(),
+                    reason: "card at HEAD has no first version".to_owned(),
+                })?
+                .window
+                .version_start
+        };
+        let active = if node.archived {
+            first
+        } else {
+            self.active_at(id, first)?
+        };
+        Ok(Some(hylla_storage::WorkCardFacts {
+            key: self.key(id)?.to_owned(),
+            archived: node.archived,
+            pinned: node.pinned,
+            id: id.clone(),
+            column: Some(column),
+            step_column: None,
+            current_start: start,
+            first_start: first,
+            thread_latest: active,
+        }))
+    }
+
+    /// The card whose board entry shows node `id`: the card itself, the card
+    /// a thread entry is on, or the card of what a file or receipt hangs on.
+    /// `None` for a node this view places on no card.
+    fn shown_on(&self, id: &NodeId) -> Option<NodeId> {
+        let mut at = id.clone();
+        // A receipt on an answer to a question on a card is the longest
+        // path a board shows; a cycle the store never writes ends here too.
+        for _ in 0..8 {
+            let through = match WorkNodeKind::of_id(&at)? {
+                WorkNodeKind::Card => return Some(at),
+                WorkNodeKind::Answer => WorkEdgeKind::Answers,
+                WorkNodeKind::Attachment => WorkEdgeKind::AttachedTo,
+                WorkNodeKind::Receipt => WorkEdgeKind::ReceiptOf,
+                _ => WorkEdgeKind::On,
+            };
+            at = self
+                .from
+                .get(&at)?
+                .iter()
+                .find(|edge| edge.relation_kind.as_deref() == Some(through.as_str()))?
+                .to
+                .clone();
+        }
+        None
     }
 
     /// Orders compact card facts with the manual order rows held at this pin.
@@ -828,6 +931,13 @@ impl WorkHead {
     pub fn board_order_from_facts(
         &self,
         facts: &[hylla_storage::WorkCardFacts],
+    ) -> Result<BoardOrder, WorkError> {
+        self.order_of(facts)
+    }
+
+    fn order_of<'a>(
+        &self,
+        facts: impl IntoIterator<Item = &'a hylla_storage::WorkCardFacts>,
     ) -> Result<BoardOrder, WorkError> {
         let mut lists: HashMap<String, (Vec<NodeId>, Snapshot)> = HashMap::new();
         for id in self.ids_of(WorkNodeKind::Order) {
@@ -861,8 +971,9 @@ impl WorkHead {
                 .map_or((&[][..], None), |(list, at)| (list.as_slice(), Some(*at)));
             // A placed card keeps its place only until its next activity: the
             // write that placed it is its latest until something else lands.
+            let listed: std::collections::HashSet<&NodeId> = list.iter().collect();
             let kept = |id: &NodeId, active: Snapshot| {
-                list.contains(id) && placed_at.is_some_and(|at| active <= at)
+                listed.contains(id) && placed_at.is_some_and(|at| active <= at)
             };
             let mut pinned: Vec<&(NodeId, bool, Snapshot)> =
                 cards.iter().filter(|(_, pin, _)| *pin).collect();
@@ -872,10 +983,13 @@ impl WorkHead {
                 .filter(|(id, pin, active)| !*pin && !kept(id, *active))
                 .collect();
             arrived.sort_by(latest_first);
+            let by_id: HashMap<&NodeId, &(NodeId, bool, Snapshot)> =
+                cards.iter().map(|card| (&card.0, card)).collect();
             let placed = list.iter().filter_map(|id| {
-                cards
-                    .iter()
-                    .find(|(card, pin, active)| card == id && !*pin && kept(card, *active))
+                by_id
+                    .get(id)
+                    .copied()
+                    .filter(|(card, pin, active)| !*pin && kept(card, *active))
             });
             let order = pinned
                 .into_iter()
@@ -890,6 +1004,124 @@ impl WorkHead {
             columns,
             archived: archived.into_iter().map(|(_, id)| id).collect(),
         })
+    }
+}
+
+/// The whole board at one write, with what ordering it needs beyond that
+/// write: when each card was made. Cheap to clone; a clone shares its rows.
+///
+/// What every card's entry and place derive from is kept with it and moved
+/// forward for the cards a write reached, so a reader pays for those cards
+/// and not for the whole board.
+#[derive(Clone)]
+pub struct BoardHead {
+    /// Every node and edge open at the write.
+    pub head: WorkHead,
+    /// The first version of every card made at or before the write, closed
+    /// or open, by id, as [`WorkGraph::first_versions`] reads it.
+    pub created: Arc<BTreeMap<NodeId, WorkNodeVersion>>,
+    /// Every open card, in id order, with [`WorkHead::card_touched`].
+    touched: Arc<BTreeMap<NodeId, Snapshot>>,
+    /// What ordering needs of every card on a column.
+    facts: Arc<BTreeMap<NodeId, hylla_storage::WorkCardFacts>>,
+    /// [`WorkHead::board_order`] at the write.
+    order: Arc<BoardOrder>,
+}
+
+impl BoardHead {
+    fn build(
+        head: WorkHead,
+        created: BTreeMap<NodeId, WorkNodeVersion>,
+    ) -> Result<Self, WorkError> {
+        let mut board = Self {
+            head,
+            created: Arc::new(created),
+            touched: Arc::default(),
+            facts: Arc::default(),
+            order: Arc::default(),
+        };
+        let cards = board.head.ids_of(WorkNodeKind::Card);
+        board.restate(cards)?;
+        Ok(board)
+    }
+
+    /// Every open card with what it last touched, in id order: the cards
+    /// [`WorkHead::ids_of`] lists, with [`WorkHead::card_touched`] of each.
+    #[must_use]
+    pub fn touched(&self) -> &Arc<BTreeMap<NodeId, Snapshot>> {
+        &self.touched
+    }
+
+    /// "Your order" at the write, as [`WorkHead::board_order`] gives it.
+    #[must_use]
+    pub fn order(&self) -> &Arc<BoardOrder> {
+        &self.order
+    }
+
+    /// Restates `cards` from the view as it is now, then orders the board.
+    fn restate(&mut self, cards: impl IntoIterator<Item = NodeId>) -> Result<(), WorkError> {
+        let touched = Arc::make_mut(&mut self.touched);
+        let facts = Arc::make_mut(&mut self.facts);
+        for card in cards {
+            let open = self
+                .head
+                .rows
+                .get(&card)
+                .is_some_and(|row| row.core.kind.as_str() == WorkNodeKind::Card.as_str());
+            if !open {
+                touched.remove(&card);
+                facts.remove(&card);
+                continue;
+            }
+            touched.insert(card.clone(), self.head.card_touched(&card)?);
+            match self.head.card_fact(&card, &self.created)? {
+                Some(fact) => facts.insert(card, fact),
+                None => facts.remove(&card),
+            };
+        }
+        self.order = Arc::new(self.head.order_of(self.facts.values())?);
+        Ok(())
+    }
+
+    /// Moves the board forward to `at`. A card first seen in rows opened
+    /// since takes the earliest of them as its first version, even one a
+    /// later write in the same stretch closed. Every card a changed row or
+    /// edge sits on, before the move or after it, is restated.
+    async fn refresh(&mut self, work: &WorkGraph, at: Snapshot) -> Result<(), WorkError> {
+        let mut first: BTreeMap<NodeId, Node> = BTreeMap::new();
+        let mut changed = std::collections::HashSet::new();
+        let mut reached = BTreeSet::new();
+        let created = &self.created;
+        self.head
+            .refresh_seeing(work, at, |before, delta| {
+                for row in &delta.opened_nodes {
+                    if row.core.kind.as_str() == WorkNodeKind::Card.as_str()
+                        && !created.contains_key(&row.core.id)
+                        && !first.contains_key(&row.core.id)
+                    {
+                        // Opened rows come earliest first.
+                        first.insert(row.core.id.clone(), row.clone());
+                    }
+                }
+                changed = delta.touched_ids();
+                reached.extend(changed.iter().filter_map(|id| before.shown_on(id)));
+            })
+            .await?;
+        if !first.is_empty() {
+            let mut made = Vec::with_capacity(first.len());
+            for (id, row) in first {
+                made.push((
+                    id,
+                    WorkNodeVersion {
+                        node: decode(&row)?,
+                        window: row.version,
+                    },
+                ));
+            }
+            Arc::make_mut(&mut self.created).extend(made);
+        }
+        reached.extend(changed.iter().filter_map(|id| self.head.shown_on(id)));
+        self.restate(reached)
     }
 }
 
@@ -1009,6 +1241,83 @@ impl WorkGraph {
     /// Storage failure.
     pub async fn head(&self) -> Result<WorkHead, WorkError> {
         self.head_at(self.high_water().await?).await
+    }
+
+    /// The whole board at the latest write, as [`head`](Self::head) reads it,
+    /// with every card's first version. This graph holds the last one it
+    /// built and moves it forward by reading only the rows written or closed
+    /// since, so a reader checking the board often pays for what changed,
+    /// never for the whole graph or every card's history again.
+    ///
+    /// # Errors
+    /// Storage failure, or a malformed card row. A failure drops the held
+    /// board, so the next call reads it whole again.
+    pub async fn board_head(&self) -> Result<BoardHead, WorkError> {
+        let mut held = self.board.lock().await;
+        let result = self.board_head_held(&mut held).await;
+        if result.is_err() {
+            *held = None;
+        }
+        result
+    }
+
+    async fn board_head_held(&self, held: &mut Option<BoardHead>) -> Result<BoardHead, WorkError> {
+        let at = self.high_water().await?;
+        if let Some(board) = held.as_mut() {
+            if at == board.head.at {
+                return Ok(board.clone());
+            }
+            // A mark below the one held means `work.db` is not the file this
+            // board was read from: it was put back from an older copy.
+            if at > board.head.at && self.same_store(board).await? {
+                board.refresh(self, at).await?;
+                return Ok(board.clone());
+            }
+        }
+        let head = self.head_at(at).await?;
+        let created = self
+            .first_versions(WorkNodeKind::Card)
+            .await?
+            .into_iter()
+            .filter(|(_, first)| first.window.version_start <= at)
+            .collect();
+        let board = BoardHead::build(head, created)?;
+        *held = Some(board.clone());
+        Ok(board)
+    }
+
+    /// Whether the earliest card the held board knows still reads, at its
+    /// first write, as the very version the board holds: each version is
+    /// minted its own uuid, so another store never matches. A `work.db`
+    /// swapped for another store under a running app fails it whatever its
+    /// mark, and the board is read again whole. One row read.
+    ///
+    /// Not covered: the same store put back from an older copy that has
+    /// since been written past the held mark keeps that row, and the board
+    /// then misses what the copy lost. Card
+    /// board-view-swapped-work-db-2026-11-11.
+    async fn same_store(&self, board: &BoardHead) -> Result<bool, WorkError> {
+        let Some(first) = board.created.values().min_by_key(|first| {
+            (
+                first.window.version_start,
+                first.node.id.as_str().to_owned(),
+            )
+        }) else {
+            return Ok(true);
+        };
+        let rows: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(
+                &self.scope,
+                std::slice::from_ref(&first.node.id),
+                first.window.version_start,
+            )
+            .try_collect()
+            .await?;
+        match rows.first() {
+            Some(row) => Ok(decode(row)?.uuid == first.node.uuid),
+            None => Ok(false),
+        }
     }
 
     /// Facts of the cards with these ids at the caller's pin, in id order; an id
@@ -1197,15 +1506,17 @@ impl WorkGraph {
         WorkHead {
             at,
             scope: self.scope.clone(),
-            rows: nodes
-                .into_iter()
-                .map(|row| (row.core.id.clone(), Arc::new(row)))
-                .collect(),
-            from: HashMap::new(),
-            into: HashMap::new(),
+            rows: Arc::new(
+                nodes
+                    .into_iter()
+                    .map(|row| (row.core.id.clone(), Arc::new(row)))
+                    .collect(),
+            ),
+            from: Arc::default(),
+            into: Arc::default(),
             storage: Arc::clone(&self.storage),
             question_words: HashMap::new(),
-            decoded,
+            decoded: Arc::new(decoded),
             delivery_candidates: None,
             decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
@@ -2133,10 +2444,10 @@ impl WorkGraph {
         Ok(WorkHead {
             at,
             scope: self.scope.clone(),
-            rows,
-            from,
-            into,
-            decoded,
+            rows: Arc::new(rows),
+            from: Arc::new(from),
+            into: Arc::new(into),
+            decoded: Arc::new(decoded),
             decode_calls: support_decodes,
             delivery_candidates,
             storage: Arc::clone(&self.storage),
@@ -2237,10 +2548,10 @@ impl WorkGraph {
         WorkHead {
             at,
             scope: self.scope.clone(),
-            rows,
-            from,
-            into,
-            decoded,
+            rows: Arc::new(rows),
+            from: Arc::new(from),
+            into: Arc::new(into),
+            decoded: Arc::new(decoded),
             delivery_candidates: None,
             decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             storage: Arc::clone(&self.storage),
@@ -2288,15 +2599,17 @@ impl WorkGraph {
         let head = WorkHead {
             at,
             scope: self.scope.clone(),
-            rows: nodes
-                .into_iter()
-                .map(|row| (row.core.id.clone(), Arc::new(row)))
-                .collect(),
-            from,
-            into,
+            rows: Arc::new(
+                nodes
+                    .into_iter()
+                    .map(|row| (row.core.id.clone(), Arc::new(row)))
+                    .collect(),
+            ),
+            from: Arc::new(from),
+            into: Arc::new(into),
             delivery_candidates: None,
             decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            decoded,
+            decoded: Arc::new(decoded),
             storage: Arc::clone(&self.storage),
             question_words: HashMap::new(),
         };

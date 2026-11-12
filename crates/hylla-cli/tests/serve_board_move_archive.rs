@@ -14,13 +14,14 @@ mod settings_approval;
 mod settings_rows;
 
 const ORCH: &str = "orchestrator";
-const BOARD_STATE_WRITES: [&str; 9] = [
+const BOARD_STATE_WRITES: [&str; 10] = [
     "hylla_card_move",
     "hylla_card_archive",
     "hylla_card_unarchive",
     "hylla_card_delete",
     "hylla_card_pin",
     "hylla_card_edit",
+    "hylla_card_patch",
     "hylla_card_style",
     "hylla_card_reparent",
     "hylla_board_column_change",

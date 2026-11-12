@@ -98,6 +98,57 @@ pub struct RouterState {
     /// Where each live session holds its name, or `None` when the host
     /// declares no data root: taking a session off the board then refuses.
     board_sessions: Option<Arc<std::path::PathBuf>>,
+    /// The recovery store the page keeps unsent words in, or `None` when the
+    /// host declares no data root: its routes then refuse.
+    recovery: Option<Arc<hylla_recovery::Store>>,
+    /// One recovery store per session a test browser names, or `None` when
+    /// the host keeps none: a request naming a session then refuses.
+    recovery_sessions: Option<Arc<RecoverySessions>>,
+}
+
+/// The refusal of a host with no recovery store.
+const NO_RECOVERY: &str =
+    "this host declares no data root, so it keeps no unsent words on this device";
+
+/// The refusal of a host that keeps no store per session.
+const NO_RECOVERY_SESSIONS: &str = "this host keeps no recovery store per session, so a request naming one is refused rather than given the shared store";
+
+/// One recovery store per named session, each in its own folder under `dir`,
+/// opened when first asked for. Browsers that run at once each name their own
+/// session, so no two of them ever read or overwrite each other's boxes. Every
+/// session opened stays open for the host's life: each is one folder handle.
+struct RecoverySessions {
+    dir: std::path::PathBuf,
+    open: std::sync::Mutex<std::collections::HashMap<String, Arc<hylla_recovery::Store>>>,
+}
+
+impl RecoverySessions {
+    fn store(
+        &self,
+        session: &str,
+    ) -> Result<Arc<hylla_recovery::Store>, hylla_recovery::StoreError> {
+        let mut open = self
+            .open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(store) = open.get(session) {
+            return Ok(store.clone());
+        }
+        let store = Arc::new(hylla_recovery::Store::open(
+            self.dir.join(session),
+            hylla_recovery::unprotected,
+        )?);
+        open.insert(session.to_owned(), store.clone());
+        Ok(store)
+    }
+}
+
+/// A session name is a folder name: short, and nothing that could name a path.
+fn valid_session(session: &str) -> bool {
+    (1..=64).contains(&session.len())
+        && session
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 /// Who serves `POST /card_answer` on this host.
@@ -170,7 +221,29 @@ impl RouterState {
             board_person: None,
             board_cascade: None,
             board_sessions: None,
+            recovery: None,
+            recovery_sessions: None,
         })
+    }
+
+    /// Keeps the page's unsent words in `store` (`/recovery*`). Without it
+    /// those routes answer 501.
+    #[must_use]
+    pub fn with_recovery(mut self, store: hylla_recovery::Store) -> Self {
+        self.recovery = Some(Arc::new(store));
+        self
+    }
+
+    /// Gives a request naming `?session=<name>` on `/recovery*` its own store
+    /// in `<dir>/<name>`, so test browsers running at once never share boxes.
+    /// Without it such a request answers 501.
+    #[must_use]
+    pub fn with_recovery_sessions(mut self, dir: std::path::PathBuf) -> Self {
+        self.recovery_sessions = Some(Arc::new(RecoverySessions {
+            dir,
+            open: std::sync::Mutex::default(),
+        }));
+        self
     }
 
     /// Takes a session off the board only after checking, in `dir`, that it
@@ -378,6 +451,9 @@ pub fn router(state: RouterState) -> Router {
         .route("/board_archived_lane", post(board_archived_lane_route))
         .route("/board_sub_cards", post(board_sub_cards_route))
         .route("/board_session_remove", post(board_session_remove_route))
+        .route("/recovery", get(recovery_load))
+        .route("/recovery_write", post(recovery_write))
+        .route("/recovery_delete", post(recovery_delete))
         .route("/board_sessions", get(board_sessions_get))
         .route("/board_sessions_set", post(board_sessions_set))
         .route("/board_tag", post(board_tag_route))
@@ -3270,6 +3346,121 @@ async fn ui_layout_get(
     Ok(Json(state.settings.workbench().await?))
 }
 
+/// `?session=<name>` on a `/recovery*` route: which session's store it uses.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecoverySessionQuery {
+    session: Option<String>,
+}
+
+/// Which recovery store a request reaches.
+enum RecoveryScope {
+    Shared(Arc<hylla_recovery::Store>),
+    Session(Arc<RecoverySessions>, String),
+}
+
+impl RecoveryScope {
+    /// The store; a session's own is opened here, on the disk's thread.
+    fn open(&self) -> Result<Arc<hylla_recovery::Store>, hylla_recovery::StoreError> {
+        match self {
+            Self::Shared(store) => Ok(store.clone()),
+            Self::Session(sessions, name) => sessions.store(name),
+        }
+    }
+}
+
+/// The store a request reaches, or the refusal: 501 for a host without one,
+/// 400 for a session name that is not a plain folder name.
+fn recovery_store(
+    state: &RouterState,
+    q: RecoverySessionQuery,
+) -> Result<RecoveryScope, SettingsHttpError> {
+    let Some(session) = q.session else {
+        return state
+            .recovery
+            .clone()
+            .map(RecoveryScope::Shared)
+            .ok_or_else(|| SettingsHttpError::NotHosted(NO_RECOVERY.to_owned()));
+    };
+    if !valid_session(&session) {
+        return Err(SettingsHttpError::Bad(format!(
+            "a recovery session is 1 to 64 letters, digits or dashes; got {session:?}"
+        )));
+    }
+    let sessions = state
+        .recovery_sessions
+        .clone()
+        .ok_or_else(|| SettingsHttpError::NotHosted(NO_RECOVERY_SESSIONS.to_owned()))?;
+    Ok(RecoveryScope::Session(sessions, session))
+}
+
+/// Runs one store call off the async threads: it waits on the disk.
+async fn on_disk<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, hylla_recovery::StoreError> + Send + 'static,
+) -> Result<T, SettingsHttpError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| {
+            SettingsHttpError::Internal(format!("the recovery store's thread ended: {e}"))
+        })?
+        .map_err(|e| SettingsHttpError::Internal(e.to_string()))
+}
+
+/// `GET /recovery`: every kept box, and the asking page's epoch.
+async fn recovery_load(
+    State(state): State<RouterState>,
+    Query(q): Query<RecoverySessionQuery>,
+) -> Result<Json<hylla_recovery::Loaded>, SettingsHttpError> {
+    let scope = recovery_store(&state, q)?;
+    Ok(Json(on_disk(move || scope.open()?.load()).await?))
+}
+
+/// `POST /recovery_write`: keeps one box whole; answered once it is on disk.
+async fn recovery_write(
+    State(state): State<RouterState>,
+    Query(q): Query<RecoverySessionQuery>,
+    WireJson(body): WireJson<RecoveryWrite>,
+) -> Result<Json<hylla_recovery::WriteAnswer>, SettingsHttpError> {
+    let scope = recovery_store(&state, q)?;
+    Ok(Json(
+        on_disk(move || {
+            let store = scope.open()?;
+            hylla_recovery::answer_write(&store, &body.record)
+        })
+        .await?,
+    ))
+}
+
+/// `POST /recovery_delete`: removes a box's record if it still holds the
+/// words that were sent.
+async fn recovery_delete(
+    State(state): State<RouterState>,
+    Query(q): Query<RecoverySessionQuery>,
+    WireJson(body): WireJson<RecoveryDelete>,
+) -> Result<Json<hylla_recovery::DeleteAnswer>, SettingsHttpError> {
+    let scope = recovery_store(&state, q)?;
+    Ok(Json(
+        on_disk(move || {
+            let store = scope.open()?;
+            hylla_recovery::answer_delete(&store, &body.key, body.sent)
+        })
+        .await?,
+    ))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecoveryWrite {
+    record: hylla_recovery::Record,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecoveryDelete {
+    key: String,
+    sent: hylla_recovery::Generation,
+}
+
 /// `POST /ui_layout`: saves the layout whole. Invalid = 400 with nothing written.
 async fn ui_layout_set(
     State(state): State<RouterState>,
@@ -4320,6 +4511,184 @@ mod tests {
             Some(4),
             "the row the linker reads"
         );
+    }
+
+    /// The page's unsent words go through the devserver to the same store the
+    /// desktop keeps: a write is kept, a reloaded page's late write is refused
+    /// as stale, a send removes only what it sent, and a host with no data
+    /// root refuses (501) rather than say a box is kept.
+    #[tokio::test]
+    async fn recovery_routes_keep_a_box_and_refuse_a_late_older_write() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let dir = tempfile::tempdir().expect("drafts");
+        let state = RouterState::new(api, settings, empty_work().await)
+            .await
+            .expect("state");
+        let rootless = router(state.clone());
+        let store =
+            hylla_recovery::Store::open(dir.path(), hylla_recovery::unprotected).expect("store");
+        let app = router(state.with_recovery(store));
+        let call = |app: &Router, req: axum::http::Request<Body>| {
+            let app = app.clone();
+            async move {
+                let r = oneshot(app, req).await.expect("infallible");
+                let status = r.status();
+                let bytes = axum::body::to_bytes(r.into_body(), 64 * 1024)
+                    .await
+                    .expect("body");
+                let json: serde_json::Value =
+                    serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+                (status, json)
+            }
+        };
+        let load = || {
+            axum::http::Request::get("/recovery")
+                .body(Body::empty())
+                .expect("req")
+        };
+        let post = |path: &str, json: serde_json::Value| {
+            axum::http::Request::post(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json.to_string()))
+                .expect("req")
+        };
+        let write = |epoch: u64, text: &str| {
+            post(
+                "/recovery_write",
+                serde_json::json!({ "record": {
+                    "key": "comment/c1",
+                    "generation": { "epoch": epoch, "seq": 1 },
+                    "body": { "text": text },
+                }}),
+            )
+        };
+
+        let (status, _) = call(&rootless, load()).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+
+        let (_, first) = call(&app, load()).await;
+        let (_, second) = call(&app, load()).await;
+        let (old, new) = (
+            first["epoch"].as_u64().unwrap(),
+            second["epoch"].as_u64().unwrap(),
+        );
+        assert!(new > old);
+        assert_eq!(call(&app, write(new, "newer")).await.1["kind"], "written");
+        let late = call(&app, write(old, "older")).await.1;
+        assert_eq!(late["kind"], "stale", "{late}");
+
+        let (_, kept) = call(&app, load()).await;
+        assert_eq!(kept["records"][0]["body"]["text"], "newer");
+
+        let sent_old = post(
+            "/recovery_delete",
+            serde_json::json!({ "key": "comment/c1", "sent": { "epoch": old, "seq": 1 } }),
+        );
+        assert_eq!(call(&app, sent_old).await.1["kind"], "newer");
+        let sent = post(
+            "/recovery_delete",
+            serde_json::json!({ "key": "comment/c1", "sent": { "epoch": new, "seq": 1 } }),
+        );
+        assert_eq!(call(&app, sent).await.1["kind"], "removed");
+        assert_eq!(call(&app, load()).await.1["records"], serde_json::json!([]));
+    }
+
+    /// Two test browsers running at once each name a session, and neither
+    /// sees nor overwrites the other's box, nor the shared store's. A host
+    /// with no sessions refuses a named one rather than hand it the shared
+    /// store, and a name that could reach outside its folder is refused.
+    #[tokio::test]
+    async fn recovery_sessions_keep_each_browser_apart() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let dir = tempfile::tempdir().expect("drafts");
+        let shared =
+            hylla_recovery::Store::open(dir.path().join("shared"), hylla_recovery::unprotected)
+                .expect("store");
+        let state = RouterState::new(api, settings, empty_work().await)
+            .await
+            .expect("state")
+            .with_recovery(shared);
+        let unsessioned = router(state.clone());
+        let app = router(state.with_recovery_sessions(dir.path().join("sessions")));
+        let call = |app: &Router, req: axum::http::Request<Body>| {
+            let app = app.clone();
+            async move {
+                let r = oneshot(app, req).await.expect("infallible");
+                let status = r.status();
+                let bytes = axum::body::to_bytes(r.into_body(), 64 * 1024)
+                    .await
+                    .expect("body");
+                let json: serde_json::Value =
+                    serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+                (status, json)
+            }
+        };
+        let load = |query: &str| {
+            axum::http::Request::get(format!("/recovery{query}"))
+                .body(Body::empty())
+                .expect("req")
+        };
+        let write = |query: &str, epoch: u64, text: &str| {
+            axum::http::Request::post(format!("/recovery_write{query}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "record": {
+                        "key": "new-card",
+                        "generation": { "epoch": epoch, "seq": 1 },
+                        "body": { "title": text },
+                    }})
+                    .to_string(),
+                ))
+                .expect("req")
+        };
+
+        let a = call(&app, load("?session=ctx-a")).await.1["epoch"]
+            .as_u64()
+            .unwrap();
+        let b = call(&app, load("?session=ctx-b")).await.1["epoch"]
+            .as_u64()
+            .unwrap();
+        assert_eq!(
+            call(&app, write("?session=ctx-a", a, "from a")).await.1["kind"],
+            "written"
+        );
+        assert_eq!(
+            call(&app, write("?session=ctx-b", b, "from b")).await.1["kind"],
+            "written"
+        );
+
+        let (_, seen_a) = call(&app, load("?session=ctx-a")).await;
+        let (_, seen_b) = call(&app, load("?session=ctx-b")).await;
+        let (_, seen_shared) = call(&app, load("")).await;
+        assert_eq!(
+            seen_a["records"].as_array().map(Vec::len),
+            Some(1),
+            "{seen_a}"
+        );
+        assert_eq!(seen_a["records"][0]["body"]["title"], "from a");
+        assert_eq!(seen_b["records"][0]["body"]["title"], "from b");
+        assert_eq!(seen_shared["records"], serde_json::json!([]));
+
+        let (status, _) = call(&unsessioned, load("?session=ctx-a")).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+        let (status, _) = call(&app, load("?session=..")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = call(&app, load("?session=a%2Fb")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     /// The devserver reads and sets how long a session stays in the picker,
@@ -7134,6 +7503,8 @@ mod tests {
             board_person: None,
             board_cascade: None,
             board_sessions: None,
+            recovery: None,
+            recovery_sessions: None,
         };
         let delete_claude = || {
             harness_delete(
@@ -7224,6 +7595,8 @@ mod tests {
             board_person: None,
             board_cascade: None,
             board_sessions: None,
+            recovery: None,
+            recovery_sessions: None,
         };
         let delete_profile = || {
             harness_delete(

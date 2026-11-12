@@ -629,6 +629,8 @@ pub const READS: &[(&str, &str)] = &[
     ),
     // The desktop crate's tests hold its Rust to the front end's own copies. Nothing depends on
     // the desktop crate, so a compiled-in read selects everything it reaches as well.
+    // The shipped-command lock checks recovery registration in both hosts.
+    ("app/src-tauri/", "mobile/src-tauri/src/lib.rs"),
     ("app/src-tauri/", "app/src/lib/appStore.ts"),
     ("app/src-tauri/", "app/src/app/hooks/useAppCloseGuard.ts"),
     ("app/src-tauri/", "app/src/modules/terminal/lib/reattach.ts"),
@@ -2089,6 +2091,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             problems.join("\n  ")
         );
     }
+    let producer = if shell_out && paths.is_empty() && gate_stamp::clean_tree(root)?.is_ok() {
+        Some(gate_stamp::recipe_producer(root)?)
+    } else {
+        None
+    };
     let pkgs = Packages::load(root)?;
     let resolved_base = match base_arg.as_deref() {
         Some(rev) => {
@@ -2139,6 +2146,9 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         }
     }
     let mut scope = stamp_scope(&pkgs, &p, &resolved_base);
+    if let Some(producer) = producer {
+        scope["recipe_producer"] = producer;
+    }
     // Only the shell plan executes shared binaries from the base tip, not its merge-base.
     let backend_commit = if shell_out {
         let backend_ref = base_arg.as_deref().unwrap_or("origin/main");
@@ -2251,6 +2261,7 @@ pub(crate) fn stamp_scope(pkgs: &Packages, p: &Plan, merge_base: &str) -> serde_
         "arguments": args,
         "environment": config,
         "features": ["workspace:all-features", "tauri:default", "mobile:default", "real-app:wdio,tauri/custom-protocol"],
+        "frontend_static_commands": ci_job::frontend_static_commands(),
         "config": "tracked recipe and tier configuration are bound by the tree id",
     })
 }
@@ -3203,6 +3214,31 @@ GATE_FAILURES=''
             );
         }
         assert!(filter.contains("binary(real_app_board_specs)"));
+    }
+
+    /// The real-app tier runs `#[ignore]`d tests on purpose, so a declared skip in a suite it
+    /// selects stays out only by name in the filter.
+    #[test]
+    fn the_real_app_filter_leaves_out_each_declared_skip() {
+        let recipe = recipe();
+        let filter = recipe
+            .lines()
+            .find_map(|line| line.strip_prefix("GATE_REALAPP_FILTER='"))
+            .and_then(|line| line.strip_suffix('\''))
+            .expect("one declared real-app filter");
+        let board = filter
+            .split(" | ")
+            .find(|term| term.starts_with("binary(real_app_board_specs)"))
+            .expect("the board suite's term");
+        let skipped = "real_app_quit_at_once_keeps_a_burst_of_stored_writes";
+        assert!(
+            board.contains(&format!(" & not test(={skipped})")),
+            "a declared skip the tier would still run: {skipped}; {board}"
+        );
+        assert!(
+            !board.contains("real_app_quit_at_once_keeps_a_draft_box_on_this_device"),
+            "the recovery-store quit proof must run: {board}"
+        );
     }
 
     #[test]

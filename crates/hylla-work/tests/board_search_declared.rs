@@ -675,6 +675,178 @@ async fn an_unreadable_setting_row_leaves_keyword_search_and_refuses_the_rest_na
     }
 }
 
+#[tokio::test]
+async fn malformed_model_and_provider_rows_are_named_and_repair_without_restart() {
+    use hylla_config::ConfigError;
+    use hylla_ingest::ContentRuntimeError;
+    use hylla_settings::SettingsError;
+    use hylla_work::{
+        declare_board_search, declare_board_search_unready, ready_declared_board_search,
+    };
+
+    let dir = tempfile::tempdir().expect("isolated board");
+    let work = board(&dir, 1).await;
+    let db = settings(true).await;
+    let model = serde_json::json!({
+        "model": "fx/fixture", "embedding_dim": 16,
+        "max_input_tokens": 8192, "max_batch_tokens": 8192, "tokenizer": "cl100k_base"
+    });
+    let provider = serde_json::json!({
+        "base_url": "http://127.0.0.1:1/v1", "auth_mode": "none",
+        "timeout_ms": 1000, "connect_timeout_ms": 1000
+    });
+    for (key, value) in [("models.embed_board", &model), ("providers.fx", &provider)] {
+        db.setting_set(key, value).await.expect("valid stored row");
+    }
+    let mut host = cascade();
+    host.push(Layer::defaults(WEIGHTS_DEFAULTS_TOML).expect("ranking declaration"));
+    let host = db
+        .current_cascade(&host)
+        .await
+        .expect("startup declarations");
+    let declared = db.board_search().await.unwrap().unwrap();
+
+    for (key, repaired) in [("models.embed_board", &model), ("providers.fx", &provider)] {
+        for broken in [false, true, false] {
+            let malformed = serde_json::json!({"unexpected_field": true});
+            db.setting_set(key, if broken { &malformed } else { repaired })
+                .await
+                .expect("independent stored row change");
+            let reason = if broken {
+                let SettingsError::UnreadableDeclaration { source } = db
+                    .current_cascade(&host)
+                    .await
+                    .expect_err("strict refresh refuses")
+                else {
+                    panic!("expected a typed declaration error");
+                };
+                let ConfigError::InvalidSettingsRow {
+                    key: actual,
+                    detail,
+                } = *source
+                else {
+                    panic!("expected a typed row error");
+                };
+                assert_eq!(actual, key);
+                Some(detail)
+            } else {
+                None
+            };
+            for mode in [SearchMode::Vector, SearchMode::Mixed] {
+                let error = search_board_as_declared(&work, Some(&db), Some(&host), asking(mode))
+                    .await
+                    .expect_err("no vector index is made by a search");
+                if let Some(reason) = &reason {
+                    assert_unreadable_model(error, key, reason);
+                } else {
+                    assert!(
+                        matches!(error, BoardSearchRefusal::GettingReady { mode: m } if m == mode),
+                        "{error:?}"
+                    );
+                }
+            }
+            if let Some(reason) = &reason {
+                for error in [
+                    declare_board_search(&work, &db, Some(&host), declared.clone())
+                        .await
+                        .expect_err("declaration refuses broken row"),
+                    declare_board_search_unready(&db, Some(&host), declared.clone())
+                        .await
+                        .expect_err("unready declaration refuses broken row"),
+                    ready_declared_board_search(&work, &db, Some(&host))
+                        .await
+                        .expect_err("readiness refuses broken row"),
+                ] {
+                    assert_unreadable_model(error, key, reason);
+                }
+                assert_eq!(db.board_search().await.unwrap(), Some(declared.clone()));
+                assert!(work.vector_index_width().await.unwrap().is_none());
+            }
+            let found = search_board_as_declared(
+                &work,
+                Some(&db),
+                Some(&host),
+                asking(SearchMode::Keyword),
+            )
+            .await
+            .expect("keyword ignores embedding declarations");
+            assert_eq!(
+                found
+                    .cards
+                    .iter()
+                    .map(|hit| hit.key.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["c00"]
+            );
+        }
+    }
+
+    fn assert_unreadable_model(error: BoardSearchRefusal, key: &str, reason: &str) {
+        assert!(error.is_caller_error());
+        let BoardSearchRefusal::Model(inner) = error else {
+            panic!("expected a model refusal, got {error:?}");
+        };
+        assert!(
+            matches!(*inner, ContentRuntimeError::DeclarationRowUnreadable { key: actual, reason: detail }
+            if actual == key && detail == reason)
+        );
+    }
+}
+
+#[test]
+fn unrelated_settings_errors_keep_their_typed_classification() {
+    use hylla_config::ConfigError;
+    use hylla_settings::SettingsError;
+
+    let refusal = BoardSearchRefusal::from(SettingsError::CorruptRow("broken storage".into()));
+    let BoardSearchRefusal::Settings(inner) = refusal else {
+        panic!("storage errors remain settings failures");
+    };
+    assert!(matches!(*inner, SettingsError::CorruptRow(reason) if reason == "broken storage"));
+    let refusal = BoardSearchRefusal::from(SettingsError::UnreadableDeclaration {
+        source: Box::new(ConfigError::MissingKey("models.embed_board.model".into())),
+    });
+    let BoardSearchRefusal::Settings(inner) = refusal else {
+        panic!("only malformed model/provider rows become model refusals");
+    };
+    let SettingsError::UnreadableDeclaration { source } = *inner else {
+        panic!("the settings error must be preserved");
+    };
+    assert!(matches!(*source, ConfigError::MissingKey(key) if key == "models.embed_board.model"));
+}
+
+#[tokio::test]
+async fn unrelated_malformed_component_remains_a_settings_failure() {
+    let dir = tempfile::tempdir().expect("isolated board");
+    let work = board(&dir, 1).await;
+    let db = settings(true).await;
+    db.setting_set("storage", &serde_json::json!({"unexpected_field": true}))
+        .await
+        .expect("malformed component row");
+    let host = cascade();
+    for mode in [SearchMode::Vector, SearchMode::Mixed] {
+        let error = search_board_as_declared(&work, Some(&db), Some(&host), asking(mode))
+            .await
+            .expect_err("component must not be treated as a model failure");
+        let BoardSearchRefusal::Settings(inner) = error else {
+            panic!("expected a settings refusal, got {error:?}");
+        };
+        let hylla_settings::SettingsError::UnreadableDeclaration { source } = *inner else {
+            panic!("expected an unreadable declaration");
+        };
+        assert!(
+            matches!(*source, hylla_config::ConfigError::InvalidSettingsRow { key, .. }
+            if key == "storage")
+        );
+    }
+    let found =
+        search_board_as_declared(&work, Some(&db), Some(&host), asking(SearchMode::Keyword))
+            .await
+            .expect("keyword does not refresh model declarations");
+    assert_eq!(found.cards.len(), 1);
+    assert_eq!(found.cards[0].key, "c00");
+}
+
 /// Through the one function every surface calls: 45 matches page 20 at a
 /// time, every page names the whole count and where the next starts, and a
 /// zero limit is refused rather than read as "none".

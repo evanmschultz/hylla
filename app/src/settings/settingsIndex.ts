@@ -94,7 +94,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
     tab: "general",
     title: "Read bubbles across devices",
     description: "Opening an item clears it everywhere.",
-    keywords: ["notices", "bubbles", "read", "sync", "devices"],
+    keywords: ["notices", "unread", "seen", "sync", "phone", "ipad"],
     only: "desktop",
   },
   {

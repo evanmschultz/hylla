@@ -8,7 +8,10 @@
 
 import { judge } from "@/a11y.test-support";
 import { fieldDraftKey, writeFieldDraft } from "@/lib/fieldDraft";
-import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import {
+  installUnopenedDrafts,
+  stubDraftStorage,
+} from "@/lib/fieldDraft.test-support";
 import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
 import {
   cleanup,
@@ -255,15 +258,8 @@ describe("sub-cards inside their parent", () => {
     expect(bar("solo").style.borderLeftColor).toBe("var(--muted-foreground)");
     expect(document.querySelector("[data-sub-card-counts]")).toBeNull();
   });
-  it("keeps a child visible when this device cannot read its drafts", () => {
-    vi.stubGlobal("localStorage", {
-      getItem: () => {
-        throw new Error("unavailable");
-      },
-      get length() {
-        throw new Error("unavailable");
-      },
-    });
+  it("keeps a child visible when this device cannot read its drafts", async () => {
+    await installUnopenedDrafts("unavailable");
     render(
       <KanbanBoardView
         board={board([card("p", "ready"), card("c", "done", "p")])}

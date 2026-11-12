@@ -16,14 +16,14 @@
 use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
-use hylla_config::{Cascade, Layer, models, resolve_data_dirs};
+use hylla_config::{models, resolve_data_dirs, Cascade, Layer};
 use hylla_fe_api::card_answer::CardAnswerRunner;
 use hylla_fe_api::workflow_start::WorkflowStarter;
 use hylla_fe_api::{
-    ArtifactSummary, AuditDb, Author, CardAnswerOutcome, CardAnswerRequest, EMBED_CONTENT_ALGO,
-    EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery, IngestChoices, IngestRequest,
-    IngestSummary, IngestTypeDefaultRequest, LiveFeApi, NodeDetail, SearchRequest, WorkGraph,
-    WorkflowStartOutcome, WorkflowStartRequest, resolve_content_embedding_runtime,
+    resolve_content_embedding_runtime, ArtifactSummary, AuditDb, Author, CardAnswerOutcome,
+    CardAnswerRequest, EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery,
+    IngestChoices, IngestRequest, IngestSummary, IngestTypeDefaultRequest, LiveFeApi, NodeDetail,
+    SearchRequest, WorkGraph, WorkflowStartOutcome, WorkflowStartRequest, EMBED_CONTENT_ALGO,
 };
 use hylla_model::{ArtifactRef, NodeId, Page, Scope, SearchHit};
 use hylla_search::analytics::GraphStats;
@@ -866,6 +866,8 @@ async fn seed_and_capture_donor(
     settings.seed_default_board_search().await?;
     settings.seed_default_board_catchup().await?;
     settings.seed_default_board_delivery().await?;
+    // Insert-if-absent: an edit that leaves out a link to a card is refused without it.
+    settings.seed_default_board_settled().await?;
     // Insert-if-absent: a board view refuses to keep up without it.
     settings.seed_default_board_sync().await?;
     settings.seed_default_archive_purge().await?;

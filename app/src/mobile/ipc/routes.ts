@@ -58,6 +58,11 @@ const LOCAL_COMMANDS = new Set([
   "markup_discard",
   // THIS phone's Apple push token; the desktop is only told it.
   "push_device_token",
+  // The words typed on this phone and not yet sent: kept on this phone, so a
+  // link that is down when the app quits loses none of them.
+  "hylla_recovery_load",
+  "hylla_recovery_write",
+  "hylla_recovery_delete",
 ]);
 // `emit` and `emit_to` reach phone-side listeners; `listen` rides the desktop.
 const LOCAL_PREFIXES = [

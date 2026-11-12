@@ -804,7 +804,12 @@ impl CardAnswerRunner {
         else {
             return Ok(());
         };
-        hylla_work::check_board_search(&self.work, Some(&self.cascade), &board)
+        let current = self
+            .settings
+            .current_cascade(&self.cascade)
+            .await
+            .map_err(|e| not_ready(e.to_string()))?;
+        hylla_work::check_board_search(&self.work, Some(&current), &board)
             .await
             .map_err(|e| not_ready(e.to_string()))
     }

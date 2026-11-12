@@ -265,12 +265,19 @@ async function link(form: HTMLElement, title: string): Promise<void> {
     name: "Link to",
   })) as HTMLInputElement;
   fireEvent.change(input, { target: { value: title } });
-  await waitFor(() =>
+  // Return waits on a list the typed words did not ask for, which may
+  // already show this row: the list must answer these words.
+  await waitFor(() => {
+    const list = document.getElementById(
+      input.getAttribute("aria-controls") ?? "",
+    );
+    expect(list).not.toBeNull();
+    expect(list?.getAttribute("aria-busy")).toBeNull();
     expect(
       document.getElementById(input.getAttribute("aria-activedescendant") ?? "")
         ?.textContent,
-    ).toContain(title),
-  );
+    ).toContain(title);
+  });
   fireEvent.keyDown(input, { key: "Enter" });
   await waitFor(() =>
     expect(

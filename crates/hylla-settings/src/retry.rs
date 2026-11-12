@@ -647,6 +647,26 @@ pub(crate) mod contention {
         (dir, holder, contender)
     }
 
+    /// [`open_contending_pair`] whose contender is a WAL handle with NO
+    /// reader, so its reads and writes share one connection, the shape a
+    /// test of one connection's error codes needs.
+    pub(crate) async fn open_unsplit_contending_pair() -> (tempfile::TempDir, SettingsDb, SettingsDb)
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let holder = SettingsDb::open(&path).await.expect("open holder");
+        let conn = crate::db::Connection::open(path.as_std_path())
+            .await
+            .expect("open contender");
+        crate::migrate::migrate(&conn).await.expect("migrate");
+        conn.with_conn(crate::migrate::enable_wal)
+            .await
+            .expect("WAL");
+        let contender = SettingsDb::over(conn);
+        assert!(!contender.conn().has_reader(), "the contender is unsplit");
+        (dir, holder, contender)
+    }
+
     /// [`open_contending_pair`] on a file left in the ROLLBACK journal: both
     /// handles are migrated but never put in WAL, the journal a file not yet in
     /// WAL migrates under.
@@ -759,7 +779,7 @@ mod tests {
     use super::LOCK_RETRY_MAX_ATTEMPTS;
     use super::contention::{
         hold_write_lock_forever, open_contending_pair, open_rollback_journal_pair,
-        release_write_lock,
+        open_unsplit_contending_pair, release_write_lock,
     };
     use crate::{SettingsDb, SettingsError};
 
@@ -1570,7 +1590,8 @@ mod tests {
         const ROUNDS: usize = 12;
         const WRITERS: usize = 8;
         const READERS: usize = 8;
-        let (_dir, holder, shared) = open_contending_pair().await;
+        // Unsplit: the readers must run on the writers' own connection.
+        let (_dir, holder, shared) = open_unsplit_contending_pair().await;
         shared.setting_set("probe", &json!(1)).await.expect("seed");
         hold_write_lock_forever(&holder).await;
 

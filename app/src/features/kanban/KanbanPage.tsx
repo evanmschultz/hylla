@@ -1114,20 +1114,6 @@ export default function KanbanPage({
               three. */}
               <div className="ml-auto flex min-h-11 min-w-0 flex-wrap items-center justify-end gap-1">
                 {searching ? null : columnsButton}
-                {!searching && board !== null && !away && (
-                  <SubCardsSwitch
-                    client={seam}
-                    separate={board.sub_cards_separate === true}
-                    writesOff={writesOff}
-                    onChanged={async () => {
-                      if (!(await refresh())) {
-                        throw new Error(
-                          "View saved, but the board could not refresh. Try again.",
-                        );
-                      }
-                    }}
-                  />
-                )}
                 {canSearch && !searching ? (
                   <Button
                     ref={searchButton}
@@ -1143,6 +1129,25 @@ export default function KanbanPage({
                 ) : null}
                 {actions}
               </div>
+              {/* A view choice, under Columns at the row's end: on a line of
+                its own, cut to one line, so it never splits the header's
+                buttons over more lines (DL-701). */}
+              {!searching && board !== null && !away && (
+                <div className="flex w-full min-w-0 justify-end">
+                  <SubCardsSwitch
+                    client={seam}
+                    separate={board.sub_cards_separate === true}
+                    writesOff={writesOff}
+                    onChanged={async () => {
+                      if (!(await refresh())) {
+                        throw new Error(
+                          "View saved, but the board could not refresh. Try again.",
+                        );
+                      }
+                    }}
+                  />
+                </div>
+              )}
             </div>
           </header>
         )}

@@ -161,7 +161,7 @@ import {
 import { BoardNamesContext } from "./boardNames";
 import { CardBreadcrumb } from "./CardBreadcrumb";
 import { CardEditText } from "./CardEditText";
-import { CardHeader, colourStyle } from "./CardHeader";
+import { colourStyle, StateChip, stateColour } from "./CardHeader";
 import { CardRecipients } from "./CardRecipients";
 import {
   CardText,
@@ -903,6 +903,7 @@ function AnswerForm({
     // A closed question's reply is kept to copy, never sent: not the board's.
     target: closed ? null : target,
     key: answerDraftKey(cardId, question.id),
+    label: `Your answer on “${cardTitle}”`,
     text,
     setText,
     to,
@@ -1974,6 +1975,7 @@ function CommentForm({
     client,
     target,
     key: commentDraftKey(cardId),
+    label: `Your comment on “${cardTitle}”`,
     text,
     setText,
     to,
@@ -4292,6 +4294,12 @@ export function KanbanCardDetail({
   // the title to a word. Pressed, it is as wide as its words, at least 12rem
   // or the row beside back, so a long title takes the row and the controls
   // the line under it.
+  const shownKind =
+    shownCard !== null && isBoardCard(shownCard)
+      ? kinds.find((k) => k.name === shownCard.kind)
+      : undefined;
+  const kindWords =
+    shownKind === undefined ? null : (shownKind.label ?? shownKind.name);
   const cardTitle = (
     <h2
       id={titleId}
@@ -4570,6 +4578,73 @@ export function KanbanCardDetail({
               />
               {cardTitle}
               <div className="ml-auto flex min-h-11 shrink-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
+                {/* A bar too narrow for the state's words keeps its colour
+                  and its name for a screen reader; the words are in the
+                  details, and "Move to…" under "⋯" changes it. */}
+                {shownCard !== null && isBoardCard(shownCard) && (
+                  <span
+                    data-card-state-short=""
+                    title={columnLabel(columns, shownCard.column)}
+                    className="hidden min-h-11 shrink-0 items-center @max-[22rem]/cardbar:inline-flex"
+                  >
+                    <span
+                      aria-hidden
+                      className="size-2.5 rounded-full"
+                      style={{
+                        backgroundColor: stateColour(
+                          columns.find((c) => c.name === shownCard.column)
+                            ?.colour,
+                        ),
+                      }}
+                    />
+                    <span className="sr-only">
+                      State: {columnLabel(columns, shownCard.column)}
+                    </span>
+                  </span>
+                )}
+                {/* The state chip sits in the one bar (DL-607), where the
+                  bar has room for its words beside the title. Use the last
+                  move's card so the state stays current while the board
+                  refreshes. */}
+                {shownCard !== null && isBoardCard(shownCard) && (
+                  <div
+                    data-card-state-row=""
+                    className="hidden min-h-11 min-w-0 items-center @min-[22rem]/cardbar:flex"
+                  >
+                    <StateChip
+                      card={shownCard}
+                      columns={columns}
+                      busy={actionUnderway !== null}
+                      onMove={
+                        writesOff === null
+                          ? async (column) => {
+                              setActionUnderway(ACTION_LABELS.move.busy);
+                              setActionFailure(null);
+                              try {
+                                afterMove(
+                                  await client.kanbanCardMove(
+                                    shownCard.id,
+                                    shownCard.version,
+                                    column,
+                                  ),
+                                );
+                              } catch (error) {
+                                setActionFailure({
+                                  what: "move",
+                                  message:
+                                    error instanceof Error
+                                      ? error.message
+                                      : String(error),
+                                });
+                              } finally {
+                                setActionUnderway(null);
+                              }
+                            }
+                          : undefined
+                      }
+                    />
+                  </div>
+                )}
                 {barEnd !== undefined && barEnd !== null && (
                   <div className="flex min-h-11 shrink-0 items-center gap-1">
                     {barEnd}
@@ -4607,62 +4682,7 @@ export function KanbanCardDetail({
                   </div>
                 )}
               </div>
-              {/* A separate line keeps the state whole without displacing
-                the folded title and actions. */}
-              {shownCard !== null && isBoardCard(shownCard) && (
-                <div className="hidden w-full min-w-0 pb-1 @max-[16rem]/cardbar:flex">
-                  <span
-                    data-card-state=""
-                    className="inline-flex max-w-full items-center gap-1 rounded-md border bg-card px-1 text-small"
-                  >
-                    <span
-                      aria-hidden
-                      className="size-2 shrink-0 rounded-full bg-current"
-                      style={{
-                        color: colourStyle(
-                          columns.find((c) => c.name === shownCard.column)
-                            ?.colour,
-                        ).borderLeftColor,
-                      }}
-                    />
-                    <span className="min-w-0 wrap-anywhere">
-                      {columnLabel(columns, shownCard.column)}
-                    </span>
-                  </span>
-                </div>
-              )}
             </div>
-            {/* Wider panes have room for the state editor and kind. Narrow
-              panes keep the state words below the bar's actions instead.
-              Use the last move's card so the state stays current while the
-              board refreshes. Below iPad width a folded head is the one bar
-              alone (DL-607); pressing the title opens it with the state. */}
-            {shownCard !== null && isBoardCard(shownCard) && (
-              <div
-                data-card-state-row=""
-                className={`pb-2 @max-[16rem]/cardbar:hidden${head.hidden ? " max-md:hidden" : ""}`}
-              >
-                <CardHeader
-                  card={shownCard}
-                  columns={columns}
-                  kinds={kinds}
-                  onMove={
-                    writesOff === null
-                      ? async (column) => {
-                          afterMove(
-                            await client.kanbanCardMove(
-                              shownCard.id,
-                              shownCard.version,
-                              column,
-                            ),
-                          );
-                          return true;
-                        }
-                      : undefined
-                  }
-                />
-              </div>
-            )}
             <div
               id={detailsId}
               data-card-head-extra=""
@@ -4676,6 +4696,7 @@ export function KanbanCardDetail({
                 {shownCard !== null && isBoardCard(shownCard) ? (
                   <>
                     In {columnLabel(columns, shownCard.column)}
+                    {kindWords !== null && <> · {kindWords}</>}
                     {shownCard.branch !== null && (
                       <> · branch {shownCard.branch}</>
                     )}
