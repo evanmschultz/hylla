@@ -1397,12 +1397,18 @@ function ToRow({
   disabled,
   oneLine,
   summaryOwns = false,
+  namesMax,
 }: {
   recipients: ComposerRecipients;
   picker: ToPicker;
   disabled: boolean;
   oneLine: boolean;
   summaryOwns?: boolean;
+  /**
+   * The room the pinned fit leaves the folded names: `null`, all of them;
+   * omitted, one line until it is measured. Never under one line.
+   */
+  namesMax?: number | null;
 }): ReactElement {
   const toId = useId();
   const noteId = useId();
@@ -1497,7 +1503,13 @@ function ToRow({
             recipients={recipients}
             picker={picker}
             disabled={disabled}
-            maxHeight={labelHeight}
+            maxHeight={
+              namesMax === undefined
+                ? labelHeight
+                : namesMax === null
+                  ? null
+                  : Math.max(labelHeight ?? 0, namesMax)
+            }
           />
         ) : (
           // Its own wrapping list beside "To", so a second line starts under
@@ -2434,6 +2446,11 @@ export function Composer({
         };
   const picker = useToPicker(toRecipients ?? NO_RECIPIENTS, box);
   const [rowHidden, setRowHidden] = useState(false);
+  // The most height the folded row's names may take before they scroll, as
+  // the pinned fit last found it: null, they all show; unmeasured, one line.
+  const [rowNamesMax, setRowNamesMax] = useState<number | null | undefined>(
+    undefined,
+  );
   const toRow = toRecipients !== undefined && !closed && (
     <ToRow
       recipients={toRecipients}
@@ -2441,6 +2458,7 @@ export function Composer({
       disabled={sending}
       oneLine={pinned}
       summaryOwns={rowHidden}
+      namesMax={rowNamesMax}
     />
   );
   // Pinned, the label line and the "To" row stay at the top of the pinned
@@ -2804,6 +2822,23 @@ export function Composer({
         } else {
           setRecipientsMax(null);
           setRecipientSqueezed(false);
+        }
+        // The folded row's names show whole where the area has the room, and
+        // scroll in what is left once the head, the box and Send have theirs.
+        const rowNames =
+          hiddenRow || shown === null
+            ? null
+            : (row?.querySelector<HTMLElement>(
+                "[data-composer-recipient-scroll] [data-testid='composer-to-line']",
+              ) ?? null);
+        if (rowNames === null) setRowNamesMax(undefined);
+        else {
+          const budget = Math.floor(
+            grow - headRoom - gap - boxRoom.current - followingRoom,
+          );
+          setRowNamesMax(
+            rowNames.offsetHeight > budget ? Math.max(0, budget) : null,
+          );
         }
         // Held controls must not cover the editor when its text grows.
         // Everything below it counts, including notices after Send. The room
