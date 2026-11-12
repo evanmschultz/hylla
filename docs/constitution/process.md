@@ -14,7 +14,7 @@ spawn clauses, the effect-level compare defined below, and the independent check
 `restore`, `mv` and the rest of the rule are held by the compare, not the hook.
 **PUSH IS STANDING-AUTHORIZED (dev-ruled 2026-08-27).** The orchestrator pushes and watches
 hosted CI without asking each time. The gate is what gates a push, not a permission prompt:
-§2.1 must report `GATE_RESULT: PASS` on a quiet tree first, and CI is then pinned to that exact
+§2.1 must report `GATE_RESULT: PASS` on a still, clean tree first, and CI is then pinned to that exact
 SHA and watched. Work reaches main through ONE pull request per landing batch, never a direct push
 (DL-675): CI on it runs only what its changed paths need, and it merges only when green.
 `land.py pr` pushes only the batch branch `land/<sha12>`, with `--no-verify`, because the pre-push
