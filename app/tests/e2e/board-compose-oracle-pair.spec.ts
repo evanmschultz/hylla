@@ -223,7 +223,10 @@ test("diagnostic reports original simultaneous and current traversed recipient o
   await expect(opener).toBeAttached({ timeout: 60_000 });
   await opener.scrollIntoViewIfNeeded();
   await opener.click();
-  const detail = side.getByTestId("kanban-card-detail");
+  // Below 768 px an open card takes the window's full width, out of the sidebar.
+  const detail = page
+    .locator("main [data-full-width-card]")
+    .getByTestId("kanban-card-detail");
   await expect(detail).toBeVisible();
   await openPinnedBox(detail);
   const form = detail.getByTestId("kanban-comment-form");
