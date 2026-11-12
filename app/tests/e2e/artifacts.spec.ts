@@ -15,7 +15,7 @@ import {
 
 /**
  * FE3 — artifact pane, vs the LIVE devserver (never a fixture/binding-less
- * build; HYLLA.md §9). Exercises `useArtifacts` + `ArtifactPane` through the
+ * build). Exercises `useArtifacts` + `ArtifactPane` through the
  * real `/graph.html` window against http://127.0.0.1:4952.
  *
  * CORS NOTE: the devserver ships a native permissive dev-CORS layer, so the

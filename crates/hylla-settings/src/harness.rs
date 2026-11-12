@@ -2,7 +2,7 @@
 //! user-customizable, FE-editable. Ships defaults for `claude` / `codex` /
 //! `omp`, declared in `seed/harness_profiles.json`.
 //!
-//! SECURITY (HYLLA.md §12): a profile carries an API-key env-var *NAME*
+//! SECURITY: a profile carries an API-key env-var *NAME*
 //! ([`HarnessProfile::api_key_env_var`]), never a value, and there is no
 //! dedicated secret-value field. `no_secret_value_field` below checks that two
 //! ways: an exhaustive destructure that stops COMPILING if such a field is
@@ -124,7 +124,7 @@ impl ApiAuthMode {
 
 /// One `harness_profiles` row — the v11 tuple + audit timestamp.
 ///
-/// Shape follows HYLLA.md §1 (*calling an agent is JUST running a CLI
+/// Shape follows the hardcode-nothing rule (*calling an agent is JUST running a CLI
 /// command*): ONE declared `argv`, never a `cmd`/`args`/`headless_cmd` split.
 /// `hylla-harness/src/profile.rs` carries that 4-way split and has NO `argv`
 /// field — the flat `Vec<String> argv` is `SpawnRequest`'s (`spawn.rs`), which
@@ -133,7 +133,7 @@ impl ApiAuthMode {
 ///
 /// Field group `api_*` deliberately holds NO secret value: `api_key_env_var`
 /// is the NAME of the env var a run reads its key from; the value stays in the
-/// environment/keychain (HYLLA.md §12).
+/// environment/keychain.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HarnessProfile {
     /// Primary key: profile name (`claude`, `codex`, `omp`, …).
@@ -597,7 +597,7 @@ fn current_profile_hash(tx: &Transaction, name: &str) -> Result<Option<String>, 
 /// locks the order against a real row's `column_name`.
 ///
 /// `env` is ABSENT because no such column EXISTS: env VALUES are not
-/// persistable (HYLLA.md §12 — names persist, values stay in the environment),
+/// persistable (names persist, values stay in the environment),
 /// so there is nothing to select and [`row_to_profile`] synthesizes the map
 /// EMPTY.
 const PROFILE_COLUMNS: &str = "name, argv, cwd, config_dir, mcp_seed, \
@@ -720,11 +720,11 @@ where
     })
 }
 
-/// Preflight: refuses a profile carrying env VALUES (HYLLA.md §12 — names
+/// Preflight: refuses a profile carrying env VALUES (names
 /// persist, values stay in the environment). No plaintext `env` column exists,
 /// so without this fail-loud refusal a caller's values would vanish SILENTLY —
 /// the write would succeed and the round-trip would just come back empty, which
-/// is exactly the silent default-coercion HYLLA.md §3 forbids.
+/// is exactly the silent default-coercion the fail-loud rule forbids.
 /// Called by EVERY write path so the two cannot drift; a one-path preflight is
 /// the defect this shape exists to prevent.
 ///
@@ -1013,7 +1013,7 @@ mod tests {
     }
 
     /// Round-tripping a populated `env` would LOCK IN persisting env VALUES to a
-    /// plaintext column (HYLLA.md §12), so the assertion runs the other way: the
+    /// plaintext column, so the assertion runs the other way: the
     /// write is REFUSED, names-only, with no value in the rendered error and no
     /// row left behind.
     #[tokio::test]

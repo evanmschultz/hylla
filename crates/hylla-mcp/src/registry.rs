@@ -19,8 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The AUTHORITY class of a tool — which lagom-pinned authority domain it acts
 /// in, and therefore which per-spawn pin dimensions its future enforcing
-/// handler (G14-B/C) must hold FIXED as tool args (SPEC §3.1.3, HYLLA.md §1/
-/// §14.1). Distinct from [`ToolCategory`] (doc grouping only) and `mutating`
+/// handler (G14-B/C) must hold FIXED as tool args. Distinct from [`ToolCategory`] (doc grouping only) and `mutating`
 /// (read-vs-write only): this is the AUTHORITY model. Every entry is classified
 /// here BEFORE any tool-behavior change so the classification is the substrate
 /// the enforcing units build on — not something inferred per handler.

@@ -6,7 +6,7 @@
 //! Deliberately a *direct* SQLite client, NOT the corpus `Storage` trait:
 //! audit.db is single-implementation, has no versioned-graph / time-travel
 //! semantics, and shares none of the ChangeSet write model — reusing the port
-//! would be ceremony YAGNI forbids (HYLLA.md §3). The path is resolved by
+//! would be ceremony YAGNI forbids. The path is resolved by
 //! `hylla-config` (`hylla_config::DataDirs::audit_db`, sole path authority);
 //! this crate is handed a concrete file path and owns only schema + typed
 //! promote / query / gc over it.

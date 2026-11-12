@@ -8,7 +8,7 @@ import { workWrite, workWrites } from "./work-writes";
 /**
  * CARD TEXT IS MARKDOWN (DL-464): agents write it so, and every piece of it
  * is shown rendered, each switchable to its raw text and back. Against the
- * LIVE devserver (HYLLA.md §9), at phone and desktop widths, in Chromium and
+ * LIVE devserver, at phone and desktop widths, in Chromium and
  * WebKit (the engine the app renders with).
  *
  * The text is untrusted: an image in it is named, never fetched, and nothing

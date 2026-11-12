@@ -1,4 +1,4 @@
-//! GENERATED usage-skill content (units Hs1 + Hs2, SPEC §6.14 / HYLLA.md §1
+//! GENERATED usage-skill content (units Hs1 + Hs2;
 //! "Hylla ships harness usage skills").
 //!
 //! Two renderers over the [`crate::registry::REGISTRY`]:

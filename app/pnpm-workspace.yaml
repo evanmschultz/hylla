@@ -1,7 +1,7 @@
 minimumReleaseAge: 4320
 minimumReleaseAgeStrict: true
 # WHY: GHSA-27r3-jxmh-p828 (body-parser DoS) is fixed only in 2.4.0, under 72h old
-# when it was taken; a named security patch may skip the wait (HYLLA.md §2).
+# when it was taken; a named security patch may skip the wait.
 minimumReleaseAgeExclude:
   - body-parser@2.4.0
 # react-scan@0.5.7's transitives declare dependency versions that were never

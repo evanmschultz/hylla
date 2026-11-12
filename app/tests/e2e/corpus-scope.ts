@@ -8,7 +8,7 @@ import { type APIRequestContext, test } from "@playwright/test";
  * the dogfood `hylla@main` corpus has nothing to assert against there, and the FE
  * correctly fail-louds on the unknown scope. Skipping with the missing scope
  * NAMED is what keeps that honest: an unexplained red reads as a product defect,
- * and a silent skip reads as a pass (HYLLA.md §3).
+ * and a silent skip reads as a pass.
  */
 
 const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
@@ -59,7 +59,7 @@ export const DOGFOOD_SCOPE = { artifact_id: "hylla", branch: "main" } as const;
  * [`skipUnlessScopePresent`] for [`DOGFOOD_SCOPE`]. The hint points at the ruled
  * fixture rather than any corpus named `hylla@main`: these specs assert exact
  * pinned counts, so an inferred corpus would fail loud on the numbers instead of
- * reporting the real gap (HYLLA.md §3, G12).
+ * reporting the real gap (G12).
  */
 export async function skipUnlessDogfoodCorpus(
   request: APIRequestContext,

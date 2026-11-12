@@ -5,7 +5,7 @@ import { expect, type Page, type TestInfo, test } from "./protocol-capture";
 
 /**
  * A card open on a small phone when the board stops loading, against the LIVE
- * devserver (HYLLA.md §9). The notices that the board and its workflow runs
+ * devserver. The notices that the board and its workflow runs
  * cannot be read are said inside the card's scrolling part: drawn above the
  * card, they took the room the card needs, and on an iPhone SE pushed the
  * reply box off the bottom of the screen, where the page clips it and nothing

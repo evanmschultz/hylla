@@ -260,17 +260,7 @@ pub const RULES: &[Rule] = &[
         why: "the code-graph index, regenerated from the tree",
     },
     Rule {
-        pat: Pat::File("HYLLA.md"),
-        effects: &[Prose],
-        why: "governance prose",
-    },
-    Rule {
         pat: Pat::File("CLAUDE.md"),
-        effects: &[Prose],
-        why: "governance prose",
-    },
-    Rule {
-        pat: Pat::File("SPEC.md"),
         effects: &[Prose],
         why: "governance prose",
     },
@@ -2479,7 +2469,7 @@ mod tests {
                 "docs/reference/benchmarks/graphify-h2h/key/qrels.txt",
                 "docs/reference/benchmarks/graphify-h2h/key/queries.tsv",
                 "fixtures/keys/hylla-fixture-docs.md",
-                "HYLLA.md",
+                "CLAUDE.md",
                 "PLANNING.md",
                 "graphify-out/graph.json",
             ],

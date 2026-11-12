@@ -154,8 +154,7 @@ function yieldToMain(): Promise<void> {
  * `malformed JSON` decode → error state → canvas detach. Cosmos still needs the
  * same cooperative build so its projection, first painted camera frame, and
  * poll response can proceed. Yielding keeps ALL of those on the happy path
- * while STILL adding EVERY node/edge — no render/view cap (no silent cap,
- * SPEC §1.1.22 / HYLLA.md §9).
+ * while STILL adding EVERY node/edge — no render/view cap (no silent cap).
  *
  * `signal` cancels a superseded build (a newer view arrived, or a StrictMode
  * throwaway mount was torn down) so a stale graph is never handed back; an

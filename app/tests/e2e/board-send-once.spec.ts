@@ -12,8 +12,8 @@ import { expect, test } from "./strict-page";
 import { workWrite } from "./work-writes";
 
 /**
- * ONE PRESS OF SEND SENDS THE REPLY, ONCE, against the LIVE devserver
- * (HYLLA.md §9). The developer had to press Send twice on a card, and a long
+ * ONE PRESS OF SEND SENDS THE REPLY, ONCE, against the LIVE devserver.
+ * The developer had to press Send twice on a card, and a long
  * reply looked sent when it was not.
  *
  * A mouse press is the engine's own: down, up, click, with focus kept in the

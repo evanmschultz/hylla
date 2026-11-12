@@ -13,12 +13,12 @@
 //! WHY IT NEVER DELETES A DIRECTORY: that failure was CAUSED by an unattended
 //! create-and-forget policy (`mktemp -d` per gate → 166 dirs / 91 GB). Answering an
 //! unattended-create bug with an unattended-delete bug trades one silent disk actor for a
-//! worse one. HYLLA.md §12 requires explicit human approval for deletions, so this module
+//! worse one. `docs/constitution/process.md` §12 requires explicit human approval for deletions, so this module
 //! contains no `std::fs::remove_*` call and shells out to no deletion at all: `--execute` runs Cargo's OWN
 //! reclaim subcommands, and every non-Cargo reclaim is PRINTED for a human to approve and run.
 //!
 //! WHY THE TRIPWIRE ONLY WARNS: a measured size value is a review tripwire, never an automatic
-//! merge veto (HYLLA.md §3 / DL-111). It exits 0.
+//! merge veto (`docs/constitution/quality.md`, DL-111). It exits 0.
 
 use std::path::{Path, PathBuf};
 
@@ -311,7 +311,7 @@ pub fn reclaim(workspace_root: &Path, execute: bool) -> Result<()> {
 
     for path in oneoff.iter().copied().chain(scratch_stale.iter()) {
         println!(
-            "needs YOUR approval (not run here, HYLLA.md §12):  rm -rf {}",
+            "needs YOUR approval (not run here):  rm -rf {}",
             path.display()
         );
     }

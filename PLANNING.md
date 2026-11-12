@@ -1968,7 +1968,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **In short:** What is asked: where does the 'own level and below' check sit: in Hylla's permission package (lagom) plus a check in the board code (a, Rec), in lagom only (b), or a new 'this card and everything under it' (subtree) rule inside lagom (c)?
   - When an agent reads or writes a card, what refuses it if the card is outside its level?
   - Example: orch-ka-1 asks for a card on work/pf. Something must say no.
-  - Your constitution: banning tool names is not a wall. The wall is lagom plus fixed arguments (HYLLA.md §1).
+  - Your constitution: banning tool names is not a wall. The wall is lagom plus fixed arguments.
   - Today 4 board reads apply no project or branch filter (run_board_get and sources_into in card.rs; two reads in Board::read, board_channel.rs). They are safe only because there is one board.
   - **You need not answer** unless you disagree with the Rec. Note: your L1 answer a (no card levels) makes b workable too.
   - Left alone: an agent can read cards outside its level, which DL-438 calls broken.
@@ -3854,7 +3854,7 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
 | 6 | **consults** | card X consults papers P | Fair | Clear resource sense for research and databases. Implies read-only, and is weaker for code you will change. |
 | 7 | **consumes** | card X consumes the sales DB · `consumes` | Fair | Azure's "Consumes From" is a resource link, not order. Sounds like using something up; odd for papers. |
 | 8 | **touches** | card X touches fn Y · `touches` | Fair | One short word, and DL-466 item 7 already says "files and nodes it touches". Implies change, so it is odd for papers and overlaps [B6](#b6) "plans". |
-| 9 | **grounded in** | card X grounded in papers P | Fair | Hylla's own word (HYLLA.md §1, "grounded context"). Abstract, weak as a tool verb, and "grounded" already means summary grounding. |
+| 9 | **grounded in** | card X grounded in papers P | Fair | Hylla's own word ("grounded context"). Abstract, weak as a tool verb, and "grounded" already means summary grounding. |
 | 10 | **calls on** | card X calls on fn Y | Fair | Reads well for code and people. Close to the corpus verb `calls` (`DEPENDENCY_VERBS`). |
 | 11 | **reads** | card X reads papers P | Fair | Very plain. Read-only, so wrong for code the card changes; clashes with read tools (`hylla_gdd_read`) and audit read records. |
 | 12 | **informed by** | card X informed by research R | Fair | Fits research. Passive, two words, and a poor tool verb. |
@@ -3872,7 +3872,7 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
 - **"needs":** it can mean a wait ("card X needs Y first" = cannot start until Y is done), which is BLOCKED BY's meaning (DL-469 item 1). It fails test 3.
 
 **Left out:**
-- **"anchored to":** clashes with GDD "region anchors" (HYLLA.md §1, GDD edit leg) and with this file's own "anchor" for the far end.
+- **"anchored to":** clashes with GDD "region anchors" (the GDD edit leg) and with this file's own "anchor" for the far end.
 - **"built on":** past tense reads oddly on unstarted work; covered by row 5 ("builds on").
 - **"involves", "employs", "taps", "pulls from":** less plain than row 1 and add nothing.
 - **Duplicate proposals:** merged into one row each.
@@ -4075,7 +4075,7 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
   - *MAST*: a published list of 14 ways multi-agent systems fail. Hylla ships it as a data file (mast.json).
   - *definition*: a workflow written as data you can edit, not compiled code.
   - *fails closed*: if the record is missing, the run counts as failed.
-  - *SPEC INV-n*: a numbered rule in SPEC.md.
+  - *SPEC INV-n*: a numbered spec rule.
 - **Ruled (not asked):** "Hylla builds no auditing agent into it" (DL-467 item 4). Broken if "the audit store runs judgement of its own" (DL-467).
 - **Code — the judging runs today:**
   - Every finished declared run is judged: `audit_drive_end` (hylla-runtime [lib.rs](crates/hylla-runtime/src/lib.rs); hylla-cli `cmd/workflow.rs`) → `run_audit::audit_finished_run` → `record` ([run_audit.rs](crates/hylla-runtime/src/run_audit.rs)) → `audit_workflow` ([audit_agent.rs](crates/hylla-workflow/src/audit_agent.rs)).
@@ -7048,7 +7048,7 @@ At most two Rust lanes and three front-end lanes at once (DL-431). Each lane cle
 - **Words used:**
   - *supersede*: a new ruling replaces part of an older one. It must name what it replaces.
   - *binding*: still in force.
-  - *SPEC INV-n*: a numbered rule in SPEC.md, the detailed design.
+  - *SPEC INV-n*: a numbered spec rule from the detailed design.
   - *not proven*: nobody has run it to check.
 
 **Today**

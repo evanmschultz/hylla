@@ -72,7 +72,7 @@ use hylla_storage_sqlite::SqliteStorage;
 use hylla_workflow::EventEmitter;
 
 /// Built-in default for [`resolve_addr`] — the pinned FE devserver bind
-/// address (`SPEC.md` `DES-154`), overridable by `HYLLA_FE_API_ADDR`.
+/// address, overridable by `HYLLA_FE_API_ADDR`.
 /// `app/src/lib/hylla/transport.ts` carries the same address as an
 /// INDEPENDENTLY COMPILED TS constant with no shared source: nothing but this
 /// pin makes the two agree, so changing either alone silently breaks the FE

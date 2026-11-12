@@ -1,5 +1,5 @@
 //! Tool docs are GENERATED from the registry and never hand-maintained
-//! (HYLLA.md §1). The shipped lagom ceilings carry a hand-written description
+//! (the hardcode-nothing rule). The shipped lagom ceilings carry a hand-written description
 //! override per kept tool, so nothing but this lock stops the declaration a
 //! spawned agent actually reads from drifting away from the registry it is
 //! supposed to mirror.

@@ -10,7 +10,7 @@ import {
 /**
  * FE4b — harness-profiles settings e2e. Locks the HarnessSection CRUD surface at
  * ALL THREE viewports against the LIVE devserver D2 `/harness` routes (GET /
- * POST / DELETE) at 127.0.0.1:4952 — never a binding-less build (HYLLA.md §9).
+ * POST / DELETE) at 127.0.0.1:4952 — never a binding-less build.
  *
  * Acceptance:
  *   (1) default-seeded profiles (claude/codex/omp) render; an upsert PERSISTS
@@ -286,7 +286,7 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
       )
       .toBe(0);
     createdNames.delete(name);
-    // Retained per-breakpoint evidence (HYLLA.md §9 — a claim without an
+    // Retained per-breakpoint evidence (a claim without an
     // artifact is not a measurement).
     await page.screenshot({
       path: `.playwright-mcp/d2b-5-${viewportTag(page)}.png`,

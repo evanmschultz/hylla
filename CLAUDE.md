@@ -1,7 +1,7 @@
 > **⏳ TEMPORARY — STANDING ORDER, REMOVE ONLY ON THE DEVELOPER'S CONFIRMATION.** It comes out when
 > the orchestrator declares MVP complete AND he confirms it, never on the orchestrator's judgement.
 >
-> **KEEP GOING until Hylla is done, done right, and proven** — to every standard in `HYLLA.md`.
+> **KEEP GOING until Hylla is done, done right, and proven.**
 > Report alongside the next step, never instead of it. Stop for: a fork the docs cannot resolve · a
 > hard blocker · a destructive or outward-facing action outside the approved flow · a verdict needing
 > his ruling · the work being complete and proven.
@@ -30,9 +30,8 @@
 > its limit without a saved handoff; if the card is missing, say so on the board before rebuilding
 > state from anything else.
 >
-> **WORK RUNS AS CLAUDE CODE WORKFLOWS**, designed by Claude Code's own best practice. What this
-> repository adds is in `HYLLA.md` §4 — model and effort per agent, the verify stage, and who rules a
-> fork. Cascade is retired (DL-355): its personas and skill are gone.
+> **WORK RUNS AS CLAUDE CODE WORKFLOWS**, designed by Claude Code's own best practice.
+> Cascade is retired (DL-355): its personas and skill are gone.
 >
 > **THE ORDER OF WORK is the board**: the newest order card, the running column, and what waits on
 > the developer. No prose file holds it (DL-447).
@@ -91,7 +90,7 @@
 > about 80% (DL-623 item 3, DL-672): short sentences, one idea each, common words, active voice.
 > **No communication happens in chat; all of it goes through the Hylla board.** Chat, in the
 > terminal or anywhere, is only 3-5 words plus a card's title and column. The style above never
-> replaces this rule (`HYLLA.md` §4).
+> replaces this rule.
 
 > **LASTING KNOWLEDGE LIVES ON THE BOARD, NEVER IN AGENT MEMORY.** Every rule, procedure or fact
 > that must last goes into a board constitution or a board skill (the files under
@@ -99,8 +98,6 @@
 > the file). Claude Code's auto memory stays off (`autoMemoryEnabled: false` in user settings). A memory note is
 > for temporary things only: it names the board card that replaces it, and it is cleaned up once
 > that card holds the content. Never write a memory file to keep a rule.
-
-@HYLLA.md
 
 @.claude/constitution/shared.md
 

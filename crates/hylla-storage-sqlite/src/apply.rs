@@ -2753,7 +2753,7 @@ fn open_rows_in_scope<P: rusqlite::Params>(
 /// EXCLUDED (a re-ingest never re-states these ⇒ they MUST survive; true reason each):
 /// - `("depends_on","renamed-to")` — rename alias (builder `code.rs`/`doc.rs`
 ///   `rename_edge`), authored FROM the KEPT stable decl id but PERSISTENT-BY-DESIGN
-///   (HYLLA.md §1 "rename alias edges"): the slug registry makes the next stable
+///   (the "rename alias edges" rule): the slug registry makes the next stable
 ///   re-ingest resolve `Stable` and NOT re-state the alias, so restatement-keyed
 ///   retirement would erase rename history one ingest after every rename.
 /// - `("depends_on", "retracts"|"corrects"|"concern"|"reinstates")` — retraction verb

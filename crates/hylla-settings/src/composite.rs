@@ -4,7 +4,7 @@
 //! A composite is a node kind assembled from the five workflow primitives. The
 //! ones Hylla ships are SEEDED here as ordinary rows; without a store there is
 //! nowhere for a user's OWN composite to live, so adding one needs a recompile —
-//! which HYLLA.md §1 forbids. The resolvable library is exactly these rows: a
+//! which the hardcode-nothing rule forbids. The resolvable library is exactly these rows: a
 //! user replaces a shipped composite by storing over its name, DELETES one by
 //! removing its row, and the shipped set is a DEFAULT rather than a compiled
 //! constant.

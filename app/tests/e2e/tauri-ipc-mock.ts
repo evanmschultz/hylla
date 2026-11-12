@@ -14,7 +14,7 @@ import type { Page } from "@playwright/test";
  *
  * WHAT A SPEC USING THIS MAY CLAIM: what a `get` entry or a handler bridges
  * comes from the live devserver; a `value` entry is a fixed answer and proves
- * nothing about a backend (HYLLA.md §9). The Tauri commands themselves are
+ * nothing about a backend. The Tauri commands themselves are
  * proven in `src-tauri`'s own suites.
  */
 

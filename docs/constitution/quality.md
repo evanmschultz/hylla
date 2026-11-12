@@ -1,6 +1,6 @@
 # Constitution detail — §3 quality bar
 
-> Detail tier of `HYLLA.md`, same authority. `HYLLA.md` §3 states each rule in brief and points here;
+> Detail tier of the constitution, same authority.
 > "this file" below means the constitution. Read this before judging a numeric target, planning
 > acceptance evidence, or running G12.
 

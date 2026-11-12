@@ -4,7 +4,7 @@ import { collectBrowserErrors } from "./console-collectors";
 import { expect, test } from "./protocol-capture";
 
 /**
- * The Archived lane against the LIVE devserver (HYLLA.md §9): read only once
+ * The Archived lane against the LIVE devserver: read only once
  * it is shown, a page at a time, and a card in it restored to the board.
  *
  * Whether the lane shows is one setting every spec running beside this one
