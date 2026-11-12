@@ -565,6 +565,63 @@ describe("KanbanBoardView draws a window of each column", () => {
     render(<KanbanBoardView board={few} runId={null} />);
     expect(tiles(column("deferred"))).toBe(200);
   });
+
+  it("keeps each drawn tile and its state select through growth, a new read and a reveal", () => {
+    // A control a person is using is never torn away and drawn again.
+    const props = {
+      runId: null,
+      onOpenCard: () => {},
+      onMoveCard: async () => "moved" as const,
+    };
+    const board = cutBoard();
+    const read = structuredClone(board);
+    const topped = card(999, "intake");
+    read.free_cards.push(topped);
+    read.columns[0].order = [topped.id, ...(read.columns[0].order ?? [])];
+    // The order the next read shows, every card drawn.
+    vi.stubGlobal("IntersectionObserver", undefined);
+    const whole = render(<KanbanBoardView board={read} runId={null} />);
+    const readOrder = idsOf("intake");
+    whole.unmount();
+    vi.stubGlobal("IntersectionObserver", Watch);
+
+    const view = render(<KanbanBoardView board={board} {...props} />);
+    const ids = idsOf("intake");
+    // The first tile, the one the band starts at, and the last drawn.
+    const kept = [ids[0], ids[PAGE - 10], ids[PAGE - 1]];
+    const nodes = () =>
+      kept.flatMap((id) => [
+        column("intake").querySelector(`[data-board-card-id="${id}"]`),
+        column("intake").querySelector(
+          `select[aria-label="State of Title ${id}"]`,
+        ),
+      ]);
+    const before = nodes();
+    expect(before.every((n) => n !== null)).toBe(true);
+    const same = () => {
+      for (const [i, n] of nodes().entries()) expect(n).toBe(before[i]);
+    };
+
+    nearEnd(column("intake"));
+    expect(tiles(column("intake"))).toBe(2 * PAGE);
+    same();
+
+    // The next read: a new object, with a card an agent put on top.
+    view.rerender(<KanbanBoardView board={read} {...props} />);
+    expect(idsOf("intake")[0]).toBe(topped.id);
+    same();
+
+    // A card past the drawn end, within reach: drawn, as one a link opened.
+    const revealed = readOrder[80];
+    expect(idsOf("intake")).not.toContain(revealed);
+    view.rerender(
+      <KanbanBoardView board={read} {...props} reveal={revealed} />,
+    );
+    expect(
+      column("intake").querySelector(`[data-board-card-id="${revealed}"]`),
+    ).not.toBeNull();
+    same();
+  });
 });
 
 /** One column of `size` cards, cut by the window, and a short one beside it. */
