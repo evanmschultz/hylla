@@ -591,6 +591,7 @@ impl SqliteStorage {
     }
 
     fn require_work_embedding_schema(&self) -> Result<(), SqliteError> {
+        self.refuse_on_compact("the board embedding queue")?;
         if !self
             .work_projection_schema
             .load(std::sync::atomic::Ordering::Acquire)
@@ -694,12 +695,7 @@ impl SqliteStorage {
         scope.validate().map_err(|error| {
             SqliteError::Validation(ChangeSetError::Node(NodeError::InvalidScope(error)))
         })?;
-        if !self
-            .work_projection_schema
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            return Err(SqliteError::WorkEmbeddingJobSchemaRequired);
-        }
+        self.require_work_embedding_schema()?;
         let scope = scope.clone();
         let declaration = declaration.clone();
         self.conn.with_conn(move |conn| {

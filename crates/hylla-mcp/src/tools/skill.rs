@@ -303,6 +303,12 @@ impl Storage for CommittedOnlyReads<'_> {
         })
     }
 
+    // The file's shape is no content read, so the pin has nothing to bind;
+    // the view reports what the store under it found.
+    fn board_format(&self) -> Option<hylla_storage::BoardFormat> {
+        self.0.board_format()
+    }
+
     async fn upsert_artifact(
         &self,
         _r: &ArtifactRef,

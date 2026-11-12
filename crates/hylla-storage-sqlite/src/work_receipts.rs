@@ -9,6 +9,7 @@ impl SqliteStorage {
         &self,
         scope: &Scope,
     ) -> Result<WorkReceiptProjectionState, SqliteError> {
+        self.refuse_projection_on_compact()?;
         let scope = scope.clone();
         self.conn
             .with_read(move |conn| {
@@ -22,6 +23,7 @@ impl SqliteStorage {
         &self,
         scope: &Scope,
     ) -> Result<WorkReceiptProjectionState, SqliteError> {
+        self.refuse_projection_on_compact()?;
         let scope = scope.clone();
         self.conn
             .with_read(move |conn| {
@@ -37,6 +39,7 @@ impl SqliteStorage {
         generation: i64,
         routes: &[hylla_storage::WorkAddressedRoute],
     ) -> Result<bool, SqliteError> {
+        self.refuse_projection_on_compact()?;
         let scope = scope.clone();
         let routes = routes.to_vec();
         self.conn.with_conn(move |conn| {
@@ -59,6 +62,7 @@ impl SqliteStorage {
         generation: i64,
         routes: &[WorkReceiptRoute],
     ) -> Result<bool, SqliteError> {
+        self.refuse_projection_on_compact()?;
         let scope = scope.clone();
         let routes = routes.to_vec();
         self.conn.with_conn(move |conn| {
