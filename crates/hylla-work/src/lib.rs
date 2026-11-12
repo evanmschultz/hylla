@@ -4582,7 +4582,11 @@ impl WorkGraph {
         next.body = settle.body;
         next.uuid = Uuid::new_v4();
         revisions.push((card.clone(), next));
-        let head = self.head().await?;
+        // Only the order of the column the card leaves changes, so only its row is read.
+        let at = self.high_water().await?;
+        let head = self
+            .column_orders_head_at(std::slice::from_ref(&from), at)
+            .await?;
         if moving
             && let Some(list) = head.order_node(&from)?
             && let Some(cards) = list.order.clone()
