@@ -319,6 +319,34 @@ mod tests {
     }
 
     #[test]
+    fn committed_recorded_vectors_export_losslessly_from_an_owned_copy() {
+        let source = include_bytes!("../fixtures/data/hylla.db");
+        let dir = tempfile::tempdir().expect("owned fixture directory");
+        let path = dir.path().join("recorded.db");
+        std::fs::write(&path, source).expect("owned source copy");
+        let input = ExportInputs {
+            source_blob: "0688fae4d9710aab416efbe32517d496abf4f547".into(),
+            source_commit: "36da2b867edee266566a670e629b5a5b27cea9f2".into(),
+            source_sha256: hex(&Sha256::digest(source)),
+            rebuild_date: "2026-11-11".into(),
+        };
+        let first = export_database(&path, &input).expect("recorded fixture export");
+        assert_eq!(
+            first,
+            export_database(&path, &input).expect("second export")
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), source);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        let export: Value = serde_json::from_slice(&first).expect("export JSON");
+        let tables = export["tables"].as_array().expect("tables");
+        let vectors = tables
+            .iter()
+            .find(|table| table["name"] == "node_embeddings")
+            .expect("recorded vectors table");
+        assert_eq!(vectors["rows"].as_array().unwrap().len(), 17);
+    }
+
+    #[test]
     fn deterministic_raw_cells_unknown_evidence_and_source_untouched() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("synthetic.db");
