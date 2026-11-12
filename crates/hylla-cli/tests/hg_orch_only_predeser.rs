@@ -616,6 +616,7 @@ fn assert_sm_refusal(wire_name: &str, response: &Value) {
             | "hylla_card_archive"
             | "hylla_card_unarchive"
             | "hylla_card_delete"
+            | "hylla_board_purge_archived"
             | "hylla_card_pin"
             | "hylla_card_edit"
             | "hylla_card_patch"
@@ -841,6 +842,11 @@ fn every_sm_op_refuses_before_deserialization() {
             panic!("{wire_name}: advertised tool has no inputSchema: {advertised_tool}")
         });
         let mut valid = synthesize_valid(schema, schema, wire_name, "$", 0);
+        if wire_name == "hylla_board_purge_archived" {
+            // A preservation policy needs a writer, and calibration must never delete fixture cards.
+            valid["keep_authors"] = json!(["developer"]);
+            valid["dry_run"] = json!(true);
+        }
         if wire_name == "hylla_settings_board_catchup_set" {
             // JSON Schema cannot express the lease/renewal relation.
             valid["lease_ms"] = json!(60_000);
@@ -850,6 +856,12 @@ fn every_sm_op_refuses_before_deserialization() {
             // A generated string is not necessarily a declared column id.
             valid["skip_states"] = json!([]);
             valid["skip_columns"] = json!([]);
+        }
+        if wire_name == "hylla_settings_notice_read_sync_set" {
+            // The serve seeds sync=true and a schema-generated bool is always true, so ask
+            // for the other value: a trial that changes nothing answers directly and never
+            // reaches the person.
+            valid["sync"] = json!(false);
         }
         assert_unbound_valid_response(wire_name, &unbound.call(next_id, wire_name, valid.clone()));
         next_id += 1;

@@ -83,6 +83,18 @@ export function noticesGet(): Promise<NoticesView> {
   return invoke<NoticesView>("hylla_notices_get");
 }
 
+export type NoticeReadSync = { sync: boolean };
+
+export function noticeReadSyncGet(): Promise<{
+  preference: NoticeReadSync | null;
+}> {
+  return invoke("hylla_notice_read_sync_get");
+}
+
+export function noticeReadSyncSet(preference: NoticeReadSync): Promise<void> {
+  return invoke("hylla_notice_read_sync_set", { preference });
+}
+
 export function noticesSet(notices: Notices): Promise<void> {
   return invoke<void>("hylla_notices_set", { notices });
 }

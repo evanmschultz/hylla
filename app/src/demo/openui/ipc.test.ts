@@ -142,8 +142,17 @@ describe("what the fixture does not hold", () => {
     expect(alerts()).toEqual([]);
   });
 
+  it("the sub-cards view switch is told no and keeps the view as it is", async () => {
+    await boot(`${FULL}baseline`);
+    await quiet();
+    await expect(
+      invoke("hylla_board_sub_cards", { request: { separate: true } }),
+    ).resolves.toEqual({ separate: false });
+    await waitFor(() => expect(noticeShowing()).toBe(true), { timeout: 2000 });
+    expect(alerts()).toEqual([]);
+  });
+
   it.each([
-    "hylla_board_sub_cards",
     "hylla_board_archived_lane",
     "fs_search",
   ])("%s is refused in words, so its caller never reads an empty answer", async (cmd) => {

@@ -1,3 +1,4 @@
+import { writeFile } from "node:fs/promises";
 import type { Locator, Page, TestInfo } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
@@ -103,10 +104,14 @@ async function cardInSidebar(page: Page, id: string): Promise<Locator> {
 
 /** Whom the comment box addresses, as its row carries them. */
 async function recipients(form: Locator): Promise<string[]> {
+  const row = form
+    .locator(
+      '[data-composer-to], [data-testid="composer-to-line"][data-recipients]',
+    )
+    .filter({ visible: true });
+  await expect(row).toHaveCount(1);
   return JSON.parse(
-    (await form
-      .locator("[data-composer-to]")
-      .getAttribute("data-recipients")) ?? "null",
+    (await row.getAttribute("data-recipients")) ?? "null",
   ) as string[];
 }
 
@@ -153,6 +158,102 @@ async function outOfSight(form: Locator): Promise<string[]> {
   });
 }
 
+async function sidebarGeometry(form: Locator) {
+  return form.evaluate(
+    (f) => {
+      const describe = (el: Element | null) => {
+        if (el === null) return null;
+        const r = el.getBoundingClientRect();
+        const s = getComputedStyle(el);
+        return {
+          tag: el.tagName,
+          classes: el.getAttribute("class"),
+          role: el.getAttribute("role"),
+          slot: el.getAttribute("data-slot"),
+          testId: el.getAttribute("data-testid"),
+          rect: {
+            top: r.top,
+            bottom: r.bottom,
+            left: r.left,
+            right: r.right,
+            width: r.width,
+            height: r.height,
+          },
+          scrollTop: el.scrollTop,
+          clientHeight: el.clientHeight,
+          scrollHeight: el.scrollHeight,
+          position: s.position,
+          top: s.top,
+          zIndex: s.zIndex,
+          height: s.height,
+          maxHeight: s.maxHeight,
+          overflowX: s.overflowX,
+          overflowY: s.overflowY,
+          rowGap: s.rowGap,
+          paddingTop: s.paddingTop,
+          paddingBottom: s.paddingBottom,
+          lineHeight: s.lineHeight,
+        };
+      };
+      const row = f.querySelector("[data-composer-to]");
+      const buttons = [...(row?.querySelectorAll("button") ?? [])];
+      const parts: [string, Element | null][] = [
+        ["To", row?.querySelector("span") ?? null],
+        ...buttons
+          .slice(0, 16)
+          .map(
+            (b) => [b.getAttribute("aria-label") ?? "", b] as [string, Element],
+          ),
+        ["the box", f.querySelector("textarea")],
+        ["Send", f.querySelector('button[type="submit"]')],
+      ];
+      const selectors = [
+        "[data-composer-top]",
+        "[data-composer-head]",
+        "[data-composer-to]",
+        "[data-composer-body]",
+        "[data-composer-box]",
+        "textarea",
+        "[data-composer-send-row]",
+        'button[type="submit"]',
+      ];
+      const held = [...f.querySelectorAll("[data-composer-held]")];
+      return {
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        dock: describe(f.closest("[data-card-dock]")),
+        composer: describe(f),
+        composerLine: f.hasAttribute("data-composer-line"),
+        composerWriting: f.hasAttribute("data-composer-writing"),
+        composerSqueezed: f.hasAttribute("data-composer-squeezed"),
+        nodes: selectors.map((selector) => ({
+          selector,
+          ...describe(f.querySelector(selector)),
+        })),
+        held: held.slice(0, 8).map(describe),
+        omittedHeld: Math.max(0, held.length - 8),
+        omittedRecipientButtons: Math.max(0, buttons.length - 16),
+        hits: parts.map(([name, el]) => {
+          if (el === null) return { name, missing: true };
+          const r = el.getBoundingClientRect();
+          const x = r.left + r.width / 2;
+          const y = r.top + Math.min(r.height / 2, 10);
+          const hit = document.elementFromPoint(x, y);
+          return {
+            name,
+            x,
+            y,
+            onTop: hit !== null && el.contains(hit),
+            target: describe(el),
+            covering: describe(hit),
+          };
+        }),
+      };
+    },
+    undefined,
+    { timeout: 2_000 },
+  );
+}
+
 test.describe("the board in a short window's sidebar (live devserver)", () => {
   test("the To row, the box, Send and some of the thread all show while the person writes, down to the sidebar's narrowest", async ({
     page,
@@ -189,7 +290,29 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
         .poll(() => outOfSight(form))
         .toEqual([])
         .catch(async (e) => {
-          await shot(page, info, `side-${step}-out-of-sight`);
+          try {
+            let geometry: unknown;
+            try {
+              geometry = await sidebarGeometry(form);
+            } catch (diagnosticError) {
+              geometry = { measurementError: String(diagnosticError) };
+            }
+            const file = info.outputPath(`side-${step}-geometry.json`);
+            await writeFile(file, JSON.stringify(geometry, null, 2), "utf8");
+            await info.attach(`side-${step}-geometry`, {
+              path: file,
+              contentType: "application/json",
+            });
+          } catch (diagnosticError) {
+            // A failed attachment must not replace the visibility failure.
+            console.warn("Sidebar geometry attachment failed", diagnosticError);
+          }
+          try {
+            await shot(page, info, `side-${step}-out-of-sight`);
+          } catch (diagnosticError) {
+            // A failed capture must not replace the visibility failure.
+            console.warn("Sidebar screenshot failed", diagnosticError);
+          }
           throw e;
         });
       // At least two lines of the thread stay in sight (card 652ef8a9 items
@@ -213,7 +336,55 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
     const grip = await handle.boundingBox();
     if (grip === null) throw new Error("the Hylla sidebar has no handle");
     const y = grip.y + grip.height / 2;
+    const header = detail.locator('[data-slot="card-header"]');
+    const stateRow = detail.locator("[data-card-state-row]");
+    const state = stateRow.getByRole("combobox", {
+      name: /^State of Sidebar send /,
+    });
+    const headerShape = () =>
+      header.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return {
+          contentWidth:
+            el.clientWidth -
+            Number.parseFloat(style.paddingLeft) -
+            Number.parseFloat(style.paddingRight),
+          borderWidth: Number.parseFloat(style.borderLeftWidth),
+          borderStyle: style.borderLeftStyle,
+          colour: style.borderLeftColor,
+        };
+      });
+    // The same short window must still offer the full state when its pane has room.
     await page.mouse.move(grip.x + grip.width / 2, y);
+    await page.mouse.down();
+    // A 440 px pane: room for the state's words in the one bar.
+    await page.mouse.move(360, y, { steps: 6 });
+    await page.mouse.up();
+    await transitionsDone(page);
+    expect(page.viewportSize()).toEqual({ width: 800, height: 600 });
+    await expect(stateRow).toBeVisible();
+    await expect(state).toBeVisible();
+    await expect(state.locator("option:checked")).toHaveText("Backlog");
+    await state.click({ trial: true });
+    expect(
+      await state.evaluate((el) => {
+        const words = el.previousElementSibling;
+        if (words === null) throw new Error("the state has no label sizer");
+        const range = document.createRange();
+        range.selectNodeContents(words);
+        return (
+          el.getBoundingClientRect().width >=
+          range.getBoundingClientRect().width
+        );
+      }),
+      "the whole state label fits in its control",
+    ).toBe(true);
+    const wideHeader = await headerShape();
+    await shot(page, info, "side-3-wide-state");
+
+    const wideGrip = await handle.boundingBox();
+    if (wideGrip === null) throw new Error("the Hylla sidebar has no handle");
+    await page.mouse.move(wideGrip.x + wideGrip.width / 2, y);
     await page.mouse.down();
     // Its least open width is 220px: further folds it to its edge.
     await page.mouse.move(800 - 222, y, { steps: 6 });
@@ -226,6 +397,27 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
       "the sidebar at its narrowest, still open",
     ).toBeLessThanOrEqual(230);
     await check("3-narrowest");
+    expect(page.viewportSize()).toEqual({ width: 800, height: 600 });
+    const narrowHeader = await headerShape();
+    expect(narrowHeader.contentWidth).toBeLessThan(wideHeader.contentWidth);
+    expect(
+      narrowHeader.borderWidth,
+      "the state colour bar remains",
+    ).toBeGreaterThan(0);
+    expect(narrowHeader.borderStyle).toBe("solid");
+    expect(narrowHeader.colour).not.toBe("rgba(0, 0, 0, 0)");
+    expect(narrowHeader.colour).toBe(wideHeader.colour);
+    for (const control of [
+      detail.getByTestId("kanban-card-back"),
+      detail.getByTestId("kanban-card-head-toggle"),
+      detail.getByRole("button", { name: "Card actions", exact: true }),
+    ]) {
+      await control.click({ trial: true });
+    }
+    await expect(
+      stateRow,
+      "the redundant state row gives room to the thread",
+    ).toBeHidden();
 
     // Back to the thread: the header stays as the person left it.
     await detail
@@ -242,6 +434,135 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
       await page.mouse.move(540, y, { steps: 6 });
       await page.mouse.up();
     }
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("the state row hides only in a narrow container and returns when widened", async ({
+    page,
+  }, info) => {
+    test.setTimeout(120_000);
+    const errors = collectBrowserErrors(page);
+    const { id } = mint(info);
+    const detail = await cardInSidebar(page, id);
+    const handle = page.locator('[data-slot="resizable-handle"]').nth(1);
+    const header = detail.locator('[data-slot="card-header"]');
+    const stateRow = detail.locator("[data-card-state-row]");
+    const state = stateRow.getByRole("combobox", {
+      name: /^State of Sidebar send /,
+    });
+    const resize = async (x: number) => {
+      const grip = await handle.boundingBox();
+      if (grip === null) throw new Error("the Hylla sidebar has no handle");
+      const y = grip.y + grip.height / 2;
+      await page.mouse.move(grip.x + grip.width / 2, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y, { steps: 6 });
+      await page.mouse.up();
+      await transitionsDone(page);
+      expect(page.viewportSize()).toEqual({ width: 800, height: 600 });
+    };
+    const headerShape = () =>
+      header.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return {
+          contentWidth:
+            el.clientWidth -
+            Number.parseFloat(style.paddingLeft) -
+            Number.parseFloat(style.paddingRight),
+          borderWidth: Number.parseFloat(style.borderLeftWidth),
+          borderStyle: style.borderLeftStyle,
+          colour: style.borderLeftColor,
+        };
+      });
+    const fullState = async () => {
+      await expect(stateRow).toBeVisible();
+      await expect(state).toBeVisible();
+      await expect(state.locator("option:checked")).toHaveText("Backlog");
+      await state.click({ trial: true });
+      expect(
+        await state.evaluate((el) => {
+          const words = el.previousElementSibling;
+          if (words === null) throw new Error("the state has no label sizer");
+          const range = document.createRange();
+          range.selectNodeContents(words);
+          return (
+            el.getBoundingClientRect().width >=
+            range.getBoundingClientRect().width
+          );
+        }),
+        "the whole state label fits in its control",
+      ).toBe(true);
+    };
+
+    // A 440 px pane: room for the state's words in the one bar.
+    await resize(360);
+    await fullState();
+    const wideHeader = await headerShape();
+    await shot(page, info, "state-row-1-wide");
+
+    // These are open pane sizes, not a prescribed container-query threshold.
+    await resize(800 - 222);
+    const aside = page.getByRole("complementary", { name: "Hylla" });
+    expect(
+      await aside.evaluate((el) =>
+        Math.round(el.getBoundingClientRect().width),
+      ),
+      "the sidebar at its narrowest, still open",
+    ).toBeLessThanOrEqual(230);
+    await shot(page, info, "state-row-2-narrow");
+    await expect(
+      stateRow,
+      "the redundant state row gives room to the thread",
+    ).toBeHidden();
+    const narrowHeader = await headerShape();
+    expect(narrowHeader.contentWidth).toBeLessThan(wideHeader.contentWidth);
+    expect(
+      narrowHeader.borderWidth,
+      "the state colour bar remains",
+    ).toBeGreaterThan(0);
+    expect(narrowHeader.borderStyle).toBe("solid");
+    expect(narrowHeader.colour).not.toBe("rgba(0, 0, 0, 0)");
+    expect(narrowHeader.colour).toBe(wideHeader.colour);
+    const back = detail.getByTestId("kanban-card-back");
+    const toggle = detail.getByTestId("kanban-card-head-toggle");
+    const actions = detail.getByRole("button", {
+      name: "Card actions",
+      exact: true,
+    });
+    for (const control of [back, toggle, actions]) {
+      await control.click({ trial: true });
+    }
+    // Too narrow for the words beside the title: the one bar (DL-607) keeps
+    // the state's colour dot, named for a screen reader and on hover; the
+    // words are in the details, and "Move to…" changes it.
+    const compactState = header.locator(
+      "[data-card-head-bar] [data-card-state-short]",
+    );
+    await expect(
+      compactState,
+      "the compact header keeps the state in its one bar",
+    ).toBeVisible();
+    await expect(compactState).toHaveAttribute("title", "Backlog");
+    await expect(compactState).toContainText("State: Backlog");
+    expect(
+      await header
+        .locator("[data-card-head-bar]")
+        .evaluate((bar) => bar.getBoundingClientRect().height),
+      "one bar",
+    ).toBeLessThanOrEqual(56);
+    // The title remains the next keyboard stop after Back and still opens.
+    await back.press("Tab");
+    await expect(toggle).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(detail).toHaveAttribute("data-card-head", "shown");
+    await page.keyboard.press("Enter");
+    await expect(detail).toHaveAttribute("data-card-head", "hidden");
+
+    await resize(360);
+    await fullState();
+    expect((await headerShape()).colour).toBe(wideHeader.colour);
+    await shot(page, info, "state-row-3-wide-again");
+    await resize(540);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 

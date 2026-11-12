@@ -138,6 +138,12 @@ const ANSWERS: Record<string, (args: Args) => unknown> = {
     mark: `${project().id}:${linksOn() ? "links" : "no-links"}`,
   }),
   hylla_kanban_board_since: () => wholeBoard(boardNow()),
+  // The switch sits on the board itself: a refusal would stay under it as an
+  // alert. Said instead, and answered with the view as it still is.
+  hylla_board_sub_cards: () => {
+    raiseNotice("That change (hylla_board_sub_cards)");
+    return { separate: boardNow().sub_cards_separate === true };
+  },
   hylla_kanban_card: (args) => {
     const id = args.cardId;
     return {
@@ -235,14 +241,14 @@ const ANSWERS: Record<string, (args: Args) => unknown> = {
  * read at boot never reads as a person's act.
  */
 const WRITE =
-  /^(git_(stage|unstage|discard|commit|fetch|pull_ff_only|push|checkout_branch)|fs_(rename|delete|copy|create_file|create_dir)|hylla_card_(?!history$)\w+|hylla_board_(column|archived_lane|sub_cards|tag|session_remove)|fs_search|open_settings_window|plugin:opener\|\w+)$|_(set|upsert|delete|save|reset|revoke)$/;
+  /^(git_(stage|unstage|discard|commit|fetch|pull_ff_only|push|checkout_branch)|fs_(rename|delete|copy|create_file|create_dir)|hylla_card_(?!history$)\w+|hylla_board_(column|archived_lane|tag|session_remove)|fs_search|open_settings_window|plugin:opener\|\w+)$|_(set|upsert|delete|save|reset|revoke)$/;
 
 /**
  * Commands whose callers read the answer and show a failure: an empty answer
  * would read as a card made, or fail as a raw TypeError. Refused in words.
  */
 const REFUSED =
-  /^(hylla_card_(?!history$)\w+|hylla_board_(column|archived_lane|sub_cards|tag|session_remove)|fs_search)$/;
+  /^(hylla_card_(?!history$)\w+|hylla_board_(column|archived_lane|tag|session_remove)|fs_search)$/;
 
 /** Commands the fixture had no answer for, in the order first asked. */
 const unknown: string[] = [];

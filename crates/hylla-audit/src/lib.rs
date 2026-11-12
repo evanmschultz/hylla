@@ -114,11 +114,12 @@ impl AuditDb {
             database,
             policy: Some(policy),
         };
-        // Written ahead, with a sync on every commit: a tool call's two rows
-        // cost one sync each instead of a rollback journal's several, and a
-        // committed row still survives a power loss. The mode lives in the
-        // file, so every process that opens it afterwards shares it; a rival
-        // holding the file is waited out like any other lock.
+        // Written ahead, synced only at a checkpoint: a tool call's two rows
+        // wait on no disk sync, which on a busy disk can take seconds, and a
+        // committed row survives the app or serve ending however it ends. Only
+        // an OS crash or power loss can lose the last rows before a checkpoint.
+        // The mode lives in the file, so every process that opens it afterwards
+        // shares it; a rival holding the file is waited out like any other lock.
         db.with_conn(|conn| {
             let observed: String = conn
                 .query_row("PRAGMA journal_mode=WAL", (), |row| row.get(0))
@@ -126,7 +127,7 @@ impl AuditDb {
             if !observed.eq_ignore_ascii_case("wal") {
                 return Err(AuditError::NotWriteAhead { observed });
             }
-            conn.pragma_update(None, "synchronous", "FULL").seal()?;
+            conn.pragma_update(None, "synchronous", "NORMAL").seal()?;
             Ok(())
         })
         .await?;
@@ -1793,11 +1794,11 @@ mod tests {
         (dir, path, db, rival)
     }
 
-    /// An opened audit.db writes ahead to its log and syncs every commit: each
-    /// call's rows cost one sync, not a rollback journal's several, and a row
-    /// committed survives a power loss as before.
+    /// An opened audit.db writes ahead to its log and syncs it only at a
+    /// checkpoint: a call's rows wait on no disk sync, and a row committed
+    /// survives the app or serve ending, however it ends.
     #[tokio::test]
-    async fn an_opened_audit_db_writes_ahead_and_syncs_each_commit() {
+    async fn an_opened_audit_db_writes_ahead_and_syncs_at_checkpoints() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8");
         let policy = LockPolicy::from_millis(1000, 2, 0, 0).expect("policy");
@@ -1813,7 +1814,7 @@ mod tests {
             .await
             .expect("pragmas");
         assert_eq!(mode, "wal");
-        assert_eq!(sync, 2, "synchronous = FULL");
+        assert_eq!(sync, 1, "synchronous = NORMAL");
         // The mode lives in the file: another process opening it shares it.
         let other = Connection::open(path.as_std_path()).expect("second handle");
         let seen: String = other
