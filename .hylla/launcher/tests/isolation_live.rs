@@ -123,6 +123,7 @@ fn live_document() -> hylla_agent_launch::constitution::Document {
         disable_model_invocation: false,
         index: format!("Say {HOME_SKILL}."),
         requires: vec!["shared".into()],
+        roles: vec![],
         rules: vec![Rule {
             id: "hometag-a".into(),
             title: "Home tag rule".into(),

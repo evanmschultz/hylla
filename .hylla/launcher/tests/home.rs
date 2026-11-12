@@ -6,10 +6,36 @@ use std::path::{Path, PathBuf};
 
 use common::{SETTINGS, World, clean_env, document, git_init, rule, touch, write_document};
 use hylla_agent_launch::constitution::{content_digest, sha256, shared_md, skill_md};
+use hylla_agent_launch::render::worktrees_md;
 use hylla_agent_launch::{
     AgentRecord, Environment, LaunchError, Level, Mode, Notice, Stamp, State, agents_md, compacted,
     new_agent, prepare, show, skill_md_light, worktree_add, worktree_drop,
 };
+
+const NO_WORKTREE: [&str; 0] = [];
+
+/// The agent's own Claude Code config folder.
+fn config_dir(w: &World, name: &str) -> PathBuf {
+    w.root.join("hylla/.claude-config").join(name)
+}
+
+/// The `Edit` denies the launcher adds on what Claude Code loads from the agent's config folder.
+fn config_denies(w: &World, name: &str) -> Vec<String> {
+    let config = config_dir(w, name);
+    [
+        "settings.json",
+        "settings.local.json",
+        "CLAUDE.md",
+        "skills/**",
+        "agents/**",
+        "commands/**",
+        "hooks/**",
+        "plugins/**",
+    ]
+    .iter()
+    .map(|tail| format!("Edit(/{}/{tail})", config.display()))
+    .collect()
+}
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> T {
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
@@ -45,10 +71,14 @@ fn new_writes_exactly_the_home_files() {
     assert_eq!(
         agents,
         "# Shared\n\nShared index.\n\n## Title shared-a\n\nBody shared-a\n\
-         \n# Orch\n\nOrch index.\n\n## Title orch-a\n\nBody orch-a\n",
-        "AGENTS.md is the shared constitution, then the role's"
+         \n# Orch\n\nOrch index.\n\n## Title orch-a\n\nBody orch-a\n\
+         \n# Your worktree\n\nNone is set. Ask the developer which worktree to work in.\n",
+        "AGENTS.md is the shared constitution, then the role's, then where it works"
     );
-    assert_eq!(agents, agents_md(&doc, "planner"));
+    assert_eq!(
+        agents,
+        agents_md(&doc, "planner") + &worktrees_md(&NO_WORKTREE)
+    );
     let mut skills: Vec<String> = std::fs::read_dir(home.join(".claude/skills"))
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -102,6 +132,8 @@ fn new_writes_exactly_the_home_files() {
             source: w.source.clone().try_into().unwrap(),
             skills: vec!["test".into(), "plan".into()],
             skill_dirs: vec![],
+            plugin_dirs: vec![],
+            profile: None,
             model: None,
             args: vec![],
             worktrees: vec![],
@@ -141,15 +173,17 @@ fn new_writes_exactly_the_home_files() {
         w.root.display()
     );
     let all = w.root.join("hylla/.records");
+    let mut deny = vec![
+        format!("Edit(/{}/**)", all.display()),
+        format!("Edit(/{}/.claude/**)", home.display()),
+    ];
+    deny.extend(config_denies(&w, "o1"));
     assert_eq!(
         settings,
         serde_json::json!({
             "permissions": {
                 "allow": ["Read"],
-                "deny": [
-                    format!("Edit(/{}/**)", all.display()),
-                    format!("Edit(/{}/.claude/**)", home.display()),
-                ],
+                "deny": deny,
             },
             "sandbox": {
                 "enabled": true,
@@ -189,14 +223,13 @@ fn the_launchers_layer_merges_into_the_owners_hooks_and_denies() {
     start(&w, "b1", Mode::Start, &[]).unwrap();
     let merged: serde_json::Value = read_json(&w.records("b1").join("settings.json"));
     let all = w.root.join("hylla/.records");
-    assert_eq!(
-        merged["permissions"]["deny"],
-        serde_json::json!([
-            "Bash(rm:*)",
-            format!("Edit(/{}/**)", all.display()),
-            format!("Edit(/{}/.claude/**)", w.home("b1").display()),
-        ])
-    );
+    let mut deny = vec![
+        "Bash(rm:*)".to_owned(),
+        format!("Edit(/{}/**)", all.display()),
+        format!("Edit(/{}/.claude/**)", w.home("b1").display()),
+    ];
+    deny.extend(config_denies(&w, "b1"));
+    assert_eq!(merged["permissions"]["deny"], serde_json::json!(deny));
     let post = merged["hooks"]["PostCompact"].as_array().unwrap();
     assert_eq!(post.len(), 2, "{merged}");
     assert_eq!(post[0]["hooks"][0]["command"], "mine");
@@ -381,9 +414,9 @@ fn a_write_path_covering_the_records_is_refused() {
         "a link to the project, named from the user's home"
     );
     declare(&w, "b1", &settings_with(|_| {}));
-    touch(&user_home.join(".claude/settings.json"));
+    let user_settings = w.root.join("hylla/.claude-config/b1/settings.json");
     std::fs::write(
-        user_home.join(".claude/settings.json"),
+        &user_settings,
         serde_json::json!({"sandbox": {"filesystem": {"allowWrite": [s(&all)]}}}).to_string(),
     )
     .unwrap();
@@ -392,9 +425,9 @@ fn a_write_path_covering_the_records_is_refused() {
             prepare(&w.place(), &user, "b1", Mode::Start, &[], "claude", &w.exe),
             Err(LaunchError::WriteScopeCoversRecords { .. })
         ),
-        "the user's own settings"
+        "the agent's own user settings"
     );
-    std::fs::remove_file(user_home.join(".claude/settings.json")).unwrap();
+    std::fs::remove_file(&user_settings).unwrap();
 
     // The per-user temp folder Claude Code makes writable holds the records.
     let tmp_root = w.base().join("claude-tmp");
@@ -450,7 +483,8 @@ fn an_edit_allow_rule_covering_the_records_is_refused() {
     let all = w.root.join("hylla/.records");
     let project = w.root.join("hylla");
     let user_home = w.base().join("user");
-    let user_settings = user_home.join(".claude/settings.json");
+    std::fs::create_dir_all(&user_home).unwrap();
+    let user_settings = config_dir(&w, "b1").join("settings.json");
     touch(&user_settings);
     std::fs::write(&user_settings, "{}").unwrap();
     std::os::unix::fs::symlink(&project, user_home.join("agents-link")).unwrap();
@@ -526,7 +560,7 @@ fn settings_that_switch_off_a_check_are_refused_from_either_layer() {
     .unwrap();
     let declared_path = w.records("b1").join("declared-settings.json");
     let user_home = w.base().join("user");
-    let user_settings = user_home.join(".claude/settings.json");
+    let user_settings = config_dir(&w, "b1").join("settings.json");
     touch(&user_settings);
     let env = Environment {
         user_home: Some(user_home.clone()),
@@ -614,10 +648,11 @@ fn settings_that_switch_off_a_check_are_refused_from_either_layer() {
     .expect("the agent's settings outrank the user's");
 }
 
-/// Claude Code reads the user config from `CLAUDE_CONFIG_DIR` when it is set, so that folder's
-/// settings are the ones checked, and its loaded files are denied to the agent's file tools.
+/// Each agent runs with its own config folder, named to Claude Code with `CLAUDE_CONFIG_DIR`, so
+/// the caller's personal config never reaches it: that folder's settings are the ones checked,
+/// its loaded files are denied to the agent's file tools, and the caller's folder is ignored.
 #[test]
-fn the_user_config_folder_follows_claude_config_dir() {
+fn the_user_config_folder_is_the_agents_own() {
     let w = World::new();
     new_agent(
         &w.place(),
@@ -629,25 +664,36 @@ fn the_user_config_folder_follows_claude_config_dir() {
     let all = w.root.join("hylla/.records");
     let user_home = w.base().join("user");
     std::fs::create_dir_all(&user_home).unwrap();
-    let config = w.base().join("config");
-    touch(&config.join("settings.json"));
+    let callers = w.base().join("callers-config");
+    touch(&callers.join("settings.json"));
     std::fs::write(
-        config.join("settings.json"),
-        serde_json::json!({"sandbox": {"filesystem": {"allowWrite": [all]}}}).to_string(),
+        callers.join("settings.json"),
+        serde_json::json!({"sandbox": {"filesystem": {"allowWrite": [&all]}}}).to_string(),
     )
     .unwrap();
     let env = Environment {
         user_home: Some(user_home.clone()),
-        claude_config_dir: Some(config.clone()),
+        claude_config_dir: Some(callers.clone()),
         ..clean_env()
     };
     let go = || prepare(&w.place(), &env, "b1", Mode::Start, &[], "claude", &w.exe);
+    let launch = go().expect("the caller's config folder is not the agent's");
+    let config = config_dir(&w, "b1");
+    assert_eq!(
+        launch.env,
+        [("CLAUDE_CONFIG_DIR".to_owned(), config.display().to_string())]
+    );
+    std::fs::write(
+        config.join("settings.json"),
+        serde_json::json!({"sandbox": {"filesystem": {"allowWrite": [&all]}}}).to_string(),
+    )
+    .unwrap();
     assert!(
         matches!(go(), Err(LaunchError::WriteScopeCoversRecords { .. })),
-        "the moved user settings are read"
+        "the agent's own user settings are read"
     );
     std::fs::write(config.join("settings.json"), "{}").unwrap();
-    go().expect("with the moved settings clean it starts");
+    go().expect("with its settings clean it starts");
     let merged: serde_json::Value = read_json(&w.records("b1").join("settings.json"));
     let deny = merged["permissions"]["deny"].as_array().unwrap();
     for tail in [
@@ -661,11 +707,12 @@ fn the_user_config_folder_follows_claude_config_dir() {
         assert!(deny.contains(&rule), "{rule} in {deny:?}");
     }
     assert!(
-        !deny.iter().any(|r| r
-            .as_str()
-            .unwrap()
-            .contains(&format!("{}/.claude/", user_home.display()))),
-        "the unused default folder is not named: {deny:?}"
+        !deny.iter().any(|r| {
+            let r = r.as_str().unwrap();
+            r.contains(&format!("{}/.claude/", user_home.display()))
+                || r.contains(&callers.display().to_string())
+        }),
+        "neither of the caller's folders is named: {deny:?}"
     );
 }
 
@@ -769,7 +816,7 @@ fn a_role_with_no_role_constitution_gets_the_shared_one_alone() {
     .unwrap();
     assert_eq!(
         std::fs::read_to_string(home.join("AGENTS.md")).unwrap(),
-        agents_md(&document(), "builder")
+        agents_md(&document(), "builder") + &worktrees_md(&NO_WORKTREE)
     );
     assert!(!home.join(".claude/skills").exists());
 }
@@ -1245,7 +1292,10 @@ fn start_rewrites_generated_files_from_the_current_document() {
     write_document(&w.source, &doc);
     start(&w, "o1", Mode::Start, &[]).unwrap();
     let agents = std::fs::read_to_string(home.join("AGENTS.md")).unwrap();
-    assert_eq!(agents, agents_md(&doc, "planner"));
+    assert_eq!(
+        agents,
+        agents_md(&doc, "planner") + &worktrees_md(&NO_WORKTREE)
+    );
     assert!(agents.contains("## Title shared-b"), "{agents}");
     let plan = std::fs::read_to_string(home.join(".claude/skills/plan/SKILL.md")).unwrap();
     assert_eq!(plan, skill_md_light(&doc.skills[2]));

@@ -146,8 +146,8 @@ mod tests {
 
     use super::*;
 
-    /// Names measured from real C++, TypeScript and Rust ingests, plus the
-    /// escape's own edge cases.
+    /// Names that hold the separator, the escape or neither, as code names
+    /// can, plus the escape's own edge cases.
     const NAMES: &[&str] = &[
         "foo",
         "operator/",
@@ -204,16 +204,16 @@ mod tests {
     fn a_name_segment_under_a_file_path_is_one_segment_of_the_id() {
         let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
         let id = NodeIdBuilder::new(&artifact)
-            .segment("src/frac.cpp")
-            .segment(escape_name_segment("Frac"))
-            .segment(escape_name_segment("operator/"))
+            .segment("src/shapes.ts")
+            .segment(escape_name_segment("Box"))
+            .segment(escape_name_segment("['a/b']"))
             .build();
         assert_eq!(
             id.as_str(),
-            "github.com/me/foo@main/src/frac.cpp/Frac/operator%2F"
+            "github.com/me/foo@main/src/shapes.ts/Box/['a%2Fb']"
         );
         let last = id.as_str().rsplit('/').next().unwrap();
-        assert_eq!(unescape_name_segment(last).as_deref(), Some("operator/"));
+        assert_eq!(unescape_name_segment(last).as_deref(), Some("['a/b']"));
     }
 
     /// A trait impl's name (`<Type as Trait>`) holds `<`, `>` and spaces but no

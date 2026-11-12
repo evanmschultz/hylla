@@ -4305,8 +4305,13 @@ export function KanbanCardDetail({
           : "max-w-[calc(100%-3.5rem)] min-w-[min(12rem,calc(100%-3.5rem))] flex-[1_1_auto] text-panel break-words"
       }`}
     >
-      <button
-        type="button"
+      {/* A button's words never start a native selection in WebKit, whatever
+        its user-select, so the title is a focusable element with a button's
+        role and keys: its text drags to select like the rest of the card. */}
+      {/* biome-ignore lint/a11y/useSemanticElements: a <button> blocks native text selection in WebKit. */}
+      <span
+        role="button"
+        tabIndex={0}
         data-testid="kanban-card-head-toggle"
         data-card-head-toggle=""
         aria-expanded={!head.hidden}
@@ -4321,6 +4326,20 @@ export function KanbanCardDetail({
           // The press moves focus off the box, which opens a header folded
           // for typing before the click lands; the click acts on what was seen.
           titlePressHidden.current = head.hidden;
+        }}
+        // A button's keys: Enter on press, Space on release, each a click.
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget || e.nativeEvent.isComposing) return;
+          if (e.key === " ") e.preventDefault();
+          else if (e.key === "Enter") {
+            e.preventDefault();
+            if (!e.repeat) e.currentTarget.click();
+          }
+        }}
+        onKeyUp={(e) => {
+          if (e.target !== e.currentTarget || e.key !== " ") return;
+          e.preventDefault();
+          e.currentTarget.click();
         }}
         onClick={(e) => {
           const field = titleTypingField.current;
@@ -4342,12 +4361,12 @@ export function KanbanCardDetail({
           if (wasHidden) head.show();
           else head.hide();
         }}
-        className={`block min-h-11 w-full cursor-pointer select-text rounded-md py-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-ring ${
+        className={`block min-h-11 w-full cursor-pointer select-text rounded-md py-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring ${
           head.hidden ? "truncate" : "break-words"
         }`}
       >
         {title}
-      </button>
+      </span>
     </h2>
   );
   const cardWords = {

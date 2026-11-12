@@ -10,19 +10,21 @@ use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::board;
 use crate::constitution::{self, Document, is_slug, sha256};
+use crate::defaults::{self, OWN_PROFILE};
 use crate::error::{LaunchError, io};
 use crate::gate::{self, MintRequest};
 use crate::isolation::{
     Environment, check_ancestors, check_environment, check_outside_repo, check_worktree,
 };
-use crate::launch::{Launch, Mode, argv, check_args};
+use crate::launch::{CONFIG_DIR_VAR, Launch, Mode, argv, check_args};
 use crate::record::{
-    AGENTS_FILE, AgentRecord, DECLARED_SETTINGS_FILE, DEFAULT_PERMISSION_MODE, HOME_SETTINGS_FILES,
-    Level, MCP_FILE, NOTICE_FILE, Notice, OLD_LAUNCHER_DIR, Post, RECORD_FILE, RECORDS_DIR,
-    RECORDS_DIR_MODE, SETTINGS_FILE, STAMP_FILE, STATE_FILE, Stamp, State, default_restart_prompt,
-    read_json, utf8, write_file, write_json, write_private,
+    AGENTS_FILE, AgentRecord, CONFIG_DIR, DECLARED_SETTINGS_FILE, DEFAULT_PERMISSION_MODE,
+    HOME_SETTINGS_FILES, Level, MCP_FILE, NOTICE_FILE, Notice, OLD_LAUNCHER_DIR, PLUGIN_STAMP_FILE,
+    PLUGINS_DIR, Post, RECORD_FILE, RECORDS_DIR, RECORDS_DIR_MODE, SETTINGS_FILE, STAMP_FILE,
+    STATE_FILE, Stamp, State, default_restart_prompt, read_json, utf8, write_file, write_json,
+    write_private,
 };
-use crate::render::{agents_md, skill_md_light};
+use crate::render::{agents_md, skill_md_light, worktrees_md};
 use crate::settings::{self, Layer, Scope};
 
 /// Where a home keeps its skills, relative to the home.
@@ -55,6 +57,15 @@ impl Place {
     /// which is never resolved, so a link there is seen and refused.
     pub fn records_root(&self) -> Result<Utf8PathBuf, LaunchError> {
         Ok(self.resolve(None)?.join(RECORDS_DIR))
+    }
+
+    /// The agent's own Claude Code config folder: `<root>/<project>/.claude-config/<name>`,
+    /// beside the homes and outside every one.
+    pub fn config_path(&self, name: &str) -> Result<Utf8PathBuf, LaunchError> {
+        if !is_slug(name) {
+            return Err(LaunchError::BadName { name: name.into() });
+        }
+        Ok(self.resolve(None)?.join(CONFIG_DIR).join(name))
     }
 
     /// The folder holding one agent's records.
@@ -229,19 +240,21 @@ fn check_home_config(
 }
 
 /// The agent's settings for this start: `declared` merged with the launcher's layer, after the
-/// sandbox and write-scope checks.
+/// sandbox and write-scope checks. `records` is the agent's folder inside every agent's records.
 fn agent_settings(
     declared: (&Path, &serde_json::Value),
     records: &Utf8Path,
-    records_root: &Utf8Path,
     home: &Utf8Path,
     record: &AgentRecord,
+    config: &Utf8Path,
     env: &Environment,
     exe: &Path,
 ) -> Result<serde_json::Value, LaunchError> {
+    let records_root = records.parent().unwrap_or(records);
     let (hook_command, hook_timeout) = hook(records, record, exe)?;
-    let user_config =
-        settings::user_config_dir(env.claude_config_dir.as_deref(), env.user_home.as_deref());
+    // The agent runs with its own config folder, never the caller's, so that folder is the user
+    // config every check judges.
+    let user_config = Some(config.as_std_path().to_owned());
     let merged = settings::merge(
         declared.1,
         declared.0,
@@ -398,6 +411,12 @@ pub struct NewAgent {
     pub skills: Vec<String>,
     /// Folders each holding a SKILL.md, copied whole into the home's skills on every start.
     pub skill_dirs: Vec<PathBuf>,
+    /// Folders each holding a `.claude-plugin/plugin.json`, copied whole into the agent's config
+    /// folder on every start and loaded with `--plugin-dir`.
+    pub plugin_dirs: Vec<PathBuf>,
+    /// A profile named in the source's `profiles.json`; None or `own` is the agent's own config
+    /// folder.
+    pub profile: Option<String>,
     pub model: Option<String>,
     pub args: Vec<String>,
     pub compaction_warn: u32,
@@ -455,6 +474,15 @@ pub fn new_agent(
         }
     }
     check_skill_dirs(&skills, &skill_dirs, &home)?;
+    let config = place.config_path(&spec.name)?;
+    let mut plugin_dirs: Vec<Utf8PathBuf> = Vec::new();
+    for path in &spec.plugin_dirs {
+        let dir = canonical_plugin_dir(path)?;
+        if !plugin_dirs.contains(&dir) {
+            plugin_dirs.push(dir);
+        }
+    }
+    check_plugin_dirs(&plugin_dirs, &home, &config)?;
     let (settings_bytes, settings_value) = settings::read(&spec.settings)?;
     let permission_mode = spec
         .permission_mode
@@ -468,6 +496,8 @@ pub fn new_agent(
         source,
         skills,
         skill_dirs,
+        plugin_dirs,
+        profile: spec.profile.filter(|p| p != OWN_PROFILE),
         model: spec.model,
         args: spec.args,
         worktrees: Vec::new(),
@@ -481,12 +511,14 @@ pub fn new_agent(
         permission_mode,
     };
     let files = generated(&doc, &record)?;
+    let plugins = plugin_files(&record)?;
+    let user_config = profile_config(&record, env)?.unwrap_or_else(|| config.clone());
     let merged = agent_settings(
         (&spec.settings, &settings_value),
         &records,
-        &records_root,
         &home,
         &record,
+        &user_config,
         env,
         exe,
     )?;
@@ -538,6 +570,12 @@ pub fn new_agent(
     write_json(&records.as_std_path().join(RECORD_FILE), &record)?;
     write_json(&records.as_std_path().join(STATE_FILE), &State::default())?;
     regenerate(&home, &records, &files)?;
+    make_config_dir(&config)?;
+    regenerate_at(
+        &config,
+        &records.as_std_path().join(PLUGIN_STAMP_FILE),
+        &plugins,
+    )?;
     write_json(&records.as_std_path().join(SETTINGS_FILE), &merged)?;
     Ok(home)
 }
@@ -626,6 +664,151 @@ fn check_skill_dirs(
             }
             Err(e) => return Err(io(skill_file)(e)),
         }
+    }
+    Ok(())
+}
+
+/// A plugin folder's canonical path, or the typed refusal for one that is gone or not a folder.
+fn canonical_plugin_dir(path: &Path) -> Result<Utf8PathBuf, LaunchError> {
+    let dir = match std::fs::canonicalize(path) {
+        Ok(canonical) => utf8(canonical)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(LaunchError::PluginDirMissing {
+                path: path.to_owned(),
+            });
+        }
+        Err(e) => return Err(io(path)(e)),
+    };
+    if !std::fs::metadata(&dir).map_err(io(&dir))?.is_dir() {
+        return Err(LaunchError::PluginDirMissing { path: dir.into() });
+    }
+    Ok(dir)
+}
+
+/// The plugin manifest every plugin folder holds, relative to it.
+const PLUGIN_MANIFEST: &str = ".claude-plugin/plugin.json";
+
+/// Refuses a plugin folder that now resolves elsewhere than recorded, overlaps the home or the
+/// config folder, has no plain name, shares its name with another, or holds no manifest. A
+/// folder holding the config folder would copy it into itself on every start.
+fn check_plugin_dirs(
+    dirs: &[Utf8PathBuf],
+    home: &Utf8Path,
+    config: &Utf8Path,
+) -> Result<(), LaunchError> {
+    let mut names: Vec<&str> = Vec::new();
+    for dir in dirs {
+        let now = canonical_plugin_dir(dir.as_std_path())?;
+        if now != *dir {
+            return Err(LaunchError::PluginDirMoved {
+                path: dir.into(),
+                now: now.into(),
+            });
+        }
+        for other in [home, config] {
+            if other.starts_with(dir) || dir.starts_with(other) {
+                return Err(LaunchError::PluginDirOverlaps {
+                    path: dir.into(),
+                    other: other.into(),
+                });
+            }
+        }
+        let name = dir
+            .file_name()
+            .filter(|name| is_slug(name))
+            .ok_or_else(|| LaunchError::BadPluginDirName {
+                path: dir.as_std_path().to_owned(),
+            })?;
+        if names.contains(&name) {
+            return Err(LaunchError::PluginNameTaken { name: name.into() });
+        }
+        names.push(name);
+        match std::fs::symlink_metadata(dir.join(PLUGIN_MANIFEST)) {
+            Ok(meta) if meta.is_file() => {}
+            _ => {
+                return Err(LaunchError::PluginDirNoManifest {
+                    path: dir.as_std_path().to_owned(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every file of each recorded plugin, keyed by its path in the config folder:
+/// `plugins/<name>/…`. Read again each time, so an edit at the source reaches the agent on its
+/// next start.
+fn plugin_files(record: &AgentRecord) -> Result<BTreeMap<String, Vec<u8>>, LaunchError> {
+    let mut files = BTreeMap::new();
+    for dir in &record.plugin_dirs {
+        let name = dir
+            .file_name()
+            .ok_or_else(|| LaunchError::BadPluginDirName {
+                path: dir.as_std_path().to_owned(),
+            })?;
+        copy_tree(dir, &format!("{PLUGINS_DIR}/{name}"), &mut files)?;
+    }
+    Ok(files)
+}
+
+/// The config folder the record's profile names, resolved from the source's `profiles.json` and
+/// checked to be a folder; None for the agent's own folder.
+fn profile_config(
+    record: &AgentRecord,
+    env: &Environment,
+) -> Result<Option<Utf8PathBuf>, LaunchError> {
+    let Some(profile) = record.profile.as_deref() else {
+        return Ok(None);
+    };
+    let profiles = defaults::profiles(record.source.as_std_path(), env.user_home.as_deref())?;
+    let path = profiles
+        .get(profile)
+        .ok_or_else(|| LaunchError::UnknownProfile {
+            profile: profile.to_owned(),
+            path: record
+                .source
+                .as_std_path()
+                .join(defaults::LAUNCHER_DIR)
+                .join(defaults::PROFILES_DEFAULT),
+            known: profiles.keys().cloned().collect(),
+        })?;
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => Ok(Some(utf8(path.clone())?)),
+        _ => Err(LaunchError::ProfileFolderMissing {
+            profile: profile.to_owned(),
+            path: path.clone(),
+        }),
+    }
+}
+
+/// Records the profile `name` runs with from now on: None or `own` for its own config folder.
+/// A profile the source does not declare, or whose folder is gone, is refused and nothing is
+/// written.
+pub fn set_profile(
+    place: &Place,
+    env: &Environment,
+    name: &str,
+    profile: Option<&str>,
+) -> Result<(), LaunchError> {
+    let (_, records) = place.agent(name)?;
+    let record_path = records.as_std_path().join(RECORD_FILE);
+    let mut record: AgentRecord = read_json(&record_path)?;
+    record.profile = profile.filter(|p| *p != OWN_PROFILE).map(str::to_owned);
+    profile_config(&record, env)?;
+    write_json(&record_path, &record)
+}
+
+/// Makes the agent's config folder, and the folder of every agent's, owner-only; an existing one
+/// is kept, with whatever login Claude Code saved in it.
+fn make_config_dir(config: &Utf8Path) -> Result<(), LaunchError> {
+    let all = config.parent().unwrap_or(config);
+    for dir in [all, config] {
+        match make_private_dir(dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(io(dir)(e)),
+        }
+        check_private_dir(dir)?;
     }
     Ok(())
 }
@@ -742,10 +925,8 @@ pub fn generated(
     doc: &Document,
     record: &AgentRecord,
 ) -> Result<BTreeMap<String, Vec<u8>>, LaunchError> {
-    let mut files = BTreeMap::from([(
-        AGENTS_FILE.to_owned(),
-        agents_md(doc, &record.role).into_bytes(),
-    )]);
+    let agents = agents_md(doc, &record.role) + &worktrees_md(&record.worktrees);
+    let mut files = BTreeMap::from([(AGENTS_FILE.to_owned(), agents.into_bytes())]);
     for s in doc
         .skills
         .iter()
@@ -796,9 +977,17 @@ fn regenerate(
     records: &Utf8Path,
     files: &BTreeMap<String, Vec<u8>>,
 ) -> Result<(), LaunchError> {
-    let stamp_path = records.as_std_path().join(STAMP_FILE);
+    regenerate_at(home, &records.as_std_path().join(STAMP_FILE), files)
+}
+
+/// [`regenerate`] for any folder the launcher writes, against the stamp at `stamp_path`.
+fn regenerate_at(
+    home: &Utf8Path,
+    stamp_path: &Path,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), LaunchError> {
     let old: Stamp = if stamp_path.exists() {
-        read_json(&stamp_path)?
+        read_json(stamp_path)?
     } else {
         Stamp::default()
     };
@@ -840,7 +1029,7 @@ fn regenerate(
         write_file(&home.as_std_path().join(rel), bytes)?;
         stamp.files.insert(rel.clone(), sha256(bytes));
     }
-    write_json(&stamp_path, &stamp)
+    write_json(stamp_path, &stamp)
 }
 
 /// The launcher's PostCompact hook, for manual and automatic compactions alike, that counts the
@@ -926,14 +1115,18 @@ pub fn prepare(
         check_worktree_apart(wt, &records_root)?;
     }
     check_skill_dirs(&record.skills, &record.skill_dirs, &home)?;
+    let config = place.config_path(name)?;
+    check_plugin_dirs(&record.plugin_dirs, &home, &config)?;
+    let plugins = plugin_files(&record)?;
+    let user_config = profile_config(&record, env)?.unwrap_or_else(|| config.clone());
     let declared_path = records.as_std_path().join(DECLARED_SETTINGS_FILE);
     let (_, declared) = settings::read(&declared_path)?;
     let merged = agent_settings(
         (&declared_path, &declared),
         &records,
-        &records_root,
         &home,
         &record,
+        &user_config,
         env,
         exe,
     )?;
@@ -965,6 +1158,12 @@ pub fn prepare(
             gate::check_removable(previous, &minted.data_root, &record.name)?;
         }
         regenerate(&home, &records, &files)?;
+        make_config_dir(&config)?;
+        regenerate_at(
+            &config,
+            &records.as_std_path().join(PLUGIN_STAMP_FILE),
+            &plugins,
+        )?;
         write_json(&records.as_std_path().join(SETTINGS_FILE), &merged)?;
         write_json(&records.as_std_path().join(MCP_FILE), &minted.config)?;
         if record.worktrees.len() != recorded {
@@ -993,9 +1192,9 @@ pub fn prepare(
         gate::remove_run_dir(previous, &minted.data_root, &record.name)?;
     }
     Ok(Launch {
-        argv: argv(&record, &records, mode, program),
+        argv: argv(&record, &records, &config, mode, program),
         worktrees: record.worktrees.clone(),
-        env: Vec::new(),
+        env: vec![(CONFIG_DIR_VAR.to_owned(), user_config.to_string())],
         home,
     })
 }
@@ -1010,7 +1209,7 @@ pub fn show(
 ) -> Result<(AgentRecord, Vec<String>), LaunchError> {
     let (_, records) = place.agent(name)?;
     let record: AgentRecord = read_json(&records.as_std_path().join(RECORD_FILE))?;
-    let argv = argv(&record, &records, mode, program);
+    let argv = argv(&record, &records, &place.config_path(name)?, mode, program);
     Ok((record, argv))
 }
 
@@ -1022,6 +1221,41 @@ fn canonical_worktree(path: &Path) -> Result<Utf8PathBuf, LaunchError> {
         }),
         Err(e) => Err(io(path)(e)),
     }
+}
+
+/// The worktrees a start of `name` would run with: the recorded ones, then each of `add` not yet
+/// recorded, in order. Refuses an empty list, and any worktree that is not one worktrunk lists
+/// for the agent's source repo: an agent starts only in a worktree that already exists.
+pub fn start_worktrees(
+    place: &Place,
+    name: &str,
+    add: &[PathBuf],
+    wt_program: &str,
+) -> Result<Vec<Utf8PathBuf>, LaunchError> {
+    let (_, records) = place.agent(name)?;
+    let record: AgentRecord = read_json(&records.as_std_path().join(RECORD_FILE))?;
+    let mut worktrees = record.worktrees.clone();
+    for path in add {
+        let wt = canonical_worktree(path)?;
+        if !worktrees.contains(&wt) {
+            worktrees.push(wt);
+        }
+    }
+    if worktrees.is_empty() {
+        return Err(LaunchError::NoWorktree {
+            name: name.to_owned(),
+        });
+    }
+    let listed = crate::worktrunk::list(wt_program, record.source.as_std_path())?;
+    for wt in &worktrees {
+        if !listed.iter().any(|l| l.path == *wt) {
+            return Err(LaunchError::WorktreeNotListed {
+                path: wt.clone().into(),
+                source_repo: record.source.clone().into(),
+            });
+        }
+    }
+    Ok(worktrees)
 }
 
 /// Records a worktree after the same checks `start` runs on it.

@@ -2142,6 +2142,17 @@ pub(crate) fn enable_wal(conn: &rusqlite::Connection) -> Result<(), SettingsErro
     if !observed.eq_ignore_ascii_case("wal") {
         return Err(SettingsError::WriteAheadLogUnavailable { observed });
     }
+    // A checkpoint that is this connection's first statement after the switch
+    // is refused with SQLITE_LOCKED, while one after any read runs. One read
+    // here leaves the handle ready for every statement, a checkpoint included.
+    retry::run_in_turn_with_lock_retry(
+        || {
+            conn.query_row("SELECT count(*) FROM sqlite_schema", (), |row| {
+                row.get::<_, i64>(0)
+            })
+        },
+        |_| (),
+    )?;
     Ok(())
 }
 

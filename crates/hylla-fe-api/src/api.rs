@@ -4028,9 +4028,9 @@ mod tests {
             .expect("one unparseable file");
         let unsupported = hylla_ingest::UnsupportedLanguage {
             languages: vec![hylla_ingest::UnsupportedLanguageFiles {
-                language: "c".into(),
-                formats: vec!["c".into()],
-                files: vec!["src/vec.c".into()],
+                language: "go".into(),
+                formats: vec!["go".into()],
+                files: vec!["src/vec.go".into()],
             }],
             supported: vec!["rust".into()],
         };
@@ -4055,12 +4055,12 @@ mod tests {
             (
                 "unsupported language",
                 FeError::UnsupportedLanguage(unsupported),
-                vec!["`*.c`"],
+                vec!["`*.go`"],
             ),
             (
                 "refused",
                 FeError::Refused(Box::new(refused)),
-                vec!["`*.jl`", "`*.c`", "`loose/lib.rs`"],
+                vec!["`*.jl`", "`*.go`", "`loose/lib.rs`"],
             ),
         ];
         for (case, error, patterns) in cases {
@@ -6211,13 +6211,13 @@ mod tests {
         let report = hylla_ingest::IngestReport {
             files_walked: 2,
             unserved_languages: vec![hylla_ingest::UnservedLanguage {
-                language: "ruby".to_owned(),
+                language: "go".to_owned(),
                 files: 2,
             }],
             ..Default::default()
         };
         let v = serde_json::to_value(ingest_summary(report)).expect("to_value");
-        assert_eq!(v["unserved_languages"][0]["language"], "ruby");
+        assert_eq!(v["unserved_languages"][0]["language"], "go");
         assert_eq!(v["unserved_languages"][0]["files"], 2);
     }
 

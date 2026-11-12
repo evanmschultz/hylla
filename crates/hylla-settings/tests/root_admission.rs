@@ -353,6 +353,13 @@ async fn sql_open_exhaustion_keeps_its_typed_budget_and_releases_root_admission(
     let target = path(&root, "settings.db");
     drop(SettingsDb::open(&target).await.unwrap());
     let holder = Connection::open(target.as_std_path()).unwrap();
+    // Every open leaves settings.db in WAL, where an EXCLUSIVE writer refuses
+    // no reader, so the open would not meet the lock this test spends its
+    // budget on. The rollback journal brings that refusal back.
+    let mode: String = holder
+        .query_row("PRAGMA journal_mode=DELETE", (), |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "delete");
     holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
     let admission = RootAdmission::open(root.path()).unwrap();
     let refused = tokio::time::timeout(

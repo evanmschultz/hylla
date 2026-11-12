@@ -4,9 +4,8 @@
 //! (unused and duplicate dependencies among them), fmt-check, clippy
 //! with denied warnings, tests, the
 //! coverage floor, doctests, and the size report, which never fails. It
-//! intentionally shells out to the real cargo subcommands. Root hosted CI runs its own lint + nextest workflow
-//! and does NOT invoke this aggregate command, so hosted CI-green does not establish local
-//! coverage/size results.
+//! intentionally shells out to the real cargo subcommands. Local checks do not establish
+//! hosted-platform coverage.
 //! Missing optional tooling (`cargo-nextest`, `cargo-llvm-cov`) degrades to a *reported SKIP*,
 //! never a silent false PASS — per the project rule that a skipped tier must be visible.
 //!
@@ -50,11 +49,10 @@
 //!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims (DL-167)
 //!   bench      --declaration <file> --run-dir <dir>: declared retrieval benchmark into a
 //!              fresh run directory (hashes, hardware, commit, raw TREC run, metrics)
-//!   ci-job     <job|all|changed|pre-push|release-check|list>: exactly the checks a hosted CI
-//!              job runs (ci_job.rs); `changed` runs the jobs the gate map selects for the change
-//!              set; `pre-push` runs them on a clean checkout of the pushed commit, adding the
-//!              Linux jobs in act for Linux-only changes; `release-check` runs every job, Linux
-//!              ones in act
+//!   ci-job     <job|all|changed|pre-push|release-check|list>: local check groups (ci_job.rs);
+//!              `changed` runs the groups the gate map selects for the change set; `pre-push`
+//!              checks a clean checkout of the pushed commit; `release-check` runs all per-push
+//!              groups on this host
 //!   doctor     OK/MISSING per tool the local CI needs; non-zero on a required miss (doctor.rs)
 //!   gate-plan  [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] | --github-output
 //!              [--event <e>]]: the one change map (DL-440, DL-676) — which gate tiers and hosted
@@ -81,8 +79,6 @@
 //!              `hook` is the SessionStart hook that loads the role XTASK_ROLE names (constitution.rs)
 //! ```
 
-mod act;
-mod action_pins;
 mod advisory_ignores;
 mod bench;
 mod cargo_delta;
@@ -91,7 +87,6 @@ mod ci_job;
 mod constitution;
 mod coverage;
 mod dep_hygiene;
-mod dependency_guard;
 mod doc_counts;
 mod doc_foundation;
 mod doctor;
@@ -114,7 +109,6 @@ mod size;
 mod test_doubles_guard;
 mod tree_leaks;
 mod ts_imports;
-mod workflow_drift;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
