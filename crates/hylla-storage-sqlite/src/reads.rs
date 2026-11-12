@@ -706,6 +706,122 @@ impl SqliteStorage {
             .await
     }
 
+    /// Backs [`hylla_storage::Storage::work_card_places`]: one statement over
+    /// the open card rows at the pin, in the live-card index's id order, so it
+    /// sorts nothing. It maps each card's compact row, which holds no body, and
+    /// seeks its `step_of` edge; it walks no thread and no closed version.
+    ///
+    /// # Errors
+    /// A card row whose compact row is not JSON, or whose column or archived
+    /// flag has the wrong type; storage failure.
+    pub async fn work_card_places(
+        &self,
+        scope: &Scope,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardPlace>, SqliteError> {
+        let metadata = self
+            .work_projection_schema
+            .load(std::sync::atomic::Ordering::Acquire);
+        let (sql, params) = Self::work_card_places_query(scope, at, metadata);
+        let steps = self.conn.read_steps();
+        self.conn
+            .with_read(move |conn| {
+                let mut statement = conn.prepare(&sql)?;
+                let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                let mut places = Vec::new();
+                while let Some(row) = rows.next()? {
+                    let id: String = row.get(0)?;
+                    let id = parse_node_id(&id)?;
+                    let corrupt = |reason: String| SqliteError::WorkNodeCorrupt {
+                        id: id.clone(),
+                        reason,
+                    };
+                    let key = crate::text::blob_text(row, 1, "name")?
+                        .ok_or_else(|| corrupt("card name is NULL".into()))?;
+                    let content = crate::text::blob_text(row, 2, "content")?
+                        .ok_or_else(|| corrupt("no compact row".into()))?;
+                    let content: serde_json::Value = serde_json::from_str(&content)
+                        .map_err(|_| corrupt("content is not valid JSON".into()))?;
+                    let text = |field: &str| -> Result<Option<String>, SqliteError> {
+                        match content.get(field) {
+                            None | Some(serde_json::Value::Null) => Ok(None),
+                            Some(serde_json::Value::String(text)) => Ok(Some(text.clone())),
+                            Some(_) => Err(corrupt(format!("board {field} is not text"))),
+                        }
+                    };
+                    let column = text("column")?;
+                    let step: bool = row.get(3)?;
+                    let step_column = if column.is_none() && step {
+                        text("body")?
+                    } else {
+                        None
+                    };
+                    let archived = match content.get("archived") {
+                        None | Some(serde_json::Value::Bool(false)) => false,
+                        Some(serde_json::Value::Bool(true)) => true,
+                        Some(other) => {
+                            return Err(corrupt(format!("invalid board flag type {other}")));
+                        }
+                    };
+                    places.push(hylla_storage::WorkCardPlace {
+                        id,
+                        key,
+                        column,
+                        step_column,
+                        archived,
+                    });
+                }
+                drop(rows);
+                steps.add(&statement);
+                Ok(places)
+            })
+            .await
+    }
+
+    fn work_card_places_query(scope: &Scope, at: Snapshot, metadata: bool) -> (String, Vec<Value>) {
+        let (node_clauses, node_params) = node_predicates(&NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..NodeQuery::default()
+        });
+        let (edge_clauses, edge_params) = edge_predicates(&EdgeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..EdgeQuery::default()
+        });
+        // As in the facts read: a usable `version_start` would draw the planner
+        // to a range over every edge rather than the seek on `from_id`.
+        let step_clauses: Vec<String> = edge_clauses
+            .iter()
+            .map(|clause| {
+                if clause == "version_start <= ?" {
+                    "+version_start <= ?".to_owned()
+                } else {
+                    clause.clone()
+                }
+            })
+            .collect();
+        let (content, driven_by) = if metadata {
+            (COMPACT_CARD_CONTENT, "INDEXED BY idx_work_card_live")
+        } else {
+            ("nodes.content", "")
+        };
+        let sql = format!(
+            "SELECT nodes.node_id, CAST(nodes.name AS BLOB), CAST(({content}) AS BLOB),
+                 EXISTS (SELECT 1 FROM edges WHERE relation_kind = 'step_of'
+                     AND edges.from_id = nodes.node_id AND {steps})
+             FROM nodes {driven_by}
+             WHERE kind = 'work.card' AND {nodes} AND {WORK_LIVE_END} > ?
+             ORDER BY nodes.node_id",
+            steps = step_clauses.join(" AND "),
+            nodes = node_clauses.join(" AND "),
+        );
+        let mut params = edge_params;
+        params.extend(node_params);
+        params.push(Value::Integer(at.value()));
+        (sql, params)
+    }
+
     /// One statement holding no materialized relation, no automatic index and no
     /// sort, because each is a temp object and SQLite spills a large one to a file
     /// on every read (sqlite.org/tempfiles.html). Every card row is driven from an
@@ -1550,6 +1666,7 @@ impl<T: Send + 'static> ChunkedStream<T> {
         record_issued_params(&params);
         let decode = Arc::clone(&self.decode);
         let keys = self.read.keys.clone();
+        let steps = self.handle.read_steps();
         let (chunk, last_key) = self
             .handle
             .with_read(move |conn| {
@@ -1561,6 +1678,8 @@ impl<T: Send + 'static> ChunkedStream<T> {
                     chunk.push(decode(row)?);
                     last_key = Some(chunk_row_key(row, &keys, keys.len())?);
                 }
+                drop(rows);
+                steps.add(&stmt);
                 Ok((chunk, last_key))
             })
             .await?;
@@ -2102,6 +2221,15 @@ fn bulk_edge_keyset_read(
     if incoming {
         read.table = "edges INDEXED BY idx_edges_into";
         read.keys = vec!["to_id", "from_id", "edge_family", "relation_kind"];
+    } else {
+        // Left usable, `version_start` draws the planner to a range over every
+        // edge opened before the pin, a bloom filter and a sort, rather than
+        // the primary key's seek on each `from_id`.
+        for clause in &mut read.clauses {
+            if clause == "version_start <= ?" {
+                *clause = "+version_start <= ?".to_owned();
+            }
+        }
     }
     read.restrict_to_identities(ids);
     read
@@ -4660,6 +4788,36 @@ mod tests {
             steps < 1_000_000,
             "bulk incoming drain used {steps} VM steps"
         );
+    }
+
+    /// The edges out of a list of ids are each a seek on `from_id`, with or
+    /// without stats: never a range over every edge opened before the pin.
+    #[tokio::test]
+    async fn bulk_outgoing_edges_seek_each_source() {
+        for analyzed in [false, true] {
+            let storage = populated_facts_store(analyzed).await;
+            let artifact = artifact();
+            let scope = Scope::Artifact(artifact.clone());
+            let ids: Vec<NodeId> = ["comment/a", "question/b"]
+                .iter()
+                .map(|segment| NodeIdBuilder::new(&artifact).segment(*segment).build())
+                .collect();
+            let kinds = vec!["on".to_owned(), "answers".to_owned()];
+            let at = Snapshot::committed(5).expect("pin");
+            let (sql, params) = bulk_edge_keyset_read(&scope, &ids, false, &kinds, at)
+                .chunk_sql(None, 256)
+                .expect("chunk");
+            let plan = plan_of(&storage, sql, params).await;
+            let what = format!("the outgoing bulk edge read, analyzed {analyzed}");
+            // The id list itself is the one scan the read may make.
+            for refused in ["idx_edges_opened", "TEMP B-TREE", "BLOOM", "SCAN edges"] {
+                assert!(
+                    !plan.iter().any(|step| step.contains(refused)),
+                    "{refused} in {what}: {plan:?}"
+                );
+            }
+            assert_plan_holds(&plan, &["SEARCH edges", "from_id=?"], &what);
+        }
     }
 
     #[tokio::test]

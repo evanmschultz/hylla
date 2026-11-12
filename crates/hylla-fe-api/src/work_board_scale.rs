@@ -302,6 +302,14 @@ impl Storage for CallCount {
         self.call();
         self.inner.work_card_facts_of(scope, cards, at).await
     }
+    async fn work_card_places(
+        &self,
+        scope: &Scope,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardPlace>, StorageError> {
+        self.call();
+        self.inner.work_card_places(scope, at).await
+    }
     fn work_pending_request_ids(
         &self,
         scope: Scope,
@@ -409,6 +417,14 @@ impl Storage for CallCount {
     }
     async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
         self.inner.search(q).await
+    }
+    async fn keyword_prefix_ids(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+        at: Snapshot,
+    ) -> Result<Vec<NodeId>, StorageError> {
+        self.inner.keyword_prefix_ids(scope, prefix, at).await
     }
     fn vector(&self) -> Option<&dyn VectorIndex> {
         self.inner.vector()

@@ -1,0 +1,649 @@
+//! A keyword search, or one with no query, read from what its answer names
+//! alone, so its cost follows its hits and its page, not the board.
+//!
+//! Where every card sits decides every filter and every count
+//! ([`hylla_storage::Storage::work_card_places`]): one statement over the
+//! card rows, mapping no text and walking no thread. The keyword index names the rows that match; the edges from each
+//! hit to its card say which card's text it is, and only a hit on a card the
+//! filters keep has its row read. A last word typed in part stands for the
+//! words on the board it begins, so the rows whose words begin with it are
+//! read too ([`hylla_storage::Storage::keyword_prefix_ids`]). The cards the
+//! page returns are read last, for their titles and their questions.
+//!
+//! Each piece is built as the whole board read builds it ([`Board::read`]),
+//! so both reads give the same answer; `search_board_whole_read` holds them
+//! to that.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use futures::TryStreamExt;
+use hylla_model::{Edge, Node, NodeId, NodeQuery, Snapshot, SnapshotPredicate};
+use hylla_settings::SettingsDb;
+use hylla_storage::StorageError;
+
+use super::{
+    Asked, Board, BoardSearch, BoardSearchPage, BoardSearchReport, Card, CardKind, CardState,
+    KEYWORD_ONE_PAGE_ROWS, MatchField, Piece, hit, kept_by, matches, page_end, page_of, text_piece,
+};
+use crate::settings_request::DecisionsAhead;
+use crate::{WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
+
+/// The longest way from a piece to its card: a file on an answer, the
+/// answer's question, the question's card.
+const THREAD_HOPS: usize = 3;
+
+/// The edges a piece of card text hangs on its card by.
+const THREAD_EDGES: [WorkEdgeKind; 3] = [
+    WorkEdgeKind::On,
+    WorkEdgeKind::Answers,
+    WorkEdgeKind::AttachedTo,
+];
+
+/// Whether `id` is a row of a card's thread that is not the card itself: the
+/// rows whose edges [`WorkGraph::locate`] walks to find their card.
+fn leads_to_card(id: &NodeId) -> bool {
+    matches!(
+        WorkNodeKind::of_id(id),
+        Some(
+            WorkNodeKind::Comment
+                | WorkNodeKind::Outcome
+                | WorkNodeKind::Question
+                | WorkNodeKind::Answer
+                | WorkNodeKind::Attachment
+        )
+    )
+}
+
+/// How a piece hangs on its card, which says the field it is read as.
+#[derive(Clone, Copy)]
+enum Role {
+    /// The card's own row.
+    Own,
+    /// A comment, outcome or question `on` the card.
+    On,
+    /// An answer to a question on the card.
+    Answer,
+    /// A file attached to the card or to a row of its thread.
+    File,
+}
+
+/// What one narrow search has read, so far.
+struct Narrow<'a> {
+    req: &'a BoardSearch,
+    at: Snapshot,
+    board: Board,
+    /// Each card's place in `board.cards`.
+    index: HashMap<NodeId, usize>,
+    /// Card rows read, for a returned card's title.
+    cards_read: HashMap<NodeId, WorkNode>,
+    /// Node and edge rows read.
+    rows_read: usize,
+}
+
+impl WorkGraph {
+    /// A search with no query, or a keyword query `text`, answered exactly as
+    /// the whole board read answers it, from the rows it names alone.
+    pub(super) async fn stage_narrow(
+        &self,
+        req: &BoardSearch,
+        text: Option<&str>,
+        settings: Option<&SettingsDb>,
+        after: Option<(i64, usize)>,
+    ) -> Result<BoardSearchPage, WorkError> {
+        // The latest write is the pin of every read below, and the mark a
+        // cursor carries, so a board changed since refuses it.
+        let at = self.high_water().await?;
+        let offset = match after {
+            Some((cursor_at, _)) if cursor_at != at.value() => {
+                return Err(WorkError::SearchCursorStale {
+                    cursor_at,
+                    board_at: at.value(),
+                });
+            }
+            Some((_, offset)) => offset,
+            None => 0,
+        };
+        let mut rows_read = 0;
+        let ahead = match settings {
+            Some(settings) => {
+                // The decisions read their own requests at the pin.
+                let pin = self.recipient_items_head_at(Vec::new(), at).await?;
+                rows_read += pin.rows_read();
+                DecisionsAhead::read(self, &pin, settings).await?
+            }
+            None => DecisionsAhead::default(),
+        };
+        // Waiting decides a card's place in the filters only when they name it.
+        let waiting = match &req.states {
+            Some(keep) if keep.contains(&CardState::Waiting) => {
+                Some(self.waiting_cards_at(at, &ahead, &mut rows_read).await?)
+            }
+            _ => None,
+        };
+        let mut report = BoardSearchReport::default();
+        let mut narrow = Narrow {
+            req,
+            at,
+            board: Board {
+                cards: Vec::new(),
+                pieces: HashMap::new(),
+            },
+            index: HashMap::new(),
+            cards_read: HashMap::new(),
+            rows_read,
+        };
+        self.read_cards(&mut narrow, &ahead, waiting.as_ref(), &mut report)
+            .await?;
+        let ranked = match text {
+            None => None,
+            Some(text) => Some(self.narrow_keyword(&mut narrow, text, &mut report).await?),
+        };
+        let matched = matches(&narrow.board, ranked, &mut report);
+        let total = matched.len();
+        let end = page_end(req.limit, offset, total);
+        let page: Vec<_> = matched
+            .into_iter()
+            .skip(offset)
+            .take(end.saturating_sub(offset))
+            .collect();
+        let shown: Vec<usize> = page.iter().map(|(idx, _, _)| *idx).collect();
+        self.read_shown(&mut narrow, &shown, waiting.is_none(), &ahead)
+            .await?;
+        report.board_rows_read = narrow.rows_read;
+        let cards = page
+            .into_iter()
+            .map(|(idx, score, reasons)| hit(&narrow.board.cards[idx], score, reasons))
+            .collect();
+        Ok(page_of(at, cards, total, end, report))
+    }
+
+    /// Every card at the pin from where it sits, in id order, with every
+    /// decision in `ahead` laid over it and every filter and count decided,
+    /// as [`Board::read`] decides them. A title is read only for a card the
+    /// page returns ([`Self::read_shown`]).
+    async fn read_cards(
+        &self,
+        narrow: &mut Narrow<'_>,
+        ahead: &DecisionsAhead,
+        waiting: Option<&HashSet<NodeId>>,
+        report: &mut BoardSearchReport,
+    ) -> Result<(), WorkError> {
+        let mut facts = self
+            .storage
+            .work_card_places(&self.scope, narrow.at)
+            .await
+            .map_err(|error| match error {
+                StorageError::WorkNodeCorrupt { id, reason } => WorkError::Corrupt { id, reason },
+                error => WorkError::Storage(error),
+            })?;
+        narrow.rows_read += facts.len();
+        // The id order every board read gives, whatever order the store keeps.
+        facts.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+        for fact in facts {
+            let (kind, column) = match &fact.column {
+                Some(column) => (
+                    CardKind::Board,
+                    ahead.column_of(&fact.id, Some(column)).map(str::to_owned),
+                ),
+                None => (CardKind::RunStep, fact.step_column.clone()),
+            };
+            if column
+                .as_ref()
+                .is_some_and(|c| narrow.req.withheld.contains(c))
+            {
+                continue;
+            }
+            let mut states = vec![if fact.archived {
+                CardState::Archived
+            } else {
+                CardState::Active
+            }];
+            if waiting.is_some_and(|w| w.contains(&fact.id)) {
+                states.push(CardState::Waiting);
+            }
+            states.sort();
+            let kept = kept_by(narrow.req, column.as_ref(), &states, report);
+            narrow
+                .index
+                .insert(fact.id.clone(), narrow.board.cards.len());
+            narrow.board.cards.push(Card {
+                id: fact.id,
+                key: fact.key,
+                kind,
+                title: None,
+                column,
+                states,
+                kept,
+            });
+        }
+        report.on_board = narrow.board.cards.len();
+        Ok(())
+    }
+
+    /// Keyword ranking over the pieces the index names, as
+    /// [`WorkGraph::keyword`] ranks the whole board's.
+    async fn narrow_keyword(
+        &self,
+        narrow: &mut Narrow<'_>,
+        text: &str,
+        report: &mut BoardSearchReport,
+    ) -> Result<super::Ranked, WorkError> {
+        let asked = Asked::of(text);
+        if let Some(prefix) = &asked.prefix {
+            // Every row that can hold a word the last word begins, on any card
+            // this reader may read, kept or not: those words are what it
+            // stands for.
+            let candidates = self
+                .storage
+                .keyword_prefix_ids(&self.scope, prefix, narrow.at)
+                .await?;
+            self.read_pieces(narrow, &candidates, true).await?;
+        }
+        let sought = asked.sought(&narrow.board);
+        let found = self
+            .keyword_drain(&sought, narrow.at, KEYWORD_ONE_PAGE_ROWS, report)
+            .await?;
+        let mut new: Vec<NodeId> = found
+            .iter()
+            .filter(|hit| !narrow.board.pieces.contains_key(&hit.id))
+            .map(|hit| hit.id.clone())
+            .collect();
+        new.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        new.dedup();
+        self.read_pieces(narrow, &new, false).await?;
+        self.keyword_ranked(
+            &narrow.board,
+            &found,
+            &asked,
+            &sought,
+            narrow.req.every_word,
+            report,
+        )
+    }
+
+    /// Adds the pieces among `ids` to the board: each id that is a piece of
+    /// a card this reader may read, as that card's thread holds it. With
+    /// `every`, each piece's text is read; without, only a piece on a card
+    /// the filters keep, since no other is ranked.
+    async fn read_pieces(
+        &self,
+        narrow: &mut Narrow<'_>,
+        ids: &[NodeId],
+        every: bool,
+    ) -> Result<(), WorkError> {
+        let located = self.locate(narrow, ids).await?;
+        let mut unread: Vec<(NodeId, usize, Role)> = Vec::new();
+        for (id, (card, role)) in located {
+            let holder = &narrow.board.cards[card];
+            if !every && !holder.kept {
+                // Never ranked: a hit on a card the filters leave out is
+                // passed over before its text is looked at.
+                narrow.board.pieces.insert(
+                    id,
+                    Piece {
+                        card,
+                        fields: Vec::new(),
+                        embed: None,
+                        vector_field: MatchField::Body,
+                        hides_names: false,
+                    },
+                );
+                continue;
+            }
+            if matches!(role, Role::Own) && holder.kind == CardKind::RunStep {
+                let key = holder.key.clone();
+                narrow.board.pieces.insert(
+                    id,
+                    Piece {
+                        card,
+                        fields: vec![(MatchField::StepKey, key)],
+                        embed: None,
+                        vector_field: MatchField::StepKey,
+                        hides_names: false,
+                    },
+                );
+                continue;
+            }
+            unread.push((id, card, role));
+        }
+        if unread.is_empty() {
+            return Ok(());
+        }
+        let wanted: Vec<NodeId> = unread.iter().map(|(id, _, _)| id.clone()).collect();
+        let mut rows = self.rows_at(&wanted, narrow.at).await?;
+        narrow.rows_read += rows.len();
+        for (id, card, role) in unread {
+            let row = rows.remove(&id).ok_or_else(|| {
+                WorkError::Storage(StorageError::NodeNotFound {
+                    scope: self.scope.clone(),
+                    id: id.clone(),
+                })
+            })?;
+            let node = crate::decode(&row)?;
+            let piece = match role {
+                Role::Own => {
+                    let piece = Piece {
+                        card,
+                        fields: vec![
+                            (MatchField::Title, node.title.clone().unwrap_or_default()),
+                            (MatchField::Body, node.body.clone()),
+                        ],
+                        embed: Some(super::joined(node.title.as_deref(), &node.body)),
+                        vector_field: MatchField::Body,
+                        hides_names: false,
+                    };
+                    narrow.cards_read.insert(id.clone(), node);
+                    piece
+                }
+                Role::On => {
+                    let field = match node.kind {
+                        WorkNodeKind::Comment => MatchField::Comment,
+                        WorkNodeKind::Outcome => MatchField::Outcome,
+                        WorkNodeKind::Question => MatchField::Question,
+                        other => {
+                            return Err(WorkError::Corrupt {
+                                id: node.id,
+                                reason: format!("{other:?} node is `on` a card"),
+                            });
+                        }
+                    };
+                    text_piece(card, field, &node)
+                }
+                Role::Answer => text_piece(card, MatchField::Answer, &node),
+                Role::File => Piece {
+                    card,
+                    fields: vec![(MatchField::Attachment, node.body.clone())],
+                    embed: None,
+                    vector_field: MatchField::Attachment,
+                    hides_names: false,
+                },
+            };
+            narrow.board.pieces.insert(id, piece);
+        }
+        Ok(())
+    }
+
+    /// The card each of `ids` is a piece of, and how, read from the edges
+    /// alone: a card is its own; a comment, outcome or question is its `on`
+    /// card's; an answer is its question's card's; a file is the card of
+    /// what it is attached to. An id on no card this reader may read is left
+    /// out. Where the edges name more than one card, the last in id order is
+    /// the one, as the whole board read keeps the last card's thread.
+    async fn locate(
+        &self,
+        narrow: &mut Narrow<'_>,
+        ids: &[NodeId],
+    ) -> Result<Vec<(NodeId, (usize, Role))>, WorkError> {
+        let kinds: Vec<String> = THREAD_EDGES
+            .iter()
+            .map(|kind| kind.as_str().to_owned())
+            .collect();
+        let mut out: HashMap<NodeId, Vec<Edge>> = HashMap::new();
+        let mut seen: HashSet<NodeId> = HashSet::new();
+        // Only a row of card text, or one a file can hang on, leads to a card:
+        // a receipt, notice or draft the index names is passed over unread.
+        let mut frontier: Vec<NodeId> = ids
+            .iter()
+            .filter(|id| leads_to_card(id))
+            .filter(|id| seen.insert((*id).clone()))
+            .cloned()
+            .collect();
+        for _ in 0..THREAD_HOPS {
+            if frontier.is_empty() {
+                break;
+            }
+            let edges: Vec<Edge> = self
+                .storage
+                .edges_by_ids_at(&self.scope, &frontier, false, &kinds, narrow.at)
+                .try_collect()
+                .await?;
+            narrow.rows_read += edges.len();
+            frontier.clear();
+            for edge in edges {
+                if leads_to_card(&edge.to) && seen.insert(edge.to.clone()) {
+                    frontier.push(edge.to.clone());
+                }
+                out.entry(edge.from.clone()).or_default().push(edge);
+            }
+        }
+        let index = &narrow.index;
+        let targets = |from: &NodeId, kind: WorkEdgeKind| -> Vec<&NodeId> {
+            out.get(from)
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .filter(|edge| edge.relation_kind.as_deref() == Some(kind.as_str()))
+                .map(|edge| &edge.to)
+                .collect()
+        };
+        // The card an entry is `on`, of those this reader may read.
+        let on_card = |entry: &NodeId| -> Option<usize> {
+            targets(entry, WorkEdgeKind::On)
+                .into_iter()
+                .filter_map(|to| index.get(to).copied())
+                .max_by(|a, b| {
+                    narrow.board.cards[*a]
+                        .id
+                        .as_str()
+                        .cmp(narrow.board.cards[*b].id.as_str())
+                })
+        };
+        // An answer's card: through the question it answers.
+        let answer_card = |answer: &NodeId| -> Option<usize> {
+            targets(answer, WorkEdgeKind::Answers)
+                .into_iter()
+                .filter(|q| WorkNodeKind::of_id(q) == Some(WorkNodeKind::Question))
+                .filter_map(on_card)
+                .max_by(|a, b| {
+                    narrow.board.cards[*a]
+                        .id
+                        .as_str()
+                        .cmp(narrow.board.cards[*b].id.as_str())
+                })
+        };
+        let entry_card = |holder: &NodeId| -> Option<usize> {
+            match WorkNodeKind::of_id(holder) {
+                Some(WorkNodeKind::Card) => index.get(holder).copied(),
+                Some(WorkNodeKind::Answer) => answer_card(holder),
+                Some(_) => on_card(holder),
+                None => None,
+            }
+        };
+        let mut located = Vec::new();
+        for id in ids {
+            let found = match WorkNodeKind::of_id(id) {
+                Some(WorkNodeKind::Card) => index.get(id).map(|card| (*card, Role::Own)),
+                Some(WorkNodeKind::Comment | WorkNodeKind::Outcome | WorkNodeKind::Question) => {
+                    on_card(id).map(|card| (card, Role::On))
+                }
+                Some(WorkNodeKind::Answer) => answer_card(id).map(|card| (card, Role::Answer)),
+                Some(WorkNodeKind::Attachment) => targets(id, WorkEdgeKind::AttachedTo)
+                    .into_iter()
+                    .filter_map(entry_card)
+                    .max_by(|a, b| {
+                        narrow.board.cards[*a]
+                            .id
+                            .as_str()
+                            .cmp(narrow.board.cards[*b].id.as_str())
+                    })
+                    .map(|card| (card, Role::File)),
+                _ => None,
+            };
+            if let Some(found) = found {
+                located.push((id.clone(), found));
+            }
+        }
+        Ok(located)
+    }
+
+    /// Fills in what the page shows of each of `shown`: its title, from its
+    /// row, and with `find_waiting`, whether it waits, from its questions'
+    /// edges.
+    async fn read_shown(
+        &self,
+        narrow: &mut Narrow<'_>,
+        shown: &[usize],
+        find_waiting: bool,
+        ahead: &DecisionsAhead,
+    ) -> Result<(), WorkError> {
+        if shown.is_empty() {
+            return Ok(());
+        }
+        let unread: Vec<NodeId> = shown
+            .iter()
+            .map(|idx| narrow.board.cards[*idx].id.clone())
+            .filter(|id| !narrow.cards_read.contains_key(id))
+            .collect();
+        let mut rows = self.rows_at(&unread, narrow.at).await?;
+        narrow.rows_read += rows.len();
+        for id in unread {
+            let row = rows.remove(&id).ok_or_else(|| {
+                WorkError::Storage(StorageError::NodeNotFound {
+                    scope: self.scope.clone(),
+                    id: id.clone(),
+                })
+            })?;
+            narrow.cards_read.insert(id, crate::decode(&row)?);
+        }
+        for idx in shown {
+            let card = &mut narrow.board.cards[*idx];
+            card.title = narrow
+                .cards_read
+                .get(&card.id)
+                .and_then(|node| node.title.clone());
+        }
+        if !find_waiting {
+            return Ok(());
+        }
+        let ids: Vec<NodeId> = shown
+            .iter()
+            .map(|idx| narrow.board.cards[*idx].id.clone())
+            .collect();
+        let on: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                &ids,
+                true,
+                &[WorkEdgeKind::On.as_str().to_owned()],
+                narrow.at,
+            )
+            .try_collect()
+            .await?;
+        narrow.rows_read += on.len();
+        let questions: Vec<NodeId> = on
+            .iter()
+            .filter(|edge| WorkNodeKind::of_id(&edge.from) == Some(WorkNodeKind::Question))
+            .map(|edge| edge.from.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let answered = self
+            .answered_at(&questions, narrow.at, &mut narrow.rows_read)
+            .await?;
+        let waits: HashSet<&NodeId> = on
+            .iter()
+            .filter(|edge| {
+                WorkNodeKind::of_id(&edge.from) == Some(WorkNodeKind::Question)
+                    && !answered.contains(&edge.from)
+                    && ahead.on_question(&edge.from).is_none()
+            })
+            .map(|edge| &edge.to)
+            .collect();
+        for idx in shown {
+            let card = &mut narrow.board.cards[*idx];
+            if waits.contains(&card.id) && !card.states.contains(&CardState::Waiting) {
+                card.states.push(CardState::Waiting);
+                card.states.sort();
+            }
+        }
+        Ok(())
+    }
+
+    /// Every card a question nobody has answered is `on`, with no decision
+    /// ahead on it: the cards in Waiting. Read from the questions' ids and
+    /// edges, no row's content.
+    async fn waiting_cards_at(
+        &self,
+        at: Snapshot,
+        ahead: &DecisionsAhead,
+        rows_read: &mut usize,
+    ) -> Result<HashSet<NodeId>, WorkError> {
+        let questions: Vec<NodeId> = self
+            .storage
+            .node_ids(NodeQuery {
+                scope: Some(self.scope.clone()),
+                kinds: vec![WorkNodeKind::Question.as_str().into()],
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..NodeQuery::default()
+            })
+            .try_collect()
+            .await?;
+        *rows_read += questions.len();
+        let answered = self.answered_at(&questions, at, rows_read).await?;
+        let open: Vec<NodeId> = questions
+            .into_iter()
+            .filter(|q| !answered.contains(q) && ahead.on_question(q).is_none())
+            .collect();
+        if open.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let on: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                &open,
+                false,
+                &[WorkEdgeKind::On.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        *rows_read += on.len();
+        Ok(on.into_iter().map(|edge| edge.to).collect())
+    }
+
+    /// Which of `questions` some row answers at `at`.
+    async fn answered_at(
+        &self,
+        questions: &[NodeId],
+        at: Snapshot,
+        rows_read: &mut usize,
+    ) -> Result<HashSet<NodeId>, WorkError> {
+        if questions.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let answers: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                questions,
+                true,
+                &[WorkEdgeKind::Answers.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        *rows_read += answers.len();
+        Ok(answers.into_iter().map(|edge| edge.to).collect())
+    }
+
+    /// The open rows of `ids` at `at`, by id.
+    async fn rows_at(
+        &self,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> Result<HashMap<NodeId, Node>, WorkError> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, ids, at)
+            .try_collect()
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.core.id.clone(), row))
+            .collect())
+    }
+}
