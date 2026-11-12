@@ -818,11 +818,14 @@ impl Board {
     }
 }
 
+/// A board-change line ("Moved from Ready to Running") is the board's own
+/// record, not anyone's words, so it is found by keyword but never embedded.
 fn text_piece(card: usize, field: MatchField, node: &WorkNode) -> Piece {
+    let text = joined(node.title.as_deref(), &node.body);
     Piece {
         card,
-        fields: vec![(field, joined(node.title.as_deref(), &node.body))],
-        embed: Some(joined(node.title.as_deref(), &node.body)),
+        embed: node.change.is_none().then(|| text.clone()),
+        fields: vec![(field, text)],
         vector_field: field,
         hides_names: (node.body == crate::PRIVATE_RECIPIENTS_WORDS
             && matches!(node.change, Some(crate::BoardChange::Recipients { .. })))
@@ -1258,6 +1261,11 @@ impl WorkGraph {
                 }
                 continue;
             };
+            // A piece that is not embedded never scores, even through a
+            // vector stored for it before it stopped being embedded.
+            if piece.embed.is_none() {
+                continue;
+            }
             embedded.insert(found.id.clone());
             if !board.cards[piece.card].kept {
                 continue;
