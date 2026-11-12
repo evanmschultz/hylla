@@ -337,6 +337,11 @@ mod tests {
         );
         assert_eq!(std::fs::read(&path).unwrap(), source);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        let replay =
+            crate::offline_replay::ReplaySource::decode(&first).expect("typed replay source");
+        assert_eq!(replay.tables["nodes"].rows.len(), 17);
+        assert_eq!(replay.tables["edges"].rows.len(), 18);
+        assert_eq!(replay.tables["node_embeddings"].rows.len(), 17);
         let export: Value = serde_json::from_slice(&first).expect("export JSON");
         let tables = export["tables"].as_array().expect("tables");
         let vectors = tables

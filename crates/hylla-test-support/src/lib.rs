@@ -26,6 +26,7 @@ pub mod floor;
 pub mod gate_probe;
 pub mod lock;
 pub mod offline_export;
+pub mod offline_replay;
 pub mod pdf;
 pub mod pdfium;
 pub mod sqlite_fault;
