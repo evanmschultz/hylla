@@ -1720,6 +1720,16 @@ pub trait Storage: Send + Sync {
     /// already-initialized store.
     async fn ensure_schema(&self) -> Result<(), StorageError>;
 
+    /// The board-file shape [`ensure_schema`](Self::ensure_schema) found, or
+    /// `None` before it ran or for a store that decides none. The one answer
+    /// every Legacy-or-Compact choice consults (see [`crate::board_format`]).
+    ///
+    /// A wrapper forwards this. The default `None` makes the board graph
+    /// refuse to open over a wrapper that does not, rather than assume Legacy.
+    fn board_format(&self) -> Option<crate::BoardFormat> {
+        None
+    }
+
     /// Inserts or updates the [`ArtifactMeta`] row for `r`.
     async fn upsert_artifact(&self, r: &ArtifactRef, m: &ArtifactMeta) -> Result<(), StorageError>;
 

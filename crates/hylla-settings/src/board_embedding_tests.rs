@@ -35,6 +35,7 @@ async fn declare(db: &SettingsDb) {
         keyword_weight: 1.0,
         vector_weight: 1.0,
         search_deadline_ms: Some(250),
+        embed_comments: false,
     })
     .await
     .unwrap();

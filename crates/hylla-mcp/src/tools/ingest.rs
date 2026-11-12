@@ -534,6 +534,10 @@ impl Storage for StorageAdapter {
         self.0.ensure_schema().await
     }
 
+    fn board_format(&self) -> Option<hylla_storage::BoardFormat> {
+        self.0.board_format()
+    }
+
     async fn upsert_artifact(&self, r: &ArtifactRef, m: &ArtifactMeta) -> Result<(), StorageError> {
         self.0.upsert_artifact(r, m).await
     }

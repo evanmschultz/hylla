@@ -581,6 +581,7 @@ impl SqliteStorage {
         expect: CasExpectation,
         routes: &[hylla_storage::WorkReceiptRoute],
     ) -> Result<ApplyReport, SqliteError> {
+        self.refuse_projection_on_compact()?;
         self.apply_cas_with_summary_vector(
             cs,
             expect,
@@ -598,6 +599,7 @@ impl SqliteStorage {
         expect: CasExpectation,
         routes: &[hylla_storage::WorkAddressedRoute],
     ) -> Result<ApplyReport, SqliteError> {
+        self.refuse_projection_on_compact()?;
         self.apply_cas_with_summary_vector(
             cs,
             expect,

@@ -12,6 +12,7 @@
 //! lives in `hylla-test-support`.
 
 pub mod blob;
+pub mod board_format;
 pub mod error;
 pub mod traits;
 mod work_embedding_job;
@@ -24,6 +25,7 @@ pub use work_embedding_job::{
 };
 
 pub use blob::BlobStore;
+pub use board_format::{BoardFormat, WORK_FORMAT_COMPACT};
 pub use error::{
     CasDriftCause, ClobberRemedy, IngestDigestError, REMEDY_MARKER, StorageError, WindowBound,
     WorkingAdvanceConflict, WorkingEdgeConflict,

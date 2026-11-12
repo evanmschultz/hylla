@@ -163,6 +163,76 @@ mod tests {
         assert_eq!(serde_json::to_value(read).expect("serialize"), value);
     }
 
+    /// The row as a build without `embed_comments` declares it.
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[expect(dead_code, reason = "only whether it parses is read")]
+    struct OlderRow {
+        embeddings: bool,
+        #[serde(default)]
+        embedding_model: Option<String>,
+        #[serde(default)]
+        similarity_threshold: Option<f64>,
+        keyword_weight: f64,
+        vector_weight: f64,
+        #[serde(default)]
+        search_deadline_ms: Option<u64>,
+    }
+
+    /// Comments are off unless declared: a row without the field reads as
+    /// off, and off is never written, so a default row is byte for byte what
+    /// a build without the field writes and that build still reads it.
+    #[tokio::test]
+    async fn embed_comments_is_off_unless_declared_and_off_writes_no_key() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let older = search_deadline_declaration();
+        db.setting_set(BOARD_SEARCH_KEY, &older)
+            .await
+            .expect("a row without the field");
+        let read = db.board_search().await.expect("read").expect("row");
+        assert!(!read.embed_comments, "absent reads as off");
+
+        let declared = on("embed_board");
+        assert_eq!(
+            serde_json::to_string(&declared).expect("serialize"),
+            r#"{"embeddings":true,"embedding_model":"embed_board","similarity_threshold":0.3,"keyword_weight":1.0,"vector_weight":1.0,"search_deadline_ms":250}"#,
+        );
+        db.board_search_set(&declared).await.expect("write off");
+        let stored = db
+            .setting_get(BOARD_SEARCH_KEY)
+            .await
+            .expect("read")
+            .expect("row")
+            .value;
+        assert!(stored.get("embed_comments").is_none(), "{stored}");
+        serde_json::from_value::<OlderRow>(stored).expect("an older build reads a default row");
+        let shipped = serde_json::to_value(shipped_board_search().expect("seed")).expect("json");
+        assert!(shipped.get("embed_comments").is_none(), "{shipped}");
+        serde_json::from_value::<OlderRow>(shipped).expect("an older build reads the shipped row");
+    }
+
+    #[tokio::test]
+    async fn embed_comments_on_survives_the_settings_roundtrip() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let mut declared = on("embed_board");
+        declared.embed_comments = true;
+        db.board_search_set(&declared).await.expect("write on");
+        let stored = db
+            .setting_get(BOARD_SEARCH_KEY)
+            .await
+            .expect("read")
+            .expect("row")
+            .value;
+        assert_eq!(stored["embed_comments"], serde_json::json!(true));
+        assert_eq!(
+            db.board_search().await.expect("read"),
+            Some(declared.clone())
+        );
+        declared.embed_comments = false;
+        db.board_search_set(&declared).await.expect("write off");
+        assert_eq!(db.board_search().await.expect("read"), Some(declared));
+    }
+
     #[tokio::test]
     async fn a_zero_search_deadline_is_refused_before_replacing_a_row() {
         let db = SettingsDb::open_in_memory().await.expect("open");
@@ -305,6 +375,7 @@ mod tests {
             vector_weight: 1.0,
             // A fixture value, not a shipped deadline policy.
             search_deadline_ms: Some(250),
+            embed_comments: false,
         }
     }
 
