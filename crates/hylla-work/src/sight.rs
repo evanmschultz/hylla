@@ -221,6 +221,153 @@ impl Sight {
     }
 }
 
+/// The part of the board [`Sight::sees`] reads for a few subjects, and the
+/// subjects it was read for. It answers only for those: a subject it was not
+/// read for may need a row it lacks, and a missing row would read as "seen".
+#[derive(Clone)]
+pub struct SightHead {
+    head: WorkHead,
+    cards: BTreeSet<NodeId>,
+    entries: BTreeSet<NodeId>,
+    attachments: BTreeSet<NodeId>,
+}
+
+impl SightHead {
+    /// Whether this view was read for `subject`. A person and a project file
+    /// need no row, so every view holds them.
+    #[must_use]
+    pub fn covers(&self, subject: Subject<'_>) -> bool {
+        match subject {
+            Subject::Person | Subject::ProjectFile => true,
+            Subject::Card(id) => self.cards.contains(id),
+            Subject::Entry(id) => self.entries.contains(id),
+            Subject::Attachment(id) => self.attachments.contains(id),
+        }
+    }
+}
+
+impl Sight {
+    /// [`sees`](Self::sees) on a view read for a few subjects.
+    ///
+    /// # Errors
+    /// [`WorkError::NotInSightView`] for a subject `view` was not read for, and
+    /// as [`sees`](Self::sees).
+    pub fn sees_in(
+        &self,
+        view: &SightHead,
+        ahead: Option<&DecisionsAhead>,
+        subject: Subject<'_>,
+    ) -> Result<bool, WorkError> {
+        match subject {
+            Subject::Card(id) | Subject::Entry(id) | Subject::Attachment(id)
+                if !view.covers(subject) =>
+            {
+                Err(WorkError::NotInSightView { id: id.clone() })
+            }
+            _ => self.sees(&view.head, ahead, subject),
+        }
+    }
+}
+
+impl WorkGraph {
+    /// The rows [`Sight::sees`] reads for these `subjects` at the pin `at`, and
+    /// no other: each entry's and attachment's edges, each attachment's target
+    /// with its row and its edges, those of the question an answer answers, and
+    /// each card reached or named with its row and its edges. A write that links
+    /// a few targets checks them on this, never on the board.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn sight_head_at(
+        &self,
+        subjects: &[Subject<'_>],
+        at: Snapshot,
+    ) -> Result<SightHead, WorkError> {
+        use futures::TryStreamExt;
+
+        let (mut cards, mut entries, mut attachments) =
+            (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        for subject in subjects {
+            match *subject {
+                Subject::Card(id) => cards.insert(id.clone()),
+                Subject::Entry(id) => entries.insert(id.clone()),
+                Subject::Attachment(id) => attachments.insert(id.clone()),
+                Subject::Person | Subject::ProjectFile => false,
+            };
+        }
+        let out = |ids: Vec<NodeId>| async move {
+            if ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            let edges: Vec<hylla_model::Edge> = self
+                .storage
+                .edges_by_ids_at(&self.scope, &ids, false, &[], at)
+                .try_collect()
+                .await?;
+            Ok::<_, WorkError>(edges)
+        };
+        let rows_of = |ids: Vec<NodeId>| async move {
+            if ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            let rows: Vec<hylla_model::Node> = self
+                .storage
+                .nodes_by_ids_at(&self.scope, &ids, at)
+                .try_collect()
+                .await?;
+            Ok::<_, WorkError>(rows)
+        };
+        let targets = |edges: &[hylla_model::Edge], kind: WorkEdgeKind| -> Vec<NodeId> {
+            edges
+                .iter()
+                .filter(|e| e.relation_kind.as_deref() == Some(kind.as_str()))
+                .map(|e| e.to.clone())
+                .collect()
+        };
+        let mut edges = out(entries.union(&attachments).cloned().collect()).await?;
+        // A file hangs on a card or on an entry; which one only its target's row says.
+        let attached: BTreeSet<NodeId> = edges
+            .iter()
+            .filter(|e| {
+                attachments.contains(&e.from)
+                    && e.relation_kind.as_deref() == Some(WorkEdgeKind::AttachedTo.as_str())
+            })
+            .map(|e| e.to.clone())
+            .collect();
+        let mut rows = rows_of(attached.iter().cloned().collect()).await?;
+        edges.extend(out(attached.iter().cloned().collect()).await?);
+        let questions = targets(&edges, WorkEdgeKind::Answers);
+        edges.extend(out(questions).await?);
+        let mut on: BTreeSet<NodeId> = cards.iter().cloned().collect();
+        on.extend(targets(&edges, WorkEdgeKind::On));
+        let on: Vec<NodeId> = on.difference(&attached).cloned().collect();
+        rows.extend(rows_of(on.clone()).await?);
+        edges.extend(out(on).await?);
+        // An id reached twice, say as a card and as an entry, has its edges read twice.
+        edges.sort_by(|a, b| {
+            (
+                a.from.as_str(),
+                a.to.as_str(),
+                &a.relation_kind,
+                a.version.version_start,
+            )
+                .cmp(&(
+                    b.from.as_str(),
+                    b.to.as_str(),
+                    &b.relation_kind,
+                    b.version.version_start,
+                ))
+        });
+        edges.dedup_by(|a, b| a == b);
+        Ok(SightHead {
+            head: self.view_of(rows.into_iter(), edges.into_iter(), at),
+            cards,
+            entries,
+            attachments,
+        })
+    }
+}
+
 /// The node `id` points at through its edge of `kind`, if it has one.
 fn edge_to(head: &WorkHead, id: &NodeId, kind: WorkEdgeKind) -> Result<Option<NodeId>, WorkError> {
     match head.edges_from(id) {

@@ -2265,7 +2265,7 @@ impl WorkGraph {
     }
 
     /// A view at `at` holding only these rows and edges.
-    fn view_of(
+    pub(crate) fn view_of(
         &self,
         rows: impl Iterator<Item = Node>,
         edges: impl Iterator<Item = Edge>,

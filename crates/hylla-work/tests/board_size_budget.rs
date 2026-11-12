@@ -808,21 +808,21 @@ async fn measure_reads(cards: usize) -> ReadBudget {
 // The keyword search reads the rows its hits name on the card it keeps: the
 // card's own row, for its title and text, and its three comments, whose keys
 // hold the number, to see the word is in no comment's text. The serve-start
-// read still reads every row, and the channel poll two a card, so each grows
-// with the board; card speed-3-card-scoped-reads-2026-11-12 brings them down
-// to what they name, and lowers these budgets as it does.
+// read, with nothing to finish, reads none. The channel poll reads two a card,
+// so it grows with the board; card speed-3-card-scoped-reads-2026-11-12 brings
+// it down to what it names, and lowers its budget as it does.
 const READS_AT_500: ReadBudget = ReadBudget {
     card_open: 6,
     keyword_search: 4,
     channel_poll: 1_002,
-    finish_decided: 3_006,
+    finish_decided: 0,
 };
 
 const READS_AT_3500: ReadBudget = ReadBudget {
     card_open: 6,
     keyword_search: 4,
     channel_poll: 7_002,
-    finish_decided: 21_006,
+    finish_decided: 0,
 };
 
 #[tokio::test]

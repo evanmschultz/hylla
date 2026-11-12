@@ -77,7 +77,7 @@ pub use search::{
     MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
 };
 pub use settings_request::{AskedChange, SettingsApproval, SettingsCall};
-pub use sight::{Place, Reader, Sight, Subject};
+pub use sight::{Place, Reader, Sight, SightHead, Subject};
 pub use user_read::{ReadDevice, UserReadAction, UserReadRecord, UserReadState};
 
 use camino::Utf8Path;
@@ -1642,6 +1642,13 @@ pub enum WorkError {
         "recipient-scoped views cannot refresh; rebuild with recipient_head_at or recipient_head_cached_at"
     )]
     RecipientViewRefreshUnsupported,
+    /// A narrow sight view was asked about a subject it was not read for, so it
+    /// may lack the rows that decide it.
+    #[error("the sight view was not read for {id}; read it for that subject")]
+    NotInSightView {
+        /// The subject's id.
+        id: NodeId,
+    },
     /// An author name was blank.
     #[error("work node author must not be empty")]
     EmptyAuthor,
@@ -4589,7 +4596,11 @@ impl WorkGraph {
         next.body = settle.body;
         next.uuid = Uuid::new_v4();
         revisions.push((card.clone(), next));
-        let head = self.head().await?;
+        // Only the order of the column the card leaves changes, so only its row is read.
+        let at = self.high_water().await?;
+        let head = self
+            .column_orders_head_at(std::slice::from_ref(&from), at)
+            .await?;
         if moving
             && let Some(list) = head.order_node(&from)?
             && let Some(cards) = list.order.clone()
@@ -6556,10 +6567,15 @@ impl WorkGraph {
     /// a card still on the board. Read at one snapshot, in the same few
     /// statements however many questions the board holds.
     ///
+    /// The desktop asks this on every idle notice, so it reads the board's
+    /// questions and only what hangs on those asked from `terminal`: their
+    /// answers, receipts, edges and cards. The questions themselves are every
+    /// question on the board, since no index finds a question by its terminal.
+    ///
     /// # Errors
     /// Malformed row or storage failure.
     pub async fn questions_covering(&self, terminal: &str) -> Result<Vec<NodeId>, WorkError> {
-        let head = self.head().await?;
+        let head = self.terminal_questions_head(terminal).await?;
         let mut covering = Vec::new();
         for id in head.ids_of(WorkNodeKind::Question) {
             if head.node(&id)?.terminal.as_deref() != Some(terminal)
@@ -6585,6 +6601,102 @@ impl WorkGraph {
             covering.push(id);
         }
         Ok(covering)
+    }
+
+    /// The board at one pin as far as [`questions_covering`](Self::questions_covering)
+    /// reads it for `terminal`: every question, and for each one asked from
+    /// `terminal` the answers into it, every edge out of it and the cards they
+    /// reach, and for each of those still unanswered its receipts. A row the
+    /// whole board holds that this leaves out is one that read never reaches.
+    async fn terminal_questions_head(&self, terminal: &str) -> Result<WorkHead, WorkError> {
+        let (at, mut rows) = self.pinned_question_rows().await?;
+        // A question that does not decode is left to the read, which fails on it
+        // where a read of the whole board would.
+        let asked: Vec<NodeId> = rows
+            .iter()
+            .filter(|row| {
+                decode(row).is_ok_and(|q| {
+                    q.kind == WorkNodeKind::Question && q.terminal.as_deref() == Some(terminal)
+                })
+            })
+            .map(|row| row.core.id.clone())
+            .collect();
+        let edges_at = |ids: Vec<NodeId>, incoming: bool, kinds: Vec<String>| async move {
+            let edges: Vec<Edge> = self
+                .storage
+                .edges_by_ids_at(&self.scope, &ids, incoming, &kinds, at)
+                .try_collect()
+                .await?;
+            Ok::<_, WorkError>(edges)
+        };
+        let answers = edges_at(
+            asked.clone(),
+            true,
+            vec![WorkEdgeKind::Answers.as_str().to_owned()],
+        )
+        .await?;
+        let open: Vec<NodeId> = asked
+            .iter()
+            .filter(|id| !answers.iter().any(|edge| edge.to == **id))
+            .cloned()
+            .collect();
+        let receipts = edges_at(
+            open.clone(),
+            true,
+            vec![WorkEdgeKind::ReceiptOf.as_str().to_owned()],
+        )
+        .await?;
+        let outgoing = edges_at(open, false, Vec::new()).await?;
+        let mut named: Vec<NodeId> = receipts.iter().map(|edge| edge.from.clone()).collect();
+        named.extend(
+            outgoing
+                .iter()
+                .filter(|edge| edge.relation_kind.as_deref() == Some(WorkEdgeKind::On.as_str()))
+                .map(|edge| edge.to.clone()),
+        );
+        named.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        named.dedup();
+        let more: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &named, at)
+            .try_collect()
+            .await?;
+        rows.extend(more);
+        Ok(self.view_of(
+            rows.into_iter(),
+            answers.into_iter().chain(receipts).chain(outgoing),
+            at,
+        ))
+    }
+
+    /// One mark and every question row open at it. The id range reads what is
+    /// open now, which is what was open at the mark only when no write landed
+    /// across the read; when one did, the rows come from the pinned read of the
+    /// kind, at a scan's cost.
+    async fn pinned_question_rows(&self) -> Result<(Snapshot, Vec<Node>), WorkError> {
+        let at = self.high_water().await?;
+        let ids = NodeIdBuilder::new(&self.artifact)
+            .segment(WorkNodeKind::Question.segment())
+            .build();
+        let rows: Vec<Node> = self
+            .storage
+            .open_nodes_with_id_prefix(&self.scope, &format!("{ids}/"))
+            .try_collect()
+            .await?;
+        if self.high_water().await? == at {
+            return Ok((at, rows));
+        }
+        let rows: Vec<Node> = self
+            .storage
+            .nodes(NodeQuery {
+                scope: Some(self.scope.clone()),
+                kinds: vec![WorkNodeKind::Question.as_str().into()],
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..NodeQuery::default()
+            })
+            .try_collect()
+            .await?;
+        Ok((at, rows))
     }
 
     /// Every node of `kind` at HEAD, cursor-drained.
