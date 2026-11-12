@@ -54,6 +54,10 @@
 //!              checks a clean checkout of the pushed commit; `release-check` runs all per-push
 //!              groups on this host
 //!   doctor     OK/MISSING per tool the local CI needs; non-zero on a required miss (doctor.rs)
+//!   board-db-report <path>
+//!              read-only report on a COPY of work.db: pages, dbstat by table and index, nodes
+//!              by kind, edges by relation, embeddings, integrity checks; refuses the app's
+//!              data and backups folders (board_db_report.rs)
 //!   gate-plan  [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] | --github-output
 //!              [--event <e>]]: the one change map (DL-440, DL-676) — which gate tiers and hosted
 //!              CI jobs the change set since the merge-base can affect, every skip named;
@@ -81,6 +85,7 @@
 
 mod advisory_ignores;
 mod bench;
+mod board_db_report;
 mod cargo_delta;
 mod case_guard;
 mod ci_job;
@@ -188,6 +193,9 @@ fn main() -> Result<()> {
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
         Some("doctor") => doctor::run(&workspace_root()?),
+        Some("board-db-report") => {
+            board_db_report::run(&std::env::args().skip(2).collect::<Vec<_>>())
+        }
         Some("constitution") => constitution::run(
             &std::env::args().skip(2).collect::<Vec<_>>(),
             workspace_root,
@@ -212,7 +220,7 @@ fn main() -> Result<()> {
                  |owned-pins\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\
-                 |doctor|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
+                 |doctor|board-db-report <path>|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
                  | --github-output [--event <e>]] | --backend [--path <p>...]\
                  |gate-flakes <vitest-app|vitest-mobile|e2e|note> --run <dir> [--keep-in <dir>] [-- <args>] \
                  | gate-flakes real-app --run <dir> --keep-in <dir> --filter <set> --junit <path> \
