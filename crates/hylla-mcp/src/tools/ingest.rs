@@ -718,6 +718,14 @@ impl Storage for StorageAdapter {
         self.0.work_card_facts_of(scope, cards, at).await
     }
 
+    async fn work_card_places(
+        &self,
+        scope: &Scope,
+        at: hylla_model::Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardPlace>, StorageError> {
+        self.0.work_card_places(scope, at).await
+    }
+
     fn work_addressed_ids(
         &self,
         scope: Scope,
@@ -951,6 +959,15 @@ impl Storage for StorageAdapter {
 
     async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
         self.0.search(q).await
+    }
+
+    async fn keyword_prefix_ids(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+        at: hylla_model::Snapshot,
+    ) -> Result<Vec<hylla_model::NodeId>, StorageError> {
+        self.0.keyword_prefix_ids(scope, prefix, at).await
     }
 
     async fn graph_head(

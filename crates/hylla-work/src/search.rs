@@ -1,8 +1,12 @@
 //! One search over the board: which cards, by column and by state, and which
 //! of them match words, meaning, or both, answered by one call.
 //!
-//! The board is read at one pinned write ([`WorkGraph::head`]), so every
-//! filter, every match and every page sees the same board.
+//! The board is read at one pinned write, so every filter, every match and
+//! every page sees the same board. A keyword search, or one with no query,
+//! reads only what its answer names: where every card sits, for the filters
+//! and counts, the rows the keyword index finds, and the cards it returns
+//! ([`narrow`]). A search by meaning reads the whole board
+//! ([`WorkGraph::head`]): it ranks, and may first embed, every piece of text.
 //!
 //! The legs are the corpus query's own (`hylla-search`), so a board search
 //! and a corpus search rank alike, and both read only their own scope: the
@@ -45,6 +49,8 @@ use crate::settings_request::DecisionsAhead;
 use crate::embed::BoardVectors;
 use crate::head::WorkHead;
 use crate::{WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
+
+mod narrow;
 
 /// A state a card is in. A card is in every state that holds for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -377,25 +383,129 @@ const CURSOR_PREFIX: &str = "board-search";
 /// re-runs the whole match, so a small page makes the drain quadratic.
 const KEYWORD_DRAIN_PAGE_ROWS: NonZeroU32 = NonZeroU32::new(4096).expect("4096 is not zero");
 
+/// The narrow search's keyword page: every hit in one statement. Each page
+/// re-runs the match and sorts every hit before its own, so the last of many
+/// pages already holds them all; one page runs the match once.
+const KEYWORD_ONE_PAGE_ROWS: NonZeroU32 = NonZeroU32::MAX;
+
 /// One page of the keyword drain, at the pinned write.
 fn keyword_drain_query(
     sent: &str,
     scope: &Scope,
     at: Snapshot,
     after: Option<Cursor>,
+    page_rows: NonZeroU32,
 ) -> SearchQuery {
     SearchQuery {
         query: sent.to_owned(),
         scope: Some(scope.clone()),
         snapshot: Some(SnapshotPredicate::At(at)),
         after,
-        page_rows: Some(KEYWORD_DRAIN_PAGE_ROWS),
+        page_rows: Some(page_rows),
         ..SearchQuery::default()
     }
 }
 
 fn cursor(at: Snapshot, offset: usize) -> String {
     format!("{CURSOR_PREFIX}:{}:{offset}", at.value())
+}
+
+/// How much of the board a search reads.
+#[derive(Clone, Copy)]
+enum Read {
+    /// Only what its answer names; a search by meaning reads the whole board
+    /// all the same.
+    Narrow,
+    /// Every open row and edge.
+    Whole,
+}
+
+/// Where the page that starts at `offset` ends, out of `matched`.
+fn page_end(limit: Option<NonZeroUsize>, offset: usize, matched: usize) -> usize {
+    limit.map_or(matched, |l| offset.saturating_add(l.get()).min(matched))
+}
+
+/// One page of `matched` cards: `cards`, ending at `end`.
+fn page_of(
+    at: Snapshot,
+    cards: Vec<CardHit>,
+    matched: usize,
+    end: usize,
+    report: BoardSearchReport,
+) -> BoardSearchPage {
+    let truncated = end < matched;
+    BoardSearchPage {
+        at,
+        cards,
+        matched,
+        truncated,
+        next_cursor: truncated.then(|| cursor(at, end)),
+        report,
+    }
+}
+
+/// Every card the search returns, best first, each with its score and its
+/// reasons best first: with no query, every kept card in id order. Counts
+/// the kept cards no part of the query matched.
+fn matches(
+    board: &Board,
+    ranked: Option<Ranked>,
+    report: &mut BoardSearchReport,
+) -> Vec<(usize, Option<f64>, Vec<MatchReason>)> {
+    let Some(mut ranked) = ranked else {
+        report.not_matched = 0;
+        return board
+            .cards
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.kept)
+            .map(|(idx, _)| (idx, None, Vec::new()))
+            .collect();
+    };
+    let order = ranked.order(board);
+    report.not_matched = board.cards.iter().filter(|c| c.kept).count() - order.len();
+    order
+        .into_iter()
+        .map(|idx| {
+            let (score, mut reasons) = ranked
+                .by_card
+                .remove(&idx)
+                .unwrap_or((f64::NEG_INFINITY, Vec::new()));
+            reasons.sort_by(|a, b| {
+                b.score
+                    .total_cmp(&a.score)
+                    .then_with(|| a.node.as_str().cmp(b.node.as_str()))
+            });
+            (idx, Some(score), reasons)
+        })
+        .collect()
+}
+
+/// Whether `req`'s filters keep a card in `column` and `states`, counting a
+/// card they leave out against the first filter that does.
+fn kept_by(
+    req: &BoardSearch,
+    column: Option<&String>,
+    states: &[CardState],
+    report: &mut BoardSearchReport,
+) -> bool {
+    if req
+        .columns
+        .as_ref()
+        .is_some_and(|keep| !column.is_some_and(|c| keep.contains(c)))
+    {
+        report.not_in_columns += 1;
+        false
+    } else if req
+        .states
+        .as_ref()
+        .is_some_and(|keep| !states.iter().any(|s| keep.contains(s)))
+    {
+        report.not_in_states += 1;
+        false
+    } else {
+        true
+    }
 }
 
 fn parse_cursor(raw: &str) -> Result<(i64, usize), WorkError> {
@@ -692,23 +802,7 @@ impl Board {
                 states.push(CardState::Waiting);
             }
             states.sort();
-            let kept = if req
-                .columns
-                .as_ref()
-                .is_some_and(|keep| !column.as_ref().is_some_and(|c| keep.contains(c)))
-            {
-                report.not_in_columns += 1;
-                false
-            } else if req
-                .states
-                .as_ref()
-                .is_some_and(|keep| !states.iter().any(|s| keep.contains(s)))
-            {
-                report.not_in_states += 1;
-                false
-            } else {
-                true
-            };
+            let kept = kept_by(req, column.as_ref(), &states, report);
             board.cards.push(Card {
                 id,
                 key,
@@ -803,6 +897,27 @@ impl WorkGraph {
         self.search_board_before(req, vectors, settings, None).await
     }
 
+    /// A keyword search, or one with no query, as
+    /// [`search_board_deciding`](Self::search_board_deciding) answers it, read
+    /// from the whole board as a search by meaning reads it. The search itself
+    /// reads only what its answer names and must answer exactly as this does;
+    /// this is what holds it to that.
+    ///
+    /// # Errors
+    /// As [`search_board_deciding`](Self::search_board_deciding);
+    /// [`WorkError::VectorSearchUnavailable`] for a query by meaning.
+    #[doc(hidden)]
+    pub async fn search_board_whole_read(
+        &self,
+        req: &BoardSearch,
+        settings: Option<&SettingsDb>,
+    ) -> Result<BoardSearchPage, WorkError> {
+        let (page, _) = self
+            .stage_search_board(req, None, settings, Read::Whole)
+            .await?;
+        Ok(page)
+    }
+
     pub(crate) async fn search_board_before(
         &self,
         req: &BoardSearch,
@@ -810,7 +925,7 @@ impl WorkGraph {
         settings: Option<&SettingsDb>,
         deadline: Option<SearchDeadline>,
     ) -> Result<BoardSearchPage, WorkError> {
-        let staged = self.stage_search_board(req, vectors, settings);
+        let staged = self.stage_search_board(req, vectors, settings, Read::Narrow);
         let (mut page, writes) = match deadline {
             Some(deadline) => deadline.run(staged).await?,
             None => staged.await?,
@@ -840,6 +955,7 @@ impl WorkGraph {
         req: &BoardSearch,
         vectors: Option<&BoardVectors>,
         settings: Option<&SettingsDb>,
+        read: Read,
     ) -> Result<(BoardSearchPage, Vec<EmbeddingWrite>), WorkError> {
         let mut writes = Vec::new();
         let offset = match &req.after {
@@ -853,6 +969,19 @@ impl WorkGraph {
             if query.needs_vectors() && vectors.is_none() {
                 return Err(WorkError::VectorSearchUnavailable);
             }
+        }
+        // Meaning ranks every piece of text and first embeds any piece not
+        // embedded yet, so only it needs the whole board.
+        match (&req.query, read) {
+            (None, Read::Narrow) => {
+                let page = self.stage_narrow(req, None, settings, offset).await?;
+                return Ok((page, writes));
+            }
+            (Some(BoardQuery::Keyword(text)), Read::Narrow) => {
+                let page = self.stage_narrow(req, Some(text), settings, offset).await?;
+                return Ok((page, writes));
+            }
+            _ => {}
         }
         let head = self.head().await?;
         let offset = match offset {
@@ -897,57 +1026,16 @@ impl WorkGraph {
             (Some(_), None) => return Err(WorkError::VectorSearchUnavailable),
         };
 
-        let mut not_matched = 0;
-        let hits: Vec<CardHit> = match ranked {
-            None => board
-                .cards
-                .iter()
-                .filter(|c| c.kept)
-                .map(|c| hit(c, None, Vec::new()))
-                .collect(),
-            Some(mut ranked) => {
-                let order = ranked.order(&board);
-                not_matched = board.cards.iter().filter(|c| c.kept).count() - order.len();
-                order
-                    .into_iter()
-                    .map(|idx| {
-                        let (score, mut reasons) = ranked
-                            .by_card
-                            .remove(&idx)
-                            .unwrap_or((f64::NEG_INFINITY, Vec::new()));
-                        reasons.sort_by(|a, b| {
-                            b.score
-                                .total_cmp(&a.score)
-                                .then_with(|| a.node.as_str().cmp(b.node.as_str()))
-                        });
-                        hit(&board.cards[idx], Some(score), reasons)
-                    })
-                    .collect()
-            }
-        };
-        report.not_matched = not_matched;
-
-        let matched = hits.len();
-        let end = req
-            .limit
-            .map_or(matched, |l| offset.saturating_add(l.get()).min(matched));
-        let cards: Vec<CardHit> = hits
+        let matched = matches(&board, ranked, &mut report);
+        let total = matched.len();
+        let end = page_end(req.limit, offset, total);
+        let cards: Vec<CardHit> = matched
             .into_iter()
             .skip(offset)
             .take(end.saturating_sub(offset))
+            .map(|(idx, score, reasons)| hit(&board.cards[idx], score, reasons))
             .collect();
-        let truncated = end < matched;
-        Ok((
-            BoardSearchPage {
-                at: head.at(),
-                cards,
-                matched,
-                truncated,
-                next_cursor: truncated.then(|| cursor(head.at(), end)),
-                report,
-            },
-            writes,
-        ))
+        Ok((page_of(head.at(), cards, total, end, report), writes))
     }
 
     /// Keyword ranking: every corpus keyword hit in this board's scope at the
@@ -963,7 +1051,21 @@ impl WorkGraph {
     ) -> Result<Ranked, WorkError> {
         let asked = Asked::of(text);
         let sought = asked.sought(board);
-        let mut ranked = Ranked::default();
+        let found = self
+            .keyword_drain(&sought, head.at(), KEYWORD_DRAIN_PAGE_ROWS, report)
+            .await?;
+        self.keyword_ranked(board, &found, &asked, &sought, every_word, report)
+    }
+
+    /// Every corpus keyword hit on `sought` in this board's scope at `at`,
+    /// drained in pages of `page_rows`.
+    async fn keyword_drain(
+        &self,
+        sought: &BTreeSet<String>,
+        at: Snapshot,
+        page_rows: NonZeroU32,
+        report: &mut BoardSearchReport,
+    ) -> Result<Vec<SearchHit>, WorkError> {
         // Words only, so no mark in the text is read as a qualified name and
         // narrowed away before the index sees it.
         let sent = sought
@@ -971,54 +1073,70 @@ impl WorkGraph {
             .map(String::as_str)
             .collect::<Vec<_>>()
             .join(" ");
+        let mut found = Vec::new();
         let mut after = None;
         loop {
             let page = hylla_search::search(
                 self.storage.as_ref(),
-                keyword_drain_query(&sent, &self.scope, head.at(), after),
+                keyword_drain_query(&sent, &self.scope, at, after, page_rows),
             )
             .await?;
             report.keyword_hits_read += page.items.len();
-            for found in page.items {
-                let Some(piece) = board.pieces.get(&found.id) else {
-                    self.refuse_foreign(&found.id)?;
-                    continue;
-                };
-                if !board.cards[piece.card].kept {
-                    continue;
-                }
-                // bm25 scores the whole stored row, so a hidden name that
-                // matches would raise this score: it says nothing here.
-                let score = if piece.hides_names {
-                    0.0
-                } else {
-                    f64::from(found.score)
-                };
-                let mut any = false;
-                for (field, text) in &piece.fields {
-                    let terms: Vec<String> = words(text).intersection(&sought).cloned().collect();
-                    if terms.is_empty() {
-                        continue;
-                    }
-                    any = true;
-                    ranked.add(
-                        piece.card,
-                        MatchReason {
-                            via: MatchVia::Keyword,
-                            field: *field,
-                            node: found.id.clone(),
-                            score,
-                            terms,
-                        },
-                    );
-                }
-                if !any {
-                    report.metadata_only_hits += 1;
-                }
-            }
+            found.extend(page.items);
             match page.next_cursor {
                 Some(next) => after = Some(next),
-                None => break,
+                None => return Ok(found),
+            }
+        }
+    }
+
+    /// `found` ranked on `board`: a hit counts only where a sought word is in
+    /// the text, and with `every_word` only on cards holding every part asked.
+    fn keyword_ranked(
+        &self,
+        board: &Board,
+        found: &[SearchHit],
+        asked: &Asked,
+        sought: &BTreeSet<String>,
+        every_word: bool,
+        report: &mut BoardSearchReport,
+    ) -> Result<Ranked, WorkError> {
+        let mut ranked = Ranked::default();
+        for found in found {
+            let Some(piece) = board.pieces.get(&found.id) else {
+                self.refuse_foreign(&found.id)?;
+                continue;
+            };
+            if !board.cards[piece.card].kept {
+                continue;
+            }
+            // bm25 scores the whole stored row, so a hidden name that
+            // matches would raise this score: it says nothing here.
+            let score = if piece.hides_names {
+                0.0
+            } else {
+                f64::from(found.score)
+            };
+            let mut any = false;
+            for (field, text) in &piece.fields {
+                let terms: Vec<String> = words(text).intersection(sought).cloned().collect();
+                if terms.is_empty() {
+                    continue;
+                }
+                any = true;
+                ranked.add(
+                    piece.card,
+                    MatchReason {
+                        via: MatchVia::Keyword,
+                        field: *field,
+                        node: found.id.clone(),
+                        score,
+                        terms,
+                    },
+                );
+            }
+            if !any {
+                report.metadata_only_hits += 1;
             }
         }
         if every_word {
@@ -1307,7 +1425,7 @@ mod tests {
     fn the_keyword_drain_asks_for_its_wide_page_at_the_pinned_write() {
         let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("artifact"));
         let at = Snapshot::new(7);
-        let query = keyword_drain_query("board", &scope, at, None);
+        let query = keyword_drain_query("board", &scope, at, None, KEYWORD_DRAIN_PAGE_ROWS);
         assert_eq!(query.page_rows, Some(KEYWORD_DRAIN_PAGE_ROWS));
         assert!(
             KEYWORD_DRAIN_PAGE_ROWS.get() >= 1024,

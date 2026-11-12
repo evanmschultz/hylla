@@ -2949,6 +2949,13 @@ impl WorkGraph {
             .map(|store| store.reader_payload_row_count())
     }
 
+    /// SQLite VM steps the owned adapter's stream, keyword and card-place reads
+    /// ran. `None` means supplied storage has no observer here.
+    #[must_use]
+    pub fn reader_vm_step_count(&self) -> Option<u64> {
+        self.file.as_ref().map(|store| store.reader_vm_step_count())
+    }
+
     /// Successful CAS transactions observed by the owned adapter.
     #[must_use]
     pub fn cas_commit_count(&self) -> Option<u64> {

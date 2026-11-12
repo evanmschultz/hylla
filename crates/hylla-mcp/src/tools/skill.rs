@@ -2227,6 +2227,14 @@ mod tests {
             Inherited::Refuses("work-board-read-unsupported"),
         ),
         (
+            "work_card_places",
+            Inherited::Refuses("work-board-read-unsupported"),
+        ),
+        (
+            "keyword_prefix_ids",
+            Inherited::Refuses("work-board-read-unsupported"),
+        ),
+        (
             "work_pending_request_ids",
             Inherited::Refuses("work-board-read-unsupported"),
         ),
@@ -2665,6 +2673,20 @@ mod tests {
                         band,
                     )
                     .await,
+                ),
+                "work-board-read-unsupported",
+            ),
+            (
+                door(
+                    "work_card_places",
+                    view.work_card_places(&scope, band).await,
+                ),
+                "work-board-read-unsupported",
+            ),
+            (
+                door(
+                    "keyword_prefix_ids",
+                    view.keyword_prefix_ids(&scope, "probe", band).await,
                 ),
                 "work-board-read-unsupported",
             ),

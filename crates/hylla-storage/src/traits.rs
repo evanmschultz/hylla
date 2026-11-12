@@ -51,6 +51,22 @@ pub struct WorkCardFacts {
     pub thread_latest: Snapshot,
 }
 
+/// Where one card sits, and nothing else of it: what a board search's filters
+/// and counts read of every card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkCardPlace {
+    /// Stable card identity.
+    pub id: NodeId,
+    /// Caller-facing key.
+    pub key: String,
+    /// Explicit board column.
+    pub column: Option<String>,
+    /// Run-card column, only when a step edge supplies its meaning.
+    pub step_column: Option<String>,
+    /// Whether the card is archived.
+    pub archived: bool,
+}
+
 /// The cards one compact facts read covers, so its cost follows those cards and
 /// a bad row anywhere else neither costs it nor fails it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2828,6 +2844,20 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkBoardReadUnsupported)
     }
 
+    /// Where every card of `scope` sits at `at`, in id order, in one read that
+    /// maps no card's text and walks no thread.
+    ///
+    /// # Errors
+    /// A card row whose place cannot be read, storage failure or an adapter
+    /// without the work board reads.
+    async fn work_card_places(
+        &self,
+        _scope: &Scope,
+        _at: Snapshot,
+    ) -> Result<Vec<WorkCardPlace>, StorageError> {
+        Err(StorageError::WorkBoardReadUnsupported)
+    }
+
     /// Reads one identity at a temporal pin without hydrating unrelated payloads.
     ///
     /// # Errors
@@ -3194,6 +3224,22 @@ pub trait Storage: Send + Sync {
     /// and/or vector, adapter-defined blend), returning one bounded page of
     /// hits with the same explicit-truncation contract as `nodes_page`.
     async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, StorageError>;
+
+    /// The ids of the rows of `scope` at `at` whose keyword index holds a word
+    /// that begins with `prefix`, each once, in id order, with no row's
+    /// content read. A word typed only in part stands for the words it
+    /// begins; this finds the rows that can hold one.
+    ///
+    /// # Errors
+    /// Storage failure, or an adapter with no keyword index of words.
+    async fn keyword_prefix_ids(
+        &self,
+        _scope: &Scope,
+        _prefix: &str,
+        _at: Snapshot,
+    ) -> Result<Vec<NodeId>, StorageError> {
+        Err(StorageError::WorkBoardReadUnsupported)
+    }
 
     /// Capability probe: `Some` if this adapter backs a dedicated vector
     /// index, `None` if it does not (callers must not assume every adapter

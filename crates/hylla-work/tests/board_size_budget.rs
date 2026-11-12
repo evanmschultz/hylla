@@ -722,12 +722,38 @@ async fn measure_reads(cards: usize) -> ReadBudget {
         limit: NonZeroUsize::new(20),
         ..BoardSearch::default()
     };
+    let searched = Instant::now();
     let (page, keyword_search) = rows_read(
         work,
         work.search_board_deciding(&search, None, Some(&board.settings)),
     )
     .await;
+    let search_ms = searched.elapsed().as_secs_f64() * 1000.0;
     let page = page.expect("search");
+    // What the same search costs read from the whole board, beside it.
+    let searched = Instant::now();
+    let whole = work
+        .search_board_whole_read(&search, Some(&board.settings))
+        .await
+        .expect("whole read");
+    let whole_ms = searched.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(whole.cards, page.cards, "both reads find the same cards");
+    // A page of cards with no query: where every card sits, the one read that
+    // grows with the board, and twenty rows.
+    let searched = Instant::now();
+    let listed = work
+        .search_board_deciding(
+            &BoardSearch {
+                limit: NonZeroUsize::new(20),
+                ..BoardSearch::default()
+            },
+            None,
+            Some(&board.settings),
+        )
+        .await
+        .expect("no query");
+    let listed_ms = searched.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(listed.matched, cards);
     assert!(
         page.cards
             .iter()
@@ -771,7 +797,7 @@ async fn measure_reads(cards: usize) -> ReadBudget {
         finish_decided,
     };
     println!(
-        "\nreads on {cards} cards (seeded in {:.1} s, whole test {:.1} s): {reads:?}",
+        "\nreads on {cards} cards (seeded in {:.1} s, keyword search {search_ms:.1} ms, {whole_ms:.1} ms from the whole board, a page with no query {listed_ms:.1} ms, whole test {:.1} s): {reads:?}",
         seeded.as_secs_f64(),
         started.elapsed().as_secs_f64()
     );
@@ -779,21 +805,22 @@ async fn measure_reads(cards: usize) -> ReadBudget {
 }
 
 // Each card holds six rows: itself, its three comments and the two receipts.
-// Today the keyword search reads every one, and the channel poll two a card, so
-// each grows with the board; the serve-start read, with nothing to finish, reads
-// none. Card
-// speed-3-card-scoped-reads-2026-11-12 brings them down to what they name, and
-// lowers these budgets as it does.
+// The keyword search reads the rows its hits name on the card it keeps: the
+// card's own row, for its title and text, and its three comments, whose keys
+// hold the number, to see the word is in no comment's text. The serve-start
+// read, with nothing to finish, reads none. The channel poll reads two a card,
+// so it grows with the board; card speed-3-card-scoped-reads-2026-11-12 brings
+// it down to what it names, and lowers its budget as it does.
 const READS_AT_500: ReadBudget = ReadBudget {
     card_open: 6,
-    keyword_search: 3_005,
+    keyword_search: 4,
     channel_poll: 1_002,
     finish_decided: 0,
 };
 
 const READS_AT_3500: ReadBudget = ReadBudget {
     card_open: 6,
-    keyword_search: 21_005,
+    keyword_search: 4,
     channel_poll: 7_002,
     finish_decided: 0,
 };

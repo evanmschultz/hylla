@@ -258,6 +258,7 @@ impl SqliteStorage {
 
         let limit = page_rows(&q);
         let (sql, params) = search_sql(&q, offset, limit);
+        let steps = self.conn.read_steps();
         self.conn
             .with_read(move |conn| {
                 let mut stmt = conn.prepare(&sql)?;
@@ -266,10 +267,66 @@ impl SqliteStorage {
                 while let Some(row) = rows.next()? {
                     items.push(row_to_hit(row)?);
                 }
+                drop(rows);
+                steps.add(&stmt);
                 Ok(build_search_page(items, offset, limit))
             })
             .await
     }
+
+    /// Backs [`hylla_storage::Storage::keyword_prefix_ids`]: one FTS5 prefix
+    /// match, `"<prefix>" *`, at the pin `search` applies, ids only, so no
+    /// row's content is read. Without a prefix index the match walks the
+    /// index's words that begin with `prefix`, not every row.
+    ///
+    /// # Errors
+    /// [`SqliteError::Backend`] on a query failure; [`SqliteError::CorruptRow`]
+    /// for an id this adapter did not write.
+    pub async fn keyword_prefix_ids(
+        &self,
+        scope: &hylla_model::Scope,
+        prefix: &str,
+        at: Snapshot,
+    ) -> Result<Vec<NodeId>, SqliteError> {
+        let (sql, params) = prefix_ids_sql(scope, prefix, at);
+        let steps = self.conn.read_steps();
+        self.conn
+            .with_read(move |conn| {
+                let mut stmt = conn.prepare(&sql)?;
+                let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
+                let mut ids = Vec::new();
+                while let Some(row) = rows.next()? {
+                    let id: String = row.get(0)?;
+                    ids.push(parse_node_id(&id)?);
+                }
+                drop(rows);
+                steps.add(&stmt);
+                Ok(ids)
+            })
+            .await
+    }
+}
+
+fn prefix_ids_sql(scope: &hylla_model::Scope, prefix: &str, at: Snapshot) -> (String, Vec<Value>) {
+    let mut clauses = vec!["nodes_fts MATCH ?1".to_string()];
+    let mut params: Vec<Value> = vec![Value::Text(format!("{} *", fts5_phrase(prefix)))];
+    push_snapshot_predicate(&mut clauses, &mut params, Some(SnapshotPredicate::At(at)));
+    let (scope_kind, artifact_id, branch) = scope_columns(scope);
+    clauses.push("n.scope_kind = ?".to_string());
+    params.push(Value::Text(scope_kind.to_string()));
+    clauses.push("n.artifact_id = ?".to_string());
+    params.push(Value::Text(artifact_id.to_string()));
+    clauses.push("n.branch = ?".to_string());
+    params.push(Value::Text(branch.to_string()));
+    // FTS drives the join, as in `search_sql`.
+    let sql = format!(
+        "SELECT DISTINCT n.node_id FROM nodes_fts
+             CROSS JOIN nodes n ON n.rowid = nodes_fts.rowid
+             WHERE {}
+             ORDER BY n.node_id",
+        clauses.join(" AND ")
+    );
+    (sql, params)
 }
 
 /// The page size `q` asks for, or [`DEFAULT_SEARCH_LIMIT`].

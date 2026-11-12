@@ -396,8 +396,8 @@ async fn keyword_search_reads_past_the_index_page_and_reports_every_cut() {
     assert_eq!(all.cards.len(), 45, "no limit asked, none applied");
     assert!(!all.truncated && all.next_cursor.is_none());
 
-    // The work counted is the work done: every index hit on every page, and
-    // every row of the board, read once.
+    // The work counted is the work done: every index hit on every page, every
+    // card's compact facts once, and the row of each hit on a kept card once.
     {
         use futures::TryStreamExt;
         use hylla_model::{EdgeQuery, NodeQuery};
@@ -418,10 +418,12 @@ async fn keyword_search_reads_past_the_index_page_and_reports_every_cut() {
             46,
             "control: one row per card and the column's own, nothing else"
         );
+        assert!(edges.is_empty(), "control: no card has a thread");
         assert_eq!(all.report.keyword_hits_read, 45, "{:?}", all.report);
+        let cards = nodes.len() - 1;
         assert_eq!(
             all.report.board_rows_read,
-            nodes.len() + edges.len(),
+            cards + all.report.keyword_hits_read,
             "{:?}",
             all.report
         );
