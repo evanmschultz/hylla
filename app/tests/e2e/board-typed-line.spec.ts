@@ -9,6 +9,7 @@ import {
 } from "./fake-keyboard";
 import { foldBarFaults } from "./fold-bars";
 import { pressOn } from "./press-on";
+import { commentBox, seedPageBox } from "./recovery-store";
 import { expect, test } from "./strict-page";
 import {
   GRAPH_ROUTES,
@@ -102,6 +103,14 @@ function mint(
     });
   return card.node_id;
 }
+
+/** Four recipients too long to share one line at 420 px, kept as the page keeps them. */
+const FOUR_LONG_NAMES = JSON.stringify([
+  "builder-with-a-long-name-for-the-line",
+  "planner-with-another-long-name",
+  "reviewer-with-a-long-name-for-the-recipient-region",
+  "researcher-with-another-long-recipient-name",
+]);
 
 /** Below this width an open card takes the window's full width (`COMPACT_QUERY`). */
 const FULL_WIDTH_CARD_BELOW = 768;
@@ -585,20 +594,7 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
       page,
     }, info) => {
       const id = mint(info, false);
-      await page.addInitScript(
-        ({ id }) => {
-          localStorage.setItem(
-            `hylla:field-draft:board-comment-to:${encodeURIComponent(id)}`,
-            JSON.stringify([
-              "builder-with-a-long-name-for-the-line",
-              "planner-with-another-long-name",
-              "reviewer-with-a-long-name-for-the-recipient-region",
-              "researcher-with-another-long-recipient-name",
-            ]),
-          );
-        },
-        { id },
-      );
+      await seedPageBox(page, commentBox(id), { to: FOUR_LONG_NAMES });
       await openFromSidebar(page, id, 420, 280);
       await keyboardScrollControl(page, info, placement);
     });
@@ -607,20 +603,7 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
     page,
   }, info) => {
     const id = mint(info, false);
-    await page.addInitScript(
-      ({ id }) => {
-        localStorage.setItem(
-          `hylla:field-draft:board-comment-to:${encodeURIComponent(id)}`,
-          JSON.stringify([
-            "builder-with-a-long-name-for-the-line",
-            "planner-with-another-long-name",
-            "reviewer-with-a-long-name-for-the-recipient-region",
-            "researcher-with-another-long-recipient-name",
-          ]),
-        );
-      },
-      { id },
-    );
+    await seedPageBox(page, commentBox(id), { to: FOUR_LONG_NAMES });
     await openFromSidebar(page, id, 420, 280);
     await keyboardScrollControl(page, info);
   });
@@ -641,15 +624,7 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
           "researcher-with-another-long-recipient-name",
         ];
         const id = mint(info, false, names);
-        await page.addInitScript(
-          ({ id, names }) => {
-            localStorage.setItem(
-              `hylla:field-draft:board-comment-to:${encodeURIComponent(id)}`,
-              JSON.stringify(names),
-            );
-          },
-          { id, names },
-        );
+        await seedPageBox(page, commentBox(id), { to: JSON.stringify(names) });
         const detail = await openFromSidebar(page, id, 420, 280, !failedSync);
         page.on("console", (message) => {
           if (message.text().startsWith("draft-command-rejected"))

@@ -115,6 +115,9 @@ async fn desktop_and_phone_card_open_reads_only_the_selected_thread() {
             .expect("column");
     }
     let target = fixture.seeded.newer.to_string();
+    // The first open builds the held board once; the opens measured below
+    // find it warm, or move it forward by one write.
+    let cold = kanban_card(work, &target).await.expect("cold card");
     let before = rows(work);
     let projected = kanban_card_now(work, &settings, &target)
         .await
@@ -123,6 +126,7 @@ async fn desktop_and_phone_card_open_reads_only_the_selected_thread() {
     let before = rows(work);
     let stored = kanban_card(work, &target).await.expect("stored card");
     let stored_rows = rows(work) - before;
+    assert_eq!(cold, stored, "a warm open reads what the cold one did");
 
     let opened = projected.free_card.as_ref().expect("free card");
     assert!(projected.card.is_none());
@@ -154,10 +158,40 @@ async fn desktop_and_phone_card_open_reads_only_the_selected_thread() {
         "without decisions both public paths agree"
     );
 
-    // This fixture allows two reads per target item plus its possible two receipt
-    // rows. It is an oracle for unrelated hydration, never a product capacity limit.
-    let target_items = 1 + expected_comments + 2;
-    let budget = (2 * target_items + 4 * expected_comments) as u64;
+    // A comment on another card: the next open moves the held board forward
+    // by that one write and reads no other thread.
+    let other = fixture.seeded.older.clone();
+    work.create(
+        NewWorkNode {
+            kind: WorkNodeKind::Comment,
+            key: "open-cost-comment".into(),
+            author: Author::new("orch").expect("author"),
+            body: "one more comment".into(),
+            to: Vec::new(),
+        },
+        &[(WorkEdgeKind::On, other)],
+    )
+    .await
+    .expect("comment");
+    let before = rows(work);
+    let moved = kanban_card(work, &target).await.expect("moved card");
+    let moved_rows = rows(work) - before;
+    // The commented card now sits above this one; the rest is unchanged.
+    let unplaced = |read: &hylla_fe_api::KanbanCardRead| {
+        let mut card = read.free_card.clone().expect("free card");
+        card.position = None;
+        card
+    };
+    assert_eq!(
+        unplaced(&moved),
+        unplaced(&stored),
+        "another card's comment leaves this card as it was"
+    );
+
+    // The mark, plus the one written comment, its edge and its card. An
+    // oracle for unrelated hydration, never a product capacity limit.
+    let warm_budget = 4;
+    let moved_budget = warm_budget + 4;
     let before = rows(work);
     let head = work.head().await.expect("broad-read positive control");
     let broad_rows = rows(work) - before;
@@ -167,10 +201,14 @@ async fn desktop_and_phone_card_open_reads_only_the_selected_thread() {
         "observer must detect a broad read"
     );
     eprintln!(
-        "card open payload rows: projected={projected_rows} stored={stored_rows} budget={budget} broad={broad_rows}"
+        "card open payload rows: projected={projected_rows} stored={stored_rows} moved={moved_rows} broad={broad_rows}"
     );
     assert!(
-        projected_rows <= budget && stored_rows <= budget,
-        "selected card hydrated projected={projected_rows}, stored={stored_rows}; budget={budget}"
+        projected_rows <= warm_budget && stored_rows <= warm_budget,
+        "a warm open hydrated projected={projected_rows}, stored={stored_rows}; budget={warm_budget}"
+    );
+    assert!(
+        moved_rows <= moved_budget,
+        "an open after one write hydrated {moved_rows} rows; budget={moved_budget}"
     );
 }

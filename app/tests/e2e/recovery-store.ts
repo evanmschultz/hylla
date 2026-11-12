@@ -125,6 +125,54 @@ function installRecoveryStore([key, handler]: [string, string]): void {
   (window as unknown as Record<string, unknown>)[handler] = command;
 }
 
+/** A box's parts, as the page keeps them: each part one string. */
+export type BoxBody = Record<string, string>;
+
+/**
+ * The box of a card's comment field, as `fieldPlace` in `src/lib/fieldDraft.ts`
+ * names it: part `text` holds its words, part `to` its recipients as JSON.
+ */
+export function commentBox(cardId: string): string {
+  return `comment/${encodeURIComponent(cardId)}`;
+}
+
+/** The box of an answer field to one question, as `commentBox` is named. */
+export function answerBox(cardId: string, questionId: string): string {
+  return `answer/${encodeURIComponent(cardId)}/${encodeURIComponent(questionId)}`;
+}
+
+/** A record no page has written over yet: any load's epoch is above it. */
+export function seedRecord(box: string, body: BoxBody) {
+  return {
+    key: box,
+    generation: { epoch: 1, seq: 1 },
+    moved_from: null,
+    body,
+  };
+}
+
+/**
+ * Keeps `body` in box `box` of the in-page recovery store before `page`
+ * loads, as an earlier run of the app left it. A box the page has written
+ * since is left as the page wrote it, so a reload never undoes its typing.
+ */
+export async function seedPageBox(
+  page: Page,
+  box: string,
+  body: BoxBody,
+): Promise<void> {
+  await page.addInitScript(
+    ([key, record]) => {
+      const raw = window.localStorage.getItem(key);
+      const kept = raw === null ? { epoch: 0, records: {} } : JSON.parse(raw);
+      if (kept.records[record.key] !== undefined) return;
+      kept.records[record.key] = record;
+      window.localStorage.setItem(key, JSON.stringify(kept));
+    },
+    [RECOVERY_KEY, seedRecord(box, body)] as const,
+  );
+}
+
 /**
  * Gives every page `page` loads this context's own recovery store. Both the
  * shell bridge and the plain stub install it, so a page that starts the store

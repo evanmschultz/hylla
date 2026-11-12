@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import type { BrowserContext } from "@playwright/test";
+import type { APIRequestContext, BrowserContext } from "@playwright/test";
+import { BACKEND_URL } from "./backend";
+import { type BoxBody, seedRecord } from "./recovery-store";
 
 /** The devserver's recovery routes (`crates/hylla-fe-api/src/router.rs`). */
 const RECOVERY_PATHS = new Set([
@@ -37,4 +39,50 @@ export async function isolateRecovery(
     },
   );
   return session;
+}
+
+function sessionUrl(path: string, session: string): string {
+  return `${BACKEND_URL}${path}?session=${encodeURIComponent(session)}`;
+}
+
+/**
+ * Keeps `body` in box `box` of the devserver's store for `session`, as an
+ * earlier run of the app left it, for a page that talks to the devserver.
+ */
+export async function seedServedBox(
+  request: APIRequestContext,
+  session: string,
+  box: string,
+  body: BoxBody,
+): Promise<void> {
+  const res = await request.post(sessionUrl("/recovery_write", session), {
+    data: { record: seedRecord(box, body) },
+  });
+  if (!res.ok()) {
+    throw new Error(
+      `POST /recovery_write → ${res.status()}: ${await res.text()}`,
+    );
+  }
+  const answer = (await res.json()) as { kind: string };
+  if (answer.kind !== "written") {
+    throw new Error(
+      `the seeded box ${box} was not kept: ${JSON.stringify(answer)}`,
+    );
+  }
+}
+
+/** What the devserver's store for `session` keeps in box `box`, if anything. */
+export async function servedBox(
+  request: APIRequestContext,
+  session: string,
+  box: string,
+): Promise<BoxBody | undefined> {
+  const res = await request.get(sessionUrl("/recovery", session));
+  if (!res.ok()) {
+    throw new Error(`GET /recovery → ${res.status()}: ${await res.text()}`);
+  }
+  const loaded = (await res.json()) as {
+    records: { key: string; body: BoxBody }[];
+  };
+  return loaded.records.find((r) => r.key === box)?.body;
 }

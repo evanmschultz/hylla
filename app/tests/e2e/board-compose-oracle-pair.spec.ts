@@ -1,5 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 import { openPinnedBox } from "./card-box";
+import { commentBox, seedPageBox } from "./recovery-store";
 import { expect, test } from "./strict-page";
 import {
   GRAPH_ROUTES,
@@ -200,14 +201,7 @@ test("diagnostic reports original simultaneous and current traversed recipient o
   }
   const id = made.node_id;
   await page.setViewportSize({ width: 420, height: 280 });
-  await page.addInitScript(
-    ({ id, names }) =>
-      localStorage.setItem(
-        `hylla:field-draft:board-comment-to:${encodeURIComponent(id)}`,
-        JSON.stringify(names),
-      ),
-    { id, names },
-  );
+  await seedPageBox(page, commentBox(id), { to: JSON.stringify(names) });
   await installTauriShellBridge(page, BACKEND, {
     ...KANBAN_ROUTES,
     ...GRAPH_ROUTES,

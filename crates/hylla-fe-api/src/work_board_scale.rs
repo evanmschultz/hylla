@@ -1375,12 +1375,24 @@ async fn selected_card_dispatches_do_not_grow_with_unrelated_ordinary_threads() 
         }
         seeded = unrelated;
         spy.take();
+        spy.take_scans();
+        // The first open builds the held board; each later one moves it
+        // forward by the writes since, never by reading the whole graph again.
+        let moved = kanban_card(&work, selected.id.as_str()).await.unwrap();
+        spy.take();
+        let scans = spy.take_scans();
+        if unrelated > 0 {
+            assert_eq!(scans, 0, "moving forward re-read the whole graph");
+        }
+        // Nothing was written since: each open only checks the mark.
         let stored = kanban_card(&work, selected.id.as_str()).await.unwrap();
         let stored_cost = spy.take();
         let current = kanban_card_now(&work, &settings, selected.id.as_str())
             .await
             .unwrap();
         let current_cost = spy.take();
+        assert_eq!(spy.take_scans(), 0, "a warm open read the whole graph");
+        assert_eq!(moved.free_card, stored.free_card);
         assert_eq!(stored.free_card, current.free_card);
         let mut card = stored.free_card.unwrap();
         assert_eq!(card.position, Some(unrelated));
@@ -1389,10 +1401,9 @@ async fn selected_card_dispatches_do_not_grow_with_unrelated_ordinary_threads() 
         assert_eq!(card.id, selected.id.as_str());
         assert_eq!(card.body, "Selected body");
         assert_eq!(card.comments.len(), 1);
-        assert!(stored_cost.0 > 0 && stored_cost.1 > 0);
-        assert!(current_cost.0 > 0 && current_cost.1 > 0);
+        assert_eq!(stored_cost, (1, 0), "a warm open reads only the mark");
         eprintln!(
-            "CARD_DISPATCH unrelated_cards={unrelated} unrelated_comments={} stored={stored_cost:?} current={current_cost:?}; instrumented Storage calls/streams, not SQL/VM or settings calls",
+            "CARD_DISPATCH unrelated_cards={unrelated} unrelated_comments={} first_scans={scans} stored={stored_cost:?} current={current_cost:?}; instrumented Storage calls/streams, not SQL/VM or settings calls",
             unrelated * 3
         );
         if let Some((expected_card, expected_stored, expected_current)) = &baseline {

@@ -1,6 +1,8 @@
 import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { expect, type Locator, type Page, test } from "./protocol-capture";
+import { servedBox } from "./recovery-session";
+import { answerBox } from "./recovery-store";
 import { workWrite, workWrites } from "./work-writes";
 
 /**
@@ -265,6 +267,8 @@ test.describe("an open card stays open (live devserver)", () => {
   for (const how of ["archived", "deleted"] as const) {
     test(`a card ${how} by someone else stays open, says so, and keeps the typed text`, async ({
       page,
+      request,
+      recoverySession,
     }, testInfo) => {
       const card = mint(testInfo.project.name, how);
       const saved = page.waitForResponse(async (response) => {
@@ -394,13 +398,13 @@ test.describe("an open card stays open (live devserver)", () => {
         ),
       });
       if (how === "deleted") {
-        const key = `hylla:field-draft:board-answer:${encodeURIComponent(card.nodeId)}:${encodeURIComponent(card.questionId)}`;
         await page.reload();
         // A deleted card cannot be reopened from the board. Its local words
         // must survive reload even though the board no longer holds a draft.
-        expect(
-          await page.evaluate((key) => localStorage.getItem(key), key),
-        ).toBe(TYPED);
+        const box = answerBox(card.nodeId, card.questionId);
+        expect((await servedBox(request, recoverySession, box))?.text).toBe(
+          TYPED,
+        );
       }
     });
   }

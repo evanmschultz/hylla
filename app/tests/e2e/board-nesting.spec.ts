@@ -13,6 +13,8 @@ import {
   type TestInfo,
   test,
 } from "./protocol-capture";
+import { seedServedBox } from "./recovery-session";
+import { commentBox } from "./recovery-store";
 import { workWrite } from "./work-writes";
 
 /**
@@ -289,6 +291,8 @@ test.describe("sub-cards (live devserver)", () => {
   });
   test("the narrowest rows stay on screen: long title, longest kind, question and draft at 320 and 375", async ({
     page,
+    request,
+    recoverySession,
   }, info) => {
     const errors = collectBrowserErrors(page);
     const { parent, kids, kidKeys } = family(info);
@@ -298,12 +302,9 @@ test.describe("sub-cards (live devserver)", () => {
       author: "orchestrator",
       kind: "attention",
     });
-    await page.addInitScript((id) => {
-      localStorage.setItem(
-        `hylla:field-draft:board-comment:${encodeURIComponent(id)}`,
-        "A comment not sent yet",
-      );
-    }, kids[0]);
+    await seedServedBox(request, recoverySession, commentBox(kids[0]), {
+      text: "A comment not sent yet",
+    });
     for (const width of [320, 375]) {
       await page.setViewportSize({ width, height: 700 });
       await page.goto(KANBAN_URL);
