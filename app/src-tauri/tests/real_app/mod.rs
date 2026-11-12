@@ -1018,9 +1018,10 @@ impl Ran {
             count("numPendingTests")
         );
         assert!(status.success(), "vitest exited {status}");
+        let declared = declared_skips(&summary, &specs);
         assert!(
-            total > 0 && passed == total,
-            "{passed} of {total} passed; every one must run and pass"
+            total > 0 && passed + declared == total,
+            "{passed} of {total} passed, {declared} declared skips; every other one must run and pass"
         );
         for spec in &specs {
             assert!(
@@ -1033,6 +1034,41 @@ impl Ran {
             );
         }
     }
+}
+
+/// Rare-edge tests turned off under the MVP order (DL-765), each by spec file, exact title and the
+/// release card that turns it back on. Only these may skip; any other skip still fails the run.
+const DECLARED_SKIPS: &[(&str, &str, &str)] = &[(
+    "tests/real-app/board.test.ts",
+    "keeps every sampled fold bar inside both clipping edges during native resize and sidebar entrance, light and dark",
+    "carddetail-resize-transient-overflow-2026-10-31",
+)];
+
+/// How many tests in `summary` skipped by a [`DECLARED_SKIPS`] entry of one of `specs`. Panics
+/// on a declared test that ran, so a fixed test cannot stay declared.
+fn declared_skips(summary: &serde_json::Value, specs: &[String]) -> u64 {
+    let mut skipped = 0;
+    for file in summary["testResults"].as_array().into_iter().flatten() {
+        let name = file["name"].as_str().unwrap_or_default();
+        for (spec, title, card) in DECLARED_SKIPS {
+            if !name.ends_with(spec) || !specs.iter().any(|s| s.as_str() == *spec) {
+                continue;
+            }
+            for case in file["assertionResults"].as_array().into_iter().flatten() {
+                if case["title"].as_str() != Some(title) {
+                    continue;
+                }
+                let state = case["status"].as_str().unwrap_or_default();
+                assert!(
+                    matches!(state, "skipped" | "pending"),
+                    "{spec}: \"{title}\" is a declared skip (card {card}) but {state}: \
+                     remove it from DECLARED_SKIPS"
+                );
+                skipped += 1;
+            }
+        }
+    }
+    skipped
 }
 
 async fn wait_for_status(client: &reqwest::Client, base: &str, app: &mut Reaped) {

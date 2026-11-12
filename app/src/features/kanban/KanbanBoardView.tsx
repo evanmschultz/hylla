@@ -9,9 +9,15 @@
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import {
+  fieldDraftKey,
+  readFieldDraft,
+  readFieldDraftsUnder,
+} from "@/lib/fieldDraft";
 import type {
   KanbanBoard,
   KanbanCard,
+  KanbanColumn,
   KanbanFreeCard,
   KanbanTag,
 } from "@/lib/hylla";
@@ -20,12 +26,15 @@ import { PinIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   Fragment,
+  memo,
   type ReactElement,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
+  useCallback,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -46,7 +55,10 @@ import {
   NO_FILTER,
   viewBoard,
 } from "./boardView";
+import { CardChildren } from "./CardChildren";
+import { CardHeader, colourStyle, UnseenBubble } from "./CardHeader";
 import { type Box, ghostBox } from "./cardDrag";
+import { SubCardRow } from "./SubCardRow";
 import { unseenOn } from "./seen";
 import { type Dragging, type MoveCard, useCardMover } from "./useCardMover";
 import { WrittenTime } from "./WrittenTime";
@@ -56,24 +68,6 @@ export type OpenCard = (cardId: string, opener: HTMLButtonElement) => void;
 
 /** What a card's name adds while it wears the bubble. */
 const NEW_WORDS = ", new";
-
-/**
- * The bubble on a card's upper-right corner while it asks something, or holds
- * a comment someone else wrote, that this reader has not opened yet
- * (`seen.ts`). Drawn only: the card's own name says
- * "new", so it is read out once. While it shows, the card's words are bold at
- * their usual size: bold marks attention, never structure, and is never
- * larger (DL-598 items 3 and 4).
- */
-function UnseenBubble(): ReactElement {
-  return (
-    <span
-      aria-hidden
-      data-unseen=""
-      className="pointer-events-none absolute -top-1 -right-1 size-2.5 rounded-full bg-primary ring-2 ring-background"
-    />
-  );
-}
 
 /**
  * Who made a card, on its face. Heard after the card's name, as its
@@ -184,8 +178,6 @@ interface CardMover {
   onKey: (card: KanbanFreeCard, e: ReactKeyboardEvent) => void;
   /** True once, for the click that ends a drag: it opens nothing. */
   takeClick: () => boolean;
-  /** The card being dragged now, if any. */
-  dragging: string | null;
 }
 
 /** A parent's sub-cards counted by column, as its tile shows them. */
@@ -347,9 +339,14 @@ function BoardCard({
   kinds = NO_KINDS,
   onOpenCard,
   mover,
+  dragged = false,
   counts = NO_COUNTS,
   under = null,
+  columns,
+  onMoveCard,
 }: {
+  columns: readonly KanbanColumn[];
+  onMoveCard?: MoveCard;
   card: KanbanFreeCard;
   unseen: boolean;
   mark?: MatchMark;
@@ -357,6 +354,8 @@ function BoardCard({
   kinds?: readonly KanbanTag[];
   onOpenCard?: OpenCard;
   mover?: CardMover;
+  /** This card is being dragged now. */
+  dragged?: boolean;
   /** Its sub-cards counted by column; empty for none. */
   counts?: readonly ChildCount[];
   /**
@@ -370,54 +369,171 @@ function BoardCard({
   const hintId = useId();
   const pinned = marks.pinned;
   return (
-    <button
-      type="button"
-      data-board-card-id={card.id}
-      data-pinned={pinned ? "" : undefined}
-      data-card-colour={marks.colour ?? undefined}
-      data-dragging={mover?.dragging === card.id ? "" : undefined}
-      aria-label={`Open ${card.title}${pinned ? ", pinned" : ""}${under === null ? "" : `, under ${under}`}${restWords(marks)}${childWords(counts)}${unseen ? NEW_WORDS : ""}`}
-      aria-describedby={mover ? `${authorId} ${hintId}` : authorId}
-      onClick={(e) => {
-        if (mover?.takeClick()) return;
-        onOpenCard?.(card.id, e.currentTarget);
-      }}
-      onPointerDown={mover ? (e) => mover.onPointerDown(card, e) : undefined}
-      onKeyDown={mover ? (e) => mover.onKey(card, e) : undefined}
-      // A long press on a phone starts a drag, not the system's own menu.
-      onContextMenu={mover ? (e) => e.preventDefault() : undefined}
-      data-attention={unseen ? "" : undefined}
-      className={cn(
-        "relative flex w-full flex-col items-start gap-1 rounded-md border border-primary/40 bg-background px-2 py-1.5 text-left text-body text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
-        unseen && "font-bold",
-        mover && "select-none [-webkit-touch-callout:none]",
-        mover?.dragging === card.id && "opacity-40",
-      )}
+    <div
+      className="rounded-md border border-l-4 bg-background p-1"
+      style={colourStyle(columns.find((c) => c.name === card.column)?.colour)}
     >
-      {unseen && <UnseenBubble />}
-      <CardTitle title={card.title} pinned={pinned} />
-      {under !== null && (
-        // Wraps rather than cuts: on a narrow screen a cut chip hides which
-        // card it is under.
-        <span
-          aria-hidden
-          data-parent-chip=""
-          className="max-w-full rounded-2xl border border-primary/40 px-2 text-small font-normal wrap-anywhere text-foreground"
-        >
-          Under {under}
-        </span>
-      )}
-      <CardAuthor id={authorId} author={card.author} />
-      <WrittenTime at={card.sent_at} />
-      {counts.length > 0 && <ChildBubble counts={counts} />}
-      {mover && (
-        <span id={hintId} className="sr-only">
-          {MOVE_HINT}
-        </span>
-      )}
-      <MarkBadges m={marks} />
-    </button>
+      <CardHeader
+        card={card}
+        columns={columns}
+        kinds={kinds}
+        inline
+        onMove={
+          onMoveCard
+            ? async (column) =>
+                (await onMoveCard(card, { column, before: null })) === "moved"
+            : undefined
+        }
+        title={
+          <button
+            type="button"
+            data-board-card-id={card.id}
+            data-pinned={pinned ? "" : undefined}
+            data-card-colour={marks.colour ?? undefined}
+            data-dragging={dragged ? "" : undefined}
+            aria-label={`Open ${card.title}${pinned ? ", pinned" : ""}${under === null ? "" : `, under ${under}`}${restWords(marks)}${childWords(counts)}${unseen ? NEW_WORDS : ""}`}
+            aria-describedby={mover ? `${authorId} ${hintId}` : authorId}
+            onClick={(e) => {
+              if (mover?.takeClick()) return;
+              onOpenCard?.(card.id, e.currentTarget);
+            }}
+            onPointerDown={
+              mover ? (e) => mover.onPointerDown(card, e) : undefined
+            }
+            onKeyDown={mover ? (e) => mover.onKey(card, e) : undefined}
+            // A long press on a phone starts a drag, not the system's own menu.
+            onContextMenu={mover ? (e) => e.preventDefault() : undefined}
+            data-attention={unseen ? "" : undefined}
+            className={cn(
+              "relative flex min-h-(--touch-target) w-full flex-col items-start gap-1 rounded-md bg-background px-2 py-1.5 text-left text-body text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+              unseen && "font-bold",
+              mover && "select-none [-webkit-touch-callout:none]",
+              dragged && "opacity-40",
+            )}
+          >
+            {unseen && <UnseenBubble />}
+            <CardTitle title={card.title} pinned={pinned} />
+            {under !== null && (
+              // Wraps rather than cuts: on a narrow screen a cut chip hides which
+              // card it is under.
+              <span
+                aria-hidden
+                data-parent-chip=""
+                className="max-w-full rounded-2xl border border-primary/40 px-2 text-small font-normal wrap-anywhere text-foreground"
+              >
+                Under {under}
+              </span>
+            )}
+            <CardAuthor id={authorId} author={card.author} />
+            <WrittenTime at={card.sent_at} />
+            {counts.length > 0 && <ChildBubble counts={counts} />}
+            {mover && (
+              <span id={hintId} className="sr-only">
+                {MOVE_HINT}
+              </span>
+            )}
+            <MarkBadges m={{ ...marks, kind: null }} />
+          </button>
+        }
+      />
+    </div>
   );
+}
+
+type BoardCardProps = Parameters<typeof BoardCard>[0];
+
+function sameCounts(
+  a: readonly ChildCount[] = NO_COUNTS,
+  b: readonly ChildCount[] = NO_COUNTS,
+): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (c, i) =>
+        c.column === b[i].column &&
+        c.label === b[i].label &&
+        c.count === b[i].count,
+    )
+  );
+}
+
+/**
+ * A board card drawn again only when what it shows changed: a read of a large
+ * board changes a few cards, and drawing every card on each read made the
+ * phone slow (card phone-board-redraws-everything-slow-2026-11-12). The counts
+ * are worked out anew on each draw, so they are compared by value.
+ */
+const SteadyBoardCard = memo(BoardCard, sameBoardCard);
+
+function sameBoardCard(a: BoardCardProps, b: BoardCardProps): boolean {
+  return (
+    a.card === b.card &&
+    a.unseen === b.unseen &&
+    a.mark === b.mark &&
+    a.kinds === b.kinds &&
+    a.onOpenCard === b.onOpenCard &&
+    a.mover === b.mover &&
+    a.dragged === b.dragged &&
+    a.under === b.under &&
+    a.columns === b.columns &&
+    a.onMoveCard === b.onMoveCard &&
+    sameCounts(a.counts, b.counts)
+  );
+}
+
+/** A run's step card, drawn again only when what it shows changed. */
+const SteadyStepCard = memo(StepCard);
+
+/** Whether two columns show alike on a card: their order is not shown there. */
+function sameLook(a: KanbanColumn, b: KanbanColumn): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  keys.delete("order");
+  return [...keys].every((k) =>
+    Object.is(a[k as keyof KanbanColumn], b[k as keyof KanbanColumn]),
+  );
+}
+
+function sameColumnLooks(
+  a: readonly KanbanColumn[],
+  b: readonly KanbanColumn[],
+): boolean {
+  return a.length === b.length && a.every((c, i) => sameLook(c, b[i]));
+}
+
+function sameKinds(a: readonly KanbanTag[], b: readonly KanbanTag[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((k, i) => JSON.stringify(k) === JSON.stringify(b[i]))
+  );
+}
+
+/**
+ * `value`, or the one kept from an earlier draw while `same` holds, so the
+ * cards that take it are not drawn again for a new copy of the same thing.
+ */
+function useSteady<T>(value: T, same: (a: T, b: T) => boolean): T {
+  const [kept, setKept] = useState(value);
+  if (kept === value || same(kept, value)) return kept;
+  setKept(value);
+  return value;
+}
+
+/**
+ * A function that stays the same across draws and calls the latest `f`;
+ * `undefined` while `f` is, since a card without it draws differently.
+ */
+function useSteadyCall<A extends unknown[], R>(
+  f: ((...args: A) => R) | undefined,
+): ((...args: A) => R) | undefined {
+  const latest = useRef(f);
+  useLayoutEffect(() => {
+    latest.current = f;
+  });
+  const call = useCallback(
+    (...args: A): R => (latest.current as (...args: A) => R)(...args),
+    [],
+  );
+  return f === undefined ? undefined : call;
 }
 
 const NO_COUNTS: readonly ChildCount[] = [];
@@ -427,28 +543,70 @@ const NO_KINDS: readonly KanbanTag[] = [];
  * The sub-cards drawn inside a parent's tile, each a button that opens it,
  * naming the column it is in: a sub-card keeps its own column (DL-665
  * item 4) and its own marks (DL-684 item 4). Only the tile's direct
- * sub-cards: each row counts its own in its bubble, and the card's detail
- * shows the whole tree (DL-684 item 6). Never a drag source or a drop place:
+ * sub-cards: each row counts its own in its bubble. Opening it reaches the
+ * next level without drawing grandchildren here. Never a drag source or a drop place:
  * a sub-card moves from its own card, or in the separate view.
  */
+function cardAttention(card: KanbanFreeCard) {
+  const drafts = readFieldDraftsUnder(fieldDraftKey("board-answer", card.id));
+  return {
+    questions: card.questions.filter((q) => q.answers.length === 0).length,
+    draft:
+      readFieldDraft(fieldDraftKey("board-comment", card.id)).trim() !== "" ||
+      drafts === null ||
+      drafts.some((d) => d.text.trim() !== ""),
+  };
+}
+
+function descendantAttention(card: KanbanFreeCard, nesting: Nesting) {
+  const seen = new Set([card.id]);
+  const pending = [...(nesting.children.get(card.id) ?? [])];
+  let questions = 0;
+  let draft = false;
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    if (seen.has(next.id)) continue;
+    seen.add(next.id);
+    const attention = cardAttention(next);
+    questions += attention.questions;
+    draft ||= attention.draft;
+    pending.push(...(nesting.children.get(next.id) ?? []));
+  }
+  return { questions, draft };
+}
+
+function descendantAttentionWords(card: KanbanFreeCard, nesting: Nesting) {
+  const { questions, draft } = descendantAttention(card, nesting);
+  return [
+    questions > 0
+      ? `${questions} open question${questions === 1 ? "" : "s"} in sub-cards`
+      : "",
+    draft ? "Unsent draft in sub-cards (or draft status unavailable)" : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 function SubCardRows({
   parent,
   nesting,
-  board,
+  columns,
+  kinds,
   seen,
   marks,
   onOpenCard,
+  onMoveCard,
 }: {
+  onMoveCard?: MoveCard;
   parent: KanbanFreeCard;
   nesting: Nesting;
-  board: KanbanBoard;
+  columns: readonly KanbanColumn[];
+  kinds: readonly KanbanTag[];
   seen?: ReadonlySet<string>;
   marks?: ReadonlyMap<string, MatchMark>;
   onOpenCard?: OpenCard;
 }): ReactElement | null {
   const rows = nesting.inside.get(parent.id) ?? [];
   if (rows.length === 0) return null;
-  const kinds = board.card_kinds ?? NO_KINDS;
   return (
     <ul
       aria-label={`Sub-cards of ${parent.title}`}
@@ -457,45 +615,177 @@ function SubCardRows({
     >
       {rows.map((child) => {
         const unseen = seen !== undefined && unseenOn(child, seen);
-        const where = columnLabel(board.columns, child.column);
+        const where = columnLabel(columns, child.column);
         const counts = childCounts(
-          board.columns,
+          columns,
           nesting.children.get(child.id) ?? [],
         );
         const m = cardMarks(child, marks?.get(child.id), kinds);
         return (
           <li key={child.id} className="flex flex-col gap-1">
-            <button
-              type="button"
-              data-sub-card-id={child.id}
-              data-sub-card-column={child.column}
-              data-attention={unseen ? "" : undefined}
-              data-pinned={m.pinned ? "" : undefined}
-              data-card-colour={m.colour ?? undefined}
-              aria-label={`Open ${child.title}, sub-card in ${where}${m.pinned ? ", pinned" : ""}${restWords(m)}${childWords(counts)}${unseen ? NEW_WORDS : ""}`}
-              onClick={(e) => onOpenCard?.(child.id, e.currentTarget)}
-              className={cn(
-                "relative flex min-h-(--touch-target) w-full flex-col items-start gap-0.5 rounded-md border bg-background px-2 py-1 text-left text-body text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
-                unseen && "font-bold",
-              )}
+            <SubCardRow
+              openLabel={`Open ${child.title}, sub-card in ${where}${m.pinned ? ", pinned" : ""}${restWords(m)}${childWords(counts)}${unseen ? NEW_WORDS : ""}`}
+              card={child}
+              attention={descendantAttentionWords(child, nesting)}
+              columns={columns}
+              unseen={unseen}
+              kinds={kinds}
+              onMove={
+                onMoveCard
+                  ? async (column) =>
+                      (await onMoveCard(child, { column, before: null })) ===
+                      "moved"
+                  : undefined
+              }
+              onOpen={(button) => onOpenCard?.(child.id, button)}
+              title={<CardTitle title={child.title} pinned={m.pinned} />}
             >
-              {unseen && <UnseenBubble />}
-              <CardTitle title={child.title} pinned={m.pinned} />
-              <span
-                aria-hidden
-                className="max-w-full text-small font-normal wrap-anywhere text-muted-foreground"
+              <div
+                data-sub-card-column={child.column}
+                data-attention={unseen ? "" : undefined}
+                data-pinned={m.pinned ? "" : undefined}
+                data-card-colour={m.colour ?? undefined}
+                className={cn(
+                  "relative flex min-h-(--touch-target) w-full flex-col items-start gap-0.5 rounded-md border bg-background px-2 py-1 text-left text-body text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+                  unseen && "font-bold",
+                )}
               >
-                In {where}
-              </span>
-              {counts.length > 0 && <ChildBubble counts={counts} />}
-              <MarkBadges m={m} />
-            </button>
+                {unseen && <UnseenBubble />}
+                {counts.length > 0 && <ChildBubble counts={counts} />}
+                <MarkBadges m={m} />
+              </div>
+            </SubCardRow>
           </li>
         );
       })}
     </ul>
   );
 }
+
+/**
+ * What a parent's tile shows of its sub-cards, in one list: every card under
+ * it with whether this reader has seen it, its search mark and its attention,
+ * then the cards drawn inside it, in order. Equal lists draw alike.
+ */
+function subtreeLook(
+  card: KanbanFreeCard,
+  nesting: Nesting,
+  seen: ReadonlySet<string> | undefined,
+  marks: ReadonlyMap<string, MatchMark> | undefined,
+): unknown[] {
+  const look: unknown[] = [];
+  const met = new Set([card.id]);
+  const pending = [...(nesting.children.get(card.id) ?? [])];
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    if (met.has(next.id)) continue;
+    met.add(next.id);
+    const attention = cardAttention(next);
+    look.push(
+      next,
+      seen !== undefined && unseenOn(next, seen),
+      marks?.get(next.id),
+      attention.questions,
+      attention.draft,
+    );
+    pending.push(...(nesting.children.get(next.id) ?? []));
+  }
+  look.push("inside", ...(nesting.inside.get(card.id) ?? []));
+  return look;
+}
+
+type ParentTileProps = Omit<BoardCardProps, "kinds"> & {
+  kinds: readonly KanbanTag[];
+  nesting: Nesting;
+  seen?: ReadonlySet<string>;
+  marks?: ReadonlyMap<string, MatchMark>;
+  /** {@link subtreeLook}: compared in place of the nesting, seen and marks. */
+  look: readonly unknown[];
+};
+
+/** A card drawn with its sub-cards inside its tile. */
+function ParentTile({
+  nesting,
+  seen,
+  marks,
+  look: _look,
+  ...tile
+}: ParentTileProps): ReactElement {
+  const { card, columns, kinds, onOpenCard, onMoveCard } = tile;
+  const inside = nesting.inside.get(card.id) ?? [];
+  return (
+    <CardChildren
+      id={card.id}
+      title={card.title}
+      header={<SteadyBoardCard {...tile} />}
+      attention={
+        <ul
+          aria-label={`Attention in sub-cards of ${card.title}`}
+          className="ml-2 flex flex-col gap-1"
+        >
+          {inside
+            .filter((child) => {
+              const own = cardAttention(child);
+              const below = descendantAttention(child, nesting);
+              return (
+                own.questions > 0 ||
+                own.draft ||
+                below.questions > 0 ||
+                below.draft
+              );
+            })
+            .map((child) => (
+              <li key={child.id}>
+                <SubCardRow
+                  card={child}
+                  attention={descendantAttentionWords(child, nesting)}
+                  columns={columns}
+                  kinds={kinds}
+                  title={child.title}
+                  onOpen={(button) => onOpenCard?.(child.id, button)}
+                  onMove={
+                    onMoveCard
+                      ? async (column) =>
+                          (await onMoveCard(child, {
+                            column,
+                            before: null,
+                          })) === "moved"
+                      : undefined
+                  }
+                />
+              </li>
+            ))}
+        </ul>
+      }
+    >
+      <SubCardRows
+        onMoveCard={onMoveCard}
+        parent={card}
+        nesting={nesting}
+        columns={columns}
+        kinds={kinds}
+        seen={seen}
+        marks={marks}
+        onOpenCard={onOpenCard}
+      />
+    </CardChildren>
+  );
+}
+
+function sameLooks(a: readonly unknown[], b: readonly unknown[]): boolean {
+  return a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
+}
+
+/**
+ * A parent's tile drawn again only when it or a card under it shows
+ * differently (card phone-board-redraws-everything-slow-2026-11-12).
+ */
+const SteadyParentTile = memo(
+  ParentTile,
+  (
+    { nesting: _n, seen: _s, marks: _m, look: lookA, ...a }: ParentTileProps,
+    { nesting: _n2, seen: _s2, marks: _m2, look: lookB, ...b }: ParentTileProps,
+  ) => sameBoardCard(a, b) && sameLooks(lookA, lookB),
+);
 
 /** A lane's count beside its name: round, one digit a circle (DL-551). */
 export function ColumnCount({
@@ -647,21 +937,24 @@ export function KanbanBoardView({
     new Set(drawnColumns.map((c) => c.name)),
     board.sub_cards_separate === true,
   );
-  // A column counts every card whose column it is, nested inside a parent
-  // shown elsewhere or not (DL-684 item 5).
-  const columns = drawnColumns.map((c) => ({
-    ...c,
-    count: c.cards.length + c.boardCards.length,
-    boardCards: c.boardCards.filter((k) => !nesting.nested.has(k.id)),
-  }));
-  const kinds = board.card_kinds ?? NO_KINDS;
+  const columns = drawnColumns.map((c) => {
+    const boardCards = c.boardCards.filter((k) => !nesting.nested.has(k.id));
+    return { ...c, count: c.cards.length + boardCards.length, boardCards };
+  });
+  const kinds = useSteady(board.card_kinds ?? NO_KINDS, sameKinds);
+  // What each card is handed stays the same while it shows the same, so a
+  // read draws again only the cards it changed.
+  const cardColumns = useSteady(board.columns, sameColumnLooks);
+  const openCard = useSteadyCall(onOpenCard);
+  const moveCard = useSteadyCall(onMoveCard);
   const strip = useRef<HTMLDivElement | null>(null);
   const moving = useCardMover(strip, onMoveCard, onNotMoved, board.free_cards);
-  const { dragging } = moving;
-  const mover =
-    onMoveCard === undefined
-      ? undefined
-      : { ...moving, dragging: dragging?.card.id ?? null };
+  const { dragging, onPointerDown, onKey, takeClick } = moving;
+  const steadyMover = useMemo(
+    () => ({ onPointerDown, onKey, takeClick }),
+    [onPointerDown, onKey, takeClick],
+  );
+  const mover = onMoveCard === undefined ? undefined : steadyMover;
   // A drag shows where it would drop; key presses not yet made, where they
   // will leave the card.
   const landing = dragging?.landing ?? moving.planned;
@@ -724,8 +1017,11 @@ export function KanbanBoardView({
             data-column={name}
             data-drop-target={landing?.column === name ? "" : undefined}
             aria-label={label}
+            // Wide enough for a readable title beside its state, yet never
+            // wider than the strip, so on a narrow phone or a narrow desktop
+            // pane every state chip stays in view.
             className={cn(
-              "flex w-[78%] shrink-0 snap-start flex-col gap-2 rounded-lg border bg-card/40 p-2 @min-[28rem]:w-[44%] @min-[40rem]:w-56",
+              "flex w-[78%] min-w-[min(21rem,100%)] shrink-0 snap-start flex-col gap-2 rounded-lg border bg-card/40 p-2 @min-[28rem]:w-[44%] @min-[40rem]:w-84",
               landing?.column === name && "border-primary",
             )}
           >
@@ -740,21 +1036,22 @@ export function KanbanBoardView({
             <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-1">
               {boardCards.map((card) => {
                 const parent = nesting.parents.get(card.id);
-                const tile = (
-                  <BoardCard
-                    card={card}
-                    unseen={seen !== undefined && unseenOn(card, seen)}
-                    mark={marks?.get(card.id)}
-                    kinds={kinds}
-                    onOpenCard={onOpenCard}
-                    mover={mover}
-                    counts={childCounts(
-                      board.columns,
-                      nesting.children.get(card.id) ?? [],
-                    )}
-                    under={parent === undefined ? null : parent.title}
-                  />
-                );
+                const tile = {
+                  columns: cardColumns,
+                  onMoveCard: moveCard,
+                  card,
+                  unseen: seen !== undefined && unseenOn(card, seen),
+                  mark: marks?.get(card.id),
+                  kinds,
+                  onOpenCard: openCard,
+                  mover,
+                  dragged: dragging?.card.id === card.id,
+                  counts: childCounts(
+                    board.columns,
+                    nesting.children.get(card.id) ?? [],
+                  ),
+                  under: parent === undefined ? null : parent.title,
+                };
                 const inside = nesting.inside.get(card.id) ?? [];
                 return (
                   <Fragment key={card.id}>
@@ -762,22 +1059,15 @@ export function KanbanBoardView({
                       <DropLine />
                     )}
                     {inside.length === 0 ? (
-                      tile
+                      <SteadyBoardCard {...tile} />
                     ) : (
-                      <div
-                        data-board-tile={card.id}
-                        className="flex flex-col gap-1"
-                      >
-                        {tile}
-                        <SubCardRows
-                          parent={card}
-                          nesting={nesting}
-                          board={board}
-                          seen={seen}
-                          marks={marks}
-                          onOpenCard={onOpenCard}
-                        />
-                      </div>
+                      <SteadyParentTile
+                        {...tile}
+                        nesting={nesting}
+                        seen={seen}
+                        marks={marks}
+                        look={subtreeLook(card, nesting, seen, marks)}
+                      />
                     )}
                   </Fragment>
                 );
@@ -786,12 +1076,12 @@ export function KanbanBoardView({
                 <DropLine />
               )}
               {cards.map((card) => (
-                <StepCard
+                <SteadyStepCard
                   key={card.id}
                   card={card}
                   unseen={seen !== undefined && unseenOn(card, seen)}
                   mark={marks?.get(card.id)}
-                  onOpenCard={onOpenCard}
+                  onOpenCard={openCard}
                 />
               ))}
             </div>

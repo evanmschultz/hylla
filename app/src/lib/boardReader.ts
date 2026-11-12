@@ -196,6 +196,12 @@ export class BoardReader {
   private nextThreadReceipt = 0;
   private readonly wholeFailed = new Set<string>();
   private unlink: (() => void) | null = null;
+  /** The newest matched copy not yet kept in the store. */
+  private unkept: { copy: BoardCopy; savedAt: string } | null = null;
+  /** A copy was kept in the store since this reader started. */
+  private keptOnce = false;
+  /** A save under way: saves never overlap, and the newest goes next. */
+  private keeping = false;
 
   constructor(client: HyllaClient, store: BoardCopyStore | null = null) {
     this.client = client;
@@ -287,16 +293,28 @@ export class BoardReader {
    */
   private retime(): void {
     if (this.watchers.size > 0 && this.unlink === null) {
-      this.unlink = onLinkStatus((status) => {
+      const unlinked = onLinkStatus((status) => {
         if (status === "live") void this.tick(true);
         // With the link gone the desktop may change unseen: the board shown
         // is the last matched one, said to be so until it matches again.
         else if (status === "lost" && this.copy !== null && !this.state.stale)
           this.publish({ ...this.state, stale: true });
       });
+      // Put away, the app may be ended before the board goes quiet.
+      const putAway = () => {
+        if (document.visibilityState === "hidden") this.keepNewest();
+      };
+      const watchesPage = typeof document !== "undefined";
+      if (watchesPage) document.addEventListener("visibilitychange", putAway);
+      this.unlink = () => {
+        unlinked();
+        if (watchesPage)
+          document.removeEventListener("visibilitychange", putAway);
+      };
     } else if (this.watchers.size === 0 && this.unlink !== null) {
       this.unlink();
       this.unlink = null;
+      this.keepNewest();
     }
     let fastest: number | null = null;
     for (const w of this.watchers.values()) {
@@ -458,6 +476,42 @@ export class BoardReader {
     }
   }
 
+  /**
+   * Keeps the newest matched copy in the store, if one is not kept yet. The
+   * store takes the whole copy, so the phone keeps it only when the board is
+   * quiet, is put away, or is first matched, never on every read: a busy
+   * board was written whole about once a second (card
+   * phone-board-redraws-everything-slow-2026-11-12). One save at a time; a
+   * copy newer than the one being saved, or one the store refused, waits for
+   * the next of those moments. An app ended while the board is busy, and not
+   * put away first, starts from an older copy, shown stale until it reads:
+   * a rare edge, card phone-board-copy-older-after-kill-while-busy-2026-11-12.
+   */
+  private keepNewest(): void {
+    if (this.store === null || this.keeping || this.unkept === null) return;
+    const { copy, savedAt } = this.unkept;
+    this.unkept = null;
+    this.keeping = true;
+    this.store
+      .save(copy, savedAt)
+      .then(
+        () => {
+          this.keptOnce = true;
+          if (this.state.keepProblem !== null)
+            this.publish({ ...this.state, keepProblem: null });
+        },
+        (err: unknown) => {
+          this.unkept ??= { copy, savedAt };
+          console.warn(`board: the board could not be saved: ${message(err)}`);
+          if (this.state.keepProblem !== message(err))
+            this.publish({ ...this.state, keepProblem: message(err) });
+        },
+      )
+      .finally(() => {
+        this.keeping = false;
+      });
+  }
+
   /** The copy after the changes since it, checked against the desktop. */
   private async caughtUp(copy: BoardCopy | null): Promise<BoardCopy> {
     const changes = await this.client.kanbanBoardSince(askOf(copy));
@@ -485,6 +539,8 @@ export class BoardReader {
       const { mark } = await this.client.kanbanBoardMark();
       const matched = this.copy !== null && !this.state.stale;
       if (!force && matched && mark === this.mark) {
+        // The board is quiet: the newest copy is kept now.
+        this.keepNewest();
         for (const id of this.wholeFailed) void this.readWhole(id);
         if (this.state.error !== this.declError)
           this.publish({ ...this.state, error: this.declError });
@@ -509,6 +565,7 @@ export class BoardReader {
           void this.readWhole(id);
       }
       const savedAt = new Date().toISOString();
+      const wasStale = this.state.stale;
       this.publish({
         ...this.state,
         board: this.shown(next),
@@ -519,19 +576,11 @@ export class BoardReader {
       });
       for (const heard of [...readHeard]) heard();
       if (this.store !== null) {
-        this.store.save(next, savedAt).then(
-          () => {
-            if (this.state.keepProblem !== null)
-              this.publish({ ...this.state, keepProblem: null });
-          },
-          (err: unknown) => {
-            console.warn(
-              `board: the board could not be saved: ${message(err)}`,
-            );
-            if (this.state.keepProblem !== message(err))
-              this.publish({ ...this.state, keepProblem: message(err) });
-          },
-        );
+        this.unkept = { copy: next, savedAt };
+        // The first match, a match after a stale board, and a store that
+        // refused are kept at once; otherwise the board waits to go quiet.
+        if (!this.keptOnce || wasStale || this.state.keepProblem !== null)
+          this.keepNewest();
       }
       return { ok: true };
     } catch (err) {

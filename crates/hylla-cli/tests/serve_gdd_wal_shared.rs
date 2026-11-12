@@ -86,6 +86,17 @@ fn many_edits(config: &str, cwd: &Path) -> (Vec<Value>, String) {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn the editing serve");
+    // Read as it comes: a serve that fills an unread stderr pipe stops at its
+    // next log line, and its edits never answer.
+    let stderr = {
+        use std::io::Read;
+        let mut pipe = child.stderr.take().expect("child stderr");
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            pipe.read_to_end(&mut bytes).expect("read serve stderr");
+            String::from_utf8_lossy(&bytes).into_owned()
+        })
+    };
     let mut stdin = child.stdin.take().expect("child stdin");
     {
         writeln!(stdin, "{}", initialize()).expect("write");
@@ -129,10 +140,8 @@ fn many_edits(config: &str, cwd: &Path) -> (Vec<Value>, String) {
         }
     }
     drop(stdin);
-    let output = child
-        .wait_with_output()
-        .expect("wait for the editing serve");
-    (edits, String::from_utf8_lossy(&output.stderr).into_owned())
+    child.wait().expect("wait for the editing serve");
+    (edits, stderr.join().expect("the stderr reader"))
 }
 
 /// Which edit a response answers.

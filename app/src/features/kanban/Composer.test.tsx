@@ -8,10 +8,13 @@ import {
   Composer,
   detailRoom,
   fitPinned,
+  fitsWithThread,
   type PinnedFit,
   type PinnedParts,
+  pinnedBoxRoom,
   revealRefusal,
   revealTyping,
+  roomAbove,
   SendRefused,
   saidLeastOf,
 } from "./Composer";
@@ -255,6 +258,89 @@ describe("a draft notice over a pinned box, with the area's foot padding", () =>
       squeeze: false,
     });
     expect(laidOut(p, fit).foot + 12).toBe(p.room);
+  });
+});
+
+describe("the pinned editor's room without a refusal", () => {
+  const parts = {
+    room: 301 - 4,
+    gap: 6,
+    send: 309 - 134,
+    foot: 12,
+    boxLeast: 44,
+  };
+
+  it.each([
+    ["both", 100],
+    ["row", 50],
+    ["line", 50],
+  ] as const)("caps the editor below the held %s controls", (_mode, held) => {
+    const cap = pinnedBoxRoom({ ...parts, held });
+    expect(cap).toBe(Math.max(44, 297 - held - 6 - 175 - 12));
+    expect(cap).toBeLessThan(134);
+  });
+
+  it("keeps the row, one line, the whole footer and padding inside the area", () => {
+    const held = 50;
+    const cap = pinnedBoxRoom({ ...parts, held });
+    expect(cap).toBe(54);
+    expect(held + parts.gap + cap + parts.send + parts.foot).toBe(parts.room);
+  });
+
+  it("returns room as the area grows and keeps one line in a smaller area", () => {
+    expect(pinnedBoxRoom({ ...parts, held: 100, room: 649 })).toBe(356);
+    expect(pinnedBoxRoom({ ...parts, held: 50, room: 200 })).toBe(44);
+  });
+});
+
+describe("the room a pinned area can take from the thread over it", () => {
+  // The card's shape: a panel holding the thread, then a `contents` fieldset
+  // holding the pinned area. jsdom lays nothing out, so heights are given.
+  const card = (threadLeast: string, overflow = "auto", holds = 552) => {
+    const panel = document.createElement("div");
+    const thread = document.createElement("div");
+    const fieldset = document.createElement("fieldset");
+    const area = document.createElement("div");
+    thread.style.minHeight = threadLeast;
+    thread.style.overflowY = overflow;
+    fieldset.style.display = "contents";
+    fieldset.append(area);
+    panel.append(thread, fieldset);
+    document.body.append(panel);
+    Object.defineProperty(panel, "clientHeight", { value: 800 });
+    Object.defineProperty(thread, "clientHeight", { value: holds });
+    return area;
+  };
+  afterEach(() => document.body.replaceChildren());
+
+  it.each([
+    ["min(96px, 25%)", 552 - 96],
+    ["min(96px, 10%)", 552 - 80],
+    ["25%", 552 - 200],
+    ["0px", 552],
+  ])("with the thread's least at %s, gives the rest of the thread", (least, room) => {
+    expect(roomAbove(card(least))).toBe(room);
+  });
+
+  it("gives a squeezed thread back only where the area keeps what it needs", () => {
+    // Given way, the thread holds 20 px of the 800; its least back is 96 px,
+    // read before it gave way, so the area would lose 76 of its 300.
+    const area = card("0px", "auto", 20);
+    Object.defineProperty(area, "clientHeight", { value: 300 });
+    const floor = "min(96px, 25%)";
+    expect(fitsWithThread(area, 224, floor)).toBe(true);
+    expect(fitsWithThread(area, 225, floor)).toBe(false);
+    // Unknown, it is tried.
+    expect(fitsWithThread(area, null, floor)).toBe(true);
+    expect(fitsWithThread(area, 225, null)).toBe(true);
+  });
+
+  it("gives nothing from a thread already at its least, or from no scroller", () => {
+    expect(roomAbove(card("600px"))).toBe(0);
+    expect(roomAbove(card("0px", "visible"))).toBe(0);
+    const alone = document.createElement("div");
+    document.body.append(alone);
+    expect(roomAbove(alone)).toBe(0);
   });
 });
 

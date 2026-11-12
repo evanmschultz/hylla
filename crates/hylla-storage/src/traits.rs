@@ -391,6 +391,10 @@ pub enum CasIntent {
         /// must match it exactly so a successful `Missing` CAS proves this caller
         /// physically created the row.
         expected: InitializeContentExpected,
+        /// Nodes that must still have an open row when the transaction runs,
+        /// read under its write lock, so a node is never created under one
+        /// closed after the caller read it. Never the gated node.
+        requires_open: BTreeSet<NodeId>,
     },
     /// Atomically create every node of the batch, each physically absent, with
     /// their own outgoing edges, while every anchored node is still the open
@@ -484,8 +488,21 @@ pub enum CasIntent {
     Retire {
         /// Every node the batch closes, each with the open row it must still
         /// be. MUST contain `expect.node_id`, and the batch's node rows must be
-        /// exactly these ids, each closed at its anchored `version_start`.
+        /// exactly these ids, each closed at its anchored `version_start`,
+        /// plus one row per create.
         anchors: BTreeMap<NodeId, RetireAnchor>,
+        /// Identities the caller read as having no row, which must still
+        /// have none, open or closed, when the transaction runs. The batch
+        /// writes nothing for them, so no read at any earlier snapshot
+        /// changes; a row of one written since the caller read refuses the
+        /// whole batch.
+        absent: BTreeSet<NodeId>,
+        /// Identities the batch opens beside its closes, so a record of the
+        /// retirement lands or fails with it: each must have no row, open or
+        /// closed, when the transaction runs, and its batch row is open at
+        /// the snapshot the gated node closes at. No edge may name it, in the
+        /// batch or already open.
+        creates: BTreeSet<NodeId>,
     },
 }
 
@@ -2163,7 +2180,8 @@ pub trait Storage: Send + Sync {
     ///   `Blank`). Existing enrichment, veracity, and `embedding_rejected` are
     ///   grafted when healing a blank row. State/lineage mismatch, existing
     ///   non-blank content, duplicate open rows, and working open rows fail with
-    ///   `CasDrift`.
+    ///   `CasDrift`. Every `requires_open` node must have an open row in the
+    ///   batch scope when the transaction runs (`TargetAbsent`, naming it).
     /// - [`CasIntent::Structural`] — the GDD graph-leg re-ingest. Applies `cs`
     ///   atomically ONLY if `expect.node_id`'s currently-open row still matches
     ///   `expect.expected_version_start` AND the intent's `expected_region_hash`.
@@ -2211,13 +2229,16 @@ pub trait Storage: Send + Sync {
     ///   change is never clobbered by the submitter's stale read.
     /// - [`CasIntent::Retire`] — closes exactly the anchored nodes, and edges
     ///   that touch them, in one write. Pre-transaction the batch must carry
-    ///   one committed CLOSED row per anchor at its anchored `version_start`
-    ///   and nothing else, only closed edges each touching an anchored node,
-    ///   no eviction, and no working-band snapshot. In the transaction every
+    ///   one committed CLOSED row per anchor at its anchored `version_start`,
+    ///   one open row per create at the gated node's close, no row for an
+    ///   absent identity, and nothing else; only closed edges each touching
+    ///   an anchored node, none touching an absent or created identity; no
+    ///   eviction, and no working-band snapshot. In the transaction every
     ///   anchor's open row must still match its `version_start` and content
-    ///   fingerprint; then, after the batch lands and before commit, no open
-    ///   edge in the batch scope may still start or end at an anchored node,
-    ///   else `AnchorDrift` naming that node and edge, with zero writes.
+    ///   fingerprint, and every absent and created identity must have no row
+    ///   at all; then, after the batch lands and before commit, no open edge
+    ///   in the batch scope may still start or end at an anchored or created
+    ///   node. Any failure is `AnchorDrift` naming the node, with zero writes.
     ///
     /// KNOWN WINDOWS (AF7 (f)/(g), trait-doc'd this unit per DL-60 fork 5 — NOT
     /// closed here, no live caller hits them): a `Structural` CAS gates the SINGLE
@@ -3955,6 +3976,7 @@ mod tests {
                         expected_version_start: Snapshot::committed(1).unwrap(),
                         intent: CasIntent::InitializeContent {
                             expected: InitializeContentExpected::Missing,
+                            requires_open: BTreeSet::new(),
                         },
                     },
                 )

@@ -23,6 +23,8 @@
 //! - This crate reads no clock: all timestamps (`*_ms`, `now_ms`) are
 //!   caller-supplied, keeping tests deterministic and time policy external.
 
+#[cfg(test)]
+mod cost_measure;
 mod error;
 mod migrate;
 mod model;
@@ -112,6 +114,23 @@ impl AuditDb {
             database,
             policy: Some(policy),
         };
+        // Written ahead, synced only at a checkpoint: a tool call's two rows
+        // wait on no disk sync, which on a busy disk can take seconds, and a
+        // committed row survives the app or serve ending however it ends. Only
+        // an OS crash or power loss can lose the last rows before a checkpoint.
+        // The mode lives in the file, so every process that opens it afterwards
+        // shares it; a rival holding the file is waited out like any other lock.
+        db.with_conn(|conn| {
+            let observed: String = conn
+                .query_row("PRAGMA journal_mode=WAL", (), |row| row.get(0))
+                .seal()?;
+            if !observed.eq_ignore_ascii_case("wal") {
+                return Err(AuditError::NotWriteAhead { observed });
+            }
+            conn.pragma_update(None, "synchronous", "NORMAL").seal()?;
+            Ok(())
+        })
+        .await?;
         // Several processes open this file at once whenever agents start
         // together, and each must wait out a rival's migration rather than be
         // refused by its lock. Each migration step commits with its version
@@ -1773,6 +1792,35 @@ mod tests {
             .execute_batch("BEGIN EXCLUSIVE")
             .expect("take the lock");
         (dir, path, db, rival)
+    }
+
+    /// An opened audit.db writes ahead to its log and syncs it only at a
+    /// checkpoint: a call's rows wait on no disk sync, and a row committed
+    /// survives the app or serve ending, however it ends.
+    #[tokio::test]
+    async fn an_opened_audit_db_writes_ahead_and_syncs_at_checkpoints() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8");
+        let policy = LockPolicy::from_millis(1000, 2, 0, 0).expect("policy");
+        let db = AuditDb::open(&path, policy).await.expect("open");
+        let (mode, sync): (String, i64) = db
+            .conn
+            .with_conn(|conn| {
+                Ok::<_, hylla_sqlite::Fault>((
+                    conn.query_row("PRAGMA journal_mode", (), |row| row.get(0))?,
+                    conn.query_row("PRAGMA synchronous", (), |row| row.get(0))?,
+                ))
+            })
+            .await
+            .expect("pragmas");
+        assert_eq!(mode, "wal");
+        assert_eq!(sync, 1, "synchronous = NORMAL");
+        // The mode lives in the file: another process opening it shares it.
+        let other = Connection::open(path.as_std_path()).expect("second handle");
+        let seen: String = other
+            .query_row("PRAGMA journal_mode", (), |row| row.get(0))
+            .expect("mode");
+        assert_eq!(seen, "wal");
     }
 
     /// The declared in-statement wait is the wait the opened connection uses.

@@ -23,6 +23,14 @@ pub enum AuditError {
         supported: i64,
     },
 
+    /// `PRAGMA journal_mode=WAL` answered another mode, so each commit would
+    /// cost a rollback journal's several syncs.
+    #[error("PRAGMA journal_mode=WAL answered {observed:?}; audit.db cannot write ahead")]
+    NotWriteAhead {
+        /// The mode SQLite answered.
+        observed: String,
+    },
+
     /// [`crate::AuditDb::promote`] was handed a run whose `run_id` is empty.
     /// The `run_id` is the caller-supplied UUIDv7 primary key that every
     /// tool-call and contribution row references; an empty key would collapse
