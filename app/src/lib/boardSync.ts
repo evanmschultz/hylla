@@ -101,19 +101,48 @@ export function applyChanges(
 }
 
 /**
+ * Each card as last shown, by the card the copy holds: the copy keeps a card
+ * it was not sent again as the same object, so the board shows the same
+ * object too, and the page draws again only the cards that changed.
+ */
+const shownCards = new WeakMap<
+  KanbanFreeCard | KanbanCard,
+  KanbanFreeCard | KanbanCard
+>();
+
+function placed<T extends KanbanFreeCard | KanbanCard>(
+  card: T,
+  position: number | null,
+): T {
+  const was = shownCards.get(card) as T | undefined;
+  if (was !== undefined && was.position === position) return was;
+  const shown = { ...card, position };
+  shownCards.set(card, shown);
+  return shown;
+}
+
+/**
  * The board as the page shows it: every card on the board, each in its
  * column's "Your order". The Archived lane is read on its own, when opened.
  */
 export function boardOf(copy: BoardCopy): KanbanBoard {
+  const places = new Map<string, Map<string, number>>();
   const position = (column: string, id: string): number | null => {
-    const at = copy.orders[column]?.indexOf(id) ?? -1;
-    return at < 0 ? null : at;
+    let at = places.get(column);
+    if (at === undefined) {
+      at = new Map();
+      // The first place wins, as an index of the order would find it.
+      for (const [i, k] of (copy.orders[column] ?? []).entries())
+        if (!at.has(k)) at.set(k, i);
+      places.set(column, at);
+    }
+    return at.get(id) ?? null;
   };
   const free_cards = Object.values(copy.free)
-    .map((c) => ({ ...c, position: position(c.column, c.id) }))
+    .map((c) => placed(c, position(c.column, c.id)))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const cards = Object.values(copy.runCards)
-    .map((c) => ({ ...c, position: position(c.column, c.id) }))
+    .map((c) => placed(c, position(c.column, c.id)))
     .sort((a, b) =>
       a.run_id !== b.run_id
         ? a.run_id < b.run_id
@@ -153,10 +182,8 @@ export function boardOf(copy: BoardCopy): KanbanBoard {
   };
 }
 
-const FNV_OFFSET = 0xcbf29ce484222325n;
-const FNV_PRIME = 0x100000001b3n;
-const U64 = (1n << 64n) - 1n;
 const utf8 = new TextEncoder();
+const TWO_32 = 2 ** 32;
 
 /**
  * The desktop's board digest (`hylla_fe_api::board_sync::board_digest`):
@@ -171,18 +198,29 @@ export function boardDigest(cards: Iterable<[string, number]>): string {
     for (let i = 0; i < n; i++) if (a[i] !== b[i]) return a[i] - b[i];
     return a.length !== b.length ? a.length - b.length : x - y;
   });
-  let hash = FNV_OFFSET;
+  // The 64-bit hash as two 32-bit halves: the board is hashed on every read,
+  // and BigInt arithmetic per byte was slow on a phone with a large board
+  // (card phone-board-redraws-everything-slow-2026-11-12). The prime is
+  // 2^40 + 0x1b3, so a multiply is `h * 0x1b3 + (h << 40)`, kept exact under
+  // 2^53 in each step.
+  let hi = 0xcbf29ce4;
+  let lo = 0x84222325;
+  const byte = (b: number) => {
+    lo = (lo ^ b) >>> 0;
+    const low = lo * 0x1b3;
+    const carry = Math.floor(low / TWO_32);
+    hi = (hi * 0x1b3 + carry + ((lo << 8) >>> 0)) >>> 0;
+    lo = low >>> 0;
+  };
   const feed = (bytes: Uint8Array) => {
-    for (const b of [...bytes, 0]) {
-      hash ^= BigInt(b);
-      hash = (hash * FNV_PRIME) & U64;
-    }
+    for (const b of bytes) byte(b);
+    byte(0);
   };
   for (const [id, seq] of pairs) {
     feed(id);
     feed(utf8.encode(String(seq)));
   }
-  return hash.toString(16).padStart(16, "0");
+  return hi.toString(16).padStart(8, "0") + lo.toString(16).padStart(8, "0");
 }
 
 /** The digest of the cards `copy` holds, as the desktop computes it. */

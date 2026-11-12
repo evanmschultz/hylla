@@ -3,8 +3,59 @@ import { boardColourToken } from "@/modules/theme/boardColours";
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { CSSProperties, ReactElement, ReactNode } from "react";
-import { useEffect, useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { columnLabel } from "./board";
+
+/**
+ * Whether the theme lacks each board colour, as last read. The theme sets
+ * its colours on the page's root, so one watch on that root serves every
+ * card, and each colour is read once per change of the theme, not once per
+ * card: a large board read them per card and was slow on the phone (card
+ * phone-board-redraws-everything-slow-2026-11-12).
+ */
+const absentColours = new Map<string, boolean>();
+const themeListeners = new Set<() => void>();
+let themeWatch: MutationObserver | null = null;
+
+function onThemeChange(listener: () => void): () => void {
+  themeListeners.add(listener);
+  if (themeWatch === null) {
+    absentColours.clear();
+    themeWatch = new MutationObserver(() => {
+      absentColours.clear();
+      for (const heard of themeListeners) heard();
+    });
+    themeWatch.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["style", "class"],
+    });
+  }
+  return () => {
+    themeListeners.delete(listener);
+    if (themeListeners.size === 0) {
+      themeWatch?.disconnect();
+      themeWatch = null;
+    }
+  };
+}
+
+function colourAbsent(name: string | null | undefined): boolean {
+  if (!name) return true;
+  let absent = absentColours.get(name);
+  if (absent === undefined) {
+    absent =
+      getComputedStyle(document.documentElement)
+        .getPropertyValue(boardColourToken(name))
+        .trim() === "";
+    absentColours.set(name, absent);
+  }
+  return absent;
+}
+
+/** Whether the theme has no colour `name`, kept in step with the theme. */
+function useColourAbsent(name: string | null | undefined): boolean {
+  return useSyncExternalStore(onThemeChange, () => colourAbsent(name));
+}
 
 export function colourStyle(colour: string | null | undefined): CSSProperties {
   return colour
@@ -143,24 +194,9 @@ export function CardHeader({
   const column = columns.find((c) => c.name === card.column);
   const kind = kinds.find((k) => k.name === card.kind);
   const colour = column?.colour;
-  const [missing, setMissing] = useState(false);
-  const [kindMissing, setKindMissing] = useState(false);
-  useEffect(() => {
-    const check = () => {
-      const styles = getComputedStyle(document.documentElement);
-      const absent = (name: string | null | undefined) =>
-        !name || styles.getPropertyValue(boardColourToken(name)).trim() === "";
-      setMissing(absent(colour));
-      setKindMissing(kind !== undefined && absent(kind.colour));
-    };
-    check();
-    const observer = new MutationObserver(check);
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["style", "class"],
-    });
-    return () => observer.disconnect();
-  }, [colour, kind]);
+  const missing = useColourAbsent(colour);
+  const kindColourAbsent = useColourAbsent(kind?.colour);
+  const kindMissing = kind !== undefined && kindColourAbsent;
   const kindBadge = kind && (
     <span
       data-card-kind-colour={kind.colour ?? undefined}

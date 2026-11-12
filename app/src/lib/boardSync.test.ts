@@ -51,6 +51,63 @@ describe("the test desktop's board answers", () => {
     const { people: _p, ...older } = quiet;
     expect(boardOf(older).participants).toBeUndefined();
   });
+
+  // Card phone-board-redraws-everything-slow-2026-11-12: a card the answer
+  // left alone is the same object, so the board draws only what changed.
+  it("keeps each card the changes left alone, and makes only the changed one anew", () => {
+    const first = applyChanges(null, real);
+    const before = boardOf(first);
+    expect(before.free_cards.length).toBeGreaterThan(1);
+    const [changed, ...rest] = before.free_cards;
+    const next = applyChanges(first, {
+      ...real,
+      since: first.at,
+      at: first.at + 1,
+      cards: [],
+      free_cards: [{ ...first.free[changed.id], title: "Changed" }],
+      columns: null,
+      orders: {},
+    });
+    const after = boardOf(next);
+    const byId = new Map(after.free_cards.map((c) => [c.id, c]));
+    expect(byId.get(changed.id)).not.toBe(changed);
+    expect(byId.get(changed.id)?.title).toBe("Changed");
+    for (const card of rest) expect(byId.get(card.id)).toBe(card);
+    for (const card of before.cards)
+      expect(after.cards.find((c) => c.id === card.id)).toBe(card);
+  });
+
+  it("makes anew only the cards whose place in their column moved", () => {
+    const first = applyChanges(null, real);
+    const before = boardOf(first);
+    const column = Object.keys(first.orders).find(
+      (c) => (first.orders[c]?.length ?? 0) > 2,
+    );
+    expect(column).toBeDefined();
+    const order = first.orders[column as string];
+    // The first two swap places; the rest keep theirs.
+    const swapped = [order[1], order[0], ...order.slice(2)];
+    const after = boardOf(
+      applyChanges(first, {
+        ...real,
+        since: first.at,
+        at: first.at + 1,
+        cards: [],
+        free_cards: [],
+        columns: null,
+        orders: { [column as string]: swapped },
+      }),
+    );
+    const was = new Map(
+      [...before.free_cards, ...before.cards].map((c) => [c.id, c]),
+    );
+    for (const card of [...after.free_cards, ...after.cards]) {
+      if (card.id === order[0] || card.id === order[1]) {
+        expect(card).not.toBe(was.get(card.id));
+        expect(card.position).toBe(swapped.indexOf(card.id));
+      } else expect(card).toBe(was.get(card.id));
+    }
+  });
 });
 
 describe("the board digest", () => {
@@ -76,6 +133,39 @@ describe("the board digest", () => {
         ["work:card/b", 8],
       ]),
     ).not.toBe(pinned);
+  });
+
+  it("is FNV-1a 64 over every id and seq, for a large board of any ids", () => {
+    // FNV-1a 64 written plainly with BigInt, the definition the desktop's
+    // digest follows; the shipped one works in 32-bit halves for speed.
+    const plain = (pairs: [string, number][]): string => {
+      const utf8 = new TextEncoder();
+      const sorted = pairs
+        .map(([id, seq]) => [utf8.encode(id), seq] as const)
+        .sort(([a, x], [b, y]) => {
+          const n = Math.min(a.length, b.length);
+          for (let i = 0; i < n; i++) if (a[i] !== b[i]) return a[i] - b[i];
+          return a.length !== b.length ? a.length - b.length : x - y;
+        });
+      let h = 0xcbf29ce484222325n;
+      const feed = (bytes: Uint8Array) => {
+        for (const b of [...bytes, 0]) {
+          h ^= BigInt(b);
+          h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
+        }
+      };
+      for (const [id, seq] of sorted) {
+        feed(id);
+        feed(utf8.encode(String(seq)));
+      }
+      return h.toString(16).padStart(16, "0");
+    };
+    const pairs: [string, number][] = Array.from({ length: 3000 }, (_, i) => [
+      `hylla.work@main/card/${i % 7 === 0 ? "ünïcode-\u{1F600}-" : ""}k${i * 7919}`,
+      (i * 2654435761) % 4294967296,
+    ]);
+    for (let n = 0; n <= pairs.length; n += 250)
+      expect(boardDigest(pairs.slice(0, n))).toBe(plain(pairs.slice(0, n)));
   });
 
   it("orders ids by their UTF-8 bytes, as Rust orders a str", () => {

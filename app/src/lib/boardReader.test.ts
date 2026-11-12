@@ -1111,6 +1111,67 @@ describe("BoardReader", () => {
     w.stop();
   });
 
+  // Card phone-board-redraws-everything-slow-2026-11-12: the phone wrote its
+  // whole copy to its store after every read, about once a second on a busy
+  // board. It keeps the first match, then the newest once the board is quiet
+  // or the app is put away.
+  it("a busy board is kept once it goes quiet, not after every read", async () => {
+    const b = backend();
+    const saves: string[][] = [];
+    const store: BoardCopyStore = {
+      load: async () => null,
+      save: async (copy) => {
+        saves.push(Object.values(copy.free).map((c) => c.title));
+      },
+    };
+    setLinkStatus("live");
+    const reader = new BoardReader(b.client, store);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saves).toEqual([["First"]]);
+
+    for (const title of ["Two", "Three", "Four", "Five"]) {
+      b.write("k", title);
+      await vi.advanceTimersByTimeAsync(POLL);
+      expect(titles(w.last())).toEqual([title]);
+    }
+    expect(saves).toEqual([["First"]]);
+
+    // A read that finds nothing new: the newest copy is kept, once.
+    await vi.advanceTimersByTimeAsync(POLL * 3);
+    expect(saves).toEqual([["First"], ["Five"]]);
+    setLinkStatus("connecting");
+    w.stop();
+  });
+
+  it("a copy not yet kept is kept when the app is put away", async () => {
+    const b = backend();
+    const saves: string[][] = [];
+    const store: BoardCopyStore = {
+      load: async () => null,
+      save: async (copy) => {
+        saves.push(Object.values(copy.free).map((c) => c.title));
+      },
+    };
+    setLinkStatus("live");
+    const reader = new BoardReader(b.client, store);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    b.write("k", "Changed");
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(saves).toEqual([["First"]]);
+
+    const hidden = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saves).toEqual([["First"], ["Changed"]]);
+    hidden.mockRestore();
+    setLinkStatus("connecting");
+    w.stop();
+  });
+
   it("a desktop that does not answer the changes read says to update it, not only that it is undeclared", async () => {
     const b = backend();
     const refused =
