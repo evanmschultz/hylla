@@ -101,19 +101,48 @@ export function applyChanges(
 }
 
 /**
+ * Each card as last shown, by the card the copy holds: the copy keeps a card
+ * it was not sent again as the same object, so the board shows the same
+ * object too, and the page draws again only the cards that changed.
+ */
+const shownCards = new WeakMap<
+  KanbanFreeCard | KanbanCard,
+  KanbanFreeCard | KanbanCard
+>();
+
+function placed<T extends KanbanFreeCard | KanbanCard>(
+  card: T,
+  position: number | null,
+): T {
+  const was = shownCards.get(card) as T | undefined;
+  if (was !== undefined && was.position === position) return was;
+  const shown = { ...card, position };
+  shownCards.set(card, shown);
+  return shown;
+}
+
+/**
  * The board as the page shows it: every card on the board, each in its
  * column's "Your order". The Archived lane is read on its own, when opened.
  */
 export function boardOf(copy: BoardCopy): KanbanBoard {
+  const places = new Map<string, Map<string, number>>();
   const position = (column: string, id: string): number | null => {
-    const at = copy.orders[column]?.indexOf(id) ?? -1;
-    return at < 0 ? null : at;
+    let at = places.get(column);
+    if (at === undefined) {
+      at = new Map();
+      // The first place wins, as an index of the order would find it.
+      for (const [i, k] of (copy.orders[column] ?? []).entries())
+        if (!at.has(k)) at.set(k, i);
+      places.set(column, at);
+    }
+    return at.get(id) ?? null;
   };
   const free_cards = Object.values(copy.free)
-    .map((c) => ({ ...c, position: position(c.column, c.id) }))
+    .map((c) => placed(c, position(c.column, c.id)))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const cards = Object.values(copy.runCards)
-    .map((c) => ({ ...c, position: position(c.column, c.id) }))
+    .map((c) => placed(c, position(c.column, c.id)))
     .sort((a, b) =>
       a.run_id !== b.run_id
         ? a.run_id < b.run_id

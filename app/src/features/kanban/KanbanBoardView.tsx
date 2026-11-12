@@ -30,8 +30,11 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
+  memo,
+  useCallback,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -175,8 +178,6 @@ interface CardMover {
   onKey: (card: KanbanFreeCard, e: ReactKeyboardEvent) => void;
   /** True once, for the click that ends a drag: it opens nothing. */
   takeClick: () => boolean;
-  /** The card being dragged now, if any. */
-  dragging: string | null;
 }
 
 /** A parent's sub-cards counted by column, as its tile shows them. */
@@ -338,6 +339,7 @@ function BoardCard({
   kinds = NO_KINDS,
   onOpenCard,
   mover,
+  dragged = false,
   counts = NO_COUNTS,
   under = null,
   columns,
@@ -352,6 +354,8 @@ function BoardCard({
   kinds?: readonly KanbanTag[];
   onOpenCard?: OpenCard;
   mover?: CardMover;
+  /** This card is being dragged now. */
+  dragged?: boolean;
   /** Its sub-cards counted by column; empty for none. */
   counts?: readonly ChildCount[];
   /**
@@ -386,7 +390,7 @@ function BoardCard({
             data-board-card-id={card.id}
             data-pinned={pinned ? "" : undefined}
             data-card-colour={marks.colour ?? undefined}
-            data-dragging={mover?.dragging === card.id ? "" : undefined}
+            data-dragging={dragged ? "" : undefined}
             aria-label={`Open ${card.title}${pinned ? ", pinned" : ""}${under === null ? "" : `, under ${under}`}${restWords(marks)}${childWords(counts)}${unseen ? NEW_WORDS : ""}`}
             aria-describedby={mover ? `${authorId} ${hintId}` : authorId}
             onClick={(e) => {
@@ -404,7 +408,7 @@ function BoardCard({
               "relative flex min-h-(--touch-target) w-full flex-col items-start gap-1 rounded-md bg-background px-2 py-1.5 text-left text-body text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
               unseen && "font-bold",
               mover && "select-none [-webkit-touch-callout:none]",
-              mover?.dragging === card.id && "opacity-40",
+              dragged && "opacity-40",
             )}
           >
             {unseen && <UnseenBubble />}
@@ -434,6 +438,100 @@ function BoardCard({
       />
     </div>
   );
+}
+
+type BoardCardProps = Parameters<typeof BoardCard>[0];
+
+function sameCounts(
+  a: readonly ChildCount[] = NO_COUNTS,
+  b: readonly ChildCount[] = NO_COUNTS,
+): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (c, i) =>
+        c.column === b[i].column &&
+        c.label === b[i].label &&
+        c.count === b[i].count,
+    )
+  );
+}
+
+/**
+ * A board card drawn again only when what it shows changed: a read of a large
+ * board changes a few cards, and drawing every card on each read made the
+ * phone slow (card phone-board-redraws-everything-slow-2026-11-12). The counts
+ * are worked out anew on each draw, so they are compared by value.
+ */
+const SteadyBoardCard = memo(
+  BoardCard,
+  (a: BoardCardProps, b: BoardCardProps) =>
+    a.card === b.card &&
+    a.unseen === b.unseen &&
+    a.mark === b.mark &&
+    a.kinds === b.kinds &&
+    a.onOpenCard === b.onOpenCard &&
+    a.mover === b.mover &&
+    a.dragged === b.dragged &&
+    a.under === b.under &&
+    a.columns === b.columns &&
+    a.onMoveCard === b.onMoveCard &&
+    sameCounts(a.counts, b.counts),
+);
+
+/** A run's step card, drawn again only when what it shows changed. */
+const SteadyStepCard = memo(StepCard);
+
+/** Whether two columns show alike on a card: their order is not shown there. */
+function sameLook(a: KanbanColumn, b: KanbanColumn): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  keys.delete("order");
+  return [...keys].every((k) =>
+    Object.is(a[k as keyof KanbanColumn], b[k as keyof KanbanColumn]),
+  );
+}
+
+function sameColumnLooks(
+  a: readonly KanbanColumn[],
+  b: readonly KanbanColumn[],
+): boolean {
+  return a.length === b.length && a.every((c, i) => sameLook(c, b[i]));
+}
+
+function sameKinds(a: readonly KanbanTag[], b: readonly KanbanTag[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((k, i) => JSON.stringify(k) === JSON.stringify(b[i]))
+  );
+}
+
+/**
+ * `value`, or the one kept from an earlier draw while `same` holds, so the
+ * cards that take it are not drawn again for a new copy of the same thing.
+ */
+function useSteady<T>(value: T, same: (a: T, b: T) => boolean): T {
+  const [kept, setKept] = useState(value);
+  if (kept === value || same(kept, value)) return kept;
+  setKept(value);
+  return value;
+}
+
+/**
+ * A function that stays the same across draws and calls the latest `f`;
+ * `undefined` while `f` is, since a card without it draws differently.
+ */
+function useSteadyCall<A extends unknown[], R>(
+  f: ((...args: A) => R) | undefined,
+): ((...args: A) => R) | undefined {
+  const latest = useRef(f);
+  useLayoutEffect(() => {
+    latest.current = f;
+  });
+  const call = useCallback(
+    (...args: A): R => (latest.current as (...args: A) => R)(...args),
+    [],
+  );
+  return f === undefined ? undefined : call;
 }
 
 const NO_COUNTS: readonly ChildCount[] = [];
@@ -715,14 +813,20 @@ export function KanbanBoardView({
     const boardCards = c.boardCards.filter((k) => !nesting.nested.has(k.id));
     return { ...c, count: c.cards.length + boardCards.length, boardCards };
   });
-  const kinds = board.card_kinds ?? NO_KINDS;
+  const kinds = useSteady(board.card_kinds ?? NO_KINDS, sameKinds);
+  // What each card is handed stays the same while it shows the same, so a
+  // read draws again only the cards it changed.
+  const cardColumns = useSteady(board.columns, sameColumnLooks);
+  const openCard = useSteadyCall(onOpenCard);
+  const moveCard = useSteadyCall(onMoveCard);
   const strip = useRef<HTMLDivElement | null>(null);
   const moving = useCardMover(strip, onMoveCard, onNotMoved, board.free_cards);
-  const { dragging } = moving;
-  const mover =
-    onMoveCard === undefined
-      ? undefined
-      : { ...moving, dragging: dragging?.card.id ?? null };
+  const { dragging, onPointerDown, onKey, takeClick } = moving;
+  const steadyMover = useMemo(
+    () => ({ onPointerDown, onKey, takeClick }),
+    [onPointerDown, onKey, takeClick],
+  );
+  const mover = onMoveCard === undefined ? undefined : steadyMover;
   // A drag shows where it would drop; key presses not yet made, where they
   // will leave the card.
   const landing = dragging?.landing ?? moving.planned;
@@ -805,15 +909,16 @@ export function KanbanBoardView({
               {boardCards.map((card) => {
                 const parent = nesting.parents.get(card.id);
                 const tile = (
-                  <BoardCard
-                    columns={board.columns}
-                    onMoveCard={onMoveCard}
+                  <SteadyBoardCard
+                    columns={cardColumns}
+                    onMoveCard={moveCard}
                     card={card}
                     unseen={seen !== undefined && unseenOn(card, seen)}
                     mark={marks?.get(card.id)}
                     kinds={kinds}
-                    onOpenCard={onOpenCard}
+                    onOpenCard={openCard}
                     mover={mover}
+                    dragged={dragging?.card.id === card.id}
                     counts={childCounts(
                       board.columns,
                       nesting.children.get(card.id) ?? [],
@@ -900,12 +1005,12 @@ export function KanbanBoardView({
                 <DropLine />
               )}
               {cards.map((card) => (
-                <StepCard
+                <SteadyStepCard
                   key={card.id}
                   card={card}
                   unseen={seen !== undefined && unseenOn(card, seen)}
                   mark={marks?.get(card.id)}
-                  onOpenCard={onOpenCard}
+                  onOpenCard={openCard}
                 />
               ))}
             </div>
