@@ -88,6 +88,8 @@ mod bench;
 mod board_db_report;
 mod cargo_delta;
 mod case_guard;
+#[cfg(test)]
+mod ci_budget_script;
 mod ci_job;
 mod constitution;
 mod coverage;
