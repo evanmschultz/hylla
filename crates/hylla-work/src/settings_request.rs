@@ -888,7 +888,21 @@ pub async fn finish_decided(
     settings: &SettingsDb,
     developer: &Author,
 ) -> Result<FinishedDecisions, WorkError> {
-    let head = work.head().await?;
+    use futures::TryStreamExt;
+
+    // A serve runs this at every start, so it reads the open requests first
+    // and then only the rows they name: their questions, the edges out of them
+    // and into them, and the cards they stand on.
+    let at = work.high_water().await?;
+    let pending: Vec<NodeId> = work
+        .storage
+        .work_pending_request_ids(work.scope.clone(), at)
+        .try_collect()
+        .await?;
+    if pending.is_empty() {
+        return Ok(FinishedDecisions::default());
+    }
+    let head = work.narrow_head(Vec::new(), pending, at).await?;
     let ahead = DecisionsAhead::read(work, &head, settings).await?;
     if ahead.is_empty() {
         return Ok(FinishedDecisions::default());

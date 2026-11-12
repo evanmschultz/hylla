@@ -471,3 +471,98 @@ async fn phone_check(free_cards: usize) {
         report(name, values);
     }
 }
+
+/// Payload rows resolving one write's links reads: the cards and entries they
+/// name, the card written on, and no other card's rows, at every board size.
+/// Card speed-3-card-scoped-reads-2026-11-12.
+const LINK_RESOLVE_ROWS: u64 = 8;
+
+/// A comment's links to a card, a comment, an answer, a run's step card and a
+/// card that is not there resolve by reading those alone, so a write costs the
+/// same beside 100 cards as beside 500.
+#[tokio::test(flavor = "multi_thread")]
+async fn resolving_a_writes_links_reads_only_what_they_name() {
+    use crate::dto::{LinkRequest, LinkRequestTarget};
+
+    let mut measured = Vec::new();
+    for free in [100, 500] {
+        let dir = tempfile::tempdir().unwrap();
+        let (work, spy, store) = counted_store(dir.path()).await;
+        let settings = seeded_settings().await;
+        seed_board(&work, free, dir.path()).await;
+        let card = |key: &str| work.id_for(WorkNodeKind::Card, key).unwrap();
+        let answer = work
+            .answer_id_of(&work.id_for(WorkNodeKind::Question, "q-12").unwrap())
+            .await
+            .unwrap();
+        let link = |key: &str, target: LinkRequestTarget| LinkRequest {
+            key: key.to_owned(),
+            target,
+        };
+        let links = vec![
+            link(
+                "card",
+                LinkRequestTarget::Card {
+                    id: card("card-10").to_string(),
+                },
+            ),
+            link(
+                "comment",
+                LinkRequestTarget::Comment {
+                    id: work
+                        .id_for(WorkNodeKind::Comment, "c-11-0")
+                        .unwrap()
+                        .to_string(),
+                },
+            ),
+            link(
+                "answer",
+                LinkRequestTarget::Comment {
+                    id: answer.to_string(),
+                },
+            ),
+            link(
+                "step",
+                LinkRequestTarget::Card {
+                    id: card("run%2F0:step%3A1").to_string(),
+                },
+            ),
+            link(
+                "gone",
+                LinkRequestTarget::Card {
+                    id: card("no-such-card").to_string(),
+                },
+            ),
+        ];
+        let on = card("card-6");
+        let (resolved, cost) = cost(
+            &spy,
+            &store,
+            crate::card_write::item_links(&work, &settings, Some(&on), links),
+        )
+        .await;
+        let (resolved, copies) = resolved.unwrap();
+        assert!(copies.is_empty(), "no file was linked");
+        assert_eq!(
+            resolved
+                .links
+                .iter()
+                .map(|l| l.key.as_str())
+                .collect::<Vec<_>>(),
+            ["card", "comment", "answer", "step", "gone"],
+        );
+        eprintln!(
+            "LINK_RESOLVE free_cards={free} payload_rows={} calls={} scans={}",
+            cost.rows, cost.calls, cost.scans
+        );
+        measured.push((free, cost.rows, cost.scans));
+    }
+    for &(free, rows, scans) in &measured {
+        assert_eq!(
+            rows, LINK_RESOLVE_ROWS,
+            "beside {free} cards resolving the links read {rows} rows against a budget of \
+             {LINK_RESOLVE_ROWS}; every size reads (cards, rows, whole-graph reads) {measured:?}"
+        );
+        assert_eq!(scans, 0, "beside {free} cards: no whole-graph read");
+    }
+}
