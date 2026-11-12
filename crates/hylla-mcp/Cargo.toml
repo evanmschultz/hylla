@@ -29,6 +29,9 @@ hylla-doc = { path = "../hylla-doc" }
 hylla-blob-fs = { path = "../hylla-blob-fs" }
 camino = { workspace = true }
 hylla-gdd = { path = "../hylla-gdd" }
+# A card's Markdown text as units and their region hashes, the same blocks and hash GDD
+# anchors a Markdown file by, so hylla_card_patch names what bage names.
+bage = { workspace = true }
 hylla-llm = { path = "../hylla-llm" }
 hylla-config = { path = "../hylla-config" }
 hylla-settings = { path = "../hylla-settings" }

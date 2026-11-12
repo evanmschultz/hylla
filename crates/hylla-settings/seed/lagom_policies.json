@@ -24,6 +24,7 @@
         "hylla_card_get": { "presence": "keep" },
         "hylla_card_history": { "presence": "keep" },
         "hylla_card_move": { "presence": "keep" },
+        "hylla_card_outline": { "presence": "keep" },
         "hylla_question_answer": { "presence": "keep" },
         "hylla_question_ask": { "presence": "keep" }
       }
@@ -53,7 +54,8 @@
         "hylla_card_create": { "presence": "keep" },
         "hylla_card_get": { "presence": "keep" },
         "hylla_card_history": { "presence": "keep" },
-        "hylla_card_move": { "presence": "keep" }
+        "hylla_card_move": { "presence": "keep" },
+        "hylla_card_outline": { "presence": "keep" }
       }
     }
   },
@@ -247,12 +249,24 @@
         "hylla_card_edit": {
           "presence": "keep",
           "description": {
-            "override": "Changes a board card's title or text; the earlier text stays in its history. Only the card's author, or an editor the card names, changes its title and text; anyone else is refused and adds a comment instead, and nobody but the person changes the person's own cards. editors, on its own, sets who besides the author may edit: only the author names editors, and an editor cannot name more. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_board_get returns."
+            "override": "Changes a board card's title or text; the earlier text stays in its history. Only the card's author, or an editor the card names, changes its title and text; anyone else is refused and adds a comment instead, and nobody but the person changes the person's own cards. editors, on its own, sets who besides the author may edit: only the author names editors, and an editor cannot name more. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_board_get returns. links that leave out a link to a card whose work is still open are refused as link-drop-open: drop such a link by its key with hylla_card_patch links_remove."
           }
         },
         "hylla_card_get": {
           "presence": "drop",
           "description": "passthrough"
+        },
+        "hylla_card_outline": {
+          "presence": "keep",
+          "description": {
+            "override": "A board card's Markdown text as units, each with its kind, lines, bytes and region_hash, and the card's version: read this, not the whole text, before a patch."
+          }
+        },
+        "hylla_card_patch": {
+          "presence": "keep",
+          "description": {
+            "override": "Changes a board card's text by unit and its links by key in one write under the version read (required; a card changed since is refused as drift). Ops name units from hylla_card_outline by region_hash, with lines when two units hold the same text: replace, insert_after, insert_before, remove. links_add adds by a new key; links_remove takes out keys, and is the way to drop a link to a card whose work is still open. Every other link stays as stored. Any refusal writes nothing."
+          }
         },
         "hylla_card_history": {
           "presence": "keep",
@@ -427,6 +441,8 @@
         "hylla_card_get": { "presence": "keep" },
         "hylla_card_history": { "presence": "keep" },
         "hylla_card_move": { "presence": "keep" },
+        "hylla_card_outline": { "presence": "keep" },
+        "hylla_card_patch": { "presence": "keep" },
         "hylla_question_answer": { "presence": "keep" },
         "hylla_question_ask": { "presence": "keep" }
       }

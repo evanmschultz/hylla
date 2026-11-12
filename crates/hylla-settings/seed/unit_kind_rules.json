@@ -195,7 +195,7 @@
     "requires_server": false,
     "why": {
       "unit": "the document carries the prose as content plus summary; nothing inside it is a function-level unit",
-      "graph_only": "list items, link definitions and the interstitial runs between them are sub-paragraph fragments"
+      "graph_only": "headings, paragraphs, list items, table rows, code blocks and quotes are the blocks an edit addresses, and link definitions and interstitial runs sit between them; the document already embeds every one of their bytes, so embedding or summarizing a block too would put its bytes in the index twice"
     },
     "unit": [
       "file.Source"
@@ -204,7 +204,14 @@
     "graph_only": [
       "interstitial",
       "link_reference_definition",
-      "list_item"
+      "list_item",
+      "atx_heading",
+      "setext_heading",
+      "paragraph",
+      "pipe_table_header",
+      "pipe_table_row",
+      "fenced_code_block",
+      "block_quote"
     ]
   },
   "python": {

@@ -5,12 +5,10 @@
 //! [`crate::builder::docload`], which only handles non-byte-addressable
 //! formats (PDF/EPUB) behind `hylla_doc::DocLoader`. This module builds the
 //! containment tree of `doc.Section` nodes directly from bage's raw
-//! Markdown CST, because `bage::inspect::outline`/`read_blocks` are EMPTY
-//! for Markdown: tree-sitter-md's heading/section node kinds
-//! (`"atx_heading"`, `"section"`) don't match bage's cross-grammar
-//! declaration-kind substring set (`declaration`/`function`/`class`/...) —
-//! verified empirically by parsing a markdown fixture through
-//! `bage::inspect::outline` and observing zero symbols. tree-sitter-md
+//! Markdown CST, because `bage::inspect::outline`/`read_blocks` return
+//! Markdown's edit blocks (headings, paragraphs, list items, table rows,
+//! code blocks, quotes) and never a `section`: a block list says where each
+//! heading sits, not what it contains. tree-sitter-md
 //! nests headings as `section` nodes whose byte range already IS the
 //! heading's containment span (a `section`'s children include any nested
 //! sub-`section`s), so [`collect_sections`] recovers the same

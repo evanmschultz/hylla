@@ -649,6 +649,8 @@ async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
     settings.seed_default_board_search().await?;
     settings.seed_default_board_catchup().await?;
     settings.seed_default_board_delivery().await?;
+    // Insert-if-absent: an edit that leaves out a link to a card is refused without it.
+    settings.seed_default_board_settled().await?;
     // Insert-if-absent: older board names that still reach their session.
     settings.seed_default_board_aliases().await?;
     // Insert-if-absent: what the person writes starts addressed to these.
