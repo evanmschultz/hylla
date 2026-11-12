@@ -104,10 +104,11 @@ not a method this file restates** (DL-355, DL-368). What belongs here is only wh
   bound.
 - **A mutating agent works in its own lane and build dir** — never the live tree, never a lane another
   agent holds. A mutation on a shared tree poisons every suite run against it.
-- **LANES POOL FREELY; HEAVY RUNS GO THROUGH THE ONE LOAD-AWARE QUEUE (DL-704, amending DL-431 and
-  DL-600).** Builds, tests, real-app, simulator and e2e runs require load-aware admission.
-  The Python process helpers are gone; `lanes.py run` is not an available queue.
-  Use the current board lane procedure. A replacement queue is not proven by this rule.
+- **LANES POOL FREELY; NO LOAD LIMIT FOR BUILDS OR TESTS (developer, 2026-11-08, card
+  ruling-chat-0833-0858-tooling-load-worktrunk-2026-11-08; replaces DL-704's load admission).**
+  Each agent runs one heavy run at a time, and the disk floor still applies (DL-704's other parts
+  stand). Only the foundation suite keeps its own load gate, for its timing. A test never waits
+  for a quiet machine: a failing test under load means the code is wrong, so look there first.
   - A front-end-only lane closes with no cargo test, clippy or nextest step, because no Rust changed.
   - A check confirms no Rust file changed before its closing tests run. If one did, it is a Rust lane
     and takes the Rust gate.
@@ -160,7 +161,7 @@ not a method this file restates** (DL-355, DL-368). What belongs here is only wh
 1. `git status` + `git log --oneline -20`. 2. `git worktree list` — the open lanes.
 3. Re-read the loaded constitution + the board (running and waiting columns, the newest order card) +
 `docs/DEFERRED.md` by search, never whole. For dependency state read `Cargo.lock`, never a doc.
-4. Refresh Graphify, then run the appropriate quiet-tree gate before pushing.
+4. Refresh Graphify, then run the appropriate still-tree gate before pushing.
 5. No hosted schedule or Python scheduled-run helper remains. Scheduled security, advisory,
 coverage and browser duties, and delivery of their failures, remain owed. Check their current
 board work and recorded evidence; no run or unreadable evidence never means "all clear".

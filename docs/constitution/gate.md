@@ -352,7 +352,7 @@ committed tree against `origin/main`: this recipe until `GATE_RESULT: PASS`, the
 - The recipe's PASS records its scope-and-tier stamp. `ci-job changed` writes its own, distinct
   completion receipt. Both are required.
 - Both must name the exact HEAD and tree. Both must cover the current resolved `origin/main` base
-  and the selected scope, on a quiet tree.
+  and the selected scope, on a still, clean tree.
 - The changed-job receipt also names every selected job and a clean tree before and after.
 - A selected SKIP, any set shard variable (even empty), or a package environment override is no
   merge proof. A tier-cache stamp never stands in for changed-job completion.
@@ -386,13 +386,12 @@ remain owed, as does the hosted rebuild at
 [release step](hylla://card/release-turn-github-ci-back-on).
 A lock change still selects only the crates whose resolved dependencies changed.
 
-Run the recipe on a quiet tree: no agent building and no other Cargo process.
+Run the recipe on a still tree: nothing edits the lane while its gate runs.
 
 **AN AGENT'S BUILD WORK RUNS AT ITS SESSION'S OWN PRIORITY.** Every Bash call inherits its
 session's priority, and no hook changes it.
 
-**BOOT ONE SIMULATOR AT A TIME on this host, and only under the load limit.** The developer's
-ruling on board card c7effde4 governs it.
+**BOOT ONE SIMULATOR AT A TIME on this host.**
 
 **`GATE_TARGET` must be exported ONCE and carried by EVERY Cargo-invoking step, including `xtask`** —
 `target_dir` in `xtask/src/size.rs` falls back to `<workspace>/target` when `CARGO_TARGET_DIR` is unset, so an
