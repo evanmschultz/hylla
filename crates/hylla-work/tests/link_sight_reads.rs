@@ -87,8 +87,8 @@ async fn a_links_access_check_reads_only_what_they_name() {
         }
         assert_eq!(
             seen,
-            [true, true, true, false],
-            "the answer on a private card is hidden, the rest are seen"
+            [true, false, true, false],
+            "the card not there and the answer on a private card are hidden"
         );
         assert!(!agent.sees(&whole, None, subjects[4]).expect("whole"));
         assert!(
