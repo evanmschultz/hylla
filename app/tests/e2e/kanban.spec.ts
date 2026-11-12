@@ -1,6 +1,7 @@
 import path from "node:path";
 import { runSeeder } from "../global-setup";
 import { BACKEND_URL, backendRoute } from "./backend";
+import { wholeColumnDrawn } from "./board-tile";
 import { openCardHeader } from "./card-box";
 import { collectBrowserErrors, collectPageErrors } from "./console-collectors";
 import { expect, type Page, test } from "./protocol-capture";
@@ -139,10 +140,12 @@ async function expectStripMatchesWorkGraph(page: Page): Promise<string> {
   const runId = board.cards.find((c) => c.id === firstId)?.run_id;
   if (runId === undefined)
     throw new Error(`shown card ${firstId} is not in the work graph`);
-  const expected = board.cards
-    .filter((c) => c.run_id === runId)
-    .map((c) => `${c.column}/${c.id}`)
-    .sort();
+  const run = board.cards.filter((c) => c.run_id === runId);
+  const expected = run.map((c) => `${c.column}/${c.id}`).sort();
+  // A run's steps come after a column's board cards, so in a long column they
+  // are drawn only once the column is scrolled to its end.
+  for (const column of new Set(run.map((c) => c.column)))
+    await wholeColumnDrawn(page, column);
   expect(await shownPlacements(page)).toEqual(expected);
   return runId;
 }
@@ -219,6 +222,7 @@ test.describe("kanban board (live devserver)", () => {
     await expect(
       page.locator('[data-column="running"] [data-step-key="running_step"]'),
     ).toHaveCount(1);
+    await wholeColumnDrawn(page, "waiting_on_human");
     await expect(
       page.locator(
         '[data-column="waiting_on_human"] [data-step-key="approval_step"]',
@@ -248,6 +252,7 @@ test.describe("kanban board (live devserver)", () => {
       timeout: 30_000,
     });
     await pickRun(page, "running");
+    await wholeColumnDrawn(page, "waiting_on_human");
 
     const card = page.locator(
       '[data-column="waiting_on_human"] [data-step-key="approval_step"]',
