@@ -27,7 +27,11 @@ import {
 } from "vitest";
 // Transforms the graph `freshMobileApp` re-imports while collecting, where no
 // test timeout runs; cold, it costs seconds under load inside the first spec.
+// App is the phone's lazy import (`PhoneDesktop.tsx`), so it is named too:
+// otherwise the first paired boot transforms it inside its own wait (card
+// phone-app-mount-6s-in-jsdom-2026-11-12).
 import "./MobileApp";
+import "@/app/App";
 import {
   mockPhoneShell,
   PHONE_STORE,
