@@ -318,6 +318,11 @@ pub const RULES: &[Rule] = &[
         why: "git hooks reach the native gate's checks",
     },
     Rule {
+        pat: Pat::Under("scripts/"),
+        effects: &[T(Tier::GateTests)],
+        why: "the hosted-CI budget script, whose suite is an xtask test",
+    },
+    Rule {
         pat: Pat::Under(".claude/"),
         effects: &[T(Tier::Lint), T(Tier::GateTests)],
         why: "contributor configuration reaches the native gate's checks",
@@ -2608,6 +2613,20 @@ mod tests {
                 "{f}: {runs:?}"
             );
         }
+    }
+
+    /// The budget script's suite is an xtask test, so a script edit runs xtask's tests, not every
+    /// tier, and the hosted test job runs xtask alone.
+    #[test]
+    fn a_budget_script_change_runs_the_gate_tests_alone() {
+        let pkgs = real();
+        let p = of(&pkgs, &["scripts/ci-budget.sh"]);
+        assert!(p.everything.is_none(), "{:?}", p.everything);
+        let runs = run_set(&p);
+        assert!(runs.contains("gate-tests"), "{runs:?}");
+        assert!(!runs.contains("tests"), "{runs:?}");
+        assert_eq!(outputs(&pkgs, &p)["test"], "true");
+        assert_eq!(outputs(&pkgs, &p)["test_packages"], XTASK);
     }
 
     /// xtask's own tests read and run the recipe in gate.md, so a recipe edit runs them, and
