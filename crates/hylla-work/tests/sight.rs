@@ -100,7 +100,8 @@ async fn entry(
 /// The person sees everything; an agent sees every card outside the
 /// person's private columns, and what is on one: its comments, and an answer
 /// through the question it answers. People and project files are seen by
-/// all. A card no longer on the board holds nothing private.
+/// all. A card no longer on the board is no agent's: nothing says it was not
+/// private.
 #[tokio::test]
 async fn the_check_sees_by_reader_and_by_where_the_target_lives() {
     let s = stores().await;
@@ -155,8 +156,12 @@ async fn the_check_sees_by_reader_and_by_where_the_target_lives() {
     assert!(sees(&agent, Subject::ProjectFile));
     assert!(agent.sees_place(Place::ProjectFile));
     assert!(
-        sees(&agent, Subject::Card(&gone)),
-        "nothing private is held"
+        !sees(&agent, Subject::Card(&gone)),
+        "nothing says a card not there was not private"
+    );
+    assert!(
+        sees(&person, Subject::Card(&gone)),
+        "the person sees every place"
     );
     assert!(!agent.sees_place(Place::Card {
         column: Some("ideas")
@@ -452,10 +457,13 @@ async fn the_narrow_view_answers_as_the_whole_board_for_every_subject_and_reader
         }
     }
     assert_eq!(pairs, subjects.len() * readers.len() * 2);
-    // The two agent sights that know "ideas" is private each hide ten: the private
-    // card, its comment, question, answer and outcome, and the file on each of
-    // those five. Nested cards in open columns, and gone ones, are seen.
-    assert_eq!(hidden, 20, "the oracle's hidden subjects");
+    // An id is judged as what it names, so each counts once per variant asking it.
+    // The two agent sights that know "ideas" is private each hide thirteen ids: the
+    // private card, its comment, question, answer and outcome, the file on each of
+    // those five, and the deleted card, the card never made and the file on the
+    // deleted card, which no row places. The agent knowing no private column hides
+    // those last three. Nested cards in open columns are seen.
+    assert_eq!(hidden, 3 * (2 * 13 + 3), "the oracle's hidden subjects");
     let on_secret = Subject::Attachment(&on_secret);
     let alone = s
         .work
@@ -478,7 +486,7 @@ async fn the_narrow_view_answers_as_the_whole_board_for_every_subject_and_reader
         .expect("narrow");
     for subject in [
         Subject::Card(&secret.id),
-        Subject::Entry(&open.id),
+        Subject::Entry(&ids[6]),
         Subject::Attachment(&ids[ids.len() - 1]),
     ] {
         assert!(
@@ -493,6 +501,12 @@ async fn the_narrow_view_answers_as_the_whole_board_for_every_subject_and_reader
         agent_sight
             .sees_in(&lone, None, Subject::Card(&open.id))
             .expect("read for")
+    );
+    assert!(
+        agent_sight
+            .sees_in(&lone, None, Subject::Entry(&open.id))
+            .expect("read for that id"),
+        "a card's id asked as an entry is still the card"
     );
     assert!(
         agent_sight

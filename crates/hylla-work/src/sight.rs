@@ -48,6 +48,10 @@ pub enum Place<'a> {
     /// a file on the card the link is written on. A file in an attachments
     /// folder is a project file like any other.
     ProjectFile,
+    /// Where the read cannot say: the read holds no row for the card, entry or
+    /// file, or for what ties it to its card, or its id names none of these.
+    /// Nothing says it is not private.
+    Unplaced,
 }
 
 /// A link's target, by id where it has one.
@@ -137,14 +141,19 @@ impl Sight {
                 !self.private.contains(c)
                     && self.declared.as_ref().is_none_or(|all| all.contains(c))
             }),
+            (Reader::Agent, Place::Unplaced) => false,
         }
     }
 
     /// Whether the reader sees `subject` in `head`, its card's column as
     /// `ahead`'s pending decisions leave it. Only where the target lives is
-    /// read: its card and that card's column. A card no longer on the board has
-    /// no column to read here; the queue, which names ids, does not trust this
-    /// answer for one.
+    /// read: the edges that tie it to its card, and that card's row.
+    ///
+    /// An id is judged as what it names, whatever variant asks it: a file's id
+    /// asked as an entry is still a file. A subject `head` holds no row for, or
+    /// no edge to its card for, is [`Place::Unplaced`]: a narrow view may simply
+    /// not have read it, and on the whole board it is no longer there, so nothing
+    /// says it is not private. [`SightHead`] refuses a subject it was not read for.
     ///
     /// # Errors
     /// A malformed row, or an edge of a kind the work graph does not write.
@@ -154,21 +163,21 @@ impl Sight {
         ahead: Option<&DecisionsAhead>,
         subject: Subject<'_>,
     ) -> Result<bool, WorkError> {
-        let card = match subject {
+        let id = match subject {
             Subject::Person => return Ok(self.sees_place(Place::Person)),
             Subject::ProjectFile => return Ok(self.sees_place(Place::ProjectFile)),
-            Subject::Card(id) => Some(id.clone()),
-            Subject::Entry(id) => card_of_entry(head, id)?,
-            Subject::Attachment(id) => card_of_attachment(head, id)?,
+            Subject::Card(id) | Subject::Entry(id) | Subject::Attachment(id) => id,
         };
-        let Some(card) = card else {
-            return Ok(self.sees_place(Place::Card { column: None }));
+        let card = match WorkNodeKind::of_id(id) {
+            Some(WorkNodeKind::Card) => Some(id.clone()),
+            Some(WorkNodeKind::Attachment) => card_of_attachment(head, id)?,
+            Some(kind) if kind.is_entry() => card_of_entry(head, id)?,
+            _ => None,
         };
-        let column = match head.column_of(&card) {
-            Ok(column) => column,
-            Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => None,
-            Err(other) => return Err(other),
+        let Some(card) = card.filter(|card| head.ids_contains(card)) else {
+            return Ok(self.sees_place(Place::Unplaced));
         };
+        let column = head.column_of(&card)?;
         let column = match ahead {
             Some(ahead) => ahead.column_of(&card, column.as_deref()).map(str::to_owned),
             None => column,
@@ -223,25 +232,25 @@ impl Sight {
 
 /// The part of the board [`Sight::sees`] reads for a few subjects, and the
 /// subjects it was read for. It answers only for those: a subject it was not
-/// read for may need a row it lacks, and a missing row would read as "seen".
+/// read for may need a row it lacks, and would read as hidden when it is not.
 #[derive(Clone)]
 pub struct SightHead {
     head: WorkHead,
-    cards: BTreeSet<NodeId>,
-    entries: BTreeSet<NodeId>,
-    attachments: BTreeSet<NodeId>,
+    /// Every id a subject named, whatever variant named it.
+    read_for: BTreeSet<NodeId>,
 }
 
 impl SightHead {
     /// Whether this view was read for `subject`. A person and a project file
-    /// need no row, so every view holds them.
+    /// need no row, so every view holds them. An id is read for as what it
+    /// names, so a view read for it answers it asked as any variant.
     #[must_use]
     pub fn covers(&self, subject: Subject<'_>) -> bool {
         match subject {
             Subject::Person | Subject::ProjectFile => true,
-            Subject::Card(id) => self.cards.contains(id),
-            Subject::Entry(id) => self.entries.contains(id),
-            Subject::Attachment(id) => self.attachments.contains(id),
+            Subject::Card(id) | Subject::Entry(id) | Subject::Attachment(id) => {
+                self.read_for.contains(id)
+            }
         }
     }
 }
@@ -287,12 +296,20 @@ impl WorkGraph {
 
         let (mut cards, mut entries, mut attachments) =
             (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        let mut read_for = BTreeSet::new();
         for subject in subjects {
-            match *subject {
-                Subject::Card(id) => cards.insert(id.clone()),
-                Subject::Entry(id) => entries.insert(id.clone()),
-                Subject::Attachment(id) => attachments.insert(id.clone()),
-                Subject::Person | Subject::ProjectFile => false,
+            let (Subject::Card(id) | Subject::Entry(id) | Subject::Attachment(id)) = *subject
+            else {
+                continue;
+            };
+            read_for.insert(id.clone());
+            // Read as `sees` judges it: by what the id names. An id naming no
+            // card, entry or file needs no row, as it is never placed.
+            match WorkNodeKind::of_id(id) {
+                Some(WorkNodeKind::Card) => cards.insert(id.clone()),
+                Some(WorkNodeKind::Attachment) => attachments.insert(id.clone()),
+                Some(kind) if kind.is_entry() => entries.insert(id.clone()),
+                _ => false,
             };
         }
         let out = |ids: Vec<NodeId>| async move {
@@ -325,7 +342,7 @@ impl WorkGraph {
                 .collect()
         };
         let mut edges = out(entries.union(&attachments).cloned().collect()).await?;
-        // A file hangs on a card or on an entry; which one only its target's row says.
+        // A file hangs on a card, whose row places it, or on an entry, whose edges do.
         let attached: BTreeSet<NodeId> = edges
             .iter()
             .filter(|e| {
@@ -361,9 +378,7 @@ impl WorkGraph {
         edges.dedup_by(|a, b| a == b);
         Ok(SightHead {
             head: self.view_of(rows.into_iter(), edges.into_iter(), at),
-            cards,
-            entries,
-            attachments,
+            read_for,
         })
     }
 }
@@ -387,15 +402,15 @@ fn card_of_entry(head: &WorkHead, id: &NodeId) -> Result<Option<NodeId>, WorkErr
 }
 
 /// The card the attachment `id` is on: the card it is attached to, or the
-/// card of the entry it is attached to.
+/// card of the entry it is attached to. The target's id says which, so the
+/// entry's own row is not needed.
 fn card_of_attachment(head: &WorkHead, id: &NodeId) -> Result<Option<NodeId>, WorkError> {
     let Some(on) = edge_to(head, id, WorkEdgeKind::AttachedTo)? else {
         return Ok(None);
     };
-    match head.node(&on) {
-        Ok(node) if node.kind == WorkNodeKind::Card => Ok(Some(on)),
-        Ok(_) => card_of_entry(head, &on),
-        Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => Ok(None),
-        Err(other) => Err(other),
+    match WorkNodeKind::of_id(&on) {
+        Some(WorkNodeKind::Card) => Ok(Some(on)),
+        Some(kind) if kind.is_entry() => card_of_entry(head, &on),
+        _ => Ok(None),
     }
 }
