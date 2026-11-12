@@ -29,9 +29,7 @@ SETTINGS = REPO / ".claude" / "settings.json"
 RUNNER = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else HERE / "fail_closed.py"
 
 BASH_GUARDS = ["secret_guard.py", "tcc_guard.py", "subagent_gate.py",
-               "rg_replace_guard.py", "interpreter_heredoc_guard.py",
-               "pipe_head_tail_guard.py", "cargo_target_guard.py",
-               "app_control_guard.py", "signal_guard.py"]
+               "cargo_target_guard.py", "app_control_guard.py", "signal_guard.py"]
 BOARD_GUARDS = ["board_write_guard.py"]
 # The file tools reach the app's update token as surely as a shell does.
 FILE_MATCHER = "Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep"
@@ -83,7 +81,6 @@ REFUSED = [
     ("cargo build with no target dir", payload("cargo build"), BASH_GUARDS),
     ("a subagent's git push", payload("git push", True), BASH_GUARDS),
     ("an OpenRouter key in argv", payload("curl -d " + KEY), BASH_GUARDS),
-    ("rg -rn", payload("rg -rn x ."), BASH_GUARDS),
     ("a subagent's card comment", board("hylla_card_comment", True), BOARD_GUARDS),
     ("a shell read of the app's update token", payload("cat /x/app-control.token"), BASH_GUARDS),
     ("a Read of the app's update token",

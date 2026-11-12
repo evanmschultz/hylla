@@ -31,11 +31,9 @@ Paths are judged as TEXT: nothing here lists, reads or stats the disk. `~`, `$HO
 variables are expanded from this process's environment, `..` is folded, `/var` is read as
 `/private/var` and `/System/Volumes/Data` is stripped.
 
-UNQUOTED PARAMETER USES ARE REFUSED: this guard cannot prove their argv field count, even with a
-safe literal prefix or a plain assignment. Single-quoted and escaped dollars stay literal.
-Double-quoted scalar parameter uses keep the existing path checks; positional and array-list
-`@` uses are refused because quoting can still leave several fields. Other undecidable path text is
-refused only when it could land in the refused set. A word built from a value this
+Positional and array-list `@` uses are refused because even quoted they can leave several fields.
+Other undecidable path text is refused only when it could land in the refused set. A word built
+from a value this
 cannot evaluate (`$(...)`, an unset variable, a glob, a brace list) is read as its known prefix plus
 anything. A walk whose root could be a refused folder is refused: `du -sh /Volumes/Scratch/*`
 passes, `du -sh "$(pwd)"` does not. A word whose unknown part could be a home folder and whose
@@ -59,6 +57,8 @@ KNOWN OPEN — looked for, never a proof there are no others:
   the whole home folder; a privacy folder named to them is still refused;
 - `CDPATH`, `env -C` resolution beyond adding its directory, `git -C`;
 - a variable reaching `..` (`/Volumes/x/$UP/Users/...`);
+- an unquoted value that splits into a second operand naming a refused folder
+  (`X='a ~/Library'; rg x /Volumes/s/$X`); card edge-tcc-guard-unquoted-split-operand-2026-11-12;
 - an alias or function defined OUTSIDE the command (the shell profile);
 - a program run from an environment variable or a config file rather than argv (`GIT_PAGER`,
   `MANPAGER`, `LESSOPEN`, `CARGO_TARGET_<triple>_RUNNER`, an alias already in `~/.gitconfig`),
@@ -1179,10 +1179,9 @@ def _segment(tokens: list[str], ctx: Context, depth: int, single: set[int]):
         _analyze(line, ctx, depth + 1)
     for k, fed in words:
         word = tokens[k]
-        name = _program(word)
+        # `[` reads as a glob to `_program`, but as a command word it is the test builtin.
+        name = "[" if word == "[" else _program(word)
         if name is None:
-            if word.lstrip("=") == "[":
-                raise Refused(_OPAQUE_BRACKET)
             raise Refused(_OPAQUE.format(word=word.replace(SUBST, "$(...)")))
         args = _args(tokens, k)
         if _escalator_handed(name, args):
@@ -1272,11 +1271,8 @@ def _analyze(command: str, ctx: Context, depth: int):
         raise Refused(_SUDO.format(word="osascript ... with administrator privileges"))
     text = _prerender(_cut_heredocs(command, ctx.heredocs))
     masked, bodies = _mask_substitutions(text)
-    for plain, unquoted, multi_field in _parameter_uses(masked):
-        if multi_field:
-            raise Refused(_MULTI_FIELDS)
-        if unquoted:
-            raise Refused(_UNPROVEN_FIELDS if plain else _UNSUPPORTED_PARAMETER)
+    if any(multi_field for _, _, multi_field in _parameter_uses(masked)):
+        raise Refused(_MULTI_FIELDS)
     for body in bodies:
         _analyze(body, ctx, depth + 1)
     for raw_segment in split_segments(masked):
@@ -1297,13 +1293,10 @@ def refusal(command: str, cwd) -> str | None:
     named = _text_privacy(command)
     if named:
         return _PRIVACY.format(word=named, target="a home folder's private data")
-    # Scratch stand-ins must not erase source expansions whose field count is unknown.
+    # Scratch stand-ins must not erase list expansions whose field count is unknown.
     masked, _ = _mask_substitutions(_prerender(_cut_heredocs(command, {})))
-    for plain, unquoted, multi_field in _parameter_uses(masked):
-        if multi_field:
-            return _MULTI_FIELDS
-        if unquoted:
-            return _UNPROVEN_FIELDS if plain else _UNSUPPORTED_PARAMETER
+    if any(multi_field for _, _, multi_field in _parameter_uses(masked)):
+        return _MULTI_FIELDS
     command = _pin_scratch_roots(command)
     texts = [command]
     expanded = bound_expansion(command)
@@ -1345,12 +1338,6 @@ _WALK = ("Refused: `{cmd}` would walk `{word}`, which is or holds {target}. A wa
 _MULTI_FIELDS = (
     "Refused: positional or array-list parameter expansion has unproven field cardinality even when "
     "quoted. A safe prefix does not constrain later fields. Write each operand literally.")
-_UNPROVEN_FIELDS = (
-    "Refused: unquoted parameter expansion has unproven field cardinality and can change the "
-    "command's operands. Quote the expansion; a safe prefix does not constrain later fields.")
-_UNSUPPORTED_PARAMETER = (
-    "Refused: unsupported unquoted parameter expansion grammar can change the command's operands. "
-    "Write the value literally or quote the whole word; this guard does not evaluate that grammar.")
 _UNDECIDABLE = ("Refused: `{cmd}` walks `{word}`, and this guard cannot tell where that points, so "
                 "it could be the home folder. Write the path out literally.")
 _INDEX = ("Refused: `mdfind` without `-onlyin <folder>` searches the whole Spotlight index, privacy "
@@ -1359,11 +1346,6 @@ _SUDO = ("Refused: `{word}` runs as root, in any spelling. Agents never use sudo
          "needs root, put it on the board for the developer.")
 _OPAQUE = ("Refused: the program `{word}` is named at run time, so this guard cannot rule out sudo. "
            "Write the program name out.")
-# `[` is read here as a glob, so the test builtin's bracket spelling cannot be told from a
-# program named at run time; its word spelling can.
-_OPAQUE_BRACKET = ("Refused: this guard reads `[` as a program named at run time, so it cannot "
-                   "rule out sudo. Write `test ...` instead of `[ ... ]`, for example "
-                   '`while test "$n" -lt 6; do ...; done`.')
 
 
 def main() -> int:

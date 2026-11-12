@@ -1,4 +1,4 @@
-"""subagent_gate: subagents must use dedicated file tools and read-only git/gh verbs.
+"""subagent_gate: subagents must not write files by heredoc, and use read-only git/gh verbs.
 
 The main session passes; unreadable input and a crash deny.
 
@@ -379,19 +379,6 @@ def event(command, agent=True, tool="Bash"):
 
 
 FILE_IO_DENIED = [
-    ("cat HYLLA.md", ("Read",)),
-    ("cat x | python3 -B y.py", ("Read",)),
-    ("/bin/cat -n HYLLA.md", ("Read",)),
-    ("env LC_ALL=C /bin/head -n 20 HYLLA.md", ("Read",)),
-    ("head -n 20 HYLLA.md", ("Read",)),
-    ("tail -n 20 HYLLA.md", ("Read",)),
-    ("sed -n '1,20p' HYLLA.md", ("Read",)),
-    ("awk 'NR <= 20 {print}' HYLLA.md", ("Read",)),
-    ("less HYLLA.md", ("Read",)),
-    ("more HYLLA.md", ("Read",)),
-    ("nl HYLLA.md", ("Read",)),
-    ("rg -n guard .claude/hooks | head -n 20", ("Read",)),
-    ("git show HEAD:HYLLA.md | tail -n 20", ("Read",)),
     ("cat > output.txt <<'EOF'\ntext\nEOF", ("Read", "Edit", "Write")),
     ("cat <<'EOF' > output.txt\ntext\nEOF", ("Read", "Edit", "Write")),
     ("python3 - <<'PY' > output.txt\nprint('x')\nPY", ("Read", "Edit", "Write")),
@@ -449,6 +436,13 @@ FILE_IO_ALLOWED = [
     "rg -n '<<EOF' HYLLA.md > output.txt",
     "python3 - <<'PY'\nprint('cat HYLLA.md')\nPY",
     "printf '%s' 'unterminated",
+    # Shell file reads and pipes into head/tail are not refused.
+    "cat HYLLA.md",
+    "/bin/cat -n HYLLA.md",
+    "head -n 20 HYLLA.md",
+    "sed -n '1,20p' HYLLA.md",
+    "rg -n guard .claude/hooks | head -n 20",
+    "git show HEAD:HYLLA.md | tail -n 20",
 ]
 
 

@@ -998,14 +998,11 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
 }
 
 /// Each retained guard needs its refusal checked; the git suites exercise the commit hook.
-const HOOK_GUARD_SUITES: [&str; 13] = [
+const HOOK_GUARD_SUITES: [&str; 10] = [
     ".claude/hooks/fail_closed_test.py",
     ".claude/hooks/app_control_guard_test.py",
     ".claude/hooks/subagent_gate_test.py",
     ".claude/hooks/board_write_guard_test.py",
-    ".claude/hooks/rg_replace_guard_test.py",
-    ".claude/hooks/interpreter_heredoc_guard_test.py",
-    ".claude/hooks/pipe_head_tail_guard_test.py",
     ".claude/hooks/tcc_guard_test.py",
     ".claude/hooks/signal_guard_test.py",
     // A parser defect affects every guard that imports it.
@@ -3906,9 +3903,6 @@ pub(crate) mod tests {
             ".claude/hooks/app_control_guard_test.py",
             ".claude/hooks/subagent_gate_test.py",
             ".claude/hooks/board_write_guard_test.py",
-            ".claude/hooks/rg_replace_guard_test.py",
-            ".claude/hooks/interpreter_heredoc_guard_test.py",
-            ".claude/hooks/pipe_head_tail_guard_test.py",
             ".claude/hooks/tcc_guard_test.py",
             ".claude/hooks/signal_guard_test.py",
             ".claude/hooks/shell_words_test.py",
