@@ -6,7 +6,7 @@ import {
   installSettingsIpc,
   SETTINGS_WINDOW,
 } from "./tauri-ipc-mock";
-import { noticesUndeclared } from "./tauri-shell-bridge";
+import { noticeReadSyncSeeded, noticesUndeclared } from "./tauri-shell-bridge";
 
 /**
  * Settings > Trusted folders against the LIVE devserver: a decision stored in
@@ -30,6 +30,8 @@ async function installTauriMock(page: Page): Promise<void> {
     answers: {
       ...SETTINGS_WINDOW,
       hylla_notices_get: { value: noticesUndeclared() },
+      // The read-sync row settings.db seeds.
+      hylla_notice_read_sync_get: { value: noticeReadSyncSeeded() },
       // General, where Settings opens, lists these on mount.
       hylla_app_store_entries: { value: [] },
       pty_list_shells: { value: [] },

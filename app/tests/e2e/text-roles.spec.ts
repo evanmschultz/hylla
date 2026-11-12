@@ -141,6 +141,9 @@ async function read(page: Page, ids: { quiet: string; asking: string }) {
     const seen: Record<string, string> = {};
     const drawn: { el: Element; words: string; weight: number }[] = [];
     for (const el of board.querySelectorAll("*")) {
+      // A select's options are drawn by the system's own menu, never on the
+      // board; the select itself, which shows the chosen one, is read.
+      if (el.tagName === "OPTION") continue;
       const words = [...el.childNodes]
         .filter((n) => n.nodeType === Node.TEXT_NODE)
         .map((n) => n.textContent?.trim() ?? "")

@@ -61,11 +61,22 @@ function hostShells(): ShellInfo[] | null {
  * and post notices no bridge carries.
  */
 export function noticesUndeclared(): { notices: null; shipped: unknown } {
+  return { notices: null, shipped: seedJson("notices.json") };
+}
+
+/** A seed file settings.db is filled from, as the desktop compiles it in. */
+function seedJson(name: string): unknown {
   const seed = join(
     import.meta.dirname,
-    "../../../crates/hylla-settings/seed/notices.json",
+    "../../../crates/hylla-settings/seed",
+    name,
   );
-  return { notices: null, shipped: JSON.parse(readFileSync(seed, "utf8")) };
+  return JSON.parse(readFileSync(seed, "utf8"));
+}
+
+/** What `hylla_notice_read_sync_get` answers: the seeded row. */
+export function noticeReadSyncSeeded(): { preference: unknown } {
+  return { preference: seedJson("notice_read_sync.json") };
 }
 
 /** A native window the app asked the shell to open. */
@@ -219,7 +230,16 @@ export async function installTauriShellBridge(
   store: SeededStore | null = null,
 ): Promise<void> {
   await page.addInitScript(
-    ([base, table, layoutKey, seeded, shells, notices, recoveryHandler]: [
+    ([
+      base,
+      table,
+      layoutKey,
+      seeded,
+      shells,
+      notices,
+      recoveryHandler,
+      readSync,
+    ]: [
       string,
       Record<string, string>,
       string,
@@ -227,6 +247,7 @@ export async function installTauriShellBridge(
       ShellInfo[] | null,
       ReturnType<typeof noticesUndeclared>,
       string,
+      ReturnType<typeof noticeReadSyncSeeded>,
     ]) => {
       const w = window as unknown as {
         __TAURI_INTERNALS__?: Record<string, unknown>;
@@ -491,6 +512,9 @@ export async function installTauriShellBridge(
           // No Notices row for this context (see noticesUndeclared).
           case "hylla_notices_get":
             return notices;
+          // Read sync is desktop-only too: the row settings.db seeds.
+          case "hylla_notice_read_sync_get":
+            return readSync;
           // The bell's kept notices are a desktop-only command with no
           // devserver route (proven against work.db in src-tauri/src/bell.rs
           // and the real-app tier): this page keeps them for itself, so a
@@ -588,6 +612,7 @@ export async function installTauriShellBridge(
       hostShells(),
       noticesUndeclared(),
       RECOVERY_HANDLER,
+      noticeReadSyncSeeded(),
     ] as [
       string,
       Record<string, string>,
@@ -596,6 +621,7 @@ export async function installTauriShellBridge(
       ShellInfo[] | null,
       ReturnType<typeof noticesUndeclared>,
       string,
+      ReturnType<typeof noticeReadSyncSeeded>,
     ],
   );
   await installPageRecovery(page);

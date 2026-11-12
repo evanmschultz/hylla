@@ -801,7 +801,9 @@ test.describe("who the person's writes go to (live devserver)", () => {
       );
       // The times, on request.
       await mine.getByRole("button", { name: /^Show delivery times/ }).click();
-      await expect(mine.locator("time")).toHaveCount(3);
+      // Sent, delivered and received; the comment's own written time is in
+      // its header, outside the delivery block.
+      await expect(mine.getByTestId("delivery").locator("time")).toHaveCount(3);
       await axeClean(page, '[data-testid="kanban-card-detail"]');
       await picture(page, info, "send-10-received", mine);
       // Exactly one event for the one comment: nothing else was addressed here.
