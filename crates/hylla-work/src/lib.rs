@@ -88,12 +88,13 @@ use hylla_model::{
     Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate,
     SnapshotWindow,
 };
+pub use hylla_storage::BoardFormat;
 use hylla_storage::traits::{InitializeContentExpected, VeracityAnchor};
 use hylla_storage::{
     CasDriftCause, CasExpectation, CasIntent, RetireAnchor, Storage, StorageError,
 };
 pub use hylla_storage_sqlite::RetrySnapshot;
-use hylla_storage_sqlite::{SqliteStorage, WriteContention};
+use hylla_storage_sqlite::{SqliteStorage, StoreRole, WriteContention};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -2831,6 +2832,11 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
 /// Opens the adapter a `work.db` at `path` runs on, carrying the
 /// write-contention policy `cascade` declares.
 ///
+/// This and [`WorkGraph`]'s own second handles are the only production opens
+/// of the board file, and the only ones in the [`StoreRole::Work`] role, which
+/// lets the schema open accept a Compact stamp. The guard test
+/// `tests/board_open_sites.rs` fails when another production open appears.
+///
 /// Separate handles and processes share one `work.db`; without a declared lock
 /// wait a rival's write surfaces as an error instead of a wait, and the adapter
 /// has no bound of its own to choose. The policy is adapter-specific and has no
@@ -2845,7 +2851,7 @@ pub async fn open_sqlite_at(
     cascade: &Cascade,
 ) -> Result<SqliteStorage, WorkError> {
     let policy = WriteContention::from(hylla_settings::declared_lock_policy(cascade)?);
-    let storage = SqliteStorage::open_local(path.as_std_path())
+    let storage = SqliteStorage::open_local_as(path.as_std_path(), StoreRole::Work)
         .await
         .map_err(StorageError::from)?;
     storage
@@ -2920,9 +2926,18 @@ pub struct WorkGraph {
     /// on each call. Its lock also keeps two readers from reading the same
     /// change twice.
     board: tokio::sync::Mutex<Option<BoardHead>>,
+    /// The stored shape of the board file, as its storage reported at open.
+    format: BoardFormat,
 }
 
 impl WorkGraph {
+    /// The stored shape of the board file this graph opened, read from its
+    /// stamp at open. Every Legacy-or-Compact choice in the graph reads this.
+    #[must_use]
+    pub fn format(&self) -> BoardFormat {
+        self.format
+    }
+
     /// Starts or drains adapter reader intervals for an owned measurement.
     pub fn observe_reads(
         &self,
@@ -3109,7 +3124,7 @@ impl WorkGraph {
     /// As [`reading_vectors`](Self::reading_vectors).
     pub(crate) async fn trying_vectors(&self, dim: NonZeroU32) -> Result<Self, WorkError> {
         let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
-        let storage = SqliteStorage::open_local(path.as_std_path())
+        let storage = SqliteStorage::open_local_as(path.as_std_path(), StoreRole::Work)
             .await
             .map_err(StorageError::from)?;
         // One attempt with no in-statement wait: the try is the whole point,
@@ -3152,7 +3167,14 @@ impl WorkGraph {
         storage
             .configure_embedding_dim(dim)
             .map_err(StorageError::from)?;
+        // Read, not written: this handle runs no schema open, yet its store
+        // must know the format before its first board read or write.
+        let format = storage
+            .load_board_format()
+            .await
+            .map_err(StorageError::from)?;
         Ok(Self {
+            format,
             storage: Arc::clone(&storage) as Arc<dyn Storage>,
             artifact: self.artifact.clone(),
             scope: self.scope.clone(),
@@ -3213,6 +3235,12 @@ impl WorkGraph {
     /// Schema failure.
     pub async fn from_storage(storage: Arc<dyn Storage>) -> Result<Self, WorkError> {
         storage.ensure_schema().await?;
+        // A store that reports no format is refused, never taken as Legacy:
+        // a wrapper that drops it could otherwise send Legacy writes into a
+        // Compact file.
+        let format = storage
+            .board_format()
+            .ok_or(StorageError::BoardFormatUnreported)?;
         match storage.ensure_work_receipt_schema().await {
             Ok(()) | Err(StorageError::WorkReceiptProjectionUnsupported) => {}
             Err(error) => return Err(error.into()),
@@ -3220,6 +3248,7 @@ impl WorkGraph {
         let artifact = ArtifactRef::new(WORK_ARTIFACT_ID, WORK_BRANCH)?;
         let scope = Scope::Artifact(artifact.clone());
         let graph = Self {
+            format,
             storage,
             artifact,
             scope,
@@ -3232,21 +3261,34 @@ impl WorkGraph {
             addressed_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
             board: tokio::sync::Mutex::new(None),
         };
-        match graph.refresh_receipt_projection().await {
+        match graph.format {
+            BoardFormat::Legacy => graph.refresh_legacy_projections().await?,
+            // Its receipt and route shapes (P7, P8) are made current here
+            // when they land; a Compact file keeps no Legacy projection.
+            BoardFormat::Compact => {}
+        }
+        Ok(graph)
+    }
+
+    /// Rebuilds the Legacy receipt and addressed projections when stale, as
+    /// every Legacy open does. A corrupt source leaves the projection off and
+    /// is reported, never fatal to the open.
+    async fn refresh_legacy_projections(&self) -> Result<(), WorkError> {
+        match self.refresh_receipt_projection().await {
             Ok(_) | Err(WorkError::Storage(StorageError::WorkReceiptProjectionUnsupported)) => {}
             Err(error @ WorkError::Corrupt { .. }) => {
                 eprintln!("work receipt projection unavailable: {error}");
             }
             Err(error) => return Err(error),
         }
-        match graph.refresh_addressed_projection().await {
+        match self.refresh_addressed_projection().await {
             Ok(_) | Err(WorkError::Storage(StorageError::WorkReceiptProjectionUnsupported)) => {}
             Err(error @ WorkError::Corrupt { .. }) => {
                 eprintln!("work addressed projection unavailable: {error}")
             }
             Err(error) => return Err(error),
         }
-        Ok(graph)
+        Ok(())
     }
 
     /// Validates stored receipt versions before publishing their derived routes.

@@ -173,8 +173,14 @@ impl SqliteStorage {
     /// Returns [`SqliteError::Backend`] if the underlying `execute_batch`
     /// call fails.
     pub async fn ensure_search_schema(&self) -> Result<(), SqliteError> {
+        let role = self.role();
         self.conn
-            .with_conn(Self::ensure_search_schema_ungated)
+            .with_conn(move |conn| {
+                // The stamp decides which index the file keeps, so a Compact
+                // file never gets the Legacy one from this door either.
+                let format = crate::schema::read_board_format(conn, role)?;
+                crate::schema::ensure_search_schema_for(conn, format)
+            })
             .await
     }
 
@@ -245,6 +251,7 @@ impl SqliteStorage {
     /// see this module's doc comment for why that facet cannot be silently
     /// ignored.
     pub async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, SqliteError> {
+        self.refuse_on_compact("keyword search")?;
         if let Some(language) = &q.language {
             return Err(SqliteError::UnsupportedLanguageFilter {
                 language: language.to_string(),
@@ -288,6 +295,7 @@ impl SqliteStorage {
         prefix: &str,
         at: Snapshot,
     ) -> Result<Vec<NodeId>, SqliteError> {
+        self.refuse_on_compact("keyword prefix search")?;
         let (sql, params) = prefix_ids_sql(scope, prefix, at);
         let steps = self.conn.read_steps();
         self.conn
