@@ -47,7 +47,7 @@
 
 use std::collections::BTreeSet;
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 use crate::{SqliteError, SqliteStorage};
 
@@ -828,16 +828,126 @@ fn ensure_work_board_read_indexes(conn: &Connection) -> Result<(), SqliteError> 
     Ok(())
 }
 
+/// The `nodes` columns the work projections read: the scope and identity they key on,
+/// the kind and content they decode, and the window they cover. An update of any other
+/// column (an embedding, enrichment or review flag) changes no route or receipt, so the
+/// projection triggers skip it and the projections stay valid.
+pub(crate) const WORK_PROJECTION_NODE_COLUMNS: &str =
+    "scope_kind, artifact_id, branch, node_id, kind, version_start, version_end, content";
+
+/// The stored definition of trigger `name`, as `sqlite_master` holds it.
+pub(crate) fn trigger_sql(conn: &Connection, name: &str) -> Result<Option<String>, SqliteError> {
+    Ok(conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?",
+            [name],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// Every projection trigger as `(name, definition)`. A definition starts
+/// `CREATE TRIGGER <name>` and ends at `END`, which is the exact text SQLite stores,
+/// so an up-to-date file compares equal and the open writes nothing.
+fn work_projection_triggers() -> Vec<(String, String)> {
+    let mut triggers = Vec::with_capacity(9);
+    let relevant = |reference: &str| {
+        format!("{reference}.kind IN ('work.card','work.comment','work.question','work.answer')")
+    };
+    for (action, reference) in [("INSERT", "NEW"), ("DELETE", "OLD")] {
+        let name = format!("work_addressed_nodes_{action}");
+        triggers.push((name.clone(), format!(
+            "CREATE TRIGGER {name} AFTER {action} ON nodes WHEN {} BEGIN
+             INSERT INTO work_addressed_projection_state(scope_kind,artifact_id,branch,generation)
+             VALUES({reference}.scope_kind,{reference}.artifact_id,{reference}.branch,1)
+             ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE SET generation=generation+1,validated_generation=NULL;
+             END", relevant(reference)
+        )));
+    }
+    triggers.push(("work_addressed_nodes_UPDATE".to_owned(), format!(
+        "CREATE TRIGGER work_addressed_nodes_UPDATE AFTER UPDATE OF {WORK_PROJECTION_NODE_COLUMNS} ON nodes WHEN ({}) OR ({}) BEGIN
+         INSERT INTO work_addressed_projection_state(scope_kind,artifact_id,branch,generation)
+         VALUES(OLD.scope_kind,OLD.artifact_id,OLD.branch,1)
+         ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE SET generation=generation+1,validated_generation=NULL;
+         INSERT INTO work_addressed_projection_state(scope_kind,artifact_id,branch,generation)
+         SELECT NEW.scope_kind,NEW.artifact_id,NEW.branch,1
+         WHERE OLD.scope_kind!=NEW.scope_kind OR OLD.artifact_id!=NEW.artifact_id OR OLD.branch!=NEW.branch
+         ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE SET generation=generation+1,validated_generation=NULL;
+         END", relevant("OLD"), relevant("NEW")
+    )));
+    // Source references also cover receipts whose stored kind has become corrupt.
+    for table in ["nodes", "edges"] {
+        let relevant = |reference: &str| {
+            if table == "nodes" {
+                format!(
+                    "({reference}.kind = 'work.receipt' OR EXISTS (SELECT 1 FROM edges WHERE scope_kind={reference}.scope_kind AND artifact_id={reference}.artifact_id AND branch={reference}.branch AND from_id={reference}.node_id AND relation_kind='receipt_of'))"
+                )
+            } else {
+                format!("{reference}.relation_kind = 'receipt_of'")
+            }
+        };
+        for (action, reference) in [("INSERT", "NEW"), ("DELETE", "OLD")] {
+            let predicate = relevant(reference);
+            let name = format!("work_receipt_{table}_{action}");
+            triggers.push((name.clone(), format!(
+                "CREATE TRIGGER {name}
+                 AFTER {action} ON {table} WHEN {predicate} BEGIN
+                 INSERT INTO work_receipt_projection_state (scope_kind,artifact_id,branch,generation)
+                 VALUES ({reference}.scope_kind,{reference}.artifact_id,{reference}.branch,1)
+                 ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE
+                 SET generation=generation+1, validated_generation=NULL;
+                 END"
+            )));
+        }
+        // The edge trigger fires only for receipt_of edges, which are few, so it keeps
+        // no column list and its definition stays the one older builds wrote.
+        let columns = if table == "nodes" {
+            format!(" OF {WORK_PROJECTION_NODE_COLUMNS}")
+        } else {
+            String::new()
+        };
+        let predicate = format!("({}) OR ({})", relevant("OLD"), relevant("NEW"));
+        let name = format!("work_receipt_{table}_UPDATE");
+        triggers.push((name.clone(), format!(
+            "CREATE TRIGGER {name}
+             AFTER UPDATE{columns} ON {table} WHEN {predicate} BEGIN
+             INSERT INTO work_receipt_projection_state (scope_kind,artifact_id,branch,generation)
+             VALUES (OLD.scope_kind,OLD.artifact_id,OLD.branch,1)
+             ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE
+             SET generation=generation+1, validated_generation=NULL;
+             INSERT INTO work_receipt_projection_state (scope_kind,artifact_id,branch,generation)
+             SELECT NEW.scope_kind,NEW.artifact_id,NEW.branch,1
+             WHERE OLD.scope_kind != NEW.scope_kind OR OLD.artifact_id != NEW.artifact_id OR OLD.branch != NEW.branch
+             ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE
+             SET generation=generation+1, validated_generation=NULL;
+             END"
+        )));
+    }
+    triggers
+}
+
 fn ensure_work_receipt_projection(conn: &mut Connection) -> Result<(), SqliteError> {
     // Apart from the check below: a file that lacks only these indexes keeps its
     // projections valid. The dropped name is a shape nothing reads, which every card
     // write would otherwise go on paying for.
     ensure_work_board_read_indexes(conn)?;
-    let initialized: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_work_receipt_recipient') AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_work_addressed_recipient') AND (SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN ('work_addressed_nodes_INSERT','work_addressed_nodes_UPDATE','work_addressed_nodes_DELETE')) = 3 AND (SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN ('work_receipt_nodes_INSERT','work_receipt_nodes_UPDATE','work_receipt_nodes_DELETE','work_receipt_edges_INSERT','work_receipt_edges_UPDATE','work_receipt_edges_DELETE')) = 6",
+    let indexed: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_work_receipt_recipient') AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_work_addressed_recipient')",
         [], |row| row.get(0),
     )?;
-    if initialized {
+    let triggers = work_projection_triggers();
+    // A trigger that is missing, or that an older build wrote with another
+    // definition, sends the file down the repair below. An older build's open
+    // checks trigger names only, so it keeps these definitions and the repair runs
+    // once per file, not at every open of either build.
+    let mut current = indexed;
+    for (name, wanted) in &triggers {
+        if !current {
+            break;
+        }
+        current = trigger_sql(conn, name)?.as_deref() == Some(wanted.as_str());
+    }
+    if current {
         return Ok(());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -888,71 +998,8 @@ fn ensure_work_receipt_projection(conn: &mut Connection) -> Result<(), SqliteErr
             (scope_kind,artifact_id,branch,recipient,node_id,version_start);
         UPDATE work_addressed_projection_state SET generation=generation+1,validated_generation=NULL;"
     )?;
-    let relevant = |reference: &str| {
-        format!("{reference}.kind IN ('work.card','work.comment','work.question','work.answer')")
-    };
-    for (action, reference) in [("INSERT", "NEW"), ("DELETE", "OLD")] {
-        tx.execute_batch(&format!(
-            "DROP TRIGGER IF EXISTS work_addressed_nodes_{action};
-             CREATE TRIGGER work_addressed_nodes_{action} AFTER {action} ON nodes WHEN {} BEGIN
-             INSERT INTO work_addressed_projection_state(scope_kind,artifact_id,branch,generation)
-             VALUES({reference}.scope_kind,{reference}.artifact_id,{reference}.branch,1)
-             ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE SET generation=generation+1,validated_generation=NULL;
-             END;", relevant(reference)
-        ))?;
-    }
-    tx.execute_batch(&format!(
-        "DROP TRIGGER IF EXISTS work_addressed_nodes_UPDATE;
-         CREATE TRIGGER work_addressed_nodes_UPDATE AFTER UPDATE ON nodes WHEN ({}) OR ({}) BEGIN
-         INSERT INTO work_addressed_projection_state(scope_kind,artifact_id,branch,generation)
-         VALUES(OLD.scope_kind,OLD.artifact_id,OLD.branch,1)
-         ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE SET generation=generation+1,validated_generation=NULL;
-         INSERT INTO work_addressed_projection_state(scope_kind,artifact_id,branch,generation)
-         SELECT NEW.scope_kind,NEW.artifact_id,NEW.branch,1
-         WHERE OLD.scope_kind!=NEW.scope_kind OR OLD.artifact_id!=NEW.artifact_id OR OLD.branch!=NEW.branch
-         ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE SET generation=generation+1,validated_generation=NULL;
-         END;", relevant("OLD"), relevant("NEW")
-    ))?;
-    // Source references also cover receipts whose stored kind has become corrupt.
-    for table in ["nodes", "edges"] {
-        let relevant = |reference: &str| {
-            if table == "nodes" {
-                format!(
-                    "({reference}.kind = 'work.receipt' OR EXISTS (SELECT 1 FROM edges WHERE scope_kind={reference}.scope_kind AND artifact_id={reference}.artifact_id AND branch={reference}.branch AND from_id={reference}.node_id AND relation_kind='receipt_of'))"
-                )
-            } else {
-                format!("{reference}.relation_kind = 'receipt_of'")
-            }
-        };
-        for (action, reference) in [("INSERT", "NEW"), ("DELETE", "OLD")] {
-            let predicate = relevant(reference);
-            tx.execute_batch(&format!(
-                "DROP TRIGGER IF EXISTS work_receipt_{table}_{action};
-                 CREATE TRIGGER work_receipt_{table}_{action}
-                 AFTER {action} ON {table} WHEN {predicate} BEGIN
-                 INSERT INTO work_receipt_projection_state (scope_kind,artifact_id,branch,generation)
-                 VALUES ({reference}.scope_kind,{reference}.artifact_id,{reference}.branch,1)
-                 ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE
-                 SET generation=generation+1, validated_generation=NULL;
-                 END;"
-            ))?;
-        }
-        let predicate = format!("({}) OR ({})", relevant("OLD"), relevant("NEW"));
-        tx.execute_batch(&format!(
-            "DROP TRIGGER IF EXISTS work_receipt_{table}_UPDATE;
-             CREATE TRIGGER work_receipt_{table}_UPDATE
-             AFTER UPDATE ON {table} WHEN {predicate} BEGIN
-             INSERT INTO work_receipt_projection_state (scope_kind,artifact_id,branch,generation)
-             VALUES (OLD.scope_kind,OLD.artifact_id,OLD.branch,1)
-             ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE
-             SET generation=generation+1, validated_generation=NULL;
-             INSERT INTO work_receipt_projection_state (scope_kind,artifact_id,branch,generation)
-             SELECT NEW.scope_kind,NEW.artifact_id,NEW.branch,1
-             WHERE OLD.scope_kind != NEW.scope_kind OR OLD.artifact_id != NEW.artifact_id OR OLD.branch != NEW.branch
-             ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE
-             SET generation=generation+1, validated_generation=NULL;
-             END;"
-        ))?;
+    for (name, definition) in &triggers {
+        tx.execute_batch(&format!("DROP TRIGGER IF EXISTS {name}; {definition};"))?;
     }
     tx.commit()?;
     Ok(())
@@ -1931,6 +1978,193 @@ mod tests {
                 }).await.expect("verify repair");
             }
         }
+    }
+
+    /// The update triggers whose definitions carry a column list.
+    const LISTED_UPDATE_TRIGGERS: [&str; 3] = [
+        "nodes_fts_au",
+        "work_addressed_nodes_UPDATE",
+        "work_receipt_nodes_UPDATE",
+    ];
+
+    /// `sql` as a build before column lists wrote it: the same text, firing on
+    /// every column.
+    fn without_column_list(sql: &str) -> String {
+        let start = sql
+            .find(" AFTER UPDATE OF ")
+            .unwrap_or_else(|| panic!("stored trigger names no columns: {sql}"))
+            + " AFTER UPDATE".len();
+        let end = start + sql[start..].find(" ON ").expect("ON clause");
+        format!("{}{}", &sql[..start], &sql[end..])
+    }
+
+    fn stored_triggers(conn: &Connection) -> Result<Vec<(String, String)>, SqliteError> {
+        let mut statement =
+            conn.prepare("SELECT name, sql FROM sqlite_master WHERE type='trigger' ORDER BY name")?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// A work file opened the way the board opens it.
+    async fn open_work_file(path: &std::path::Path) -> SqliteStorage {
+        let storage = SqliteStorage::open_local(path).await.expect("open");
+        storage.use_write_ahead_log().await.expect("wal");
+        storage.ensure_schema().await.expect("schema");
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        storage
+    }
+
+    /// A file an older build wrote carries the update triggers with no column
+    /// list. An open swaps in the listed ones, and the next open finds nothing to
+    /// change and commits nothing.
+    #[tokio::test]
+    async fn an_open_replaces_unlisted_update_triggers_once_then_writes_nothing() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("work.db");
+        let fresh = open_work_file(&path).await;
+        let wanted = fresh
+            .conn
+            .with_read(|conn| stored_triggers(conn))
+            .await
+            .expect("fresh triggers");
+        fresh
+            .conn
+            .with_conn(|conn| {
+                for (name, sql) in stored_triggers(conn)? {
+                    if LISTED_UPDATE_TRIGGERS.contains(&name.as_str()) {
+                        let old = without_column_list(&sql);
+                        conn.execute_batch(&format!("DROP TRIGGER {name}; {old};"))?;
+                    }
+                }
+                conn.execute_batch(
+                    "INSERT INTO work_addressed_projection_state(scope_kind,artifact_id,branch,generation,validated_generation) VALUES('artifact','hylla.work','main',7,7);
+                     INSERT INTO work_receipt_projection_state(scope_kind,artifact_id,branch,generation,validated_generation) VALUES('artifact','hylla.work','main',7,7);",
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("write the old definitions");
+        drop(fresh);
+        let old = rusqlite::Connection::open(&path).expect("observer");
+        let stored = stored_triggers(&old).expect("old triggers");
+        assert_ne!(stored, wanted, "setup: the file holds the old definitions");
+        for name in LISTED_UPDATE_TRIGGERS {
+            let sql = &stored.iter().find(|(n, _)| n == name).expect(name).1;
+            assert!(!sql.contains(" OF "), "setup: {name} is unlisted: {sql}");
+        }
+
+        let data_version = |conn: &rusqlite::Connection| -> i64 {
+            conn.query_row("PRAGMA data_version", [], |row| row.get(0))
+                .expect("data_version")
+        };
+        let before = data_version(&old);
+        let upgraded = open_work_file(&path).await;
+        assert_ne!(data_version(&old), before, "the upgrade commits");
+        assert_eq!(stored_triggers(&old).expect("upgraded"), wanted);
+        let validated = |table: &str| -> Option<i64> {
+            old.query_row(
+                &format!("SELECT validated_generation FROM {table} WHERE branch='main'"),
+                [],
+                |row| row.get(0),
+            )
+            .expect("state")
+        };
+        assert_eq!(
+            validated("work_addressed_projection_state"),
+            None,
+            "a replaced trigger set requires revalidation"
+        );
+        assert_eq!(validated("work_receipt_projection_state"), None);
+        drop(upgraded);
+
+        let settled = data_version(&old);
+        let again = open_work_file(&path).await;
+        again.ensure_search_schema().await.expect("search schema");
+        again
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema again");
+        assert_eq!(
+            data_version(&old),
+            settled,
+            "an up-to-date file must commit nothing at open"
+        );
+        assert_eq!(stored_triggers(&old).expect("unchanged"), wanted);
+    }
+
+    /// The projection triggers skip every column no projection reads, so a
+    /// stored vector or an enrichment flag keeps routing valid.
+    #[tokio::test]
+    async fn flag_updates_keep_both_projections_valid() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        storage.conn.with_conn(|conn| {
+            conn.execute_batch(
+                "INSERT INTO nodes(scope_kind,artifact_id,branch,node_id,kind,name,version_start,content)
+                 VALUES('artifact','hylla.work','main','card','work.card','card',1000000,'{\"to\":[\"orch\"],\"body\":\"qzvflagbody\"}');
+                 INSERT INTO nodes(scope_kind,artifact_id,branch,node_id,kind,name,version_start,content)
+                 VALUES('artifact','hylla.work','main','receipt','work.receipt','receipt',1000000,'{}');
+                 INSERT INTO work_addressed_projection_state(scope_kind,artifact_id,branch,generation,validated_generation) VALUES('artifact','hylla.work','main',5,5)
+                 ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE SET generation=5,validated_generation=5;
+                 INSERT INTO work_receipt_projection_state(scope_kind,artifact_id,branch,generation,validated_generation) VALUES('artifact','hylla.work','main',5,5)
+                 ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE SET generation=5,validated_generation=5;",
+            )?;
+            let states = |conn: &Connection| -> Result<Vec<(i64, Option<i64>)>, SqliteError> {
+                let mut out = Vec::new();
+                for table in ["work_addressed_projection_state", "work_receipt_projection_state"] {
+                    out.push(conn.query_row(
+                        &format!("SELECT generation,validated_generation FROM {table} WHERE branch='main'"),
+                        [],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )?);
+                }
+                Ok(out)
+            };
+            let index = |conn: &Connection| -> Result<String, SqliteError> {
+                Ok(conn.query_row(
+                    "SELECT COALESCE(group_concat(id || ':' || hex(block), ','), '') FROM (SELECT id, block FROM nodes_fts_data ORDER BY id)",
+                    [],
+                    |row| row.get(0),
+                )?)
+            };
+            let ready = vec![(5, Some(5)), (5, Some(5))];
+            assert_eq!(states(conn)?, ready, "setup: both projections valid");
+            let indexed = index(conn)?;
+            for node in ["card", "receipt"] {
+                for set in [
+                    "embedding_rejected = 1",
+                    "embedding_rejected = 0",
+                    "enrichment_json = '{}', enrichment_status = 'fixture'",
+                    "review_due = 1, review_pass = 1",
+                    "veracity = 0.5",
+                    "external_calls_json = '[]', split_label_json = '{}', structural_only = 1",
+                    "file_path = 'f', locator_json = '{}'",
+                ] {
+                    let sql = format!("UPDATE nodes SET {set} WHERE node_id = '{node}'");
+                    conn.execute(&sql, [])?;
+                    assert_eq!(states(conn)?, ready, "{sql}");
+                    assert_eq!(index(conn)?, indexed, "{sql} rewrote the keyword index");
+                }
+            }
+            // Controls: a routed column still invalidates each projection.
+            conn.execute("UPDATE nodes SET content = '{\"to\":[\"planner\"]}' WHERE node_id = 'card'", [])?;
+            assert_eq!(states(conn)?, vec![(6, None), (5, Some(5))], "recipient change");
+            conn.execute("UPDATE nodes SET version_end = 2000000 WHERE node_id = 'receipt'", [])?;
+            assert_eq!(states(conn)?, vec![(6, None), (6, None)], "receipt close");
+            conn.execute("UPDATE work_addressed_projection_state SET validated_generation = generation", [])?;
+            conn.execute("UPDATE nodes SET version_end = 2000000 WHERE node_id = 'card'", [])?;
+            assert_eq!(states(conn)?, vec![(7, None), (6, None)], "item close");
+            Ok(())
+        }).await.expect("flag updates");
     }
 
     #[tokio::test]

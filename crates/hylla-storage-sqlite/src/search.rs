@@ -101,15 +101,32 @@ CREATE TRIGGER IF NOT EXISTS nodes_fts_ai AFTER INSERT ON nodes BEGIN
     INSERT INTO nodes_fts(rowid, node_id, name, content) VALUES (new.rowid, new.node_id, new.name, new.content);
 END;
 
-CREATE TRIGGER IF NOT EXISTS nodes_fts_au AFTER UPDATE ON nodes BEGIN
-    INSERT INTO nodes_fts(nodes_fts, rowid, node_id, name, content) VALUES ('delete', old.rowid, old.node_id, old.name, old.content);
-    INSERT INTO nodes_fts(rowid, node_id, name, content) VALUES (new.rowid, new.node_id, new.name, new.content);
-END;
-
 CREATE TRIGGER IF NOT EXISTS nodes_fts_ad AFTER DELETE ON nodes BEGIN
     INSERT INTO nodes_fts(nodes_fts, rowid, node_id, name, content) VALUES ('delete', old.rowid, old.node_id, old.name, old.content);
 END;
 "#;
+
+/// The update trigger, in the exact text `sqlite_master` stores. It fires only
+/// for the indexed columns: closing a window or setting a flag leaves the text
+/// unchanged, and re-indexing it would rewrite the index for nothing.
+const SEARCH_UPDATE_TRIGGER_SQL: &str = "CREATE TRIGGER nodes_fts_au AFTER UPDATE OF node_id, name, content ON nodes BEGIN
+    INSERT INTO nodes_fts(nodes_fts, rowid, node_id, name, content) VALUES ('delete', old.rowid, old.node_id, old.name, old.content);
+    INSERT INTO nodes_fts(rowid, node_id, name, content) VALUES (new.rowid, new.node_id, new.name, new.content);
+END";
+
+/// Puts the update trigger in place when it is missing or another build wrote
+/// another definition. Either definition keeps the index in step with `nodes`,
+/// so the swap needs no rebuild, and an up-to-date file writes nothing.
+fn ensure_search_update_trigger(conn: &Connection) -> Result<(), SqliteError> {
+    if crate::schema::trigger_sql(conn, "nodes_fts_au")?.as_deref()
+        != Some(SEARCH_UPDATE_TRIGGER_SQL)
+    {
+        conn.execute_batch(&format!(
+            "DROP TRIGGER IF EXISTS nodes_fts_au; {SEARCH_UPDATE_TRIGGER_SQL};"
+        ))?;
+    }
+    Ok(())
+}
 
 /// Retires a self-contained index and its plain-`DELETE` triggers; those
 /// triggers would corrupt an external-content index if left in place.
@@ -183,10 +200,12 @@ impl SqliteStorage {
                 // Re-running the IF NOT EXISTS DDL restores a dropped trigger
                 // without touching an intact index.
                 tx.execute_batch(SEARCH_SCHEMA_SQL)?;
+                ensure_search_update_trigger(&tx)?;
             }
             FtsShape::Absent | FtsShape::SelfContained => {
                 tx.execute_batch(DROP_LEGACY_SEARCH_SQL)?;
                 tx.execute_batch(SEARCH_SCHEMA_SQL)?;
+                ensure_search_update_trigger(&tx)?;
                 tx.execute(REBUILD_SEARCH_SQL, ())?;
             }
         }
@@ -1618,6 +1637,182 @@ mod tests {
                 .await
                 .is_empty()
         );
+    }
+
+    /// Every byte the keyword index holds, so any write to it shows.
+    async fn index_bytes(storage: &SqliteStorage) -> Vec<String> {
+        let mut out = Vec::new();
+        for sql in [
+            "SELECT COALESCE(group_concat(id || ':' || hex(block), ','), '') FROM (SELECT id, block FROM nodes_fts_data ORDER BY id)",
+            "SELECT COALESCE(group_concat(segid || ':' || hex(term) || ':' || pgno, ','), '') FROM (SELECT * FROM nodes_fts_idx ORDER BY segid, term)",
+            "SELECT COALESCE(group_concat(id || ':' || hex(sz), ','), '') FROM (SELECT id, sz FROM nodes_fts_docsize ORDER BY id)",
+            "SELECT COALESCE(group_concat(k || ':' || v, ','), '') FROM (SELECT k, v FROM nodes_fts_config ORDER BY k)",
+        ] {
+            let mut rows = storage.conn.query(sql, ()).await.expect("index bytes");
+            let row = rows.next().await.expect("row").expect("one row");
+            out.push(row.get(0).expect("bytes"));
+        }
+        out
+    }
+
+    /// Closing a window and setting a flag leave the text as it was, so the
+    /// index takes no write; editing the name or the content still re-indexes.
+    #[tokio::test]
+    async fn only_an_indexed_column_rewrites_the_keyword_index() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut node = make_node(&artifact, "quietrow", 1);
+        node.core.content = Some("fn body qzvquietbody".into());
+        let id = node.core.id.clone();
+        storage
+            .apply(make_changeset(scope.clone(), vec![node]))
+            .await
+            .expect("apply");
+        let before = index_bytes(&storage).await;
+        for sql in [
+            "UPDATE nodes SET embedding_rejected = 1",
+            "UPDATE nodes SET embedding_rejected = 0",
+            "UPDATE nodes SET enrichment_json = '{}', enrichment_status = 'fixture'",
+            "UPDATE nodes SET review_due = 1, review_pass = 1, veracity = 0.5",
+            "UPDATE nodes SET version_end = version_start + 1000000",
+            "UPDATE nodes SET version_end = NULL",
+        ] {
+            storage.conn.execute(sql, ()).await.expect("update");
+            assert_eq!(
+                index_bytes(&storage).await,
+                before,
+                "{sql} wrote to the index"
+            );
+        }
+        assert_index_matches_nodes(&storage).await;
+        assert_eq!(
+            content_hits(&storage, &scope, "qzvquietbody").await,
+            vec![id.clone()]
+        );
+
+        storage
+            .conn
+            .execute("UPDATE nodes SET content = 'fn body qzvloudbody'", ())
+            .await
+            .expect("edit content");
+        assert_ne!(
+            index_bytes(&storage).await,
+            before,
+            "a content edit re-indexes"
+        );
+        assert_index_matches_nodes(&storage).await;
+        assert_eq!(
+            content_hits(&storage, &scope, "qzvloudbody").await,
+            vec![id.clone()]
+        );
+        assert!(
+            content_hits(&storage, &scope, "qzvquietbody")
+                .await
+                .is_empty(),
+            "the old content still matches"
+        );
+        storage
+            .conn
+            .execute("UPDATE nodes SET name = 'qzvrenamedrow'", ())
+            .await
+            .expect("rename");
+        assert_index_matches_nodes(&storage).await;
+        assert_eq!(
+            content_hits(&storage, &scope, "qzvrenamedrow").await,
+            vec![id]
+        );
+        assert!(
+            content_hits(&storage, &scope, "quietrow").await.is_empty(),
+            "the old name still matches"
+        );
+    }
+
+    /// After a run of window closes, flag updates and edits, every query ranks the
+    /// same ids in the same order, with the same scores, as an index rebuilt from
+    /// `nodes` alone.
+    #[tokio::test]
+    async fn trigger_kept_index_ranks_as_a_rebuilt_one() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let bodies = [
+            "wave wind water",
+            "wind turbine blade",
+            "water wheel mill wave",
+            "solar panel wind",
+            "tidal wave water water",
+            "mill stone grain",
+        ];
+        let mut nodes = Vec::new();
+        for (index, body) in bodies.iter().enumerate() {
+            let mut node = make_node(&artifact, &format!("rankrow{index}"), 1);
+            node.core.content = Some((*body).into());
+            nodes.push(node);
+        }
+        storage
+            .apply(make_changeset(scope.clone(), nodes.clone()))
+            .await
+            .expect("seed");
+        let mut next = nodes[1].clone();
+        next.version.version_start = Snapshot::committed(2).unwrap();
+        next.core.content = Some("wind wave grain".into());
+        storage
+            .apply(make_changeset(scope.clone(), vec![next]))
+            .await
+            .expect("new window");
+        for sql in [
+            "UPDATE nodes SET embedding_rejected = 1 WHERE name = 'rankrow0'",
+            "UPDATE nodes SET veracity = 0.25 WHERE name = 'rankrow2'",
+            "UPDATE nodes SET content = 'water water mill' WHERE name = 'rankrow3'",
+            "UPDATE nodes SET name = 'rankrow4b' WHERE name = 'rankrow4'",
+        ] {
+            storage.conn.execute(sql, ()).await.expect("update");
+        }
+        let queries = [
+            "wave",
+            "wind",
+            "water",
+            "mill",
+            "wave water",
+            "grain wind",
+            "rankrow4b",
+        ];
+        let ranked = |storage: &SqliteStorage| {
+            let storage = storage.clone();
+            let scope = scope.clone();
+            async move {
+                let mut out = Vec::new();
+                for query in queries {
+                    let page = storage
+                        .search(SearchQuery {
+                            query: query.to_string(),
+                            scope: Some(scope.clone()),
+                            ..Default::default()
+                        })
+                        .await
+                        .expect("search");
+                    out.push(
+                        page.items
+                            .into_iter()
+                            .map(|hit| (hit.id, hit.score.to_bits()))
+                            .collect::<Vec<_>>(),
+                    );
+                }
+                out
+            }
+        };
+        let kept = ranked(&storage).await;
+        assert!(
+            kept.iter().all(|hits| !hits.is_empty()),
+            "every query recalls: {kept:?}"
+        );
+        storage
+            .conn
+            .execute(REBUILD_SEARCH_SQL, ())
+            .await
+            .expect("rebuild");
+        assert_eq!(ranked(&storage).await, kept);
     }
 
     /// A database whose index predates external content: the index is rebuilt
