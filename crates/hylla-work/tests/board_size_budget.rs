@@ -779,22 +779,23 @@ async fn measure_reads(cards: usize) -> ReadBudget {
 }
 
 // Each card holds six rows: itself, its three comments and the two receipts.
-// Today the keyword search and the serve-start read read every one, and the
-// channel poll two a card, so each grows with the board; card
+// Today the keyword search reads every one, and the channel poll two a card, so
+// each grows with the board; the serve-start read, with nothing to finish, reads
+// none. Card
 // speed-3-card-scoped-reads-2026-11-12 brings them down to what they name, and
 // lowers these budgets as it does.
 const READS_AT_500: ReadBudget = ReadBudget {
     card_open: 6,
     keyword_search: 3_005,
     channel_poll: 1_002,
-    finish_decided: 3_006,
+    finish_decided: 0,
 };
 
 const READS_AT_3500: ReadBudget = ReadBudget {
     card_open: 6,
     keyword_search: 21_005,
     channel_poll: 7_002,
-    finish_decided: 21_006,
+    finish_decided: 0,
 };
 
 #[tokio::test]
