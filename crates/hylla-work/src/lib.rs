@@ -77,7 +77,7 @@ pub use search::{
     MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
 };
 pub use settings_request::{AskedChange, SettingsApproval, SettingsCall};
-pub use sight::{Place, Reader, Sight, Subject};
+pub use sight::{Place, Reader, Sight, SightHead, Subject};
 pub use user_read::{ReadDevice, UserReadAction, UserReadRecord, UserReadState};
 
 use camino::Utf8Path;
@@ -1642,6 +1642,13 @@ pub enum WorkError {
         "recipient-scoped views cannot refresh; rebuild with recipient_head_at or recipient_head_cached_at"
     )]
     RecipientViewRefreshUnsupported,
+    /// A narrow sight view was asked about a subject it was not read for, so it
+    /// may lack the rows that decide it.
+    #[error("the sight view was not read for {id}; read it for that subject")]
+    NotInSightView {
+        /// The subject's id.
+        id: NodeId,
+    },
     /// An author name was blank.
     #[error("work node author must not be empty")]
     EmptyAuthor,
