@@ -30,12 +30,14 @@ pub mod pdf;
 pub mod pdfium;
 pub mod sqlite_fault;
 pub mod tmp_leak;
+pub mod warm_up;
 
 pub use contract::storage_contract_suite;
 pub use fixtures::embed_content_rows;
 pub use floor::vouching_the_stub;
 pub use hylla_config::source_root::test_package_dir_str;
 pub use lock::shipped_lock_policy;
+pub use warm_up::warm_up;
 
 /// Build `scripted_enrichment_agent` and return its path.
 ///
