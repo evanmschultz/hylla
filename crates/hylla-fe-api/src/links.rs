@@ -6,7 +6,7 @@
 //! page that holds fewer than match is never mistaken for all of them.
 
 use hylla_settings::{FileTrust, SettingsDb, SettingsError};
-use hylla_work::{Changed, Sight, Subject, WorkError, WorkGraph, WorkHead};
+use hylla_work::{Changed, Place, Sight, SightHead, Subject, WorkError, WorkGraph};
 use serde::{Deserialize, Serialize};
 
 use crate::dto::{KanbanEntry, KanbanFreeCard};
@@ -228,11 +228,19 @@ pub async fn link_candidates(
             .or(request.column.as_deref()),
         &columns,
     );
-    let head = work.head().await?;
 
     let (all, project) = match request.mode {
-        LinkMode::File => file_candidates(work, settings, &head, &sight, &query).await?,
-        LinkMode::Card => (card_candidates(&head, &sight, &query, here.as_ref())?, None),
+        LinkMode::File => {
+            // A project file is seen by where it lives, so no board row is read.
+            let view = work.sight_head_at(&[], work.high_water().await?).await?;
+            file_candidates(work, settings, &view, &sight, &query).await?
+        }
+        LinkMode::Card => {
+            // Each card's own row holds its place and title, so no thread,
+            // receipt or closed version is read.
+            let places = work.card_places_at(work.high_water().await?).await?;
+            (card_candidates(places, &sight, &query, here.as_ref()), None)
+        }
         LinkMode::Comment => {
             let in_card = request.in_card.as_deref().ok_or(LinksError::NoCardChosen)?;
             // Said as a card that is not there, so the refusal shows nothing
@@ -241,7 +249,11 @@ pub async fn link_candidates(
                 card_id: in_card.to_owned(),
             };
             let id = crate::parse_node_id(in_card).map_err(|_| not_there())?;
-            if !sight.sees(&head, None, Subject::Card(&id))? {
+            // Only the named card's rows are read for its check.
+            let view = work
+                .sight_head_at(&[Subject::Card(&id)], work.high_water().await?)
+                .await?;
+            if !sight.sees_in(&view, None, Subject::Card(&id))? {
                 return Err(not_there());
             }
             let card = match &here {
@@ -314,7 +326,7 @@ async fn free_card(work: &WorkGraph, card_id: &str) -> Result<KanbanFreeCard, Li
 async fn file_candidates(
     work: &WorkGraph,
     settings: &SettingsDb,
-    head: &WorkHead,
+    view: &SightHead,
     sight: &Sight,
     query: &str,
 ) -> Result<(Vec<LinkCandidate>, Option<String>), LinksError> {
@@ -361,7 +373,7 @@ async fn file_candidates(
                 continue;
             };
             let path = camino::Utf8Path::new(project).join(&rel);
-            if !sight.sees(head, None, Subject::ProjectFile)? {
+            if !sight.sees_in(view, None, Subject::ProjectFile)? {
                 continue;
             }
             group.push((
@@ -377,38 +389,39 @@ async fn file_candidates(
     Ok((files, project))
 }
 
-/// The board's open cards that match `query`, best first, never `here`, the
-/// card being written on, and only those `sight` sees, each asked before its
-/// title is read.
+/// The board's open cards in `places` that match `query`, best first, never
+/// `here`, the card being written on, and only those `sight` sees, each asked
+/// before its title is matched.
 fn card_candidates(
-    head: &WorkHead,
+    places: Vec<hylla_storage::WorkCardPlace>,
     sight: &Sight,
     query: &str,
     here: Option<&KanbanFreeCard>,
-) -> Result<Vec<LinkCandidate>, LinksError> {
+) -> Vec<LinkCandidate> {
     let mut cards: Vec<(u8, String, String, String)> = Vec::new();
-    for id in head.ids_of(hylla_work::WorkNodeKind::Card) {
+    for place in places {
         // A link from a card to itself goes nowhere it is not already.
-        if here.is_some_and(|h| h.id == id.as_str())
-            || !sight.sees(head, None, Subject::Card(&id))?
-        {
+        if here.is_some_and(|h| h.id == place.id.as_str()) || place.archived {
             continue;
         }
-        let c = head.node(&id)?;
-        if c.archived {
+        // A run's card has no column of its own, so it is never offered.
+        let Some(column) = place.column else { continue };
+        // The card's own column is all `Sight::sees` reads of a card.
+        if !sight.sees_place(Place::Card {
+            column: Some(column.as_str()),
+        }) {
             continue;
         }
-        let Some(column) = c.column else { continue };
-        let title = c.title.unwrap_or_default();
+        let title = place.title.unwrap_or_default();
         if let Some(at) = rank(query, &title, "") {
-            cards.push((at, title, id.as_str().to_owned(), column));
+            cards.push((at, title, place.id.as_str().to_owned(), column));
         }
     }
     cards.sort();
-    Ok(cards
+    cards
         .into_iter()
         .map(|(_, title, id, column)| LinkCandidate::Card { id, title, column })
-        .collect())
+        .collect()
 }
 
 /// The entries on `card` that match `query`, best first: its comments, each
