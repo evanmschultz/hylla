@@ -7,7 +7,7 @@
  * (fake timers, no DOM), so it lives in a plain class the hook merely bridges to
  * React state.
  *
- * NO SILENT CAPS (SPEC §1.1.22): the poller passes NO `limit`, so the backend
+ * NO SILENT CAPS: the poller passes NO `limit`, so the backend
  * fully drains `events_after` — it never truncates. The `truncated` flag is
  * still honoured defensively (re-drain within the same tick) so a future
  * server-side cap could never strand the tail behind the declared interval.

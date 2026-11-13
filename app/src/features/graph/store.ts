@@ -80,8 +80,8 @@ export const useGraphStore = create<GraphState>((set) => ({
     // Stale-selection reconcile (DL-27 hold): an out-of-process ingest can
     // REMOVE/REPLACE the selected node between poll ticks. If the selection is
     // absent from the refetched node set, CLEAR it — a dangling id would keep an
-    // inspector panel open on a node that no longer exists (panel-safe, §1.1.22
-    // never-false-state). O(view size) once per refetch (rare, F1-gated).
+    // inspector panel open on a node that no longer exists (panel-safe,
+    // never a false state). O(view size) once per refetch (rare, F1-gated).
     set((state) => {
       const stillPresent =
         state.selection !== null &&

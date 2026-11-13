@@ -8,7 +8,7 @@ import { skipUnlessDogfoodCorpus } from "./corpus-scope";
 import { expect, type Page, test } from "./protocol-capture";
 
 /**
- * FE2 — search pane (SEARCH-FIRST, SPEC §1.1.23) vs the LIVE devserver's exact
+ * FE2 — search pane (SEARCH-FIRST) vs the LIVE devserver's exact
  * 65,275-declaration hylla@main view (never a fixture/binding-less build).
  * Drives the real `/graph.html` Cosmos canvas + the mounted
  * {@link SearchPane} against http://127.0.0.1:4952.
@@ -512,7 +512,7 @@ test.describe("FE2 search pane vs live corpus", () => {
     await typeQuery(page, "anything");
     const alert = page.getByTestId("search-error");
     await expect(alert).toBeVisible({ timeout: 10_000 });
-    // The Alert primitive carries BOTH surfaces (§9): role=alert + data-tone=error.
+    // The Alert primitive carries BOTH surfaces: role=alert + data-tone=error.
     await expect(alert).toHaveAttribute("data-tone", "error");
     await expect(alert).toHaveAttribute("role", "alert");
     expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);

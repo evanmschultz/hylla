@@ -19,7 +19,7 @@ import {
 
 /**
  * The embedding route panel, against the LIVE devserver at 127.0.0.1:4952
- * (playwright.config.ts `webServer`), never a binding-less Vite (§9).
+ * (playwright.config.ts `webServer`), never a binding-less Vite.
  *
  * THREE ORACLES.
  *

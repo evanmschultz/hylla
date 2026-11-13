@@ -8,10 +8,14 @@ import embeddingsDeclarationEnv from "./tests/e2e/fixtures/embedding-declaration
 import {
   buildAndPin,
   DEVSERVER,
+  isListing,
+  neverCompiles,
   PINNED_BINARIES,
   PREBUILT_DIR_VAR,
+  type PrebuildPlan,
   pinnedBinary,
   pinPrebuilt,
+  prebuildPlan,
 } from "./tests/e2e-bins";
 import { armDeclaredCapture, E2E_TRACE } from "./tests/e2e-failure-evidence";
 import { openRootFor, prepareOpenRoot, sweepRuns } from "./tests/e2e-open-root";
@@ -84,7 +88,7 @@ const EMBEDDINGS_HOST = embeddingsBaseUrl.hostname;
 const EMBEDDINGS_PORT = BASE_PORTS.embeddings + PORT_OFFSET;
 const EMBEDDINGS_ROUTE = `${embeddingsBaseUrl.pathname.replace(/\/$/, "")}/embeddings`;
 
-/** Loopback port the Rust devserver binds (DES-154). */
+/** Loopback port the Rust devserver binds. */
 const DEVSERVER_PORT = BASE_PORTS.devserver + PORT_OFFSET;
 
 /** Loopback port Vite binds (`strictPort`, vite.config.ts). */
@@ -243,7 +247,26 @@ const pinnedBinsRoot = path.join(runsRoot, "pinned-bins");
 const pinnedBinDir = path.join(pinnedBinsRoot, runId);
 process.env.HYLLA_E2E_BIN_DIR = pinnedBinDir;
 
-if (mintedRunId) {
+/**
+ * Decided once, in the runner, before anything is made or built. Workers carry
+ * the runner's run id, so they reach "none" and reuse its pinned binaries.
+ */
+const listing = isListing(process.argv);
+const prebuild: PrebuildPlan = mintedRunId
+  ? prebuildPlan({
+      listing,
+      prebuiltDir: process.env[PREBUILT_DIR_VAR],
+      neverCompiles: neverCompiles(checkout.toplevel),
+    })
+  : { kind: "none" };
+if (prebuild.kind === "refuse") {
+  // One plain line, not a stack: the fix is a variable, not a code fault.
+  console.error(prebuild.message);
+  process.exit(1);
+}
+
+// A listing starts no server, so it makes, sweeps and builds nothing.
+if (prebuild.kind !== "none") {
   // Ahead of `webServer`, which writes the settings db below into it.
   mkdirSync(runDir, { recursive: true });
   mkdirSync(pinnedBinsRoot, { recursive: true });
@@ -266,14 +289,17 @@ if (mintedRunId) {
       `${resolvedOffset.claim ? `, sentinel ${resolvedOffset.claim.sentinel}` : ""}); ` +
       `CARGO_TARGET_DIR=${process.env.CARGO_TARGET_DIR ?? "(cargo's default)"}`,
   );
-  prebuildCargoChildren();
+  prebuildCargoChildren(prebuild);
 }
 
 /**
- * Builds every cargo binary the run will start, ONCE, before any server or
+ * Gets every cargo binary a real run will start, ONCE, before any server or
  * worker starts, and exports the path of a pinned copy of each. Nothing in the
  * run invokes cargo after this: every spawn, seed and server runs the copy
  * (`tests/e2e-bins.ts` says why a copy and not cargo's own path).
+ * `prebuildPlan` decides whether the copies come from `PREBUILT_DIR_VAR`'s
+ * folder or from a build. A listing gets none, and a checkout marked
+ * never-compile refuses before this rather than build.
  *
  * Out here, too, because the package-cache lock is global to the machine: a
  * cold build can queue behind another lane's cargo for minutes, and inside a
@@ -281,9 +307,11 @@ if (mintedRunId) {
  * FE failure. Here it is a named build step with cargo's own "Blocking waiting
  * for file lock" lines in view.
  */
-function prebuildCargoChildren(): void {
-  const prebuilt = process.env[PREBUILT_DIR_VAR];
-  if (prebuilt !== undefined && prebuilt !== "") {
+function prebuildCargoChildren(
+  plan: Extract<PrebuildPlan, { kind: "pin" | "build" }>,
+): void {
+  if (plan.kind === "pin") {
+    const prebuilt = plan.prebuiltDir;
     for (const binary of PINNED_BINARIES) {
       process.env[binary.envVar] = pinPrebuilt(binary, prebuilt, pinnedBinDir);
       console.log(
@@ -442,8 +470,10 @@ export default defineConfig({
       // without this serves every GET and fails every POST, which presents as
       // a broken FEATURE (the graph's `/graph_view`) rather than a CORS
       // refusal. Declared only when offset, leaving the pinned tier untouched.
+      // A listing never starts this server and pins no binary, so its
+      // command only names one.
       command:
-        `${JSON.stringify(pinnedBinary(DEVSERVER))} ` +
+        `${JSON.stringify(listing ? DEVSERVER.name : pinnedBinary(DEVSERVER))} ` +
         // The fixture dir is named: a prebuilt devserver was compiled in another
         // checkout, and its built-in path is that checkout's, not this one's.
         `--seed-fixture --seed-fixture-dir fixtures/e2e-seed ` +
