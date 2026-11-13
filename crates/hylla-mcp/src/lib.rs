@@ -3654,7 +3654,7 @@ mod tests {
     }
 
     /// Panics unless every name is a registry entry that is actually callable —
-    /// a `planned` entry is documented-but-never-callable (§1.1.26), so prose
+    /// a `planned` entry is documented-but-never-callable, so prose
     /// presenting it as shipped is the same defect class as a fabricated name.
     fn assert_live(names: &[String], origin: &str) {
         for name in names {
@@ -3669,9 +3669,9 @@ mod tests {
         }
     }
 
-    /// Registry and error prose describe the SPEC-COMMITTED surface, which
-    /// includes entries carried `planned` (documented, never callable,
-    /// §1.1.26). Membership is therefore the property, not liveness — but a
+    /// Registry and error prose describe the COMMITTED surface, which
+    /// includes entries carried `planned` (documented, never callable).
+    /// Membership is therefore the property, not liveness — but a
     /// name absent from the registry entirely is still fabricated.
     fn assert_registered(names: &[String], origin: &str) {
         for name in names {

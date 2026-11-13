@@ -1,9 +1,9 @@
-//! Scope-gate result filtering + graph-nav tunneling — the read half of
-//! SPEC §1.1.16.
+//! Scope-gate result filtering + graph-nav tunneling — the read half of the
+//! scope gate.
 //!
-//! §1.1.16: "graph-nav tunnels through filtered intermediate nodes
-//! (transparent pass-through, graceful termination at dead-ends,
-//! `traversal-error: filtered-cycle-detected` on filtered cycles)." A naive
+//! Graph-nav tunnels through filtered intermediate nodes (transparent
+//! pass-through, graceful termination at dead-ends,
+//! `traversal-error: filtered-cycle-detected` on filtered cycles). A naive
 //! filter that just drops disallowed nodes from a multi-hop walk would
 //! either surface a confusing "no path" for a real path that merely crosses
 //! a filtered node, or (worse) loop forever if a filtered subgraph forms a
@@ -69,8 +69,8 @@ pub fn filter_visible<'a, T: ScopedItem>(
 /// -only subgraph from each item's [`ScopedItem::parent_id`] (an edge
 /// `parent -> item` is only added when BOTH ends are filtered — a hop
 /// reached through, or reaching, a visible node can never be part of an
-/// all-filtered cycle) and running a standard DFS over it — SPEC §1.1.16
-/// requires a real such cycle to fail loudly as
+/// all-filtered cycle) and running a standard DFS over it — a real such
+/// cycle must fail loudly as
 /// [`McpError::FilteredCycleDetected`] rather than spin forever or silently
 /// return whatever was collected so far.
 ///
@@ -122,7 +122,7 @@ pub fn tunnel_visible<'a, T: ScopedItem>(
 /// `HashSet`s) over the filtered-only subgraph `tunnel_visible` builds;
 /// returns the id of a node found on a back edge (an ancestor still on the
 /// current DFS path), or `None` if the subgraph is acyclic. Recursion depth
-/// is bounded by the traversal's own `max_hops` cap (SPEC §1.1.22 — every
+/// is bounded by the traversal's own `max_hops` cap (no silent caps — every
 /// caller of [`tunnel_visible`] already enforces a real, explicit bound), so
 /// this can never stack-overflow on a caller-controlled input.
 fn find_filtered_cycle<'a>(

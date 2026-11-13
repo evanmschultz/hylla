@@ -1,5 +1,5 @@
-//! NON-VERSIONED activation side-table — the `activation` table (INV-118's
-//! third axis, never written through `apply()`).
+//! NON-VERSIONED activation side-table — the `activation` table (the third
+//! weight axis, never written through `apply()`).
 //!
 //! Activation is the THIRD weight axis (after `veracity` and `confidence`): a
 //! LIVE usage statistic — "how often / how recently was this node served to an
@@ -8,7 +8,7 @@
 //! history, no version windows), and NEVER flows through
 //! [`crate::apply`]/`ChangeSet` (the ONLY `nodes`/`edges` write unit). A
 //! reinforce therefore mints no graph snapshot and leaves every temporal read
-//! byte-identical (the §14.4 acceptance the contract suite locks).
+//! byte-identical (the acceptance the contract suite locks).
 //!
 //! Storage persists only the two raw counters (`usage_count`,
 //! `last_used_snapshot`); the decay curve + rerank blend are `hylla-search`'s
@@ -42,7 +42,7 @@ impl SqliteStorage {
     /// success (nothing served is not an error).
     ///
     /// Writes ZERO `nodes`/`edges` rows and opens NO version window — the whole
-    /// point of the side-table (SPEC §1.1.27).
+    /// point of the side-table (weight separation).
     ///
     /// # Errors
     /// [`SqliteError::Backend`] on a SQLite driver/transaction failure — the
@@ -81,7 +81,7 @@ impl SqliteStorage {
     /// value interpolation — injection-safe, matching `reads`/`search`'s param
     /// idiom) run in a LOOP, so an arbitrarily long `ids` never trips SQLite's
     /// per-statement bound-parameter ceiling. This is chunk-drained with NO
-    /// implicit cap (SPEC §1.1.22): the chunk size bounds one STATEMENT, never
+    /// implicit cap (no silent caps): the chunk size bounds one STATEMENT, never
     /// the result — nothing is silently dropped. Duplicate input ids collapse
     /// naturally; only recorded ids are keyed — an unrecorded id is ABSENT
     /// (never a fabricated zero row). Empty `ids` short-circuits to an empty
@@ -303,7 +303,7 @@ mod tests {
         );
     }
 
-    /// Weight-separation invariant (SPEC §1.1.27): a reinforce writes ZERO
+    /// Weight-separation invariant: a reinforce writes ZERO
     /// `nodes`/`edges` rows — activation is a usage signal, NOT graph content.
     #[tokio::test]
     async fn record_activation_touches_zero_graph_rows() {

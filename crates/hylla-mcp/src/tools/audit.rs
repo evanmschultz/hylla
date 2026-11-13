@@ -1,5 +1,5 @@
 //! `hylla_audit_query_{workflow,agent,run}` — read-only projections over the
-//! `audit.db` tool-call stream (SPEC §1.1.31 / §14.5).
+//! `audit.db` tool-call stream.
 //!
 //! Ground truth for honesty checks lives in the THIRD database (`audit.db`,
 //! distinct from corpus + settings): every hylla-spawned agent's finished run
@@ -11,7 +11,7 @@
 //!     ([`hylla_audit::ToolCallRecord`]) — the per-run rows the audit exists
 //!     to surface.
 //!
-//! Cursor-drained by default (SPEC §1.1.22 NO SILENT CAPS): a limit-less query
+//! Cursor-drained by default (NO SILENT CAPS): a limit-less query
 //! drains fully (`truncated=false`); an explicit `limit` is the ONLY thing that
 //! may cut rows, and when it does the wire output's `truncated=true` reports it.
 //! An unknown/empty key is an empty result, never an error — a workflow with no
@@ -198,7 +198,7 @@ pub struct AuditQueryWorkflowParams {
     pub workflow_id: String,
     /// Explicit row cap. Omitted = cursor-drained (every match). Present =
     /// the ONLY truncation source; when it cuts rows the output's `truncated`
-    /// reports it (SPEC §1.1.22).
+    /// reports it (no silent caps).
     pub limit: Option<u32>,
 }
 
@@ -450,7 +450,7 @@ mod tests {
 
     /// AC2: cursor-drained by default; an explicit `limit` smaller than the
     /// match set reports `truncated=true` without silently dropping the fact
-    /// (SPEC §1.1.22). Proven on BOTH the run-listing path (workflow) and the
+    /// (no silent caps). Proven on BOTH the run-listing path (workflow) and the
     /// tool-call path (run).
     #[tokio::test]
     async fn explicit_limit_reports_truncation_default_drains() {
@@ -567,7 +567,7 @@ mod tests {
     }
 
     /// AC4 (doc surface 1 — the human-readable table): the three audit tools
-    /// appear in the GENERATED markdown docs (SPEC §1.1.26), driven from
+    /// appear in the GENERATED markdown docs, driven from
     /// `registry::REGISTRY`. This table is wire-name/status/summary only — the
     /// PARAM SCHEMAS are the SECOND generated doc surface, asserted separately
     /// in `generated_tool_schemas_expose_each_audit_tools_params` below.
@@ -615,7 +615,7 @@ mod tests {
         }
     }
 
-    /// AC3-adjacent (SPEC §1.1.7 tool-identity gate, per-tool): the scope guard
+    /// AC3-adjacent (tool-identity gate, per-tool): the scope guard
     /// on each audit wrapper rejects a `tools_deny`-ed wire name with the typed
     /// [`McpError::ToolNotEnabled`] path BEFORE touching `audit.db` (so no audit
     /// handle is even needed). The generic view.rs `tools_deny` tests cover the

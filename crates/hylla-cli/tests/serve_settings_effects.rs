@@ -795,7 +795,7 @@ fn cells(line: &str) -> Vec<Value> {
 }
 
 /// `diffs` of `audit.db` with the record of the call to `tool` itself taken
-/// out (SPEC INV-213): the one new `tool_calls` row naming `tool`, and the
+/// out: the one new `tool_calls` row naming `tool`, and the
 /// new, still running `runs` row it hangs from when this was the session's
 /// first call. Anything else, including a second call row or a change to an
 /// existing row, is left in.
