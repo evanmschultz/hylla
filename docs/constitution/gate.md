@@ -815,6 +815,11 @@ Local properties that need care:
   duplicated dependency fails it (DL-401 item 2). `cargo xtask ci` runs the same pair as
   `unused-deps` and `duplicate-deps`. cargo-shear is pinned `=1.14.0` (DL-418) and installed with
   `cargo install --locked`.
+  - Under `ci-job changed`, `lint` drops its whole-workspace clippy and rustdoc check when the
+    plan reaches no workspace package and the map calls every changed path prose or front end
+    (`reaches_workspace_builds` in `xtask/src/gate_map.rs`). Its guards still run: each reads the
+    whole tree. The Tauri crates are outside the workspace, and `tauri-suites` checks their own.
+    `ci-job lint` and `all` keep both builds.
 - **A recorded WHY for a cargo-shear finding is cargo-shear's own metadata, never a comment:**
   the name in `[package.metadata.cargo-shear] ignored` (a file pattern in `ignored-paths`), and its
   reason in the same table's `reasons`, keyed by that name. A missing reason fails the gate.

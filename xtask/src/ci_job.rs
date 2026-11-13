@@ -1062,13 +1062,16 @@ pub(crate) fn frontend_static_commands() -> serde_json::Value {
     serde_json::json!(commands)
 }
 
-/// What the gate map narrows a merge run to: the test job's packages, the e2e job's specs and
-/// each vitest project's share of the frontend unit job.
+/// What the gate map narrows a merge run to: the test job's packages, the e2e job's specs, each
+/// vitest project's share of the frontend unit job, and whether lint runs its workspace builds.
 struct Mapped<'a> {
     packages: &'a str,
     e2e: &'a gate_map::E2eSpecs,
     app: &'a gate_map::Vitest,
     mobile: &'a gate_map::Vitest,
+    /// [`gate_map::reaches_workspace_builds`]: false drops [`WORKSPACE_CLIPPY`] and
+    /// [`WORKSPACE_DOC`] from `lint`, as [`LINT_NO_CLIPPY`] does.
+    workspace_builds: bool,
 }
 
 impl Mapped<'_> {
@@ -1092,6 +1095,7 @@ fn mapped<'a>(packages: &'a str, plan: &'a gate_map::Plan) -> Mapped<'a> {
         e2e: &plan.e2e,
         app: &plan.app,
         mobile: &plan.mobile,
+        workspace_builds: gate_map::reaches_workspace_builds(plan),
     }
 }
 
@@ -1132,6 +1136,14 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 out.push(independent(cmd(root, "cargo", &args)));
             }
             out.extend(lint_build_steps(root));
+            // Every guard above reads the whole tree, so only the two workspace builds narrow.
+            if mapped.is_some_and(|m| !m.workspace_builds) {
+                println!(
+                    "lint: no changed path reaches a workspace build, so its workspace clippy \
+                     and rustdoc check do not run"
+                );
+                out.retain(|s| !is_workspace_build(s));
+            }
             out
         }
         // Binaries run from node_modules/.bin, never through a pnpm script: the script
@@ -3831,6 +3843,175 @@ pub(crate) mod tests {
 
     fn tauri(files: &[&str]) -> bool {
         names(files).contains(&"tauri-suites")
+    }
+
+    /// One real front-end change: an app module, its test, a test double and two phone tests.
+    const FRONT_END_CHANGE: [&str; 5] = [
+        "app/src/lib/boardReader.ts",
+        "app/src/lib/boardReader.test.ts",
+        "app/src/lib/remote/fakeDesktop.test-support.ts",
+        "app/src/mobile/PhoneDesktop.test.tsx",
+        "app/src/mobile/boardChangeTerminal.test.tsx",
+    ];
+
+    /// The labels of the `lint` steps `ci-job changed` runs for `files`.
+    fn changed_lint_labels(pkgs: &gate_map::Packages, files: &[&str]) -> Vec<String> {
+        let files: Vec<String> = files.iter().map(|s| s.to_string()).collect();
+        let plan = gate_map::plan(pkgs, &files);
+        let packages = gate_map::test_packages(pkgs, &plan);
+        steps_with_packages(
+            job("lint").unwrap(),
+            &root(),
+            Some(&mapped(&packages, &plan)),
+        )
+        .into_iter()
+        .map(|s| s.label)
+        .collect()
+    }
+
+    /// The per-push jobs the gate map runs for `files`, against packages loaded once.
+    fn selected_jobs(pkgs: &gate_map::Packages, files: &[&str]) -> Vec<&'static str> {
+        let files: Vec<String> = files.iter().map(|s| s.to_string()).collect();
+        let (run, _) = partition(&gate_map::plan(pkgs, &files));
+        run.into_iter().map(|j| j.name).collect()
+    }
+
+    /// A front-end change no workspace crate reads runs every lint guard, since each reads the
+    /// whole tree, and drops only lint's workspace clippy and rustdoc check.
+    #[test]
+    fn changed_lint_drops_only_the_workspace_builds_for_a_front_end_change() {
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        let want: Vec<String> = steps(job("lint").unwrap(), &root())
+            .into_iter()
+            .filter(|s| !is_workspace_build(s))
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(changed_lint_labels(&pkgs, &FRONT_END_CHANGE), want);
+        assert!(selected_jobs(&pkgs, &FRONT_END_CHANGE).contains(&"lint"));
+    }
+
+    /// The desktop crate's link contract runs the `desktop-link` specs under vitest, and
+    /// `boardCache.desktop-link.test.ts` imports `boardReader.ts`: that one file holds the change
+    /// to `tauri-suites`. The tests and test double beside it reach no Tauri suite.
+    #[test]
+    fn the_front_end_change_runs_tauri_suites_for_the_file_a_desktop_link_spec_imports() {
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        assert!(selected_jobs(&pkgs, &FRONT_END_CHANGE).contains(&"tauri-suites"));
+        assert!(!selected_jobs(&pkgs, &FRONT_END_CHANGE[1..]).contains(&"tauri-suites"));
+    }
+
+    /// Lint keeps its workspace builds for any path one of them can see: Rust, a manifest, a
+    /// lock, Cargo or toolchain configuration, the gate itself, an unknown path, and every file a
+    /// workspace crate compiles in or its tests read.
+    #[test]
+    fn changed_lint_keeps_the_workspace_builds_wherever_one_can_see_the_change() {
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        let builds: Vec<String> = steps(job("lint").unwrap(), &root())
+            .into_iter()
+            .filter(|s| is_workspace_build(s))
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(builds.len(), 2);
+        let in_workspace = |dir: &str| {
+            pkgs.at(dir)
+                .is_some_and(|i| pkgs.0[i].graph == gate_map::Graph::Workspace)
+        };
+        let mut paths: Vec<&str> = vec![
+            "crates/hylla-bench/src/lib.rs",
+            "crates/hylla-bench/build.rs",
+            "Cargo.toml",
+            "Cargo.lock",
+            "app/src-tauri/Cargo.toml",
+            "app/src-tauri/Cargo.lock",
+            "app/src-tauri/build.rs",
+            "app/src-tauri/src/lib.rs",
+            "mobile/src-tauri/src/lib.rs",
+            "xtask/src/ci_job.rs",
+            ".cargo/config.toml",
+            "rust-toolchain.toml",
+            "clippy.toml",
+            "no/rule/names/this.txt",
+        ];
+        let mut read = 0;
+        for &(reader, file) in gate_map::READS {
+            if in_workspace(reader) {
+                paths.push(file);
+                read += 1;
+            }
+        }
+        let mut compiled = 0;
+        for rule in gate_map::RULES {
+            if let gate_map::Pat::File(file) = rule.pat
+                && rule
+                    .effects
+                    .iter()
+                    .any(|e| matches!(*e, gate_map::Effect::PackageAt(dir) if in_workspace(dir)))
+            {
+                paths.push(file);
+                compiled += 1;
+            }
+        }
+        // Not vacuous: the tables name workspace readers of front-end files today.
+        assert!(
+            read >= 5 && compiled >= 2,
+            "{read} read, {compiled} compiled"
+        );
+        for path in paths {
+            let labels = changed_lint_labels(&pkgs, &[path]);
+            for b in &builds {
+                assert!(labels.contains(b), "{path}: lint lost {b}");
+            }
+            // With a front-end path beside it, a path a build can see still keeps both.
+            let labels = changed_lint_labels(&pkgs, &[FRONT_END_CHANGE[1], path]);
+            for b in &builds {
+                assert!(
+                    labels.contains(b),
+                    "{path} with a front-end test: lint lost {b}"
+                );
+            }
+        }
+    }
+
+    /// Every file a Tauri crate compiles in, reads in its tests, or runs through its vitest
+    /// contract project still selects `tauri-suites`.
+    #[test]
+    fn every_file_a_tauri_crate_reads_still_selects_tauri_suites() {
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        let in_tauri = |dir: &str| {
+            pkgs.at(dir)
+                .is_some_and(|i| pkgs.0[i].graph != gate_map::Graph::Workspace)
+        };
+        let mut paths: BTreeSet<&str> = BTreeSet::new();
+        for &(reader, file) in gate_map::READS {
+            if in_tauri(reader) {
+                paths.insert(file);
+            }
+        }
+        for rule in gate_map::RULES {
+            if let gate_map::Pat::File(file) = rule.pat
+                && rule
+                    .effects
+                    .iter()
+                    .any(|e| matches!(*e, gate_map::Effect::PackageAt(dir) if in_tauri(dir)))
+            {
+                paths.insert(file);
+            }
+        }
+        paths.extend(pkgs.1.keys().map(String::as_str));
+        // Not vacuous: the desktop's compiled-in vectors, a test read and a contract import.
+        for want in [
+            "app/src/lib/remote/rpc-vectors.json",
+            "app/src/lib/appStore.ts",
+            "app/src/lib/boardReader.ts",
+        ] {
+            assert!(paths.contains(want), "{want} not among {paths:#?}");
+        }
+        for path in paths {
+            assert!(
+                selected_jobs(&pkgs, &[path]).contains(&"tauri-suites"),
+                "{path} no longer selects tauri-suites"
+            );
+        }
     }
 
     /// `run`'s selection modes; a job named after one would be unreachable.

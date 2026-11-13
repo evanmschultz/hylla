@@ -931,6 +931,39 @@ pub fn prebuilt_backend(changed: &[String]) -> Result<String, String> {
     ))
 }
 
+/// Whether the change can alter what lint's whole-workspace clippy and rustdoc check see. It
+/// cannot only when the plan reaches no workspace package and the map calls every changed path
+/// prose or front end. The Tauri crates are outside the workspace (`exclude` in the root
+/// `Cargo.toml`), so a front-end file only they read leaves both builds as they were; the
+/// `tauri-suites` job runs their own. A Rust file, a Cargo manifest or lock, Cargo or toolchain
+/// configuration, and a path the map cannot place always can.
+pub fn reaches_workspace_builds(p: &Plan) -> bool {
+    p.everything.is_some()
+        || p.decisions
+            .iter()
+            .any(|(t, r)| matches!(t, Tier::Clippy | Tier::Doctests) && r.is_ok())
+        || p.routes.iter().any(|(path, _)| {
+            builds_rust(path) || !rule_for(path).is_some_and(|r| is_prose(r) || is_front_end(r))
+        })
+}
+
+/// A path whose shape alone says it feeds a Rust build, whatever rule the map gives it.
+fn builds_rust(path: &str) -> bool {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    path.ends_with(".rs")
+        || path.starts_with(".cargo/")
+        || path.contains("/.cargo/")
+        || matches!(
+            file,
+            "Cargo.toml"
+                | "Cargo.lock"
+                | "rust-toolchain"
+                | "rust-toolchain.toml"
+                | "clippy.toml"
+                | ".clippy.toml"
+        )
+}
+
 /// How much of one vitest project runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Vitest {
