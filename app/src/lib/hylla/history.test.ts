@@ -54,6 +54,11 @@ describe("historyApart", () => {
     expect(historyApart(c)).toBe(c);
   });
 
+  it("hands back the same card when the sender gave it no comment list", () => {
+    const bare = { id: "card-1", archived: false } as unknown as KanbanFreeCard;
+    expect(historyApart(bare)).toBe(bare);
+  });
+
   it("moves each board change out of the comments, in the order written", () => {
     const apart = historyApart(card([MOVE, COMMENT, PIN]));
     expect(apart.comments).toEqual([COMMENT]);

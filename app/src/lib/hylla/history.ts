@@ -32,12 +32,15 @@ export function isBoardChange(entry: KanbanEntry): boolean {
 /**
  * `card` with every board-change line in its comments moved to its history,
  * in the order written, none twice. The same object when there is none, so a
- * card that did not change is not drawn again.
+ * card that did not change is not drawn again. A card sent with no comment
+ * list holds no line to move: this runs on what a sender gave, before any
+ * reader has checked it.
  */
 export function historyApart<T extends KanbanCard | KanbanFreeCard>(
   card: T,
 ): T {
-  if (!card.comments.some(isBoardChange)) return card;
+  const sent: KanbanEntry[] | undefined = card.comments;
+  if (!Array.isArray(sent) || !sent.some(isBoardChange)) return card;
   const comments: KanbanEntry[] = [];
   const moved: KanbanEntry[] = [];
   for (const entry of card.comments)
