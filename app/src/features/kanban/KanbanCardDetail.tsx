@@ -254,6 +254,7 @@ export type DetailCard = KanbanCard | KanbanFreeCard;
 const NO_COLUMNS: readonly KanbanColumn[] = [];
 const NO_CARDS: readonly DetailCard[] = [];
 const NO_NAMES: readonly string[] = [];
+const NO_ENTRIES: readonly KanbanEntry[] = [];
 const NO_ALIASES: Aliases = {};
 type SentReply = KanbanEntry & { intent: number };
 const NONE_SENT: Readonly<Record<string, SentReply>> = {};
@@ -740,6 +741,50 @@ function Section({
         {children}
       </Fold>
     </section>
+  );
+}
+
+/** The word the card's history is shown under, changed here alone. */
+export const HISTORY_WORD = "History";
+
+/**
+ * The lines the board wrote as the card changed (moved, pinned, recoloured,
+ * archived, put under another card), oldest first, apart from its thread:
+ * they count for nothing, so they stay folded until opened. Not drawn for a
+ * card with none.
+ */
+function HistoryFold({
+  history,
+}: {
+  history: readonly KanbanEntry[];
+}): ReactElement | null {
+  if (history.length === 0) return null;
+  const changes = counted(history.length, "change", "changes");
+  return (
+    <Section
+      title={`${HISTORY_WORD} (${history.length})`}
+      what={`${HISTORY_WORD.toLowerCase()}, ${changes}`}
+      startsFolded
+    >
+      <ol data-testid="kanban-history" className="flex flex-col gap-1">
+        {history.map((line) => (
+          <li
+            key={line.id}
+            data-history-id={line.id}
+            className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5"
+          >
+            <p className="min-w-0 flex-[1_1_auto] text-small text-muted-foreground wrap-anywhere">
+              {line.author}: {line.body}
+            </p>
+            <WrittenTime at={line.sent_at} />
+            <EntryDetails
+              item={line}
+              what={detailsWhat(line, "board change")}
+            />
+          </li>
+        ))}
+      </ol>
+    </Section>
   );
 }
 
@@ -3870,13 +3915,14 @@ export function KanbanCardDetail({
   const kept = card === null ? null : readKept(commentToKey(card.id));
   // A reply on a board card starts with the card's own recipients (card
   // 98ade94c item 4); a run's step card names no one, so its replies start
-  // from the board's defaults.
-  const startTo =
+  // from the board's defaults. Until the card's history is here, who is off
+  // it is not known: the box names no one, and Send waits for the thread.
+  const startTo: readonly string[] =
     card !== null && isBoardCard(card)
       ? cardRecipients(card, person, aliases)
-      : defaultRecipients(names, person, card);
-  const commentRecipients =
-    kept === null ? startTo : keptOnCard(kept, names, card);
+      : (defaultRecipients(names, person, card) ?? NO_NAMES);
+  const commentRecipients: readonly string[] =
+    kept === null ? startTo : (keptOnCard(kept, names, card) ?? kept.names);
   // Only on what someone else wrote: the reader does not respond to themself.
   // A desktop that names no reader cannot say which entries are someone
   // else's, nor leave the reader out of Respond all, so it offers neither.
@@ -5064,6 +5110,10 @@ export function KanbanCardDetail({
                   entries={card.outcomes}
                   empty={board ? null : "No outcome yet."}
                 />
+                <HistoryFold
+                  key={`${card.id}\nhistory`}
+                  history={card.history ?? NO_ENTRIES}
+                />
               </>
             )}
             {arriving.waiting !== null && (
@@ -5154,13 +5204,11 @@ export function KanbanCardDetail({
                   boardError={boardError}
                   boxRef={dockBox}
                   dock={dock(() => pick(null))}
-                  defaultTo={replyRecipients(
-                    replyTo.author,
-                    names,
-                    person,
-                    card,
-                  )}
-                  keptTo={(k) => keptOnCard(k, names, card)}
+                  defaultTo={
+                    replyRecipients(replyTo.author, names, person, card) ??
+                    NO_NAMES
+                  }
+                  keptTo={(k) => keptOnCard(k, names, card) ?? k.names}
                   seen={lastRecipientsChange(card)}
                   choices={choices}
                 />

@@ -685,6 +685,43 @@ describe("BoardReader", () => {
     w.stop();
   });
 
+  it("lays a held card's history beside its thread, and keeps the one read before while its new read is on the way", async () => {
+    const b = backend();
+    const moved = {
+      id: `${ID("k")}/moved`,
+      kind: "board_change" as const,
+      change: { action: "moved", from: "todo", to: "doing" },
+      author: "orchestrator",
+      body: "Moved from todo to doing.",
+    };
+    b.nextAnswer("hylla_kanban_card", () => ({
+      card: null,
+      free_card: {
+        ...b.world.cards.get(ID("k")),
+        thread_held: true,
+        history: [moved],
+      },
+    }));
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const release = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().board?.free_cards[0].history).toEqual([moved]);
+    // The light list carries no history; the next whole read is held back,
+    // so the card is shown from the light list with the earlier read laid in.
+    b.nextAnswer("hylla_kanban_card", () => new Promise(() => {}));
+    b.write("k", "After a move");
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(w.last().board?.free_cards[0]).toMatchObject({
+      title: "After a move",
+      thread_stale: true,
+      history: [moved],
+    });
+    release();
+    w.stop();
+  });
+
   it.each([
     "whole",
     "light",

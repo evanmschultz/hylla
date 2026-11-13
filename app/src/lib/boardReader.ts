@@ -353,11 +353,12 @@ export class BoardReader {
   }
 
   /**
-   * The board from the copy, with the threads of cards held open laid in. A
-   * whole read must match its card revision to replace its fields: a new
-   * comment or answer can leave the content version unchanged. Until the
-   * matching read lands, only the earlier thread stays shown so an answer
-   * just given does not fold away under the person who gave it.
+   * The board from the copy, with the threads of cards held open laid in,
+   * each with its history beside it: the light list carries none. A whole
+   * read must match its card revision to replace its fields: a new comment or
+   * answer can leave the content version unchanged. Until the matching read
+   * lands, only the earlier thread and history stay shown so an answer just
+   * given does not fold away under the person who gave it.
    */
   private shown(copy: BoardCopy): KanbanBoard {
     const board = boardOf(copy);
@@ -378,6 +379,7 @@ export class BoardReader {
         ...c,
         questions: w.questions,
         comments: w.comments,
+        history: w.history,
         thread_held: w.thread_held,
         thread_stale: true,
       };

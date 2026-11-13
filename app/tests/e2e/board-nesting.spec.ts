@@ -145,6 +145,21 @@ async function subCardsIn(tile: Locator): Promise<Locator> {
   return (await detailsOf(tile)).locator("[data-card-data-sub-cards]");
 }
 
+/**
+ * The open card's history, its fold opened first: what the board wrote as the
+ * card changed, oldest first, apart from its thread. The fold is named by the
+ * word `HISTORY_WORD` in `KanbanCardDetail.tsx` holds.
+ */
+async function historyOf(detail: Locator): Promise<Locator> {
+  const fold = detail.getByRole("button", {
+    name: /^(Show|Hide) history, \d+ changes?$/,
+  });
+  await expect(fold).toBeVisible({ timeout: 30_000 });
+  if ((await fold.getAttribute("aria-expanded")) !== "true") await fold.click();
+  await expect(fold).toHaveAttribute("aria-expanded", "true");
+  return detail.getByTestId("kanban-history");
+}
+
 /** A card's tile on the board's columns, wherever the board is drawn. */
 function onBoard(page: Page, id: string): Locator {
   return page.locator(`[data-column-strip] [data-board-card-id="${id}"]`);
@@ -952,10 +967,12 @@ test.describe("sub-cards under stress (live devserver)", () => {
     await attach(q);
     await attach(p);
     await expect(page.getByTestId("kanban-card-actions-error")).toHaveCount(0);
-    // The thread says each turn, every parent by its title.
-    const thread = detail.getByTestId("kanban-card-body");
+    // The card's history says each turn, every parent by its title, and its
+    // thread says none: no comment was written on it.
+    const history = await historyOf(detail);
+    await expect(detail.getByTestId("kanban-thread")).toHaveCount(0);
     await expect
-      .poll(async () => (await thread.textContent()) ?? "", {
+      .poll(async () => (await history.textContent()) ?? "", {
         timeout: 30_000,
       })
       .toMatch(
@@ -1006,7 +1023,6 @@ test.describe("sub-cards under stress (live devserver)", () => {
     });
     const detail = page.getByTestId("kanban-card-detail");
     const status = page.getByTestId("kanban-answer-status");
-    const thread = detail.getByTestId("kanban-card-body");
     const attach = async (to: { id: string; title: string }) => {
       await pickCardAction(page, detail, "Put under a card…");
       const pick = page.getByTestId("kanban-card-parent-pick");
@@ -1030,9 +1046,11 @@ test.describe("sub-cards under stress (live devserver)", () => {
     await expect.poll(() => held.length, { timeout: 30_000 }).toBe(1);
     await pickCardAction(page, detail, `Take out from under “${p.title}”`);
     await expect(status).toHaveText(`Taken out from under “${p.title}”.`);
-    // The take-out's own whole read lands first, then the one from before it.
+    // The take-out's own whole read lands first, then the one from before it:
+    // the card's history says so.
+    const history = await historyOf(detail);
     await expect
-      .poll(() => thread.textContent(), { timeout: 30_000 })
+      .poll(() => history.textContent(), { timeout: 30_000 })
       .toContain(`Taken out from under “${p.title}”`);
     // The board behind the open card stays drawn. Once the board has the
     // take-out, the kid is a card of its own on it again, counted under no

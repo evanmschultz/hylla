@@ -76,6 +76,17 @@ describe("StepCard", () => {
     fireEvent.click(button);
     expect(onOpenCard).toHaveBeenCalledWith(b.cards[0].id, button);
   });
+
+  it("counts no line of the card's history as a comment", () => {
+    const b = board(["triage"]);
+    b.cards[0].comments = [{ id: "c1", author: "a", body: "x" }];
+    b.cards[0].history = [
+      { id: "h1", kind: "board_change", author: "a", body: "Moved." },
+      { id: "h2", kind: "board_change", author: "a", body: "Pinned." },
+    ];
+    render(<KanbanBoardView board={b} runId="r1" />);
+    expect(screen.getByLabelText("1 comments")).toBeTruthy();
+  });
 });
 
 describe("KanbanBoardView", () => {

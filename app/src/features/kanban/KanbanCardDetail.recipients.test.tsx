@@ -209,8 +209,8 @@ describe("the comment box's recipients", () => {
     // The card no longer goes to lead: a recipients change took lead off.
     const off = boardCard({
       to: ["planner"],
-      comments: [
-        { id: "c-builder", author: "builder", body: "Built it." },
+      comments: [{ id: "c-builder", author: "builder", body: "Built it." }],
+      history: [
         {
           id: "c-off",
           author: ME,
@@ -274,8 +274,7 @@ describe("the comment box's recipients", () => {
     // "Change who gets this card" then took orchestrator off.
     const after = boardCard({
       to: [ME, "lead"],
-      comments: [
-        ...before.comments,
+      history: [
         {
           id: "c-off",
           author: ME,
@@ -299,7 +298,7 @@ describe("the comment box's recipients", () => {
   it("keep a default the person ticks back on the To row after the card took it off (DL-694 item 2)", async () => {
     const off = boardCard({
       to: [ME, "lead"],
-      comments: [
+      history: [
         {
           id: "c-off",
           author: ME,
@@ -331,7 +330,7 @@ describe("the comment box's recipients", () => {
     panel(
       boardCard({
         to: ["planner", "lead"],
-        comments: [
+        history: [
           {
             id: "c-off",
             author: ME,
@@ -2494,7 +2493,7 @@ describe("a reply's recipients", () => {
     const c = panel(
       boardCard({
         to: [ME, "lead"],
-        comments: [
+        history: [
           {
             id: "c-off",
             author: ME,

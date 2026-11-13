@@ -23,8 +23,14 @@ async function shown(page: Page, column: string): Promise<string[]> {
     );
 }
 
-/** The lines card `id`'s thread holds for a move within its column. */
-async function movedLines(page: Page, id: string): Promise<string[]> {
+/**
+ * The lines card `id`'s history holds for a move within its column, and how
+ * many of its thread's entries are such a line (none: a move is history).
+ */
+async function movedLines(
+  page: Page,
+  id: string,
+): Promise<{ history: string[]; inThread: number }> {
   return page.evaluate(
     async ({ backend, id }) => {
       const clientModule = "/src/lib/hylla/client.ts";
@@ -32,16 +38,17 @@ async function movedLines(page: Page, id: string): Promise<string[]> {
       const client = mod.createHyllaClient({
         transport: { kind: "http", baseUrl: backend },
       });
-      type Card = {
-        id: string;
-        comments: { body: string; change?: { action: string } | null }[];
-      };
+      type Line = { body: string; change?: { action: string } | null };
+      type Card = { id: string; comments: Line[]; history?: Line[] };
       const card = ((await client.kanbanBoard()).free_cards as Card[]).find(
         (c) => c.id === id,
       );
-      return (card?.comments ?? [])
-        .filter((c) => c.change?.action === "reordered")
-        .map((c) => c.body);
+      const reordered = (lines: Line[]) =>
+        lines.filter((c) => c.change?.action === "reordered");
+      return {
+        history: reordered(card?.history ?? []).map((c) => c.body),
+        inThread: reordered(card?.comments ?? []).length,
+      };
     },
     { backend: BACKEND_URL, id },
   );
@@ -197,17 +204,21 @@ test.describe("board order follows activity", () => {
       await cardC.press("Alt+ArrowDown");
       await cardC.press("Alt+ArrowDown");
       await expect.poll(() => shown(page, home)).toEqual([b, a, c]);
-      // The run is one move, and the card's thread says it once.
+      // The run is one move, and the card's history says it once; its thread
+      // says nothing of it.
       const notice = page.getByTestId("kanban-notice");
       await expect(notice).toHaveText(
         `Moved “Activity c ${stamp}” to place 3 in ${home}.`,
       );
       await expect
         .poll(() => movedLines(page, c), { message: "one line per move" })
-        .toEqual([
-          `Moved to place 2 in ${home}.`,
-          `Moved to place 3 in ${home}.`,
-        ]);
+        .toEqual({
+          history: [
+            `Moved to place 2 in ${home}.`,
+            `Moved to place 3 in ${home}.`,
+          ],
+          inThread: 0,
+        });
 
       // A comment on c brings it back on top; b and a keep their places.
       await run(page, {
