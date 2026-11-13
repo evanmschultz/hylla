@@ -9,9 +9,15 @@
 #     touched. An unknown process state reads as "still running".
 #   - Nothing is swapped before every database is backed up and passes an integrity check.
 #   - On any failure before the swap it changes nothing and reopens the old app.
-#   - The backup never copies a secret or a dead handle: the per-launch control token and the
-#     sockets are left out.
+#   - The backup never copies a per-launch secret or a dead handle: the control token and the
+#     sockets are left out. It does copy `remote-link.json` (the key the paired phones use),
+#     because a restore without it would unpair every phone; the backup folder is readable by
+#     the person alone.
 #   - The old app and program are kept beside the backup, so the swap can be undone by hand.
+#
+# KNOWN LIMITS: other `hylla` programs (the session daemon, `hylla serve`) keep running the old
+# code through the swap. A write they make after a database's copy is not in the backup. A
+# `storage.db_path` setting that moves a database out of the data folder is not followed.
 set -uo pipefail
 
 if test "$#" -ne 3; then
@@ -41,9 +47,17 @@ app_runs() {
   printf '%s\n' "$out" | grep -Fx -- "$APP_BIN" >/dev/null
 }
 
+# Every later failure is reported through the log, so a log that cannot be written stops here.
+touch "$LOG" || { echo "cannot write the log file $LOG" >&2; exit 2; }
 test -d "$NEW_APP" || { say "ABORT: new app missing"; exit 2; }
-test -x "$NEW_CLI" || { say "ABORT: new program missing"; exit 2; }
+test -f "$NEW_CLI" && test -x "$NEW_CLI" || { say "ABORT: new program missing"; exit 2; }
 test -d "$DATA" || { say "ABORT: data folder missing"; exit 2; }
+# The four databases the app keeps (crates/hylla-config/src/data_dir.rs). All must be there: a
+# backup of fewer is not a backup.
+DBS="hylla.db settings.db audit.db work.db"
+for n in $DBS; do
+  test -f "$DATA/$n" || { say "ABORT: database missing: $n; nothing done"; exit 2; }
+done
 app_runs || { say "ABORT: the app is not running at start; nothing done"; exit 2; }
 
 say "WAITING for the app to quit"
@@ -69,11 +83,14 @@ say "APP QUIT seen after ${waited}s"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 B="$BACKUPS/stable-$STAMP"
 PREV="$BACKUPS/prev-$STAMP"
-mkdir -p "$B" || { say "ABORT: cannot make backup folder"; open -g "$APP"; exit 4; }
+mkdir -p "$B" && chmod 700 "$B" || { say "ABORT: cannot make backup folder"; open -g "$APP"; exit 4; }
 ok=1
-for f in "$DATA"/*.db; do
-  n="$(basename "$f")"
-  if sqlite3 "$f" ".backup '$B/$n'" && test "$(sqlite3 "$B/$n" 'PRAGMA integrity_check;')" = ok; then
+for n in $DBS; do
+  f="$DATA/$n"
+  # One read transaction gives one consistent copy, however much another program writes
+  # meanwhile; the step-by-step `.backup` starts again on every such write. Read-only, so the
+  # live file and its write-ahead log are left exactly as they are.
+  if sqlite3 -readonly "$f" "VACUUM INTO '$B/$n'" && test "$(sqlite3 -readonly "$B/$n" 'PRAGMA integrity_check;')" = ok; then
     say "backup ok: $n ($(stat -f %z "$B/$n") bytes)"
   else
     say "BACKUP FAILED: $n"
@@ -94,13 +111,25 @@ if test "$ok" != 1; then
 fi
 say "BACKUP DONE: $B"
 
+# The backup takes minutes. An app opened again meanwhile must not have its bundle moved.
+if app_runs; then
+  say "ABORT: the app was opened again during the backup; nothing swapped (backup kept)"
+  exit 3
+fi
 mkdir -p "$PREV" || { say "ABORT: cannot make prev folder"; open -g "$APP"; exit 5; }
+# Putting the old app back is a rename only on one volume; across volumes it is a copy that
+# can fail when the disk is full.
+if test "$(stat -f %d "$PREV")" != "$(stat -f %d /Applications)"; then
+  say "ABORT: the backup folder is on another volume than /Applications; nothing swapped"
+  open -g "$APP"
+  exit 5
+fi
 cp -p "$CLI" "$PREV/hylla" || { say "ABORT: cannot keep old program"; open -g "$APP"; exit 5; }
 mv "$APP" "$PREV/Hylla.app" || { say "ABORT: cannot move old app"; open -g "$APP"; exit 5; }
 if ! ditto "$NEW_APP" "$APP"; then
   say "SWAP FAILED copying the new app; putting the old one back"
   rm -rf "$APP"
-  mv "$PREV/Hylla.app" "$APP"
+  mv "$PREV/Hylla.app" "$APP" || say "RESTORE FAILED: the old app is in $PREV/Hylla.app; move it back by hand"
   open -g "$APP"
   exit 6
 fi
