@@ -515,7 +515,8 @@ export default function KanbanPage({
       ? opener.current
       : (onBoard ??
         (rootRef.current === null ? null : farHeading(rootRef.current, left)));
-    back?.focus({ preventScroll: true });
+    // A card someone else took off the board has no tile left to return to.
+    (back ?? columnsButtonRef.current)?.focus({ preventScroll: true });
   }, [shownId]);
 
   // Back on the board from making a card: focus where the reader was, or on
