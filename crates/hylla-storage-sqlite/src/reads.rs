@@ -133,7 +133,7 @@ pub(crate) fn structural_only_from(stored: i64) -> Result<bool, SqliteError> {
 /// assert the select list rather than pattern-match a literal.
 const NODE_ID_COLUMN: &str = "node_id";
 
-fn count_payload(counter: &AtomicU64) {
+pub(crate) fn count_payload(counter: &AtomicU64) {
     let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
         Some(value.saturating_add(1))
     });
@@ -2376,7 +2376,7 @@ fn work_receipt_read(keys: Vec<&'static str>) -> KeysetRead {
 
 /// One receipt row. A row the table's checks should have refused (a number
 /// off a committed band, no stage time, an empty text) is a corrupt row.
-fn row_to_work_receipt(row: &Row<'_>) -> Result<WorkReceiptRow, SqliteError> {
+pub(crate) fn row_to_work_receipt(row: &Row<'_>) -> Result<WorkReceiptRow, SqliteError> {
     let item: String = row.get(0)?;
     let recipient: String = row.get(1)?;
     let stage = |index: usize| -> Result<Option<String>, SqliteError> {

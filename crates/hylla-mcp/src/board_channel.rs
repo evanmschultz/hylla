@@ -995,6 +995,10 @@ pub(crate) struct Watcher {
     owed_looked: Option<tokio::time::Instant>,
     #[cfg(test)]
     read_calls: ReadCalls,
+    /// Builds the head afresh at every read, with no cached view: the
+    /// reference serve of the differential harness.
+    #[cfg(test)]
+    full_read: bool,
 }
 
 /// Hands `who` the work it is owed, under what the board declares now.
@@ -1068,6 +1072,8 @@ impl Watcher {
             owed_looked: None,
             #[cfg(test)]
             read_calls: ReadCalls::default(),
+            #[cfg(test)]
+            full_read: false,
         }
     }
 
@@ -1263,9 +1269,17 @@ impl Watcher {
                 vec![self.channel.author.as_str().to_owned()],
             ),
         };
+        #[cfg(test)]
+        let cached = if self.full_read {
+            None
+        } else {
+            self.view.as_ref()
+        };
+        #[cfg(not(test))]
+        let cached = self.view.as_ref();
         let (mut head, projection, hydration) = self
             .work
-            .recipient_head_cached_at(&names, written, self.view.as_ref())
+            .recipient_head_cached_at(&names, written, cached)
             .await?;
         #[cfg(test)]
         {
@@ -4258,6 +4272,339 @@ mod tests {
         let items: Vec<&NodeId> = events.iter().map(|e| &e.item).collect();
         assert_eq!(items, vec![&back.id], "{events:?}");
         assert!(events[0].content.contains("Title moved"), "{events:?}");
+    }
+
+    /// What one tick of [`Watcher::run`] hands over, its send left out: the
+    /// columns sample, the poll with `after_sample` at its sample boundary, the
+    /// send queue kept or replaced as `run` does, and items taken until a
+    /// replay. The time cap on one tick's sends is left out, so a tick is
+    /// deterministic.
+    async fn tick_hands<F, Fut>(
+        watcher: &mut Watcher,
+        pending: &mut Vec<ChannelEvent>,
+        after_sample: F,
+    ) -> Vec<ChannelEvent>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
+        watcher.columns_changed().await.expect("columns");
+        let before = (watcher.last, watcher.eligibility_completed);
+        let fresh = watcher.poll_after_sample(after_sample).await.expect("poll");
+        watcher.replace_pending(pending, before, fresh);
+        let mut handed = Vec::new();
+        while !pending.is_empty() {
+            let event = pending.remove(0);
+            let replay = event.replay;
+            handed.push(event);
+            if replay {
+                break;
+            }
+        }
+        handed
+    }
+
+    /// Two serves of one name on one board, driven by one script: `served`
+    /// polls as a serve does; `reference` builds its head afresh at every
+    /// read. Both must hand over the same events, in the same order, with the
+    /// same replay marks, at every tick.
+    struct Differential {
+        served: Watcher,
+        reference: Watcher,
+        served_pending: Vec<ChannelEvent>,
+        reference_pending: Vec<ChannelEvent>,
+        /// Every event handed over, by step, for the script's own checks.
+        log: Vec<(String, Vec<ChannelEvent>)>,
+    }
+
+    impl Differential {
+        fn start(work: &Arc<WorkGraph>, settings: &hylla_settings::SettingsDb) -> Self {
+            let served = Watcher::start(channel(None), Arc::clone(work), Some(settings.clone()));
+            let mut reference =
+                Watcher::start(channel(None), Arc::clone(work), Some(settings.clone()));
+            reference.full_read = true;
+            Self {
+                served,
+                reference,
+                served_pending: Vec::new(),
+                reference_pending: Vec::new(),
+                log: Vec::new(),
+            }
+        }
+
+        /// A serve restart: both serves start again, the reference still the
+        /// reference. The log is kept.
+        fn restart(&mut self, work: &Arc<WorkGraph>, settings: &hylla_settings::SettingsDb) {
+            let log = std::mem::take(&mut self.log);
+            *self = Self::start(work, settings);
+            self.log = log;
+        }
+
+        /// One tick of both serves; `after_sample` runs inside the served
+        /// one's poll, between its sample and its read. Both polls run before
+        /// either records its deliveries, so each reads the same board.
+        async fn tick_with<F, Fut>(&mut self, step: &str, after_sample: F) -> Vec<ChannelEvent>
+        where
+            F: FnOnce() -> Fut,
+            Fut: std::future::Future<Output = ()>,
+        {
+            let served = tick_hands(&mut self.served, &mut self.served_pending, after_sample).await;
+            let reference = tick_hands(&mut self.reference, &mut self.reference_pending, || {
+                std::future::ready(())
+            })
+            .await;
+            assert_eq!(
+                served, reference,
+                "step {step}: the two serves handed over different events"
+            );
+            assert_eq!(
+                self.served_pending, self.reference_pending,
+                "step {step}: the two serves keep different send queues"
+            );
+            self.served
+                .delivered_batch(&served)
+                .await
+                .expect("served delivered");
+            self.reference
+                .delivered_batch(&reference)
+                .await
+                .expect("reference delivered");
+            served
+        }
+
+        /// Ticks until neither serve hands anything over, at most `TICKS`
+        /// times. Returns what was handed over.
+        async fn settle(&mut self, step: &str) -> Vec<ChannelEvent> {
+            const TICKS: usize = 30;
+            let mut all = Vec::new();
+            for _ in 0..TICKS {
+                let handed = self.tick_with(step, || std::future::ready(())).await;
+                if handed.is_empty() && self.served_pending.is_empty() {
+                    self.log.push((step.to_owned(), all.clone()));
+                    return all;
+                }
+                all.extend(handed);
+            }
+            panic!("step {step}: still handing over after {TICKS} ticks");
+        }
+    }
+
+    /// The differential harness: a serve as it runs today and a serve forced
+    /// to build its head afresh at every read go through one script and hand
+    /// over the same events after every step. The reference stays on today's
+    /// full read when the served path changes.
+    #[tokio::test]
+    async fn a_served_poll_hands_over_what_a_full_read_does_after_every_step() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let rival = self::work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        let board = hylla_work::Board::new(&work, &settings);
+        let developer = author(hylla_work::DEVELOPER);
+        let me = "orchestrator";
+        let ids = |events: &[ChannelEvent]| -> Vec<NodeId> {
+            events.iter().map(|e| e.item.clone()).collect()
+        };
+        let mut both = Differential::start(&work, &settings);
+        assert!(both.settle("an empty board").await.is_empty());
+
+        // Cards and comments to the reader.
+        let c1 = card(&work, "c1", "developer", &[me]).await;
+        let said = comment(&work, &c1, "c1-words", "planner", &[me]).await;
+        let first = ids(&both.settle("cards and comments").await);
+        assert!(
+            first.contains(&c1.id) && first.contains(&said.id),
+            "{first:?}"
+        );
+
+        // Receipts by the reader and by another recipient.
+        let c2 = card(&work, "c2", "developer", &[me, "planner"]).await;
+        assert!(ids(&both.settle("a card to two").await).contains(&c2.id));
+        work.record_receipt(&c2.id, &author("planner"), ReceiptStage::Received)
+            .await
+            .expect("planner received");
+        both.settle("another recipient's receipt").await;
+        work.record_receipt(&c2.id, &author(me), ReceiptStage::Received)
+            .await
+            .expect("received");
+        both.settle("the reader's own receipt").await;
+
+        // A recipient added and removed.
+        let c3 = card(&work, "c3", "developer", &["planner"]).await;
+        both.settle("a card to someone else").await;
+        let c3 = board
+            .set_recipients(&c3, &developer, names(&["planner", me]))
+            .await
+            .expect("added");
+        assert!(ids(&both.settle("added").await).contains(&c3.id));
+        board
+            .set_recipients(&c3, &developer, names(&["planner"]))
+            .await
+            .expect("removed");
+        comment(&work, &c3, "c3-after", "developer", &["planner"]).await;
+        both.settle("removed").await;
+
+        // A name changed: an old name becomes an alias of the reader.
+        settings
+            .board_aliases_set(&hylla_settings::BoardAliases {
+                aliases: [("old-orch".to_owned(), me.to_owned())].into(),
+            })
+            .await
+            .expect("alias");
+        let by_old = comment(&work, &c1, "to-old", "planner", &["old-orch"]).await;
+        assert!(ids(&both.settle("an alias").await).contains(&by_old.id));
+
+        // A card into a private column and out of it.
+        // It names the reader: a card that names no one cannot leave a private column.
+        let c4 = card(&work, "c4", "developer", &[me]).await;
+        both.settle("a card for the private column").await;
+        settings
+            .board_column_set_private("done", true)
+            .await
+            .expect("private");
+        both.settle("a column made private").await;
+        board
+            .place(&c4, &developer, "done", None)
+            .await
+            .expect("into done");
+        let hidden = comment(&work, &c4, "c4-hidden", "planner", &[me]).await;
+        let inside = both.settle("into a private column").await;
+        assert!(!ids(&inside).contains(&hidden.id), "{inside:?}");
+        let c4 = work.node(&c4.id).await.expect("read");
+        board
+            .place(&c4, &developer, "todo", None)
+            .await
+            .expect("out of done");
+        assert!(
+            ids(&both.settle("out of a private column").await).contains(&hidden.id),
+            "what waited arrives"
+        );
+
+        // Archive and restore.
+        let c5 = card(&work, "c5", "developer", &[]).await;
+        both.settle("a card to archive").await;
+        let c5 = work
+            .archive_card(&c5, developer.clone())
+            .await
+            .expect("archive");
+        let shelved = comment(&work, &c5, "c5-shelved", "planner", &[me]).await;
+        both.settle("archived").await;
+        let c5 = work
+            .unarchive_card(&c5, developer.clone())
+            .await
+            .expect("restore");
+        both.settle("restored").await;
+
+        // A question and its answer with Waiting declared.
+        let mut delivery = hylla_settings::shipped_board_delivery().expect("shipped");
+        if !delivery
+            .skip_states
+            .contains(&hylla_settings::BoardDeliveryState::Waiting)
+        {
+            delivery
+                .skip_states
+                .push(hylla_settings::BoardDeliveryState::Waiting);
+        }
+        settings
+            .board_delivery_set(&delivery)
+            .await
+            .expect("waiting declared");
+        both.settle("waiting declared").await;
+        let c6 = card(&work, "c6", "developer", &[]).await;
+        let question = ask(&work, &c6, "c6-q", "planner", "Ready?").await;
+        let held = comment(&work, &c6, "c6-held", "planner", &[me]).await;
+        let waiting = both.settle("a waiting card").await;
+        assert!(!ids(&waiting).contains(&held.id), "{waiting:?}");
+        work.answer(&question, developer.clone(), "Yes.")
+            .await
+            .expect("answer");
+        assert!(
+            ids(&both.settle("the answer").await).contains(&held.id),
+            "the answer releases what waited"
+        );
+
+        // A revealed move: a decision moves a card out of a column made private.
+        // The decision's column, `done`, is opened first, or it would hide the card.
+        settings
+            .board_column_set_private("done", false)
+            .await
+            .expect("done opened");
+        both.settle("done opened").await;
+        let c7 = card(&work, "c7", "developer", &[]).await;
+        let revealed = comment(&work, &c7, "c7-words", "planner", &[me]).await;
+        decided_ahead(&work, &settings, &c7).await;
+        settings
+            .board_column_set_private("todo", true)
+            .await
+            .expect("private");
+        both.settle("a revealed move").await;
+        settings
+            .board_column_set_private("todo", false)
+            .await
+            .expect("open again");
+        both.settle("open again").await;
+        assert!(
+            both.log
+                .iter()
+                .any(|(_, events)| ids(events).contains(&revealed.id)),
+            "the revealed item arrives"
+        );
+
+        // A purge.
+        work.archive_card(&c5, developer.clone())
+            .await
+            .expect("archive again");
+        both.settle("archived again").await;
+        let plan = work
+            .plan_archive_purge(
+                // A policy must keep someone's cards: no one who wrote on this board.
+                &hylla_work::ArchivePurgePolicy::new(vec!["keeper".into()], Vec::new())
+                    .expect("policy")
+                    .with_declaration(hylla_settings::shipped_archive_purge().expect("declared")),
+            )
+            .await
+            .expect("plan");
+        work.execute_archive_purge(&plan).await.expect("purge");
+        // The purge hands over nothing of its own: the item written while the
+        // card was archived went once, before the purge, at the latest on restore.
+        let purged = both.settle("a purge").await;
+        assert!(!ids(&purged).contains(&shelved.id), "{purged:?}");
+        assert!(
+            both.log
+                .iter()
+                .any(|(_, events)| ids(events).contains(&shelved.id)),
+            "the item written on the archived card went by its restore"
+        );
+
+        // A commit between the sample and the read.
+        let between = std::cell::OnceCell::new();
+        let step = "a commit between sample and read";
+        let handed = both
+            .tick_with(step, || async {
+                let on = comment(&rival, &c1, "between", "planner", &[me]).await;
+                between.set(on.id).expect("one commit");
+            })
+            .await;
+        both.log.push((step.to_owned(), handed));
+        let between = between.get().expect("the hook ran").clone();
+        both.settle("after the commit").await;
+        assert!(
+            both.log
+                .iter()
+                .any(|(_, events)| ids(events).contains(&between)),
+            "the commit is handed over"
+        );
+
+        // A serve restart replays what was delivered and not received.
+        both.restart(&work, &settings);
+        let replayed = both.settle("a restart").await;
+        assert!(!replayed.is_empty(), "something is replayed");
+        assert!(replayed.iter().all(|e| e.replay), "{replayed:?}");
+        assert!(
+            !ids(&replayed).contains(&c2.id),
+            "a received item is not replayed"
+        );
+        assert!(both.settle("quiet").await.is_empty());
     }
 
     /// A re-parent line names a parent as a reader may see it now, and a decision ahead
