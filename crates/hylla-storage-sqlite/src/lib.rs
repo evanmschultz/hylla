@@ -1433,6 +1433,9 @@ pub struct SqliteStorage {
     reader_payload_rows: Arc<AtomicU64>,
     cas_commits: Arc<AtomicU64>,
     work_projection_schema: Arc<AtomicBool>,
+    /// Whether the board read indexes exist, so a board read may name them.
+    /// Both formats hold them once the work schema step has run.
+    work_board_read_indexes: Arc<AtomicBool>,
     /// Which file the opener says this is. It decides which stamps the schema
     /// open accepts; only the board file may be Compact.
     role: StoreRole,
@@ -1502,6 +1505,7 @@ impl SqliteStorage {
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
+            work_board_read_indexes: Arc::new(AtomicBool::new(false)),
             role,
             board_format: Arc::new(std::sync::atomic::AtomicU8::new(schema::FORMAT_UNREAD)),
             embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
