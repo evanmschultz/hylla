@@ -1,5 +1,7 @@
-//! A keyword search, or one with no query, read from what its answer names
-//! alone, so its cost follows its hits and its page, not the board.
+//! A board search read from what its answer names alone, so its cost follows
+//! its hits and its page, not the board. A search by meaning walks every
+//! card's thread by its edges as well ([`vector`]), and pays for the exact
+//! vector scan, which reads every vector in the board's scope.
 //!
 //! Where every card sits decides every filter and every count
 //! ([`hylla_storage::Storage::work_card_places`]): one statement over the
@@ -25,15 +27,18 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use futures::TryStreamExt;
 use hylla_model::{Edge, Node, NodeId, NodeQuery, SearchHit, Snapshot, SnapshotPredicate};
 use hylla_settings::SettingsDb;
-use hylla_storage::StorageError;
+use hylla_storage::{EmbeddingWrite, StorageError};
 
 use super::{
-    Asked, Board, BoardSearch, BoardSearchPage, BoardSearchReport, Card, CardKind, CardState,
-    KEYWORD_ONE_PAGE_ROWS, MatchField, MatchReason, Piece, best_first, hit, kept_by, matches,
-    page_end, page_of, text_piece,
+    Asked, Board, BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, Card, CardKind,
+    CardState, KEYWORD_ONE_PAGE_ROWS, MatchField, MatchReason, Piece, best_first, fuse, hit,
+    kept_by, matches, page_end, page_of, text_piece,
 };
+use crate::embed::BoardVectors;
 use crate::settings_request::DecisionsAhead;
 use crate::{WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
+
+mod vector;
 
 /// One page of cards, each with its score and reasons, out of how many
 /// matched, and where the page ends.
@@ -112,15 +117,17 @@ struct Narrow<'a> {
 }
 
 impl WorkGraph {
-    /// A search with no query, or a keyword query `text`, answered exactly as
-    /// the whole board read answers it, from the rows it names alone.
+    /// A search with no query, or with `query`, answered exactly as the whole
+    /// board read answers it, from the rows it names alone; a search by meaning
+    /// also returns the vectors it made, for the caller to save.
     pub(super) async fn stage_narrow(
         &self,
         req: &BoardSearch,
-        text: Option<&str>,
+        query: Option<&BoardQuery>,
+        vectors: Option<&BoardVectors>,
         settings: Option<&SettingsDb>,
         after: Option<(i64, usize)>,
-    ) -> Result<BoardSearchPage, WorkError> {
+    ) -> Result<(BoardSearchPage, Vec<EmbeddingWrite>), WorkError> {
         // The latest write is the pin of every read below, and the mark a
         // cursor carries, so a board changed since refuses it.
         let at = self.high_water().await?;
@@ -165,10 +172,11 @@ impl WorkGraph {
         };
         self.read_cards(&mut narrow, &ahead, waiting.as_ref(), &mut report)
             .await?;
+        let mut writes = Vec::new();
         // A page of a keyword search is read from the index where the file
-        // lists its words; a search for every match reads each hit's row.
-        let listed = match (text, req.limit) {
-            (Some(text), Some(_)) => {
+        // lists its words; any other search reads each hit's row.
+        let listed = match (query, req.limit) {
+            (Some(BoardQuery::Keyword(text)), Some(_)) => {
                 self.listed_keyword_page(&mut narrow, text, offset, &mut report)
                     .await?
             }
@@ -177,9 +185,23 @@ impl WorkGraph {
         let (page, total, end) = match listed {
             Some(paged) => paged,
             None => {
-                let ranked = match text {
-                    None => None,
-                    Some(text) => Some(self.narrow_keyword(&mut narrow, text, &mut report).await?),
+                let ranked = match (query, vectors) {
+                    (None, _) => None,
+                    (Some(BoardQuery::Keyword(text)), _) => {
+                        Some(self.narrow_keyword(&mut narrow, text, &mut report).await?)
+                    }
+                    (Some(BoardQuery::Vector(text)), Some(vectors)) => Some(
+                        self.narrow_vector(&mut narrow, vectors, text, &mut report, &mut writes)
+                            .await?,
+                    ),
+                    (Some(BoardQuery::Mixed { text, weights }), Some(vectors)) => {
+                        let keyword = self.narrow_keyword(&mut narrow, text, &mut report).await?;
+                        let vector = self
+                            .narrow_vector(&mut narrow, vectors, text, &mut report, &mut writes)
+                            .await?;
+                        Some(fuse(&narrow.board, keyword, vector, weights)?)
+                    }
+                    (Some(_), None) => return Err(WorkError::VectorSearchUnavailable),
                 };
                 let matched = matches(&narrow.board, ranked, &mut report);
                 let total = matched.len();
@@ -200,7 +222,7 @@ impl WorkGraph {
             .into_iter()
             .map(|(idx, score, reasons)| hit(&narrow.board.cards[idx], score, reasons))
             .collect();
-        Ok(page_of(at, cards, total, end, report))
+        Ok((page_of(at, cards, total, end, report), writes))
     }
 
     /// Every card at the pin from where it sits, in id order, with every
