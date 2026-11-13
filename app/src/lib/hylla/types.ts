@@ -940,8 +940,11 @@ export interface KanbanCard {
   /**
    * The card's history: each line the board wrote for a move, pin, style,
    * archive, restore, edit, re-parent or recipients change, oldest first, of
-   * kind `board_change`. Absent when empty, from a desktop that sends none,
-   * and on a card read without its thread.
+   * kind `board_change`. Absent when empty or from a desktop that sends none.
+   * On a card read without its thread it holds only each line that adds a
+   * recipient (`change.action` `recipients`, `change.added` non-empty), its
+   * `body` empty, so the board can show a card that now goes to someone as
+   * new to them.
    */
   history?: KanbanEntry[];
   /** Every question on the card, answered or open, in the order they were added. */

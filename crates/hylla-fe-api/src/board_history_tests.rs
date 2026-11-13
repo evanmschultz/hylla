@@ -20,9 +20,10 @@ use super::{
 use crate::board_control::{
     kanban_card_edit, kanban_card_pin, kanban_card_reparent, kanban_card_style,
 };
+use crate::board_sync::{kanban_board_since, withhold_run};
 use crate::dto::{
-    CardEditRequest, CardPinRequest, CardReparentRequest, CardStyleRequest, KanbanEntry,
-    KanbanFreeCard, LinkRequest, LinkRequestTarget,
+    CardEditRequest, CardPinRequest, CardReparentRequest, CardStyleRequest,
+    KanbanBoardSinceRequest, KanbanEntry, KanbanFreeCard, LinkRequest, LinkRequestTarget,
 };
 
 const COLUMNS: [&str; 2] = ["ready", "running"];
@@ -559,6 +560,210 @@ async fn every_other_change_to_a_card_is_its_history_not_its_thread() {
                 Some("teal")
             ),
             "{format}: control, every change landed"
+        );
+    }
+}
+
+/// The person's change of who the card goes to, as the app sends it.
+async fn send_to(work: &WorkGraph, settings: &SettingsDb, card_id: &str, to: &[&str]) {
+    let request = CardEditRequest {
+        card_id: card_id.to_owned(),
+        card_version: version(work, card_id).await,
+        title: None,
+        body: None,
+        links: None,
+        to: Some(to.iter().map(|&n| n.to_owned()).collect()),
+        editors: None,
+    };
+    kanban_card_edit(work, settings, &limits(), request, person())
+        .await
+        .expect("recipients change");
+}
+
+/// The card as the board's light list carries it.
+async fn listed(work: &WorkGraph, settings: &SettingsDb, card_id: &str) -> KanbanFreeCard {
+    kanban_board_since(work, settings, None, &KanbanBoardSinceRequest::default())
+        .await
+        .expect("light list")
+        .free_cards
+        .into_iter()
+        .find(|c| c.id == card_id)
+        .expect("the card on the light list")
+}
+
+/// The one line the light list keeps for a card `builder` was added to: the
+/// add, its text withheld, its author, and who was added in its change.
+fn assert_only_the_add(card: &KanbanFreeCard, at: BoardFormat) {
+    assert_eq!(
+        card.history
+            .iter()
+            .map(|e| (
+                e.kind.as_str(),
+                e.author.as_str(),
+                e.body.as_str(),
+                e.change.clone()
+            ))
+            .collect::<Vec<_>>(),
+        [(
+            "board_change",
+            "evan",
+            "",
+            Some(serde_json::json!({ "action": "recipients", "added": ["builder"] }))
+        )],
+        "{at}: the light list keeps only the recipients add, text withheld"
+    );
+}
+
+/// A card someone is added to keeps that one line on the board's light list,
+/// its text withheld and who was added readable, so the board can show the
+/// card as new to them; its comments stay as they were. Catches a light list
+/// that drops every history line again, one that keeps the line's text, and
+/// one that lets the line into the thread.
+#[tokio::test]
+async fn the_light_list_keeps_the_line_that_adds_a_recipient() {
+    for format in BOARD_FORMATS {
+        let dir = tempfile::tempdir().expect("dir");
+        let (work, settings) = board(&dir, format).await;
+        let card_id = remarked_card(&work).await;
+        let before = listed(&work, &settings, &card_id).await;
+        assert!(
+            before.history.is_empty(),
+            "{format}: control, no history yet"
+        );
+        send_to(&work, &settings, &card_id, &["builder"]).await;
+        let card = listed(&work, &settings, &card_id).await;
+        assert!(!card.thread_held, "{format}: control, the light list");
+        assert_only_the_add(&card, format);
+        assert_eq!(
+            card.comments, before.comments,
+            "{format}: the comments are unchanged"
+        );
+        let wire = serde_json::to_value(&card).expect("json");
+        assert_eq!(
+            wire["history"][0]["change"]["added"],
+            serde_json::json!(["builder"]),
+            "{format}: who was added rides the wire: {wire}"
+        );
+    }
+}
+
+/// After a move, an edit, a pin, an archive and restore, a re-parent, a
+/// colour and a recipients removal, the light list still holds only the add,
+/// while the card read whole holds every line with its words. Catches a light
+/// list that keeps every history line, one that keeps a removal because it is
+/// a recipients line, and a withholding that leaks into the whole read.
+#[tokio::test]
+async fn the_light_list_keeps_no_other_history_line() {
+    for format in BOARD_FORMATS {
+        let dir = tempfile::tempdir().expect("dir");
+        let (work, settings) = board(&dir, format).await;
+        let parent = remarked_card(&work).await;
+        let card_id = remarked_card_by(&work, person(), "own", "Own card").await;
+        send_to(&work, &settings, &card_id, &["builder"]).await;
+        moved_pinned_archived_restored(&work, &settings, &card_id).await;
+        edit_as_the_person(&work, &settings, &card_id, Some("Mine"), None, None).await;
+        OtherChange::Reparent
+            .make(&work, &settings, &card_id, &parent)
+            .await;
+        OtherChange::Style
+            .make(&work, &settings, &card_id, &parent)
+            .await;
+        send_to(&work, &settings, &card_id, &[]).await;
+
+        assert_only_the_add(&listed(&work, &settings, &card_id).await, format);
+        let whole = kanban_card(&work, &card_id)
+            .await
+            .expect("card read")
+            .free_card
+            .expect("a free card");
+        assert_eq!(
+            actions(&whole.history),
+            [
+                ("board_change", "recipients"),
+                ("board_change", "moved"),
+                ("board_change", "pinned"),
+                ("board_change", "archived"),
+                ("board_change", "restored"),
+                ("board_change", "edited"),
+                ("board_change", "reparented"),
+                ("board_change", "styled"),
+                ("board_change", "recipients"),
+            ],
+            "{format}: the card read whole holds every line"
+        );
+        assert!(
+            whole.history.iter().all(|e| !e.body.is_empty()),
+            "{format}: each with its words: {:?}",
+            whole.history
+        );
+        assert_eq!(
+            whole.history[8].change,
+            Some(serde_json::json!({ "action": "recipients", "removed": ["builder"] })),
+            "{format}: control, the last line only removes"
+        );
+    }
+}
+
+/// A run's card lists by the same rule as a free card. No API changes a run
+/// card's recipients (a run's step card sits in no board column), so the
+/// test gives a listed run card the history a free card holds whole. Catches
+/// a `withhold_run` that drops every line or keeps them all.
+#[tokio::test]
+async fn a_run_card_lists_its_history_by_the_same_rule() {
+    for format in BOARD_FORMATS {
+        let dir = tempfile::tempdir().expect("dir");
+        let (work, settings) = board(&dir, format).await;
+        let card_id = remarked_card(&work).await;
+        send_to(&work, &settings, &card_id, &["builder"]).await;
+        moved_pinned_archived_restored(&work, &settings, &card_id).await;
+        let run = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Run,
+                    key: "run".into(),
+                    author: orch(),
+                    body: "wf".into(),
+                    to: Vec::new(),
+                },
+                &[],
+            )
+            .await
+            .expect("run");
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Card,
+                key: "run:step%3A0".into(),
+                author: orch(),
+                body: "ready".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::StepOf, run.id.clone())],
+        )
+        .await
+        .expect("step");
+        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let whole = board
+            .free_cards
+            .iter()
+            .find(|c| c.id == card_id)
+            .expect("the free card")
+            .history
+            .clone();
+        assert_eq!(whole.len(), 5, "{format}: control, the whole history");
+        let mut run_card = board.cards.into_iter().next().expect("a run card");
+        run_card.history = whole;
+        withhold_run(&mut run_card);
+        assert_eq!(
+            run_card
+                .history
+                .iter()
+                .map(|e| (e.body.as_str(), e.change.clone()))
+                .collect::<Vec<_>>(),
+            [(
+                "",
+                Some(serde_json::json!({ "action": "recipients", "added": ["builder"] }))
+            )],
+            "{format}: only the add, text withheld"
         );
     }
 }

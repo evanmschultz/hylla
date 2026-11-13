@@ -16,7 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hylla_model::{NodeId, Snapshot};
 use hylla_settings::SettingsDb;
-use hylla_work::{Author, Sight, WorkGraph, WorkNodeKind};
+use hylla_work::{Author, BoardChange, Sight, WorkGraph, WorkNodeKind};
+use serde::Deserialize as _;
 
 use crate::dto::{
     BoardSyncDecl, KanbanArchivedPage, KanbanBoardChanges, KanbanBoardHeld, KanbanBoardLooks,
@@ -76,14 +77,35 @@ fn withhold_questions(questions: &mut [KanbanQuestion]) {
     }
 }
 
+/// Whether a history line adds at least one name to the card's recipients,
+/// read from its typed change, never from its words.
+fn adds_a_recipient(entry: &KanbanEntry) -> bool {
+    entry
+        .change
+        .as_ref()
+        .and_then(|change| BoardChange::deserialize(change).ok())
+        .is_some_and(
+            |change| matches!(change, BoardChange::Recipients { added, .. } if !added.is_empty()),
+        )
+}
+
+/// The history a listed card keeps: only each line that adds someone as a
+/// recipient, its text withheld as a thread entry's is. Such a line can be
+/// the only trace that a card now goes to someone, and the board must show
+/// that card as new to them; no count or mark reads any other history line,
+/// and the card read whole carries them all.
+fn withhold_history(history: &mut Vec<KanbanEntry>) {
+    history.retain(adds_a_recipient);
+    withhold_entries(history);
+}
+
 /// A card as the board lists it: its thread's texts left out, and its history
-/// left out whole, since no count, writer or mark reads it and the card read
-/// whole carries it.
+/// cut to what [`withhold_history`] keeps.
 pub(crate) fn withhold_free(card: &mut KanbanFreeCard) {
     withhold_entries(&mut card.comments);
     withhold_entries(&mut card.outcomes);
     withhold_questions(&mut card.questions);
-    card.history = Vec::new();
+    withhold_history(&mut card.history);
     card.thread_held = false;
 }
 
@@ -92,7 +114,7 @@ pub(crate) fn withhold_run(card: &mut KanbanCard) {
     withhold_entries(&mut card.comments);
     withhold_entries(&mut card.outcomes);
     withhold_questions(&mut card.questions);
-    card.history = Vec::new();
+    withhold_history(&mut card.history);
     card.thread_held = false;
 }
 
