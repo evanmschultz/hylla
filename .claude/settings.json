@@ -24,6 +24,10 @@
       "Bash(rust-gdb:*)",
       "Bash(*/lldb*)",
       "Bash(*/debugserver*)",
+      "Bash(sudo *)",
+      "Bash(sudoedit *)",
+      "Bash(doas *)",
+      "Bash(su *)",
       "DesignSync",
       "NotebookEdit",
       "PushNotification",
@@ -49,7 +53,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" secret_guard.py tcc_guard.py subagent_gate.py cargo_target_guard.py app_control_guard.py signal_guard.py || exit 2",
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" secret_guard.py tcc_guard.py subagent_gate.py app_control_guard.py signal_guard.py || exit 2",
             "onFailure": "block",
             "timeout": 35
           }

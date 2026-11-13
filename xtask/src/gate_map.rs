@@ -2602,7 +2602,7 @@ mod tests {
     fn contributor_configuration_runs_lint_and_native_gate_tests() {
         let pkgs = real();
         for f in [
-            ".claude/hooks/cargo_target_guard.py",
+            ".claude/hooks/tcc_guard.py",
             ".claude/settings.json",
             ".githooks/pre-commit",
         ] {
@@ -3964,7 +3964,7 @@ GATE_FAILURES=''
             "crates/hylla-model/src/lib.rs",
             "app/src/App.tsx",
             "app/tests/e2e/graph.spec.ts",
-            ".claude/hooks/cargo_target_guard.py",
+            ".claude/hooks/tcc_guard.py",
         ] {
             assert_eq!(sel(&[f]), "false", "{f}");
         }
@@ -4008,7 +4008,7 @@ GATE_FAILURES=''
         assert_eq!(sel("app/src/App.tsx"), "true");
         assert_eq!(sel("crates/hylla-storage/src/lib.rs"), "true");
         assert_eq!(sel("docs/notes.md"), "false");
-        assert_eq!(sel(".claude/hooks/cargo_target_guard.py"), "false");
+        assert_eq!(sel(".claude/hooks/tcc_guard.py"), "false");
         assert_eq!(hosted_job(Tier::E2e), Some("e2e"));
     }
 

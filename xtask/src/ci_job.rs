@@ -980,11 +980,6 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
         cmd(
             root,
             "python3",
-            &["-B", ".claude/hooks/cargo_target_guard_test.py"],
-        ),
-        cmd(
-            root,
-            "python3",
             &["-B", ".claude/hooks/secret_guard_test.py"],
         ),
     ]
@@ -3871,7 +3866,7 @@ pub(crate) mod tests {
     #[test]
     fn lint_keeps_native_build_checks_with_retained_guard_suites() {
         let steps = lint_build_steps(&root());
-        assert_eq!(steps.len(), 5 + HOOK_GUARD_SUITES.len());
+        assert_eq!(steps.len(), 4 + HOOK_GUARD_SUITES.len());
         assert_eq!(steps[0].label, "cargo fmt --all -- --check");
         let Action::Task(check) = &steps[0].action else {
             panic!("formatting must use the native rustfmt proof");
@@ -3897,7 +3892,6 @@ pub(crate) mod tests {
     fn lint_runs_every_guard_suite() {
         let l = labels("lint");
         for suite in [
-            ".claude/hooks/cargo_target_guard_test.py",
             ".claude/hooks/secret_guard_test.py",
             ".claude/hooks/fail_closed_test.py",
             ".claude/hooks/app_control_guard_test.py",

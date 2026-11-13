@@ -20,22 +20,19 @@ cargo xtask ci      # the local aggregate gate. Its steps and their order are `c
                     #   cargo-llvm-cov is absent (`coverage()` in xtask/src/main.rs).
                     #   This is the before-a-release run: the §2.1 push recipe never runs
                     #   coverage (DL-591). Scheduled coverage is owed, not running.
-# EVERY cargo build lands under the declared scratch root. `.claude/hooks/cargo_target_guard.py`
-# REFUSES a Bash call that INVOKES cargo or a `cargo-<sub>` binary unless a target-dir override
-# (CARGO_TARGET_DIR, `--target-dir`, `--config build.target-dir`) or the cargo config cargo reads
-# puts it inside the root, and every other artefact dir it names lands there too; the refusal names
-# the root. A command that only MENTIONS cargo (`rg cargo`, a commit message) passes. Assigning
-# CARGO_HOME, unsetting the target var, and `env -i` are refused. Known-open spellings are listed in
-# the hook's docstring. WHY: a target dir outside the root fills a disk no cleanup is aimed at.
+# EVERY cargo build lands in its checkout's own build folder under the declared scratch root, with
+# no prefix. `.cargo/config.toml` includes the checkout's untracked `.hylla/cargo-build.toml`
+# (`[build] target-dir = "<folder>"`), which the worktrunk pre-start hook (`.config/wt.toml`) writes
+# from `hylla-build claim`. A checkout without that file builds in `target/`: check with
+# `cargo metadata --no-deps --format-version 1` (`target_directory`). CARGO_TARGET_DIR and
+# `--target-dir` still win over the file; the recipe below sets its own dirs that way.
+# WHY: a target dir outside the root fills a disk no cleanup is aimed at.
 # The root is CASCADE_SCRATCH_ROOT: an absolute dir holding a `.hylla-scratch-root` marker that
 # names the dir's real path (`xtask/src/scratch.rs`).
-export CARGO_TARGET_DIR="$CASCADE_SCRATCH_ROOT/hylla-gate-lane-<lane>"
 cargo check --locked -q          # quick sanity
 cargo nextest run -p <crate>     # focused tests
 ```
-`cargo fmt`, `cargo-fmt`, `cargo --version`, `--help`, `--list` and `cargo locate-project` need no
-target dir — they write no artefacts, and the guard lets them through. Machine-specific paths live in `.hylla/MACHINE.md`
-(untracked), never here.
+Machine-specific paths live in `.hylla/MACHINE.md` (untracked), never here.
 
 ## Remaining hooks and local tooling
 
@@ -417,8 +414,8 @@ trap '[ "$GATE_DONE" = 1 ] || { echo "GATE_RESULT: FAIL (the recipe ended before
 gate_fail() { printf 'GATE_RESULT: FAIL (%s)\n' "$1"; exit 1; }
 # Parallelism is each tool's own default: the recipe sets no thread or job count.
 export PATH="$HOME/.cargo/bin:$PATH"
-# The declared scratch root (DL-350 item 1), by the rule `xtask/src/scratch.rs` and the cargo
-# target guard apply: an absolute, existing dir other than `/`, holding a regular file (not a
+# The declared scratch root (DL-350 item 1), by the rule `xtask/src/scratch.rs` applies: an
+# absolute, existing dir other than `/`, holding a regular file (not a
 # link) `.hylla-scratch-root` that names the dir's real path. A moved or copied marker marks
 # nothing, so a build never lands on a disk no one declared.
 GATE_ROOT="${CASCADE_SCRATCH_ROOT:-}"

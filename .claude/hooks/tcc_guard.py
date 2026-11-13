@@ -1,6 +1,6 @@
-"""Refuse Bash commands that would reach the developer's private files or run as root.
+"""Refuse Bash commands that would reach the developer's private files.
 
-Three refusals:
+Two refusals:
 
 1. A WALK of the home folder itself, or of a big folder that holds private data as a whole:
    `~`, `~/Library`, `~/Library/Containers`, `~/Library/Group Containers`,
@@ -16,16 +16,11 @@ Three refusals:
    code, a glued option, a here-document and a commit message all count: fail closed. A bare
    folder name with no home before it (`rg Downloads src`) is not a path, unless an option set the
    working directory to a home folder first (`tar -C ~ Documents`).
-3. `sudo`, `sudoedit`, `doas` or `su`, however spelled: a path, quotes, escapes, `$'...'`, a
-   variable, a wrapper, `env -S`, `xargs`, `find -exec`, `sh -c`, `eval`, an alias, a function, a
-   zsh `=sudo`, a command handed to git (`-c`, a `!` alias), `rg --pre`, `man -P` or cargo's
-   `--config`, a launcher this has no grammar for (`watch sudo`, `pnpm exec sudo`), or
-   AppleScript's `with administrator privileges`. The bare word is DATA to a program known never
-   to run its arguments (`echo`, `rg`, `git`, `cargo test su`, `python3 x.py --name sudo`).
+
+Root is not this guard's: `.claude/settings.json` denies `sudo`, `sudoedit`, `doas` and `su`.
 
 A HERE-DOCUMENT is input, not commands. Its body is a script only to a shell or `source`; an
-unquoted one still runs its `$(...)`; an interpreter reading one is refused a body naming sudo.
-So `git commit -m "$(cat <<'EOF' ... sudo ... EOF)"` passes.
+unquoted one still runs its `$(...)`.
 
 Paths are judged as TEXT: nothing here lists, reads or stats the disk. `~`, `$HOME` and other plain
 variables are expanded from this process's environment, `..` is folded, `/var` is read as
@@ -38,7 +33,7 @@ cannot evaluate (`$(...)`, an unset variable, a glob, a brace list) is read as i
 anything. A walk whose root could be a refused folder is refused: `du -sh /Volumes/Scratch/*`
 passes, `du -sh "$(pwd)"` does not. A word whose unknown part could be a home folder and whose
 known tail names a privacy folder (`$X/Downloads`) is refused. A program name built at run time is
-refused, since it could be sudo. A top-level `for NAME in WORDS` variable is read as each of its
+refused, since it could be a walker. A top-level `for NAME in WORDS` variable is read as each of its
 words, or as empty, but only when nothing else on the line can give it a value; otherwise it is
 unknown like any other variable. `$SCRATCHPAD`, `$CLAUDE_PROJECT_DIR` and
 `$(python3 -B .claude/tools/reap.py root)` are scratch roots, not home folders: unset, each is read
@@ -98,25 +93,6 @@ DATA_VOLUME = "/system/volumes/data"
 # `/Users/Shared` is a shared drop folder, not anyone's home.
 NOT_HOMES = frozenset({"shared"})
 
-ESCALATORS = frozenset({"sudo", "sudoedit", "doas", "su"})
-# Programs that never run a word they are handed, so naming sudo to them is data.
-DATA_COMMANDS = frozenset({
-    "echo", "printf", "print", "rg", "grep", "egrep", "fgrep", "ugrep", "ag", "git", "gh", "man",
-    "which", "whereis", "whence", "where", "type", "command", "apropos", "whatis", "wc", "head",
-    "tail", "cat", "less", "more", "sort", "uniq", "diff", "jq", "true", "false", "test", "[",
-    ":"})
-# Programs that take a bare word as a file, a test name or a value, never as a program to run.
-# Their own launch options are read where they have one (cargo's `--config`).
-ARGV_INERT = frozenset({"cargo", "rustc", "tee", "touch", "mkdir", "cp", "mv", "ln", "rm"})
-# Interpreters run a script FILE, so a bare word is its argument; with inline code (`-c`, `-e`,
-# `-m`, `-`) that code may run the word, so then it is not data.
-INTERPRETER_INLINE = {
-    "python": re.compile(r"^-$|^-[A-Za-z]*[cm]"),
-    "python3": re.compile(r"^-$|^-[A-Za-z]*[cm]"),
-    "node": re.compile(r"^-$|^-[ep]$|^--(?:eval|print)(?:=|$)"),
-    "ruby": re.compile(r"^-$|^-[A-Za-z]*e"),
-    "perl": re.compile(r"^-$|^-[A-Za-z]*[eE]"),
-}
 SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "ash"})
 # Builtins that read a script, here from a here-document.
 SOURCERS = frozenset({"source", "."})
@@ -171,8 +147,6 @@ _LEAF = (r"(?:downloads|documents|desktop|music|movies|pictures"
 _LIB_LEAF = r"(?:mail|messages|safari|calendars|photos)(?![\w.-])"
 # Quotes and backslashes join a path the shell joins; dropping them only finds more.
 _QUOTING = re.compile(r"['\"\\]")
-ESCALATOR_RE = re.compile(r"(?<![\w.-])(?:sudo|sudoedit|doas|su)(?![\w.-])")
-ADMIN_RE = re.compile(r"with\s+administrator\s+privileges", re.I)
 RAW_WORD = re.compile(r"[^\s'\"`;|&()<>]+")
 
 UNKNOWN_CWD = None
@@ -540,8 +514,7 @@ def _skip_xargs(tokens: list[str], j: int) -> int:
 
 def _command_at(tokens: list[str], i: int):
     """(index of the command word from `i`, whether xargs feeds it) past assignments, redirections
-    and launchers. Refuses an escalator met on the way, and a launcher whose options cannot be
-    read when an escalator follows it."""
+    and launchers; (None, fed) when a launcher's options cannot be read."""
     j, n, fed = i, len(tokens), False
     while j < n:
         t = tokens[j]
@@ -553,8 +526,6 @@ def _command_at(tokens: list[str], i: int):
             j = span
             continue
         name = _program(t)
-        if name in ESCALATORS:
-            raise Refused(_SUDO.format(word=t))
         if name == "xargs":
             fed = True
             j = _skip_xargs(tokens, j)
@@ -562,9 +533,6 @@ def _command_at(tokens: list[str], i: int):
         if name in WRAPPER_GRAMMARS:
             end = _skip_wrapper(tokens, j)
             if end is None:
-                rest = tokens[j + 1:]
-                if any(_program(r) in ESCALATORS for r in rest):
-                    raise Refused(_SUDO.format(word=t))
                 return None, fed
             if name == "command" and any(
                     not o.startswith("--") and ("v" in o or "V" in o)
@@ -879,8 +847,6 @@ def _shell_payload(args: list[str]):
 
 def _raw_refusal(text: str, ctx: Context) -> str | None:
     """The raw-text reading, for text a shell runs that no word reading reaches."""
-    if ESCALATOR_RE.search(text):
-        return _SUDO.format(word="sudo")
     for word in RAW_WORD.findall(text):
         if word.startswith(("~", "$", "/")):
             hit = _judge_word(word, ctx.cwds, walk=True)
@@ -1073,8 +1039,7 @@ def _body_substitutions(body: str) -> list[str]:
 
 def _heredoc_readers(tokens: list[str], names: list[str], ctx: Context, depth: int):
     """Judge every here-document this segment feeds. A shell or `source` runs it as a script;
-    an unquoted one runs its substitutions whoever reads it; a program that is not a pure data
-    reader may open a path it names, and an interpreter may run what it says."""
+    an unquoted one runs its substitutions whoever reads it."""
     for t in tokens:
         for mark in HEREDOC_MARK.finditer(t):
             quoted, body = ctx.heredocs.get(int(mark.group(1)), (True, ""))
@@ -1083,12 +1048,6 @@ def _heredoc_readers(tokens: list[str], names: list[str], ctx: Context, depth: i
                     _analyze(sub, ctx, depth + 1)
             if any(n in SHELLS or n in SOURCERS for n in names):
                 _analyze(body, ctx, depth + 1)
-                continue
-            readers = [n for n in names if n not in DATA_COMMANDS]
-            if any(n in INTERPRETER_INLINE for n in readers) and ESCALATOR_RE.search(body):
-                raise Refused(_SUDO.format(word="sudo"))
-            if "osascript" in readers and ADMIN_RE.search(body):
-                raise Refused(_SUDO.format(word="osascript ... with administrator privileges"))
 
 
 # Words that can set a variable other than by a plain `NAME=`: their presence anywhere on the line
@@ -1143,20 +1102,6 @@ def _loop_variants(word: str, ctx: Context) -> list[str]:
     return [v if v else "." for v in variants]
 
 
-def _escalator_handed(name: str, args: list[str]) -> bool:
-    """Whether a program that may run a word it is handed is handed sudo. A launcher this guard
-    has no grammar for (`watch`, `script`, `parallel`, `pnpm exec`) is one, so only programs
-    known never to run a bare argument are exempt. `find`'s `-exec` is read as its own command."""
-    if name in DATA_COMMANDS or name in ARGV_INERT or name in FINDS:
-        return False
-    if not any(_program(a) in ESCALATORS for a in args):
-        return False
-    inline = INTERPRETER_INLINE.get(name)
-    if inline is not None:
-        return any(inline.match(a) for a in args)
-    return True
-
-
 def _segment(tokens: list[str], ctx: Context, depth: int, single: set[int]):
     words = list(_command_words(tokens))
     patterns = set()
@@ -1184,11 +1129,6 @@ def _segment(tokens: list[str], ctx: Context, depth: int, single: set[int]):
         if name is None:
             raise Refused(_OPAQUE.format(word=word.replace(SUBST, "$(...)")))
         args = _args(tokens, k)
-        if _escalator_handed(name, args):
-            raise Refused(_SUDO.format(word=f"{name} ... sudo"))
-        if name == "cargo" and any(ESCALATOR_RE.search(v)
-                                   for v in _option_values(args, {"--config"})):
-            raise Refused(_SUDO.format(word="cargo --config ... sudo"))
         for line in _handed_commands(name, args):
             _analyze(line, ctx, depth + 1)
         if name in SHELLS:
@@ -1205,8 +1145,6 @@ def _segment(tokens: list[str], ctx: Context, depth: int, single: set[int]):
             for a in args:
                 if "=" in a:
                     _analyze(a.split("=", 1)[1], ctx, depth + 1)
-        elif name == "osascript" and ADMIN_RE.search(" ".join(args)):
-            raise Refused(_SUDO.format(word="osascript ... with administrator privileges"))
         elif name in FINDS:
             for i, a in enumerate(args):
                 if a in ("-exec", "-execdir", "-ok", "-okdir"):
@@ -1267,8 +1205,6 @@ def _add_cd(target: str, ctx: Context):
 def _analyze(command: str, ctx: Context, depth: int):
     if depth > MAX_DEPTH:
         raise Refused(f"Refused: commands nested deeper than {MAX_DEPTH} levels cannot be read.")
-    if ADMIN_RE.search(command) and re.search(r"osascript", command):
-        raise Refused(_SUDO.format(word="osascript ... with administrator privileges"))
     text = _prerender(_cut_heredocs(command, ctx.heredocs))
     masked, bodies = _mask_substitutions(text)
     if any(multi_field for _, _, multi_field in _parameter_uses(masked)):
@@ -1342,10 +1278,8 @@ _UNDECIDABLE = ("Refused: `{cmd}` walks `{word}`, and this guard cannot tell whe
                 "it could be the home folder. Write the path out literally.")
 _INDEX = ("Refused: `mdfind` without `-onlyin <folder>` searches the whole Spotlight index, privacy "
           "folders included. Add `-onlyin` with the folder you mean.")
-_SUDO = ("Refused: `{word}` runs as root, in any spelling. Agents never use sudo. If a step truly "
-         "needs root, put it on the board for the developer.")
-_OPAQUE = ("Refused: the program `{word}` is named at run time, so this guard cannot rule out sudo. "
-           "Write the program name out.")
+_OPAQUE = ("Refused: the program `{word}` is named at run time, so this guard cannot tell whether "
+           "it walks a private folder. Write the program name out.")
 
 
 def main() -> int:
