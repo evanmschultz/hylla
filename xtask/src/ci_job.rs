@@ -1573,7 +1573,7 @@ fn usage() -> String {
     let names: Vec<_> = JOBS.iter().map(|j| j.name).collect();
     format!(
         "usage: cargo xtask ci-job <{}|all [{KEEP_GOING}]\
-         |changed [--base <rev>] [{KEEP_GOING}]|lint-no-clippy|pre-push\
+         |changed [--base <rev>] [{KEEP_GOING}] [{NO_REUSE}]|lint-no-clippy|pre-push\
          |release-check [{KEEP_GOING}]|list>",
         names.join("|")
     )
@@ -1609,12 +1609,19 @@ fn host_skip(job: &Job) -> Option<String> {
 
 enum Verdict {
     Pass,
+    /// Not run: a recorded PASS on this exact tree, base and fingerprint, or a tier stamp that
+    /// covered every step, named by the run that passed it.
+    Reused(String),
     Fail(String),
     Skip(String),
     NotSelected(String),
     /// Selected, but an earlier job failed and the run stopped before this one.
     NotRun(String),
 }
+
+/// Proof that a job really ran and PASSED in this run. Only this module can make one, and only
+/// [`job_verdicts_recording`] does, so no other code can write a per-job pass record.
+pub(crate) struct RealPass(());
 
 /// Runs `jobs` in [`JOBS`] order: prerequisites for every runnable job first, then each job's
 /// steps, a job stopping at its first failed step as a hosted job does. The run stops at the first
@@ -1684,6 +1691,7 @@ fn run_jobs_results_with(
         keep,
         mapped,
         runner,
+        None,
         None,
         keep_going,
     )
@@ -1779,6 +1787,7 @@ fn run_jobs_reusing_with(
     mapped: Option<&Mapped>,
     runner: &mut CommandRunner<'_>,
     mut reuse: Option<&mut RecipeReuse>,
+    ledger: Option<&mut crate::gate_stamp::JobLedger>,
     keep_going: bool,
 ) -> Result<Vec<(String, Verdict)>> {
     let mut plan: Vec<(&'static Job, Option<String>)> =
@@ -1816,7 +1825,7 @@ fn run_jobs_reusing_with(
         bail!("{} ci-job prerequisite(s) missing", missing.len());
     }
 
-    let mut results = job_verdicts(plan, keep_going, |j| {
+    let mut results = job_verdicts_recording(plan, keep_going, ledger, |j| {
         println!("\n\x1b[1m■ ci-job {}\x1b[0m", j.name);
         let kept: Vec<Step> = match mapped {
             Some(m) => steps_with_packages(j, root, Some(m)),
@@ -1838,6 +1847,20 @@ fn run_jobs_reusing_with(
                     .is_some_and(|r| r.covers(root, j.name, step))
             })
             .collect();
+        // This run executed nothing, so it is not this run's pass: it names the tier-stamp run
+        // and the ledger records nothing for it.
+        if uncovered.is_empty()
+            && let Some(step) = reuse.as_deref().and_then(|r| r.reused.last())
+        {
+            let source = &step["source_pass"];
+            let head = source["head"].as_str().unwrap_or("");
+            return Verdict::Reused(format!(
+                "every step passed in gate {} at {} ({})",
+                source["gate"].as_str().unwrap_or("?"),
+                &head[..head.len().min(12)],
+                step["stamp"].as_str().unwrap_or("?")
+            ));
+        }
         match run_steps_with(root, &uncovered, &mut *runner) {
             Ok(()) => Verdict::Pass,
             Err(e) => Verdict::Fail(format!("{e:#}")),
@@ -1885,6 +1908,38 @@ fn job_verdicts(
     results
 }
 
+/// [`job_verdicts`] with the per-job ledger: a job it holds a pass for on this exact key is
+/// REUSED, not run, and a job that really PASSES is recorded at once, so a later red loses
+/// nothing. A failed, skipped or not-run job records nothing.
+fn job_verdicts_recording(
+    plan: Vec<(&'static Job, Option<String>)>,
+    keep_going: bool,
+    mut ledger: Option<&mut crate::gate_stamp::JobLedger>,
+    mut run: impl FnMut(&'static Job) -> Verdict,
+) -> Vec<(&'static str, Verdict)> {
+    job_verdicts(plan, keep_going, |j| {
+        let Some(ledger) = ledger.as_deref_mut() else {
+            return run(j);
+        };
+        if let Some(pass) = ledger.reuse(j.name) {
+            let from = format!(
+                "passed by run {} at {} on this tree",
+                pass.run,
+                crate::gate_stamp::utc(pass.at)
+            );
+            println!("\n\x1b[1m■ ci-job {}: REUSED — {from}\x1b[0m", j.name);
+            return Verdict::Reused(from);
+        }
+        let verdict = run(j);
+        if matches!(verdict, Verdict::Pass)
+            && let Err(e) = ledger.record(j.name, RealPass(()))
+        {
+            eprintln!("job-pass: {} passed but is not recorded: {e:#}", j.name);
+        }
+        verdict
+    })
+}
+
 /// Prints the summary and its `CI_JOB_RESULT` token; any failed job is an error.
 fn report(results: &[(&str, Verdict)]) -> Result<()> {
     println!("\nci-job summary:");
@@ -1892,6 +1947,7 @@ fn report(results: &[(&str, Verdict)]) -> Result<()> {
     for (name, v) in results {
         match v {
             Verdict::Pass => println!("  PASS          {name}"),
+            Verdict::Reused(from) => println!("  REUSED        {name} — {from}"),
             Verdict::Fail(e) => {
                 failed += 1;
                 println!(
@@ -2185,16 +2241,26 @@ pub(crate) fn local_base(root: &Path) -> Result<Option<(String, String)>> {
     Ok(None)
 }
 
-/// Select full local check groups against the resolved base, including working-tree changes.
-fn changed(root: &Path, args: &[String]) -> Result<()> {
-    let mut explicit_base = None;
-    let mut keep_going = false;
+/// Runs every selected job of `changed`, a recorded pass on the same tree included.
+const NO_REUSE: &str = "--no-reuse";
+
+/// `ci-job changed`'s arguments.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ChangedArgs {
+    base: Option<String>,
+    keep_going: bool,
+    no_reuse: bool,
+}
+
+fn changed_args(args: &[String]) -> Result<ChangedArgs> {
+    let mut out = ChangedArgs::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            KEEP_GOING => keep_going = true,
+            KEEP_GOING => out.keep_going = true,
+            NO_REUSE => out.no_reuse = true,
             "--base" => {
-                explicit_base = Some(
+                out.base = Some(
                     it.next()
                         .filter(|b| !b.is_empty())
                         .context("ci-job changed: --base needs a revision")?
@@ -2204,6 +2270,18 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
             other => bail!("ci-job changed: unexpected argument '{other}'"),
         }
     }
+    Ok(out)
+}
+
+/// Select full local check groups against the resolved base, including working-tree changes.
+/// A job with a recorded PASS on this exact clean tree, base and fingerprint is reused, not run,
+/// unless [`NO_REUSE`]; each job that passes here is recorded as it passes.
+fn changed(root: &Path, args: &[String]) -> Result<()> {
+    let ChangedArgs {
+        base: explicit_base,
+        keep_going,
+        no_reuse,
+    } = changed_args(args)?;
     refuse_merge_narrowing(|key| std::env::var_os(key).is_some())?;
     let before = crate::gate_stamp::completion_identity(root)?;
     let requested = explicit_base.as_deref().unwrap_or("origin/main");
@@ -2236,6 +2314,10 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
     if reuse.producer["identity"] != before {
         bail!("ci-job changed: identity moved before execution");
     }
+    let mut ledger = crate::gate_stamp::job_ledger(root, &before, &reuse.scope, !no_reuse)?;
+    if no_reuse {
+        println!("ci-job changed: {NO_REUSE}: every selected job runs");
+    }
     let results = run_jobs_reusing_with(
         root,
         &run,
@@ -2247,24 +2329,38 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
             output: &mut Command::output,
         },
         Some(&mut reuse),
+        Some(&mut ledger),
         keep_going,
     )?;
-    require_selected_passes(&run.iter().map(|j| j.name).collect::<Vec<_>>(), &results)?;
     let jobs: Vec<_> = run.iter().map(|j| j.name).collect();
-    let path = complete_changed_reusing(root, &before, &reuse, &jobs, &results)?;
+    let path = complete_changed_reusing(root, &before, &reuse, Some(&ledger), &jobs, &results)?;
     println!("changed-job receipt: {}", path.display());
     Ok(())
 }
 
+/// The receipt needs every selected job PASSED or REUSED, and, with a ledger, the run that
+/// passed each one on this tree, which it names.
 fn complete_changed_reusing(
     root: &Path,
     before: &serde_json::Value,
     reuse: &RecipeReuse,
+    ledger: Option<&crate::gate_stamp::JobLedger>,
     jobs: &[&str],
     results: &[(String, Verdict)],
 ) -> Result<PathBuf> {
     require_selected_passes(jobs, results)?;
-    crate::gate_stamp::record_changed_reusing(root, before, &reuse.scope, jobs, &reuse.reused)
+    let passed_by = match ledger {
+        Some(l) => l.passed_by(jobs, &reuse.reused)?,
+        None => Vec::new(),
+    };
+    crate::gate_stamp::record_changed_reusing(
+        root,
+        before,
+        &reuse.scope,
+        jobs,
+        &reuse.reused,
+        &passed_by,
+    )
 }
 
 #[cfg(test)]
@@ -2295,10 +2391,9 @@ fn refuse_merge_narrowing(present: impl Fn(&str) -> bool) -> Result<()> {
 
 fn require_selected_passes(jobs: &[&str], results: &[(String, Verdict)]) -> Result<()> {
     for name in jobs {
-        if !results
-            .iter()
-            .any(|(job, verdict)| job.as_str() == *name && matches!(verdict, Verdict::Pass))
-        {
+        if !results.iter().any(|(job, verdict)| {
+            job.as_str() == *name && matches!(verdict, Verdict::Pass | Verdict::Reused(_))
+        }) {
             bail!("ci-job changed: selected job {name} did not PASS; no completion receipt");
         }
     }
@@ -2412,6 +2507,7 @@ pub(crate) mod tests {
     fn word(v: &Verdict) -> &'static str {
         match v {
             Verdict::Pass => "PASS",
+            Verdict::Reused(_) => "REUSED",
             Verdict::Fail(_) => "FAIL",
             Verdict::Skip(_) => "SKIP",
             Verdict::NotSelected(_) => "NOT SELECTED",
@@ -2500,6 +2596,454 @@ pub(crate) mod tests {
         assert_eq!(ran, ["deps-security", "lint", TEST]);
         assert!(clean.iter().all(|(_, v)| !matches!(v, Verdict::NotRun(_))));
         assert!(report(&clean).is_ok());
+    }
+
+    /// A ledger in `dir` keyed by a tree and base of one repeated hex digit each. `moved` makes
+    /// the checkout read as changed since the run began.
+    fn ledger(
+        dir: &Path,
+        (tree, base, toolchain): (char, char, &str),
+        reuse: bool,
+        moved: bool,
+    ) -> crate::gate_stamp::JobLedger {
+        let key = crate::gate_stamp::JobKey {
+            tree: tree.to_string().repeat(40),
+            base: base.to_string().repeat(40),
+            fingerprint: serde_json::json!({"toolchain": toolchain}),
+        };
+        let still: crate::gate_stamp::Still = if moved {
+            Box::new(|| -> std::result::Result<(), String> { Err("the checkout moved".to_owned()) })
+        } else {
+            Box::new(|| -> std::result::Result<(), String> { Ok(()) })
+        };
+        crate::gate_stamp::JobLedger::open(dir, key, &"e".repeat(40), reuse, still).unwrap()
+    }
+
+    /// The jobs the ledger file for `tree` and `base` records, in order.
+    fn recorded(dir: &Path, tree: char, base: char) -> Vec<String> {
+        let path = dir.join(format!(
+            "{}-{}{}",
+            tree.to_string().repeat(40),
+            base.to_string().repeat(40),
+            crate::gate_stamp::JOBS_SUFFIX
+        ));
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+        doc["passes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["job"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// Drives the recording job loop with a fake runner: every job passes but those in `red`, and
+    /// `tauri-suites` is a host skip. Returns the jobs that ran and each verdict.
+    fn run_recording(
+        ledger: &mut crate::gate_stamp::JobLedger,
+        names: &[&str],
+        keep_going: bool,
+        red: &[&str],
+    ) -> (Vec<&'static str>, Vec<(&'static str, Verdict)>) {
+        let plan = names
+            .iter()
+            .map(|n| {
+                let skip = (*n == "tauri-suites").then(|| "needs macOS".to_owned());
+                (job(n).unwrap(), skip)
+            })
+            .collect();
+        let mut ran = Vec::new();
+        let verdicts = job_verdicts_recording(plan, keep_going, Some(ledger), |j| {
+            ran.push(j.name);
+            if red.contains(&j.name) {
+                Verdict::Fail("red".into())
+            } else {
+                Verdict::Pass
+            }
+        });
+        (ran, verdicts)
+    }
+
+    fn words(verdicts: &[(&'static str, Verdict)]) -> Vec<(&'static str, &'static str)> {
+        verdicts.iter().map(|(n, v)| (*n, word(v))).collect()
+    }
+
+    /// A real PASS is recorded as it happens; a later run on the same tree, base and fingerprint
+    /// runs none of those jobs and names the run that passed each. The advisory scan always runs.
+    #[test]
+    fn a_passed_job_is_recorded_at_once_and_reused_on_the_same_key() {
+        let d = tempfile::tempdir().unwrap();
+        let jobs = ["deps-security", "lint", TEST];
+        let mut first = ledger(d.path(), ('a', 'b', "t"), true, false);
+        let (ran, got) = run_recording(&mut first, &jobs, false, &[]);
+        assert_eq!(ran, jobs);
+        assert_eq!(
+            words(&got),
+            [("deps-security", "PASS"), ("lint", "PASS"), (TEST, "PASS")]
+        );
+        assert_eq!(recorded(d.path(), 'a', 'b'), jobs);
+        let first_run = first.credited()[1].0.run.clone();
+
+        let mut second = ledger(d.path(), ('a', 'b', "t"), true, false);
+        let (ran, got) = run_recording(&mut second, &jobs, false, &[]);
+        assert_eq!(ran, ["deps-security"]);
+        assert_eq!(
+            words(&got),
+            [
+                ("deps-security", "PASS"),
+                ("lint", "REUSED"),
+                (TEST, "REUSED")
+            ]
+        );
+        let Verdict::Reused(from) = &got[1].1 else {
+            panic!("lint was not reused");
+        };
+        assert!(from.contains(&first_run) && from.contains("UTC"), "{from}");
+        assert!(report(&got).is_ok(), "a reused job is a pass");
+        let reused: Vec<_> = second
+            .credited()
+            .iter()
+            .filter(|(_, r)| *r)
+            .map(|(p, _)| (p.job.as_str(), p.run.as_str()))
+            .collect();
+        assert_eq!(
+            reused,
+            [("lint", first_run.as_str()), (TEST, first_run.as_str())]
+        );
+        let owned: Vec<(String, Verdict)> =
+            got.into_iter().map(|(n, v)| (n.to_owned(), v)).collect();
+        assert!(require_selected_passes(&jobs, &owned).is_ok());
+    }
+
+    /// A failed, skipped or NOT RUN job records nothing and runs again next time; with
+    /// `--keep-going` every pass after a red is still recorded.
+    #[test]
+    fn only_a_real_pass_is_recorded_and_keep_going_records_past_a_red() {
+        let d = tempfile::tempdir().unwrap();
+        let key = ('a', 'b', "t");
+        let jobs = ["lint", TEST, "tauri-suites", E2E];
+        let mut l = ledger(d.path(), key, true, false);
+        let (ran, got) = run_recording(&mut l, &jobs, false, &[TEST]);
+        assert_eq!(ran, ["lint", TEST]);
+        assert_eq!(
+            words(&got),
+            [
+                ("lint", "PASS"),
+                (TEST, "FAIL"),
+                ("tauri-suites", "NOT RUN"),
+                (E2E, "NOT RUN"),
+            ]
+        );
+        assert_eq!(recorded(d.path(), 'a', 'b'), ["lint"]);
+
+        let mut l = ledger(d.path(), key, true, false);
+        let (ran, got) = run_recording(&mut l, &jobs, true, &[TEST]);
+        assert_eq!(ran, [TEST, E2E]);
+        assert_eq!(
+            words(&got),
+            [
+                ("lint", "REUSED"),
+                (TEST, "FAIL"),
+                ("tauri-suites", "SKIP"),
+                (E2E, "PASS"),
+            ]
+        );
+        assert_eq!(recorded(d.path(), 'a', 'b'), ["lint", E2E]);
+
+        let mut l = ledger(d.path(), key, true, false);
+        let (ran, _) = run_recording(&mut l, &jobs, true, &[]);
+        assert_eq!(ran, [TEST], "only the job that failed runs again");
+        assert_eq!(recorded(d.path(), 'a', 'b'), ["lint", E2E, TEST]);
+    }
+
+    /// Another tree, base or fingerprint is another key and reuses nothing; `--no-reuse` runs
+    /// every job on the same key and still records what passes.
+    #[test]
+    fn a_new_key_reuses_nothing_and_no_reuse_runs_every_job() {
+        let d = tempfile::tempdir().unwrap();
+        let jobs = ["lint", TEST];
+        run_recording(
+            &mut ledger(d.path(), ('a', 'b', "t"), true, false),
+            &jobs,
+            false,
+            &[],
+        );
+        assert_eq!(recorded(d.path(), 'a', 'b'), jobs);
+
+        let mut forced = ledger(d.path(), ('a', 'b', "t"), false, false);
+        let (ran, got) = run_recording(&mut forced, &jobs, false, &[]);
+        assert_eq!(ran, jobs, "--no-reuse reused a job");
+        assert_eq!(words(&got), [("lint", "PASS"), (TEST, "PASS")]);
+        assert_eq!(recorded(d.path(), 'a', 'b').len(), 4);
+
+        for key in [
+            ('c', 'b', "t"),
+            ('a', 'c', "t"),
+            ('a', 'b', "other toolchain"),
+        ] {
+            let mut l = ledger(d.path(), key, true, false);
+            let (ran, _) = run_recording(&mut l, &jobs, false, &[]);
+            assert_eq!(ran, jobs, "{key:?} reused another key's pass");
+        }
+    }
+
+    /// A run whose checkout moved after it began records nothing: its jobs read bytes no tree
+    /// id names.
+    #[test]
+    fn a_moved_checkout_records_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let mut l = ledger(d.path(), ('a', 'b', "t"), true, true);
+        let (ran, got) = run_recording(&mut l, &["lint", TEST], false, &[]);
+        assert_eq!(ran, ["lint", TEST]);
+        assert_eq!(words(&got), [("lint", "PASS"), (TEST, "PASS")]);
+        assert!(recorded(d.path(), 'a', 'b').is_empty());
+        let mut next = ledger(d.path(), ('a', 'b', "t"), true, false);
+        assert!(next.reuse("lint").is_none());
+    }
+
+    /// The ledger names, for each job, the run that passed it, and refuses a job no run passed.
+    #[test]
+    fn the_ledger_names_the_run_that_passed_each_job() {
+        let d = tempfile::tempdir().unwrap();
+        let mut first = ledger(d.path(), ('a', 'b', "t"), true, false);
+        run_recording(&mut first, &["lint"], false, &[]);
+        let mut second = ledger(d.path(), ('a', 'b', "t"), true, false);
+        run_recording(&mut second, &["lint", TEST], false, &[]);
+        let by = second.passed_by(&["lint", TEST], &[]).unwrap();
+        assert_eq!(by[0]["job"], "lint");
+        assert_eq!(by[0]["reused"], true);
+        assert_eq!(by[0]["run"], first.credited()[0].0.run.as_str());
+        assert_eq!(by[1]["job"], TEST);
+        assert_eq!(by[1]["reused"], false);
+        assert_eq!(by[1]["run"], second.credited()[1].0.run.as_str());
+        assert_ne!(by[0]["run"], by[1]["run"]);
+        let e = second
+            .passed_by(&["lint", E2E], &[])
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("no run passed e2e"), "{e}");
+    }
+
+    /// `lint` checks each advisory ignore's expiry against today, so its pass holds only on the
+    /// UTC day its run started; a job that reads no date keeps its pass the next day.
+    #[test]
+    fn a_lint_pass_is_not_reused_on_a_later_day() {
+        let d = tempfile::tempdir().unwrap();
+        let jobs = ["lint", TEST];
+        run_recording(
+            &mut ledger(d.path(), ('a', 'b', "t"), true, false),
+            &jobs,
+            false,
+            &[],
+        );
+        let mut tomorrow = ledger(d.path(), ('a', 'b', "t"), true, false);
+        tomorrow.started_later(86_400);
+        let (ran, got) = run_recording(&mut tomorrow, &jobs, false, &[]);
+        assert_eq!(ran, ["lint"]);
+        assert_eq!(words(&got), [("lint", "PASS"), (TEST, "REUSED")]);
+    }
+
+    /// A job record that does not parse stops nothing: every job runs, and the first pass
+    /// written replaces the record, so the next run reuses it.
+    #[test]
+    fn a_malformed_job_record_runs_every_job_and_the_next_pass_replaces_it() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join(format!(
+            "{}-{}{}",
+            "a".repeat(40),
+            "b".repeat(40),
+            crate::gate_stamp::JOBS_SUFFIX
+        ));
+        std::fs::write(&path, "{not json").unwrap();
+        let jobs = ["lint", TEST];
+        let (ran, _) = run_recording(
+            &mut ledger(d.path(), ('a', 'b', "t"), true, false),
+            &jobs,
+            false,
+            &[],
+        );
+        assert_eq!(ran, jobs);
+        assert_eq!(recorded(d.path(), 'a', 'b'), jobs);
+        let (ran, _) = run_recording(
+            &mut ledger(d.path(), ('a', 'b', "t"), true, false),
+            &jobs,
+            false,
+            &[],
+        );
+        assert!(ran.is_empty(), "{ran:?}");
+    }
+
+    /// A pass recorded without a required real Pdfium is not reused once it is required: the
+    /// variable is part of the job fingerprint.
+    #[test]
+    fn a_pass_without_required_pdfium_is_not_reused_once_it_is_required() {
+        let d = tempfile::tempdir().unwrap();
+        let pkgs = gate_map::Packages(Vec::new(), Default::default());
+        let plan = gate_map::plan(&pkgs, &[]);
+        let open = |required: Option<&str>| {
+            let var = |key: &str| {
+                if key == "PDFIUM_TEST_REQUIRED" {
+                    required.map(str::to_owned)
+                } else {
+                    None
+                }
+            };
+            let mut scope = gate_map::stamp_scope_with(&pkgs, &plan, "m", &var);
+            scope["recipe_producer"] = serde_json::json!({"toolchain": {"rustc": "fixture"}});
+            let key = crate::gate_stamp::JobKey {
+                tree: "a".repeat(40),
+                base: "b".repeat(40),
+                fingerprint: crate::gate_stamp::job_fingerprint(&scope).unwrap(),
+            };
+            let still: crate::gate_stamp::Still =
+                Box::new(|| -> std::result::Result<(), String> { Ok(()) });
+            crate::gate_stamp::JobLedger::open(d.path(), key, &"e".repeat(40), true, still).unwrap()
+        };
+        let (ran, _) = run_recording(&mut open(None), &[TEST], false, &[]);
+        assert_eq!(ran, [TEST]);
+        let (ran, _) = run_recording(&mut open(None), &[TEST], false, &[]);
+        assert!(
+            ran.is_empty(),
+            "the control: the same environment reuses the pass"
+        );
+        let (ran, _) = run_recording(&mut open(Some("1")), &[TEST], false, &[]);
+        assert_eq!(
+            ran,
+            [TEST],
+            "a pass without PDFIUM_TEST_REQUIRED was reused"
+        );
+    }
+
+    /// On a real checkout: a pass records only while the checkout is the clean one the run began
+    /// on; a commit with the same tree keeps the passes and one that changes a byte voids them;
+    /// the receipt lists each job's run and refuses a PASS the ledger never saw.
+    #[test]
+    fn job_passes_bind_the_clean_tree_and_the_receipt_names_their_runs() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(root)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("a.txt"), "one").unwrap();
+        git(&["add", "a.txt"]);
+        git(&["commit", "-qm", "one"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let before = crate::gate_stamp::completion_identity(root).unwrap();
+        let scope = serde_json::json!({
+            "merge_base": before["base"],
+            "recipe_producer": {"identity": before, "toolchain": {"rustc": "fixture"}},
+        });
+        let open = |identity: &serde_json::Value| {
+            crate::gate_stamp::job_ledger(root, identity, &scope, true).unwrap()
+        };
+
+        let mut l = open(&before);
+        let path = l
+            .record("lint", RealPass(()))
+            .unwrap()
+            .expect("a clean pass");
+        assert_eq!(
+            path.file_name().unwrap().to_string_lossy(),
+            format!(
+                "{}-{}{}",
+                before["tree"].as_str().unwrap(),
+                before["base"].as_str().unwrap(),
+                crate::gate_stamp::JOBS_SUFFIX
+            )
+        );
+        std::fs::write(root.join("a.txt"), "dirty").unwrap();
+        assert_eq!(l.record(TEST, RealPass(())).unwrap(), None);
+        git(&["checkout", "--", "a.txt"]);
+        let mut again = open(&before);
+        assert!(again.reuse("lint").is_some());
+        assert!(again.reuse(TEST).is_none(), "a dirty pass was recorded");
+        again.record(TEST, RealPass(())).unwrap().unwrap();
+
+        let reuse = RecipeReuse {
+            scope: serde_json::json!({"merge_base": before["base"]}),
+            producer: serde_json::Value::Null,
+            stamp: None,
+            reused: Vec::new(),
+        };
+        let results = vec![
+            ("lint".to_owned(), Verdict::Reused("an earlier run".into())),
+            (TEST.to_owned(), Verdict::Pass),
+        ];
+        let receipt = complete_changed_reusing(
+            root,
+            &before,
+            &reuse,
+            Some(&again),
+            &["lint", TEST],
+            &results,
+        )
+        .unwrap();
+        let doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+        assert_eq!(doc["passed_by"][0]["job"], "lint");
+        assert_eq!(doc["passed_by"][0]["reused"], true);
+        assert_eq!(doc["passed_by"][0]["run"], l.credited()[0].0.run.as_str());
+        assert_eq!(doc["passed_by"][1]["job"], TEST);
+        assert_eq!(doc["passed_by"][1]["reused"], false);
+        std::fs::remove_file(&receipt).unwrap();
+        let claimed = vec![
+            ("lint".to_owned(), Verdict::Pass),
+            (TEST.to_owned(), Verdict::Pass),
+            (E2E.to_owned(), Verdict::Pass),
+        ];
+        assert!(
+            complete_changed_reusing(
+                root,
+                &before,
+                &reuse,
+                Some(&again),
+                &["lint", TEST, E2E],
+                &claimed
+            )
+            .is_err(),
+            "a PASS the ledger never saw wrote a receipt"
+        );
+        assert!(!receipt.exists());
+
+        git(&["commit", "-q", "--allow-empty", "-m", "merge-like"]);
+        let same_tree = crate::gate_stamp::completion_identity(root).unwrap();
+        assert_ne!(same_tree["head"], before["head"]);
+        assert!(open(&same_tree).reuse("lint").is_some());
+        std::fs::write(root.join("a.txt"), "two").unwrap();
+        git(&["commit", "-qam", "two"]);
+        let moved = crate::gate_stamp::completion_identity(root).unwrap();
+        assert!(open(&moved).reuse("lint").is_none());
+    }
+
+    #[test]
+    fn changed_takes_no_reuse_keep_going_and_a_base() {
+        let args = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(changed_args(&[]).unwrap(), ChangedArgs::default());
+        assert_eq!(
+            changed_args(&args(&["--base", "origin/main", NO_REUSE, KEEP_GOING])).unwrap(),
+            ChangedArgs {
+                base: Some("origin/main".to_owned()),
+                keep_going: true,
+                no_reuse: true,
+            }
+        );
+        assert!(changed_args(&args(&["--reuse"])).is_err());
+        assert!(changed_args(&args(&["--base"])).is_err());
+        assert!(usage().contains("changed [--base <rev>] [--keep-going] [--no-reuse]"));
     }
 
     /// The security scan runs first; the rest keep their order.
@@ -2907,6 +3451,7 @@ pub(crate) mod tests {
                     output: &mut |_| panic!("frontend-static has no output probe"),
                 },
                 Some(&mut reuse),
+                None,
                 false,
             );
             (result, dispatched)
@@ -2973,6 +3518,63 @@ pub(crate) mod tests {
         );
         assert!(dispatched.is_empty(), "{dispatched:?}");
 
+        // A job whose every step the stamp covered ran nothing in this run: it is REUSED from
+        // the tier-stamp run, the job ledger records nothing, and the receipt names that run.
+        let mut reuse = RecipeReuse::load(root, scope.clone()).unwrap();
+        let mut ledger = crate::gate_stamp::job_ledger(root, &before, &scope, true).unwrap();
+        let mut status = |command: &mut Command| {
+            let version = command.get_args().eq([std::ffi::OsStr::new("--version")]);
+            if version {
+                Ok(std::process::ExitStatus::from_raw(0))
+            } else {
+                Err(std::io::Error::other("a covered command dispatched"))
+            }
+        };
+        let results = run_jobs_reusing_with(
+            root,
+            &jobs,
+            &[],
+            &|step| matches!(&step.action, Action::Cmd { .. }),
+            None,
+            &mut CommandRunner {
+                status: &mut status,
+                output: &mut |_| panic!("frontend-static has no output probe"),
+            },
+            Some(&mut reuse),
+            Some(&mut ledger),
+            false,
+        )
+        .unwrap();
+        let Verdict::Reused(from) = &results[0].1 else {
+            panic!("a fully covered job was {}", word(&results[0].1));
+        };
+        assert!(from.contains("gate recipe"), "{from}");
+        assert!(ledger.credited().is_empty(), "a covered job was recorded");
+        assert!(
+            crate::gate_stamp::job_ledger(root, &before, &scope, true)
+                .unwrap()
+                .reuse("frontend-static")
+                .is_none()
+        );
+        let receipt = complete_changed_reusing(
+            root,
+            &before,
+            &reuse,
+            Some(&ledger),
+            &["frontend-static"],
+            &results,
+        )
+        .unwrap();
+        let doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+        assert_eq!(
+            doc["passed_by"][0]["tier_stamp"],
+            serde_json::json!(stamp.path)
+        );
+        assert_eq!(doc["passed_by"][0]["gate"], "recipe");
+        assert_eq!(doc["passed_by"][0]["reused"], true);
+        std::fs::remove_file(&receipt).unwrap();
+
         // This bounded executor test keeps the real source check as its uncovered work.
         // The production changed caller admits every step, including assets and licences.
         let mut reuse = RecipeReuse::load(root, scope.clone()).unwrap();
@@ -2993,12 +3595,13 @@ pub(crate) mod tests {
             None,
             &mut runner,
             Some(&mut reuse),
+            None,
             false,
         )
         .unwrap();
         assert_eq!(reuse.reused.len(), expected.len());
         let receipt =
-            complete_changed_reusing(root, &before, &reuse, &["frontend-static"], &results)
+            complete_changed_reusing(root, &before, &reuse, None, &["frontend-static"], &results)
                 .unwrap();
         let doc: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
@@ -3016,6 +3619,7 @@ pub(crate) mod tests {
             None,
             &mut runner,
             Some(&mut reuse),
+            None,
             false,
         );
         assert!(
@@ -3032,6 +3636,7 @@ pub(crate) mod tests {
                 None,
                 &mut runner,
                 Some(&mut reuse),
+                None,
                 false,
             )
             .is_err(),
@@ -3065,6 +3670,7 @@ pub(crate) mod tests {
                 root,
                 &before,
                 &changed_tools,
+                None,
                 &["frontend-static"],
                 &results,
             )
@@ -3074,7 +3680,7 @@ pub(crate) mod tests {
         std::fs::write(root.join("app/src/App.tsx"), "dirty").unwrap();
         assert!(RecipeReuse::load(root, scope).is_err());
         assert!(
-            complete_changed_reusing(root, &before, &reuse, &["frontend-static"], &results,)
+            complete_changed_reusing(root, &before, &reuse, None, &["frontend-static"], &results)
                 .is_err()
         );
         assert!(!receipt.exists());
