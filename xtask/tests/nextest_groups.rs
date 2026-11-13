@@ -1,5 +1,6 @@
-//! The nextest weights the gate relies on (DL-771): the `timing` group runs its members one at a
-//! time, and a test that starts a language server or a compile takes two slots.
+//! The nextest limits the gate relies on (DL-771): `default` is capped and `gate` takes the whole
+//! machine, the `timing` group runs its members one at a time, and a test that starts a language
+//! server or a compile takes two slots.
 //!
 //! nextest matches a filter that names a missing binary or test as nothing, with no warning, so a
 //! renamed test would leave its group silently. Each exact name these overrides carry is checked
@@ -154,6 +155,53 @@ fn the_tauri_timing_group_holds_the_app_serve_probe() {
         problems.extend(missing_names(&repo().join("app/src-tauri"), &filter));
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// A profile's `test-threads`, as the config writes it.
+fn threads<'a>(config: &'a toml::Value, profile: &str) -> Option<&'a toml::Value> {
+    config.get("profile")?.get(profile)?.get("test-threads")
+}
+
+/// Every nextest config xtask runs caps `default` at 6 tests, half of the 12-core reference
+/// machine, so a run beside the gate leaves it the rest; `gate` inherits `default` and runs on
+/// every core (DL-771). A config without `gate` would refuse the gate's `--profile gate`. `ci`
+/// keeps every core where it is declared, as it had before the cap.
+#[test]
+fn default_is_capped_and_gate_takes_the_whole_machine_in_every_config() {
+    for rel in [
+        ".config/nextest.toml",
+        "app/src-tauri/.config/nextest.toml",
+        "mobile/src-tauri/.config/nextest.toml",
+    ] {
+        let config = config(rel);
+        assert_eq!(
+            threads(&config, "default").and_then(toml::Value::as_integer),
+            Some(6),
+            "{rel}: [profile.default] test-threads"
+        );
+        assert_eq!(
+            threads(&config, "gate").and_then(toml::Value::as_str),
+            Some("num-cpus"),
+            "{rel}: [profile.gate] test-threads"
+        );
+        let keys: Vec<&String> = config["profile"]["gate"]
+            .as_table()
+            .expect("a table")
+            .keys()
+            .collect();
+        assert_eq!(
+            keys,
+            ["test-threads"],
+            "{rel}: `gate` differs from `default` only in its thread count"
+        );
+        if config["profile"].get("ci").is_some() {
+            assert_eq!(
+                threads(&config, "ci").and_then(toml::Value::as_str),
+                Some("num-cpus"),
+                "{rel}: [profile.ci] test-threads"
+            );
+        }
+    }
 }
 
 /// The name check on a filter whose names are gone: the control on the two checks above.

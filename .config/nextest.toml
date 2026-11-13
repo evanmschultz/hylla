@@ -19,10 +19,22 @@
 # the known-red ratchet in `cargo xtask foundation`, which passes
 # `--ignore-default-filter`. A plain workspace run cannot read that list, so it
 # would report the designed reds as failures.
+#
+# test-threads: a run outside the gate leaves the gate the rest of the machine (DL-771), so
+# `default` runs 6 tests at once: half of this project's 12-core reference machine. nextest takes
+# only a fixed count, "num-cpus", or "num-cpus minus N" (a negative number), never a share of the
+# cores, so the count is fixed. The gate's own checkout runs `--profile gate` (below), which xtask
+# passes only where `.hylla/gate-checkout` exists (`xtask/src/gate_checkout.rs`).
 [profile.default]
 default-filter = 'not package(hylla-foundation)'
 slow-timeout = { period = "45s", terminate-after = 2 }
 global-timeout = "20m"
+test-threads = 6
+
+# The gate takes the whole machine. Like every profile here it inherits `default`: its filter,
+# timeouts, test groups and overrides, so only the thread count differs.
+[profile.gate]
+test-threads = "num-cpus"
 
 # Foundation tests drive real ingest and, as the foundation lands, real
 # language servers, whose cold start is slower than any other suite's tests;
@@ -38,7 +50,8 @@ global-timeout = "20m"
 # 12 cores, so servers miss `lsp.session_bounds.ready_deadline_ms` and tests
 # that assert PRESENT behaviour fail as if it were absent. Reserving 4 slots
 # per test sizes the run by the work a test actually starts, and scales with
-# the machine because the budget is the profile's test-threads (num-cpus).
+# the run because the budget is the profile's test-threads (6 in `default`,
+# every core in `gate`).
 [[profile.default.overrides]]
 filter = 'package(hylla-foundation)'
 slow-timeout = { period = "60s", terminate-after = 3 }
@@ -76,6 +89,19 @@ test-group = 'timing'
 # load.
 [[profile.default.overrides]]
 filter = 'package(=hylla-work) & binary(=board_search_narrow) & test(=a_keyword_search_costs_what_its_hits_name_on_any_board_size)'
+test-group = 'timing'
+
+# Session daemon timing: the daemon must close a silent or trickling first frame inside a window
+# of its 500 ms open timeout (under 3 s), and a client of a killed daemon must get its typed error
+# within 5 s.
+[[profile.default.overrides]]
+filter = '''package(=hylla-sessions) & (
+    (binary(=hardening) & (
+        test(=a_connection_that_never_sends_its_open_is_closed_after_the_open_timeout)
+        | test(=a_first_frame_trickled_a_byte_at_a_time_is_closed_after_the_open_timeout)
+    ))
+    | (binary(=daemon) & test(=a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang))
+)'''
 test-group = 'timing'
 
 # TWO THREADS: a test that starts a language server or a compile does more than one thread of
@@ -142,11 +168,13 @@ filter = '''package(=hylla-cli) & (
 )'''
 threads-required = 2
 
-# CI mirrors default; kept explicit so a future CI-only tweak has a home.
+# CI mirrors default; kept explicit so a future CI-only tweak has a home. A hosted runner is no
+# shared machine, so it keeps every core rather than `default`'s cap.
 [profile.ci]
 default-filter = 'not package(hylla-foundation)'
 slow-timeout = { period = "45s", terminate-after = 2 }
 global-timeout = "20m"
+test-threads = "num-cpus"
 
 [[profile.ci.overrides]]
 filter = 'package(hylla-foundation)'

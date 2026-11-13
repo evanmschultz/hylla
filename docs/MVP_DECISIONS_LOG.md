@@ -21772,16 +21772,24 @@ remain open.
 1. **A run beside the gate is capped by config, never by a flag a caller must remember.** The
    worktrunk pre-start hook writes `[build] jobs` (half the cores) into each new worktree's
    `.hylla/cargo-build.toml`. Each vitest project's config takes `HYLLA_VITEST_WORKERS`, default 4.
+   Each nextest config xtask runs (the root's and each Tauri crate's) caps its `default` profile at
+   6 tests, half of the 12-core reference machine: nextest takes a fixed count, never a share.
 2. **The gate alone takes the whole machine.** Its fixed checkout (folder `wt-batch3`) and the main
-   checkout carry no cargo cap. The gate's vitest runs pass `--maxWorkers=100%`.
+   checkout carry no cargo cap. The gate's checkout is marked by an untracked file,
+   `.hylla/gate-checkout`, made by hand; one xtask helper reads it for every nextest and vitest run.
+   With the marker, nextest runs the `gate` profile (`default` on every core) and the gate's vitest
+   runs pass `--maxWorkers=100%`. Without it, every run keeps its cap, so the gate recipe run in a
+   builder's worktree stays capped. The worktrunk hook matches the folder name, since it runs
+   before the marker can exist.
 3. **Timing tests run one at a time:** one nextest test group, `max-threads = 1`, for tests that
    judge wall-clock time or come near the 90 s kill under load. Each is named by an exact filter
    with its reason.
 4. **A test that starts a language server or a compile takes two test slots.** A foundation test
    keeps four.
 
-Broken if: a helper must pass a job, thread or worker count to stay under the gate; the gate's
-checkout or the gate's vitest runs are capped; two members of the timing group run at once; a
+Broken if: a helper must pass a job, thread or worker count to stay under the gate; the marked
+gate checkout's runs are capped, or an unmarked checkout's are not; a nextest config xtask runs
+lacks the capped `default` or the `gate` profile; two members of the timing group run at once; a
 named member leaves the tree and its filter still passes.
 
 ## DL-772 · THE GATE REUSES A JOB THAT PASSED ON THE SAME TREE AND BASE; THE SIZE REPORT LEAVES THE PUSH GATE (dev-ruled 2026-11-13, "yes" on asks 2 and 3 of the cargo review question card, q-cargo-review-findings-and-rulings-2026-11-13; work on card gate-per-job-receipts-reuse-on-same-tree-2026-11-13; landed in PR #107; amends DL-401 item 1, and the rule that one run writes the whole receipt)

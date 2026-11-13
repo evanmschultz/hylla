@@ -26,7 +26,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
 
-use crate::ci_job;
+use crate::{ci_job, gate_checkout};
 
 /// The ledger of confirmed flakes inside a run dir: suite, id, kept evidence and load,
 /// tab-separated.
@@ -1730,7 +1730,8 @@ fn status_ok(c: &mut Command, label: &str) -> Result<bool> {
 }
 
 /// One vitest run with its JSON report at `out` and the gate's own beside it: the exit and both
-/// reports read together. The gate's run takes every core ([`ci_job::VITEST_EVERY_CORE`]).
+/// reports read together. The gate's checkout takes every core; any other keeps the project
+/// config's cap ([`gate_checkout::vitest_workers`]).
 fn run_vitest(p: &Place, args: &[String], out: &Path) -> Result<(bool, Result<Report>)> {
     let dir = p.root.join(p.suite.dir());
     let bin = dir.join("node_modules/.bin/vitest");
@@ -1741,7 +1742,7 @@ fn run_vitest(p: &Place, args: &[String], out: &Path) -> Result<(bool, Result<Re
     let mut c = Command::new(&bin);
     c.args(args)
         .args(vitest_report_args(out, &reporter))
-        .arg(ci_job::VITEST_EVERY_CORE)
+        .args(gate_checkout::vitest_workers(&p.root))
         .env(VITEST_REPORT_VAR, &extra)
         .current_dir(&dir);
     let ok = status_ok(&mut c, &format!("{} {}", bin.display(), args.join(" ")))?;
@@ -4091,6 +4092,25 @@ exit "$CODE"
         assert_eq!(passed, Vec::<&str>::new(), "these steps passed");
     }
 
+    /// In the gate's marked checkout the first run and each re-run take every core, past the
+    /// project config's cap (DL-771).
+    #[test]
+    fn the_gate_checkouts_vitest_runs_take_every_core() {
+        let fake = Fake::new(E2E_ONE);
+        std::fs::create_dir_all(fake.root().join(".hylla")).unwrap();
+        std::fs::write(fake.root().join(gate_checkout::MARKER), "").unwrap();
+        vitest_probe(&fake, "vitest", "timeout-once");
+        fake.step(Suite::VitestApp, &["run"]).unwrap();
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert!(
+            calls
+                .iter()
+                .all(|c| c.ends_with(&format!(" {}", gate_checkout::VITEST_EVERY_CORE))),
+            "{calls:?}"
+        );
+    }
+
     /// The timeout-once probe through the whole step: it is re-run alone twice, both pass, and
     /// the ledger, the evidence and the log name it with the load it ran under.
     #[test]
@@ -4101,9 +4121,10 @@ exit "$CODE"
         let calls = fake.calls();
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(calls[0].starts_with("vitest run --reporter=default --reporter=json"));
-        // The first run and each re-run take every core, past the config's cap (DL-771).
+        // Outside the gate's marked checkout no run passes a worker count: the config's cap holds
+        // (DL-771).
         assert!(
-            calls.iter().all(|c| c.ends_with(" --maxWorkers=100%")),
+            !calls.iter().any(|c| c.contains("--maxWorkers")),
             "{calls:?}"
         );
         for c in &calls[1..] {

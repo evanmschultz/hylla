@@ -1,6 +1,22 @@
 # nextest config for this workspace (app/ is excluded from the root one, so
 # the root's .config/nextest.toml never reaches it).
 
+# A run outside the gate leaves the gate the rest of the machine (DL-771):
+# `default` runs 6 tests at once, half of this project's 12-core reference
+# machine, as the root config does; nextest takes no share of the cores. The
+# gate's checkout runs `--profile gate`, which inherits `default` and differs
+# only in its thread count; xtask passes it only where `.hylla/gate-checkout`
+# exists (`xtask/src/gate_checkout.rs`).
+[profile.default]
+test-threads = 6
+
+[profile.gate]
+test-threads = "num-cpus"
+
+# A hosted runner is no shared machine: it keeps every core.
+[profile.ci]
+test-threads = "num-cpus"
+
 # Runs with no other test beside it. macOS checks each new app file, one
 # file at a time, before the app runs a line; meanwhile the process waits
 # with no architecture mapped (`lsappinfo`: `Arch=!!none`, no window-server
@@ -59,8 +75,11 @@ test-group = "real-app-window"
 
 # The gate's real-app step (`cargo xtask gate-flakes real-app`) reads which
 # tests failed, and how, from this report: console text is no contract. The
-# profile inherits `default`, its overrides included. nextest writes it in its
-# store under this crate, `target/nextest/gate-flakes/junit.xml`, whatever the
-# cargo target dir.
+# profile inherits `default`, its overrides and its 6-test cap included: the
+# tier's painting tests run one at a time in `real-app-window` and the rest of
+# its filter is two binaries of one test each, so the cap never binds and the gate needs no
+# whole-machine copy of this profile. nextest writes the report in its store
+# under this crate, `target/nextest/gate-flakes/junit.xml`, whatever the cargo
+# target dir.
 [profile.gate-flakes.junit]
 path = "junit.xml"

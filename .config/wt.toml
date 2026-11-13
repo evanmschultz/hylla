@@ -7,8 +7,10 @@
 #
 # The same file caps a worktree's cargo at half the machine's cores (`[build] jobs`), so a run
 # beside the gate leaves the gate the rest (DL-771). The gate's one fixed checkout, a worktree
-# whose folder is named `wt-batch3`, gets no cap: its path is the only mark it has, and
-# `.hylla/MACHINE.md` names it. The main checkout is no worktree and writes its own file.
+# whose folder is named `wt-batch3`, gets no cap. Its path is matched here because this hook runs
+# before anything is in the worktree: the gate's other mark, `.hylla/gate-checkout` (made by hand,
+# read by xtask for nextest and vitest, `xtask/src/gate_checkout.rs`), cannot exist yet.
+# `.hylla/MACHINE.md` names the checkout. The main checkout is no worktree and writes its own file.
 # `.hylla/build-clean/tests/hook_config.rs` runs this hook.
 
 [pre-start]

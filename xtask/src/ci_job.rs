@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::{
     COVERAGE_FLOOR, advisory_ignores, case_guard, dep_hygiene, env_guard, exact_pins, fmt_gate,
-    foundation, gate_map, licences, prepush, test_doubles_guard, tree_leaks,
+    foundation, gate_checkout, gate_map, licences, prepush, test_doubles_guard, tree_leaks,
 };
 
 /// Every lockfile we ship, scanned by `deps-security`. A lockfile missing here is never scanned,
@@ -35,10 +35,6 @@ pub const DENY_MANIFESTS: &[&str] = &[
 ];
 /// The vitest projects `frontend-unit` runs.
 pub const VITEST_PROJECTS: &[&str] = &["app", "mobile"];
-/// The gate's vitest runs take every core, vitest's own default for `vitest run`. Each project's
-/// config caps any other run by `HYLLA_VITEST_WORKERS` (default 4), so a run beside the gate leaves
-/// it the rest (DL-771); the command line outranks the config.
-pub const VITEST_EVERY_CORE: &str = "--maxWorkers=100%";
 /// The packages the hosted `test` job runs, as `gate-plan --github-output` writes them: names
 /// separated by spaces, or `--workspace`. Unset or empty runs the whole workspace, so a missing
 /// selection never narrows a run.
@@ -488,15 +484,18 @@ fn frontend_unit_shard_refused(_: &Path) -> Result<()> {
 /// is `!process.env.CI`: unset locally, a stray `.only` narrows the suite to itself and the local
 /// verdict disagrees with the hosted one. Independent, so a red project cannot hide another's
 /// verdict. vitest refuses a shard count above the file count, so a shard can never run nothing.
+/// The gate's checkout takes every core; any other keeps the project config's cap
+/// ([`gate_checkout::vitest_workers`]).
 fn frontend_unit_steps(root: &Path, shard: Option<(u32, u32)>) -> Vec<Step> {
     let first = shard.is_none_or(|(i, _)| i == 1);
     let vitest = VITEST_PROJECTS.iter().filter_map(|p| {
         let split = *p == FRONTEND_UNIT_SPLIT_PROJECT;
-        let mut args = vec![
-            "run".to_owned(),
-            "--allowOnly=false".to_owned(),
-            VITEST_EVERY_CORE.to_owned(),
-        ];
+        let mut args = vec!["run".to_owned(), "--allowOnly=false".to_owned()];
+        args.extend(
+            gate_checkout::vitest_workers(root)
+                .iter()
+                .map(|a| (*a).to_owned()),
+        );
         match shard {
             Some((i, n)) if split => args.push(format!("--shard={i}/{n}")),
             Some(_) if !first => return None,
@@ -869,6 +868,16 @@ fn cmd(root: &Path, program: impl Into<PathBuf>, args: &[&str]) -> Step {
         },
         independent: false,
     }
+}
+
+/// `nextest run`, then the checkout's profile ([`gate_checkout::nextest_profile`]: the gate's
+/// whole-machine profile in its checkout, the capped `default` elsewhere), then `rest`. Every step
+/// that runs tests builds its arguments here; a `--no-run` build needs no profile.
+fn nextest_run<'a>(root: &Path, rest: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec!["nextest", "run"];
+    args.extend_from_slice(gate_checkout::nextest_profile(root));
+    args.extend_from_slice(rest);
+    args
 }
 
 /// `step` with `key=value` in its child's environment, shown in its label so a log says what ran.
@@ -1248,32 +1257,47 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                     with_env(cmd(root, "cargo", doc), "RUSTDOCFLAGS", RUSTDOC_FLAGS),
                     suffix,
                 ));
-                for tail in [&["--no-run"][..], &["--no-fail-fast"][..]] {
-                    let mut args = vec!["nextest", "run", "--locked", "--manifest-path", manifest];
-                    args.extend_from_slice(tail);
-                    out.push(with_sibling_target(cmd(root, "cargo", &args), suffix));
-                }
+                let build = [
+                    "nextest",
+                    "run",
+                    "--locked",
+                    "--manifest-path",
+                    manifest,
+                    "--no-run",
+                ];
+                out.push(with_sibling_target(cmd(root, "cargo", &build), suffix));
+                let run = nextest_run(
+                    root,
+                    &["--locked", "--manifest-path", manifest, "--no-fail-fast"],
+                );
+                out.push(with_sibling_target(cmd(root, "cargo", &run), suffix));
             }
             out.push(task("tree leaks", tree_leaks::check));
             out
         }
         "coverage" => {
             let floor = COVERAGE_FLOOR.to_string();
+            // One step by tool constraint: llvm-cov rejects `--no-report` with `--no-run`. Its
+            // nextest takes the checkout's profile by environment: llvm-cov reads `--profile` as
+            // cargo's own.
+            let mut collect = cmd(
+                root,
+                "cargo",
+                &[
+                    "llvm-cov",
+                    "--no-report",
+                    "--locked",
+                    "--all-features",
+                    "--workspace",
+                    "nextest",
+                    "--no-fail-fast",
+                ],
+            );
+            if let Some((key, value)) = gate_checkout::nextest_profile_env(root) {
+                collect = with_env(collect, key, value);
+            }
             vec![
-                // One step by tool constraint: llvm-cov rejects `--no-report` with `--no-run`.
-                cmd(
-                    root,
-                    "cargo",
-                    &[
-                        "llvm-cov",
-                        "--no-report",
-                        "--locked",
-                        "--all-features",
-                        "--workspace",
-                        "nextest",
-                        "--no-fail-fast",
-                    ],
-                ),
+                collect,
                 cmd(
                     root,
                     "cargo",
@@ -1504,32 +1528,34 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>, shard: Option<(u32, u32)>
     };
     if scope.is_none() {
         out.push(cmd(root, "cargo", &TEST_BUILD));
-        out.push(run(partitioned(&[
-            "nextest",
-            "run",
-            "--locked",
-            "--all-features",
-            "--workspace",
-            "--exclude",
-            foundation::PACKAGE,
-            "--no-fail-fast",
-        ])));
+        out.push(run(partitioned(&nextest_run(
+            root,
+            &[
+                "--locked",
+                "--all-features",
+                "--workspace",
+                "--exclude",
+                foundation::PACKAGE,
+                "--no-fail-fast",
+            ],
+        ))));
     } else if let Some(filter) = gate_map::package_filterset(&packages) {
         // The build is the whole workspace's, as the cache-warm job makes it, so a pull request
         // reuses main's cached units; the filterset runs only the selected packages. A small
         // selection can leave a shard no test, which `--no-tests=warn` already allows.
         out.push(cmd(root, "cargo", &TEST_BUILD));
-        out.push(run(partitioned(&[
-            "nextest",
-            "run",
-            "--locked",
-            "--all-features",
-            "--workspace",
-            "-E",
-            &filter,
-            "--no-tests=warn",
-            "--no-fail-fast",
-        ])));
+        out.push(run(partitioned(&nextest_run(
+            root,
+            &[
+                "--locked",
+                "--all-features",
+                "--workspace",
+                "-E",
+                &filter,
+                "--no-tests=warn",
+                "--no-fail-fast",
+            ],
+        ))));
     }
     if foundation_runs && first {
         // Red by design until the founding ingest lands; the verdict is the known-red ratchet.
@@ -3775,6 +3801,130 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// `cargo nextest run` and `root`'s profile, as a step's label starts (DL-771).
+    fn nextest_run_label(root: &Path) -> String {
+        ["cargo", "nextest", "run"]
+            .iter()
+            .chain(gate_checkout::nextest_profile(root))
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// How one cargo step reaches nextest: a run with its own arguments, a run inside llvm-cov,
+    /// a build that runs nothing, or no nextest at all.
+    #[derive(Debug, PartialEq)]
+    enum NextestCall {
+        Run { profile: Vec<String> },
+        UnderLlvmCov { env: Option<String> },
+        Build,
+        None,
+    }
+
+    fn nextest_call(step: &Step) -> NextestCall {
+        let Action::Cmd {
+            program, args, env, ..
+        } = &step.action
+        else {
+            return NextestCall::None;
+        };
+        if program.as_os_str() != "cargo" || !args.iter().any(|a| a == "nextest") {
+            return NextestCall::None;
+        }
+        if args.iter().any(|a| a == "--no-run") {
+            return NextestCall::Build;
+        }
+        match args.first().map(String::as_str) {
+            Some("nextest") => {
+                assert_eq!(args[1], "run", "{}", step.label);
+                let profile = args
+                    .iter()
+                    .position(|a| a == "--profile")
+                    .map(|at| args[at..at + 2].to_vec())
+                    .unwrap_or_default();
+                NextestCall::Run { profile }
+            }
+            Some("llvm-cov") => NextestCall::UnderLlvmCov {
+                env: env
+                    .iter()
+                    .find(|(k, _)| *k == "NEXTEST_PROFILE")
+                    .map(|(_, v)| (*v).to_owned()),
+            },
+            _ => panic!("a nextest call of an unknown shape: {}", step.label),
+        }
+    }
+
+    /// Every step of every job that runs nextest takes the checkout's profile: `gate` in the
+    /// gate's marked checkout, nothing (the capped `default`) in any other (DL-771). A new call
+    /// site that builds its own arguments fails here in the marked checkout.
+    #[test]
+    fn every_nextest_run_takes_the_checkouts_profile() {
+        for gate in [true, false] {
+            let checkout = gate_checkout::tests::checkout(gate);
+            let (mut runs, mut covered) = (0, 0);
+            for job in JOBS {
+                for step in steps(job, checkout.path()) {
+                    match nextest_call(&step) {
+                        NextestCall::Run { profile } => {
+                            runs += 1;
+                            let want: Vec<String> = if gate {
+                                vec!["--profile".to_owned(), "gate".to_owned()]
+                            } else {
+                                Vec::new()
+                            };
+                            assert_eq!(profile, want, "gate {gate}: {}", step.label);
+                            assert!(
+                                step.label.starts_with(&nextest_run_label(checkout.path())),
+                                "the profile follows `run`: {}",
+                                step.label
+                            );
+                        }
+                        NextestCall::UnderLlvmCov { env } => {
+                            covered += 1;
+                            assert_eq!(
+                                env,
+                                gate.then(|| "gate".to_owned()),
+                                "gate {gate}: {}",
+                                step.label
+                            );
+                        }
+                        NextestCall::Build | NextestCall::None => {}
+                    }
+                }
+            }
+            // `test` runs one, `tauri-suites` one per Tauri crate; `coverage` runs one under
+            // llvm-cov.
+            assert_eq!(runs, 1 + TAURI_MANIFESTS.len(), "gate {gate}");
+            assert_eq!(covered, 1, "gate {gate}");
+        }
+    }
+
+    /// The gate's checkout runs every vitest project on every core; any other keeps the project
+    /// config's cap, whatever the shard (DL-771).
+    #[test]
+    fn frontend_unit_takes_every_core_only_in_the_gate_checkout() {
+        for gate in [true, false] {
+            let checkout = gate_checkout::tests::checkout(gate);
+            for shard in [None, Some((1, 2)), Some((2, 2))] {
+                let runs: Vec<String> = frontend_unit_steps(checkout.path(), shard)
+                    .into_iter()
+                    .map(|s| s.label)
+                    .filter(|l| l.contains("/vitest "))
+                    .collect();
+                assert!(!runs.is_empty(), "gate {gate} {shard:?}");
+                for r in &runs {
+                    assert_eq!(
+                        r.contains(gate_checkout::VITEST_EVERY_CORE),
+                        gate,
+                        "gate {gate} {shard:?}: {r}"
+                    );
+                    // No other worker count either: the config's cap is the only one.
+                    assert_eq!(r.contains("maxWorkers"), gate, "gate {gate} {shard:?}: {r}");
+                }
+            }
+        }
+    }
+
     /// Unset, the test job is the unsharded run a local `ci-job test` and the gate make, word
     /// for word.
     #[test]
@@ -3785,9 +3935,11 @@ pub(crate) mod tests {
             test_labels(None),
             [
                 format!("cargo {}", TEST_BUILD.join(" ")),
-                "cargo nextest run --locked --all-features --workspace --exclude \
-                 hylla-foundation --no-fail-fast"
-                    .to_owned(),
+                format!(
+                    "{} --locked --all-features --workspace --exclude \
+                     hylla-foundation --no-fail-fast",
+                    nextest_run_label(&root())
+                ),
                 "foundation known-red ratchet".to_owned(),
                 "tree leaks".to_owned(),
             ]
@@ -3908,9 +4060,11 @@ pub(crate) mod tests {
             l,
             [
                 format!("cargo {}", TEST_BUILD.join(" ")),
-                "cargo nextest run --locked --all-features --workspace \
-                 -E package(=mapeq) | package(=hylla-search) --no-tests=warn --no-fail-fast"
-                    .to_owned(),
+                format!(
+                    "{} --locked --all-features --workspace \
+                     -E package(=mapeq) | package(=hylla-search) --no-tests=warn --no-fail-fast",
+                    nextest_run_label(&root())
+                ),
                 "tree leaks".to_owned(),
             ],
             "{l:?}"
@@ -3951,7 +4105,7 @@ pub(crate) mod tests {
             warm[1], "cargo nextest run -p hylla-foundation --all-features --locked --no-run",
             "{warm:?}"
         );
-        let run = foundation::run_args(&["--locked".to_owned()]);
+        let run = foundation::run_args(&[], &["--locked".to_owned()]);
         assert!(
             run.starts_with(&foundation::BUILD_ARGS.map(str::to_owned)),
             "{run:?}"
@@ -4771,15 +4925,25 @@ pub(crate) mod tests {
         }
     }
 
+    /// `vitest run --allowOnly=false` and this checkout's worker arguments (DL-771).
+    fn vitest_run_words() -> String {
+        ["vitest", "run", "--allowOnly=false"]
+            .iter()
+            .chain(gate_checkout::vitest_workers(&root()))
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     /// Watch mode never exits, and a project missing from the list is a suite no gate runs. The
-    /// gate's run takes every core, past the project config's cap for other runs (DL-771).
+    /// gate's checkout takes every core, past the project config's cap for other runs (DL-771).
     #[test]
     fn frontend_unit_runs_every_vitest_project_once_and_exits() {
-        assert_eq!(VITEST_EVERY_CORE, "--maxWorkers=100%");
+        assert_eq!(gate_checkout::VITEST_EVERY_CORE, "--maxWorkers=100%");
         let l = labels("frontend-unit");
+        let words = vitest_run_words();
         for p in ["app", "mobile"] {
-            let want =
-                format!("{p}/node_modules/.bin/vitest run --allowOnly=false --maxWorkers=100%");
+            let want = format!("{p}/node_modules/.bin/{words}");
             assert_eq!(
                 l.iter().filter(|s| s.ends_with(&want)).count(),
                 1,
@@ -4789,15 +4953,11 @@ pub(crate) mod tests {
         // Every vitest invocation, not the two named above.
         let runs: Vec<&String> = l.iter().filter(|s| s.contains("/vitest ")).collect();
         assert_eq!(runs.len(), VITEST_PROJECTS.len(), "{l:?}");
-        assert!(
-            runs.iter()
-                .all(|s| s.contains("--allowOnly=false") && s.contains(VITEST_EVERY_CORE)),
-            "{l:?}"
-        );
+        assert!(runs.iter().all(|s| s.contains(&words)), "{l:?}");
     }
 
     /// Every vitest project caps a run outside the gate from its own config, so no caller has to
-    /// remember a flag (DL-771); `VITEST_EVERY_CORE` is the gate's way past it.
+    /// remember a flag (DL-771); `gate_checkout::VITEST_EVERY_CORE` is the gate's way past it.
     #[test]
     fn every_vitest_project_caps_its_workers_outside_the_gate() {
         let cap = "maxWorkers: process.env.HYLLA_VITEST_WORKERS ?? 4,";
@@ -4841,7 +5001,8 @@ pub(crate) mod tests {
             let l: Vec<String> = s.into_iter().map(|s| s.label).collect();
             assert_eq!(l[0], "vitest projects", "shard {i}: {l:?}");
             let app = format!(
-                "app/node_modules/.bin/vitest run --allowOnly=false --maxWorkers=100% --shard={i}/{n}"
+                "app/node_modules/.bin/{} --shard={i}/{n}",
+                vitest_run_words()
             );
             assert_eq!(
                 l.iter().filter(|s| s.ends_with(&app)).count(),
