@@ -3,9 +3,11 @@ import {
   type DeleteAnswer,
   DeviceDrafts,
   type Generation,
+  type Purged,
   type RecoveryLoaded,
   type RecoveryStore,
   type StoreRecord,
+  type Unreadable,
   type WriteAnswer,
 } from "./deviceDrafts";
 import {
@@ -33,6 +35,10 @@ export class MemoryRecoveryStore implements RecoveryStore {
   epoch = 0;
   /** When set, every write and delete fails with it, as a full disk does. */
   failWith: Error | null = null;
+  /** Files that cannot be read: each load lists them, and a purge removes them. */
+  readonly unreadable: Unreadable[] = [];
+  /** Each delete and purge in the order it came, by key or as `purge`. */
+  readonly calls: string[] = [];
 
   async recoveryLoad(): Promise<RecoveryLoaded> {
     const records = [...this.records.values()].sort((a, b) =>
@@ -43,8 +49,15 @@ export class MemoryRecoveryStore implements RecoveryStore {
     return {
       epoch: this.epoch,
       records: structuredClone(records),
-      unreadable: [],
+      unreadable: structuredClone(this.unreadable),
     };
+  }
+
+  async recoveryRemoveUnreadable(): Promise<Purged> {
+    this.calls.push("purge");
+    const removed = this.unreadable.length;
+    this.unreadable.length = 0;
+    return { removed, left: [] };
   }
 
   async recoveryWrite(record: StoreRecord): Promise<WriteAnswer> {
@@ -58,6 +71,7 @@ export class MemoryRecoveryStore implements RecoveryStore {
   }
 
   async recoveryDelete(key: string, sent: Generation): Promise<DeleteAnswer> {
+    this.calls.push(key);
     if (this.failWith) throw this.failWith;
     const kept = this.records.get(key);
     if (kept === undefined) return { kind: "absent" };
@@ -177,6 +191,7 @@ export async function installUnopenedDrafts(why: string): Promise<void> {
     recoveryLoad: fail,
     recoveryWrite: fail,
     recoveryDelete: fail,
+    recoveryRemoveUnreadable: fail,
   });
   installDeviceDrafts(drafts);
   await drafts.load();

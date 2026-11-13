@@ -38,10 +38,25 @@ export type DeleteAnswer =
   | { kind: "newer"; kept: Generation }
   | { kind: "unreadable"; why: string };
 
+/** A file of the store that is not a record it can read, and why. */
+export interface Unreadable {
+  file: string;
+  /** The box it names, when that much could be read. */
+  key: string | null;
+  why: string;
+}
+
 export interface RecoveryLoaded {
   epoch: number;
   records: StoreRecord[];
-  unreadable: { file: string; key: string | null; why: string }[];
+  unreadable: Unreadable[];
+}
+
+/** What removing every unreadable record did (`Store::remove_unreadable`). */
+export interface Purged {
+  removed: number;
+  /** Each file still in the store that is not a readable record, with why. */
+  left: Unreadable[];
 }
 
 /** The store as the page reaches it: a Tauri command, or the devserver's route. */
@@ -49,6 +64,11 @@ export interface RecoveryStore {
   recoveryLoad(): Promise<RecoveryLoaded>;
   recoveryWrite(record: StoreRecord): Promise<WriteAnswer>;
   recoveryDelete(key: string, sent: Generation): Promise<DeleteAnswer>;
+  /**
+   * Removes every record that cannot be read. Only the phone has this
+   * command, and only the phone signs out.
+   */
+  recoveryRemoveUnreadable(): Promise<Purged>;
 }
 
 /** Where a box stands with this device's disk. */
@@ -410,11 +430,15 @@ export class DeviceDrafts {
     else this.forgetOnLoad = removing;
     await this.load();
     if (typeof this.loadState === "object") {
+      // The store judges each file itself, so it removes the unreadable ones
+      // without this page's load; the readable ones stay, so this is said.
+      const purged = await this.purgeUnreadable();
       return [
         {
           key: "(recovery store)",
           why: `your saved drafts could not be opened: ${this.loadState.failed}`,
         },
+        ...(purged.ok ? purged.left : [purged.problem]),
       ];
     }
     for (;;) {
@@ -424,35 +448,109 @@ export class DeviceDrafts {
       if (waiting.length === 0) break;
       await Promise.all(waiting);
     }
-    const left: MoveProblem[] = [];
+    const left: MoveProblem[] = await this.sweepReadable();
+    // Last, as the store's command asks: it also takes a record that stopped
+    // being readable while the deletes ran.
+    const purged = await this.purgeUnreadable();
+    left.push(...(purged.ok ? purged.left : [purged.problem]));
     for (const [key, box] of this.boxes) {
+      // Its record is the purge's: removed, or said by it above.
+      if (box.state.kind === "unreadable") continue;
       const gone = removing.get(key);
-      if (gone === undefined) {
-        // Never asked to go: its record could not be read. Any other box is
-        // one typed into under a new pairing.
-        if (box.state.kind === "unreadable") {
-          left.push({ key, why: box.state.why });
-        }
-        continue;
-      }
+      // Never asked to go: typed into under a new pairing.
+      if (gone === undefined) continue;
       // Typed into again under a new pairing: those words are that pairing's.
       if (!sameGeneration(box.generation, gone)) continue;
       if (box.state.kind === "empty") continue;
       left.push({
         key,
         why:
-          box.state.kind === "not-kept" || box.state.kind === "unreadable"
+          box.state.kind === "not-kept"
             ? box.state.why
             : `it is ${box.state.kind}`,
       });
     }
-    if (this.unnamedUnreadable) {
-      left.push({
-        key: "(unreadable recovery file)",
-        why: "a file of the store cannot be read, so it cannot be removed",
-      });
-    }
     return left;
+  }
+
+  /**
+   * Reads the store again and deletes each record this page holds no words
+   * for: one it could not read at the load (the phone was locked, say) but
+   * can now, which the purge keeps because it is readable. A record of a box
+   * that holds words is that box's, and said by it.
+   */
+  private async sweepReadable(): Promise<MoveProblem[]> {
+    let loaded: RecoveryLoaded;
+    try {
+      loaded = await this.store.recoveryLoad();
+    } catch (e) {
+      return [
+        {
+          key: "(recovery store)",
+          why: `your saved drafts could not be read again to check they are gone: ${message(e)}`,
+        },
+      ];
+    }
+    const problems: MoveProblem[] = [];
+    for (const r of loaded.records) {
+      const kind = this.boxes.get(r.key)?.state.kind;
+      if (kind !== undefined && kind !== "empty" && kind !== "unreadable") {
+        continue;
+      }
+      try {
+        const answer = await this.store.recoveryDelete(r.key, r.generation);
+        if (answer.kind === "removed" || answer.kind === "absent") continue;
+        problems.push({
+          key: r.key,
+          why:
+            answer.kind === "unreadable"
+              ? answer.why
+              : "newer words were kept for it as it was deleted",
+        });
+      } catch (e) {
+        problems.push({ key: r.key, why: message(e) });
+      }
+    }
+    return problems;
+  }
+
+  /**
+   * Asks the store to remove every record it cannot read. A box whose record
+   * is gone is empty again, so the next pairing can type into it; one the
+   * store left stays paused over it.
+   */
+  private async purgeUnreadable(): Promise<
+    { ok: true; left: MoveProblem[] } | { ok: false; problem: MoveProblem }
+  > {
+    let purged: Purged;
+    try {
+      purged = await this.store.recoveryRemoveUnreadable();
+    } catch (e) {
+      return {
+        ok: false,
+        problem: {
+          key: "(unreadable recovery files)",
+          why: `the saved drafts that could not be read were not deleted: ${message(e)}`,
+        },
+      };
+    }
+    // A file left with no box named may be any box's, so every box stays.
+    const named = new Set(purged.left.map((u) => u.key));
+    if (!named.has(null)) {
+      for (const [key, box] of this.boxes) {
+        if (box.state.kind !== "unreadable" || named.has(key)) continue;
+        box.body = undefined;
+        box.state = { kind: "empty" };
+        box.generation = null;
+        box.onDisk = null;
+        this.notify(key);
+      }
+    }
+    this.unnamedUnreadable = named.has(null);
+    return {
+      ok: true,
+      left: purged.left.map((u) => ({ key: u.key ?? u.file, why: u.why })),
+    };
   }
 
   /** Keeps changes again, as a new pairing starts. */

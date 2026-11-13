@@ -12,6 +12,7 @@
 import type {
   DeleteAnswer,
   Generation,
+  Purged,
   RecoveryLoaded,
   StoreRecord,
   WriteAnswer,
@@ -744,7 +745,7 @@ export async function readInParts(
 export interface HyllaClient {
   /** Every artifact storage tracks, for the artifact picker. */
   listArtifacts(): Promise<ArtifactSummary[]>;
-  /** Filtered, decl-level-by-default view of one scope's graph (+ optional concept groups, SPEC §4.20.1). */
+  /** Filtered, decl-level-by-default view of one scope's graph (+ optional concept groups). */
   graphView(query: GraphViewQuery): Promise<GraphView>;
   /** Search-first query (imports facet + qualified-id ranking). */
   search(query: SearchQuery): Promise<Page<SearchHit>>;
@@ -814,7 +815,7 @@ export interface HyllaClient {
   shippedReset(id: string): Promise<void>;
   /**
    * EVERY group's prompt templates, `(prompt_group, node_type, action)`-ordered
-   * + fully drained (SPEC §14.3).
+   * + fully drained.
    *
    * Deliberately UN-SCOPED. Both backend legs accept a group filter and both are
    * tested there (`crates/hylla-fe-api/tests/prompt_group_http.rs`,
@@ -844,7 +845,7 @@ export interface HyllaClient {
     nodeType: string,
     action: string,
   ): Promise<void>;
-  /** Every stored per-algo model setting, `algo_id`-keyed + fully drained (§7.7/§5.4). */
+  /** Every stored per-algo model setting, `algo_id`-keyed + fully drained. */
   modelSettingsList(): Promise<ModelSettingWire[]>;
   /**
    * Upserts a per-algo model setting (upsert on `algo_id`). The backend
@@ -900,6 +901,11 @@ export interface HyllaClient {
   recoveryWrite(record: StoreRecord): Promise<WriteAnswer>;
   /** Removes a box's record if it still holds the words that were sent. */
   recoveryDelete(key: string, sent: Generation): Promise<DeleteAnswer>;
+  /**
+   * Removes every record that cannot be read, as the phone signs out. Only
+   * the phone's app has this command; anywhere else it rejects.
+   */
+  recoveryRemoveUnreadable(): Promise<Purged>;
   /** The saved desktop layout; `null` when none is saved. A corrupt row rejects. */
   uiLayoutGet(): Promise<WorkbenchLayout | null>;
   /** Saves the layout whole; an invalid one rejects with nothing written. */
@@ -910,7 +916,7 @@ export interface HyllaClient {
    * Replays durable workflow events with `id > after` (or from the start when
    * `after` is omitted / `"0"`), optionally scoped to one `runId`, `id`-ordered
    * (== emission order). `limit` bounds the page and surfaces
-   * {@link WorkflowEventPage.truncated} loud (SPEC §1.1.22, no silent cap) — poll
+   * {@link WorkflowEventPage.truncated} loud (no silent cap) — poll
    * with the last item's `id` as the next `after`. Precedent = `graphHead` (F1).
    */
   workflowEvents(opts?: {
@@ -1790,6 +1796,16 @@ class HyllaTransportClient implements HyllaClient {
       : httpRequest<DeleteAnswer>(t.baseUrl, "/recovery_delete", {
           body: { key, sent },
         });
+  }
+
+  async recoveryRemoveUnreadable(): Promise<Purged> {
+    if (this.transport.kind !== "tauri") {
+      // The devserver keeps the desktop's store, which no sign-out reaches.
+      throw new Error(
+        "this app cannot remove the saved drafts that could not be read",
+      );
+    }
+    return tauriInvoke<Purged>("hylla_recovery_remove_unreadable");
   }
 
   async uiLayoutGet(): Promise<WorkbenchLayout | null> {

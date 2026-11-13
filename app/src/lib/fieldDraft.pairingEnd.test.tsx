@@ -124,6 +124,25 @@ async function pastEverySave(): Promise<void> {
   await installedDeviceDrafts()?.flush();
 }
 
+/**
+ * A store holding one record it cannot read for a named box, one it cannot
+ * name, and the older copy the launch moves in, which a sign-out deletes.
+ */
+async function startWithUnreadable() {
+  const odd = new HeldStore();
+  odd.unreadable.push(
+    { file: "a1b2.json", key: "comment/c7", why: "it is damaged" },
+    { file: "c3d4.json", key: null, why: "it is damaged" },
+  );
+  store = odd;
+  const drafts = startDeviceDrafts(odd);
+  await drafts.load();
+  await drafts.moved();
+  await Promise.resolve();
+  toast.error.mockClear();
+  return { odd, drafts };
+}
+
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   local = new WebStorage();
@@ -262,23 +281,157 @@ describe("a pairing's end leaves no unsent text on the phone", () => {
     expect(leftOnDevice()).toEqual([]);
   });
 
-  it("says a record it cannot read, which stays, rather than leave it quietly", async () => {
-    const odd = new HeldStore();
-    const load = odd.recoveryLoad.bind(odd);
-    odd.recoveryLoad = async () => ({
-      ...(await load()),
-      unreadable: [{ file: "a1b2", key: "comment/c7", why: "it is damaged" }],
+  it("removes the records it cannot read once every delete has answered", async () => {
+    const { odd, drafts } = await startWithUnreadable();
+    expect(drafts.state("comment/c7").kind).toBe("unreadable");
+
+    expect(await drafts.forgetAll()).toEqual([]);
+    expect(odd.calls.filter((c) => c === "purge")).toHaveLength(1);
+    expect(odd.calls[odd.calls.length - 1]).toBe("purge");
+    expect(odd.calls.length).toBeGreaterThan(1);
+    expect(odd.unreadable).toEqual([]);
+    expect(odd.records.size).toBe(0);
+  });
+
+  it("says nothing when every unsent text was removed", async () => {
+    const { odd } = await startWithUnreadable();
+    endPairing();
+    await pastEverySave();
+    expect(odd.unreadable).toEqual([]);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("lets the next pairing type into a box whose unreadable record was removed", async () => {
+    const { odd, drafts } = await startWithUnreadable();
+    await drafts.forgetAll();
+    expect(drafts.state("comment/c7").kind).toBe("empty");
+    expect(drafts.unsuccessfulKeys()).toEqual([]);
+
+    reopenDeviceDrafts();
+    writeFieldDraft("board-comment:c7", "kept under the new pairing");
+    await pastEverySave();
+    expect(odd.body("comment/c7")).toEqual({
+      text: "kept under the new pairing",
     });
+    // A second sign-out has nothing of the first left to report.
+    expect(await drafts.forgetAll()).toEqual([]);
+  });
+
+  it("deletes a record it could not read at the load but can now", async () => {
+    const odd = new HeldStore();
+    odd.records.set("comment/c8", {
+      key: "comment/c8",
+      generation: at(1),
+      body: { text: `${MARK}typed-while-locked` },
+    });
+    const load = odd.recoveryLoad.bind(odd);
+    let first = true;
+    odd.recoveryLoad = async () => {
+      const loaded = await load();
+      if (!first) return loaded;
+      first = false;
+      // Opened while the phone was locked: its bytes could not be read then.
+      return {
+        ...loaded,
+        records: loaded.records.filter((r) => r.key !== "comment/c8"),
+        unreadable: [
+          { file: "e5f6.json", key: null, why: "read: the phone is locked" },
+        ],
+      };
+    };
+    store = odd;
     const drafts = startDeviceDrafts(odd);
     await drafts.load();
+    await drafts.moved();
+
+    expect(await drafts.forgetAll()).toEqual([]);
+    expect(odd.records.has("comment/c8")).toBe(false);
+    expect(leftOnDevice()).toEqual([]);
+    // The store's command asks to be the last call of a sign-out.
+    expect(odd.calls[odd.calls.length - 1]).toBe("purge");
+    expect(odd.calls).toContain("comment/c8");
+  });
+
+  it("says each file the store could not remove, with why", async () => {
+    const { odd, drafts } = await startWithUnreadable();
+    odd.recoveryRemoveUnreadable = async () => ({
+      removed: 0,
+      left: [
+        { file: "a1b2.json", key: "comment/c7", why: "remove: it is locked" },
+        { file: "notes.txt", key: null, why: "not a file this store writes" },
+      ],
+    });
+    expect(await drafts.forgetAll()).toEqual([
+      { key: "comment/c7", why: "remove: it is locked" },
+      { key: "notes.txt", why: "not a file this store writes" },
+    ]);
+    // Its record is still there, so the box stays paused over it.
+    expect(drafts.state("comment/c7").kind).toBe("unreadable");
+  });
+
+  it("shows the notice when a file stays", async () => {
+    const { odd } = await startWithUnreadable();
+    odd.recoveryRemoveUnreadable = async () => ({
+      removed: 0,
+      left: [
+        { file: "a1b2.json", key: "comment/c7", why: "remove: it is locked" },
+      ],
+    });
     endPairing();
     await pastEverySave();
     expect(toast.error).toHaveBeenCalledWith(
       "Hylla could not delete your unsent text",
       expect.objectContaining({
-        description: expect.stringContaining("it is damaged"),
+        description: expect.stringContaining("remove: it is locked"),
       }),
     );
+  });
+
+  it("says once that the unreadable records stay when their removal fails", async () => {
+    const { odd, drafts } = await startWithUnreadable();
+    odd.recoveryRemoveUnreadable = async () => {
+      throw new Error("Command hylla_recovery_remove_unreadable not found");
+    };
+    const left = await drafts.forgetAll();
+    expect(left).toHaveLength(1);
+    expect(left[0]?.why).toContain(
+      "Command hylla_recovery_remove_unreadable not found",
+    );
+    expect(drafts.state("comment/c7").kind).toBe("unreadable");
+  });
+
+  it("shows the notice when the removal fails", async () => {
+    const { odd } = await startWithUnreadable();
+    odd.recoveryRemoveUnreadable = async () => {
+      throw new Error("the folder cannot be listed");
+    };
+    endPairing();
+    await pastEverySave();
+    expect(toast.error).toHaveBeenCalledWith(
+      "Hylla could not delete your unsent text",
+      expect.objectContaining({
+        description: expect.stringContaining("the folder cannot be listed"),
+      }),
+    );
+  });
+
+  it("removes the unreadable records even when the store's load failed", async () => {
+    const odd = new HeldStore();
+    odd.recoveryLoad = async () => {
+      throw new Error("the epoch cannot be saved");
+    };
+    odd.unreadable.push({ file: "a1b2.json", key: "comment/c7", why: "x" });
+    const drafts = startDeviceDrafts(odd);
+    await drafts.load();
+    const left = await drafts.forgetAll();
+    expect(odd.calls).toEqual(["purge"]);
+    expect(odd.unreadable).toEqual([]);
+    expect(left).toEqual([
+      {
+        key: "(recovery store)",
+        why: "your saved drafts could not be opened: the epoch cannot be saved",
+      },
+    ]);
   });
 
   it("says so when a box cannot be deleted, rather than leave it quietly", async () => {
