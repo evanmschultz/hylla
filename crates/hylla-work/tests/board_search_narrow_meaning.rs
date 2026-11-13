@@ -471,12 +471,16 @@ async fn cost(
 /// Its VM steps grow with the board's cards and thread edges, which it walks to
 /// know every piece of text, and by a small part of what the whole-graph read's
 /// grow by. The exact vector scan, which reads every vector, is not counted by
-/// either instrument. On both board-file formats.
+/// either instrument. One test a board-file format: each seeds 4,000 cards.
 #[tokio::test]
-async fn a_search_by_meaning_reads_what_it_returns_on_any_board_size() {
-    for format in BOARD_FORMATS {
-        a_search_by_meaning_reads_what_it_returns_on(format).await;
-    }
+async fn a_search_by_meaning_reads_what_it_returns_on_any_legacy_board_size() {
+    a_search_by_meaning_reads_what_it_returns_on(BoardFormat::Legacy).await;
+}
+
+/// As the Legacy test, on a Compact board.
+#[tokio::test]
+async fn a_search_by_meaning_reads_what_it_returns_on_any_compact_board_size() {
+    a_search_by_meaning_reads_what_it_returns_on(BoardFormat::Compact).await;
 }
 
 async fn a_search_by_meaning_reads_what_it_returns_on(format: BoardFormat) {

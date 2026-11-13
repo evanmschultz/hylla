@@ -289,20 +289,31 @@ async fn a_read_of_much_of_the_board_costs_no_more_than_the_whole_graph_read() {
 }
 
 /// The served read takes the card-scoped read up to a quarter of the cards
-/// shown and the whole-graph read from one card more.
+/// shown and the whole-graph read from one card more. The cards shown are
+/// one column's, so the rule is seen to count what the request shows, not
+/// every card of the board.
 #[tokio::test]
 async fn a_page_of_a_quarter_of_the_board_is_the_last_the_scoped_read_serves() {
     let (_dir, server) = sized_board(500, BoardFormat::Legacy).await;
+    let one_column = || Some(vec!["running".to_owned()]);
     let shown = server
-        .run_board_get(BoardGetParams::default())
+        .run_board_get(BoardGetParams {
+            columns: one_column(),
+            ..BoardGetParams::default()
+        })
         .await
         .expect("board")
         .cards
         .len();
+    assert!(
+        (8..400).contains(&shown),
+        "control: one column of the 500 cards, {shown}"
+    );
     let quarter = u32::try_from(shown / 4).expect("small");
     let limited = |limit: u32| {
         move || BoardGetParams {
             limit: Some(limit),
+            columns: one_column(),
             ..BoardGetParams::default()
         }
     };
