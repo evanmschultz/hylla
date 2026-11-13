@@ -21,7 +21,13 @@ import {
   threadSummary,
 } from "./KanbanCardDetail";
 import { defaultRecipients, lastRecipientsChange } from "./recipients";
-import { openOn, othersCommentsOn } from "./seen";
+import {
+  countCommentsOnce,
+  openOn,
+  othersCommentsOn,
+  seenQuestions,
+  unseenOn,
+} from "./seen";
 
 // The card and Hylla's own client run for real; only the desktop answers,
 // through Tauri's own IPC mock (`desktop.test-support.ts`).
@@ -329,6 +335,80 @@ describe("every kind of change is history, never thread", () => {
       .getByTestId("kanban-history")
       .querySelector(`[data-history-id="${line.id}"]`);
     expect(shown?.textContent).toContain(line.body);
+  });
+});
+
+/** A recipients change as the board's light list carries it: no text. */
+function added(
+  id: string,
+  author: string,
+  names: string[],
+  removed: string[] = [],
+): KanbanEntry {
+  return {
+    id,
+    kind: "board_change",
+    change: { action: "recipients", added: names, removed },
+    author,
+    body: "",
+    to: names,
+    sent_at: LATER,
+    notify: true,
+    receipts: [],
+  };
+}
+
+describe("being added to a card by someone else", () => {
+  const ADD_ME = added("h-add-me", "orch", ["developer"]);
+
+  it("is one unseen thing on the card, by the line's id, until seen", () => {
+    const card = { ...boardCard([MOVED, ADD_ME]), comments: [] };
+    expect(openOn(card)).toEqual(["h-add-me"]);
+    expect(unseenOn(card, new Set())).toBe(true);
+    expect(unseenOn(card, new Set(["h-add-me"]))).toBe(false);
+    // Still no comment.
+    expect(othersCommentsOn(card)).toEqual([]);
+  });
+
+  it.each([
+    ["adds someone else", added("h-add", "orch", ["valv"])],
+    ["the developer made", added("h-own", "developer", ["developer"])],
+    ["only takes the developer off", added("h-off", "orch", [], ["developer"])],
+    ["is any other change", MOVED],
+  ])("marks nothing for a line that %s", (_, line) => {
+    const card = { ...boardCard([line]), comments: [] };
+    expect(openOn(card)).toEqual([]);
+    expect(unseenOn(card, new Set())).toBe(false);
+  });
+
+  it("counts as seen on the first read of a board on this device, as the comments there do", () => {
+    const board: KanbanBoard = {
+      columns: [{ name: "doing", position: 0 }],
+      runs: [],
+      cards: [],
+      free_cards: [boardCard([ADD_ME])],
+    };
+    countCommentsOnce(board);
+    expect(seenQuestions().has("h-add-me")).toBe(true);
+  });
+
+  it("shows in no thread entry and no comment count; its card's history holds it", () => {
+    const card = panel(boardCard([ADD_ME]));
+    expect(
+      within(card).getByRole("heading", { name: "Comments (1)" }),
+    ).toBeTruthy();
+    const thread = within(card).getByTestId("kanban-thread");
+    expect(
+      [...thread.querySelectorAll("[data-entry-id]")].map((e) =>
+        e.getAttribute("data-entry-id"),
+      ),
+    ).toEqual(["c-builder"]);
+    expect(
+      within(card).getByRole("heading", { name: "History (1)" }),
+    ).toBeTruthy();
+    expect(threadSummary({ ...boardCard([ADD_ME]), comments: [] })).toBe(
+      "On it now: none of these.",
+    );
   });
 });
 

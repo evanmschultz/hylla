@@ -70,6 +70,25 @@ describe("historyApart", () => {
     expect(apart.history?.map((e) => e.id)).toEqual(["h1", "h2"]);
   });
 
+  it("keeps the adds a light card's history carries, with their empty text", () => {
+    const ADD: KanbanEntry = {
+      id: "h3",
+      kind: "board_change",
+      change: { action: "recipients", added: ["developer"], removed: [] },
+      author: "orch",
+      body: "",
+      to: ["developer"],
+      sent_at: "2026-10-11T17:30:00Z",
+      notify: true,
+      receipts: [],
+    };
+    const listed = { ...card([COMMENT], [ADD]), thread_held: false };
+    expect(historyApart(listed).history).toEqual([ADD]);
+    const older = { ...card([COMMENT, ADD]), thread_held: false };
+    expect(historyApart(older).history).toEqual([ADD]);
+    expect(historyApart(card([COMMENT])).history).toBeUndefined();
+  });
+
   it("knows a line from a desktop that sends no kind by the change it records", () => {
     const { kind: _kind, ...bare } = MOVE;
     expect(isBoardChange(bare)).toBe(true);

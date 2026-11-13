@@ -580,15 +580,17 @@ export default function KanbanPage({
     else if (to === "button") newCardButton.current?.focus();
   }, [creating]);
 
-  // What this reader has seen, so a card asking something new, or holding a
-  // comment someone else wrote, wears a bubble. Opening a card sees its
-  // questions and comments and takes their notices out of the bell; a re-read
-  // while it is open sees any it gained.
+  // What this reader has seen, so a card asking something new, holding a
+  // comment someone else wrote, or that someone added him to, wears a bubble.
+  // Opening a card sees all of it and takes their notices out of the bell (a
+  // notice of an add names the card itself); a re-read while it is open sees
+  // any it gained.
   const seen = useSeenQuestions();
   useEffect(() => {
     if (openCard === null) return;
     markSeen(openOn(openCard));
     dropOpenedQuestions([
+      openCard.id,
       ...openCard.questions.map((q) => q.id),
       ...openCard.comments.map((c) => c.id),
     ]);

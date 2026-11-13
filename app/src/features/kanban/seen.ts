@@ -2,8 +2,9 @@
  * Which open questions and which comments this reader has already seen, so a
  * card can wear a bubble while it holds news nobody here has looked at, as a
  * mail app marks an unread message. Opening a card sees what it holds; a
- * question asked or a comment written on it later brings the bubble back. The
- * developer's own comments are never news to him.
+ * question asked or a comment written on it later brings the bubble back, as
+ * does someone else adding the developer to its recipients. The developer's
+ * own comments and changes are never news to him.
  *
  * Kept in this device's `localStorage`, as typed answers are
  * (`lib/fieldDraft.ts`), so a relaunch does not bring cleared bubbles back.
@@ -13,7 +14,7 @@
 
 import type { KanbanBoard, KanbanCard, KanbanFreeCard } from "@/lib/hylla";
 import { onPairingEnd } from "@/lib/remote/linkStatus";
-import { DEVELOPER_AUTHOR } from "@/modules/notices/text";
+import { addsDeveloper, DEVELOPER_AUTHOR } from "@/modules/notices/text";
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
 
@@ -130,13 +131,23 @@ export function othersCommentsOn(card: DetailCard): string[] {
 }
 
 /**
+ * The ids of a card's history lines in which someone else added the
+ * developer: the card arriving for him, news as a comment is.
+ */
+export function addsOfDeveloperOn(card: DetailCard): string[] {
+  return (card.history ?? []).filter(addsDeveloper).map((e) => e.id);
+}
+
+/**
  * The ids on a card that can wear a bubble: its questions still waiting for an
- * answer, and the comments others wrote on it.
+ * answer, the comments others wrote on it, and each add of the developer to
+ * it by someone else.
  */
 export function openOn(card: DetailCard): string[] {
   return [
     ...card.questions.filter((q) => q.answers.length === 0).map((q) => q.id),
     ...othersCommentsOn(card),
+    ...addsOfDeveloperOn(card),
   ];
 }
 
@@ -146,12 +157,17 @@ export function unseenOn(card: DetailCard, seen: ReadonlySet<string>): boolean {
 }
 
 /**
- * The first time this device reads a board, the comments already on it count
- * as seen: they were written before a comment could wear a bubble.
+ * The first time this device reads a board, the comments and adds already on
+ * it count as seen: they were written before this device could show them.
  */
 export function countCommentsOnce(board: KanbanBoard): void {
   if (counted()) return;
-  markSeen([...board.cards, ...board.free_cards].flatMap(othersCommentsOn));
+  markSeen(
+    [...board.cards, ...board.free_cards].flatMap((card) => [
+      ...othersCommentsOn(card),
+      ...addsOfDeveloperOn(card),
+    ]),
+  );
   try {
     const store = storage();
     if (store === null) throw new Error("this device has no local storage");

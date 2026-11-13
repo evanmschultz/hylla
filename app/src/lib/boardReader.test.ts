@@ -1937,4 +1937,104 @@ describe("BoardReader keeps a card's history apart", () => {
     opened();
     w2.stop();
   });
+
+  const ADDED = `${ID("k")}/added`;
+  /** A line adding the developer, as the light list carries it: no text. */
+  const addLine: KanbanEntry = {
+    id: ADDED,
+    kind: "board_change",
+    change: { action: "recipients", added: ["developer"], removed: [] },
+    author: "orchestrator",
+    body: "",
+    to: ["developer"],
+    sent_at: "2026-10-12T08:00:00Z",
+    notify: true,
+    receipts: [],
+  };
+
+  it("a light card's adds stay in its history through the read, the copy saved and the next start", async () => {
+    const b = backend();
+    b.world.cards.set(ID("k"), {
+      ...light("k", "First", 1),
+      history: [addLine],
+    });
+    let kept: BoardCopy | null = null;
+    const store: BoardCopyStore = {
+      load: async () =>
+        kept === null ? null : { copy: kept, savedAt: "2026-10-12T08:00:00Z" },
+      save: async (copy) => {
+        kept = copy;
+      },
+    };
+    const reader = new BoardReader(b.client, store);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const listed = cardK(w.last());
+    expect(listed?.history?.map((e) => e.id)).toEqual([ADDED]);
+    expect(listed?.comments.map((e) => e.id)).toEqual([COMMENT]);
+    if (listed !== undefined) expect(openOn(listed)).toEqual([COMMENT, ADDED]);
+    w.stop();
+    expect(kept).not.toBeNull();
+
+    // The next start shows the saved copy before its first read lands.
+    b.nextAnswer(
+      "hylla_kanban_board_since",
+      () => new Promise<never>(() => undefined),
+    );
+    const next = new BoardReader(b.client, store);
+    const w2 = watching(next, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w2.last().stale).toBe(true);
+    expect(cardK(w2.last())?.history?.map((e) => e.id)).toEqual([ADDED]);
+    w2.stop();
+  });
+
+  it("a copy saved before history was kept apart shows its first board with the history apart", async () => {
+    const b = backend();
+    const saved: BoardCopy = applyChanges(null, {
+      ...b.answer({ since: 0 }),
+      free_cards: [
+        {
+          ...light("k", "First", 1),
+          comments: [
+            { id: COMMENT, author: "orchestrator", body: "" },
+            moveLine(""),
+          ],
+        },
+      ],
+    });
+    const store: BoardCopyStore = {
+      load: async () => ({ copy: saved, savedAt: "2026-10-12T08:00:00Z" }),
+      save: async () => {},
+    };
+    b.nextAnswer(
+      "hylla_kanban_board_since",
+      () => new Promise<never>(() => undefined),
+    );
+    const reader = new BoardReader(b.client, store);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().stale).toBe(true);
+    const shown = cardK(w.last());
+    expect(shown?.comments.map((e) => e.id)).toEqual([COMMENT]);
+    expect(shown?.history?.map((e) => e.id)).toEqual([MOVE]);
+    w.stop();
+  });
+
+  it("a copy saved with no history on any card still shows and reads", async () => {
+    const b = backend();
+    const saved: BoardCopy = applyChanges(null, b.answer({ since: 0 }));
+    const store: BoardCopyStore = {
+      load: async () => ({ copy: saved, savedAt: "2026-10-12T08:00:00Z" }),
+      save: async () => {},
+    };
+    const reader = new BoardReader(b.client, store);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().stale).toBe(false);
+    const shown = cardK(w.last());
+    expect(shown?.history).toBeUndefined();
+    expect(shown?.comments.map((e) => e.id)).toEqual([COMMENT]);
+    w.stop();
+  });
 });

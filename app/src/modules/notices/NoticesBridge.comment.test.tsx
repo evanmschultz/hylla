@@ -22,7 +22,7 @@ import {
   vi,
 } from "vitest";
 import type { NoticeRequest } from "./api";
-import { COMMENT_HEADING } from "./text";
+import { ADDED_HEADING, COMMENT_HEADING } from "./text";
 
 const CARD = "Release name";
 
@@ -292,5 +292,104 @@ describe("a comment someone else writes", () => {
     await vi.waitFor(() => expect(about(OPEN_Q)).toHaveLength(1));
     expect(about(DRAFTED_Q)).toEqual([]);
     expect(posted.map((p) => p.body)).not.toContain(CARD);
+  });
+});
+
+/** A recipients change as the board's light list carries it: no text. */
+function recipients(
+  key: string,
+  author: string,
+  added: string[],
+  removed: string[] = [],
+): KanbanEntry {
+  return {
+    id: `hylla.work@main/comment/${key}`,
+    kind: "board_change",
+    change: { action: "recipients", added, removed },
+    author,
+    body: "",
+    to: added,
+    notify: true,
+    receipts: [],
+  };
+}
+
+/** The board with these history lines on its one card, and no comments. */
+function withHistory(history: KanbanEntry[]): KanbanBoard {
+  const b = board([]);
+  b.free_cards = b.free_cards.map((c) => ({
+    ...c,
+    updated_seq: history.length + 1,
+    history,
+  }));
+  return b;
+}
+
+describe("being added to a card", () => {
+  const FIRST = recipients("add-1", "orchestrator", ["developer"]);
+  const SECOND = recipients("add-2", "builder", ["developer"]);
+
+  it("raises one notice and one bell row per add, in its own words, opening the card", async () => {
+    write(withHistory([]));
+    render(
+      <NoticesBridge
+        tabs={[]}
+        activeId={1}
+        onActivate={vi.fn()}
+        onShowTab={vi.fn()}
+        loadBoard={loadNoticeBoard}
+      />,
+    );
+    await vi.waitFor(() => expect(reads).toBeGreaterThan(0));
+    // Adds of someone else, his own, and a removal raise nothing.
+    write(
+      withHistory([
+        recipients("other", "orchestrator", ["valv"]),
+        recipients("own", "developer", ["developer"]),
+        recipients("off", "orchestrator", [], ["developer"]),
+      ]),
+    );
+    const before = reads;
+    await vi.waitFor(() => expect(reads).toBeGreaterThan(before));
+    expect(posted).toEqual([]);
+
+    write(withHistory([FIRST]));
+    await vi.waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]).toMatchObject({
+      kind: "question",
+      title: ADDED_HEADING,
+      body: CARD,
+      target: { kind: "question", questionId: "hylla.work@main/card/release" },
+      private: false,
+    });
+    expect(ADDED_HEADING).toBe("You were added to a card");
+    expect(posted[0].title).not.toContain("New comment");
+    expect(
+      useAgentStore.getState().notifications.map((n) => ({
+        kind: n.kind,
+        agent: n.agent,
+        title: n.title,
+        questionId: n.questionId,
+      })),
+    ).toEqual([
+      {
+        kind: "comment",
+        agent: "orchestrator",
+        title: CARD,
+        questionId: "hylla.work@main/card/release",
+      },
+    ]);
+
+    // Read again, the same add is not news twice.
+    write(withHistory([FIRST]));
+    const again = reads;
+    await vi.waitFor(() => expect(reads).toBeGreaterThan(again));
+    expect(posted).toHaveLength(1);
+
+    // A second add later is news again.
+    write(withHistory([FIRST, SECOND]));
+    await vi.waitFor(() => expect(posted).toHaveLength(2));
+    expect(posted[1]).toMatchObject({ title: ADDED_HEADING, body: CARD });
+    expect(useAgentStore.getState().notifications).toHaveLength(2);
   });
 });

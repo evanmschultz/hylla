@@ -1,4 +1,8 @@
-import type { KanbanBoard, KanbanQuestion } from "@/lib/hylla/types";
+import type {
+  KanbanBoard,
+  KanbanEntry,
+  KanbanQuestion,
+} from "@/lib/hylla/types";
 import type { FinishedCommand } from "@/modules/terminal";
 import privateWords from "./private-words.json";
 
@@ -156,8 +160,8 @@ export function newItems<T extends { id: string }>(
 }
 
 /**
- * The questions and comments on a card in a column that is the person's
- * alone. A notice about one would carry a draft's words off the desktop, to
+ * The questions, comments and adds of the developer on a card in a column
+ * that is the person's alone. A notice about one would carry a draft's words off the desktop, to
  * a phone's lock screen among other places (DL-574 item 3, DL-648).
  */
 export function onPrivateCards(board: KanbanBoard): Set<string> {
@@ -169,6 +173,7 @@ export function onPrivateCards(board: KanbanBoard): Set<string> {
     if (!own.has(card.column)) continue;
     for (const q of card.questions) ids.add(q.id);
     for (const c of card.comments) ids.add(c.id);
+    for (const e of card.history ?? []) if (addsDeveloper(e)) ids.add(e.id);
   }
   return ids;
 }
@@ -193,5 +198,44 @@ export function othersComments(board: KanbanBoard): BoardComment[] {
     return card.comments
       .filter((c) => c.author !== DEVELOPER_AUTHOR)
       .map((c) => ({ id: c.id, author: c.author, card: name }));
+  });
+}
+
+/**
+ * What a notice heads an add of the developer to a card with. Being added is
+ * the card arriving, never a comment.
+ */
+export const ADDED_HEADING = "You were added to a card";
+
+/**
+ * Whether `entry` is a recipients change someone else made that adds the
+ * developer (its `change.added` names him). Only these reach him as news: he
+ * knows what he changed himself.
+ */
+export function addsDeveloper(entry: KanbanEntry): boolean {
+  if (entry.author === DEVELOPER_AUTHOR) return false;
+  if (entry.change?.action !== "recipients") return false;
+  const added: unknown = entry.change.added;
+  return Array.isArray(added) && added.includes(DEVELOPER_AUTHOR);
+}
+
+/** One add of the developer to a card, by its history line's id. */
+export type BoardAdd = {
+  id: string;
+  author: string;
+  card: string;
+  cardId: string;
+};
+
+/** Every line on the board that adds the developer to a card. */
+export function developerAdds(board: KanbanBoard): BoardAdd[] {
+  return [...board.cards, ...board.free_cards].flatMap((card) => {
+    const name = "title" in card ? card.title : card.step_key;
+    return (card.history ?? []).filter(addsDeveloper).map((e) => ({
+      id: e.id,
+      author: e.author,
+      card: name,
+      cardId: card.id,
+    }));
   });
 }

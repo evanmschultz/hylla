@@ -661,7 +661,7 @@ export class BoardReader {
       this.copy = historyApartIn(saved.copy);
       this.publish({
         ...this.state,
-        board: this.shown(saved.copy),
+        board: this.shown(this.copy),
         stale: true,
         savedAt: saved.savedAt,
       });

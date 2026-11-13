@@ -1239,6 +1239,47 @@ describe("a card's history on the board", () => {
     });
     expect(document.querySelector("[data-attention]")).not.toBeNull();
   });
+
+  const recipients = (
+    author: string,
+    added: string[],
+    removed: string[] = [],
+  ) => ({
+    id: "h-to",
+    kind: "board_change" as const,
+    change: { action: "recipients", added, removed },
+    author,
+    body: "",
+  });
+
+  it("marks the card new when someone else adds the developer to it, with no comment count", () => {
+    const shown = tile({
+      ...quiet(),
+      history: [recipients("orch", ["developer"])],
+    });
+    expect(document.querySelector("[data-attention]")).not.toBeNull();
+    const open = within(shown).getByRole("button", { name: /^Open Title k1/ });
+    expect(open.getAttribute("aria-label")).toContain(", new");
+    expect(within(shown).queryByLabelText(/comments?$/)).toBeNull();
+  });
+
+  it.each([
+    ["someone else is added", recipients("orch", ["valv"])],
+    ["the developer adds himself", recipients("developer", ["developer"])],
+    ["the developer is taken off", recipients("orch", [], ["developer"])],
+  ])("marks nothing new when %s", (_, line) => {
+    tile({ ...quiet(), history: [line] });
+    expect(document.querySelector("[data-attention]")).toBeNull();
+  });
+
+  it("marks nothing once the add is seen", () => {
+    const b = board([]);
+    b.free_cards = [
+      { ...quiet(), history: [recipients("orch", ["developer"])] },
+    ];
+    render(<KanbanBoardView board={b} runId={null} seen={new Set(["h-to"])} />);
+    expect(document.querySelector("[data-attention]")).toBeNull();
+  });
 });
 
 describe("layoutBoard", () => {
