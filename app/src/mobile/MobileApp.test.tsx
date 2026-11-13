@@ -60,9 +60,37 @@ function mockPhone(
       if (cmd === "link_open") return new Promise(() => {});
       if (camera && cmd === "plugin:barcode-scanner|scan") return camera(args);
       if (cmd === "plugin:app|name") return "Hylla Dev";
+      // The phone's markup folder, empty: a sign-out lists it to delete it.
+      if (cmd === "markup_pending") return [];
       return undefined;
     },
   });
+}
+
+/**
+ * Taps Forget computer in the link's detail, then confirms the ask it opens,
+ * as a person ending the pairing does.
+ */
+function forgetComputer(): void {
+  fireEvent.click(screen.getByRole("button", { name: /^connecting$/i }));
+  fireEvent.click(screen.getByRole("button", { name: /forget computer/i }));
+  fireEvent.click(
+    within(screen.getByRole("alertdialog")).getByRole("button", {
+      name: "Forget computer",
+    }),
+  );
+}
+
+/** Taps Forget link and pair again on a damaged pairing, then confirms. */
+function forgetDamagedLink(): void {
+  fireEvent.click(
+    screen.getByRole("button", { name: /forget link and pair again/i }),
+  );
+  fireEvent.click(
+    within(screen.getByRole("alertdialog")).getByRole("button", {
+      name: "Forget link and pair again",
+    }),
+  );
 }
 
 /**
@@ -121,6 +149,32 @@ function stored(calls: Call[], disk: Record<string, unknown>): string {
     (c) => c.cmd === "plugin:store|set" || c.cmd === "plugin:store|save",
   );
   return JSON.stringify([writes, disk]);
+}
+
+/** The web view's storage, every key of it readable by a scan. */
+class SeenStorage implements Storage {
+  readonly #items = new Map<string, string>();
+  get length(): number {
+    return this.#items.size;
+  }
+  names(): string[] {
+    return [...this.#items.keys()];
+  }
+  key(i: number): string | null {
+    return this.names()[i] ?? null;
+  }
+  getItem(name: string): string | null {
+    return this.#items.get(name) ?? null;
+  }
+  setItem(name: string, value: string): void {
+    this.#items.set(name, String(value));
+  }
+  removeItem(name: string): void {
+    this.#items.delete(name);
+  }
+  clear(): void {
+    this.#items.clear();
+  }
 }
 
 // The phone's link is native: nothing may reach for a browser WebSocket.
@@ -439,8 +493,7 @@ describe("mobile entry", () => {
     act(() => notices.sayLinkNotice("pty:7", lost));
     const shownBeforeForget = (await screen.findByText(lost)) !== null;
 
-    fireEvent.click(screen.getByRole("button", { name: /^connecting$/i }));
-    fireEvent.click(screen.getByRole("button", { name: /forget computer/i }));
+    forgetComputer();
     await screen.findByLabelText(/pairing link/i);
     const afterForget = [notices.linkNotices(), ended];
 
@@ -481,8 +534,7 @@ describe("mobile entry", () => {
 
     render(<MobileApp />);
     await screen.findByText(/connecting to the computer/i);
-    fireEvent.click(screen.getByRole("button", { name: /^connecting$/i }));
-    fireEvent.click(screen.getByRole("button", { name: /forget computer/i }));
+    forgetComputer();
     await screen.findByLabelText(/pairing link/i);
     await page.flush();
     const afterForget = [...recovery.records.keys()];
@@ -518,11 +570,264 @@ describe("mobile entry", () => {
     const lost = "Typing in desktop 7 was not sent.";
     act(() => notices.sayLinkNotice("pty:7", lost));
 
-    fireEvent.click(screen.getByRole("button", { name: /^connecting$/i }));
-    fireEvent.click(screen.getByRole("button", { name: /forget computer/i }));
+    forgetComputer();
     await screen.findByText(/didn't work either/i);
 
     expect([notices.linkNotices(), ended]).toEqual([[lost], 0]);
+  });
+
+  // The developer's sign-out ruling: the person is told, before the pairing
+  // ends, that what they typed and did not send is deleted.
+  it("asks before Forget computer: the tap, Cancel and Escape forget nothing and give focus back", async () => {
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    const calls = mockPhone({}, link);
+    const MobileApp = await freshMobileApp();
+    render(<MobileApp />);
+    await screen.findByText(/connecting to the computer/i);
+    const forgets = () => calls.filter((c) => c.cmd === "link_forget").length;
+    const dot = screen.getByRole("button", { name: /^connecting$/i });
+
+    fireEvent.click(dot);
+    fireEvent.click(screen.getByRole("button", { name: /forget computer/i }));
+    const ask = await screen.findByRole("alertdialog");
+    const said = {
+      title: within(ask).getByRole("heading").textContent,
+      body: document.getElementById(ask.getAttribute("aria-describedby") ?? "")
+        ?.innerHTML,
+      buttons: within(ask)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+      focused: document.activeElement?.textContent,
+      forgets: forgets(),
+    };
+    fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
+    // Radix gives focus back a task after the dialog closes.
+    await waitFor(() =>
+      expect([
+        screen.queryByRole("alertdialog"),
+        document.activeElement,
+      ]).toEqual([null, dot]),
+    );
+    const cancelled = {
+      forgets: forgets(),
+      focus: document.activeElement === dot,
+      paired: link.paired !== null,
+    };
+
+    fireEvent.click(dot);
+    fireEvent.click(screen.getByRole("button", { name: /forget computer/i }));
+    fireEvent.keyDown(await screen.findByRole("alertdialog"), {
+      key: "Escape",
+    });
+    await waitFor(() =>
+      expect([
+        screen.queryByRole("alertdialog"),
+        document.activeElement,
+      ]).toEqual([null, dot]),
+    );
+    const escaped = {
+      forgets: forgets(),
+      focus: document.activeElement === dot,
+    };
+
+    expect([said, cancelled, escaped]).toEqual([
+      {
+        title: "Forget this computer?",
+        body: "This device will no longer open this computer's board and terminals.<br>Text you typed here and did not send will be deleted.",
+        // Stacked, the action stands above Cancel; Cancel comes first in
+        // the page so the column's reverse puts it nearest the thumb.
+        buttons: ["Cancel", "Forget computer"],
+        focused: "Cancel",
+        forgets: 0,
+      },
+      { forgets: 0, focus: true, paired: true },
+      { forgets: 0, focus: true },
+    ]);
+  });
+
+  it("Forget computer confirmed forgets as the tap did before", async () => {
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    const calls = mockPhone({}, link);
+    const MobileApp = await freshMobileApp();
+    render(<MobileApp />);
+    await screen.findByText(/connecting to the computer/i);
+    forgetComputer();
+    await screen.findByLabelText(/pairing link/i);
+    expect([
+      calls.filter((c) => c.cmd === "link_forget").length,
+      link.paired,
+      screen.queryByRole("alertdialog"),
+    ]).toEqual([1, null, null]);
+  });
+
+  it("on an iPad, the ask names the iPad", async () => {
+    const platform = vi
+      .spyOn(Navigator.prototype, "platform", "get")
+      .mockReturnValue("iPad");
+    try {
+      const link = new FakeNativeLink();
+      link.paired = PINNED;
+      mockPhone({}, link);
+      const MobileApp = await freshMobileApp();
+      render(<MobileApp />);
+      await screen.findByText(/connecting to the computer/i);
+      fireEvent.click(screen.getByRole("button", { name: /^connecting$/i }));
+      fireEvent.click(screen.getByRole("button", { name: /forget computer/i }));
+      const ask = await screen.findByRole("alertdialog");
+      expect(ask.textContent).toContain(
+        "This iPad will no longer open this computer's board and terminals.",
+      );
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
+  it("asks before Forget link and pair again on a damaged pairing, and Cancel forgets nothing", async () => {
+    const link = new FakeNativeLink();
+    link.refuseStatus = "stored desktop pin is unreadable; forget the link";
+    const calls = mockPhone({}, link);
+    const MobileApp = await freshMobileApp();
+    render(<MobileApp />);
+    const out = await screen.findByRole("button", {
+      name: /forget link and pair again/i,
+    });
+    out.focus();
+    fireEvent.click(out);
+    const ask = await screen.findByRole("alertdialog");
+    const said = {
+      title: within(ask).getByRole("heading").textContent,
+      body: document.getElementById(ask.getAttribute("aria-describedby") ?? "")
+        ?.innerHTML,
+      buttons: within(ask)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    };
+    fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect([
+        screen.queryByRole("alertdialog"),
+        document.activeElement,
+      ]).toEqual([null, out]),
+    );
+    expect([
+      said,
+      calls.filter((c) => c.cmd === "link_forget").length,
+      document.activeElement === out,
+    ]).toEqual([
+      {
+        title: "Forget this computer?",
+        body: "The saved link to it is damaged, so this device cannot open its board or terminals.<br>Text you typed here and did not send will be deleted.",
+        buttons: ["Cancel", "Forget link and pair again"],
+      },
+      0,
+      true,
+    ]);
+  });
+
+  // The ruling: nothing of the old computer stays on the device. The marked
+  // copies would be offered later, to be sent to that computer's card.
+  it("deletes every file from a card and every marked copy at Forget computer", async () => {
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    mockPhone({}, link);
+    const { FakePhoneMarkup, answerPhoneMarkup } = await import(
+      "@/features/kanban/markup/phoneMarkup.test-support"
+    );
+    const markups = new FakePhoneMarkup();
+    const kept = (id: string, file_name: string) => ({
+      id,
+      card_id: "hylla.work@main/card/old",
+      attachment_id: "hylla.work@main/attachment/old",
+      file_name,
+      media_type: "image/png",
+      folder: "/Users/someone/old-project",
+      copies: [],
+    });
+    markups.leave(kept("11111111-1111-4111-8111-111111111111", "plan.png"), [
+      { name: "plan-markup.png", bytes: new Uint8Array([1, 2, 3]) },
+    ]);
+    // Looked at and not marked, as a kill leaves it.
+    markups.leave(kept("22222222-2222-4222-8222-222222222222", "shot.png"), []);
+    answerPhoneMarkup(markups);
+    const MobileApp = await freshMobileApp();
+    render(<MobileApp />);
+    await screen.findByText(/connecting to the computer/i);
+    const before = markups.kept.size;
+
+    forgetComputer();
+    await screen.findByLabelText(/pairing link/i);
+    await waitFor(() => expect(markups.kept.size).toBe(0));
+    const { pendingMarkups } = await import(
+      "@/features/kanban/markup/phoneMarkup"
+    );
+    expect([before, await pendingMarkups()]).toEqual([2, []]);
+  });
+
+  // Every key of the web view's storage a phone build writes that can hold
+  // the computer's board text, its file paths or typed text, seeded as a
+  // launch leaves them, with the board never loaded this launch: a sign-out
+  // while the computer cannot be reached.
+  it("leaves no storage key holding the old computer's text after Forget computer", async () => {
+    const MARK = "OLD-COMPUTER-";
+    const local = new SeenStorage();
+    vi.stubGlobal("localStorage", local);
+    const theirs: Record<string, string> = {
+      // Board text: the bell's changes waiting for the link.
+      "hylla:bell-unsent": JSON.stringify([
+        {
+          key: "k1",
+          change: {
+            kind: "add",
+            note: { id: "n1", title: `${MARK}a notice title` },
+          },
+        },
+      ]),
+      // The old board's card ids, seen and expanded.
+      "hylla:board-seen": JSON.stringify([`${MARK}card-1`]),
+      "hylla:board-seen-comments-counted": "1",
+      [`hylla:sub-card-expanded:${MARK}card-2`]: "true",
+      // An older build's typed text and the file paths it named.
+      "hylla:field-draft:board-comment:c1": `${MARK}typed`,
+      "hylla:editor-draft-notice-closed": JSON.stringify({
+        [`/Users/someone/${MARK}notes.md`]: 1,
+      }),
+    };
+    const ours: Record<string, string> = {
+      "hylla-ui-theme-shadow": "dark",
+      "hylla-ui-theme-id-shadow": "hylla-default",
+      "hylla-palette-mru": JSON.stringify({ "settings.open": 1 }),
+      "hylla.nerdFontNotice": "dismissed",
+    };
+    for (const [k, v] of Object.entries({ ...theirs, ...ours })) {
+      local.setItem(k, v);
+    }
+    const disk: Record<string, unknown> = {
+      computer_names: { [PINNED.fingerprint]: `${MARK}Mac` },
+    };
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    mockPhone(disk, link);
+    const MobileApp = await freshMobileApp();
+    render(<MobileApp />);
+    await screen.findByText(/connecting to the computer/i);
+    const seeded = Object.keys(theirs).filter((k) => local.getItem(k) !== null);
+
+    forgetComputer();
+    await screen.findByLabelText(/pairing link/i);
+    await waitFor(() => expect(disk.computer_names).toBeUndefined());
+    const left = local
+      .names()
+      .filter((k) => `${k}=${local.getItem(k)}`.includes(MARK));
+
+    // What stays is the device's own: its theme, its palette ranking, a
+    // notice it put away.
+    expect([
+      seeded.length,
+      left,
+      Object.fromEntries(local.names().map((k) => [k, local.getItem(k)])),
+    ]).toEqual([Object.keys(theirs).length, [], ours]);
   });
 
   // The ruling: a phone the computer removed remembers it. A computer with no
@@ -1045,9 +1350,7 @@ describe("mobile entry", () => {
     expect(shown).toMatch(/your computer is damaged/i);
     expect(shown).not.toMatch(/desktop/i);
     link.refuseStatus = null;
-    fireEvent.click(
-      screen.getByRole("button", { name: /forget link and pair again/i }),
-    );
+    forgetDamagedLink();
 
     expect(await screen.findByLabelText(/pairing link/i)).toBeTruthy();
     expect(calls.map((c) => c.cmd)).toContain("link_forget");
@@ -1066,9 +1369,7 @@ describe("mobile entry", () => {
     const before = (await screen.findAllByRole("alert"))
       .map((a) => a.textContent ?? "")
       .join(" ");
-    fireEvent.click(
-      screen.getByRole("button", { name: /forget link and pair again/i }),
-    );
+    forgetDamagedLink();
 
     const said = await screen.findByText(/didn't work either/i);
     expect([before, said.getAttribute("role")]).toEqual([
@@ -1216,10 +1517,10 @@ describe("mobile entry", () => {
     const MobileApp = await freshMobileApp();
 
     render(<MobileApp />);
-    const out = await screen.findByRole("button", {
+    await screen.findByRole("button", {
       name: /forget link and pair again/i,
     });
-    fireEvent.click(out);
+    forgetDamagedLink();
 
     const busy = await screen.findByRole("button", { name: /forgetting/i });
     fireEvent.click(busy);

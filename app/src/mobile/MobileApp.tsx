@@ -1,17 +1,23 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { forgetPhoneMarkups } from "@/features/kanban/markup/phoneMarkup";
+import { forgetAllSeen } from "@/features/kanban/seen";
+import { forgetExpandedSubCards } from "@/features/kanban/subCardExpanded";
 import { hasSavedBoard, keepBoardCopiesIn } from "@/lib/boardReader";
 import { reopenDeviceDrafts } from "@/lib/fieldDraft";
 import { endPairing } from "@/lib/remote/linkStatus";
 import { useApplyZoom } from "@/lib/useZoom";
+import { forgetKeptBellChanges } from "@/modules/agents/lib/bellKept";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { useApplyFonts } from "@/modules/settings/useApplyFonts";
 import { getName } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import * as React from "react";
+import { toast } from "sonner";
 import { forgetSavedBoard, phoneBoardCopyStore } from "./boardCache";
-import { loadKeptComputerName } from "./computerName";
+import { forgetKeptComputerName, loadKeptComputerName } from "./computerName";
 import { RPC_PATH } from "./desktopLink";
+import { ForgetComputerAsk } from "./ForgetComputerAsk";
 import { LockScreen, PrivacyCover } from "./LockScreen";
 import { localNetworkFix } from "./localNetwork";
 import { useFollowSystemTheme } from "./mobileTheme";
@@ -329,7 +335,9 @@ function keepBoardOf(desktop: Paired | null): void {
 async function dropPairing(desktop: Paired | null): Promise<void> {
   await invoke("link_forget");
   // After, never before: a forget that failed leaves the pairing, and the
-  // typing it lost is still the reader's to see.
+  // typing it lost is still the reader's to see. Every store that holds the
+  // computer's text forgets it on this signal; `forgetComputerFiles` does
+  // the rest.
   endPairing();
   // The saved board was that desktop's; it goes with the pairing.
   keepBoardOf(null);
@@ -338,6 +346,40 @@ async function dropPairing(desktop: Paired | null): Promise<void> {
       console.error("hylla: the saved board could not be deleted:", e);
     });
   }
+  await forgetComputerFiles();
+}
+
+const NOT_FORGOTTEN_ID = "computer-files-not-forgotten";
+
+/**
+ * Deletes what this device keeps of the computer outside the stores that
+ * forget it themselves as the pairing ends: here, because their own modules
+ * load only with the board, and the sign-out may come before it.
+ */
+async function forgetComputerFiles(): Promise<void> {
+  forgetKeptBellChanges();
+  forgetAllSeen();
+  const left = (await forgetPhoneMarkups()).map(
+    (why) => `A file from a card: ${why}`,
+  );
+  const expanded = forgetExpandedSubCards();
+  if (expanded !== null) left.push(`Which cards were expanded: ${expanded}`);
+  // Its fingerprint and name: neither names a computer paired any more.
+  for (const [what, forget] of [
+    ["Its name", forgetKeptComputerName],
+    ["That it removed this device", clearRemoved],
+  ] as const) {
+    await forget().catch((e: unknown) => {
+      left.push(`${what}: ${message(e)}`);
+    });
+  }
+  if (left.length === 0) return;
+  console.error("hylla: some of the computer's files stay:", left);
+  toast.error("Hylla could not delete everything from that computer", {
+    id: NOT_FORGOTTEN_ID,
+    duration: Number.POSITIVE_INFINITY,
+    description: `Some of it stays on this device. ${left.join(" ")}`,
+  });
 }
 
 export function MobileApp(): React.ReactElement {
@@ -347,6 +389,8 @@ export function MobileApp(): React.ReactElement {
   useFollowSystemTheme(state.kind !== "paired");
   /** What this phone shows while it waits; the computer lists it under the same code. */
   const [matchCode, setMatchCode] = React.useState<string | null>(null);
+  /** Forget computer was tapped, and its ask is open. */
+  const [asking, setAsking] = React.useState(false);
 
   React.useEffect(() => {
     let live = true;
@@ -516,12 +560,23 @@ export function MobileApp(): React.ReactElement {
       );
     case "paired":
       return (
-        <PairedPhone
-          desktop={state.desktop}
-          removed={state.removed}
-          onForget={forget}
-          onPairAgain={() => void pairAgain()}
-        />
+        <>
+          <PairedPhone
+            desktop={state.desktop}
+            removed={state.removed}
+            onForget={() => setAsking(true)}
+            onPairAgain={() => void pairAgain()}
+          />
+          <ForgetComputerAsk
+            open={asking}
+            action="Forget computer"
+            onCancel={() => setAsking(false)}
+            onConfirm={() => {
+              setAsking(false);
+              void forget();
+            }}
+          />
+        </>
       );
   }
 }
@@ -548,6 +603,8 @@ function BootWait({ words }: { words: string }): React.ReactElement {
  * that did not land — a tap that repaints an identical screen is
  * indistinguishable from a tap the phone never received.
  */
+const FORGET_DAMAGED = "Forget link and pair again";
+
 function UnreadablePairing({
   stuck,
   onForget,
@@ -556,6 +613,7 @@ function UnreadablePairing({
   onForget: () => Promise<void>;
 }): React.ReactElement {
   const [busy, setBusy] = React.useState(false);
+  const [asking, setAsking] = React.useState(false);
 
   return (
     <main className="flex flex-1 flex-col justify-center gap-4 p-6">
@@ -572,15 +630,20 @@ function UnreadablePairing({
           if it still can't, delete Hylla from this device and install it again.
         </p>
       ) : null}
-      <Button
-        disabled={busy}
-        onClick={() => {
+      <Button disabled={busy} onClick={() => setAsking(true)}>
+        {busy ? "Forgetting…" : FORGET_DAMAGED}
+      </Button>
+      <ForgetComputerAsk
+        open={asking}
+        damaged
+        action={FORGET_DAMAGED}
+        onCancel={() => setAsking(false)}
+        onConfirm={() => {
+          setAsking(false);
           setBusy(true);
           void onForget().finally(() => setBusy(false));
         }}
-      >
-        {busy ? "Forgetting…" : "Forget link and pair again"}
-      </Button>
+      />
     </main>
   );
 }

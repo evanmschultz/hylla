@@ -175,9 +175,10 @@ function counted(): boolean {
 /**
  * The ids seen were the paired computer's board's, so they go with that
  * pairing: the next one reads its board as on a first start. Only the phone
- * ends a pairing.
+ * ends a pairing. Exported for the phone's entry, which signs out before the
+ * board may have loaded this module.
  */
-function forgetAllSeen(): void {
+export function forgetAllSeen(): void {
   last = null;
   held = null;
   countedHere = false;
