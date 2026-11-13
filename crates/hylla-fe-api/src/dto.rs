@@ -1063,8 +1063,16 @@ pub struct KanbanFreeCard {
     /// move, a comment, a question, an answer or an outcome. Files attached
     /// later do not count.
     pub updated_seq: i64,
-    /// Comments on the card, in the order they were added.
+    /// Comments on the card, in the order they were added. A line the board
+    /// wrote to record a change to the card is in [`Self::history`], never
+    /// here.
     pub comments: Vec<KanbanEntry>,
+    /// The card's history: each line the board wrote to record a move, pin,
+    /// style, archive, restore, edit, re-parent or recipients change, oldest
+    /// first, each of kind `board_change`. Absent on the wire when empty, and
+    /// empty when [`Self::thread_held`] is `false`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<KanbanEntry>,
     /// Every question on the card, answered or open, in the order they were added.
     pub questions: Vec<KanbanQuestion>,
     /// Outcomes recorded on the card, in the order they were added.
@@ -1247,8 +1255,11 @@ pub struct KanbanCard {
     pub topped_seq: i64,
     /// As [`KanbanFreeCard::updated_seq`].
     pub updated_seq: i64,
-    /// Comments on the card, in the order they were added.
+    /// As [`KanbanFreeCard::comments`].
     pub comments: Vec<KanbanEntry>,
+    /// As [`KanbanFreeCard::history`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<KanbanEntry>,
     /// Every question on the card, answered or open, in the order they were added.
     pub questions: Vec<KanbanQuestion>,
     /// Outcomes recorded on the card, in the order they were added.

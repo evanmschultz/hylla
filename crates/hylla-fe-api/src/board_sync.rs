@@ -76,17 +76,23 @@ fn withhold_questions(questions: &mut [KanbanQuestion]) {
     }
 }
 
+/// A card as the board lists it: its thread's texts left out, and its history
+/// left out whole, since no count, writer or mark reads it and the card read
+/// whole carries it.
 pub(crate) fn withhold_free(card: &mut KanbanFreeCard) {
     withhold_entries(&mut card.comments);
     withhold_entries(&mut card.outcomes);
     withhold_questions(&mut card.questions);
+    card.history = Vec::new();
     card.thread_held = false;
 }
 
+/// As [`withhold_free`].
 pub(crate) fn withhold_run(card: &mut KanbanCard) {
     withhold_entries(&mut card.comments);
     withhold_entries(&mut card.outcomes);
     withhold_questions(&mut card.questions);
+    card.history = Vec::new();
     card.thread_held = false;
 }
 

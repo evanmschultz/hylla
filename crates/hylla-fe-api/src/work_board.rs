@@ -119,9 +119,11 @@ fn unescape(id: &NodeId, raw: &str) -> Result<String, KanbanBoardError> {
     Ok(out)
 }
 
-/// Everything hanging on a card: its comments, questions with their answers, and outcomes.
+/// Everything hanging on a card: its comments, questions with their answers,
+/// and outcomes, and apart from them its history, the lines the board wrote.
 struct CardThread {
     comments: Vec<KanbanEntry>,
+    history: Vec<KanbanEntry>,
     questions: Vec<KanbanQuestion>,
     outcomes: Vec<KanbanEntry>,
     /// The latest comment sent as an escalation; `None` when none was.
@@ -135,11 +137,45 @@ impl CardThread {
         write_number(self.escalated.map_or(created, |at| at.max(created)))
     }
 
-    /// The comment `node`, read at `at`, counted toward when the card was
-    /// topped when it is an escalation.
-    fn comment(&mut self, node: &WorkNode, at: Snapshot) {
-        if node.escalated {
+    /// A comment `entry` of `shape`, read at `at`: a line the board wrote goes
+    /// to the card's history, any other to its comments, counted toward when
+    /// the card was topped when it is an escalation.
+    fn comment(&mut self, shape: CommentShape, at: Snapshot, entry: KanbanEntry) {
+        if shape.board_change {
+            self.history.push(entry);
+            return;
+        }
+        if shape.escalated {
             self.escalated = self.escalated.max(Some(at));
+        }
+        self.comments.push(entry);
+    }
+
+    /// Everyone who has written on the card, as [`card_writers`] names them.
+    fn writers(&self, maker: &str) -> Vec<String> {
+        card_writers(
+            maker,
+            &self.comments,
+            &self.history,
+            &self.questions,
+            &self.outcomes,
+        )
+    }
+}
+
+/// What decides where a comment sits in [`CardThread`], read before the node
+/// is spent on its entry.
+#[derive(Clone, Copy)]
+pub(crate) struct CommentShape {
+    board_change: bool,
+    escalated: bool,
+}
+
+impl CommentShape {
+    pub(crate) fn of(node: &WorkNode) -> Self {
+        Self {
+            board_change: node.is_board_change(),
+            escalated: node.escalated,
         }
     }
 }
@@ -304,15 +340,18 @@ fn name_tagged(links: &mut [crate::dto::KanbanLink], names: &hylla_settings::Boa
     }
 }
 
-/// [`name_tagged`] over a thread: its comments, questions, replies and
-/// outcomes.
+/// [`name_tagged`] over a thread: its comments, history, questions, replies
+/// and outcomes.
 fn name_tagged_thread(
-    comments: &mut [KanbanEntry],
+    [comments, history, outcomes]: [&mut [KanbanEntry]; 3],
     questions: &mut [KanbanQuestion],
-    outcomes: &mut [KanbanEntry],
     names: &hylla_settings::BoardNames,
 ) {
-    for entry in comments.iter_mut().chain(outcomes.iter_mut()) {
+    for entry in comments
+        .iter_mut()
+        .chain(history.iter_mut())
+        .chain(outcomes.iter_mut())
+    {
         name_tagged(&mut entry.links, names);
     }
     for question in questions {
@@ -327,9 +366,8 @@ fn name_tagged_thread(
 pub(crate) fn name_tagged_free(card: &mut KanbanFreeCard, names: &hylla_settings::BoardNames) {
     name_tagged(&mut card.links, names);
     name_tagged_thread(
-        &mut card.comments,
+        [&mut card.comments, &mut card.history, &mut card.outcomes],
         &mut card.questions,
-        &mut card.outcomes,
         names,
     );
 }
@@ -337,9 +375,8 @@ pub(crate) fn name_tagged_free(card: &mut KanbanFreeCard, names: &hylla_settings
 /// [`name_tagged`] over a run step card's thread.
 pub(crate) fn name_tagged_run(card: &mut KanbanCard, names: &hylla_settings::BoardNames) {
     name_tagged_thread(
-        &mut card.comments,
+        [&mut card.comments, &mut card.history, &mut card.outcomes],
         &mut card.questions,
-        &mut card.outcomes,
         names,
     );
 }
@@ -347,7 +384,7 @@ pub(crate) fn name_tagged_run(card: &mut KanbanCard, names: &hylla_settings::Boa
 /// What a thread entry is, as the board names it (DL-582 item 1).
 pub(crate) fn entry_kind(node: &WorkNode) -> &'static str {
     match node.kind {
-        WorkNodeKind::Comment if node.change.is_some() => "board_change",
+        WorkNodeKind::Comment if node.is_board_change() => "board_change",
         WorkNodeKind::Comment if node.escalated => "escalation",
         WorkNodeKind::Comment => "comment",
         WorkNodeKind::Outcome => "outcome",
@@ -534,18 +571,21 @@ fn receipts(head: &WorkHead, item: &NodeId) -> Result<Vec<KanbanReceipt>, Kanban
 }
 
 /// Everyone who has written on a card: its maker first, then each other
-/// author of a comment, question, answer or outcome once, by name. The one
-/// list the screen's "Respond all" addresses and every board write checks a
-/// recipient against, so the two never disagree.
+/// author of a comment, history line, question, answer or outcome once, by
+/// name. The one list the screen's "Respond all" addresses and every board
+/// write checks a recipient against, so the two never disagree. Whoever
+/// changed the card counts, as an agent's own read of the card counts them.
 #[must_use]
 pub fn card_writers(
     maker: &str,
     comments: &[KanbanEntry],
+    history: &[KanbanEntry],
     questions: &[KanbanQuestion],
     outcomes: &[KanbanEntry],
 ) -> Vec<String> {
     let others: BTreeSet<&str> = comments
         .iter()
+        .chain(history)
         .chain(outcomes)
         .map(|e| e.author.as_str())
         .chain(questions.iter().flat_map(|q| {
@@ -1226,6 +1266,7 @@ async fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, Kanba
     let sight = Sight::person();
     let mut thread = CardThread {
         comments: Vec::new(),
+        history: Vec::new(),
         questions: Vec::new(),
         outcomes: Vec::new(),
         escalated: None,
@@ -1235,8 +1276,8 @@ async fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, Kanba
         let node = read.node;
         match node.kind {
             WorkNodeKind::Comment => {
-                thread.comment(&node, read.window.version_start);
-                thread.comments.push(entry(head, node)?);
+                let shape = CommentShape::of(&node);
+                thread.comment(shape, read.window.version_start, entry(head, node)?);
             }
             WorkNodeKind::Outcome => thread.outcomes.push(entry(head, node)?),
             WorkNodeKind::Question => {
@@ -1417,12 +1458,7 @@ async fn board_entry(
             let free = KanbanFreeCard {
                 attachments: attachments(head, &id)?,
                 receipts: receipts(head, &id)?,
-                writers: card_writers(
-                    &author,
-                    &thread.comments,
-                    &thread.questions,
-                    &thread.outcomes,
-                ),
+                writers: thread.writers(&author),
                 to: card.to.clone(),
                 sent_at: origin.node.sent_at.clone(),
                 id: id.as_str().to_owned(),
@@ -1441,6 +1477,7 @@ async fn board_entry(
                 topped_seq: thread.topped(created_at),
                 updated_seq,
                 comments: thread.comments,
+                history: thread.history,
                 questions: thread.questions,
                 outcomes: thread.outcomes,
                 pinned: card.pinned,
@@ -1480,12 +1517,7 @@ async fn board_entry(
     let step_key = step_of_card(&id, head.key(&id)?, run_key)?;
     let thread = card_thread(head, &id).await?;
     Ok(Some(BoardEntry::Run(KanbanCard {
-        writers: card_writers(
-            &author,
-            &thread.comments,
-            &thread.questions,
-            &thread.outcomes,
-        ),
+        writers: thread.writers(&author),
         attachments: attachments(head, &id)?,
         position: order.position(&column, &id),
         id: id.as_str().to_owned(),
@@ -1499,6 +1531,7 @@ async fn board_entry(
         touched_seq,
         thread_held: true,
         comments: thread.comments,
+        history: thread.history,
         questions: thread.questions,
         outcomes: thread.outcomes,
     })))
@@ -2059,12 +2092,7 @@ pub(crate) async fn card_writers_of(
         .to_owned();
     let head = work.card_thread_head_at(&id, at).await?;
     let thread = card_thread(&head, &id).await?;
-    Ok(card_writers(
-        &maker,
-        &thread.comments,
-        &thread.questions,
-        &thread.outcomes,
-    ))
+    Ok(thread.writers(&maker))
 }
 
 /// Why a delete was refused. Each names what it refused; none closes anything.
@@ -2496,7 +2524,7 @@ pub(crate) fn changed(card: &WorkNode) -> CardChangeOutcome {
 /// with a position reorders it there. `card_version` is the version the
 /// person was shown; a card changed since is refused as
 /// [`CardChangeError::Drift`]. A move to where the card already is writes
-/// nothing; any other writes a line in the card's thread.
+/// nothing; any other writes a line in the card's history.
 ///
 /// # Errors
 /// [`CardChangeError`] naming the refusal, or a work-graph failure.
@@ -2636,6 +2664,10 @@ mod legacy;
 #[cfg(test)]
 #[path = "work_board_scale.rs"]
 pub(crate) mod scale;
+
+#[cfg(test)]
+#[path = "board_history_tests.rs"]
+mod history_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3633,6 +3665,7 @@ mod tests {
                 topped_seq: created.value() / Snapshot::SCALE,
                 updated_seq: answered.value() / Snapshot::SCALE,
                 comments: Vec::new(),
+                history: Vec::new(),
                 questions: vec![KanbanQuestion {
                     error: None,
                     id: q.id.as_str().to_owned(),
@@ -5030,13 +5063,19 @@ mod tests {
         assert_eq!(board.archived_count, 0);
         let back = board.free_cards.first().expect("back on the board");
         assert_eq!(back.position, Some(0));
-        let lines: Vec<&str> = back
-            .comments
+        let lines: Vec<(&str, &str)> = back
+            .history
             .iter()
-            .filter(|c| c.kind == "board_change")
-            .map(|c| c.body.as_str())
+            .map(|c| (c.kind.as_str(), c.body.as_str()))
             .collect();
-        assert_eq!(lines, ["Archived.", "Restored to todo."]);
+        assert_eq!(
+            lines,
+            [
+                ("board_change", "Archived."),
+                ("board_change", "Restored to todo.")
+            ]
+        );
+        assert!(back.comments.iter().all(|c| c.kind != "board_change"));
     }
 
     /// A board whose archived cards carry long threads stays small while the

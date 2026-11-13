@@ -932,8 +932,18 @@ export interface KanbanCard {
   topped_seq: number;
   /** As {@link KanbanFreeCard.updated_seq}. */
   updated_seq: number;
-  /** Comments on the card, in the order they were added. */
+  /**
+   * Comments on the card, in the order they were added. A line the board
+   * wrote to record a change to the card is in `history`, never here.
+   */
   comments: KanbanEntry[];
+  /**
+   * The card's history: each line the board wrote for a move, pin, style,
+   * archive, restore, edit, re-parent or recipients change, oldest first, of
+   * kind `board_change`. Absent when empty, from a desktop that sends none,
+   * and on a card read without its thread.
+   */
+  history?: KanbanEntry[];
   /** Every question on the card, answered or open, in the order they were added. */
   questions: KanbanQuestion[];
   /** Outcomes recorded on the card, in the order they were added. */
@@ -1793,6 +1803,8 @@ export interface KanbanFreeCard {
    */
   updated_seq: number;
   comments: KanbanEntry[];
+  /** As {@link KanbanCard.history}. */
+  history?: KanbanEntry[];
   questions: KanbanQuestion[];
   outcomes: KanbanEntry[];
   /** As {@link KanbanCard.writers}. */

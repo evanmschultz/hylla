@@ -1569,7 +1569,11 @@ async fn the_person_changes_who_a_card_goes_to() {
         .expect("planner added");
     let added = read().await;
     assert_eq!(added.to, ["builder", "planner"]);
-    let line = added.comments.last().expect("a line");
+    assert!(
+        added.comments.iter().all(|c| c.change.is_none()),
+        "the line is history, not thread"
+    );
+    let line = added.history.last().expect("a line");
     assert_eq!(
         (line.author.as_str(), line.body.as_str()),
         ("developer", "Added planner.")
@@ -1627,7 +1631,7 @@ async fn the_person_changes_who_a_card_goes_to() {
     let none = read().await;
     assert!(none.to.is_empty());
     assert_eq!(
-        none.comments.last().map(|l| l.body.as_str()),
+        none.history.last().map(|l| l.body.as_str()),
         Some("Removed builder and planner.")
     );
 
@@ -1693,10 +1697,10 @@ async fn the_person_changes_who_a_card_goes_to() {
         "{naming:?}"
     );
     assert!(
-        theirs().await.comments.iter().all(|c| c
-            .change
-            .as_ref()
-            .and_then(|c| c["action"].as_str())
-            != Some("editors"))
+        theirs()
+            .await
+            .history
+            .iter()
+            .all(|c| c.change.as_ref().and_then(|c| c["action"].as_str()) != Some("editors"))
     );
 }

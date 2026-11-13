@@ -5965,9 +5965,14 @@ mod tests {
         let child = free(&board, &id(&c));
         assert_eq!(child["parent"], serde_json::json!(id(&p)));
         assert_eq!(child["column"], serde_json::json!("ready"));
-        let line = child["comments"]
+        assert_eq!(
+            child["comments"],
+            serde_json::json!([]),
+            "no line in the thread"
+        );
+        let line = child["history"]
             .as_array()
-            .expect("thread")
+            .expect("history")
             .last()
             .expect("line")
             .clone();
@@ -6293,9 +6298,14 @@ mod tests {
                 &serde_json::json!(0)
             )
         );
-        let kinds: Vec<&serde_json::Value> = shown_b["comments"]
+        assert_eq!(
+            shown_b["comments"],
+            serde_json::json!([]),
+            "no line in the thread"
+        );
+        let kinds: Vec<&serde_json::Value> = shown_b["history"]
             .as_array()
-            .expect("comments")
+            .expect("history")
             .iter()
             .map(|c| &c["change"]["action"])
             .collect();
