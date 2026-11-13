@@ -20,7 +20,7 @@ import { type ReactElement, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Composer } from "./Composer";
 import { type Answer, desktop } from "./desktop.test-support";
-import { linksInText, nextKey } from "./LinkPicker";
+import { LINK_PICKER_PAUSE_MS, linksInText, nextKey } from "./LinkPicker";
 
 // The composer, the picker and Hylla's own client run for real; only the
 // desktop answers, through Tauri's own IPC mock.
@@ -304,8 +304,8 @@ describe("the [[ picker", () => {
   it("takes a typed Space into the query and asks again with it", async () => {
     const { box, d } = open();
     const input = await openPicker(box);
-    typeInQuery(input, "ride b");
-    expect((input as HTMLInputElement).value).toBe("ride b");
+    typeInQuery(input, "ride ");
+    expect((input as HTMLInputElement).value).toBe("ride ");
     await waitFor(() =>
       expect(
         d
@@ -313,12 +313,15 @@ describe("the [[ picker", () => {
           .map((c) => (c.request as { query: string }).query),
       ).toContain("ride "),
     );
-    expect(
-      last(d.calls("hylla_link_candidates"))?.request as {
-        card_id: string;
-        query: string;
-      },
-    ).toMatchObject({ card_id: "card-1", query: "ride b" });
+    typeInQuery(input, "b");
+    await waitFor(() =>
+      expect(
+        last(d.calls("hylla_link_candidates"))?.request as {
+          card_id: string;
+          query: string;
+        },
+      ).toMatchObject({ card_id: "card-1", query: "ride b" }),
+    );
   });
 
   it("Esc keeps [[ and the query as text, focus at its end", async () => {
@@ -702,6 +705,207 @@ describe("the [[ picker", () => {
         nodes: v.nodes.map((n) => n.html),
       })),
     ).toEqual([]);
+  });
+});
+
+describe("the wait before the picker asks", () => {
+  // Only the timers: the desktop's answers still cross the IPC mock as
+  // promises, and `settle` lets them land.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Lets every answer asked so far land and draw. */
+  async function settle(): Promise<void> {
+    for (let i = 0; i < 3; i++) {
+      await act(async () => {
+        await new Promise((r) => setImmediate(r));
+      });
+    }
+  }
+
+  /** Opens the picker in the box, its first page drawn. */
+  async function openNow(box: HTMLTextAreaElement): Promise<HTMLInputElement> {
+    box.focus();
+    typeInBox(box, "[[");
+    await settle();
+    return screen.getByRole("combobox", {
+      name: "Link to",
+    }) as HTMLInputElement;
+  }
+
+  function queries(d: ReturnType<typeof open>["d"]): string[] {
+    return d
+      .calls("hylla_link_candidates")
+      .map((c) => (c.request as { query: string }).query);
+  }
+
+  const RIDE = pageOf("card", [
+    { kind: "card", id: "card-9", title: "Ride along", column: "backlog" },
+  ]);
+  const RIDE_ON_WORDS: Answer = (args) =>
+    (args.request as { query: string }).query === "" ? PAGE(args) : RIDE;
+
+  it("asks at once as it opens, with nothing typed", async () => {
+    const { box, d } = open();
+    await openNow(box);
+    expect(queries(d)).toEqual([""]);
+    expect(
+      screen.getByRole("option", { name: /Attachments ride the board/ }),
+    ).toBeTruthy();
+  });
+
+  it("three letters typed within the wait make one call, with all three", async () => {
+    const { box, d } = open({ page: RIDE_ON_WORDS });
+    const input = await openNow(box);
+    typeInQuery(input, "r");
+    act(() => vi.advanceTimersByTime(50));
+    typeInQuery(input, "i");
+    act(() => vi.advanceTimersByTime(50));
+    typeInQuery(input, "d");
+    await settle();
+    // The letters show at once; the old rows stay, said to be searching.
+    expect(input.value).toBe("rid");
+    expect(queries(d)).toEqual([""]);
+    expect(screen.getByRole("status").textContent).toBe("Searching…");
+    expect(screen.getByRole("listbox").getAttribute("aria-busy")).toBe("true");
+    expect(
+      screen.getByRole("option", { name: /Attachments ride the board/ }),
+    ).toBeTruthy();
+    act(() => vi.advanceTimersByTime(LINK_PICKER_PAUSE_MS - 1));
+    await settle();
+    expect(queries(d)).toEqual([""]);
+    act(() => vi.advanceTimersByTime(1));
+    await settle();
+    expect(queries(d)).toEqual(["", "rid"]);
+    expect(screen.getByRole("option", { name: /Ride along/ })).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe("");
+  });
+
+  it("never says no match for words not yet asked about", async () => {
+    const none = pageOf("card", []);
+    const { box } = open({
+      page: (args) =>
+        (args.request as { query: string }).query === "" ? none : RIDE,
+    });
+    const input = await openNow(box);
+    expect(screen.getByText("No card matches.")).toBeTruthy();
+    typeInQuery(input, "ri");
+    await settle();
+    expect(screen.queryByText("No card matches.")).toBeNull();
+    expect(screen.getByText("Looking…")).toBeTruthy();
+    act(() => vi.advanceTimersByTime(LINK_PICKER_PAUSE_MS));
+    await settle();
+    expect(screen.getByRole("option", { name: /Ride along/ })).toBeTruthy();
+  });
+
+  it("a mode change asks at once, with the words typed, and not again after the wait", async () => {
+    const { box, d } = open();
+    const input = await openNow(box);
+    typeInQuery(input, "ri");
+    fireEvent.click(screen.getByRole("tab", { name: "File" }));
+    await settle();
+    const asked = () =>
+      d
+        .calls("hylla_link_candidates")
+        .map((c) => c.request as { mode: LinkMode; query: string })
+        .map(({ mode, query }) => ({ mode, query }));
+    expect(asked()).toEqual([
+      { mode: "card", query: "" },
+      { mode: "file", query: "ri" },
+    ]);
+    act(() => vi.advanceTimersByTime(LINK_PICKER_PAUSE_MS * 2));
+    await settle();
+    expect(asked()).toHaveLength(2);
+  });
+
+  it("a card picked in Comment mode opens its comments at once, and the words typed are never asked", async () => {
+    const { box, d } = open();
+    const input = await openNow(box);
+    fireEvent.click(screen.getByRole("tab", { name: "Comment" }));
+    await settle();
+    typeInQuery(input, "att");
+    fireEvent.click(
+      screen.getByRole("option", { name: /Attachments ride the board/ }),
+    );
+    await settle();
+    expect(
+      last(d.calls("hylla_link_candidates"))?.request as Record<
+        string,
+        unknown
+      >,
+    ).toMatchObject({ mode: "comment", in_card: "card-2", query: "" });
+    act(() => vi.advanceTimersByTime(LINK_PICKER_PAUSE_MS * 2));
+    await settle();
+    expect(queries(d)).toEqual(["", "", ""]);
+    expect(
+      screen.getByRole("option", { name: /A linked file is a pointer/ }),
+    ).toBeTruthy();
+  });
+
+  it("Show more asks at once, for the list on screen", async () => {
+    const { box, d } = open({
+      page: ({ request }) => {
+        const start = (request as { cursor?: number }).cursor ?? 0;
+        return pageOf(
+          "card",
+          Array.from({ length: 50 }, (_, i) => ({
+            kind: "card" as const,
+            id: `card-${start + i}`,
+            title: `Card ${start + i}`,
+            column: "backlog",
+          })),
+          { start, total: 120, next: start + 50 },
+        );
+      },
+    });
+    const input = await openNow(box);
+    typeInQuery(input, "x");
+    fireEvent.click(screen.getByRole("button", { name: "Show 50 more" }));
+    await settle();
+    expect(
+      d
+        .calls("hylla_link_candidates")
+        .map((c) => c.request as { query: string; cursor?: number })
+        .map(({ query, cursor }) => ({ query, cursor })),
+    ).toEqual([
+      { query: "", cursor: undefined },
+      { query: "", cursor: 50 },
+    ]);
+  });
+
+  it("Return in the wait asks at once and picks nothing until the answer is drawn", async () => {
+    const { box, d } = open({ page: RIDE_ON_WORDS });
+    const input = await openNow(box);
+    typeInQuery(input, "ride");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(queries(d)).toEqual(["", "ride"]);
+    await settle();
+    expect(seen.text).toBe("See [[");
+    expect(seen.links).toEqual([]);
+    expect(screen.getByRole("option", { name: /Ride along/ })).toBeTruthy();
+    act(() => vi.advanceTimersByTime(LINK_PICKER_PAUSE_MS * 2));
+    await settle();
+    expect(queries(d)).toEqual(["", "ride"]);
+    fireEvent.keyDown(input, { key: "Enter" });
+    await settle();
+    expect(seen.text).toBe("See [Ride along](./ref/r1)");
+  });
+
+  it("asks nothing once closed in the wait", async () => {
+    const { box, d } = open();
+    const input = await openNow(box);
+    typeInQuery(input, "ab");
+    fireEvent.keyDown(input, { key: "Escape" });
+    await settle();
+    expect(screen.queryByRole("combobox", { name: "Link to" })).toBeNull();
+    act(() => vi.advanceTimersByTime(LINK_PICKER_PAUSE_MS * 2));
+    await settle();
+    expect(queries(d)).toEqual([""]);
+    expect(seen.text).toBe("See [[ab");
   });
 });
 

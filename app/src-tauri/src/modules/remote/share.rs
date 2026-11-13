@@ -1332,6 +1332,33 @@ pub(crate) mod tests {
         );
     }
 
+    /// A phone that opened a terminal and is back on a new link inside its own
+    /// opening hold types at once: the hold moved with the device. Another
+    /// device is still held off, now by the phone's new connection.
+    #[test]
+    fn a_phone_back_inside_its_own_opening_hold_types_at_once() {
+        let fresh = fresh();
+        let id = pty();
+        let t0 = Instant::now();
+        let _heard = Heard::listening(&fresh);
+        remember_hold(HOLD);
+        assert_eq!(
+            claim_as(id, &enrolled(4, "phone-7f3a"), HOLD, t0, true),
+            Ok(())
+        );
+
+        device_back("phone-7f3a", 6);
+
+        let other = claim_at(id, &enrolled(9, "phone-other"), HOLD, t0 + ms(1))
+            .expect_err("another device waits out the hold");
+        assert_eq!((other.holder.connection, other.why), (6, HeldWhy::Opened));
+        assert_eq!(
+            claim_at(id, &enrolled(6, "phone-7f3a"), HOLD, t0 + ms(2)),
+            Ok(()),
+            "the phone was held off by its own earlier link"
+        );
+    }
+
     /// The app relaunching holds nothing; what the daemon kept is the owner
     /// until someone uses the terminal, named by its label while it is away,
     /// and on no connection a view could take for its own.

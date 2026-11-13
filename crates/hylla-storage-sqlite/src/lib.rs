@@ -41,6 +41,7 @@ pub use board_text::BOARD_TEXT_KINDS;
 pub use work_embedding_jobs::BoardEmbeddingPublication;
 mod work_notices;
 pub use work_notices::WorkNoticeRow;
+mod work_changes;
 mod work_receipts;
 #[cfg(test)]
 mod write_cost_tests;
@@ -2403,6 +2404,18 @@ impl Storage for SqliteStorage {
             SqliteStorage::work_receipts_changed_since(self, scope, since),
             |row| row.map_err(StorageError::from),
         ))
+    }
+
+    async fn work_changes_since(
+        &self,
+        scope: &Scope,
+        recipients: &[String],
+        since: Snapshot,
+        limit: NonZeroU32,
+    ) -> Result<hylla_storage::WorkChanges, StorageError> {
+        SqliteStorage::work_changes_since(self, scope, recipients, since, limit)
+            .await
+            .map_err(StorageError::from)
     }
 
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
