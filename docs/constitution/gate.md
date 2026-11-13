@@ -26,7 +26,8 @@ cargo xtask size    # the size report alone: hylla-cli built in release mode wit
 # EVERY cargo build lands in its checkout's own build folder under the declared scratch root, with
 # no prefix. `.cargo/config.toml` includes the checkout's untracked `.hylla/cargo-build.toml`
 # (`[build] target-dir = "<folder>"`), which the worktrunk pre-start hook (`.config/wt.toml`) writes
-# from `hylla-build claim`. A checkout without that file builds in `target/`: check with
+# from `hylla-build claim`, with `jobs` as half the cores outside the gate's checkout (§2.1). A
+# checkout without that file builds in `target/`: check with
 # `cargo metadata --no-deps --format-version 1` (`target_directory`). CARGO_TARGET_DIR and
 # `--target-dir` still win over the file; the recipe below sets its own dirs that way.
 # WHY: a target dir outside the root fills a disk no cleanup is aimed at.
@@ -185,8 +186,23 @@ cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-
   check runs this recipe, so when the lane reaches main with the same tree, the gate on main skips
   what the lane already passed. `GATE_NO_STAMPS=1` runs everything the map selects.
 
-**EACH TOOL PICKS ITS OWN PARALLELISM.** The recipe sets no thread or job count: cargo, nextest,
-vitest and Playwright each run with their own default. A caller sets none either.
+**THE GATE TAKES THE WHOLE MACHINE; A RUN BESIDE IT IS CAPPED BY CONFIG (DL-771).** No caller
+passes a thread or job count, and the recipe sets none.
+- cargo: the worktrunk pre-start hook (`.config/wt.toml`) writes `[build] jobs` as half the cores
+  into each new worktree's `.hylla/cargo-build.toml`. The gate's fixed checkout (folder `wt-batch3`)
+  and the main checkout carry no cap.
+- vitest: each project's config takes `HYLLA_VITEST_WORKERS`, default 4. The gate's own vitest runs
+  (`ci-job frontend-unit`, `gate-flakes vitest-*`) pass `--maxWorkers=100%`, which outranks it.
+- nextest: one test per core everywhere; no config caps a run beside the gate yet
+  ([gate core limits](hylla://card/gate-core-limits-in-config-and-timing-test-group-2026-11-13)).
+  Its weights hold in every run:
+  - The `timing` test group runs its members one at a time: tests that judge wall-clock time, or
+    come near the 90 s kill under load. `.config/nextest.toml` names each with its reason; the
+    Tauri crate's config has its own group.
+  - A test that starts a language server or a compile takes two slots (`threads-required = 2`);
+    a foundation test takes four.
+  - `xtask/tests/nextest_groups.rs` fails when a name these weights carry leaves the tree.
+- Playwright keeps its own default.
 
 **A LOAD FLAKE IS RE-RUN, NEVER HIDDEN (DL-600 items 2-3, DL-602 items 1-2).**
 
@@ -417,7 +433,8 @@ set -o pipefail
 GATE_DONE=0
 trap '[ "$GATE_DONE" = 1 ] || { echo "GATE_RESULT: FAIL (the recipe ended before its verdict)"; exit 1; }' EXIT
 gate_fail() { printf 'GATE_RESULT: FAIL (%s)\n' "$1"; exit 1; }
-# Parallelism is each tool's own default: the recipe sets no thread or job count.
+# The recipe sets no thread or job count. The checkout's cargo config decides cargo's: no cap in the
+# gate's checkout, half the cores in a lane. xtask's vitest steps pass every core (DL-771).
 export PATH="$HOME/.cargo/bin:$PATH"
 # The declared scratch root (DL-350 item 1), by the rule `xtask/src/scratch.rs` applies: an
 # absolute, existing dir other than `/`, holding a regular file (not a

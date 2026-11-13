@@ -1730,7 +1730,7 @@ fn status_ok(c: &mut Command, label: &str) -> Result<bool> {
 }
 
 /// One vitest run with its JSON report at `out` and the gate's own beside it: the exit and both
-/// reports read together.
+/// reports read together. The gate's run takes every core ([`ci_job::VITEST_EVERY_CORE`]).
 fn run_vitest(p: &Place, args: &[String], out: &Path) -> Result<(bool, Result<Report>)> {
     let dir = p.root.join(p.suite.dir());
     let bin = dir.join("node_modules/.bin/vitest");
@@ -1741,6 +1741,7 @@ fn run_vitest(p: &Place, args: &[String], out: &Path) -> Result<(bool, Result<Re
     let mut c = Command::new(&bin);
     c.args(args)
         .args(vitest_report_args(out, &reporter))
+        .arg(ci_job::VITEST_EVERY_CORE)
         .env(VITEST_REPORT_VAR, &extra)
         .current_dir(&dir);
     let ok = status_ok(&mut c, &format!("{} {}", bin.display(), args.join(" ")))?;
@@ -4100,6 +4101,11 @@ exit "$CODE"
         let calls = fake.calls();
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(calls[0].starts_with("vitest run --reporter=default --reporter=json"));
+        // The first run and each re-run take every core, past the config's cap (DL-771).
+        assert!(
+            calls.iter().all(|c| c.ends_with(" --maxWorkers=100%")),
+            "{calls:?}"
+        );
         for c in &calls[1..] {
             assert!(
                 c.starts_with(

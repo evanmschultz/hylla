@@ -33,6 +33,21 @@ success-output = "immediate"
 # vitest specs on the window; a real-app binary that never paints stays out.
 [test-groups]
 real-app-window = { max-threads = 1 }
+# TIMING: tests that time out when the machine is busy run one at a time, as
+# in the root config's group of the same name (DL-771). A group bounds its
+# members against each other only.
+timing = { max-threads = 1 }
+
+# The app-serve probe starts the app binary as an MCP server for a scripted
+# agent, and times out under load until card
+# slow-app-serve-probe-test-times-out-under-load-2026-11-13 makes its start
+# fast. Its first run also builds the scripted agent with cargo
+# (`hylla_test_support::build_scripted_node_agent`), so it takes two slots.
+# `xtask/tests/nextest_groups.rs` fails when the test no longer exists.
+[[profile.default.overrides]]
+filter = 'binary(=app_serve) & test(=an_agent_the_app_spawns_reaches_hylla_tools_through_the_app_binary_alone)'
+test-group = "timing"
+threads-required = 2
 
 [[profile.default.overrides]]
 filter = 'binary(=real_app_board_specs) | binary(/^real_app_(board|board_control|card_drop|card_drop_entropy|card_text|every_quit_asks|exit_failure_visual|files|ipc|parked_frames|settings_request|terminal_drop|terminal_paste|terminals|type_look|update_keeps_shells)$/)'

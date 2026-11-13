@@ -2991,8 +2991,8 @@ mod tests {
         );
     }
 
-    /// Each tool picks its own thread and job count: the recipe declares none, and the
-    /// partitions run with no budget variable in the environment.
+    /// The recipe declares no thread or job count, and the partitions run with no budget variable
+    /// in the environment: the checkout's config sets any cap (DL-771).
     #[test]
     fn the_recipe_leaves_parallelism_to_each_tool() {
         let recipe = recipe();

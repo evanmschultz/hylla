@@ -35,6 +35,10 @@ pub const DENY_MANIFESTS: &[&str] = &[
 ];
 /// The vitest projects `frontend-unit` runs.
 pub const VITEST_PROJECTS: &[&str] = &["app", "mobile"];
+/// The gate's vitest runs take every core, vitest's own default for `vitest run`. Each project's
+/// config caps any other run by `HYLLA_VITEST_WORKERS` (default 4), so a run beside the gate leaves
+/// it the rest (DL-771); the command line outranks the config.
+pub const VITEST_EVERY_CORE: &str = "--maxWorkers=100%";
 /// The packages the hosted `test` job runs, as `gate-plan --github-output` writes them: names
 /// separated by spaces, or `--workspace`. Unset or empty runs the whole workspace, so a missing
 /// selection never narrows a run.
@@ -488,7 +492,11 @@ fn frontend_unit_steps(root: &Path, shard: Option<(u32, u32)>) -> Vec<Step> {
     let first = shard.is_none_or(|(i, _)| i == 1);
     let vitest = VITEST_PROJECTS.iter().filter_map(|p| {
         let split = *p == FRONTEND_UNIT_SPLIT_PROJECT;
-        let mut args = vec!["run".to_owned(), "--allowOnly=false".to_owned()];
+        let mut args = vec![
+            "run".to_owned(),
+            "--allowOnly=false".to_owned(),
+            VITEST_EVERY_CORE.to_owned(),
+        ];
         match shard {
             Some((i, n)) if split => args.push(format!("--shard={i}/{n}")),
             Some(_) if !first => return None,
@@ -4763,12 +4771,15 @@ pub(crate) mod tests {
         }
     }
 
-    /// Watch mode never exits, and a project missing from the list is a suite no gate runs.
+    /// Watch mode never exits, and a project missing from the list is a suite no gate runs. The
+    /// gate's run takes every core, past the project config's cap for other runs (DL-771).
     #[test]
     fn frontend_unit_runs_every_vitest_project_once_and_exits() {
+        assert_eq!(VITEST_EVERY_CORE, "--maxWorkers=100%");
         let l = labels("frontend-unit");
         for p in ["app", "mobile"] {
-            let want = format!("{p}/node_modules/.bin/vitest run --allowOnly=false");
+            let want =
+                format!("{p}/node_modules/.bin/vitest run --allowOnly=false --maxWorkers=100%");
             assert_eq!(
                 l.iter().filter(|s| s.ends_with(&want)).count(),
                 1,
@@ -4779,9 +4790,29 @@ pub(crate) mod tests {
         let runs: Vec<&String> = l.iter().filter(|s| s.contains("/vitest ")).collect();
         assert_eq!(runs.len(), VITEST_PROJECTS.len(), "{l:?}");
         assert!(
-            runs.iter().all(|s| s.contains("--allowOnly=false")),
+            runs.iter()
+                .all(|s| s.contains("--allowOnly=false") && s.contains(VITEST_EVERY_CORE)),
             "{l:?}"
         );
+    }
+
+    /// Every vitest project caps a run outside the gate from its own config, so no caller has to
+    /// remember a flag (DL-771); `VITEST_EVERY_CORE` is the gate's way past it.
+    #[test]
+    fn every_vitest_project_caps_its_workers_outside_the_gate() {
+        let cap = "maxWorkers: process.env.HYLLA_VITEST_WORKERS ?? 4,";
+        for p in VITEST_PROJECTS {
+            let configs: Vec<String> = ["vitest.config.ts", "vite.config.ts"]
+                .iter()
+                .filter_map(|f| std::fs::read_to_string(root().join(p).join(f)).ok())
+                .filter(|text| text.contains("vitest/config"))
+                .collect();
+            assert_eq!(configs.len(), 1, "{p}/ has one vitest config");
+            assert!(
+                configs[0].contains(cap),
+                "{p}/'s vitest config lacks `{cap}`"
+            );
+        }
     }
 
     /// A red app suite must not hide mobile's verdict: the same reasoning `deps-security` uses.
@@ -4809,7 +4840,9 @@ pub(crate) mod tests {
             assert!(s.iter().all(|x| x.independent), "shard {i}");
             let l: Vec<String> = s.into_iter().map(|s| s.label).collect();
             assert_eq!(l[0], "vitest projects", "shard {i}: {l:?}");
-            let app = format!("app/node_modules/.bin/vitest run --allowOnly=false --shard={i}/{n}");
+            let app = format!(
+                "app/node_modules/.bin/vitest run --allowOnly=false --maxWorkers=100% --shard={i}/{n}"
+            );
             assert_eq!(
                 l.iter().filter(|s| s.ends_with(&app)).count(),
                 1,

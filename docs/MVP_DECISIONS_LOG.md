@@ -21766,3 +21766,44 @@ Broken if: a doc or rule calls the bare root the orchestration root; a session r
 root with no refusal; the layout change starts without his yes on the plan and a verified backup;
 new feature work starts before the layout change lands; the layout change starts while WIP lanes
 remain open.
+
+## DL-771 · THE GATE TAKES THE WHOLE MACHINE; A RUN BESIDE IT IS CAPPED BY CONFIG; TIMING TESTS RUN ONE AT A TIME (dev-ruled 2026-11-13, "yes" on ask 4 of the cargo review question card, q-cargo-review-findings-and-rulings-2026-11-13; work on card gate-core-limits-in-config-and-timing-test-group-2026-11-13; replaces the gate rule "each tool picks its own parallelism")
+
+1. **A run beside the gate is capped by config, never by a flag a caller must remember.** The
+   worktrunk pre-start hook writes `[build] jobs` (half the cores) into each new worktree's
+   `.hylla/cargo-build.toml`. Each vitest project's config takes `HYLLA_VITEST_WORKERS`, default 4.
+2. **The gate alone takes the whole machine.** Its fixed checkout (folder `wt-batch3`) and the main
+   checkout carry no cargo cap. The gate's vitest runs pass `--maxWorkers=100%`.
+3. **Timing tests run one at a time:** one nextest test group, `max-threads = 1`, for tests that
+   judge wall-clock time or come near the 90 s kill under load. Each is named by an exact filter
+   with its reason.
+4. **A test that starts a language server or a compile takes two test slots.** A foundation test
+   keeps four.
+
+Broken if: a helper must pass a job, thread or worker count to stay under the gate; the gate's
+checkout or the gate's vitest runs are capped; two members of the timing group run at once; a
+named member leaves the tree and its filter still passes.
+
+## DL-772 · THE GATE REUSES A JOB THAT PASSED ON THE SAME TREE AND BASE; THE SIZE REPORT LEAVES THE PUSH GATE (dev-ruled 2026-11-13, "yes" on asks 2 and 3 of the cargo review question card, q-cargo-review-findings-and-rulings-2026-11-13; work on card gate-per-job-receipts-reuse-on-same-tree-2026-11-13; landed in PR #107; amends DL-401 item 1, and the rule that one run writes the whole receipt)
+
+1. **`ci-job changed` records each job's PASS as it happens**, in
+   `<git common dir>/hylla-gate-stamps/<tree>-<base>.jobs.json`. The key is HEAD's tree, the
+   resolved base, the job and a fingerprint: the tested selection, the tier environment and the
+   actual toolchain versions. The tree binds `xtask/`, so a change to the gate's own code voids
+   every record.
+2. **A later run on the same key reuses each recorded job** and names it REUSED, with the id and
+   time of the run that passed it. The receipt is written only when every selected job PASSED or
+   was REUSED on that key; its `passed_by` list names the run that passed each one.
+3. **Never reused:** `deps-security`, whose advisory database moves on an unchanged tree. A `lint`
+   pass holds only on the UTC day its run started, since lint checks each advisory ignore's expiry
+   against today.
+4. **Nothing is recorded** for a failed, skipped or NOT RUN job, or when the checkout moves during
+   the run; a dirty tree is refused before any job runs. `--no-reuse` runs every job and still
+   records.
+5. **The release size report no longer runs in the push gate.** It runs at release time: last in
+   `cargo xtask ci`, or alone as `cargo xtask size`. DL-401 item 1 ("reported on every gate run") is
+   amended to this; it still never fails anything.
+
+Broken if: a job is reused on another tree, base, selection or toolchain; `deps-security` is
+reused; a `lint` pass is reused on a later UTC day; a receipt lists a job neither passed nor reused
+on its key; the push gate builds the release size report.
