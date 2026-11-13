@@ -376,6 +376,14 @@ test.describe("the search's line on the real board page", () => {
     backend = await startBackend(model);
   });
 
+  // The board polls about once a second, so a carried request can still be in
+  // flight when the context closes; its fulfil then fails on a response the
+  // close disposed. Unrouting first ends only those late handlers: a request
+  // that fails while the test runs still fails it.
+  test.afterEach(async ({ page }) => {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  });
+
   test.afterAll(async () => {
     await backend?.stop();
     await model?.close();
