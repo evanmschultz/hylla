@@ -9,8 +9,8 @@ doesn't fit the roadmap.
 - **Discuss first** for anything beyond a small fix: open an issue describing the problem and
   your intended approach. Pull requests with significant unsolicited changes will be closed
   without detailed review.
-- Read `HYLLA.md` — it is the living constitution (quality bar, conventions, architecture map)
-  and wins over anything that conflicts with it.
+- Read `docs/constitution/` — it is the living constitution (quality bar, conventions,
+  architecture map) and wins over anything that conflicts with it.
 - Check `docs/DEFERRED.md` before proposing something we may have deliberately postponed.
 
 ## Ground rules
@@ -103,7 +103,7 @@ exec "$tracked" "$@"
 - Do not set `core.hooksPath` instead: git reads one hooks dir, so pointing it at `.githooks/`
   turns off every other hook in the clone.
 - The shim fails loud when the tracked hook is missing, so a commit is never silently unchecked.
-- There is no pre-push hook to install. Push after the local gate passes (`HYLLA.md` §2.1).
+- There is no pre-push hook to install. Push after the local gate passes (`docs/constitution/gate.md` §2.1).
 - A clone set up before the pre-push hook was retired may still hold its shim at
   `<git common dir>/hooks/pre-push`, which starts `# hylla-xtask-pre-push-shim`. It runs the
   deleted `.githooks/pre-push`, so every plain `git push` fails. Its own advice,

@@ -1,0 +1,293 @@
+# Hosted CI: the Rust test job (`cargo xtask ci-job test`) on one Linux runner, so the
+# workspace's nextest run need not load the developer's machine. Every other check stays in the
+# local gate (`cargo xtask ci-job changed`).
+#
+# THE REPOSITORY IS PRIVATE, SO EVERY MINUTE IS BILLED. Two guards cap the day at 2.00 USD:
+#   - the `budget` job runs `scripts/ci-budget.sh check` first and refuses the run once today's
+#     (UTC) spend reaches its 1.60 USD stop line (the WHY of that number is in the script);
+#   - a launchd agent on the developer's Mac runs `scripts/ci-budget.sh watch` every 10 minutes
+#     and, at 2.00 USD, disables this workflow and cancels its runs until the next UTC day.
+#
+# WHICH PULL REQUESTS PAY FOR TESTS: the test job asks the one change map (`cargo xtask
+# gate-plan --github-output`, xtask/src/gate_map.rs) right after the cache restore. A change the
+# Rust test job cannot reach stops there, at a few minutes; one it reaches runs the packages the
+# map names. A dispatched run selects everything.
+#
+# THE CACHE: a pull request restores only its own caches and its base branch's. After a merge
+# that changes Cargo.lock or rust-toolchain.toml, dispatch a warm run on main once
+# (`gh workflow run ci.yml --ref main -f warm_only=true`): it builds the test binaries and runs
+# no test, so every pull request starts from main's dependency build. A cold dependency build
+# alone takes about 50-60 minutes on this runner, which is why the warm run has its own longer
+# timeout and its own lower stop line. rust-cache never re-saves a key it restored exactly, so
+# the warm run never saves a partial build: one that fails keeps nothing.
+#
+# EVERY PINNED THING IS EXACT. Each action is pinned by full commit SHA with its release beside
+# it, because a tag can be moved to other code after we read it (each resolved by
+# `gh api repos/<action>/git/commits/<sha>` on 2026-11-12). The Rust version is
+# rust-toolchain.toml's, installed by name; each installed tool carries `@version`.
+#   actions/checkout v7.0.1 (2026-07-17) · dtolnay/rust-toolchain master (2026-09-12) ·
+#   Swatinem/rust-cache v2.9.2 (2026-08-06) · taiki-e/install-action v2.87.18 (2026-09-22) ·
+#   actions/setup-python v7.0.0 (2026-07-20) · actions/setup-go v7.0.0 (2026-07-16) ·
+#   actions/setup-node v7.0.0 (2026-07-14) · astral-sh/setup-uv v10.2.0 (2026-09-21) ·
+#   pnpm/action-setup v6.1.0 (2026-09-04) · cargo-nextest 0.9.146 · Python 3.14.10 ·
+#   Go 1.27.1 · gopls v0.23.0 · Node 26.8.2 · TypeScript 7.0.2 · uv 0.12.17 ·
+#   basedpyright 1.40.1 · pdfium chromium/7934.
+#
+# `fallback: none` on install-action: without it a tool the action has no manifest for is
+# installed by cargo-binstall instead, which defeats the pin. None makes a manifest miss fail.
+
+name: ci
+
+on:
+    pull_request:
+        branches: [main]
+    # Runs every test, or with warm_only builds main's dependency cache and runs none.
+    workflow_dispatch:
+        inputs:
+            warm_only:
+                description: Build the test binaries to warm the cache; run no test
+                type: boolean
+                default: false
+
+# No job writes to the repository; each job names the one read it needs.
+permissions: {}
+
+concurrency:
+    group: ci-${{ github.event.pull_request.number || github.ref }}
+    cancel-in-progress: true
+
+env:
+    CARGO_TERM_COLOR: always
+    RUST_BACKTRACE: 1
+    # Peak memory and disk on the 2-core, 7 GB runner: incremental compilation is useless in a
+    # fresh checkout, and debuginfo is DWARF the linker holds in RAM while it links ~50 test
+    # binaries. Tests do not need it to run.
+    CARGO_INCREMENTAL: "0"
+    CARGO_PROFILE_DEV_DEBUG: "0"
+    CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+    # Reads today's Actions spend and refuses the run at the stop line. Checks out only the
+    # script, runs no code from the pull request but it, and holds a read-only Actions token.
+    budget:
+        name: budget (today's Actions spend)
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+        permissions:
+            actions: read
+        steps:
+            - name: Checkout the budget script
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+                  sparse-checkout: scripts/ci-budget.sh
+                  sparse-checkout-cone-mode: false
+
+            # A warm run may bill 91 minutes (0.55 USD), so it stops at 1.40: 1.40 + 0.55 < 2.00.
+            - name: Check the budget
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  CI_BUDGET_STOP_USD: ${{ inputs.warm_only && '1.40' || '1.60' }}
+              run: bash scripts/ci-budget.sh check
+
+    # The test tier: `cargo xtask ci-job test`, the Rust workspace's nextest run, the foundation
+    # known-red ratchet and the tree-leaks check, as the local gate runs it.
+    test:
+        name: test (nextest)
+        needs: budget
+        runs-on: ubuntu-24.04
+        # A tripwire, never raised to fit: the budget's stop line assumes a run ends inside it.
+        # The warm run's 90 covers the cold dependency build.
+        timeout-minutes: ${{ inputs.warm_only && 90 || 60 }}
+        permissions:
+            contents: read
+        # WHY a rustup home of its own: rust-cache hashes the rustc of every toolchain the rustup
+        # home holds, and the image ships its own `stable` in the default home, so an image update
+        # would move the key while the pin stays put. Here the only toolchain is the pin.
+        env:
+            RUSTUP_HOME: /home/runner/.rustup-pinned
+        steps:
+            # Full history: the change map compares the merge commit with the base commit.
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  fetch-depth: 0
+                  persist-credentials: false
+
+            - name: Free runner disk
+              run: |
+                  sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+                  df -h /
+
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+              with:
+                  toolchain: 1.99.0
+
+            # Dependencies only (rust-cache drops workspace crates before it saves). A pull request
+            # restores main's, which the warm run saves. It saves its own only when no cache under
+            # its key exists yet (its Cargo.lock differs from main's), so its later pushes reuse
+            # that build. cache-on-failure keeps a red test run's dependencies; the warm run has
+            # it off, so main's key is never filled with a partial build.
+            - name: Cache cargo build artifacts
+              uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+              with:
+                  shared-key: test
+                  cache-on-failure: ${{ inputs.warm_only != true }}
+
+            # The warm run's only work: `TEST_BUILD` in xtask/src/ci_job.rs, the build the test
+            # job's first part makes.
+            - name: Install cargo-nextest (warm run)
+              if: ${{ inputs.warm_only }}
+              uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
+              with:
+                  tool: cargo-nextest@0.9.146
+                  fallback: none
+
+            - name: Build the test binaries (warm run)
+              if: ${{ inputs.warm_only }}
+              run: cargo nextest run --locked --all-features --workspace --no-run
+
+            # The one change map decides whether this pull request reaches the test job, and which
+            # packages it runs. A dispatched run selects every test.
+            - name: Select tests
+              if: ${{ !inputs.warm_only }}
+              id: select
+              env:
+                  EVENT_NAME: ${{ github.event_name }}
+                  BASE_SHA: ${{ github.event.pull_request.base.sha }}
+              run: cargo xtask gate-plan --github-output --event "$EVENT_NAME" ${BASE_SHA:+--base "$BASE_SHA"} >> "$GITHUB_OUTPUT"
+
+            - name: Nothing to test
+              if: ${{ !inputs.warm_only && steps.select.outputs.test != 'true' }}
+              run: echo "The change map selects no Rust test for this change; the job ends here."
+
+            # The terminal-session tests start /bin/zsh, the shell the desktop runs on macOS;
+            # ubuntu-24.04 ships without it.
+            - name: Install zsh
+              if: ${{ steps.select.outputs.test == 'true' }}
+              run: sudo apt-get update && sudo apt-get install -y zsh
+
+            - name: Install cargo-nextest
+              if: ${{ steps.select.outputs.test == 'true' }}
+              uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
+              with:
+                  tool: cargo-nextest@0.9.146
+                  fallback: none
+
+            # Rust tests start python3. Before uv, so basedpyright's environment is built on it.
+            - name: Install Python
+              if: ${{ steps.select.outputs.test == 'true' }}
+              uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+              with:
+                  python-version: 3.14.10
+
+            # The language servers the ingest tests and the foundation fixture start, installed
+            # with the commands the seeded declarations advertise
+            # (crates/hylla-settings/seed/lsp_servers.json). The job's tool check
+            # (`ci-job test`) refuses to run without each one.
+            - name: Install rust-analyzer
+              if: ${{ steps.select.outputs.test == 'true' }}
+              run: rustup component add rust-analyzer
+
+            # cache off: no go.sum at the repository root.
+            - name: Install Go
+              if: ${{ steps.select.outputs.test == 'true' }}
+              uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+              with:
+                  go-version: "1.27.1"
+                  cache: false
+
+            - name: Install gopls
+              if: ${{ steps.select.outputs.test == 'true' }}
+              run: |
+                  go install golang.org/x/tools/gopls@v0.23.0
+                  echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+            - name: Install Node
+              if: ${{ steps.select.outputs.test == 'true' }}
+              uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+              with:
+                  node-version: 26.8.2
+
+            # TypeScript 7 serves the language server itself as the seeded `tsc --lsp --stdio`.
+            - name: Install TypeScript
+              if: ${{ steps.select.outputs.test == 'true' }}
+              run: npm install -g typescript@7.0.2
+
+            - name: Install uv
+              if: ${{ steps.select.outputs.test == 'true' }}
+              uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+              with:
+                  version: "0.12.17"
+
+            - name: Install basedpyright
+              if: ${{ steps.select.outputs.test == 'true' }}
+              run: uv tool install basedpyright==1.40.1
+
+            # xtask's page-server guard test runs the app's real Playwright CLI.
+            # No `version:` input: the hash-pinned `packageManager` field in app/package.json is
+            # the pin, and passing both is an error.
+            - name: Install pnpm
+              if: ${{ steps.select.outputs.test == 'true' }}
+              uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+              with:
+                  package_json_file: app/package.json
+
+            - name: Install app dependencies
+              if: ${{ steps.select.outputs.test == 'true' }}
+              working-directory: app
+              run: pnpm install --frozen-lockfile
+
+            # The library every real-pdfium test binds, the Linux x64 sibling of
+            # `hylla_doc::PDFIUM_MAC_ARM64_DOWNLOAD_URL`'s release. The checksum is the pin: a
+            # release asset can be replaced under the same URL. PDFIUM_TEST_REQUIRED makes a
+            # missing library fail those tests instead of passing them on a skip.
+            - name: Install pdfium
+              if: ${{ steps.select.outputs.test == 'true' }}
+              env:
+                  PDFIUM_URL: https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/7934/pdfium-linux-x64.tgz
+                  PDFIUM_SHA256: 60975aea26c0c6e2f0e0ca3e3c55d184085362f78ac689e4cba2d7d7997920bb
+              run: |
+                  set -euo pipefail
+                  dir="$RUNNER_TEMP/pdfium"
+                  mkdir -p "$dir"
+                  curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$dir/pdfium.tgz" "$PDFIUM_URL"
+                  echo "$PDFIUM_SHA256  $dir/pdfium.tgz" | sha256sum -c -
+                  tar -xzf "$dir/pdfium.tgz" -C "$dir"
+                  test -f "$dir/lib/libpdfium.so"
+                  echo "PDFIUM_TEST_LIB_DIR=$dir/lib" >> "$GITHUB_ENV"
+                  echo "PDFIUM_TEST_REQUIRED=1" >> "$GITHUB_ENV"
+
+            # The hosted VM runs as its own user, so permission bits are obeyed: a test that proves
+            # "nothing was read" with a mode-000 folder must fail here, never skip.
+            - name: Require obeyed file modes
+              if: ${{ steps.select.outputs.test == 'true' }}
+              run: echo "FILE_MODES_TEST_REQUIRED=1" >> "$GITHUB_ENV"
+
+            # THREE PARTS, ONE RUNNER: each nextest run has `.config/nextest.toml`'s 20-minute
+            # global timeout, and the whole workspace's tests need about 24 minutes on a 4-core
+            # runner (7122 of 8552 tests ran in 1200 s), so more on this 2-core one. Each part runs
+            # a third of the tests (`--partition hash:<i>/3`) against the one build; the first
+            # builds it and also runs the foundation ratchet. Every part runs even when an earlier
+            # one is red, so one run reports every failure.
+            - name: Tests (part 1 of 3)
+              if: ${{ steps.select.outputs.test == 'true' }}
+              env:
+                  XTASK_CI_TEST_SHARD: 1/3
+                  XTASK_CI_TEST_PACKAGES: ${{ steps.select.outputs.test_packages }}
+              run: cargo xtask ci-job test
+
+            - name: Tests (part 2 of 3)
+              if: ${{ !cancelled() && steps.select.outputs.test == 'true' }}
+              env:
+                  XTASK_CI_TEST_SHARD: 2/3
+                  XTASK_CI_TEST_PACKAGES: ${{ steps.select.outputs.test_packages }}
+              run: cargo xtask ci-job test
+
+            - name: Tests (part 3 of 3)
+              if: ${{ !cancelled() && steps.select.outputs.test == 'true' }}
+              env:
+                  XTASK_CI_TEST_SHARD: 3/3
+                  XTASK_CI_TEST_PACKAGES: ${{ steps.select.outputs.test_packages }}
+              run: cargo xtask ci-job test

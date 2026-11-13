@@ -69,8 +69,8 @@ pub struct CommitProvenance {
 }
 
 /// Every failure mode of git provenance resolution. Each variant is a distinct,
-/// branchable cause — callers match the variant, never the message (HYLLA.md
-/// §8). The fail-loud contract lives in [`NotAGitRepo`](Self::NotAGitRepo) and
+/// branchable cause — callers match the variant, never the message.
+/// The fail-loud contract lives in [`NotAGitRepo`](Self::NotAGitRepo) and
 /// [`ShallowClone`](Self::ShallowClone): a truncated/absent history is an error,
 /// never a wrong ordinal.
 ///

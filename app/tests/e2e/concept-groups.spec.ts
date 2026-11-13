@@ -13,8 +13,8 @@ import { expect, test } from "./protocol-capture";
  * WHAT IT GUARDS, exactly: that `playwright.config.ts` still hands the
  * devserver its concept declaration, and that the declared groups survive to
  * the `/graph_view` wire. It does NOT guard rendering — no concept surface
- * exists yet, and Playwright is the wrong instrument for a JSON contract
- * (HYLLA.md §9). The write path itself is guarded in Rust, against the real
+ * exists yet, and Playwright is the wrong instrument for a JSON contract.
+ * The write path itself is guarded in Rust, against the real
  * binary: `crates/hylla-fe-api/tests/devserver_concept_seed.rs`.
  *
  * WHAT THE SEEDED GROUPS DO NOT REPRESENT: a real group is an embeddings

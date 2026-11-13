@@ -111,7 +111,7 @@ use thiserror::Error;
 ///
 /// Typed (never string-matched) — each branch is a distinct fail-loud gate so
 /// callers/tests discriminate via `matches!` on the variant, never a message
-/// substring (HYLLA.md §8). The gate is HERE (the typed crate), not in the
+/// substring. The gate is HERE (the typed crate), not in the
 /// `Value`-typed `hylla-settings` repo (dep direction: settings cannot see the
 /// DAG types), so a bad def is rejected BEFORE any row is written on persist and
 /// AFTER deserialization on load.

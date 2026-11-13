@@ -149,7 +149,7 @@ pub use tools::card::{CardPin, CardPinError};
 /// The persisted-trust source GDD/edit tools consult before touching the
 /// filesystem (DL-1/DL-10/DL-12). A thin newtype over one open `settings.db`
 /// handle — deliberately NOT a trait: there is exactly ONE trust store
-/// (settings.db `trusted_paths`), so a port would be speculative (HYLLA.md §3).
+/// (settings.db `trusted_paths`), so a port would be speculative.
 ///
 /// The gate answers a RAW [`hylla_settings::TrustDecision`]; the mandatory
 /// `fs::canonicalize`-first step (closing the symlink escape the trust table's
@@ -608,8 +608,8 @@ pub struct HyllaServer {
         >,
     >,
     /// The `(artifact_id, branch)` working bands THIS process has ADOPTED this
-    /// boot — the crash-recovery SESSION gate's in-process truth (HYLLA.md
-    /// universal crash-recovery). A band is adopted when THIS process opened it
+    /// boot — the crash-recovery SESSION gate's in-process truth (the
+    /// universal crash-recovery rule). A band is adopted when THIS process opened it
     /// fresh (first edit over no working rows) OR an explicit `hylla_gdd_resume`
     /// claimed a pre-existing one. [`HyllaServer::guard_fresh_or_adopted_band`]
     /// refuses the FIRST edit against a working band ABSENT from this set — the

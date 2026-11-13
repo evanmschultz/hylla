@@ -25,7 +25,7 @@ pub fn fresh_run_id() -> RunId {
 }
 
 /// Typed seed/GC failures — one variant per fallible fs op so callers branch on kind instead
-/// of string-matching (HYLLA.md §8).
+/// of string-matching.
 #[derive(Debug, Error)]
 pub enum RunDirError {
     #[error("create dir {path}: {source}")]
@@ -424,7 +424,7 @@ impl fmt::Debug for ExtraSeedFile {
 }
 
 /// Typed [`SeededRunDir::seed_extra`] failures — one variant per fail-loud reject reason plus a
-/// wrapped I/O error, so callers branch on kind instead of string-matching (HYLLA.md §8).
+/// wrapped I/O error, so callers branch on kind instead of string-matching.
 #[derive(Debug, Error)]
 pub enum ExtraSeedError {
     /// The dest was ABSOLUTE — an extra seed dest MUST be RunDir-relative so it can never point

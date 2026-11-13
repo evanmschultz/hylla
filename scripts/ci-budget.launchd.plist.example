@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  A template, not installed: the launchd agent that runs `scripts/ci-budget.sh watch` every
+  10 minutes, so the hosted-CI cap holds when no session is open.
+
+  __CHECKOUT__ is the main checkout's absolute path and __HOME__ the user's home; launchd expands
+  neither `~` nor variables. Install as ~/Library/LaunchAgents/io.hylla.ci-budget.plist with both
+  replaced, after creating __HOME__/.hylla/ci-budget, which must exist before launchd opens the
+  log files in it. gh reads its own login from the user's keychain; no token is set here.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>io.hylla.ci-budget</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>__CHECKOUT__/scripts/ci-budget.sh</string>
+        <string>watch</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>__CHECKOUT__</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+        <key>CI_BUDGET_REPO</key>
+        <string>evanmschultz/hylla</string>
+        <key>CI_BUDGET_HOME</key>
+        <string>__HOME__/.hylla/ci-budget</string>
+    </dict>
+    <key>StartInterval</key>
+    <integer>600</integer>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>StandardOutPath</key>
+    <string>__HOME__/.hylla/ci-budget/launchd.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/.hylla/ci-budget/launchd.err.log</string>
+</dict>
+</plist>

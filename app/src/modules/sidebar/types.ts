@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 /**
  * OPEN id, never a union: a panel set a user cannot change is policy compiled
- * in, and HYLLA.md §1 forbids that however right today's list happens to be.
+ * in, and the hardcode-nothing rule forbids that however right today's list happens to be.
  */
 export type SidebarViewId = string;
 

@@ -25,7 +25,6 @@ import {
 import { buildTools, type ToolContext } from "../tools/tools";
 import { compactModelMessagesDetailed } from "./compact";
 import type { CustomEndpointKeys, ProviderKeys } from "./keyring";
-import { PROJECT_MEMORY_FILE } from "./projectMemory";
 import { prepareAgentPrompt } from "./prompt";
 import { createProxyFetch } from "./proxyFetch";
 
@@ -308,7 +307,6 @@ function buildStableSystem(
   modelId: string,
   persona: { name: string; instructions: string } | null,
   customInstructions: string | undefined,
-  projectMemory: string | null,
 ): string {
   const base = selectSystemPrompt(modelId);
   const personaBlock = persona?.instructions.trim()
@@ -317,11 +315,7 @@ function buildStableSystem(
   const customBlock = customInstructions?.trim()
     ? `\n\n## USER CUSTOM INSTRUCTIONS — follow unless they conflict with safety rules above\n${customInstructions.trim()}`
     : "";
-  const memoryBlock =
-    projectMemory && projectMemory.trim().length > 0
-      ? `\n\n## PROJECT — ${PROJECT_MEMORY_FILE}\n${projectMemory.trim()}`
-      : "";
-  return `${base}${memoryBlock}${personaBlock}${customBlock}`;
+  return `${base}${personaBlock}${customBlock}`;
 }
 
 export type AgentUsage = {
@@ -364,7 +358,6 @@ export type RunAgentOptions = {
   customEndpoints?: readonly CustomEndpoint[];
   customEndpointKeys?: CustomEndpointKeys;
   planMode?: boolean;
-  projectMemory?: string | null;
   uiMessages: UIMessage[];
   abortSignal?: AbortSignal;
 };
@@ -392,7 +385,6 @@ export async function runAgentStream(opts: RunAgentOptions) {
     modelId,
     opts.agentPersona ?? null,
     opts.customInstructions,
-    opts.projectMemory ?? null,
   );
 
   const history = await convertToModelMessages(opts.uiMessages);

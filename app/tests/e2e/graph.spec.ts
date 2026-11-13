@@ -11,7 +11,7 @@ import {
  * FE1e — the DURABLE graph e2e suite: locks the full FE1a–d lifecycle end to
  * end against the LIVE devserver's exact 65,275-declaration hylla@main view
  * (http://127.0.0.1:4952), driven through the real `/graph.html` window
- * (HYLLA.md §9 — never a binding-less static build; a dead backend = a loud
+ * (never a binding-less static build; a dead backend = a loud
  * failure, never a fixture false-PASS).
  *
  * NATIVE CORS (devserver `dev_cors`): the browser fetches :1420 → :4952 over

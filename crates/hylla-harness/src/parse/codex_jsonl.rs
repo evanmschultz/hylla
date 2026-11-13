@@ -10,7 +10,7 @@
 //!   type IS the capability it names, so taking the wire word verbatim keeps the
 //!   mapping generic over kinds codex adds later instead of inventing a
 //!   Hylla-side vocabulary. Without this the audit stream is empty for a codex
-//!   run and HYLLA.md §4 — prove no forbidden tool was even ATTEMPTED — is
+//!   run and the requirement to prove no forbidden tool was even ATTEMPTED is
 //!   unsatisfiable.
 //! - `item.completed` with `item.type == "agent_message"` →
 //!   [`RunEvent::AssistantText`] (its `text` is also the running result text).

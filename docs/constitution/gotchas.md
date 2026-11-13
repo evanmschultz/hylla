@@ -1,7 +1,6 @@
 # Constitution detail — §11 known gotchas
 
-> Detail tier of `HYLLA.md`, same authority. `HYLLA.md` §11 lists each gotcha in one line and points
-> here; "this file" below means the constitution. Read the matching entry before acting on a tool
+> Detail tier of the constitution, same authority. "this file" below means the constitution. Read the matching entry before acting on a tool
 > result that surprises you.
 
 - Homebrew `rust` shadows rustup → `xtask ci` fails "llvm-tools-preview not found"; check

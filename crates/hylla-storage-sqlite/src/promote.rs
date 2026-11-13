@@ -14,7 +14,7 @@
 //!   closed) is DELETED — a create-then-delete / edit-then-delete node that
 //!   never reached commit does not persist (SPEC: "uncommitted GDD-only states
 //!   do not persist").
-//! - PRE-SESSION CLOSES are RE-STAMPED FORWARD (DL-70 ruling 1, the HYLLA.md §1
+//! - PRE-SESSION CLOSES are RE-STAMPED FORWARD (DL-70 ruling 1, the
 //!   "pre-session rows close at (N+1)*SCALE" mandate): a committed row a
 //!   first-edit closed INTO the band (`version_start` on a committed boundary,
 //!   `version_end` a working snapshot in `(N*SCALE, (N+1)*SCALE)`) has its
@@ -324,7 +324,7 @@ impl SqliteStorage {
                 // executed B1 BLOCKER). Its `version_end` is a working snapshot strictly
                 // inside `(band_scale, next_scale)` — the `> band_scale` guard keeps
                 // legacy raw sub-`SCALE` window closes (`version_end < SCALE`) safe.
-                // HYLLA.md §1: on
+                // On
                 // commit those pre-session rows "close at (N+1)*SCALE". Re-stamping
                 // `version_end` forward to `next_scale` (committed(N+1)) is load-bearing:
                 // otherwise the row stays closed MID-BAND and reconcile/abandon's reopen

@@ -20,6 +20,7 @@ async fn detached_freshness_checks_do_not_exclude_an_independent_settings_writer
         keyword_weight: 1.0,
         vector_weight: 1.0,
         search_deadline_ms: Some(250),
+        embed_comments: false,
     };
     publisher
         .board_search_set(&enabled)

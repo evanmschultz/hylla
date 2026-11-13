@@ -316,7 +316,7 @@ pub(crate) const UUID_MINT_TOTAL_STEP: i64 = 35;
 ///   `api_key_env_var` by name SHAPE (`reject_non_name_key_var`, through
 ///   `EnvVarName::parse`). The declared command line is screened by
 ///   neither kind: `args` here, `argv` from v11, stored exactly as declared
-///   (HYLLA.md §12). `timeout_ms` `CHECK(> 0)`.
+///   (the secrets rule). `timeout_ms` `CHECK(> 0)`.
 /// - `prompt_templates`: per node-TYPE × ACTION template, composite PK, NO
 ///   generic-fallback row (missing key = fail-loud in the repo).
 /// - `workflow_defs`: declarative DAG envelope; `definition` JSON gated by
@@ -569,8 +569,8 @@ CREATE TABLE IF NOT EXISTS usage_skills (
 );
 "#;
 
-/// The v10 DDL: DROPS the plaintext `harness_profiles.env` column (HYLLA.md §12
-/// — env NAMES persist, VALUES stay in env/keychain and never land on disk).
+/// The v10 DDL: DROPS the plaintext `harness_profiles.env` column (env NAMES
+/// persist, VALUES stay in env/keychain and never land on disk).
 /// Runs only AFTER [`record_dropped_env_names`] has harvested the names.
 ///
 /// Shape after the drop: 14 -> 13 columns; PK `prefix` SURVIVES, the
@@ -597,8 +597,8 @@ ALTER TABLE harness_profiles DROP COLUMN env;
 
 /// The v11 DDL: the REBUILT `harness_profiles` under its staging name, plus the
 /// column copy. Collapses `prefix|cmd|headless_cmd|args` into `name` (PK) +
-/// ONE `argv` JSON array (HYLLA.md §1 — *calling an agent is JUST running a CLI
-/// command*: the split shape is structurally disjoint from
+/// ONE `argv` JSON array: *calling an agent is JUST running a CLI
+/// command*, and the split shape is structurally disjoint from
 /// `hylla-harness/src/profile.rs`'s `Vec<String>` argv, and that crate's
 /// `deny_unknown_fields` boundary makes every shipped row un-spawnable).
 ///
@@ -641,7 +641,7 @@ FROM harness_profiles;
 /// The v12 DDL: `agent_routes`, the user-DECLARED binding from an
 /// `agent_type` to the harness profile, model, sealed base policy and upstream
 /// command a spawn uses (DL-188). Without it every one of those bindings is a
-/// compiled-in convention, which HYLLA.md §1 forbids outright.
+/// compiled-in convention, which the hardcode-nothing rule forbids outright.
 ///
 /// The column set is EXACTLY the nine DL-188's follow-up ruling fixed, and its
 /// ABSENCES are the load-bearing half. No `task_text`/`extra_seed_files`
@@ -650,7 +650,7 @@ FROM harness_profiles;
 /// policy, so a column would be a second source of truth), and NO credentials
 /// column OF ANY KIND INCLUDING A DISCRIMINANT — the auth mode already lives on
 /// `harness_profiles.api_auth_mode`, and a value never lands on disk
-/// (HYLLA.md §12). `upstream_env_names` therefore holds variable NAMES only;
+/// (the secrets rule). `upstream_env_names` therefore holds variable NAMES only;
 /// `lagom_core::UpstreamCommand` carries `env` VALUES, so persisting it whole
 /// would reintroduce the leak the v10 step exists to have closed.
 ///
@@ -769,7 +769,7 @@ fn regroup_prompt_templates(tx: &Transaction) -> Result<(), SettingsError> {
 /// `granularity` is an OPAQUE user-declared string. NO `CHECK` enumerating
 /// values and NO SQL `DEFAULT`: a compiled vocabulary would be Hylla deciding
 /// the granularity, and a default would hand back a value nobody declared where
-/// the repo owes a fail-loud miss (HYLLA.md §1).
+/// the repo owes a fail-loud miss.
 ///
 /// The key is `(prompt_group, node_type)` and NOT node type alone, for the
 /// reason the v13 rebuild widened its own PK: two groups must be able to
@@ -797,7 +797,7 @@ CREATE TABLE IF NOT EXISTS summary_granularity (
 /// `name` is an OPAQUE user-declared string. NO `CHECK` enumerating names and
 /// NO SQL `DEFAULT`: a compiled vocabulary would be Hylla deciding which groups
 /// may exist, and a default would mint a group nobody declared where the repo
-/// owes a fail-loud miss (HYLLA.md §1).
+/// owes a fail-loud miss.
 ///
 /// No foreign key from `prompt_templates.prompt_group` to here: the referencing
 /// tables are shipped shapes this step may not reshape, and SQLite enforces FKs
@@ -819,7 +819,7 @@ CREATE TABLE IF NOT EXISTS prompt_groups (
 /// builtin-tool deny set a route DECLARES. The v12 column set can express which
 /// profile, model, sealed policy and upstream command a spawn uses and nothing
 /// about which builtin tools it withholds, so that policy can only live as a
-/// compiled constant, which HYLLA.md §1 forbids.
+/// compiled constant, which the hardcode-nothing rule forbids.
 ///
 /// It names a packaging asset rather than embedding a deny LIST, on the same
 /// argument [`DDL_V12`] gives for `base_policy_ref`: the set is loaded at spawn,
@@ -846,7 +846,7 @@ ALTER TABLE agent_routes ADD COLUMN deny_set_ref TEXT;
 /// The v17 DDL: `workflow_composites`, the durable home for a composite node
 /// definition a USER wrote. The composites Hylla ships are packaging assets, so
 /// without this table a developer cannot add one without a recompile — the
-/// compiled-policy shape HYLLA.md §1 forbids. With it the resolvable library is
+/// compiled-policy shape the hardcode-nothing rule forbids. With it the resolvable library is
 /// `shipped ∪ stored` and STORED WINS ON NAME, which is what demotes the shipped
 /// set from a constant to an overridable DEFAULT.
 ///
@@ -1959,7 +1959,7 @@ fn enable_foreign_keys(conn: &rusqlite::Connection) -> Result<(), SettingsError>
 /// DROP that destroys them.
 ///
 /// NAMES ONLY, and that is the whole point: the dropped column held plaintext
-/// VALUES (HYLLA.md §12 — names persist, values stay in env). A value is never
+/// VALUES (names persist, values stay in env). A value is never
 /// bound, formatted, logged, or embedded in an error here — hence the
 /// `JsonValue::Object` walk instead of a `BTreeMap<String, String>` decode,
 /// whose serde type-mismatch message would quote the offending VALUE verbatim.
@@ -5254,7 +5254,7 @@ mod tests {
         assert_eq!(columns, ROUTE_COLUMNS);
 
         // A column minted to hold an unruled field is the compiled-in policy
-        // HYLLA.md §1 forbids; `credentials` additionally reintroduces the
+        // the hardcode-nothing rule forbids; `credentials` additionally reintroduces the
         // secret-on-disk hazard the v10 step closed.
         let present: Vec<&str> = columns.split(',').collect();
         for forked in [

@@ -14,7 +14,7 @@ import { noticesUndeclared } from "./tauri-shell-bridge";
  * `isTauriRuntime()` is TRUE, so `createHyllaClient()` takes the TAURI transport and every Hylla
  * call goes to `invoke` — which answers `null` here for every call it does not name. **A spec using this stub therefore cannot
  * assert anything about a real backend answer on the workspace shell.** Assert reach and render;
- * prove backend behaviour with the narrow instrument instead (HYLLA.md §9).
+ * prove backend behaviour with the narrow instrument instead.
  *
  * It papers over no app code: this is page-context JS only, exactly what Tauri's own test docs
  * recommend (`@tauri-apps/api/mocks`).

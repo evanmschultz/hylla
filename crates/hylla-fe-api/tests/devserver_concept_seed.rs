@@ -6,7 +6,7 @@
 //! property under test is the concept write, not the ingest. The corpus is
 //! pre-populated with the member nodes a declaration names, which is also what
 //! makes this run in the ordinary cargo suite with no browser and no port
-//! conflict (HYLLA.md §9 — narrowest instrument that can see the property).
+//! conflict (the narrowest instrument that can see the property).
 
 #![cfg(feature = "devserver")]
 

@@ -22,7 +22,7 @@ export const SETTINGS_ROUTES: Record<string, string> = {
  *
  * WHAT A SPEC USING THIS MAY CLAIM: how a surface RENDERS a given answer —
  * markup, names, contrast, focus, target size. Never how the native side
- * behaves; that is `src-tauri`'s own suite (HYLLA.md §9).
+ * behaves; that is `src-tauri`'s own suite.
  *
  * An answer of `{ __reject: value }` rejects with that value, the way a Tauri
  * command's `Err` crosses the IPC boundary; `{ __pending: true }` never

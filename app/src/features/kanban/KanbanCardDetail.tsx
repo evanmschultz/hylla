@@ -21,11 +21,11 @@
  * reply is only recorded. Either way the board then re-reads the work graph.
  *
  * Each question leads with one line; the full text is on request, so a long
- * question never lands on the reader first (HYLLA.md Rule Zero). The header
+ * question never lands on the reader first (Rule Zero). The header
  * gives its room to the thread while a reply is typed on a phone
  * (`useCardHeader`).
  *
- * ERROR SURFACE (HYLLA.md §9): a refused reply renders `[role="alert"]
+ * ERROR SURFACE: a refused reply renders `[role="alert"]
  * [data-tone="error"]` with the server's message and keeps the typed text, so
  * the developer can read why and retry.
  */
