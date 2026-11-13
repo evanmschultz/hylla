@@ -2485,8 +2485,14 @@ test.describe("answering a board question (live devserver)", () => {
 
     // Deleting it is the developer's own to do, and it stays deleted.
     await page.keyboard.press("ControlOrMeta+A");
+    // A box is kept once the store has answered, as the app's own quit waits
+    // for; a page ended sooner takes the unanswered write with it.
+    const emptied = page.waitForResponse(
+      (r) => r.url().includes("/recovery_write") && r.ok(),
+    );
     await page.keyboard.press("Backspace");
     await expect(box).toHaveValue("");
+    await emptied;
     await page.reload();
     await (await boardTile(page, card.id, { column: card.column })).click();
     await openPinnedBox(detail);
