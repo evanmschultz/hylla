@@ -812,6 +812,68 @@ impl SqliteStorage {
             .await
     }
 
+    /// The `(to, from)` ends of the `kind` edges into `ids` open at `at`, in no
+    /// order. Each window of identities is one statement that maps these two
+    /// columns and sorts nothing, so an edge costs its index entry and its own
+    /// row's window check. [`edges_by_ids_at`](Self::edges_by_ids_at) maps
+    /// every column and sorts each target's edges to page them, which costs
+    /// several times as much per edge.
+    ///
+    /// # Errors
+    /// An end that is not a node id; storage failure.
+    pub async fn edge_ends_into_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        kind: &str,
+        at: Snapshot,
+    ) -> Result<Vec<(NodeId, NodeId)>, SqliteError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (mut clauses, params) = edge_predicates(&EdgeQuery {
+            scope: Some(scope.clone()),
+            kinds: vec![kind.into()],
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..Default::default()
+        });
+        // A window, never the whole list: SQLite holds the list in a temporary
+        // B-tree, which spills to a file once it outgrows the temp cache.
+        clauses.push("to_id IN (SELECT value FROM json_each(?))".to_owned());
+        let sql = format!(
+            "SELECT from_id, to_id FROM edges INDEXED BY idx_edges_into {}",
+            where_clause(&clauses)
+        );
+        let mut keys: Vec<&str> = ids.iter().map(|id| id.as_str()).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let width = usize::try_from(STREAM_CHUNK_ROWS.get()).unwrap_or(usize::MAX);
+        let windows = keys
+            .chunks(width)
+            .map(|window| serde_json::to_string(window).map(Value::Text))
+            .collect::<Result<Vec<Value>, _>>()?;
+        let steps = self.conn.read_steps();
+        self.conn
+            .with_read(move |conn| {
+                let mut ends = Vec::new();
+                for window in &windows {
+                    let mut statement = conn.prepare(&sql)?;
+                    let mut bound = params.clone();
+                    bound.push(window.clone());
+                    let mut rows = statement.query(rusqlite::params_from_iter(bound.iter()))?;
+                    while let Some(row) = rows.next()? {
+                        let from = parse_node_id(&row.get::<_, String>(0)?)?;
+                        let to = parse_node_id(&row.get::<_, String>(1)?)?;
+                        ends.push((to, from));
+                    }
+                    drop(rows);
+                    steps.add(&statement);
+                }
+                Ok(ends)
+            })
+            .await
+    }
+
     /// `metadata`: the compact card rows exist to read from. `indexed`: the
     /// board read indexes exist, so the read is driven by the live-card index;
     /// without the hint the planner walks every thread row of the scope.
