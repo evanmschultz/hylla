@@ -358,7 +358,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // Best-effort cache cleanup — a leftover tmp dir is harmless, so a failure to
-    // remove it must not fail the seeder (why-comment per HYLLA.md §8).
+    // remove it must not fail the seeder (why-comment).
     let _ = std::fs::remove_dir_all(&cache_dir);
 
     Ok(())

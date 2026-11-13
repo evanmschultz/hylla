@@ -130,6 +130,7 @@ pub struct BoardVectors {
     graph: WorkGraph,
     embedder: BoardEmbedder,
     min_similarity: f64,
+    embed_comments: bool,
 }
 
 impl BoardVectors {
@@ -161,7 +162,16 @@ impl BoardVectors {
             graph,
             embedder,
             min_similarity,
+            embed_comments: false,
         })
+    }
+
+    /// Whether comments are embedded and score by meaning, as
+    /// `board.search`'s `embed_comments` declares. Off unless set.
+    #[must_use]
+    pub fn embedding_comments(mut self, on: bool) -> Self {
+        self.embed_comments = on;
+        self
     }
 
     /// Opens a second handle on `work`'s file with a vector index at the
@@ -305,6 +315,12 @@ impl BoardVectors {
     #[must_use]
     pub fn min_similarity(&self) -> f64 {
         self.min_similarity
+    }
+
+    /// Whether comments are embedded and score by meaning.
+    #[must_use]
+    pub fn embeds_comments(&self) -> bool {
+        self.embed_comments
     }
 
     /// The vector-capable handle.

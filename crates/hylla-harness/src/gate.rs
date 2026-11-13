@@ -72,7 +72,7 @@ const MINT_FILE: &str = "mint.json";
 
 /// Failures across the mint → persist → refire → verify lifecycle. Typed
 /// variants (never string-matched) per the workspace error policy; callers
-/// branch on the kind (HYLLA.md §8).
+/// branch on the kind.
 #[derive(Debug, Error)]
 pub enum GateError {
     /// Nested batch arguments cannot carry a top-level ownership pin.
@@ -128,7 +128,7 @@ pub enum GateError {
     },
 
     /// A required [`SpawnScope`] identity field was empty. Fail-loud: an empty
-    /// artifact/branch/workflow id would pin the spawn to nothing (HYLLA.md
+    /// artifact/branch/workflow id would pin the spawn to nothing (the
     /// fail-loud rule).
     #[error("empty authority scope field `{field}`")]
     EmptyScopeField {
@@ -138,7 +138,7 @@ pub enum GateError {
 
     /// A [`SnapshotPin::Latest`] reached the compiler. `@LATEST` MUST be resolved
     /// to a concrete snapshot BEFORE minting (a dynamic ceiling in a mint would
-    /// defeat the authority pin, SPEC §3.1.3 / HYLLA.md §14.1) — never silently
+    /// defeat the authority pin) — never silently
     /// pinned as a live head.
     #[error("unresolved @LATEST snapshot in authority mint: resolve to a concrete snapshot first")]
     UnresolvedLatest,
@@ -282,10 +282,10 @@ pub enum GateError {
 
     /// A [`MintRecord`] reaching the persist boundary carried environment
     /// VALUES. `mint.json` is written whole, so any populated `env` becomes a
-    /// resolved credential on disk (HYLLA.md §12: key NAMES persist, values
+    /// resolved credential on disk (key NAMES persist, values
     /// stay in the environment and resolve at spawn time). Refused rather than
     /// scrubbed — a silent drop discards the caller's declaration
-    /// (HYLLA.md §3 forbids default-coercion) and hides a caller still
+    /// (the fail-loud rule forbids default-coercion) and hides a caller still
     /// expecting the child to receive it. Carries NAMES only; a value here
     /// would leak exactly what the refusal exists to keep off disk.
     #[error("mint record cannot persist env values; offending names: {vars:?}")]
@@ -767,7 +767,7 @@ pub async fn mint_and_seed(
 }
 
 // ---------------------------------------------------------------------------
-// Authority mint compiler (unit G14-D, SPEC §3.1.3 / HYLLA.md §14.1)
+// Authority mint compiler (unit G14-D)
 // ---------------------------------------------------------------------------
 //
 // Turns a per-spawn [`SpawnScope`] into a lagom OVERLAY that pins the authority
@@ -1725,7 +1725,7 @@ fn validate_reach<'a>(reach: &Reach<'a>) -> Result<Option<BoundCorpus<'a>>, Gate
 /// Applied UNCONDITIONALLY to whatever upstream the route names — an upstream that
 /// is not `hylla serve` gets the flags too, rather than the gate INFERRING intent
 /// from a command string (silent behavioral divergence is the failure mode
-/// HYLLA.md §3 forbids).
+/// the fail-loud rule forbids).
 ///
 /// `--version-range` is never materialized: the mint pins ONE concrete snapshot,
 /// and the diff-window dimension stays enforced by

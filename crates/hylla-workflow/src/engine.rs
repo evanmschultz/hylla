@@ -1,4 +1,4 @@
-//! Workflow engine executor (WAVE2 W5; HYLLA.md §8).
+//! Workflow engine executor (WAVE2 W5).
 //!
 //! Drives a frozen [`WorkflowDefinition`] to a terminal [`RunReport`] under the
 //! load-bearing invariants:
@@ -7,7 +7,7 @@
 //!   in-degree: a node is scheduled once every edge-predecessor completed. Ready
 //!   siblings run CONCURRENTLY (fan-out), bounded by ONE shared [`Semaphore`]
 //!   (`max_concurrency`) across the whole nested run — never an unbounded
-//!   fire-and-forget (HYLLA.md §8).
+//!   fire-and-forget.
 //! - **Bounded concurrency + join-all-only.** Steps run in a [`JoinSet`]; on the
 //!   first step failure (or external cancel) the run stops SCHEDULING new steps
 //!   and cancels the shared token (tree-kill for in-flight agent spawns) but
@@ -695,7 +695,7 @@ pub struct RunReport {
 }
 
 /// Engine (infra) failures — distinct from a run DISPOSITION ([`RunReport`]).
-/// Typed variants, branched never string-matched (HYLLA.md §8).
+/// Typed variants, branched never string-matched.
 #[derive(Debug, Error)]
 pub enum EngineError {
     /// The definition failed static validation before the run started.
@@ -834,7 +834,7 @@ pub enum EngineError {
     /// (in-degree never reached 0). The residue is unexecutable under
     /// readiness-by-in-degree — e.g. a back-edge cycle the validator permits
     /// only INSIDE a loop body (the loop "supplies the iteration") but the
-    /// engine gives no back-edge iteration semantics. Fail-loud (HYLLA.md §3)
+    /// engine gives no back-edge iteration semantics. Fail-loud
     /// instead of silently returning a partial scope as success.
     #[error("scope {scope_key:?} left unexecutable residue: {unexecuted:?} never became ready")]
     UnexecutableResidue {
@@ -860,7 +860,7 @@ pub enum EngineError {
     /// The pinned definition violated a post-validation invariant at run time
     /// (e.g. a `loop` with no `max_iterations`, which [`validate`] guarantees is
     /// `Some(>=1)`). Own variant — NOT [`Self::Task`] (a panicked step task) —
-    /// so callers branch on the type, never the message (HYLLA.md §8).
+    /// so callers branch on the type, never the message.
     #[error("corrupt definition at {step_key:?}: {detail}")]
     CorruptDefinition {
         /// The offending node's step key.
@@ -1191,7 +1191,7 @@ impl<S: AgentSpawner + 'static> Engine<S> {
             // `infra: true` distinguishes it from a step-level failure. The emit
             // is best-effort — the ORIGINAL infra error `e` MUST be the value
             // that propagates, so a secondary event-persist error cannot mask
-            // the root cause (swallowed with this why-comment per HYLLA.md §8;
+            // the root cause (swallowed with this why-comment;
             // if the emit failed the durable log still holds `run_started` +
             // every prior `step_*`, and the caller gets the typed `e`).
             Err(StepOrEngine::Engine(e)) => {
@@ -1606,7 +1606,7 @@ fn run_graph<S: AgentSpawner + 'static>(
         // a fully-drained scope must have completed. A leftover node (in-degree
         // never hit 0 — e.g. a validator-sanctioned intra-loop-body back-edge
         // cycle readiness cannot drive) would otherwise be silently skipped and
-        // the scope returned as success (HYLLA.md §3 fail-loud; W5 readiness =
+        // the scope returned as success (fail-loud; W5 readiness =
         // incoming edges satisfied is broken for that def class).
         // Compared by MEMBERSHIP, not count: an activated dormant handler also
         // lands in `map`, so a length check would read its presence as residue.
@@ -1866,7 +1866,7 @@ async fn run_conditional<S: AgentSpawner + 'static>(
         Ok(Some(i)) => i,
         // Validator guarantees exactly one final default arm; its absence at run
         // time is a corrupt-post-validate invariant — own typed variant, never
-        // silently returning an empty scope as success (HYLLA.md §3).
+        // silently returning an empty scope as success.
         Ok(None) => {
             return Err(StepOrEngine::Engine(EngineError::CorruptDefinition {
                 step_key: key_str,
@@ -2258,7 +2258,7 @@ async fn run_leaf<S: AgentSpawner + 'static>(
         // against cancel — a step queued on a full semaphore when cancel fires
         // must NOT wake, take the freed permit, and spawn its agent: the real
         // harness would launch a fresh isolated process + spend tokens + write
-        // audit rows AFTER the user cancelled (HYLLA.md §8 every task
+        // audit rows AFTER the user cancelled (every task
         // cancellable; run_graph's "stops scheduling new steps" contract).
         let _permit = tokio::select! {
             biased;
@@ -2330,7 +2330,7 @@ async fn run_leaf<S: AgentSpawner + 'static>(
             Err(e) => {
                 // A cancel that raced the spawn surfaces as a spawn `Err`; that
                 // is a CANCELLATION, not a retryable failure — never burn a
-                // retry (or a full backoff sleep) on it (HYLLA.md §8).
+                // retry (or a full backoff sleep) on it.
                 if ctx.cancel.is_cancelled() {
                     return Err(StepOrEngine::Cancelled);
                 }
@@ -2347,7 +2347,7 @@ async fn run_leaf<S: AgentSpawner + 'static>(
                     start_cause = Some(retrying);
                     // Cancel-aware backoff: a cancel during the sleep aborts the
                     // retry at once rather than stalling up to `max_backoff_ms`
-                    // (every task cancellable — HYLLA.md §8).
+                    // (every task cancellable).
                     tokio::select! {
                         _ = tokio::time::sleep(ctx.retry.backoff(attempt)) => {}
                         _ = ctx.cancel.cancelled() => return Err(StepOrEngine::Cancelled),
@@ -2461,7 +2461,7 @@ mod tests {
 
     /// AC2: `MissingSpawnLineage` is constructible and its `Display` names the
     /// REAL cause (absent lineage + the depth-0 reset it would cause), carrying
-    /// the offending run/definition — never a generic string (HYLLA.md §8).
+    /// the offending run/definition — never a generic string.
     #[test]
     fn missing_spawn_lineage_display_names_the_real_cause() {
         let err = EngineError::MissingSpawnLineage {
@@ -4163,7 +4163,7 @@ mod tests {
         // supplies the iteration"), but the readiness pass gives no back-edge
         // iteration semantics: a↔b ⇒ indeg{a:1,b:1} ⇒ nothing ever ready. That
         // must fail LOUD (UnexecutableResidue), never silently return an empty
-        // scope as a completed run (HYLLA.md §3).
+        // scope as a completed run.
         let (_tmp, cache) = cache_dir();
         let body = Graph {
             nodes: vec![
@@ -4217,7 +4217,7 @@ mod tests {
     #[tokio::test]
     async fn cancel_aborts_retry_backoff_promptly() {
         // A retrying step in its backoff sleep must abort on cancel at once, not
-        // stall the whole run up to `max_backoff_ms` (HYLLA.md §8 every task
+        // stall the whole run up to `max_backoff_ms` (every task
         // cancellable). Always-fail spawn + 5s backoff; cancel at ~100ms.
         let (_tmp, cache) = cache_dir();
         let d = def(

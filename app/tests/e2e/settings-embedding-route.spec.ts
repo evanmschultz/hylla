@@ -665,7 +665,7 @@ test.describe("the embedding route is declarable, and a pasted key is refused", 
         .getByLabel("Endpoint", { exact: true })
         .fill(destination.base_url);
 
-      // Read the surface, not just its state (HYLLA.md Rule Zero): this note is
+      // Read the surface, not just its state (Rule Zero): this note is
       // the only thing telling a person five fields moved under them.
       await testInfo.attach(`embed-route-switched-${shape}`, {
         body: await page.getByTestId("embed-route-form").screenshot(),
@@ -710,7 +710,7 @@ test.describe("the embedding route is declarable, and a pasted key is refused", 
   }, testInfo) => {
     // The only signal that five fields moved is a line of text, and the person
     // it was written for is typing in the field above it — so a line that
-    // reaches the screen and nothing else reaches nobody (HYLLA.md Rule Zero).
+    // reaches the screen and nothing else reaches nobody (Rule Zero).
     // Writes no canonical row: this one repoints and never saves, so it runs at
     // every viewport.
     const errors = collectBrowserErrors(page);
@@ -965,7 +965,7 @@ test.describe("the embedding route is declarable, and a pasted key is refused", 
       "the words the person has to act on come last and are plain",
     ).toContainText("Check them, then save again.");
 
-    // Read the surface, not just its state (HYLLA.md Rule Zero): this alert is
+    // Read the surface, not just its state (Rule Zero): this alert is
     // the only place the person learns their typing is gone.
     await testInfo.attach("embed-route-refusal-names-replaced", {
       body: await page.getByTestId("embed-route-form").screenshot(),
@@ -1337,7 +1337,7 @@ test.describe("the embedding route is declarable, and a pasted key is refused", 
     await expect(page.getByTestId("embed-route-form")).toHaveCount(0);
 
     // Read the surface, not just its state: an error that offers no way out is
-    // a dead end (HYLLA.md Rule Zero).
+    // a dead end (Rule Zero).
     await testInfo.attach("embed-route-load-error", {
       body: await page.getByTestId("embed-route-panel").screenshot(),
       contentType: "image/png",

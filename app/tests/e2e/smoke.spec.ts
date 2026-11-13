@@ -4,7 +4,7 @@ import { installTauriStub } from "./tauri-stub";
 
 /**
  * FE0e smoke suite — proves the e2e harness talks to a REAL backend, never a
- * fixture/mock stand-in (HYLLA.md §9: FE QA ≠ pass without a live-backend
+ * fixture/mock stand-in (FE QA ≠ pass without a live-backend
  * Playwright run). Backend addr overridable via HYLLA_FE_API_ADDR so a
  * dead-port run can demonstrate loud failure without touching the shared
  * devserver other units depend on.
@@ -59,7 +59,7 @@ test.describe("app shell", () => {
 
     // Error surfaces must be asserted in the DOM, not just via console: a
     // caught async/hook error rendered as an in-app alert would pass a
-    // console-only check while still being a genuine failure (HYLLA.md §9).
+    // console-only check while still being a genuine failure.
     await expect(
       page.locator('[role="alert"], [data-tone="error"]'),
     ).toHaveCount(0);

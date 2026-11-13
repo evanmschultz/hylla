@@ -7,8 +7,8 @@ import { collectBrowserErrors, collectPageErrors } from "./console-collectors";
 import { expect, type Page, test } from "./protocol-capture";
 
 /**
- * Kanban board UI vs the LIVE devserver (never a fixture/binding-less build;
- * HYLLA.md §9). The board is a read of the WORK GRAPH (`GET /kanban_board`,
+ * Kanban board UI vs the LIVE devserver (never a fixture/binding-less build).
+ * The board is a read of the WORK GRAPH (`GET /kanban_board`,
  * `work.db`) with columns from the declaration in `settings.db`; run status comes
  * from the event log (`GET /workflow_events`).
  *

@@ -13,7 +13,7 @@ import {
  * FE4c — prompt-templates settings e2e. Locks the PromptTemplatesSection CRUD +
  * CodeMirror editor at ALL THREE viewports against the LIVE devserver D2
  * `/prompt` routes (GET / POST / DELETE) at 127.0.0.1:4952 — never a
- * binding-less build (HYLLA.md §9).
+ * binding-less build.
  *
  * THE KEY IS THREE AXES — PROFILE × node-TYPE × ACTION (DL-253). A mutation
  * carrying only two of them lands on whichever row the backend defaults to, so

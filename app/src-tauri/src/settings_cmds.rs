@@ -9,9 +9,9 @@
 //! the Playwright devserver expose ONE settings vocabulary. `OutputMode` /
 //! `ApiAuthMode` carry no serde, so the wire uses lowercase string tokens
 //! (`as_str` out, [`parse_output_mode`]/[`parse_auth_mode`] in); an unknown token is a typed
-//! IPC `Err`, never a silent default-coerce (HYLLA.md §3 fail-loud).
+//! IPC `Err`, never a silent default-coerce (the fail-loud rule).
 //!
-//! SECURITY (HYLLA.md §12, acceptance-2): the wire harness type
+//! SECURITY (acceptance-2): the wire harness type
 //! ([`HarnessProfileWire`]) carries the API-key env-var NAME
 //! ([`HarnessProfileWire::api_key_env_var`]) and NEVER a secret value — proven
 //! at compile time by the test `wire_has_no_secret_value_field` (a total
@@ -62,7 +62,7 @@ use crate::hylla::HyllaState;
 /// `harness_upsert` restamps it, so any inbound value is ignored.
 ///
 /// There is deliberately NO api-key VALUE field: `api_key_env_var` is the NAME
-/// of the env var a run reads its key from (HYLLA.md §12). Adding a value field
+/// of the env var a run reads its key from (the secrets rule). Adding a value field
 /// would break the test `wire_has_no_secret_value_field`'s total destructure.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct HarnessProfileWire {
@@ -331,7 +331,7 @@ pub async fn hylla_prompt_upsert(
 
 /// Off-Tauri core of [`hylla_prompt_get`]: a key miss is the crate's typed
 /// fail-loud `PromptNotFound`, surfaced verbatim — NEVER a silently-substituted
-/// default template (HYLLA.md §1).
+/// default template (the hardcode-nothing rule).
 async fn prompt_get_impl(
     settings: &SettingsDb,
     group: &hylla_settings::ProfileName,
@@ -1371,7 +1371,7 @@ pub async fn hylla_workflow_get(
 ///
 /// `upstream_env_names` carries variable NAMES only. There is deliberately NO
 /// env-VALUE field: values live in the environment and are read at spawn time
-/// (HYLLA.md §12), and [`SettingsDb::routes_set`] refuses a non-NAME element
+/// (the secrets rule), and [`SettingsDb::routes_set`] refuses a non-NAME element
 /// ahead of serialization.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]

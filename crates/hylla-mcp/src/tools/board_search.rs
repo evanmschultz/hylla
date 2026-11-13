@@ -236,6 +236,12 @@ pub struct BoardSearchSettingsDto {
     /// A positive search deadline in milliseconds is required.
     #[serde(default)]
     pub search_deadline_ms: Option<u64>,
+    /// Whether comments are embedded for vector and mixed search, sending
+    /// their text to the model too. Off when omitted: only cards, questions,
+    /// answers and outcomes are embedded. Keyword search finds comments either
+    /// way.
+    #[serde(default)]
+    pub embed_comments: bool,
 }
 
 impl BoardSearchSettingsDto {
@@ -247,6 +253,7 @@ impl BoardSearchSettingsDto {
             keyword_weight: self.keyword_weight,
             vector_weight: self.vector_weight,
             search_deadline_ms: self.search_deadline_ms,
+            embed_comments: self.embed_comments,
         }
     }
 }
@@ -436,6 +443,7 @@ fn settings_dto(s: &BoardSearchSettings) -> BoardSearchSettingsDto {
         keyword_weight: s.keyword_weight,
         vector_weight: s.vector_weight,
         search_deadline_ms: s.search_deadline_ms,
+        embed_comments: s.embed_comments,
     }
 }
 
@@ -536,7 +544,7 @@ impl HyllaServer {
     /// Reads the board search setting (orch-only).
     #[tool(
         name = "hylla_settings_board_search_get",
-        description = "Orch-only: reads whether board embeddings are on, which model makes them, its similarity threshold, and mixed search's keyword and vector weights."
+        description = "Orch-only: reads whether board embeddings are on, which model makes them, its similarity threshold, mixed search's keyword and vector weights, and whether comments are embedded."
     )]
     async fn hylla_settings_board_search_get_tool(
         &self,
@@ -552,7 +560,7 @@ impl HyllaServer {
     /// Declares the board search setting (orch-only).
     #[tool(
         name = "hylla_settings_board_search_set",
-        description = "Orch-only: turns board embeddings on or off. On needs embedding_model naming a declared models.<id> embedding row and similarity_threshold, the least cosine similarity a card must reach for that model. The model is checked when asked; the board's vector index is made when the person approves, before the setting is applied, and a model gone by then applies nothing. Off by default."
+        description = "Orch-only: turns board embeddings on or off. On needs embedding_model naming a declared models.<id> embedding row and similarity_threshold, the least cosine similarity a card must reach for that model. The model is checked when asked; the board's vector index is made when the person approves, before the setting is applied, and a model gone by then applies nothing. Off by default. embed_comments (off when omitted) also embeds comments for vector and mixed search; the next such search embeds any comment not embedded yet."
     )]
     async fn hylla_settings_board_search_set_tool(
         &self,
@@ -941,6 +949,53 @@ mod tests {
         }
     }
 
+    /// `embed_comments` is set and read through the tool; omitted it is off,
+    /// and off leaves the stored row exactly as a build without it writes.
+    #[tokio::test]
+    async fn embed_comments_round_trips_and_off_stores_no_key() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        let server = server(&dir, Some(db.clone())).await;
+        let declaration = serde_json::json!({
+            "embeddings": false,
+            "keyword_weight": 1.0,
+            "vector_weight": 1.0,
+            "search_deadline_ms": 250
+        });
+        let mut on = declaration.clone();
+        on["embed_comments"] = serde_json::json!(true);
+        let written = server
+            .run_board_search_settings_set(serde_json::from_value(on).expect("wire"))
+            .await
+            .expect("set on");
+        assert!(written.settings.embed_comments);
+        let read = server.run_board_search_settings_get().await.expect("get");
+        assert_eq!(read.settings.map(|s| s.embed_comments), Some(true));
+        let row = db.setting_get(BOARD_SEARCH_KEY).await.expect("row");
+        assert_eq!(
+            row.expect("row").value["embed_comments"],
+            serde_json::json!(true)
+        );
+
+        let written = server
+            .run_board_search_settings_set(
+                serde_json::from_value(declaration.clone()).expect("omitted is off"),
+            )
+            .await
+            .expect("set off");
+        assert!(!written.settings.embed_comments);
+        let row = db
+            .setting_get(BOARD_SEARCH_KEY)
+            .await
+            .expect("row")
+            .expect("row");
+        assert_eq!(row.value, declaration, "off writes no new key");
+        let read = server.run_board_search_settings_get().await.expect("get");
+        assert_eq!(read.settings.map(|s| s.embed_comments), Some(false));
+    }
+
     #[tokio::test]
     async fn keyword_search_runs_with_the_shipped_setting_and_filters_by_column() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1104,6 +1159,7 @@ mod tests {
                 keyword_weight: 1.0,
                 vector_weight: 1.0,
                 search_deadline_ms: Some(250),
+                embed_comments: false,
             })
             .await
             .expect("on");
@@ -1229,6 +1285,7 @@ mod tests {
                 keyword_weight: 1.0,
                 vector_weight: 1.0,
                 search_deadline_ms: Some(250),
+                embed_comments: false,
             })
             .await
             .expect_err("no models.embed_board declared");
@@ -1255,6 +1312,7 @@ mod tests {
                 keyword_weight: 0.5,
                 vector_weight: 1.0,
                 search_deadline_ms: Some(250),
+                embed_comments: false,
             })
             .await
             .expect("off needs no model");
@@ -1272,6 +1330,7 @@ mod tests {
                     keyword_weight: weight,
                     vector_weight: weight,
                     search_deadline_ms: Some(250),
+                    embed_comments: false,
                 })
                 .await
                 .expect_err("refused");

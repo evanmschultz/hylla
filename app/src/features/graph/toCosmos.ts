@@ -33,7 +33,7 @@
  * simulation does not rescale its input, so a unit-scale seed starts every
  * point in one corner of the space and gravity throws the graph off-camera.
  *
- * FOLD (NO SILENT CAPS, SPEC §1.1.22 / HYLLA.md §9): hidden (folded-subtree)
+ * FOLD (NO SILENT CAPS): hidden (folded-subtree)
  * nodes are rendered SIZE-0 — kept in every point array so `total` and every
  * point index are preserved (ZERO nodes dropped; index never shifts on a fold
  * toggle). {@link CosmosInput.visibleCount} = `total − hiddenCount` is EXACT and

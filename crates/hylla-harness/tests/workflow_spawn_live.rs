@@ -4,7 +4,7 @@
 //! claude stream-json through the REAL [`ClaudeAdapter`] + REAL [`SpawnEngine`] +
 //! REAL [`ClaudeJsonParser`]), a REAL on-disk `audit.db`, a REAL lagom authority
 //! mint (compile→persist→verify), a REAL transcript, and REAL `RunDir` GC. There
-//! is NO fake adapter and NO behavioral mock (HYLLA.md §3).
+//! is NO fake adapter and NO behavioral mock (the quality bar).
 //!
 //! The wrapper trick: `prefix = ["sh","-c",<script>]` + `cmd = "claude"`, so the
 //! adapter still builds the full claude argv but `sh` runs `<script>` and ignores

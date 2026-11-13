@@ -7,7 +7,7 @@
 //! declared key, a freshly minted identity, credentials read from the environment at that moment —
 //! is joined at spawn.
 //!
-//! HARDCODES NOTHING (HYLLA.md §1): the prompt is the body the step's declared key names, the
+//! HARDCODES NOTHING: the prompt is the body the step's declared key names, the
 //! credential is the value under the variable NAME the profile declares, and a key or variable
 //! that resolves to nothing is a refusal naming it. No body, identity or credential is invented.
 

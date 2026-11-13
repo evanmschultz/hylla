@@ -1,7 +1,6 @@
 # Constitution detail — §2 check commands and §2.1 pre-push gate
 
-> Detail tier of `HYLLA.md`, same authority. `HYLLA.md` §2 and §2.1 state the rules in brief and point
-> here; "this file" below means the constitution. Read this before running the gate or any
+> Detail tier of the constitution, same authority. "this file" below means the constitution. Read this before running the gate or any
 > Cargo command.
 
 > **No GitHub automation runs.** Workflows, composite actions, Dependabot configuration and the
@@ -824,7 +823,7 @@ No hosted result covers them. Coverage remains in `cargo xtask ci`, outside the 
 `PDFIUM_TEST_LIB_DIR` and `PDFIUM_TEST_REQUIRED`; missing setup must not become a green skip.
 The deleted composite action supplies nothing. Check the distinct local job's environment too.
 **NOTHING ON THE PUSH PATH RUNS `doc-counts` OR `doc-foundation`.** Only `cargo xtask ci` runs them;
-the §2.1 recipe does not. They guard `HYLLA.md`, `SPEC.md`, the plan and
+the §2.1 recipe does not. They guard `docs/constitution/architecture.md`, `preamble.md`, the plan and
 `docs/constitution/crates.md` — after changing one, run `cargo xtask doc-counts` and
 `cargo xtask doc-foundation` by name.
 **AND THE LINT TIER IS WEAKER THAN ITS NAME IN TWO SEPARATE WAYS, BOTH MEASURED.**

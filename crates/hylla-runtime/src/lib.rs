@@ -14,7 +14,7 @@
 //! edges harness already documents (`hylla-harness/Cargo.toml:22` `lagom-core`, :33
 //! `hylla-workflow`).
 //!
-//! # HARDCODE NOTHING (HYLLA.md §1, supreme)
+//! # HARDCODE NOTHING (supreme)
 //!
 //! Every module below RESOLVES and ENFORCES a user declaration; none may embed one. No workflow,
 //! route, fusion, judge, hook, isolation policy, or failure taxonomy may be compiled in. `judge`
@@ -1733,7 +1733,7 @@ pub enum RuntimeError {
         name: String,
     },
     /// A route persists no `deny_set_ref`, so which builtin tools its agent loses was never
-    /// declared. Refused, never defaulted: substituting a compiled list is the HYLLA.md §1
+    /// declared. Refused, never defaulted: substituting a compiled list is the hardcode-nothing
     /// violation DL-304 item 1 removed, and substituting an EMPTY one hands the agent a full
     /// shell.
     #[error("route {agent_type:?}: no deny_set_ref declared; name a deny set")]

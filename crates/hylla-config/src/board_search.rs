@@ -17,6 +17,15 @@ pub struct BoardSearchSettings {
     pub vector_weight: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_deadline_ms: Option<u64>,
+    /// Whether comments are embedded for meaning search. Off by default, so
+    /// only cards, questions, answers and outcomes are sent to the model; off
+    /// is never written, so a default row reads the same to an older build.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub embed_comments: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, thiserror::Error)]

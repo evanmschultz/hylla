@@ -1,5 +1,5 @@
 //! PDF hostile-input pre-parse gate caps, resolved through the ONE config
-//! cascade (INV-010; HYLLA.md trust-boundary "pdfium hostile-PDF class").
+//! cascade (INV-010; the trust boundary, "pdfium hostile-PDF class").
 //!
 //! The pure-Rust structural gate in `hylla-doc` (unit P1a) rejects oversized
 //! files, object/page-count blow-ups, deep nesting, and decompression bombs so

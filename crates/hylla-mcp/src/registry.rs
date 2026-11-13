@@ -19,8 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The AUTHORITY class of a tool — which lagom-pinned authority domain it acts
 /// in, and therefore which per-spawn pin dimensions its future enforcing
-/// handler (G14-B/C) must hold FIXED as tool args (SPEC §3.1.3, HYLLA.md §1/
-/// §14.1). Distinct from [`ToolCategory`] (doc grouping only) and `mutating`
+/// handler (G14-B/C) must hold FIXED as tool args. Distinct from [`ToolCategory`] (doc grouping only) and `mutating`
 /// (read-vs-write only): this is the AUTHORITY model. Every entry is classified
 /// here BEFORE any tool-behavior change so the classification is the substrate
 /// the enforcing units build on — not something inferred per handler.
@@ -858,7 +857,8 @@ pub const REGISTRY: &[ToolSpec] = &[
     ToolSpec {
         wire_name: "hylla_settings_board_search_get",
         summary: "Orch-only: reads whether board embeddings are on, which model makes them, its \
-                  similarity threshold, and mixed search's keyword and vector weights.",
+                  similarity threshold, mixed search's keyword and vector weights, and whether \
+                  comments are embedded.",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -870,7 +870,9 @@ pub const REGISTRY: &[ToolSpec] = &[
                   declared models.<id> embedding row and similarity_threshold, the least cosine \
                   similarity a card must reach for that model. The model is checked when asked; \
                   the board's vector index is made when the person approves, before the setting \
-                  is applied, and a model gone by then applies nothing. Off by default.",
+                  is applied, and a model gone by then applies nothing. Off by default. \
+                  embed_comments (off when omitted) also embeds comments for vector and mixed \
+                  search; the next such search embeds any comment not embedded yet.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,

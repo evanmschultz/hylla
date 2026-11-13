@@ -15,7 +15,7 @@ import {
  * edit-and-save, not rebuild a lossy one. Save reconstructs the row from the
  * draft, so a field the FE mirror does not know about is ERASED from a setting
  * declared through MCP and the resolver silently falls back to the shipped
- * definition (HYLLA.md §1 fail-loud). No compiler sees that: the mirror is
+ * definition (the fail-loud rule). No compiler sees that: the mirror is
  * hand-written and the wire is JSON.
  *
  * Runs against the LIVE devserver at 127.0.0.1:4952 (playwright.config.ts

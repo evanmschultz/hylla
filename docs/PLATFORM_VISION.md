@@ -2,7 +2,7 @@
 Summary, unprotected: decisions log wins, highest DL number (DL-449). Intent only: nothing here = shipped. Point here by `## heading`, never line number. `unrecorded-intent` = recorded nowhere else, needs ruling.
 
 ## what-hylla-is
-- local-first knowledge-graph workbench: code/docs/papers → versioned graph → grounded context to agents over MCP; tenets: always a graph · traceable content · auditable actions (DL-348; → HYLLA.md `What Hylla is`)
+- local-first knowledge-graph workbench: code/docs/papers → versioned graph → grounded context to agents over MCP; tenets: always a graph · traceable content · auditable actions (DL-348; → `docs/constitution/architecture.md`)
 - core = provider, never decider: findings + `suggested_next` + UNKNOWNS, no verdicts; harness layer (workflow, runner, fusion, audit) = separate crates on top (SPEC INV-004)
 - GDD = develop anything, on a copy, never live; MVP code + Markdown; merge = fast-forward git merge through Hylla, conflicts loud, then promote the copy's graph; never re-ingests (DL-258, DL-322, DL-474)
 - GDD guards: ingest refuses on working rows (until copy lands); contained-arm ambiguity = typed fail-loud; GDD MCP = default edit + commit surface, user-declared others enforced + audited (DL-234, SPEC INV-179, DL-160)
@@ -20,7 +20,7 @@ Summary, unprotected: decisions log wins, highest DL number (DL-449). Intent onl
 - prompts: node-type × action × profile, built from components; no generic fallback; untrusted content fenced ⟪HYLLA_DATA⟫ (DL-253, DL-378)
 
 ## ingest
-- foundation: LSP-first, level-built, root-relative, branch-true, summary-embedded; credit fenec/python_parser + Code-Craft/HCGS (DL-345, DL-348; → HYLLA.md `CODE INGEST IS LSP-FIRST`)
+- foundation: LSP-first, level-built, root-relative, branch-true, summary-embedded; credit fenec/python_parser + Code-Craft/HCGS (DL-345, DL-348; → `docs/constitution/architecture.md` `CODE INGEST IS LSP-FIRST`)
 - edges from language server + tree-sitter; server missing → refused, install named; no guessed edges; MVP languages Rust, TS/TSX, JS, Python, Go (DL-348, DL-356, DL-412)
 - parse or refuse: whole ingest, before any write; one opt-in loud labelled plain-text route; `*.env` never; every ingest names artifact type + prompt set (DL-383, DL-386, DL-408)
 - no structure before server loaded project; load failure or syntax error stops ingest, type error doesn't; hung server stopped by user-declared per-server limit, last message shown (DL-416, DL-433, DL-441)
@@ -40,12 +40,12 @@ Summary, unprotected: decisions log wins, highest DL number (DL-449). Intent onl
 ## storage
 - stock SQLite only, every database; libsql purged by one one-time migration, proven on a copy first, migrator removed after; one trait, one adapter; no caller assumes engine FTS/txn semantics; prod adapter exposes vectors (DL-363, DL-445, DL-336, SPEC INV-030, DL-161)
 - four databases: corpus `hylla.db`, `settings.db`, `audit.db`, `work.db`; work node never in a corpus query; every row a UUID; data root = platform app-data dir, `-dev` on debug build (DL-336, DL-348, DL-321, DL-390)
-- time travel: window-closing `apply()`; Snapshot (ingest count, never wall-clock) ≠ Version (release); forward-only; typed temporal predicates, e.g. dep-at-version-in-use; no pin → open windows only (SPEC INV-040, INV-041, DL-257; → HYLLA.md `Versioning = REAL time-travel`)
-- one db, branch filterable, never copy-per-branch; identity `(artifact_id, branch)`; node + edge = path id + UUID per version range, path change → new id; merge keeps history, non-code follows git's model (DL-258, DL-419, DL-217, SPEC INV-046; → HYLLA.md `never a copy per branch`)
-- crash recovery universal: GDD WAL resume/abandon · ingest keeps finished work, reruns only what failed (DL-481 item 4, DL-486 item 2) · enrichment completion persisted, restart re-offers only unsummarised (SPEC INV-176, INV-078; → HYLLA.md `Crash recovery is universal`)
+- time travel: window-closing `apply()`; Snapshot (ingest count, never wall-clock) ≠ Version (release); forward-only; typed temporal predicates, e.g. dep-at-version-in-use; no pin → open windows only (SPEC INV-040, INV-041, DL-257; → `docs/constitution/architecture.md` `Versioning = REAL time-travel`)
+- one db, branch filterable, never copy-per-branch; identity `(artifact_id, branch)`; node + edge = path id + UUID per version range, path change → new id; merge keeps history, non-code follows git's model (DL-258, DL-419, DL-217, SPEC INV-046; → `docs/constitution/architecture.md` `NEVER artifact-copy-per-branch`)
+- crash recovery universal: GDD WAL resume/abandon · ingest keeps finished work, reruns only what failed (DL-481 item 4, DL-486 item 2) · enrichment completion persisted, restart re-offers only unsummarised (SPEC INV-176, INV-078; → `docs/constitution/architecture.md` `Crash recovery universal`)
 
 ## workflows-fusion-audit
-- workflow = user-declared DAG, JSON in settings.db, + capability-scoped rquickjs hooks; primitives `agent | parallel | pipeline | conditional | loop`; `judge`, `fusion` = shipped definitions (SPEC INV-209, INV-210; → HYLLA.md `a user-declared DAG`)
+- workflow = user-declared DAG, JSON in settings.db, + capability-scoped rquickjs hooks; primitives `agent | parallel | pipeline | conditional | loop`; `judge`, `fusion` = shipped definitions (SPEC INV-209, INV-210; → `docs/constitution/architecture.md` `Workflows`)
 - engine owes primitives, definition owes behaviour: declared events with durable cause ids, suspend/resume, per-step retry; FE = viewer/editor only (DL-311, SPEC INV-211)
 - fusion = BOTH paths, user-selectable: naive judge-compose | bage unit-level; lock-in nothing; users compose own; per-agent contribution % logged (DL-157, DL-383, SPEC DES-181)
 - audit: full tool-call stream → `audit.db`, queryable per workflow/agent/run; RunDir transcript promoted before GC; retention settable; ground truth vs self-report; end-of-run audit agent classifies vs declared taxonomy (SPEC INV-213, INV-214, INV-215, DL-312)
@@ -80,7 +80,7 @@ Summary, unprotected: decisions log wins, highest DL number (DL-449). Intent onl
 - open, for applet design session: no server on phone (logic in applet frame, data via Hylla storage calls), first call list, sharing (DL-437)
 
 ## testing-and-gates
-- real things: nothing Hylla builds proven only via stand-in; outside thing faked at true boundary + real tier a gate runs (cadence open); can't run → SKIP; no surface ships unrun or unseen (DL-435; → HYLLA.md `Rule Zero`)
+- real things: nothing Hylla builds proven only via stand-in; outside thing faked at true boundary + real tier a gate runs (cadence open); can't run → SKIP; no surface ships unrun or unseen (DL-435; → `docs/constitution/preamble.md` `Rule Zero`)
 - e2e on public fixture repos, never Hylla repo; structural ingest deterministic; real models never in CI: real-model tiers local (summary-quality test pre-push), recorded real run proves a feature (DL-380, DL-381, DL-360, DL-421)
 - gate tests what changed: declared path→tier map, unknown path runs all, skipped tiers named; container pre-push hook retired, hosted CI = second check (DL-440)
 - load flake: re-run alone by id, twice, named in the result, card per flake (DL-600); size reported, never a gate; unused + duplicate deps fail (DL-427, DL-401)

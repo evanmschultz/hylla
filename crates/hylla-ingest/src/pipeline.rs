@@ -94,8 +94,8 @@ use checkpoint_receipt::{
 
 /// Upper bound on concurrently-building `Route::Bage` files when a caller does
 /// not override it: the host's available parallelism (falling back to `4` when
-/// the platform cannot report it). Bounded — never an unlimited fan-out
-/// (HYLLA.md §8) — and per-file work is CPU-bound bage parsing plus a handful
+/// the platform cannot report it). Bounded — never an unlimited fan-out —
+/// and per-file work is CPU-bound bage parsing plus a handful
 /// of storage reads, so matching core count is the sensible default absent a
 /// tuned config key (no `hylla-config` dependency in this crate today).
 pub fn default_concurrency() -> usize {

@@ -1,7 +1,6 @@
 # Constitution detail — §6 git, §7 code understanding, §8 Rust rules, §12 safety
 
-> Detail tier of `HYLLA.md`, same authority. `HYLLA.md` §6, §7, §8 and §12 state each rule in brief
-> and point here; "this file" below means the constitution. Read the matching part before
+> Detail tier of the constitution, same authority. "this file" below means the constitution. Read the matching part before
 > committing, auditing a delegate, writing comments or docs, or making an absence claim.
 
 ## 6. Git — orchestrator-only (HARD RULE)
@@ -72,7 +71,7 @@ holds `git status --short` and `git log --oneline -1`; after EVERY delegated res
 reconciles each change against the report and the dispatch's declared write scope. An unexplained
 change to tracked state, to the index, or to `HEAD` is a forbidden successful call — immediate stop
 and a security finding — whatever the command string looked like. **(3) The independent check
-stage** (`HYLLA.md` §4): a separate agent re-derives the result instead of trusting the report.
+stage** (`docs/constitution/preamble.md` §4): a separate agent re-derives the result instead of trusting the report.
 Claude Code keeps each subagent's own transcript; the repo writes no per-tool-call record of its own. The two known bypasses are kept as dogfood
 exhibits (DL-288), not patched — a grammar is not closed one spelling at a
 time. §2.1's `step fmt` remains the authority for formatting.
