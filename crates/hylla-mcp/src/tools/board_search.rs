@@ -7,7 +7,7 @@
 //! are wired on this serve, the tool's advertised `mode` is `keyword` alone and
 //! a vector or mixed call is refused naming the setting.
 
-use hylla_settings::{BOARD_SEARCH_KEY, BoardSearchSettings};
+use hylla_settings::{BOARD_SEARCH_KEY, BoardSearchChange, BoardSearchSettings};
 use hylla_work::{
     BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, CardKind, CardState, MatchField,
     MatchVia, SearchMode, WorkError,
@@ -237,16 +237,47 @@ pub struct BoardSearchSettingsDto {
     #[serde(default)]
     pub search_deadline_ms: Option<u64>,
     /// Whether comments are embedded for vector and mixed search, sending
-    /// their text to the model too. Off when omitted: only cards, questions,
-    /// answers and outcomes are embedded. Keyword search finds comments either
-    /// way.
+    /// their text to the model too. While off only cards, questions, answers
+    /// and outcomes are embedded. Keyword search finds comments either way.
     #[serde(default)]
     pub embed_comments: bool,
 }
 
-impl BoardSearchSettingsDto {
-    fn into_settings(self) -> BoardSearchSettings {
-        BoardSearchSettings {
+/// `hylla_settings_board_search_set` input: the whole row, except that an
+/// omitted `embed_comments` keeps the stored value.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardSearchSettingsSetParams {
+    /// Whether board text is embedded, offering vector and mixed search. Off
+    /// by default: turning it on sends card text to the named model.
+    pub embeddings: bool,
+    /// The `models.<id>` row (see `hylla_settings_model_set`) whose model
+    /// embeds the board. Required while `embeddings` is true.
+    pub embedding_model: Option<String>,
+    /// The least cosine similarity, -1.0 to 1.0, a card must reach for a
+    /// search by meaning to return it, for `embedding_model`'s scores.
+    /// Required while `embeddings` is true.
+    #[serde(default)]
+    pub similarity_threshold: Option<f64>,
+    /// How much the keyword ranking counts in a mixed search, 0.0 to 1.0.
+    pub keyword_weight: f64,
+    /// How much the meaning ranking counts in a mixed search, 0.0 to 1.0;
+    /// not both 0.
+    pub vector_weight: f64,
+    /// A positive search deadline in milliseconds is required.
+    #[serde(default)]
+    pub search_deadline_ms: Option<u64>,
+    /// Whether comments are embedded for vector and mixed search, sending
+    /// their text to the model too. Omitted, it keeps the stored value (off
+    /// when none is stored); while off only cards, questions, answers and
+    /// outcomes are embedded. Keyword search finds comments either way.
+    #[serde(default)]
+    pub embed_comments: Option<bool>,
+}
+
+impl BoardSearchSettingsSetParams {
+    fn into_change(self) -> BoardSearchChange {
+        BoardSearchChange {
             embeddings: self.embeddings,
             embedding_model: self.embedding_model,
             similarity_threshold: self.similarity_threshold,
@@ -560,11 +591,11 @@ impl HyllaServer {
     /// Declares the board search setting (orch-only).
     #[tool(
         name = "hylla_settings_board_search_set",
-        description = "Orch-only: turns board embeddings on or off. On needs embedding_model naming a declared models.<id> embedding row and similarity_threshold, the least cosine similarity a card must reach for that model. The model is checked when asked; the board's vector index is made when the person approves, before the setting is applied, and a model gone by then applies nothing. Off by default. embed_comments (off when omitted) also embeds comments for vector and mixed search; the next such search embeds any comment not embedded yet."
+        description = "Orch-only: turns board embeddings on or off. On needs embedding_model naming a declared models.<id> embedding row and similarity_threshold, the least cosine similarity a card must reach for that model. The model is checked when asked; the board's vector index is made when the person approves, before the setting is applied, and a model gone by then applies nothing. Off by default. embed_comments also embeds comments for vector and mixed search; omitted, it keeps the stored value (off when none is stored). The next such search embeds any comment not embedded yet."
     )]
     async fn hylla_settings_board_search_set_tool(
         &self,
-        Parameters(params): Parameters<BoardSearchSettingsDto>,
+        Parameters(params): Parameters<BoardSearchSettingsSetParams>,
     ) -> Result<Json<BoardSearchSettingsSetOutput>, rmcp::ErrorData> {
         self.scope().check_tool("hylla_settings_board_search_set")?;
         self.run_board_search_settings_set(params)
@@ -720,18 +751,18 @@ impl HyllaServer {
     /// the person's yes is recorded, by the host that recorded it.
     async fn run_board_search_settings_set(
         &self,
-        params: BoardSearchSettingsDto,
+        params: BoardSearchSettingsSetParams,
     ) -> Result<BoardSearchSettingsSetOutput, BoardSearchToolError> {
         self.work_graph()
             .ok_or(BoardSearchToolError::WorkNotConfigured)?;
         let db = self.settings_db()?;
-        let stored = hylla_work::declare_board_search_unready(
-            db,
-            self.board_cascade(),
-            params.into_settings(),
-        )
-        .await
-        .map_err(|e| self.naming_unreadable(e))?;
+        let declared = db
+            .board_search_over_stored(params.into_change())
+            .await
+            .map_err(BoardSearchRefusal::from)?;
+        let stored = hylla_work::declare_board_search_unready(db, self.board_cascade(), declared)
+            .await
+            .map_err(|e| self.naming_unreadable(e))?;
         Ok(BoardSearchSettingsSetOutput {
             settings: settings_dto(&stored),
         })
@@ -941,7 +972,7 @@ mod tests {
         for deadline in [serde_json::json!("250"), serde_json::json!(-1)] {
             let mut invalid = declaration.clone();
             invalid["search_deadline_ms"] = deadline;
-            assert!(serde_json::from_value::<BoardSearchSettingsDto>(invalid).is_err());
+            assert!(serde_json::from_value::<BoardSearchSettingsSetParams>(invalid).is_err());
             assert_eq!(
                 db.setting_get(BOARD_SEARCH_KEY).await.expect("raw row"),
                 before
@@ -949,8 +980,90 @@ mod tests {
         }
     }
 
-    /// `embed_comments` is set and read through the tool; omitted it is off,
-    /// and off leaves the stored row exactly as a build without it writes.
+    fn keyword_only() -> serde_json::Value {
+        serde_json::json!({
+            "embeddings": false,
+            "keyword_weight": 1.0,
+            "vector_weight": 1.0,
+            "search_deadline_ms": 250
+        })
+    }
+
+    /// A set that changes another field and leaves `embed_comments` out keeps
+    /// the stored value, so the request the person approves shows no change
+    /// for it.
+    #[tokio::test]
+    async fn an_omitted_embed_comments_keeps_the_stored_value_and_shows_no_change() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        let mut stored = keyword_only();
+        stored["embed_comments"] = serde_json::json!(true);
+        db.setting_set(BOARD_SEARCH_KEY, &stored)
+            .await
+            .expect("stored on");
+        let copy = db.scratch_copy().await.expect("copy");
+        let server = server(&dir, Some(copy.db().clone())).await;
+        let mut asked = keyword_only();
+        asked["keyword_weight"] = serde_json::json!(0.5);
+        let written = server
+            .run_board_search_settings_set(serde_json::from_value(asked).expect("wire"))
+            .await
+            .expect("set");
+        assert!(written.settings.embed_comments, "omitted keeps it on");
+        let shown = copy.changes().await.expect("changes").shown();
+        let fields: Vec<&str> = shown.iter().map(|l| l.field.as_str()).collect();
+        assert_eq!(fields, vec!["value.keyword_weight"], "{shown:?}");
+    }
+
+    /// An explicit value sets it either way, over a stored row of the other.
+    #[tokio::test]
+    async fn an_explicit_embed_comments_sets_it_on_and_off() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        let server = server(&dir, Some(db.clone())).await;
+        db.setting_set(BOARD_SEARCH_KEY, &keyword_only())
+            .await
+            .expect("stored off");
+        for flag in [true, false, true] {
+            let mut asked = keyword_only();
+            asked["embed_comments"] = serde_json::json!(flag);
+            let written = server
+                .run_board_search_settings_set(serde_json::from_value(asked).expect("wire"))
+                .await
+                .expect("set");
+            assert_eq!(written.settings.embed_comments, flag);
+            let read = server.run_board_search_settings_get().await.expect("get");
+            assert_eq!(read.settings.map(|s| s.embed_comments), Some(flag));
+        }
+    }
+
+    /// With no stored row, an omitted `embed_comments` is off.
+    #[tokio::test]
+    async fn an_omitted_embed_comments_with_no_stored_row_is_off() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        let server = server(&dir, Some(db.clone())).await;
+        let written = server
+            .run_board_search_settings_set(serde_json::from_value(keyword_only()).expect("wire"))
+            .await
+            .expect("set");
+        assert!(!written.settings.embed_comments);
+        let row = db
+            .setting_get(BOARD_SEARCH_KEY)
+            .await
+            .expect("row")
+            .expect("row");
+        assert_eq!(row.value, keyword_only(), "off writes no new key");
+    }
+
+    /// `embed_comments` is set and read through the tool; an explicit off
+    /// leaves the stored row exactly as a build without it writes.
     #[tokio::test]
     async fn embed_comments_round_trips_and_off_stores_no_key() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -979,10 +1092,10 @@ mod tests {
             serde_json::json!(true)
         );
 
+        let mut off = declaration.clone();
+        off["embed_comments"] = serde_json::json!(false);
         let written = server
-            .run_board_search_settings_set(
-                serde_json::from_value(declaration.clone()).expect("omitted is off"),
-            )
+            .run_board_search_settings_set(serde_json::from_value(off).expect("wire"))
             .await
             .expect("set off");
         assert!(!written.settings.embed_comments);
@@ -1152,14 +1265,14 @@ mod tests {
             .await
             .with_board_cascade(declared.clone());
         let on = server
-            .run_board_search_settings_set(BoardSearchSettingsDto {
+            .run_board_search_settings_set(BoardSearchSettingsSetParams {
                 embeddings: true,
                 embedding_model: Some("embed_board".to_owned()),
                 similarity_threshold: Some(0.3),
                 keyword_weight: 1.0,
                 vector_weight: 1.0,
                 search_deadline_ms: Some(250),
-                embed_comments: false,
+                embed_comments: Some(false),
             })
             .await
             .expect("on");
@@ -1278,14 +1391,14 @@ mod tests {
         let db = seeded().await;
         let server = server(&dir, Some(db.clone())).await;
         let err = server
-            .run_board_search_settings_set(BoardSearchSettingsDto {
+            .run_board_search_settings_set(BoardSearchSettingsSetParams {
                 embeddings: true,
                 embedding_model: Some("embed_board".to_owned()),
                 similarity_threshold: Some(0.3),
                 keyword_weight: 1.0,
                 vector_weight: 1.0,
                 search_deadline_ms: Some(250),
-                embed_comments: false,
+                embed_comments: Some(false),
             })
             .await
             .expect_err("no models.embed_board declared");
@@ -1305,14 +1418,14 @@ mod tests {
         );
 
         let off = server
-            .run_board_search_settings_set(BoardSearchSettingsDto {
+            .run_board_search_settings_set(BoardSearchSettingsSetParams {
                 embeddings: false,
                 embedding_model: None,
                 similarity_threshold: None,
                 keyword_weight: 0.5,
                 vector_weight: 1.0,
                 search_deadline_ms: Some(250),
-                embed_comments: false,
+                embed_comments: Some(false),
             })
             .await
             .expect("off needs no model");
@@ -1323,14 +1436,14 @@ mod tests {
             (true, Some("embed_board"), 1.0, "similarity_threshold"),
         ] {
             let err = server
-                .run_board_search_settings_set(BoardSearchSettingsDto {
+                .run_board_search_settings_set(BoardSearchSettingsSetParams {
                     embeddings,
                     embedding_model: model.map(str::to_owned),
                     similarity_threshold: None,
                     keyword_weight: weight,
                     vector_weight: weight,
                     search_deadline_ms: Some(250),
-                    embed_comments: false,
+                    embed_comments: Some(false),
                 })
                 .await
                 .expect_err("refused");

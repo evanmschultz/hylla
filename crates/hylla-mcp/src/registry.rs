@@ -871,8 +871,9 @@ pub const REGISTRY: &[ToolSpec] = &[
                   similarity a card must reach for that model. The model is checked when asked; \
                   the board's vector index is made when the person approves, before the setting \
                   is applied, and a model gone by then applies nothing. Off by default. \
-                  embed_comments (off when omitted) also embeds comments for vector and mixed \
-                  search; the next such search embeds any comment not embedded yet.",
+                  embed_comments also embeds comments for vector and mixed search; omitted, it \
+                  keeps the stored value (off when none is stored). The next such search \
+                  embeds any comment not embedded yet.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
