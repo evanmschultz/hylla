@@ -19,6 +19,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_model::{NodeId, Snapshot};
 use hylla_settings::SettingsDb;
+use hylla_test_support::board_format::{BoardFormat, DEFAULT_BOARD_FORMAT, prepare_board_file};
 use hylla_work::{
     Author, DeclaredColumns, NewCard, NewWorkNode, ReceiptStage, WorkEdgeKind, WorkGraph,
     WorkNodeKind, board_columns,
@@ -108,10 +109,19 @@ pub struct SeededBoard {
 }
 
 async fn open(dir: tempfile::TempDir) -> SeededBoard {
+    open_as(dir, DEFAULT_BOARD_FORMAT).await
+}
+
+/// The board in `dir`, made in `format` when it is not there yet.
+async fn open_as(dir: tempfile::TempDir, format: BoardFormat) -> SeededBoard {
     let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
+    if !path.exists() {
+        prepare_board_file(path.as_std_path(), format).expect("board file");
+    }
     let work = WorkGraph::open_at(&path, &cascade())
         .await
         .expect("open work.db");
+    assert_eq!(work.format(), format, "the board's format");
     let settings = SettingsDb::open(path.with_file_name("settings.db"))
         .await
         .expect("open settings.db");
@@ -464,15 +474,21 @@ fn write_in_bulk(path: &Utf8Path, shape: &BoardShape, t: &Templates) -> Vec<Node
 /// `shape` on a new board in one transaction, opened and settled the way the app
 /// opens one, so the first measured call pays only for itself.
 pub async fn seed_in_bulk(shape: &BoardShape) -> SeededBoard {
+    seed_in_bulk_as(shape, DEFAULT_BOARD_FORMAT).await
+}
+
+/// [`seed_in_bulk`] on a board file of `format`. The rows are the same in
+/// either; the `nodes` triggers fill each format's own keyword index.
+pub async fn seed_in_bulk_as(shape: &BoardShape, format: BoardFormat) -> SeededBoard {
     let templates = templates().await;
     let dir = tempfile::tempdir().expect("tempdir");
     // The production open makes the schema; the bulk write then lands on a closed file.
-    let schema = open(dir).await;
+    let schema = open_as(dir, format).await;
     let (dir, path) = (schema.dir, schema.path);
     drop(schema.work);
     drop(schema.settings);
     let cards = write_in_bulk(&path, shape, &templates);
-    let mut board = open(dir).await;
+    let mut board = open_as(dir, format).await;
     board.cards = cards;
     settle(&board.work).await;
     board
@@ -620,10 +636,22 @@ impl BoardStats {
         // The read above checkpointed the whole log into the file, so the file alone
         // is the board.
         std::fs::copy(path, &copy).expect("copy work.db");
-        rusqlite::Connection::open(copy.as_std_path())
-            .expect("merged copy")
-            .execute_batch("INSERT INTO nodes_fts(nodes_fts) VALUES ('optimize')")
-            .expect("merge the full-text index");
+        let conn = rusqlite::Connection::open(copy.as_std_path()).expect("merged copy");
+        // Each format keeps its own keyword index; merge whichever it holds.
+        for index in KEYWORD_INDEXES {
+            let present: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                    [index],
+                    |r| r.get(0),
+                )
+                .expect("index present");
+            if present {
+                conn.execute_batch(&format!("INSERT INTO {index}({index}) VALUES ('optimize')"))
+                    .expect("merge the full-text index");
+            }
+        }
+        drop(conn);
         Self {
             file_bytes,
             ..Self::read(&copy)
@@ -712,9 +740,17 @@ impl BoardRows {
     }
 }
 
+/// The keyword index of a Legacy board file and of a Compact one.
+pub const KEYWORD_INDEXES: [&str; 2] = ["nodes_fts", "board_text"];
+
 /// FTS5 keeps its index in segments whose number follows how many transactions
-/// wrote it, not what it holds, so these two tables are compared by size only.
-pub const SEGMENT_TABLES: [&str; 2] = ["nodes_fts_data", "nodes_fts_idx"];
+/// wrote it, not what it holds, so these tables are compared by size only.
+pub const SEGMENT_TABLES: [&str; 4] = [
+    "nodes_fts_data",
+    "nodes_fts_idx",
+    "board_text_data",
+    "board_text_idx",
+];
 
 /// Every difference between what two boards hold, by table, node kind and edge
 /// relation, apart from [`SEGMENT_TABLES`]. Empty when they hold the same rows.

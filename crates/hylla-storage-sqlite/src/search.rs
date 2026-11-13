@@ -74,6 +74,7 @@ use hylla_model::{
 use rusqlite::types::Value;
 use rusqlite::{Connection, Row, TransactionBehavior};
 
+use crate::board_text::PinCheck;
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
 /// The FTS5 virtual table + sync triggers, run once by
@@ -219,7 +220,8 @@ impl SqliteStorage {
         Ok(())
     }
 
-    /// Runs `q` against the `nodes_fts` keyword index, joined back to
+    /// Runs `q` against the file's keyword index (`nodes_fts`, or `board_text`
+    /// on a Compact board file; see [`KeywordIndex`]), joined back to
     /// `nodes` to filter by the temporal predicate (`q.snapshot`: `None` = HEAD
     /// open window, `Some(pred)` = typed time-travel) and, when `q.scope` is
     /// set, to that scope only — mirrors [`hylla_storage::Storage::search`].
@@ -249,9 +251,10 @@ impl SqliteStorage {
     /// not a cursor this adapter itself produced, or
     /// [`SqliteError::UnsupportedLanguageFilter`] if `q.language` is set —
     /// see this module's doc comment for why that facet cannot be silently
-    /// ignored.
+    /// ignored. On a Compact board file, [`SqliteError::KeywordHistoryUnsupported`]
+    /// for a range or an unscoped pin, and [`SqliteError::KeywordPinOutrun`]
+    /// when a row the pin saw has closed since.
     pub async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, SqliteError> {
-        self.refuse_on_compact("keyword search")?;
         if let Some(language) = &q.language {
             return Err(SqliteError::UnsupportedLanguageFilter {
                 language: language.to_string(),
@@ -263,11 +266,19 @@ impl SqliteStorage {
             None => 0,
         };
 
+        let index = self.keyword_index();
+        let pin_check = match index {
+            KeywordIndex::Legacy => None,
+            KeywordIndex::Compact => PinCheck::of(q.scope.as_ref(), q.snapshot)?,
+        };
         let limit = page_rows(&q);
-        let (sql, params) = search_sql(&q, offset, limit);
+        let (sql, params) = search_sql(&q, offset, limit, index);
         let steps = self.conn.read_steps();
         self.conn
             .with_read(move |conn| {
+                if let Some(check) = &pin_check {
+                    check.run(conn, &steps)?;
+                }
                 let mut stmt = conn.prepare(&sql)?;
                 let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
                 let mut items = Vec::new();
@@ -295,11 +306,18 @@ impl SqliteStorage {
         prefix: &str,
         at: Snapshot,
     ) -> Result<Vec<NodeId>, SqliteError> {
-        self.refuse_on_compact("keyword prefix search")?;
-        let (sql, params) = prefix_ids_sql(scope, prefix, at);
+        let index = self.keyword_index();
+        let pin_check = match index {
+            KeywordIndex::Legacy => None,
+            KeywordIndex::Compact => PinCheck::of(Some(scope), Some(SnapshotPredicate::At(at)))?,
+        };
+        let (sql, params) = prefix_ids_sql(scope, prefix, at, index);
         let steps = self.conn.read_steps();
         self.conn
             .with_read(move |conn| {
+                if let Some(check) = &pin_check {
+                    check.run(conn, &steps)?;
+                }
                 let mut stmt = conn.prepare(&sql)?;
                 let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
                 let mut ids = Vec::new();
@@ -313,10 +331,43 @@ impl SqliteStorage {
             })
             .await
     }
+
+    /// The keyword index this file keeps, from its format stamp.
+    fn keyword_index(&self) -> KeywordIndex {
+        if self.is_compact() {
+            KeywordIndex::Compact
+        } else {
+            KeywordIndex::Legacy
+        }
+    }
 }
 
-fn prefix_ids_sql(scope: &hylla_model::Scope, prefix: &str, at: Snapshot) -> (String, Vec<Value>) {
-    let mut clauses = vec!["nodes_fts MATCH ?1".to_string()];
+/// The FTS5 table a keyword read matches against: `nodes_fts` on a Legacy or
+/// corpus file, `board_text` on a Compact board file. Both are keyed on
+/// `nodes.rowid` with two indexed columns, so one statement shape serves both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeywordIndex {
+    Legacy,
+    Compact,
+}
+
+impl KeywordIndex {
+    pub(crate) fn table(self) -> &'static str {
+        match self {
+            Self::Legacy => "nodes_fts",
+            Self::Compact => crate::board_text::TABLE,
+        }
+    }
+}
+
+fn prefix_ids_sql(
+    scope: &hylla_model::Scope,
+    prefix: &str,
+    at: Snapshot,
+    index: KeywordIndex,
+) -> (String, Vec<Value>) {
+    let table = index.table();
+    let mut clauses = vec![format!("{table} MATCH ?1")];
     let mut params: Vec<Value> = vec![Value::Text(format!("{} *", fts5_phrase(prefix)))];
     push_snapshot_predicate(&mut clauses, &mut params, Some(SnapshotPredicate::At(at)));
     let (scope_kind, artifact_id, branch) = scope_columns(scope);
@@ -328,8 +379,8 @@ fn prefix_ids_sql(scope: &hylla_model::Scope, prefix: &str, at: Snapshot) -> (St
     params.push(Value::Text(branch.to_string()));
     // FTS drives the join, as in `search_sql`.
     let sql = format!(
-        "SELECT DISTINCT n.node_id FROM nodes_fts
-             CROSS JOIN nodes n ON n.rowid = nodes_fts.rowid
+        "SELECT DISTINCT n.node_id FROM {table}
+             CROSS JOIN nodes n ON n.rowid = {table}.rowid
              WHERE {}
              ORDER BY n.node_id",
         clauses.join(" AND ")
@@ -343,8 +394,14 @@ fn page_rows(q: &SearchQuery) -> usize {
         .map_or(DEFAULT_SEARCH_LIMIT, std::num::NonZeroU32::get) as usize
 }
 
-fn search_sql(q: &SearchQuery, offset: usize, limit: usize) -> (String, Vec<Value>) {
-    let mut clauses = vec!["nodes_fts MATCH ?1".to_string()];
+fn search_sql(
+    q: &SearchQuery,
+    offset: usize,
+    limit: usize,
+    index: KeywordIndex,
+) -> (String, Vec<Value>) {
+    let table = index.table();
+    let mut clauses = vec![format!("{table} MATCH ?1")];
     let mut params: Vec<Value> = vec![Value::Text(fts5_match_expr(&q.query))];
 
     // The temporal filter: `None` = HEAD (open window), `Some(pred)` =
@@ -378,9 +435,9 @@ fn search_sql(q: &SearchQuery, offset: usize, limit: usize) -> (String, Vec<Valu
     let fetch_limit = limit as i64 + 1;
     // FTS must drive the join so temporal indexes cannot repeat MATCH for each node.
     let sql = format!(
-        "SELECT n.node_id, n.kind, n.name, -bm25(nodes_fts) AS relevance, n.veracity
-             FROM nodes_fts
-             CROSS JOIN nodes n ON n.rowid = nodes_fts.rowid
+        "SELECT n.node_id, n.kind, n.name, -bm25({table}) AS relevance, n.veracity
+             FROM {table}
+             CROSS JOIN nodes n ON n.rowid = {table}.rowid
              WHERE {}
              ORDER BY relevance DESC, n.rowid ASC
              LIMIT ? OFFSET ?",
@@ -758,7 +815,12 @@ mod tests {
                         kind,
                         ..SearchQuery::default()
                     };
-                    let (sql, params) = search_sql(&query, 20, DEFAULT_SEARCH_LIMIT as usize);
+                    let (sql, params) = search_sql(
+                        &query,
+                        20,
+                        DEFAULT_SEARCH_LIMIT as usize,
+                        KeywordIndex::Legacy,
+                    );
                     let plan: Vec<String> = storage
                         .conn
                         .with_read(move |conn| {
@@ -1945,5 +2007,216 @@ END;
         );
         storage.ensure_schema().await.expect("idempotent");
         assert_index_matches_nodes(&storage).await;
+    }
+
+    /// The Legacy statements are the ones every Legacy file has always run,
+    /// to the byte: only a Compact file names the other index.
+    #[test]
+    fn legacy_keyword_sql_is_unchanged() {
+        let artifact = test_artifact();
+        let query = SearchQuery {
+            query: "wave wind".into(),
+            scope: Some(Scope::Artifact(artifact.clone())),
+            snapshot: Some(SnapshotPredicate::At(Snapshot::new(Snapshot::SCALE))),
+            kind: Some("work.card".into()),
+            ..SearchQuery::default()
+        };
+        let (sql, _) = search_sql(&query, 0, 20, KeywordIndex::Legacy);
+        assert!(
+            sql.starts_with(
+                "SELECT n.node_id, n.kind, n.name, -bm25(nodes_fts) AS relevance, n.veracity
+             FROM nodes_fts
+             CROSS JOIN nodes n ON n.rowid = nodes_fts.rowid
+             WHERE nodes_fts MATCH ?1 AND "
+            ),
+            "{sql}"
+        );
+        assert!(
+            sql.ends_with(
+                "
+             ORDER BY relevance DESC, n.rowid ASC
+             LIMIT ? OFFSET ?"
+            ),
+            "{sql}"
+        );
+        assert!(!sql.contains("board_text"));
+        let (prefix, _) = prefix_ids_sql(
+            &Scope::Artifact(artifact),
+            "wav",
+            Snapshot::new(Snapshot::SCALE),
+            KeywordIndex::Legacy,
+        );
+        assert!(
+            prefix.starts_with(
+                "SELECT DISTINCT n.node_id FROM nodes_fts
+             CROSS JOIN nodes n ON n.rowid = nodes_fts.rowid
+             WHERE nodes_fts MATCH ?1 AND "
+            ),
+            "{prefix}"
+        );
+        assert!(
+            prefix.ends_with(
+                "
+             ORDER BY n.node_id"
+            ),
+            "{prefix}"
+        );
+        assert!(!prefix.contains("board_text"));
+        let (compact, _) = search_sql(&query, 0, 20, KeywordIndex::Compact);
+        assert_eq!(compact, sql.replace("nodes_fts", "board_text"));
+    }
+
+    /// A Compact board store on its own file, its schema open.
+    async fn compact_store() -> (SqliteStorage, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("work.db");
+        hylla_test_support::board_format::create_compact_at(&path).expect("compact file");
+        let storage = SqliteStorage::open_local_as(&path, crate::StoreRole::Work)
+            .await
+            .expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        assert!(storage.is_compact(), "control: a Compact store");
+        (storage, dir)
+    }
+
+    #[tokio::test]
+    async fn compact_search_plan_drives_fts_first() {
+        let (storage, _dir) = compact_store().await;
+        let artifact = test_artifact();
+        let pin = Snapshot::new(Snapshot::SCALE * 3);
+        for snapshot in [None, Some(SnapshotPredicate::At(pin))] {
+            for kind in [None, Some("work.card".into())] {
+                let query = SearchQuery {
+                    query: "wave wind".into(),
+                    scope: Some(Scope::Artifact(artifact.clone())),
+                    snapshot,
+                    kind,
+                    ..SearchQuery::default()
+                };
+                let (sql, params) = search_sql(
+                    &query,
+                    20,
+                    DEFAULT_SEARCH_LIMIT as usize,
+                    KeywordIndex::Compact,
+                );
+                let plan: Vec<String> = storage
+                    .conn
+                    .with_read(move |conn| {
+                        let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                        let rows = statement
+                            .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                                row.get::<_, String>(3)
+                            })?;
+                        rows.collect::<Result<Vec<_>, _>>()
+                            .map_err(SqliteError::from)
+                    })
+                    .await
+                    .expect("query plan");
+                assert!(
+                    plan.first()
+                        .is_some_and(|step| step.starts_with("SCAN board_text VIRTUAL TABLE")),
+                    "FTS must drive snapshot={snapshot:?}: {plan:?}"
+                );
+                assert!(
+                    plan.iter()
+                        .any(|step| step == "SEARCH n USING INTEGER PRIMARY KEY (rowid=?)"),
+                    "node lookup must use FTS rowid: {plan:?}"
+                );
+            }
+        }
+    }
+
+    /// Every byte the Compact index holds, so any write to it shows.
+    async fn compact_index_bytes(storage: &SqliteStorage) -> Vec<String> {
+        let mut out = Vec::new();
+        for sql in [
+            "SELECT COALESCE(group_concat(id || ':' || hex(block), ','), '') FROM (SELECT id, block FROM board_text_data ORDER BY id)",
+            "SELECT COALESCE(group_concat(segid || ':' || hex(term) || ':' || pgno, ','), '') FROM (SELECT * FROM board_text_idx ORDER BY segid, term)",
+            "SELECT COALESCE(group_concat(id || ':' || hex(sz), ','), '') FROM (SELECT id, sz FROM board_text_docsize ORDER BY id)",
+            "SELECT COALESCE(group_concat(k || ':' || v, ','), '') FROM (SELECT k, v FROM board_text_config ORDER BY k)",
+        ] {
+            let mut rows = storage.conn.query(sql, ()).await.expect("index bytes");
+            let row = rows.next().await.expect("row").expect("one row");
+            out.push(row.get(0).expect("bytes"));
+        }
+        out
+    }
+
+    /// A flag or an embedding mark leaves the text as it was, so the Compact
+    /// index takes no write; a change of text, key or window does.
+    #[tokio::test]
+    async fn only_a_read_column_rewrites_the_compact_index() {
+        let (storage, _dir) = compact_store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut node = make_node(&artifact, "quietcard", Snapshot::SCALE);
+        node.core.kind = "work.card".into();
+        node.core.content =
+            Some(r#"{"title":"a heading","body":"qzvquietbody","column":"todo"}"#.into());
+        let id = node.core.id.clone();
+        storage
+            .apply(make_changeset(scope.clone(), vec![node]))
+            .await
+            .expect("apply");
+        let before = compact_index_bytes(&storage).await;
+        assert_eq!(
+            content_hits(&storage, &scope, "qzvquietbody").await,
+            vec![id.clone()]
+        );
+        for sql in [
+            "UPDATE nodes SET embedding_rejected = 1",
+            "UPDATE nodes SET embedding_rejected = 0",
+            "UPDATE nodes SET enrichment_json = '{}', enrichment_status = 'fixture'",
+            "UPDATE nodes SET review_due = 1, review_pass = 1, veracity = 0.5",
+        ] {
+            storage.conn.execute(sql, ()).await.expect("update");
+            assert_eq!(
+                compact_index_bytes(&storage).await,
+                before,
+                "{sql} wrote to the index"
+            );
+        }
+        for (sql, word, found) in [
+            (
+                r#"UPDATE nodes SET content = '{"title":"a heading","body":"qzvloudbody","column":"todo"}'"#,
+                "qzvloudbody",
+                true,
+            ),
+            (
+                "UPDATE nodes SET name = 'qzvrenamedcard'",
+                "qzvrenamedcard",
+                true,
+            ),
+            (
+                "UPDATE nodes SET version_end = version_start + 1000000",
+                "qzvloudbody",
+                false,
+            ),
+            ("UPDATE nodes SET version_end = NULL", "qzvloudbody", true),
+        ] {
+            let was = compact_index_bytes(&storage).await;
+            storage.conn.execute(sql, ()).await.expect("update");
+            assert_ne!(
+                compact_index_bytes(&storage).await,
+                was,
+                "{sql} left the index"
+            );
+            let hits = content_hits(&storage, &scope, word).await;
+            assert_eq!(
+                hits,
+                if found { vec![id.clone()] } else { Vec::new() },
+                "{sql}"
+            );
+        }
+        assert!(
+            content_hits(&storage, &scope, "qzvquietbody")
+                .await
+                .is_empty(),
+            "the old text still matches"
+        );
+        assert!(
+            content_hits(&storage, &scope, "quietcard").await.is_empty(),
+            "the old key still matches"
+        );
     }
 }

@@ -16,6 +16,7 @@ use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_llm::{Embedder, OpenAiCompat};
 use hylla_model::UnitWeight;
+use hylla_test_support::board_format::{BOARD_FORMATS, BoardFormat, prepare_board_file};
 use hylla_test_support::fixture_server::{BagOfWordsServer, spawn_bag_of_words_embeddings_server};
 use hylla_work::{
     AttachPolicy, AttachmentFile, Author, BoardEmbedder, BoardQuery, BoardSearch, BoardSearchPage,
@@ -44,6 +45,17 @@ async fn open(dir: &tempfile::TempDir) -> WorkGraph {
     WorkGraph::open_at(&path, &cascade())
         .await
         .expect("open work graph")
+}
+
+/// A board file of `format` in `dir`, opened. A keyword test runs once per
+/// format and names the one it is on, so a failure says which.
+async fn open_as(dir: &tempfile::TempDir, format: BoardFormat) -> WorkGraph {
+    eprintln!("on a {format} board file");
+    let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
+    prepare_board_file(path.as_std_path(), format).expect("board file");
+    let work = open(dir).await;
+    assert_eq!(work.format(), format);
+    work
 }
 
 fn columns() -> DeclaredColumns {
@@ -163,9 +175,15 @@ async fn board_with_every_piece(work: &WorkGraph, files: &tempfile::TempDir) {
 
 #[tokio::test]
 async fn keyword_reaches_every_piece_of_card_text_and_names_where() {
+    for format in BOARD_FORMATS {
+        keyword_reaches_every_piece_of_card_text_on(format).await;
+    }
+}
+
+async fn keyword_reaches_every_piece_of_card_text_on(format: BoardFormat) {
     let dir = tempfile::tempdir().expect("tempdir");
     let files = tempfile::tempdir().expect("files");
-    let work = open(&dir).await;
+    let work = open_as(&dir, format).await;
     board_with_every_piece(&work, &files).await;
 
     let cases: [(&str, &str, MatchField); 8] = [
@@ -197,12 +215,19 @@ async fn keyword_reaches_every_piece_of_card_text_and_names_where() {
     }
 }
 
-/// The full-text index also holds each row's author and ids. A word found only
-/// there is not a match, and the report counts it rather than hiding it.
+/// The Legacy full-text index also holds each row's author and ids. A word
+/// found only there is not a match, and the report counts it rather than
+/// hiding it. The Compact index holds no author, so there it is no hit.
 #[tokio::test]
 async fn a_word_found_only_in_stored_metadata_is_counted_never_returned() {
+    for format in BOARD_FORMATS {
+        a_word_found_only_in_stored_metadata_on(format).await;
+    }
+}
+
+async fn a_word_found_only_in_stored_metadata_on(format: BoardFormat) {
     let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
+    let work = open_as(&dir, format).await;
     work.create_card(
         NewCard {
             key: "m".to_owned(),
@@ -221,7 +246,11 @@ async fn a_word_found_only_in_stored_metadata_is_counted_never_returned() {
         .await
         .expect("search");
     assert!(page.cards.is_empty(), "{:?}", keys(&page));
-    assert_eq!(page.report.metadata_only_hits, 1);
+    let metadata_hits = match format {
+        BoardFormat::Legacy => 1,
+        BoardFormat::Compact => 0,
+    };
+    assert_eq!(page.report.metadata_only_hits, metadata_hits);
     assert_eq!(page.report.not_matched, 1);
 }
 
@@ -229,8 +258,14 @@ async fn a_word_found_only_in_stored_metadata_is_counted_never_returned() {
 /// word typed without its accent finds the card that has it, and back.
 #[tokio::test]
 async fn an_accent_does_not_hide_a_card_from_keyword_search() {
+    for format in BOARD_FORMATS {
+        an_accent_does_not_hide_a_card_on(format).await;
+    }
+}
+
+async fn an_accent_does_not_hide_a_card_on(format: BoardFormat) {
     let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
+    let work = open_as(&dir, format).await;
     card(&work, "c", "backlog", "Café crème", "a meeting in Zürich").await;
     card(&work, "n", "backlog", "naive plan", "plain").await;
     for (word, key) in [
@@ -321,8 +356,14 @@ async fn columns_and_states_filter_alone_in_groups_and_together() {
 
 #[tokio::test]
 async fn a_keyword_search_honours_every_filter_it_was_given() {
+    for format in BOARD_FORMATS {
+        a_keyword_search_honours_every_filter_on(format).await;
+    }
+}
+
+async fn a_keyword_search_honours_every_filter_on(format: BoardFormat) {
     let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
+    let work = open_as(&dir, format).await;
     card(&work, "b", "backlog", "shared word", "lynx").await;
     let done = card(&work, "d", "done", "shared word", "lynx").await;
     work.archive_card(&done, orch()).await.expect("archive");
@@ -339,8 +380,14 @@ async fn a_keyword_search_honours_every_filter_it_was_given() {
 
 #[tokio::test]
 async fn a_limit_pages_through_every_match_and_a_changed_board_refuses_the_cursor() {
+    for format in BOARD_FORMATS {
+        a_limit_pages_through_every_match_on(format).await;
+    }
+}
+
+async fn a_limit_pages_through_every_match_on(format: BoardFormat) {
     let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
+    let work = open_as(&dir, format).await;
     for key in ["p1", "p2", "p3"] {
         card(&work, key, "backlog", "heron", "x").await;
     }
@@ -383,8 +430,14 @@ async fn a_limit_pages_through_every_match_and_a_changed_board_refuses_the_curso
 /// the caller asks for says how many more there are and where they start.
 #[tokio::test]
 async fn keyword_search_reads_past_the_index_page_and_reports_every_cut() {
+    for format in BOARD_FORMATS {
+        keyword_search_reads_past_the_index_page_on(format).await;
+    }
+}
+
+async fn keyword_search_reads_past_the_index_page_on(format: BoardFormat) {
     let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
+    let work = open_as(&dir, format).await;
     for i in 0..45 {
         card(&work, &format!("k{i:02}"), "backlog", "egret", "x").await;
     }
@@ -456,8 +509,14 @@ async fn keyword_search_reads_past_the_index_page_and_reports_every_cut() {
 /// together make a match.
 #[tokio::test]
 async fn every_word_keeps_only_cards_holding_all_the_words_across_their_thread() {
+    for format in BOARD_FORMATS {
+        every_word_keeps_only_cards_holding_all_the_words_on(format).await;
+    }
+}
+
+async fn every_word_keeps_only_cards_holding_all_the_words_on(format: BoardFormat) {
     let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
+    let work = open_as(&dir, format).await;
     let both = card(&work, "both", "backlog", "linked notes", "x").await;
     note(&work, WorkNodeKind::Comment, "both-c", &both, "about files").await;
     card(&work, "one", "backlog", "linked list", "y").await;
@@ -489,8 +548,14 @@ async fn every_word_keeps_only_cards_holding_all_the_words_across_their_thread()
 /// and a last word with a space after it, matches whole.
 #[tokio::test]
 async fn the_last_word_typed_matches_as_a_prefix_and_the_others_whole() {
+    for format in BOARD_FORMATS {
+        the_last_word_typed_matches_as_a_prefix_on(format).await;
+    }
+}
+
+async fn the_last_word_typed_matches_as_a_prefix_on(format: BoardFormat) {
     let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
+    let work = open_as(&dir, format).await;
     let bird = card(&work, "bird", "backlog", "Fix the pelican", "x").await;
     note(
         &work,
@@ -580,8 +645,14 @@ async fn the_last_word_typed_matches_as_a_prefix_and_the_others_whole() {
 /// of the index, and every card holding one is found.
 #[tokio::test]
 async fn a_one_letter_beginning_finds_every_card_whatever_it_expands_to() {
+    for format in BOARD_FORMATS {
+        a_one_letter_beginning_finds_every_card_on(format).await;
+    }
+}
+
+async fn a_one_letter_beginning_finds_every_card_on(format: BoardFormat) {
     let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
+    let work = open_as(&dir, format).await;
     let n = 300;
     for i in 0..n {
         card(
@@ -617,8 +688,14 @@ async fn a_query_with_no_word_is_refused() {
 
 #[tokio::test]
 async fn a_run_steps_key_is_searchable_and_its_column_is_its_body() {
+    for format in BOARD_FORMATS {
+        a_run_steps_key_is_searchable_on(format).await;
+    }
+}
+
+async fn a_run_steps_key_is_searchable_on(format: BoardFormat) {
     let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
+    let work = open_as(&dir, format).await;
     let run = work
         .create(
             NewWorkNode {

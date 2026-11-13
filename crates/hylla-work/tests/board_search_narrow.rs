@@ -12,6 +12,9 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_model::{ArtifactRef, Scope, SearchQuery, SnapshotPredicate};
+use hylla_test_support::board_format::{
+    BOARD_FORMATS, BoardFormat, DEFAULT_BOARD_FORMAT, prepare_board_file,
+};
 use hylla_work::{
     AttachPolicy, AttachmentFile, Author, BoardQuery, BoardSearch, BoardSearchPage, CardState,
     DeclaredColumns, NewCard, NewQuestion, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph,
@@ -114,8 +117,19 @@ async fn attach(work: &WorkGraph, files: &tempfile::TempDir, on: &WorkNode, name
 /// rank, an archived card, a waiting one, a run's step, a word only in stored
 /// metadata, and a card in the person's own column.
 async fn seeded(dir: &tempfile::TempDir, files: &tempfile::TempDir) -> WorkGraph {
+    seeded_as(dir, files, DEFAULT_BOARD_FORMAT).await
+}
+
+/// [`seeded`] on a board file of `format`.
+async fn seeded_as(
+    dir: &tempfile::TempDir,
+    files: &tempfile::TempDir,
+    format: BoardFormat,
+) -> WorkGraph {
     let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
+    prepare_board_file(path.as_std_path(), format).expect("board file");
     let work = WorkGraph::open_at(&path, &cascade()).await.expect("open");
+    assert_eq!(work.format(), format);
     let a = card(
         &work,
         "a",
@@ -342,11 +356,18 @@ fn reply(page: &BoardSearchPage) -> String {
 
 #[tokio::test]
 async fn every_search_answers_as_the_whole_board_read_does_on_every_page() {
+    for format in BOARD_FORMATS {
+        every_search_answers_as_the_whole_board_read_does_on(format).await;
+    }
+}
+
+async fn every_search_answers_as_the_whole_board_read_does_on(format: BoardFormat) {
     let dir = tempfile::tempdir().expect("tempdir");
     let files = tempfile::tempdir().expect("files");
-    let work = seeded(&dir, &files).await;
+    let work = seeded_as(&dir, &files, format).await;
     let mut compared = 0;
     for (name, req) in searches() {
+        let name = format!("{format}: {name}");
         let whole = work
             .search_board_whole_read(&req, None)
             .await
@@ -407,7 +428,15 @@ async fn every_search_answers_as_the_whole_board_read_does_on_every_page() {
         .await
         .expect("metadata");
     assert!(metadata.cards.is_empty());
-    assert_eq!(metadata.report.metadata_only_hits, 1);
+    // The Compact index holds no author, so the word is not even a hit there.
+    let metadata_hits = match format {
+        BoardFormat::Legacy => 1,
+        BoardFormat::Compact => 0,
+    };
+    assert_eq!(
+        metadata.report.metadata_only_hits, metadata_hits,
+        "{format}"
+    );
     let waiting = work
         .search_board(&by_name("no query, waiting"), None)
         .await
@@ -433,7 +462,147 @@ async fn every_search_answers_as_the_whole_board_read_does_on_every_page() {
         all.cards.iter().any(|c| c.key == "m"),
         "control: seen unwithheld"
     );
-    assert!(compared >= 60, "{compared} replies compared");
+    assert!(compared >= 60, "{format}: {compared} replies compared");
+}
+
+/// A reply as both formats must agree on it: each card by key with its kind,
+/// title, column, states and every reason (how, which field, which kind of row
+/// on which card, which words), and every count, apart from scores and from
+/// what the read cost or found only in metadata.
+fn agreed(page: &BoardSearchPage) -> String {
+    let cards: std::collections::BTreeMap<String, String> = page
+        .cards
+        .iter()
+        .map(|card| {
+            let mut reasons: Vec<String> = card
+                .reasons
+                .iter()
+                .map(|r| {
+                    format!(
+                        "{:?} {:?} {:?} {:?}",
+                        r.via,
+                        r.field,
+                        WorkNodeKind::of_id(&r.node),
+                        r.terms
+                    )
+                })
+                .collect();
+            reasons.sort();
+            (
+                card.key.clone(),
+                format!(
+                    "{:?} {:?} {:?} {:?} {reasons:?}",
+                    card.kind, card.title, card.column, card.states
+                ),
+            )
+        })
+        .collect();
+    let r = &page.report;
+    format!(
+        "{cards:#?} matched {} truncated {} not_matched {} on_board {} not_in_columns {} not_in_states {}",
+        page.matched, page.truncated, r.not_matched, r.on_board, r.not_in_columns, r.not_in_states
+    )
+}
+
+/// Every card a paged search returns over all its pages, as [`agreed`] reads
+/// one, in key order: the two formats score alike but not equal, so a page
+/// may break a tie the other way.
+async fn every_page(work: &WorkGraph, req: &BoardSearch) -> String {
+    let mut paged = BoardSearch {
+        limit: NonZeroUsize::new(2),
+        ..req.clone()
+    };
+    let mut cards = BTreeSet::new();
+    loop {
+        let page = work.search_board(&paged, None).await.expect("page");
+        cards.extend(page.cards.iter().map(|c| {
+            let mut one = page.clone();
+            one.cards = vec![c.clone()];
+            one.matched = 0;
+            one.truncated = false;
+            agreed(&one)
+        }));
+        match page.next_cursor {
+            Some(next) => paged.after = Some(next),
+            None => break,
+        }
+    }
+    format!("{cards:#?}")
+}
+
+/// Both formats find the same cards for the same reasons. The one named
+/// exception: a word only in stored metadata is a hit on Legacy, counted and
+/// never returned, and no hit at all on Compact. A board-change line, which
+/// Compact never indexes, holds no word these searches ask.
+#[tokio::test]
+async fn legacy_and_compact_find_the_same_cards_for_every_search() {
+    let mut boards = Vec::new();
+    for format in BOARD_FORMATS {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let files = tempfile::tempdir().expect("files");
+        let work = seeded_as(&dir, &files, format).await;
+        boards.push((dir, files, work));
+    }
+    let (legacy, compact) = (&boards[0].2, &boards[1].2);
+    let mut compared = 0;
+    for (name, req) in searches() {
+        let l = legacy.search_board(&req, None).await.expect("Legacy");
+        let c = compact.search_board(&req, None).await.expect("Compact");
+        assert_eq!(agreed(&c), agreed(&l), "{name}");
+        assert_eq!(
+            every_page(compact, &req).await,
+            every_page(legacy, &req).await,
+            "{name}, paged"
+        );
+        let metadata_hits = match name {
+            "word only in metadata" => (1, 0),
+            _ => (l.report.metadata_only_hits, 0),
+        };
+        assert_eq!(
+            (l.report.metadata_only_hits, c.report.metadata_only_hits),
+            metadata_hits,
+            "{name}: metadata-only hits, Legacy and Compact"
+        );
+        compared += 1;
+    }
+    assert_eq!(compared, searches().len());
+
+    // A card saying the words more often ranks above one saying them once,
+    // on both formats.
+    for format in BOARD_FORMATS {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
+        prepare_board_file(path.as_std_path(), format).expect("board file");
+        let work = WorkGraph::open_at(&path, &cascade()).await.expect("open");
+        card(
+            &work,
+            "once",
+            "backlog",
+            "field notes",
+            "a ferret seen here today",
+        )
+        .await;
+        card(
+            &work,
+            "often",
+            "backlog",
+            "field notes",
+            "ferret ferret ferret seen today",
+        )
+        .await;
+        let page = work
+            .search_board(
+                &BoardSearch {
+                    query: keyword("ferret "),
+                    ..BoardSearch::default()
+                },
+                None,
+            )
+            .await
+            .expect("ranked");
+        let ranked: Vec<&str> = page.cards.iter().map(|c| c.key.as_str()).collect();
+        assert_eq!(ranked, vec!["often", "once"], "{format}");
+    }
 }
 
 /// Only what the answer names is read: a search on one card's word reads the
@@ -675,6 +844,147 @@ async fn a_hit_on_a_receipt_walks_no_edge() {
         "{cards} receipt hits cost {receipts} VM steps beyond their match; no hit costs {none}"
     );
     // Control: a walk shows in this measure, at more than a step a hit.
+    assert!(
+        comments > none + u64::try_from(3 * cards).expect("hits"),
+        "comment hits cost {comments} beyond their match; no hit costs {none}"
+    );
+}
+
+/// On a Compact board a word that is only a name, a JSON key or a key of a row
+/// other than a card is no hit at all, so its search costs what a search with
+/// no hit costs, on a board of any size; a word in every card's text costs
+/// what its hits name. Legacy is measured beside it and printed.
+#[tokio::test]
+async fn a_compact_keyword_search_costs_what_its_hits_name_on_any_board_size() {
+    let near = |text: &str| BoardSearch {
+        query: keyword(text),
+        limit: NonZeroUsize::new(20),
+        ..BoardSearch::default()
+    };
+    let recipient = format!("{} ", seeded_board::RECIPIENT);
+    // Words no card's text holds: the recipient, whole and begun, and JSON keys.
+    let names: [&str; 5] = [
+        &recipient,
+        seeded_board::RECIPIENT,
+        "uuid ",
+        "author ",
+        "column ",
+    ];
+    let mut one_card = Vec::new();
+    for cards in [500, 3_500] {
+        for format in BOARD_FORMATS {
+            let columns = ["backlog", "ready", "running", "blocked", "done"];
+            let board = seeded_board::seed_in_bulk_as(
+                &seeded_board::BoardShape {
+                    columns: columns
+                        .iter()
+                        .map(|c| ((*c).to_owned(), cards / columns.len()))
+                        .collect(),
+                    plain_comments: 2,
+                    addressed_comments: 1,
+                },
+                format,
+            )
+            .await;
+            let work = &board.work;
+            let (base, none) = steps_of(work, &near("qzxnothingqzx ")).await;
+            assert_eq!(none.report.keyword_hits_read, 0);
+            let (one, page) = steps_of(work, &near("00042 ")).await;
+            assert_eq!(
+                page.cards
+                    .iter()
+                    .map(|c| c.key.as_str())
+                    .collect::<Vec<_>>(),
+                vec![seeded_board::card_key(42)]
+            );
+            let mut line = format!(
+                "{format}, {cards} cards: VM steps for no hit {base}, one card's word {one} ({} hits)",
+                page.report.keyword_hits_read
+            );
+            for name in names {
+                let started = std::time::Instant::now();
+                let (steps, page) = steps_of(work, &near(name)).await;
+                let ms = started.elapsed().as_secs_f64() * 1000.0;
+                assert!(page.cards.is_empty(), "{format} {name:?}");
+                line.push_str(&format!(
+                    ", {name:?} {steps} ({} hits, {ms:.0} ms with the whole read)",
+                    page.report.keyword_hits_read
+                ));
+                if format == BoardFormat::Compact {
+                    assert_eq!(
+                        page.report.keyword_hits_read, 0,
+                        "{format} {cards} {name:?}"
+                    );
+                    assert!(
+                        steps <= base + base / 10,
+                        "{format} {cards} {name:?}: {steps} VM steps, no hit costs {base}"
+                    );
+                }
+            }
+            // Every card's body says "body"; on Legacy every row's JSON does too.
+            let (body, page) = steps_of(work, &near("body ")).await;
+            line.push_str(&format!(
+                ", \"body \" {body} ({} hits, {} cards)",
+                page.report.keyword_hits_read, page.matched
+            ));
+            if format == BoardFormat::Compact {
+                assert_eq!(
+                    page.report.keyword_hits_read, cards,
+                    "the card bodies alone"
+                );
+                assert_eq!(page.matched, cards);
+                one_card.push(one - base);
+            }
+            println!("{line}");
+        }
+    }
+    let [one_small, one_large] = one_card[..] else {
+        unreachable!("two boards")
+    };
+    assert!(
+        one_large <= one_small + one_small / 10,
+        "one card's word costs {one_small} VM steps on 500 cards and {one_large} on 3500"
+    );
+}
+
+/// On a Compact board no receipt is card text, so a word only receipts hold is
+/// no hit; a comment hit still walks to its card, as on Legacy.
+#[tokio::test]
+async fn a_receipt_word_is_no_hit_on_a_compact_board() {
+    let cards = 500;
+    let board = seeded_board::seed_in_bulk_as(
+        &seeded_board::BoardShape {
+            columns: vec![("backlog".to_owned(), cards)],
+            plain_comments: 2,
+            addressed_comments: 1,
+        },
+        BoardFormat::Compact,
+    )
+    .await;
+    let work = &board.work;
+    let keep_none = |word: &str| BoardSearch {
+        query: keyword(&format!("{word} ")),
+        columns: set(&["nowhere".to_owned()]),
+        ..BoardSearch::default()
+    };
+    let beyond_match = async |word: &str| {
+        let (steps, page) = steps_of(work, &keep_none(word)).await;
+        assert!(page.cards.is_empty());
+        let (matched, kinds) = match_steps(work, word).await;
+        (steps - matched, kinds)
+    };
+    let (none, kinds) = beyond_match("qzxnothingqzx").await;
+    assert!(kinds.is_empty());
+    let (receipts, kinds) = beyond_match("delivered").await;
+    assert!(kinds.is_empty(), "no receipt is in the index: {kinds:?}");
+    let (comments, kinds) = beyond_match("remark").await;
+    assert_eq!(kinds.len(), 3 * cards, "control: three comments a card");
+    assert!(kinds.iter().all(|k| *k == Some(WorkNodeKind::Comment)));
+    println!(
+        "Compact, VM steps beyond the match: no hit {none}, a receipt word {receipts}, {} comment hits {comments}",
+        3 * cards
+    );
+    assert!(receipts <= none + none / 10, "{receipts} against {none}");
     assert!(
         comments > none + u64::try_from(3 * cards).expect("hits"),
         "comment hits cost {comments} beyond their match; no hit costs {none}"

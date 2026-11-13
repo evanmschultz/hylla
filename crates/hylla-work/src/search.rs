@@ -41,7 +41,7 @@ use hylla_model::{
 };
 use hylla_search::Normalized;
 use hylla_settings::SettingsDb;
-use hylla_storage::{EmbeddingOutcome, EmbeddingWrite};
+use hylla_storage::{EmbeddingOutcome, EmbeddingWrite, StorageError};
 use serde::{Deserialize, Serialize};
 
 use crate::settings_request::DecisionsAhead;
@@ -404,6 +404,22 @@ fn keyword_drain_query(
         page_rows: Some(page_rows),
         ..SearchQuery::default()
     }
+}
+
+/// Tries one search makes while the board keeps closing rows its keyword read
+/// saw: a person's search waits out a write or two, never a stream of them.
+const PIN_TRIES: usize = 3;
+
+/// Whether `error` is the keyword index refusing a pin the board has moved
+/// past, by either way it reaches the search.
+fn pin_outrun(error: &WorkError) -> bool {
+    matches!(
+        error,
+        WorkError::Storage(StorageError::KeywordPinOutrun { .. })
+            | WorkError::Search(hylla_search::SearchError::Storage(
+                StorageError::KeywordPinOutrun { .. }
+            ))
+    )
 }
 
 fn cursor(at: Snapshot, offset: usize) -> String {
@@ -953,7 +969,30 @@ impl WorkGraph {
         Ok(page)
     }
 
+    /// [`stage_search_board_once`](Self::stage_search_board_once), from a
+    /// fresh pin again each time the keyword index says the board closed a
+    /// row it saw after its pin. Only a Compact file's index, which keeps open
+    /// rows alone, says so; after [`PIN_TRIES`] tries the refusal is returned.
     async fn stage_search_board(
+        &self,
+        req: &BoardSearch,
+        vectors: Option<&BoardVectors>,
+        settings: Option<&SettingsDb>,
+        read: Read,
+    ) -> Result<(BoardSearchPage, Vec<EmbeddingWrite>), WorkError> {
+        let mut tries = 1;
+        loop {
+            match self
+                .stage_search_board_once(req, vectors, settings, read)
+                .await
+            {
+                Err(error) if pin_outrun(&error) && tries < PIN_TRIES => tries += 1,
+                staged => return staged,
+            }
+        }
+    }
+
+    async fn stage_search_board_once(
         &self,
         req: &BoardSearch,
         vectors: Option<&BoardVectors>,
