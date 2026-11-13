@@ -1214,19 +1214,6 @@ async fn picker_cost(w: &World, here: &str) -> PickerCost {
     cost
 }
 
-/// Whether `format`'s card-mode steps are held to follow the cards alone. Both
-/// steps checks go on Compact: the cards added for the second measure each
-/// carry a thread, so the thread's cost lands in that ratio too.
-fn card_steps_checked(format: BoardFormat) -> bool {
-    match format {
-        BoardFormat::Legacy => true,
-        // Compact: the card-places read is not card-indexed until conversion
-        // piece P8; turn back on and fix once P8 is built; card
-        // slow-compact-card-places-unindexed-read-2026-11-13
-        BoardFormat::Compact => false,
-    }
-}
-
 /// A picker query reads the same payload rows in every mode on a board of any
 /// size. In card mode it reads each card's own row and nothing of a thread, so
 /// on both board formats the same cards with ten times the comments and
@@ -1281,10 +1268,6 @@ async fn the_picker_reads_the_same_rows_on_a_board_of_any_size() {
             one > 0,
             "{format:?}: the cards' read is counted: {measured:?}"
         );
-        if !card_steps_checked(format) {
-            println!("{format:?}: card-mode steps checks skipped until P8: {measured:?}");
-            continue;
-        }
         assert_eq!(
             many.card_steps, few.card_steps,
             "{format:?}: ten times the comments and receipts on the same {CARDS} cards cost \
