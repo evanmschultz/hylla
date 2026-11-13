@@ -542,4 +542,17 @@ describe("viewBoard", () => {
       "runtime",
     ]);
   });
+
+  it("names a sub-card's author only while search words can show the sub-card", () => {
+    const withSub = board([
+      free("top", { created_seq: 1, author: "orchestrator" }),
+      free("sub", { created_seq: 2, author: "builder", parent: "top" }),
+    ]);
+    expect(cardAuthors(withSub, null)).toEqual(["orchestrator"]);
+    expect(cardAuthors(withSub, null, "  ")).toEqual(["orchestrator"]);
+    expect(cardAuthors(withSub, null, "nest")).toEqual([
+      "builder",
+      "orchestrator",
+    ]);
+  });
 });

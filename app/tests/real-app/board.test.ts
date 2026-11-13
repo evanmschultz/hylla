@@ -171,8 +171,22 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         `return [...document.querySelectorAll('[data-board-card-id]')].some((e) => e.textContent.includes('Written times on the board')) ? true : null;`,
       ),
     );
+    // A card's written time is in its details, closed until asked for.
+    const openTimes = () =>
+      wd.run(
+        `const tile = [...document.querySelectorAll('[data-board-card-id]')].find((e) => e.textContent.includes('Written times on the board'))?.closest('[data-board-card-tile]');
+         const toggle = tile?.querySelector('[data-card-data-toggle][aria-expanded="false"]');
+         toggle?.click();
+         return true;`,
+      );
+    await openTimes();
+    await wd.until("the card's details", () =>
+      wd.run(
+        `return document.querySelector('[data-card-data] time') ? true : null;`,
+      ),
+    );
     const times = await wd.run<string[]>(
-      `return [...document.querySelectorAll('[data-board-card-id] time')].map((e) => e.getAttribute('datetime'));`,
+      `return [...document.querySelectorAll('[data-card-data] time')].map((e) => e.getAttribute('datetime'));`,
     );
     expect(times.length).toBeGreaterThan(0);
     expect(times.every((at) => Number.isFinite(Date.parse(at)))).toBe(true);
@@ -276,11 +290,12 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       await shot("timestamps-comment-12-hour");
       await reloadToTheBridge();
       await showBoard();
-      await wd.until("12-hour card times after reload", () =>
-        wd.run(
-          `return [...document.querySelectorAll('[data-board-card-id] time [aria-hidden="true"]')].some((e) => /[AP]M/.test(e.textContent)) ? true : null;`,
-        ),
-      );
+      await wd.until("12-hour card times after reload", async () => {
+        await openTimes();
+        return wd.run(
+          `return [...document.querySelectorAll('[data-card-data] time [aria-hidden="true"]')].some((e) => /[AP]M/.test(e.textContent)) ? true : null;`,
+        );
+      });
       expect(
         await wd.invoke("hylla_app_store_get", {
           store: "settings",
@@ -645,7 +660,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     const q = mint("bubble", "Plain text.", "Ship the bubble today?");
     const bubble = () =>
       wd.run<boolean>(
-        `const b = document.querySelector('[data-board-card-id="${q.cardId}"]');
+        `const b = document.querySelector('[data-board-card-id="${q.cardId}"]')?.closest("[data-board-card-tile]");
          return b?.querySelector("[data-unseen]") != null;`,
       );
     await wd.until(
@@ -739,7 +754,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     );
     const bubble = (id: string) =>
       wd.run<boolean>(
-        `return document.querySelector('[data-board-card-id="${id}"] [data-unseen]') != null;`,
+        `return document.querySelector('[data-board-card-id="${id}"]')?.closest("[data-board-card-tile]")?.querySelector("[data-unseen]") != null;`,
       );
     expect(await bubble(older.cardId)).toBe(false);
     await shot("board-23-before-comment");

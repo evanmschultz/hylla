@@ -207,7 +207,7 @@
         "hylla_board_search": {
           "presence": "keep",
           "description": {
-            "override": "Searches the board in one call: by column, state, keyword, and by meaning while board embeddings are on."
+            "override": "Searches the board in one call: by column, state, keyword, and by meaning while board embeddings are on. Each card carries its 3 best-scoring reasons, with more_reasons counting the rest; all_reasons true returns every reason."
           }
         },
         "hylla_board_pending": { "presence": "keep" },

@@ -1402,10 +1402,12 @@ async fn agent_reads(server: &HyllaServer, key: &str, lines: &[NodeId]) -> Strin
     all
 }
 
+/// Every reason, so a probe sees each node the search reached, not only the best few.
 async fn search(server: &HyllaServer, word: &str) -> crate::tools::board_search::BoardSearchOutput {
     server
         .run_board_search(crate::tools::board_search::BoardSearchParams {
             query: Some(word.into()),
+            all_reasons: Some(true),
             ..Default::default()
         })
         .await
@@ -1993,6 +1995,7 @@ async fn private_era_search_for_hidden_text_replies_as_for_a_word_never_used() {
             .run_board_search(crate::tools::board_search::BoardSearchParams {
                 query: Some(query.into()),
                 every_word: Some(every_word),
+                all_reasons: Some(true),
                 ..Default::default()
             })
             .await

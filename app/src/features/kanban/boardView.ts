@@ -15,7 +15,7 @@ import type {
   KanbanCard,
   KanbanFreeCard,
 } from "@/lib/hylla/types";
-import { attachmentCount, isBoardCard } from "./board";
+import { attachmentCount, isBoardCard, onBoardFace } from "./board";
 import { cardUnreceived } from "./recipients";
 
 export const BOARD_SORTS = [
@@ -332,10 +332,19 @@ export interface BoardView {
   board: KanbanBoard;
   /** Cards that match. */
   shown: number;
-  /** Cards there are to see: every board card, and the shown run's steps. */
+  /**
+   * Cards there are to see: the shown run's steps, and every board card under
+   * no other; while words are in the search box, every sub-card too, since
+   * the search reaches them.
+   */
   total: number;
   /** Each shown card the board search added, by id, with where it matched. */
   marks: ReadonlyMap<string, MatchMark>;
+  /**
+   * Each sub-card the search shows, by id, with the title of the card it sits
+   * directly under; `null` when this read does not hold that card.
+   */
+  within: ReadonlyMap<string, string | null>;
 }
 
 /**
@@ -356,29 +365,57 @@ export function viewBoard(
   const passes = (c: AnyCard) => cardMatches(c, filter, answer, asked);
   const steps = board.cards.filter((c) => c.run_id === runId);
   const cards = steps.filter(passes).sort(order);
-  const free_cards = board.free_cards.filter(passes).sort(order);
+  // A sub-card is not on the board's face ({@link onBoardFace}) until words
+  // are in the search box: then one that matches shows in its column at any
+  // depth, under every other filter the same way (developer, card "Board UI
+  // Fixes", 2026-11-12). Counted only while the search can show it.
+  const searched = !asksNothing(asked);
+  const faced = searched
+    ? board.free_cards
+    : board.free_cards.filter(onBoardFace);
+  const free_cards = faced.filter(passes).sort(order);
   const marks = new Map<string, MatchMark>();
-  if (answer !== null && !asksNothing(asked)) {
+  if (answer !== null && searched) {
     for (const c of [...cards, ...free_cards]) {
       const mark = matchMark(c, asked, answer.reasons.get(c.id));
       if (mark !== null) marks.set(c.id, mark);
     }
   }
+  const within = new Map<string, string | null>();
+  const subs = free_cards.filter((c) => !onBoardFace(c));
+  if (subs.length > 0) {
+    const titles = new Map(
+      [...board.free_cards, ...(board.archived_cards ?? [])].map((c) => [
+        c.id,
+        c.title,
+      ]),
+    );
+    for (const c of subs) {
+      within.set(c.id, titles.get(c.parent as string) ?? null);
+    }
+  }
   return {
     board: { ...board, cards, free_cards },
     shown: cards.length + free_cards.length,
-    total: steps.length + board.free_cards.length,
+    total: steps.length + faced.length,
     marks,
+    within,
   };
 }
 
-/** Everyone who created a card there is to see, A–Z. */
+/**
+ * Everyone who created a card there is to see, A–Z. A sub-card is there to
+ * see only while `text`, the search box, holds words, as in {@link viewBoard}.
+ */
 export function cardAuthors(
   board: KanbanBoard,
   runId: string | null,
+  text = "",
 ): string[] {
+  const searched = !asksNothing(askedWords(text));
   const names = new Set<string>();
-  for (const c of board.free_cards) names.add(c.author);
+  for (const c of board.free_cards)
+    if (searched || onBoardFace(c)) names.add(c.author);
   for (const c of board.cards) if (c.run_id === runId) names.add(c.author);
   return [...names].sort(byTitle.compare);
 }

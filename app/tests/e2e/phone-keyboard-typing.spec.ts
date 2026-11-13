@@ -521,7 +521,10 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
         `phone-typing-150-title-restored-${testInfo.project.name}.png`,
       ),
     });
-    const headerKeys = detail.locator('[data-slot="card-header"] button');
+    // The title is a button by role, drawn as words, not a <button>.
+    const headerKeys = detail.locator(
+      '[data-slot="card-header"] :is(button, [role="button"])',
+    );
     expect(
       await headerKeys.evaluateAll((keys) => {
         // What is read out: hidden words (a busy label) are not.

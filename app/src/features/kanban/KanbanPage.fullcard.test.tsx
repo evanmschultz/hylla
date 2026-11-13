@@ -408,7 +408,7 @@ describe("the card under a file brought back by a relaunch (S9)", () => {
 
   it("opens the card a shown file asks for, so back from the file is that card", async () => {
     renderBoard();
-    await screen.findByRole("button", { name: /Beta asks one thing/ });
+    await screen.findByRole("button", { name: /^Open Beta asks one thing/ });
     act(() => askForCard(BETA.id));
     const card = await screen.findByTestId("kanban-card-detail");
     expect(card.getAttribute("data-card-id")).toBe(BETA.id);
@@ -418,7 +418,7 @@ describe("the card under a file brought back by a relaunch (S9)", () => {
 
   it("leaves a card the person has open as it is", async () => {
     renderBoard();
-    await open(/Alpha card/);
+    await open(/^Open Alpha card/);
     act(() => askForCard(BETA.id));
     await waitFor(() => expect(askedCard()).toBeNull());
     expect(

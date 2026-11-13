@@ -1,27 +1,20 @@
 // @vitest-environment jsdom
 
 /**
- * Sub-cards on the board (DL-665 items 1-2): inside their parent by default,
- * with a bubble counting them by column; as their own cards with a chip
- * naming the parent once the person switches that view on.
+ * Sub-cards on the board's main view (developer, card "Board UI Fixes",
+ * 2026-11-12): not drawn on a column, at any width and under any filter. Words
+ * in the search box show a matching sub-card at any depth, in its column, with
+ * the card it sits under. A card's details say how many sub-cards sit directly
+ * under it; the opened card lists them (`KanbanCardDetail.nesting.test.tsx`).
  */
 
 import { judge } from "@/a11y.test-support";
-import { fieldDraftKey, writeFieldDraft } from "@/lib/fieldDraft";
-import {
-  installUnopenedDrafts,
-  stubDraftStorage,
-} from "@/lib/fieldDraft.test-support";
+import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import type { BoardMatchReason } from "@/lib/hylla/types";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NO_FILTER, type SearchAnswer, viewBoard } from "./boardView";
 import { KanbanBoardView } from "./KanbanBoardView";
 
 beforeEach(stubDraftStorage);
@@ -52,6 +45,7 @@ const card = (
   ...(parent === undefined ? {} : { parent }),
 });
 
+/** A board; `separate` is the stored view choice, which no longer counts. */
 function board(cards: KanbanFreeCard[], separate = false): KanbanBoard {
   return {
     columns: [
@@ -66,603 +60,364 @@ function board(cards: KanbanFreeCard[], separate = false): KanbanBoard {
   };
 }
 
-const column = (name: string) =>
-  document.querySelector<HTMLElement>(`[data-column="${name}"]`) as HTMLElement;
+/** A parent in Ready, two sub-cards under it, and one under the first of them. */
+const FAMILY = (): KanbanFreeCard[] => [
+  card("p", "ready"),
+  card("c", "done", "p"),
+  card("d", "doing", "p"),
+  card("g", "doing", "c"),
+];
 
-describe("sub-cards inside their parent", () => {
-  it("shows a standalone sub-card's kind once in its shared header", () => {
-    const b: KanbanBoard = {
-      ...board(
-        [card("p", "ready"), { ...card("c", "done", "p"), kind: "note" }],
-        true,
-      ),
-      card_kinds: [{ name: "note", label: "Note", colour: "grey" }],
-    };
-    render(<KanbanBoardView board={b} runId={null} />);
-    const tile = document
-      .querySelector('[data-board-card-id="c"]')
-      ?.closest("[data-card-header]") as HTMLElement;
-    expect(tile).not.toBeNull();
-    expect(within(tile).getAllByText("Note")).toHaveLength(1);
-    expect(tile.querySelector('[data-card-kind-colour="grey"]')).not.toBeNull();
-    expect(
-      screen.getByRole("button", {
-        name: "Open Card c, under Card p, kind Note",
-      }),
-    ).toBeTruthy();
-  });
-  it("keeps an asking child visible when its parent collapses ordinary children", () => {
-    const asking = {
-      ...card("ask", "ready", "p"),
-      questions: [{ id: "q", answers: [] }],
-    } as unknown as KanbanFreeCard;
-    render(
-      <KanbanBoardView
-        board={board([card("p", "ready"), asking, card("quiet", "done", "p")])}
-        runId={null}
-      />,
-    );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Collapse sub-cards of Card p" }),
-    );
-    expect(
-      screen.queryByRole("button", { name: /Open Card quiet/ }),
-    ).toBeNull();
-    expect(screen.getByRole("button", { name: "Open Card ask" })).toBeTruthy();
-    expect(screen.getByText("1 open question")).toBeTruthy();
-  });
-  it("keeps a collapsed child's unread cue visible before it is ever expanded", () => {
-    const asking = {
-      ...card("ask", "ready", "p"),
-      questions: [{ id: "q", answers: [] }],
-    } as unknown as KanbanFreeCard;
-    render(
-      <KanbanBoardView
-        board={board([card("p", "ready"), asking])}
-        runId={null}
-        seen={new Set()}
-      />,
-    );
-    const row = document.querySelector(
-      '[data-sub-card-row="ask"]',
-    ) as HTMLElement;
-    expect(row.querySelector("[data-unseen]")).not.toBeNull();
-    const open = screen.getByRole("button", {
-      name: "Open Card ask, sub-card in Ready, 1 open question, new",
-    });
-    expect(open.className).toContain("font-bold");
-  });
-  it("keeps a child with only an unsent draft visible when its parent collapses (DL-701 item 7)", () => {
-    writeFieldDraft(fieldDraftKey("board-comment", "drafty"), "Not sent yet");
-    writeFieldDraft(
-      fieldDraftKey("board-answer", "deep", "q"),
-      "An answer not sent yet",
-    );
-    render(
-      <KanbanBoardView
-        board={board([
-          card("p", "ready"),
-          card("drafty", "ready", "p"),
-          card("middle", "doing", "p"),
-          card("deep", "done", "middle"),
-          card("quiet", "done", "p"),
-        ])}
-        runId={null}
-      />,
-    );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Collapse sub-cards of Card p" }),
-    );
-    const kept = screen.getByRole("list", {
-      name: "Attention in sub-cards of Card p",
-    });
-    expect(
-      within(kept)
-        .getAllByRole("button", { name: /^Open / })
-        .map((b) => b.textContent),
-    ).toEqual(["Card drafty", "Card middle"]);
-    expect(within(kept).getByText("Unsent draft")).toBeTruthy();
-    expect(within(kept).getByText(/Unsent draft in sub-cards/)).toBeTruthy();
-    expect(
-      screen.queryByRole("button", { name: /Open Card quiet/ }),
-    ).toBeNull();
-  });
-  it("moves a tile, a nested row and a kept row from their own state chips", async () => {
-    const onMoveCard = vi.fn().mockResolvedValue("moved");
-    const asking = {
-      ...card("ask", "ready", "p"),
-      questions: [{ id: "q", answers: [] }],
-    } as unknown as KanbanFreeCard;
-    const onOpenCard = vi.fn();
-    render(
-      <KanbanBoardView
-        board={board([card("p", "ready"), asking])}
-        runId={null}
-        onMoveCard={onMoveCard}
-        onOpenCard={onOpenCard}
-      />,
-    );
-    fireEvent.change(
-      screen.getByRole("combobox", { name: "State of Card p" }),
-      {
-        target: { value: "done" },
-      },
-    );
-    await waitFor(() =>
-      expect(onMoveCard).toHaveBeenCalledWith(
-        expect.objectContaining({ id: "p" }),
-        { column: "done", before: null },
-      ),
-    );
-    fireEvent.change(
-      screen.getByRole("combobox", { name: "State of Card ask" }),
-      { target: { value: "doing" } },
-    );
-    await waitFor(() =>
-      expect(onMoveCard).toHaveBeenLastCalledWith(
-        expect.objectContaining({ id: "ask" }),
-        { column: "doing", before: null },
-      ),
-    );
-    // Folded: the asking child is kept, and moves and opens from there.
-    fireEvent.click(
-      screen.getByRole("button", { name: "Collapse sub-cards of Card p" }),
-    );
-    fireEvent.change(
-      screen.getByRole("combobox", { name: "State of Card ask" }),
-      { target: { value: "done" } },
-    );
-    await waitFor(() => expect(onMoveCard).toHaveBeenCalledTimes(3));
-    expect(onMoveCard).toHaveBeenLastCalledWith(
-      expect.objectContaining({ id: "ask" }),
-      { column: "done", before: null },
-    );
-    const open = screen.getByRole("button", { name: "Open Card ask" });
-    fireEvent.click(open);
-    expect(onOpenCard).toHaveBeenCalledWith("ask", open);
-    // Every move came back "moved": no row says it was not moved.
-    expect(screen.queryByRole("alert")).toBeNull();
-  });
-  it("opens nothing, and throws nothing, where the board has no opener", () => {
-    const asking = {
-      ...card("ask", "ready", "p"),
-      questions: [{ id: "q", answers: [] }],
-    } as unknown as KanbanFreeCard;
-    render(
-      <KanbanBoardView
-        board={board([card("p", "ready"), asking, card("c", "done", "p")])}
-        runId={null}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: /^Open Card p/ }));
-    fireEvent.click(screen.getByRole("button", { name: /^Open Card c/ }));
-    fireEvent.click(
-      screen.getByRole("button", { name: "Collapse sub-cards of Card p" }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Open Card ask" }));
-    expect(screen.getByRole("button", { name: /^Open Card p/ })).toBeTruthy();
-  });
-  it("paints each tile's bar in its column's colour and draws no empty count", () => {
-    const b = board([card("p", "ready"), { ...card("solo", "doing") }]);
-    b.columns = b.columns.map((c) =>
-      c.name === "ready" ? { ...c, colour: "blue" } : c,
-    );
-    render(<KanbanBoardView board={b} runId={null} />);
-    const bar = (id: string) =>
-      document
-        .querySelector(`[data-board-card-id="${id}"]`)
-        ?.closest("[data-card-header]")?.parentElement as HTMLElement;
-    expect(bar("p").style.borderLeftColor).toBe(
-      "var(--board-colour-blue, var(--muted-foreground))",
-    );
-    expect(bar("solo").style.borderLeftColor).toBe("var(--muted-foreground)");
-    expect(document.querySelector("[data-sub-card-counts]")).toBeNull();
-  });
-  it("keeps a child visible when this device cannot read its drafts", async () => {
-    await installUnopenedDrafts("unavailable");
-    render(
-      <KanbanBoardView
-        board={board([card("p", "ready"), card("c", "done", "p")])}
-        runId={null}
-      />,
-    );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Collapse sub-cards of Card p" }),
-    );
-    expect(
-      within(
-        screen.getByRole("list", { name: "Attention in sub-cards of Card p" }),
-      ).getByRole("button", { name: "Open Card c" }),
-    ).toBeTruthy();
-  });
-  it("names only a draft below, with no count of questions", () => {
-    writeFieldDraft(fieldDraftKey("board-comment", "deep"), "Not sent");
-    render(
-      <KanbanBoardView
-        board={board([
-          card("p", "ready"),
-          card("mid", "ready", "p"),
-          card("deep", "done", "mid"),
-        ])}
-        runId={null}
-      />,
-    );
-    expect(
-      screen.getByText(
-        "Unsent draft in sub-cards (or draft status unavailable)",
-      ),
-    ).toBeTruthy();
-  });
-  it("says a refused move on a nested row in words", async () => {
-    const onMoveCard = vi.fn().mockResolvedValue("refused");
-    render(
-      <KanbanBoardView
-        board={board([card("p", "ready"), card("c", "ready", "p")])}
-        runId={null}
-        onMoveCard={onMoveCard}
-      />,
-    );
-    for (const name of ["State of Card p", "State of Card c"]) {
-      fireEvent.change(screen.getByRole("combobox", { name }), {
-        target: { value: "done" },
-      });
-      await waitFor(() =>
-        expect(
-          screen
-            .getAllByRole("alert")
-            .some((a) => a.textContent?.includes("not moved")),
-        ).toBe(true),
-      );
-    }
-    expect(screen.getAllByRole("alert")).toHaveLength(2);
-  });
-  it("names attention below in exact words, and counts only what is open or written", () => {
-    writeFieldDraft(fieldDraftKey("board-comment", "blank"), "   ");
-    writeFieldDraft(fieldDraftKey("board-answer", "blank", "q"), "  ");
-    const answered = {
-      ...card("answered", "done", "mid"),
-      questions: [{ id: "q", answers: [{}] }],
-    } as unknown as KanbanFreeCard;
-    const twice = {
-      ...card("twice", "done", "mid"),
-      questions: [
-        { id: "a", answers: [] },
-        { id: "b", answers: [] },
-      ],
-    } as unknown as KanbanFreeCard;
-    render(
-      <KanbanBoardView
-        board={board([
-          card("p", "ready"),
-          card("mid", "ready", "p"),
-          answered,
-          twice,
-          card("blank", "done", "mid"),
-        ])}
-        runId={null}
-      />,
-    );
-    expect(screen.getByText("2 open questions in sub-cards")).toBeTruthy();
-    expect(screen.queryByText(/Unsent draft in sub-cards/)).toBeNull();
-  });
-  it("says one open question in the singular, beside a draft below", () => {
-    writeFieldDraft(fieldDraftKey("board-comment", "deep"), "Not sent");
-    const asking = {
-      ...card("ask", "done", "mid"),
-      questions: [{ id: "q", answers: [] }],
-    } as unknown as KanbanFreeCard;
-    render(
-      <KanbanBoardView
-        board={board([
-          card("p", "ready"),
-          card("mid", "ready", "p"),
-          asking,
-          card("deep", "done", "mid"),
-        ])}
-        runId={null}
-      />,
-    );
-    expect(
-      screen.getByText(
-        "1 open question in sub-cards · Unsent draft in sub-cards (or draft status unavailable)",
-      ),
-    ).toBeTruthy();
-  });
-  it("counts each card once below a stored loop, never a row's own", () => {
-    const asking = (id: string, parent: string) =>
-      ({
-        ...card(id, "ready", parent),
-        questions: [{ id: `q-${id}`, answers: [] }],
-      }) as unknown as KanbanFreeCard;
-    render(
-      <KanbanBoardView
-        board={board([asking("a", "b"), asking("b", "a")])}
-        runId={null}
-      />,
-    );
-    expect(
-      screen.getAllByText("1 open question in sub-cards").length,
-    ).toBeGreaterThan(0);
-    expect(screen.queryByText(/2 open questions in sub-cards/)).toBeNull();
-  });
-  it("keeps a route to a grandchild's open question when the root collapses", () => {
-    const asking = {
-      ...card("grandchild", "done", "child"),
-      questions: [{ id: "deep-question", answers: [] }],
-    } as unknown as KanbanFreeCard;
-    render(
-      <KanbanBoardView
-        board={board([
-          card("root", "ready"),
-          card("child", "ready", "root"),
-          asking,
-        ])}
-        runId={null}
-      />,
-    );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Collapse sub-cards of Card root" }),
-    );
-    expect(
-      screen.getByRole("button", { name: /Open Card child/ }),
-    ).toBeTruthy();
-    expect(screen.getByText(/1 open question in sub-cards/)).toBeTruthy();
-    expect(
-      screen.queryByRole("button", { name: /Open Card grandchild/ }),
-    ).toBeNull();
-  });
-  it("draws each sub-card inside the parent's tile, not in its own column, and the bubble counts them by column", () => {
-    const b = board([
-      card("p", "ready"),
-      card("c1", "done", "p"),
-      card("c2", "doing", "p"),
-      card("c3", "done", "p"),
-    ]);
-    const onOpenCard = vi.fn();
-    render(<KanbanBoardView board={b} runId={null} onOpenCard={onOpenCard} />);
+const drawnIds = (): string[] =>
+  [...document.querySelectorAll("[data-board-card-id]")].map(
+    (e) => e.getAttribute("data-board-card-id") ?? "",
+  );
 
-    const tile = document.querySelector('[data-board-tile="p"]') as HTMLElement;
-    expect(tile).not.toBeNull();
-    expect(column("ready").contains(tile)).toBe(true);
-    const rows = within(tile).getByRole("list", {
-      name: "Sub-cards of Card p",
-    });
-    // In the columns' order, each column's in the board's own sort.
-    expect(
-      within(rows)
-        .getAllByRole("button", { name: /^Open / })
-        .map((b) => b.textContent),
-    ).toEqual(["Card c2", "Card c1", "Card c3"]);
-    // Not tiles of their own: never in their own column, never moved by drag.
-    expect(column("done").querySelector("[data-sub-card-id]")).toBeNull();
-    expect(document.querySelectorAll("[data-board-card-id]")).toHaveLength(1);
-    // Counts describe tiles visible in this column, not rows under another.
-    expect(screen.getByTestId("kanban-count-done").textContent).toBe("0");
-    expect(screen.getByTestId("kanban-count-doing").textContent).toBe("0");
-    expect(screen.getByTestId("kanban-count-ready").textContent).toBe("1");
-    // The bubble, in the columns' order, and said once on the card's name.
-    const counts = tile.querySelector("[data-sub-card-counts]") as HTMLElement;
-    expect(
-      [...counts.querySelectorAll("[data-sub-card-count]")].map(
-        (e) => e.textContent,
-      ),
-    ).toEqual(["Doing1", "Done2"]);
-    expect(
-      screen.getByRole("button", {
-        name: "Open Card p, 3 sub-cards: 1 in Doing, 2 in Done",
-      }),
-    ).toBeTruthy();
+/** The "Sub-cards" value in a card's opened details. */
+function subCardsIn(title: string): string | null | undefined {
+  fireEvent.click(
+    screen.getByRole("button", { name: `Show card data of ${title}` }),
+  );
+  return document.querySelector("[data-card-data] [data-card-data-sub-cards]")
+    ?.textContent;
+}
 
-    const child = screen.getByRole("button", {
-      name: "Open Card c2, sub-card in Doing",
-    });
-    fireEvent.click(child);
-    expect(onOpenCard).toHaveBeenCalledWith("c2", child);
-  });
-
-  it("shows only a tile's direct sub-cards; a sub-card's own are counted on its row (DL-684 item 6)", () => {
-    const long = "x".repeat(300);
-    render(
-      <KanbanBoardView
-        board={board([
-          card("a", "ready"),
-          card("b", "ready", "a", long),
-          card("c", "done", "b"),
-        ])}
-        runId={null}
-      />,
-    );
-    const tile = document.querySelector('[data-board-tile="a"]') as HTMLElement;
-    expect(
-      [...tile.querySelectorAll("[data-sub-card-id]")].map((e) =>
-        e.getAttribute("data-sub-card-id"),
-      ),
-    ).toEqual(["b"]);
-    expect(document.querySelector('[data-sub-cards="b"]')).toBeNull();
-    const row = screen.getByRole("button", {
-      name: `Open ${long}, sub-card in Ready, 1 sub-card: 1 in Done`,
-    });
-    expect(row.className).toContain("truncate");
-    fireEvent.click(screen.getByRole("button", { name: `Expand ${long}` }));
-    expect(
-      row
-        .closest("[data-sub-card-row]")
-        ?.querySelector("[data-sub-card-counts]"),
-    ).not.toBeNull();
-    expect(row.className).toContain("wrap-anywhere");
-    expect(screen.getByTestId("kanban-count-done").textContent).toBe("0");
-  });
-
-  it("gives a sub-card's row its own marks, said in its name too (DL-684 item 4)", () => {
-    const child: KanbanFreeCard = {
-      ...card("c", "done", "p"),
-      pinned: true,
-      kind: "attention",
-      colour: "red",
-      attachments: [
-        { attachment_id: "f1" } as NonNullable<
-          KanbanFreeCard["attachments"]
-        >[number],
-      ],
-      questions: [
-        {
-          id: "q1",
-          author: "orchestrator",
-          title: "Which?",
-          body: "Which?",
-          answers: [],
-        } as unknown as KanbanFreeCard["questions"][number],
-      ],
-    };
-    const b: KanbanBoard = {
-      ...board([card("p", "ready"), child]),
-      card_kinds: [{ name: "attention", label: "Attention", colour: "red" }],
-    };
-    render(
-      <KanbanBoardView
-        board={b}
-        runId={null}
-        marks={new Map([["c", "comment" as const]])}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Expand Card c" }));
-    const row = screen
-      .getByRole("button", {
-        name: "Open Card c, sub-card in Done, pinned, found in a comment, 1 open question, 1 linked file, kind Attention, colour red",
-      })
-      .closest("[data-sub-card-row]") as HTMLElement;
-    expect(row.querySelector("[data-pinned-mark]")).not.toBeNull();
-    expect(row.querySelector('[data-match-mark="comment"]')).not.toBeNull();
-    expect(row.querySelector("[data-open-questions]")?.textContent).toBe(
-      "1 open",
-    );
-    expect(
-      row.querySelector('[data-testid="kanban-card-files"]'),
-    ).not.toBeNull();
-    expect(row.querySelector("[data-card-kind-mark]")?.textContent).toBe(
-      "Attention",
-    );
-    expect(
-      row.querySelector("[data-card-colour]")?.getAttribute("data-card-colour"),
-    ).toBe("red");
-  });
-
-  it("stands a sub-card on its own, with its parent's chip, while the parent is archived, hidden or filtered out (DL-684 item 6)", () => {
-    const parentChip = (id: string) =>
-      document.querySelector(`[data-board-card-id="${id}"] [data-parent-chip]`)
-        ?.textContent;
-    // Archived.
-    const archived = board([card("c", "done", "p")]);
-    archived.archived_cards = [{ ...card("p", "ready"), archived: true }];
-    const one = render(<KanbanBoardView board={archived} runId={null} />);
-    expect(parentChip("c")).toBe("Under Card p");
-    one.unmount();
-    // In a hidden column.
-    const hidden = board([card("p", "ready"), card("c", "done", "p")]);
-    hidden.columns = hidden.columns.map((c) =>
-      c.name === "ready" ? { ...c, hidden: true } : c,
-    );
-    const two = render(<KanbanBoardView board={hidden} runId={null} />);
-    expect(parentChip("c")).toBe("Under Card p");
-    two.unmount();
-    // Filtered out of the view.
-    const whole = board([card("p", "ready"), card("c", "done", "p")]);
-    render(
-      <KanbanBoardView
-        board={whole}
-        shown={{ ...whole, free_cards: [whole.free_cards[1]] }}
-        runId={null}
-      />,
-    );
-    expect(parentChip("c")).toBe("Under Card p");
-    expect(screen.getByTestId("kanban-count-done").textContent).toBe("1");
-  });
-
-  it("wraps a long parent chip rather than cutting it (narrow screens)", () => {
-    const long = `Parent ${"word ".repeat(30)}end`;
-    render(
-      <KanbanBoardView
-        board={board(
-          [card("p", "ready", undefined, long), card("c", "done", "p")],
-          true,
-        )}
-        runId={null}
-      />,
-    );
-    const chip = document.querySelector("[data-parent-chip]") as HTMLElement;
-    expect(chip.textContent).toBe(`Under ${long}`);
-    expect(chip.className).toContain("wrap-anywhere");
-    expect(chip.className).not.toContain("truncate");
-  });
-
-  it("stands a sub-card on its own, with its parent's chip, while the parent is not on the board", () => {
-    render(
-      <KanbanBoardView
-        board={board([card("c", "done", "gone")])}
-        runId={null}
-      />,
-    );
-    // No such parent: nothing to name, so no chip, and the card still shows.
-    expect(screen.getByRole("button", { name: "Open Card c" })).toBeTruthy();
-    expect(document.querySelector("[data-parent-chip]")).toBeNull();
-  });
-
-  it("draws every card of a stored loop once, never none", () => {
-    render(
-      <KanbanBoardView
-        board={board([card("a", "ready", "b"), card("b", "done", "a")])}
-        runId={null}
-      />,
-    );
-    expect(
-      document.querySelectorAll("[data-board-card-id], [data-sub-card-id]"),
-    ).toHaveLength(2);
-  });
-});
-
-describe("the nested board's accessibility", () => {
-  it("passes axe in both views: every button named, nested lists labelled", async () => {
+describe("sub-cards on the board's main view", () => {
+  it("draws no sub-card on any column, whatever the stored view says", () => {
     for (const separate of [false, true]) {
-      const { container, unmount } = render(
-        <KanbanBoardView
-          board={board(
-            [
-              card("p", "ready"),
-              card("c", "done", "p"),
-              card("g", "doing", "c"),
-            ],
-            separate,
-          )}
-          runId={null}
-          onOpenCard={vi.fn()}
-        />,
+      const { unmount } = render(
+        <KanbanBoardView board={board(FAMILY(), separate)} runId={null} />,
       );
-      await judge(container);
+      expect(drawnIds()).toEqual(["p"]);
+      expect(document.querySelector("[data-sub-card-row]")).toBeNull();
+      expect(screen.queryByRole("list", { name: /Sub-cards of/ })).toBeNull();
       unmount();
     }
   });
-});
 
-describe("sub-cards as their own cards", () => {
-  it("draws each sub-card in its own column with a chip naming its parent, and the parent keeps its bubble", () => {
-    render(
+  it("counts in each column's header only the cards the column shows", () => {
+    render(<KanbanBoardView board={board(FAMILY())} runId={null} />);
+    expect(screen.getByTestId("kanban-count-ready").textContent).toBe("1");
+    expect(screen.getByTestId("kanban-count-doing").textContent).toBe("0");
+    expect(screen.getByTestId("kanban-count-done").textContent).toBe("0");
+  });
+
+  it("draws no sub-card while only a filter lets it through, nor when handed one with no search", () => {
+    const whole = board(FAMILY());
+    // Every card is by this author; with no words, only the parent is drawn.
+    const view = viewBoard(whole, null, "board", {
+      ...NO_FILTER,
+      author: "orchestrator",
+    });
+    expect(view.shown).toBe(1);
+    expect(view.total).toBe(1);
+    expect(view.within.size).toBe(0);
+    const one = render(
       <KanbanBoardView
-        board={board([card("p", "ready"), card("c", "done", "p")], true)}
+        board={whole}
+        shown={view.board}
+        within={view.within}
         runId={null}
       />,
     );
-    expect(document.querySelector('[data-sub-cards="p"]')).not.toBeNull();
-    const child = within(column("done")).getByRole("button", {
-      name: "Open Card c, under Card p",
-    });
+    expect(drawnIds()).toEqual(["p"]);
+    one.unmount();
+    render(<KanbanBoardView board={whole} shown={whole} runId={null} />);
+    expect(drawnIds()).toEqual(["p"]);
+    expect(screen.getByTestId("kanban-count-done").textContent).toBe("0");
+  });
+
+  it("says in a card's details how many sub-cards sit directly under it", () => {
+    render(<KanbanBoardView board={board(FAMILY())} runId={null} />);
+    // "c" and "d" are under "p"; "g" is under "c", not under "p" directly.
+    expect(subCardsIn("Card p")).toBe("2");
+    const row = document.querySelector("[data-card-data] dl") as HTMLElement;
+    expect(row.textContent).toContain("Sub-cards2");
+  });
+
+  it("shows no Sub-cards row for a card with none", () => {
+    render(
+      <KanbanBoardView board={board([card("p", "ready")])} runId={null} />,
+    );
+    expect(subCardsIn("Card p")).toBeUndefined();
     expect(
-      (child.querySelector("[data-parent-chip]") as HTMLElement).textContent,
-    ).toBe("Under Card p");
-    expect(screen.getByTestId("kanban-count-done").textContent).toBe("1");
+      (document.querySelector("[data-card-data] dl") as HTMLElement)
+        .textContent,
+    ).not.toContain("Sub-cards");
+  });
+
+  it("does not count an archived sub-card", () => {
+    const b = board([card("p", "ready"), card("c", "done", "p")]);
+    b.archived_cards = [{ ...card("old", "done", "p"), archived: true }];
+    render(<KanbanBoardView board={b} runId={null} />);
+    expect(subCardsIn("Card p")).toBe("1");
+  });
+
+  it("draws no sub-card whose parent is archived or not on the board", () => {
+    const b = board([card("c", "done", "p"), card("lost", "ready", "gone")]);
+    b.archived_cards = [{ ...card("p", "ready"), archived: true }];
+    render(<KanbanBoardView board={b} runId={null} />);
+    expect(drawnIds()).toEqual([]);
+  });
+
+  it("passes axe with sub-cards on the board and a card's details open", async () => {
+    const { container } = render(
+      <KanbanBoardView
+        board={board(FAMILY())}
+        runId={null}
+        onOpenCard={vi.fn()}
+      />,
+    );
+    await judge(container);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Show card data of Card p" }),
+    );
+    await judge(container);
+  });
+});
+
+/**
+ * A parent in Ready; "c" under it (depth 1); "g" under "c" (depth 2); "x"
+ * under "g" (depth 3); "d" under the parent, in Doing.
+ */
+const DEEP = (titles: Record<string, string> = {}): KanbanFreeCard[] =>
+  [
+    card("p", "ready"),
+    card("c", "done", "p"),
+    card("g", "doing", "c"),
+    card("x", "done", "g"),
+    card("d", "doing", "p"),
+  ].map((c) => ({ ...c, title: titles[c.id] ?? c.title }));
+
+/** The board search's answer: each id found, best first, by one field. */
+function answered(
+  found: [string, BoardMatchReason["field"]][],
+  word: string,
+): SearchAnswer {
+  return {
+    rank: new Map(found.map(([id], at) => [id, at])),
+    reasons: new Map(
+      found.map(([id, field]) => [
+        id,
+        [{ via: "keyword", field, node: `${id}-n`, score: 1, terms: [word] }],
+      ]),
+    ),
+  };
+}
+
+/** The view for `text`, drawn as the page draws it. */
+function search(
+  b: KanbanBoard,
+  text: string,
+  answer: SearchAnswer | null = null,
+  onOpenCard?: () => void,
+) {
+  const view = viewBoard(b, null, "board", { ...NO_FILTER, text }, answer);
+  const drawn = render(
+    <KanbanBoardView
+      board={b}
+      shown={view.board}
+      marks={view.marks}
+      within={view.within}
+      runId={null}
+      onOpenCard={onOpenCard}
+    />,
+  );
+  return { view, drawn };
+}
+
+/** The "in: …" mark on a card's tile; `null` for none. */
+function withinOn(id: string): string | null {
+  const tile = document
+    .querySelector(`[data-board-card-id="${id}"]`)
+    ?.closest("[data-board-card-tile]");
+  expect(tile).not.toBeNull();
+  return tile?.querySelector("[data-within]")?.textContent ?? null;
+}
+
+describe("sub-cards the board's search finds", () => {
+  it("draws a sub-card at depth 1 and depth 3 its title matches, in its column, with the card it sits directly under", () => {
+    const b = board(DEEP({ c: "Heron nest", x: "Heron chick" }));
+    const { view } = search(b, "heron");
+    expect(drawnIds().sort()).toEqual(["c", "x"]);
+    expect(withinOn("c")).toBe("in: Card p");
+    expect(withinOn("x")).toBe("in: Card g");
+    // Said in the card's name too, since the mark is drawn only.
+    expect(
+      screen.getByRole("button", { name: /^Open Heron chick, in: Card g/ }),
+    ).toBeTruthy();
+    // Both sit in Done; the count says what the column draws.
+    expect(screen.getByTestId("kanban-count-done").textContent).toBe("2");
+    expect(screen.getByTestId("kanban-count-ready").textContent).toBe("0");
+    expect(screen.getByTestId("kanban-count-doing").textContent).toBe("0");
+    // The finder's "N of M": every card the search reaches.
+    expect(view.shown).toBe(2);
+    expect(view.total).toBe(5);
+  });
+
+  it("draws a sub-card at depth 1 and depth 3 found in a comment, with both marks", () => {
+    const b = board(DEEP());
+    const { view } = search(
+      b,
+      "kingfisher",
+      answered(
+        [
+          ["x", "comment"],
+          ["d", "comment"],
+        ],
+        "kingfisher",
+      ),
+    );
+    expect(drawnIds().sort()).toEqual(["d", "x"]);
+    expect(withinOn("d")).toBe("in: Card p");
+    expect(withinOn("x")).toBe("in: Card g");
+    for (const id of ["d", "x"]) {
+      const tile = document
+        .querySelector(`[data-board-card-id="${id}"]`)
+        ?.closest("[data-board-card-tile]");
+      expect(tile?.querySelector('[data-match-mark="comment"]')).not.toBeNull();
+    }
     expect(
       screen.getByRole("button", {
-        name: "Open Card p, 1 sub-card: 1 in Done",
+        name: /^Open Card x, in: Card g, found in a comment/,
       }),
     ).toBeTruthy();
+    expect(view.shown).toBe(2);
+    expect(view.total).toBe(5);
+  });
+
+  it("finds a sub-card by every field the search reads: question, answer, outcome and file name", () => {
+    const b = board(DEEP());
+    const fields = ["question", "answer", "outcome", "attachment"] as const;
+    const ids = ["c", "g", "x", "d"];
+    const { view } = search(
+      b,
+      "otter",
+      answered(
+        ids.map((id, i) => [id, fields[i]]),
+        "otter",
+      ),
+    );
+    expect(drawnIds().sort()).toEqual(["c", "d", "g", "x"]);
+    expect(view.marks.get("c")).toBe("question");
+    expect(view.marks.get("g")).toBe("answer");
+    expect(view.marks.get("x")).toBe("outcome");
+    expect(view.marks.get("d")).toBe("attachment");
+    expect(withinOn("g")).toBe("in: Card c");
+  });
+
+  it("draws none of it once the words are cleared, and counts only cards under no other", () => {
+    const b = board(DEEP({ c: "Heron nest", x: "Heron chick" }));
+    const first = search(b, "heron");
+    expect(drawnIds()).toHaveLength(2);
+    first.drawn.unmount();
+    for (const text of ["", "   ", "—"]) {
+      const { view, drawn } = search(b, text);
+      expect(drawnIds()).toEqual(["p"]);
+      expect(document.querySelector("[data-within]")).toBeNull();
+      expect(view.within.size).toBe(0);
+      expect(view.shown).toBe(1);
+      expect(view.total).toBe(1);
+      expect(screen.getByTestId("kanban-count-done").textContent).toBe("0");
+      drawn.unmount();
+    }
+  });
+
+  it("draws a parent and its sub-card when both match; the parent carries no mark of a place", () => {
+    const b = board(DEEP({ p: "Heron colony", c: "Heron nest" }));
+    const { view } = search(b, "heron");
+    expect(drawnIds().sort()).toEqual(["c", "p"]);
+    expect(withinOn("p")).toBeNull();
+    expect(withinOn("c")).toBe("in: Heron colony");
+    expect(view.shown).toBe(2);
+  });
+
+  it("narrows a sub-card by every other filter the same way", () => {
+    const b = board(DEEP({ c: "Heron nest", x: "Heron chick" }));
+    const view = viewBoard(b, null, "board", {
+      ...NO_FILTER,
+      text: "heron",
+      column: "done",
+      author: "someone else",
+    });
+    expect(view.shown).toBe(0);
+    const inDone = viewBoard(b, null, "board", {
+      ...NO_FILTER,
+      text: "heron",
+      column: "done",
+    });
+    expect(inDone.board.free_cards.map((c) => c.id).sort()).toEqual(["c", "x"]);
+  });
+
+  it("keeps an archived sub-card off the columns as it keeps an archived card under no other", () => {
+    const b = board(DEEP());
+    b.archived_cards = [
+      { ...card("old", "done", undefined, "Heron old"), archived: true },
+      { ...card("oldsub", "done", "p", "Heron oldsub"), archived: true },
+    ];
+    b.archived_count = 2;
+    // Found by the board search too, as the host's search reaches the lane.
+    const { view } = search(
+      b,
+      "heron",
+      answered(
+        [
+          ["old", "title"],
+          ["oldsub", "title"],
+        ],
+        "heron",
+      ),
+    );
+    expect(drawnIds()).toEqual([]);
+    expect(view.shown).toBe(0);
+    expect(view.total).toBe(5);
+  });
+
+  it("names the card a sub-card sits under when that card is archived, and says so when the read lacks it", () => {
+    const b = board([
+      card("c", "done", "p", "Heron nest"),
+      card("lost", "ready", "gone", "Heron stray"),
+    ]);
+    b.archived_cards = [
+      { ...card("p", "ready", undefined, "Old colony"), archived: true },
+    ];
+    search(b, "heron");
+    expect(withinOn("c")).toBe("in: Old colony");
+    expect(withinOn("lost")).toBe("in: another card");
+  });
+
+  it("opens a sub-card shown as a result when it is tapped", () => {
+    const opened = vi.fn();
+    search(board(DEEP({ x: "Heron chick" })), "heron", null, opened);
+    fireEvent.click(
+      screen.getByRole("button", { name: /^Open Heron chick, in: Card g/ }),
+    );
+    expect(opened).toHaveBeenCalledWith("x", expect.anything());
+  });
+
+  it("keeps the title at the tile's full width and cuts a long place to one line", () => {
+    const long = "A parent card with a very long title ".repeat(4);
+    search(board(DEEP({ p: long, c: "Heron nest" })), "heron");
+    const tile = document
+      .querySelector('[data-board-card-id="c"]')
+      ?.closest("[data-board-card-tile]") as HTMLElement;
+    // The place sits with the face marks, out of the title's button.
+    const mark = tile.querySelector("[data-within]") as HTMLElement;
+    expect(tile.querySelector("[data-board-card-id]")?.contains(mark)).toBe(
+      false,
+    );
+    expect(mark.className).toMatch(/\bmax-w-full\b/);
+    expect(mark.querySelector("span")?.className).toMatch(/\btruncate\b/);
+    expect(mark.getAttribute("title")).toBe(`in: ${long}`);
+  });
+
+  it("passes axe with sub-cards shown as results", async () => {
+    const { drawn } = search(
+      board(DEEP({ c: "Heron nest", x: "Heron chick" })),
+      "heron",
+      answered([["d", "comment"]], "heron"),
+      vi.fn(),
+    );
+    await judge(drawn.container);
   });
 });
