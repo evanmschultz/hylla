@@ -799,7 +799,14 @@ test.describe("sub-cards (live devserver)", () => {
     await expect(choice("done")).toBeEnabled();
     const ready = (await choice("ready").innerText()).trim();
     const done = (await choice("done").innerText()).trim();
-    await expect(chipOf(kids[0], ready)).toHaveCount(1);
+    // Read by its attribute: an open window hides what is behind it from
+    // role queries.
+    await expect(
+      rowOf(kids[0].id).locator("[data-state-chip]"),
+    ).toHaveAttribute(
+      "aria-label",
+      `State of ${kids[0].title}: ${ready}. Change`,
+    );
     await expect(moveTo).toContainText(`It is in ${ready} now.`);
     await picture(page, info, "sub-row-move-to");
 
