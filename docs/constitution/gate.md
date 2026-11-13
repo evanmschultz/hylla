@@ -196,9 +196,9 @@ passes a thread or job count, and the recipe sets none.
   into each new worktree's `.hylla/cargo-build.toml`. The gate's fixed checkout (folder `wt-batch3`)
   and the main checkout carry no cap. The hook matches the folder name: the marker cannot exist
   before the worktree does.
-- vitest: each project's config takes `HYLLA_VITEST_WORKERS`, default 4. In the marked checkout the
+- vitest: each project's config takes `XTASK_VITEST_WORKERS`, default 4. In the marked checkout the
   gate's own vitest runs (`ci-job frontend-unit`, `gate-flakes vitest-*`) set
-  `HYLLA_VITEST_WORKERS=100%` in their environment. Never `--maxWorkers`: vitest ranks a project's
+  `XTASK_VITEST_WORKERS=100%` in their environment. Never `--maxWorkers`: vitest ranks a project's
   own config above it. A project whose files must not run together sets `fileParallelism: false`.
 - nextest: each config xtask runs (`.config/nextest.toml`, and each Tauri crate's own) caps
   `default` at 6 tests, half of the 12-core reference machine; nextest takes no share of the cores.

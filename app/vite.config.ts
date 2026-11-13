@@ -197,13 +197,13 @@ export default defineConfig(
     test: {
       exclude: SPEC_EXCLUDE,
       // A run outside the gate takes 4 workers, so it leaves the gate the
-      // rest of the machine (DL-771). HYLLA_VITEST_WORKERS is the one knob: a
+      // rest of the machine (DL-771). XTASK_VITEST_WORKERS is the one knob: a
       // count or a share ("100%" in the gate). Each project inherits this, and
       // vitest ranks a project's own value above `--maxWorkers`, so the flag
       // never reaches a project. Each Stryker runner takes one worker, as its
       // own `maxWorkers: 1` would, since Stryker runs several runners at once.
       maxWorkers:
-        process.env.HYLLA_VITEST_WORKERS ??
+        process.env.XTASK_VITEST_WORKERS ??
         (process.env.STRYKER_MUTATOR_WORKER ? 1 : 4),
       projects: [
         {

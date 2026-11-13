@@ -3878,7 +3878,7 @@ root=$(cd "$(dirname "$0")/../../.." && pwd)
 tool=$(basename "$0")
 printf '%s\n' "$tool $*" >> "$root/calls.log"
 printf '%s\n' "$tool ${E2E_PROTOCOL_CAPTURE-unset}" >> "$root/capture.log"
-printf '%s\n' "$tool ${HYLLA_VITEST_WORKERS-unset}" >> "$root/workers.log"
+printf '%s\n' "$tool ${XTASK_VITEST_WORKERS-unset}" >> "$root/workers.log"
 k=$(grep -c "^$tool " "$root/calls.log")
 plan="$root/plan/$tool-$k"
 if ! test -f "$plan"; then
@@ -3961,7 +3961,7 @@ exit "$CODE"
                 .collect()
         }
 
-        /// Each call's `tool` and the `HYLLA_VITEST_WORKERS` it saw, `unset` when none.
+        /// Each call's `tool` and the `XTASK_VITEST_WORKERS` it saw, `unset` when none.
         fn workers(&self) -> Vec<String> {
             std::fs::read_to_string(self.root().join("workers.log"))
                 .unwrap_or_default()

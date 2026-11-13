@@ -21771,14 +21771,14 @@ remain open.
 
 1. **A run beside the gate is capped by config, never by a flag a caller must remember.** The
    worktrunk pre-start hook writes `[build] jobs` (half the cores) into each new worktree's
-   `.hylla/cargo-build.toml`. Each vitest project's config takes `HYLLA_VITEST_WORKERS`, default 4.
+   `.hylla/cargo-build.toml`. Each vitest project's config takes `XTASK_VITEST_WORKERS`, default 4.
    Each nextest config xtask runs (the root's and each Tauri crate's) caps its `default` profile at
    6 tests, half of the 12-core reference machine: nextest takes a fixed count, never a share.
 2. **The gate alone takes the whole machine.** Its fixed checkout (folder `wt-batch3`) and the main
    checkout carry no cargo cap. The gate's checkout is marked by an untracked file,
    `.hylla/gate-checkout`, made by hand; one xtask helper reads it for every nextest and vitest run.
    With the marker, nextest runs the `gate` profile (`default` on every core) and the gate's vitest
-   runs set `HYLLA_VITEST_WORKERS=100%` in their environment; never `--maxWorkers`, since vitest
+   runs set `XTASK_VITEST_WORKERS=100%` in their environment; never `--maxWorkers`, since vitest
    ranks a project's own config above that flag. Without it, every run keeps its cap, so the gate
    recipe run in a builder's worktree stays capped. A vitest project whose files must not run
    together says so itself (`fileParallelism: false`), never through a worker count. The worktrunk hook matches the folder name, since it runs

@@ -18,7 +18,7 @@ pub const NEXTEST_PROFILE: &str = "gate";
 /// The environment variable every vitest config reads for its worker cap (default 4). It is the
 /// one knob: vitest gives each project its own config's `maxWorkers` ahead of a `--maxWorkers`
 /// flag, so a flag reaches only the root and never a project.
-pub const VITEST_WORKERS_ENV: &str = "HYLLA_VITEST_WORKERS";
+pub const VITEST_WORKERS_ENV: &str = "XTASK_VITEST_WORKERS";
 
 /// The [`VITEST_WORKERS_ENV`] value that takes every core; vitest reads a share as a count.
 pub const VITEST_EVERY_CORE: &str = "100%";
@@ -77,7 +77,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             vitest_workers_env(gate.path()),
-            Some(("HYLLA_VITEST_WORKERS", "100%"))
+            Some(("XTASK_VITEST_WORKERS", "100%"))
         );
     }
 
