@@ -1741,6 +1741,79 @@ pub struct WorkReceiptRow {
     pub seq: Snapshot,
 }
 
+/// What [`Storage::work_changes_since`] found on the board after a cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkChanges {
+    /// The scope's high-water mark, read before any change. The reader's next
+    /// cursor is this, never the greatest number among `changes`.
+    pub upto: Snapshot,
+    /// Every change above the cursor, in (number, variant, ids) order. Empty
+    /// when `overflow` is set.
+    pub changes: Vec<WorkChange>,
+    /// More than the caller's limit changed: `changes` is left empty and the
+    /// reader does its full read instead.
+    pub overflow: bool,
+}
+
+/// One fact [`Storage::work_changes_since`] reports. A reader folds these as
+/// facts that only grow: reading one twice is harmless.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkChange {
+    /// A node row that is not a receipt opened (`closed` false) or closed at
+    /// `seq`. Identity only, no payload.
+    Node {
+        /// The node.
+        id: NodeId,
+        /// Its stored kind.
+        kind: String,
+        /// Where the row opened or closed.
+        seq: Snapshot,
+        /// Whether this is the row's close.
+        closed: bool,
+        /// An opened card, comment, question or answer version that names a
+        /// recipient the reader goes by, or whose routing the storage cannot
+        /// validate. Always false for a close and for every other kind.
+        addressed: bool,
+    },
+    /// An edge row that is not `receipt_of` opened or closed at `seq`.
+    /// Endpoints only.
+    Edge {
+        /// The edge's source.
+        from: NodeId,
+        /// The edge's target.
+        to: NodeId,
+        /// Its relation, `None` for an edge stored without one.
+        relation: Option<String>,
+        /// Where the row opened or closed.
+        seq: Snapshot,
+        /// Whether this is the row's close.
+        closed: bool,
+    },
+    /// One stage a recipient the reader goes by reached on `item`. A stage
+    /// once recorded never goes away.
+    Receipt {
+        /// The board item.
+        item: NodeId,
+        /// The recipient.
+        recipient: String,
+        /// The stage.
+        stage: WorkReceiptStage,
+        /// The stage's time, verbatim.
+        at: String,
+        /// The change number that carries it.
+        seq: Snapshot,
+    },
+    /// A receipt the storage could not read, whoever it is for. The reader
+    /// does its full read, whose decoder raises it as before.
+    Unreadable {
+        /// The receipt node, or the source of a `receipt_of` edge that has no
+        /// receipt node.
+        id: NodeId,
+        /// Where it opened.
+        seq: Snapshot,
+    },
+}
+
 /// An item version whose routing metadata was validated by the Work decoder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkAddressedRoute {
@@ -3226,6 +3299,39 @@ pub trait Storage: Send + Sync {
                 method: "work_receipts_changed_since",
             })
         }))
+    }
+
+    /// What changed on the board in `scope` after `since`, for a reader going
+    /// by `recipients`, on either board-file format.
+    ///
+    /// `upto` is the high-water mark, read first, in the same read snapshot as
+    /// every change. Each change above `since` is returned, with no upper
+    /// bound, and the reader's next cursor is `upto`. A row numbered at or
+    /// below `upto` was committed before the read, because every board write
+    /// lands above the mark it reads inside its own write transaction.
+    ///
+    /// Receipt nodes and `receipt_of` edges come only as
+    /// [`WorkChange::Receipt`] or [`WorkChange::Unreadable`], never as a node
+    /// or an edge. A receipt for another recipient is not returned.
+    ///
+    /// More than `limit` changes sets [`WorkChanges::overflow`] and returns
+    /// none; there is no paging.
+    ///
+    /// # Errors
+    /// The default is [`StorageError::WorkChangesUnsupported`]: a wrapper
+    /// forwards this. A store whose format no schema open read refuses as
+    /// [`StorageError::BoardFormatUnreported`]; a Compact file refuses the
+    /// corpus scope as [`StorageError::WorkReceiptsNeedArtifactScope`].
+    async fn work_changes_since(
+        &self,
+        _scope: &Scope,
+        _recipients: &[String],
+        _since: Snapshot,
+        _limit: NonZeroU32,
+    ) -> Result<WorkChanges, StorageError> {
+        Err(StorageError::WorkChangesUnsupported {
+            method: "work_changes_since",
+        })
     }
 
     /// Streams every node matching `q`, cursor-drained by the adapter
