@@ -367,6 +367,7 @@ export async function installTauriShellBridge(
 
       const callbacks = new Map<number, (data: unknown) => unknown>();
       const bellKept = new Map<string, Record<string, unknown>>();
+      let readSync: Record<string, unknown> | null = null;
       w.__TAURI_INTERNALS__.invoke = async (
         cmd: string,
         payload:
@@ -487,6 +488,13 @@ export async function installTauriShellBridge(
           // No Notices row for this context (see noticesUndeclared).
           case "hylla_notices_get":
             return notices;
+          // `NoticeReadSyncView` in src-tauri/src/notices/mod.rs: no row until
+          // this context saves one, then the row it saved.
+          case "hylla_notice_read_sync_get":
+            return { preference: readSync };
+          case "hylla_notice_read_sync_set":
+            readSync = args.preference as Record<string, unknown>;
+            return null;
           // The bell's kept notices are a desktop-only command with no
           // devserver route (proven against work.db in src-tauri/src/bell.rs
           // and the real-app tier): this page keeps them for itself, so a

@@ -33,7 +33,9 @@ use crate::node_dispatch::{Drive, run_for_each};
 use crate::routes::{DeclaredRoute, RouteDriver, RouteInputs, SpawnInputs};
 use crate::run::with_resolved_api_key;
 use crate::serve_binding::RunServe;
-use crate::upstream::{UpstreamCommand, probe_upstream_tools, upstream_run_dir};
+use crate::upstream::{
+    UpstreamCommand, UpstreamProbeFault, probe_upstream_tools, upstream_run_dir,
+};
 use crate::work_projection::card_key;
 
 /// Why a step's declared prompt key could not be rendered.
@@ -258,8 +260,8 @@ fn declared_upstream(
 /// variable — so nothing is started for a run that could never be complete. Call it after
 /// [`render_step_prompts`] for the same reason.
 ///
-/// BLOCKING, bounded by `ceiling` per route: the probe is a synchronous stdio exchange and runs
-/// once per route before any step is scheduled.
+/// Bounded by `ceiling` per route: the probe is a synchronous stdio exchange, run on tokio's
+/// blocking pool once per route before any step is scheduled.
 ///
 /// Every probed server runs in a RunDir minted under `run_root`, never in this process's working
 /// dir; each route's driver carries `run_root` so the server it drives gets one too.
@@ -289,10 +291,23 @@ pub async fn probe_route_inputs(
     if upstreams.is_empty() {
         return Ok(inputs);
     }
+    // Held to the end: the probed servers' working dir must exist for every probe.
     let probe_dir = upstream_run_dir(run_root).await?;
     for (kind, upstream) in upstreams {
-        let pin_tools =
-            probe_upstream_tools(&upstream, probe_dir.workspace().as_std_path(), ceiling)?;
+        let command = upstream.command.clone();
+        let cwd = probe_dir.workspace().as_std_path().to_path_buf();
+        // A blocking stdio exchange: on the async worker it would stall every task sharing it
+        // for as long as the server takes to answer.
+        let (upstream, probed) = tokio::task::spawn_blocking(move || {
+            let probed = probe_upstream_tools(&upstream, &cwd, ceiling);
+            (upstream, probed)
+        })
+        .await
+        .map_err(|err| RuntimeError::UpstreamProbe {
+            command,
+            fault: UpstreamProbeFault::Stopped(err),
+        })?;
+        let pin_tools = probed?;
         inputs.insert(
             kind,
             RouteInputs {

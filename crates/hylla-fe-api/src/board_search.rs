@@ -8,7 +8,7 @@
 //! alone and a vector or mixed request is refused naming the setting.
 
 use hylla_config::Cascade;
-use hylla_settings::{BoardSearchSettings, SettingsDb, SettingsError};
+use hylla_settings::{BoardSearchChange, BoardSearchSettings, SettingsDb, SettingsError};
 use hylla_work::WorkGraph;
 pub use hylla_work::{BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause};
 
@@ -197,8 +197,9 @@ pub async fn board_search_settings(
     Ok(hylla_work::board_search_setting(Some(settings)).await?)
 }
 
-/// Declares the setting. Turning embeddings on resolves the named model and
-/// makes the board's vector index first, so an unusable model writes nothing.
+/// Declares the setting; an omitted `embed_comments` keeps the stored value.
+/// Turning embeddings on resolves the named model and makes the board's
+/// vector index first, so an unusable model writes nothing.
 ///
 /// # Errors
 /// [`BoardSearchRefusal`] naming what refused; nothing is written then.
@@ -206,8 +207,12 @@ pub async fn board_search_settings_set(
     work: &WorkGraph,
     settings: &SettingsDb,
     cascade: Option<&Cascade>,
-    declared: BoardSearchSettings,
+    change: impl Into<BoardSearchChange>,
 ) -> Result<BoardSearchSettings, BoardSearchSettingsRefusal> {
+    let declared = settings
+        .board_search_over_stored(change.into())
+        .await
+        .map_err(BoardSearchRefusal::from)?;
     Ok(hylla_work::declare_board_search(work, settings, cascade, declared).await?)
 }
 
