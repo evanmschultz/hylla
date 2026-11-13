@@ -70,6 +70,18 @@ pub struct WorkCardPlace {
     pub title: Option<String>,
 }
 
+/// One word the keyword index holds on one row, and where in the row
+/// ([`Storage::keyword_terms_at`]).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct KeywordTerm {
+    /// The row that holds it.
+    pub id: NodeId,
+    /// The word, as the index folds it.
+    pub term: String,
+    /// In the row's key column; otherwise in its text column.
+    pub in_key: bool,
+}
+
 /// The cards one compact facts read covers, so its cost follows those cards and
 /// a bad row anywhere else neither costs it nor fails it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3484,6 +3496,25 @@ pub trait Storage: Send + Sync {
         _prefix: &str,
         _at: Snapshot,
     ) -> Result<Vec<NodeId>, StorageError> {
+        Err(StorageError::WorkBoardReadUnsupported)
+    }
+
+    /// Every word the keyword index holds on the rows of `scope` at `at` that
+    /// is one of `words` or begins with `prefix`, with the row and the column
+    /// it is in, each once, read from the index alone: no row's content.
+    /// `None` when this file keeps no such list of its words, so the caller
+    /// reads the rows themselves.
+    ///
+    /// # Errors
+    /// Storage failure, a pin the index can no longer answer, or an adapter
+    /// without the work board reads.
+    async fn keyword_terms_at(
+        &self,
+        _scope: &Scope,
+        _words: &[String],
+        _prefix: Option<&str>,
+        _at: Snapshot,
+    ) -> Result<Option<Vec<KeywordTerm>>, StorageError> {
         Err(StorageError::WorkBoardReadUnsupported)
     }
 

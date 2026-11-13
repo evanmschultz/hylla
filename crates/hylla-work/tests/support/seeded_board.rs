@@ -628,8 +628,13 @@ impl BoardStats {
             conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get(0))
                 .expect("pragma")
         };
+        // The Compact word list is a view of `board_text` and holds no row of
+        // its own, so it is not counted twice.
         let tables: Vec<String> = conn
-            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' \
+                 AND name <> 'board_text_vocab' ORDER BY name",
+            )
             .expect("tables")
             .query_map([], |r| r.get(0))
             .expect("tables")

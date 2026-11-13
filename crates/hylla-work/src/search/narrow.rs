@@ -12,27 +12,37 @@
 //! read too ([`hylla_storage::Storage::keyword_prefix_ids`]). The cards the
 //! page returns are read last, for their titles and their questions.
 //!
+//! A page of a keyword search on a file whose index lists its words (Compact)
+//! reads no hit's row to rank: the list says which words a beginning stands
+//! for and which row holds each word in which column, the edges say whose
+//! card, and the index scores each hit; only the page's cards' rows are read
+//! ([`hylla_storage::Storage::keyword_terms_at`]).
+//!
 //! Each piece is built as the whole board read builds it ([`Board::read`]),
 //! so both reads give the same answer; `search_board_whole_read` holds them
 //! to that.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use futures::TryStreamExt;
-use hylla_model::{Edge, Node, NodeId, NodeQuery, Snapshot, SnapshotPredicate};
+use hylla_model::{Edge, Node, NodeId, NodeQuery, SearchHit, Snapshot, SnapshotPredicate};
 use hylla_settings::SettingsDb;
 use hylla_storage::{EmbeddingWrite, StorageError};
 
 use super::{
     Asked, Board, BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, Card, CardKind,
-    CardState, KEYWORD_ONE_PAGE_ROWS, MatchField, Piece, fuse, hit, kept_by, matches, page_end,
-    page_of, text_piece,
+    CardState, KEYWORD_ONE_PAGE_ROWS, MatchField, MatchReason, Piece, best_first, fuse, hit,
+    kept_by, matches, page_end, page_of, text_piece,
 };
 use crate::embed::BoardVectors;
 use crate::settings_request::DecisionsAhead;
 use crate::{WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
 mod vector;
+
+/// One page of cards, each with its score and reasons, out of how many
+/// matched, and where the page ends.
+type Paged = (Vec<(usize, Option<f64>, Vec<MatchReason>)>, usize, usize);
 
 /// The longest way from a piece to its card: a file on an answer, the
 /// answer's question, the question's card.
@@ -58,6 +68,26 @@ fn leads_to_card(id: &NodeId) -> bool {
                 | WorkNodeKind::Attachment
         )
     )
+}
+
+/// Whether the index column a word is in (`in_key`) is the text a piece in
+/// `role` on `card` is read as: a run step's own row is read as its key, and
+/// every other piece as its text, so a board card's key is no field of it.
+fn read_as(card: &Card, role: Role, in_key: bool) -> bool {
+    in_key == (matches!(role, Role::Own) && card.kind == CardKind::RunStep)
+}
+
+/// Whether row `id` holds a word, in the index column `in_key` names, in the
+/// text its piece is read as, on a card this reader may read.
+fn in_field(
+    cards: &[Card],
+    placed: &HashMap<NodeId, (usize, Role)>,
+    id: &NodeId,
+    in_key: bool,
+) -> bool {
+    placed
+        .get(id)
+        .is_some_and(|(card, role)| read_as(&cards[*card], *role, in_key))
 }
 
 /// How a piece hangs on its card, which says the field it is read as.
@@ -143,32 +173,47 @@ impl WorkGraph {
         self.read_cards(&mut narrow, &ahead, waiting.as_ref(), &mut report)
             .await?;
         let mut writes = Vec::new();
-        let ranked = match (query, vectors) {
-            (None, _) => None,
-            (Some(BoardQuery::Keyword(text)), _) => {
-                Some(self.narrow_keyword(&mut narrow, text, &mut report).await?)
+        // A page of a keyword search is read from the index where the file
+        // lists its words; any other search reads each hit's row.
+        let listed = match (query, req.limit) {
+            (Some(BoardQuery::Keyword(text)), Some(_)) => {
+                self.listed_keyword_page(&mut narrow, text, offset, &mut report)
+                    .await?
             }
-            (Some(BoardQuery::Vector(text)), Some(vectors)) => Some(
-                self.narrow_vector(&mut narrow, vectors, text, &mut report, &mut writes)
-                    .await?,
-            ),
-            (Some(BoardQuery::Mixed { text, weights }), Some(vectors)) => {
-                let keyword = self.narrow_keyword(&mut narrow, text, &mut report).await?;
-                let vector = self
-                    .narrow_vector(&mut narrow, vectors, text, &mut report, &mut writes)
-                    .await?;
-                Some(fuse(&narrow.board, keyword, vector, weights)?)
-            }
-            (Some(_), None) => return Err(WorkError::VectorSearchUnavailable),
+            _ => None,
         };
-        let matched = matches(&narrow.board, ranked, &mut report);
-        let total = matched.len();
-        let end = page_end(req.limit, offset, total);
-        let page: Vec<_> = matched
-            .into_iter()
-            .skip(offset)
-            .take(end.saturating_sub(offset))
-            .collect();
+        let (page, total, end) = match listed {
+            Some(paged) => paged,
+            None => {
+                let ranked = match (query, vectors) {
+                    (None, _) => None,
+                    (Some(BoardQuery::Keyword(text)), _) => {
+                        Some(self.narrow_keyword(&mut narrow, text, &mut report).await?)
+                    }
+                    (Some(BoardQuery::Vector(text)), Some(vectors)) => Some(
+                        self.narrow_vector(&mut narrow, vectors, text, &mut report, &mut writes)
+                            .await?,
+                    ),
+                    (Some(BoardQuery::Mixed { text, weights }), Some(vectors)) => {
+                        let keyword = self.narrow_keyword(&mut narrow, text, &mut report).await?;
+                        let vector = self
+                            .narrow_vector(&mut narrow, vectors, text, &mut report, &mut writes)
+                            .await?;
+                        Some(fuse(&narrow.board, keyword, vector, weights)?)
+                    }
+                    (Some(_), None) => return Err(WorkError::VectorSearchUnavailable),
+                };
+                let matched = matches(&narrow.board, ranked, &mut report);
+                let total = matched.len();
+                let end = page_end(req.limit, offset, total);
+                let page: Vec<_> = matched
+                    .into_iter()
+                    .skip(offset)
+                    .take(end.saturating_sub(offset))
+                    .collect();
+                (page, total, end)
+            }
+        };
         let shown: Vec<usize> = page.iter().map(|(idx, _, _)| *idx).collect();
         self.read_shown(&mut narrow, &shown, waiting.is_none(), &ahead)
             .await?;
@@ -281,6 +326,188 @@ impl WorkGraph {
             &sought,
             narrow.req.every_word,
             report,
+        )
+    }
+
+    /// One page of a keyword search answered as [`Self::narrow_keyword`] and
+    /// [`matches()`] answer it, from the index's list of its words
+    /// ([`hylla_storage::Storage::keyword_terms_at`]) and the edges: which
+    /// words the last word stands for, which cards match, each card's score,
+    /// their order and every count, with no row read. Only the rows of the
+    /// page's cards are read, for its titles and its reasons.
+    ///
+    /// The list holds a word as the index folds it, and the whole board read
+    /// reads it as [`super::words`] folds it. The two agree on every word in
+    /// ASCII; a query word outside it is `None` here, and the rows are read.
+    /// A row's word that the index folds to other letters than `words` does
+    /// (`ș` to `s`, a final `ς` to `σ`, a Devanagari vowel sign split off)
+    /// can still change what the last word stands for, a reason's words or
+    /// whether a hit is counted as metadata alone. Card
+    /// edge-compact-keyword-word-list-folding-2026-11-13.
+    ///
+    /// `None` also when the file keeps no word list, before anything is read
+    /// or counted, so the caller reads the rows instead.
+    async fn listed_keyword_page(
+        &self,
+        narrow: &mut Narrow<'_>,
+        text: &str,
+        offset: usize,
+        report: &mut BoardSearchReport,
+    ) -> Result<Option<Paged>, WorkError> {
+        let asked = Asked::of(text);
+        if !asked
+            .whole
+            .iter()
+            .chain(&asked.prefix)
+            .all(|w| w.is_ascii())
+        {
+            return Ok(None);
+        }
+        let whole: Vec<String> = asked.whole.iter().cloned().collect();
+        let listed = match self
+            .storage
+            .keyword_terms_at(&self.scope, &whole, asked.prefix.as_deref(), narrow.at)
+            .await
+        {
+            Ok(Some(listed)) => listed,
+            Ok(None) | Err(StorageError::WorkBoardReadUnsupported) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        // Each row holding a word asked, on a card this reader may read: a
+        // withheld card's rows are on none, so its words stand for nothing.
+        let mut ids: Vec<NodeId> = listed.iter().map(|term| term.id.clone()).collect();
+        ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        ids.dedup();
+        let mut placed: HashMap<NodeId, (usize, Role)> =
+            self.locate(narrow, &ids).await?.into_iter().collect();
+        let mut sought = asked.whole.clone();
+        if let Some(prefix) = &asked.prefix {
+            sought.insert(prefix.clone());
+            for term in &listed {
+                if term.term.starts_with(prefix.as_str())
+                    && in_field(&narrow.board.cards, &placed, &term.id, term.in_key)
+                {
+                    sought.insert(term.term.clone());
+                }
+            }
+        }
+        let found = self
+            .keyword_drain(&sought, narrow.at, KEYWORD_ONE_PAGE_ROWS, report)
+            .await?;
+        let mut new: Vec<NodeId> = found
+            .iter()
+            .filter(|hit| !placed.contains_key(&hit.id))
+            .map(|hit| hit.id.clone())
+            .collect();
+        new.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        new.dedup();
+        placed.extend(self.locate(narrow, &new).await?);
+        // The words sought that each row holds in the text it is read as.
+        let mut held_by_row: HashMap<&NodeId, BTreeSet<&str>> = HashMap::new();
+        for term in &listed {
+            if sought.contains(&term.term)
+                && in_field(&narrow.board.cards, &placed, &term.id, term.in_key)
+            {
+                held_by_row
+                    .entry(&term.id)
+                    .or_default()
+                    .insert(term.term.as_str());
+            }
+        }
+        // Each kept card's best score and every word it holds, as
+        // `keyword_ranked` finds them. No row of card text the index holds is
+        // a board-change line, so none hides a name and every score is the
+        // index's.
+        let mut by_card: BTreeMap<usize, (f64, BTreeSet<&str>)> = BTreeMap::new();
+        for hit in &found {
+            let Some((card, _)) = placed.get(&hit.id) else {
+                self.refuse_foreign(&hit.id)?;
+                continue;
+            };
+            if !narrow.board.cards[*card].kept {
+                continue;
+            }
+            let Some(held) = held_by_row.get(&hit.id) else {
+                report.metadata_only_hits += 1;
+                continue;
+            };
+            let entry = by_card
+                .entry(*card)
+                .or_insert((f64::NEG_INFINITY, BTreeSet::new()));
+            entry.0 = entry.0.max(f64::from(hit.score));
+            entry.1.extend(held.iter().copied());
+        }
+        if narrow.req.every_word {
+            by_card.retain(|_, (_, held)| asked.all_held(held));
+        }
+        let cards = &narrow.board.cards;
+        let mut order: Vec<usize> = by_card.keys().copied().collect();
+        order.sort_by(|a, b| {
+            by_card[b]
+                .0
+                .total_cmp(&by_card[a].0)
+                .then_with(|| cards[*a].id.as_str().cmp(cards[*b].id.as_str()))
+        });
+        report.not_matched = cards.iter().filter(|c| c.kept).count() - order.len();
+        let total = order.len();
+        let end = page_end(narrow.req.limit, offset, total);
+        let shown: Vec<usize> = order
+            .into_iter()
+            .skip(offset)
+            .take(end.saturating_sub(offset))
+            .collect();
+        let on_page: HashSet<usize> = shown.iter().copied().collect();
+        let mut ranked = self
+            .page_reasons(narrow, &found, &placed, &on_page, &asked, &sought)
+            .await?;
+        let page = shown
+            .into_iter()
+            .map(|idx| {
+                let (score, mut reasons) = ranked
+                    .by_card
+                    .remove(&idx)
+                    .unwrap_or((by_card[&idx].0, Vec::new()));
+                best_first(&mut reasons);
+                (idx, Some(score), reasons)
+            })
+            .collect();
+        Ok(Some((page, total, end)))
+    }
+
+    /// The reasons of the cards `on_page`, read from the rows of their hits
+    /// in `found` and ranked as [`WorkGraph::keyword`] ranks them; only these
+    /// rows are read.
+    async fn page_reasons(
+        &self,
+        narrow: &mut Narrow<'_>,
+        found: &[SearchHit],
+        placed: &HashMap<NodeId, (usize, Role)>,
+        on_page: &HashSet<usize>,
+        asked: &Asked,
+        sought: &BTreeSet<String>,
+    ) -> Result<super::Ranked, WorkError> {
+        let hits: Vec<SearchHit> = found
+            .iter()
+            .filter(|hit| {
+                placed
+                    .get(&hit.id)
+                    .is_some_and(|(card, _)| on_page.contains(card))
+            })
+            .cloned()
+            .collect();
+        let mut rows: Vec<NodeId> = hits.iter().map(|hit| hit.id.clone()).collect();
+        rows.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        rows.dedup();
+        self.read_pieces(narrow, &rows, false).await?;
+        // Every count was made from the index, over every hit.
+        let mut counted_already = BoardSearchReport::default();
+        self.keyword_ranked(
+            &narrow.board,
+            &hits,
+            asked,
+            sought,
+            false,
+            &mut counted_already,
         )
     }
 
