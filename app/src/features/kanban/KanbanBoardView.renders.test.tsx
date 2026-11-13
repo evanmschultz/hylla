@@ -137,6 +137,27 @@ describe("KanbanBoardView draws again only what changed", () => {
     }
   });
 
+  it("an Alt+arrow press draws no card again, only the line where it will land", () => {
+    vi.useFakeTimers();
+    try {
+      const cards = Array.from({ length: CARDS }, (_, i) => card(i));
+      render(page(read(cards)));
+      const tile = document.querySelector(
+        '[data-board-card-id="k3"]',
+      ) as HTMLElement;
+      drawn.headers = [];
+      for (let i = 0; i < 3; i++) {
+        fireEvent.keyDown(tile, { key: "ArrowUp", altKey: true });
+        act(() => vi.advanceTimersByTime(100));
+      }
+      // The presses did plan a move, and drew it as a line.
+      expect(document.querySelector("[data-drop-line]")).not.toBeNull();
+      expect(drawn.headers).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a card moved within its column draws no other card", () => {
     const cards = Array.from({ length: CARDS }, (_, i) => card(i));
     const view = render(page(read(cards)));

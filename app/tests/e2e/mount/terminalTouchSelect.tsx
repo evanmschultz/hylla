@@ -1,10 +1,10 @@
 /**
  * A phone terminal's grid with the app's own touch selection, for a spec to
  * select in a real engine: a real xterm drawn as the phone draws it (WebGL,
- * cells sized by the page's own measure), the phone's press and drag handlers
- * on its surface, the phone's key handling for Cmd+C and Escape, and the
- * overlay with the handles and the Copy bar. No text is laid over the grid:
- * that is the old way, mounted by `terminalSelect.tsx`.
+ * cells sized by the page's own measure), the phone's press, drag and mouse
+ * handlers on its surface, the phone's key handling for Cmd+C and Escape,
+ * and the overlay with the handles and the Copy bar. No text is laid over
+ * the grid: that is the old way, mounted by `terminalSelect.tsx`.
  *
  * Everything the program would receive is kept in `window.__sent`.
  *
@@ -15,10 +15,14 @@ import "@/mobile/phoneSelect.css";
 import { ensureMonoFontsLoaded, resolveFontFamily } from "@/lib/fonts";
 import { TerminalTouchSelection } from "@/modules/terminal/components/TerminalTouchSelection";
 import { installDomCharMeasure } from "@/modules/terminal/lib/charMeasure";
+import { trackTerminalPointer } from "@/modules/terminal/lib/pointerSelection";
 import { copyOnPhoneKey, wordCellsAt } from "@/modules/terminal/lib/textLayer";
 import {
   activeTouchSelection,
+  type Cell,
+  cellAt,
   endTouchSelectionOnEscape,
+  gridOf,
   trackTerminalPress,
 } from "@/modules/terminal/lib/touchSelection";
 import { trackTouchScroll } from "@/modules/terminal/lib/touchScroll";
@@ -39,8 +43,15 @@ declare global {
       start: { line: number; col: number };
       end: { line: number; col: number };
     } | null;
+    /** The held selection's two ends as they were made: `b` is the moving one. */
+    __ends: () => { a: Cell; b: Cell } | null;
+    /** The cell boundary the selection takes for a pointer at (x, y). */
+    __cellAt: (x: number, y: number) => Cell | null;
   }
 }
+
+/** The grid's size and face; the phone's own defaults when not given. */
+export type MountOptions = { cols?: number; rows?: number; fontSize?: number };
 
 /** One drawn row, as the renderer measured it. */
 function rowHeight(term: Terminal): number {
@@ -54,7 +65,10 @@ function rowHeight(term: Terminal): number {
   return core._renderService.dimensions.css.cell.height;
 }
 
-export async function mountTerminalTouchSelect(lines: string[]): Promise<void> {
+export async function mountTerminalTouchSelect(
+  lines: string[],
+  opts: MountOptions = {},
+): Promise<void> {
   const surface = document.createElement("div");
   surface.setAttribute("data-testid", "terminal-surface");
   Object.assign(surface.style, {
@@ -77,10 +91,10 @@ export async function mountTerminalTouchSelect(lines: string[]): Promise<void> {
   await document.fonts.ready;
 
   const term = new Terminal({
-    cols: 40,
-    rows: 20,
+    cols: opts.cols ?? 40,
+    rows: opts.rows ?? 20,
     scrollback: 1000,
-    fontSize: 14,
+    fontSize: opts.fontSize ?? 14,
     fontFamily: resolveFontFamily(""),
     allowProposedApi: true,
   });
@@ -110,8 +124,14 @@ export async function mountTerminalTouchSelect(lines: string[]): Promise<void> {
     },
     wordAt: wordCellsAt,
   });
+  trackTerminalPointer(surface, { term: () => term });
   createRoot(overlay).render(<TerminalTouchSelection />);
   await new Promise<void>((done) => term.write(lines.join("\r\n"), done));
   window.__held = () => activeTouchSelection()?.range() ?? null;
+  window.__ends = () => activeTouchSelection()?.ends() ?? null;
+  window.__cellAt = (x, y) => {
+    const grid = gridOf(term);
+    return grid ? cellAt(grid, x, y) : null;
+  };
   window.__term = term;
 }

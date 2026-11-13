@@ -287,6 +287,38 @@ describe("OSC 52 clipboard handler", () => {
     expect(writeClipboard.mock.calls).toEqual([["Hello"]]);
   });
 
+  it("shows a refused write as the clipboard's own notice, never silently", async () => {
+    const { clipboardFailure, dismissClipboardFailure } = await import(
+      "./terminalClipboard"
+    );
+    // iOS refuses a write made outside a person's press.
+    const writeText = vi.fn(async () => {
+      throw new DOMException("The request is not allowed", "NotAllowedError");
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    try {
+      const { term, handlers } = makeFakeTerm();
+      registerOsc52ClipboardHandler(term);
+
+      handlers.get(52)?.("c;SGVsbG8=");
+      await flushClipboardQueue();
+
+      expect(writeText).toHaveBeenCalledWith("Hello");
+      await vi.waitFor(() =>
+        expect(clipboardFailure()).toEqual({
+          action: "copy",
+          reason: expect.stringContaining("The request is not allowed"),
+        }),
+      );
+    } finally {
+      dismissClipboardFailure();
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
   it("ignores oversized payloads", async () => {
     const { term, handlers } = makeFakeTerm();
     const writeClipboard = vi.fn();

@@ -963,6 +963,18 @@ impl Storage for StorageAdapter {
         self.0.work_receipts_changed_since(scope, since)
     }
 
+    async fn work_changes_since(
+        &self,
+        scope: &Scope,
+        recipients: &[String],
+        since: hylla_model::Snapshot,
+        limit: std::num::NonZeroU32,
+    ) -> Result<hylla_storage::WorkChanges, StorageError> {
+        self.0
+            .work_changes_since(scope, recipients, since, limit)
+            .await
+    }
+
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         self.0.nodes(q)
     }
