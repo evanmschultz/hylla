@@ -25,6 +25,8 @@ pub enum ValueWords {
     Days,
     /// A switch: "On" or "Off".
     OnOff,
+    /// A switch the row holds only while it is on, so absent reads "Off".
+    OffUnlessStored,
     /// A model slot's id, read as the slot's name: "Content embedding model".
     ModelSlot,
     /// A time in milliseconds: "1 second", "250 milliseconds".
@@ -168,6 +170,18 @@ pub const SETTING_LABELS: &[SettingLabel] = &[
                 field: "value.vector_weight",
                 name: "Weight of meaning in mixed search",
                 value: ValueWords::Plain,
+            },
+            FieldLabel {
+                id: "boardSearchDeadline",
+                field: "value.search_deadline_ms",
+                name: "Longest time a search may take",
+                value: ValueWords::Millis,
+            },
+            FieldLabel {
+                id: "boardSearchEmbedComments",
+                field: "value.embed_comments",
+                name: "Embed comments for meaning search",
+                value: ValueWords::OffUnlessStored,
             },
         ],
     },
@@ -489,13 +503,21 @@ pub fn millis_words(ms: u64) -> String {
     }
 }
 
+/// A change's side as `form` reads it; `None` where the row does not hold it.
+fn side_words(form: ValueWords, raw: Option<&str>) -> Option<String> {
+    match (raw, form) {
+        (None, ValueWords::OffUnlessStored) => Some("Off".to_owned()),
+        (raw, form) => raw.map(|raw| value_words(form, raw)),
+    }
+}
+
 fn value_words(form: ValueWords, raw: &str) -> String {
     match form {
         ValueWords::Millis => raw.parse().map_or_else(|_| raw.to_owned(), millis_words),
         ValueWords::Plain => raw.to_owned(),
         ValueWords::Bytes => raw.parse().map_or_else(|_| raw.to_owned(), bytes_words),
         ValueWords::Days => raw.parse().map_or_else(|_| raw.to_owned(), days_words),
-        ValueWords::OnOff => match raw {
+        ValueWords::OnOff | ValueWords::OffUnlessStored => match raw {
             "true" => "On".to_owned(),
             "false" => "Off".to_owned(),
             other => other.to_owned(),
@@ -555,7 +577,7 @@ impl ShownChange {
                     .map(|f| (f, l.tab))
             });
         if let Some((field, tab)) = known {
-            let read = |v: &Option<String>| v.as_deref().map(|v| value_words(field.value, v));
+            let read = |v: &Option<String>| side_words(field.value, v.as_deref());
             return ChangeWords {
                 name: field.name.to_owned(),
                 tab: Some(tab.id),
@@ -569,7 +591,7 @@ impl ShownChange {
             .flatten()
             .and_then(|(_, _, fields)| fields.iter().find(|f| f.field == self.field));
         if let Some(field) = unshown {
-            let read = |v: &Option<String>| v.as_deref().map(|v| value_words(field.value, v));
+            let read = |v: &Option<String>| side_words(field.value, v.as_deref());
             return ChangeWords {
                 name: field.name.to_owned(),
                 tab: None,
@@ -588,7 +610,7 @@ impl ShownChange {
                     .map(|f| (slot, f))
             });
         if let Some((slot, field)) = slot_field {
-            let read = |v: &Option<String>| v.as_deref().map(|v| value_words(field.value, v));
+            let read = |v: &Option<String>| side_words(field.value, v.as_deref());
             return ChangeWords {
                 name: model_slot_field_words(&model_slot_words(slot), field),
                 tab: Some(MODELS.id),
@@ -741,6 +763,54 @@ mod tests {
         assert_eq!(
             (model.name.as_str(), model.to.as_deref()),
             ("Meaning model", Some("Content embedding model"))
+        );
+    }
+
+    /// Comment embedding and the search deadline read in words like their
+    /// neighbours. Comment embedding is stored only while on, so a row without
+    /// it reads Off, never a bare "(none)".
+    #[test]
+    fn board_search_comment_embedding_and_deadline_read_in_words() {
+        let place = Some("Settings › Board".to_owned());
+        assert_eq!(
+            change(
+                "settings · board.search",
+                "value.embed_comments",
+                Some("true"),
+                None
+            ),
+            ChangeWords {
+                name: "Embed comments for meaning search".to_owned(),
+                tab: Some("board"),
+                place: place.clone(),
+                from: Some("On".to_owned()),
+                to: Some("Off".to_owned()),
+            }
+        );
+        let on = change(
+            "settings · board.search",
+            "value.embed_comments",
+            None,
+            Some("true"),
+        );
+        assert_eq!(
+            (on.from.as_deref(), on.to.as_deref()),
+            (Some("Off"), Some("On"))
+        );
+        assert_eq!(
+            change(
+                "settings · board.search",
+                "value.search_deadline_ms",
+                Some("30000"),
+                Some("250")
+            ),
+            ChangeWords {
+                name: "Longest time a search may take".to_owned(),
+                tab: Some("board"),
+                place,
+                from: Some("30 seconds".to_owned()),
+                to: Some("250 milliseconds".to_owned()),
+            }
         );
     }
 

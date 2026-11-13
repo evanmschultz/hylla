@@ -20,7 +20,9 @@
 pub mod board_embedding;
 pub mod board_search;
 pub use board_embedding::resolve_board_embedding_identity;
-pub use board_search::{BOARD_SEARCH_KEY, BoardSearchError, BoardSearchSettings};
+pub use board_search::{
+    BOARD_SEARCH_KEY, BoardSearchChange, BoardSearchError, BoardSearchSettings,
+};
 pub mod batch_budget;
 pub mod board_channel;
 pub mod cascade;
