@@ -24,6 +24,13 @@ import {
 import { resetModifiers } from "../lib/keyBar";
 import { getLiveSlotForLeaf, getSlotForLeaf } from "../lib/rendererPool";
 
+// This file's long-press cases hold the old way of selecting by touch, the
+// text laid over the grid for iOS. The app-drawn way is held in
+// `TerminalTouchSelection.test.tsx`.
+vi.mock("../lib/touchSelectionSwitch", () => ({
+  APP_DRAWS_TOUCH_SELECTION: false,
+}));
+
 // Every Hylla module here is the real one: the renderer pool with a real
 // xterm, the session, the preferences and the settings store. Only what jsdom
 // or the native side owns is answered — Tauri's IPC through its own boundary
