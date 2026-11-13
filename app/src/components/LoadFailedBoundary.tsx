@@ -93,6 +93,8 @@ function LoadFailed({
           ref={button}
           size={isPhoneBuild() ? "touch" : "default"}
           variant="outline"
+          // The alert's red on the button's own fill is under 4.5:1 in light.
+          className="text-foreground"
           onClick={onTryAgain}
         >
           Try again
