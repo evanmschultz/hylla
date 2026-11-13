@@ -1041,6 +1041,184 @@ async fn a_change_line_is_never_embedded_nor_found_by_keyword() {
     );
 }
 
+/// Changes `card`'s text to `body` through board control, as the person or an
+/// agent edits it, writing its "Edited the text." line into the card's
+/// thread; returns that line's id.
+async fn edit_with_line(
+    work: &WorkGraph,
+    card: &hylla_work::WorkNode,
+    body: &str,
+) -> hylla_model::NodeId {
+    let settings = hylla_settings::SettingsDb::open_in_memory()
+        .await
+        .expect("settings");
+    for (at, column) in (1000..).step_by(10).zip(["backlog", "running", "done"]) {
+        settings
+            .vocab_column_declare(column, at)
+            .await
+            .expect("column");
+    }
+    let edited = hylla_work::Board::new(work, &settings)
+        .edit(card, &orch(), None, Some(body.to_owned()), &limits())
+        .await
+        .expect("edit");
+    let head = work.head().await.expect("head");
+    let lines: Vec<_> = head
+        .sources_into(&edited.id, WorkEdgeKind::On)
+        .into_iter()
+        .filter(|id| head.node(id).expect("entry").change.is_some())
+        .collect();
+    assert_eq!(lines.len(), 1, "control: the edit wrote one change line");
+    let line = lines.into_iter().next().expect("line");
+    assert_eq!(
+        head.node(&line).expect("line").body,
+        "Edited the text.",
+        "control: the line holds the words searched for"
+    );
+    line
+}
+
+/// An edit's line is the board's own record, as a move's is: with comments
+/// embedded, meaning search embeds the edited card and its comment and never
+/// the line, and neither the store's keyword search nor the person's or an
+/// agent's declared search finds a card by a word only the line holds. A real
+/// comment's word is the control. On both stored shapes; the Legacy index is
+/// the one that holds the line's row.
+#[tokio::test]
+async fn an_edit_line_is_never_embedded_nor_found_by_keyword() {
+    for format in BOARD_FORMATS {
+        an_edit_line_is_never_embedded_nor_found_on(format).await;
+    }
+}
+
+async fn an_edit_line_is_never_embedded_nor_found_on(format: BoardFormat) {
+    use hylla_work::{BoardSearchRequest, search_board_as_declared, search_board_withholding};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open_as(&dir, format).await;
+    let worked = card(&work, "w", "backlog", "worked card", "otters").await;
+    note(&work, WorkNodeKind::Comment, "w-c", &worked, "a remark").await;
+    let line = edit_with_line(&work, &worked, "otters swim").await;
+    let f = fixture();
+    // Comments on, so the change line is the only piece kept out.
+    let vectors = vectors(&work, f.clone(), 8192)
+        .await
+        .embedding_comments(true);
+
+    let page = work
+        .search_board(
+            &search(Some(BoardQuery::Mixed {
+                text: "otters".to_owned(),
+                weights: mixed_weights(1.0, 1.0),
+            })),
+            Some(&vectors),
+        )
+        .await
+        .expect("mixed search");
+    assert_eq!(
+        page.report.embedded_now, 2,
+        "{format}: the edited card and its comment, never the edit's line"
+    );
+    assert_eq!(
+        f.embedded.load(Ordering::SeqCst),
+        3,
+        "{format}: two pieces and the query"
+    );
+    assert!(page.report.not_embedded.is_empty(), "{:?}", page.report);
+    assert_eq!(keys(&page), vec!["w"], "{format}");
+    // A search by the line's own words finds nothing left to embed, and
+    // names the line as no card's reason.
+    let again = work
+        .search_board(&search(vector("edited the text")), Some(&vectors))
+        .await
+        .expect("vector search");
+    assert_eq!(again.report.embedded_now, 0, "{format}: the line stays out");
+    assert_eq!(
+        f.embedded.load(Ordering::SeqCst),
+        4,
+        "{format}: the query alone"
+    );
+    assert!(
+        again
+            .cards
+            .iter()
+            .flat_map(|card| &card.reasons)
+            .all(|reason| reason.node != line),
+        "{format}: {:?}",
+        again.cards
+    );
+
+    let ask = |query: &str| BoardSearchRequest {
+        query: Some(query.to_owned()),
+        ..BoardSearchRequest::default()
+    };
+    // "edited" and "text" are the line's alone: the card says neither.
+    for word in ["edited", "edite", "text"] {
+        let found = work
+            .search_board(&search(keyword(word)), None)
+            .await
+            .expect("keyword search");
+        assert!(
+            keys(&found).is_empty(),
+            "{format} {word}: {:?}",
+            found.cards
+        );
+        assert_eq!(found.matched, 0, "{format} {word}");
+        let person = search_board_as_declared(&work, None, None, ask(word))
+            .await
+            .expect("the person's search");
+        let agent = search_board_withholding(&work, None, None, ask(word), BTreeSet::new())
+            .await
+            .expect("an agent's search");
+        for (who, page) in [("person", &person), ("agent", &agent)] {
+            assert!(
+                page.cards.is_empty(),
+                "{format} {who} {word}: {:?}",
+                page.cards
+            );
+            assert_eq!(page.matched, 0, "{format} {who} {word}");
+        }
+    }
+    let remark = work
+        .search_board(&search(keyword("remark")), None)
+        .await
+        .expect("keyword search");
+    assert_eq!(
+        keys(&remark),
+        vec!["w"],
+        "{format}: control, a real comment is found"
+    );
+    assert!(
+        remark
+            .cards
+            .iter()
+            .flat_map(|card| &card.reasons)
+            .all(|reason| reason.node != line),
+        "{format}: {:?}",
+        remark.cards
+    );
+    for (who, page) in [
+        (
+            "person",
+            search_board_as_declared(&work, None, None, ask("remark"))
+                .await
+                .expect("the person's search"),
+        ),
+        (
+            "agent",
+            search_board_withholding(&work, None, None, ask("remark"), BTreeSet::new())
+                .await
+                .expect("an agent's search"),
+        ),
+    ] {
+        assert_eq!(
+            page.cards.len(),
+            1,
+            "{format} {who}: control, {:?}",
+            page.cards
+        );
+    }
+}
+
 /// Both declared entry points read a card's thread, which holds no
 /// board-change line: neither the person's search nor an agent's finds a card
 /// by the words of its move. The card's own words are the control.

@@ -169,6 +169,90 @@ async fn board_change_lines_leave_every_thread_read_and_its_counts() {
     }
 }
 
+/// An agent edits the title and text of a card it made, then its text alone:
+/// each edit's line is the card's history, and no card read's thread or
+/// `counts.comments` holds it, so the real comment stays the only one.
+#[tokio::test]
+async fn an_edits_line_leaves_every_thread_read_and_its_counts() {
+    let mut rig = Rig::with_maker("orch").await;
+    let server = rig.server(None).await;
+    let comment = server
+        .run_card_comment(CardCommentParams {
+            card_key: Some(KEY.into()),
+            author: Some("orch".into()),
+            body: NOTE.into(),
+            notify: Some(false),
+            ..CardCommentParams::default()
+        })
+        .await
+        .expect("a real comment")
+        .node_id;
+    for (title, body) in [
+        (Some("Renamed"), Some("new words")),
+        (None, Some("newer words")),
+    ] {
+        server
+            .run_card_edit(CardEditParams {
+                card_key: KEY.into(),
+                author: "orch".into(),
+                version: None,
+                title: title.map(Into::into),
+                body: body.map(Into::into),
+                links: None,
+                to: None,
+                editors: None,
+            })
+            .await
+            .expect("the maker's edit");
+    }
+    let lines = stored_lines(&rig, KEY, 2).await;
+
+    let card = card_read(&server, KEY).await;
+    assert_thread_holds_none("hylla_card_get", &card, &lines);
+    assert_eq!(
+        card.comments
+            .iter()
+            .map(|c| c.node_id.as_str())
+            .collect::<Vec<_>>(),
+        [comment.as_str()]
+    );
+    assert_eq!(card.counts.comments, 1);
+    let bare = server
+        .run_card_get(CardGetParams {
+            card_id: KEY.into(),
+            include_threads: Some(false),
+        })
+        .await
+        .expect("the card without its thread");
+    assert_eq!(bare.counts.comments, 1, "counts kept without the thread");
+    let board = server
+        .run_board_get(BoardGetParams {
+            card_ids: Some(vec![KEY.to_owned()]),
+            ..Default::default()
+        })
+        .await
+        .expect("one card by key");
+    let listed = board
+        .cards
+        .iter()
+        .find(|card| card.card_id == KEY)
+        .expect("hylla_board_get reads the card");
+    assert_thread_holds_none("hylla_board_get", listed, &lines);
+    assert_eq!(listed.counts.comments, 1);
+
+    let actions: Vec<_> = read_history(&server, KEY)
+        .await
+        .board_changes
+        .iter()
+        .filter_map(|l| l.change.as_ref().map(|c| c["action"].clone()))
+        .collect();
+    assert_eq!(
+        actions,
+        [serde_json::json!("edited"), serde_json::json!("edited")],
+        "each edit is one line of history"
+    );
+}
+
 /// The card's history returns every line, oldest first, each as its entry read
 /// gives it, with its recorded change.
 #[tokio::test]
