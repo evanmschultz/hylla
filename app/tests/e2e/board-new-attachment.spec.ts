@@ -82,7 +82,7 @@ function repo(info: TestInfo): { root: string; work: string } {
 }
 
 /** A card with one open question, made by the orchestrator. */
-function mint(info: TestInfo, what: string): { nodeId: string } {
+function mint(info: TestInfo, what: string): { nodeId: string; key: string } {
   const key = `e2e-newfile-${what}-${info.project.name}-${Date.now().toString(36)}`;
   const card = workWrite("hylla_card_create", {
     card_id: key,
@@ -97,7 +97,67 @@ function mint(info: TestInfo, what: string): { nodeId: string } {
     title: HEADLINE,
     body: "Attach a picture of it.",
   });
-  return { nodeId: card.node_id };
+  return { nodeId: card.node_id, key };
+}
+
+/** One pointer or click event the page saw, and what it landed on. */
+interface PressEvent {
+  type: string;
+  /** The tag of its target, with its card id or test id when it has one. */
+  target: string;
+  /** Whether the target was in the page when the event came. */
+  connected: boolean;
+  detail: number;
+}
+
+/**
+ * Records every pointerup, pointercancel and click, put there before the
+ * app's own scripts run, so a run shows which of them the browser sent.
+ */
+async function recordPresses(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const log: PressEvent[] = [];
+    (window as unknown as { __presses: PressEvent[] }).__presses = log;
+    const note = (e: Event) => {
+      const t = e.target;
+      const el = t instanceof Element ? t : null;
+      const id =
+        el?.closest<HTMLElement>("[data-board-card-id]")?.dataset.boardCardId ??
+        el?.closest<HTMLElement>("[data-testid]")?.dataset.testid ??
+        "";
+      log.push({
+        type: e.type,
+        target: `${el?.tagName ?? String(t)}${id ? ` ${id}` : ""}`,
+        connected: el?.isConnected ?? false,
+        detail: e instanceof UIEvent ? e.detail : -1,
+      });
+    };
+    for (const type of ["pointerup", "pointercancel", "click"])
+      window.addEventListener(type, note, true);
+  });
+}
+
+/** Whether tile `upper` is drawn before tile `lower` in their column. */
+async function drawnAbove(
+  page: Page,
+  upper: string,
+  lower: string,
+): Promise<boolean> {
+  return page.evaluate(
+    ([u, l]) => {
+      const tile = (id: string) =>
+        document.querySelector(
+          `section[data-column="backlog"] [data-board-card-id="${id}"]`,
+        );
+      const a = tile(u);
+      const b = tile(l);
+      if (a === null || b === null) return false;
+      return (
+        (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+      );
+    },
+    [upper, lower],
+  );
 }
 
 async function openCard(page: Page, nodeId: string, dir: string) {
@@ -327,6 +387,114 @@ test.describe("a new file (live devserver)", () => {
     });
     await expect(linked.locator("img")).toHaveAttribute("src", /^blob:/);
     await picture(page, info, "new-card-made");
+    expect(errors, errors.join("\n")).toEqual([]);
+  });
+
+  // Gate run: cards from other workers came in above the pressed tile during
+  // the press, and the press opened nothing.
+  test("a card drawn above a tile while it is pressed leaves the press opening that tile", async ({
+    page,
+  }, info) => {
+    const errors = collectBrowserErrors(page);
+    const { work } = repo(info);
+    const stamp = `${info.project.name}-${Date.now().toString(36)}`;
+    const pressed = mint(info, `pressed-${stamp}`);
+    await page.goto(`/kanban.html?dir=${encodeURIComponent(work)}`);
+    const tile = await boardTile(page, pressed.nodeId, { column: "backlog" });
+    await tile.scrollIntoViewIfNeeded();
+    const box = await tile.boundingBox();
+    if (box === null) throw new Error("the pressed tile has no box");
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    // Newest first: the card made now is drawn above the pressed one, and
+    // the pressed tile moves out from under the pointer.
+    const above = mint(info, `above-${stamp}`);
+    await expect(
+      page.locator(
+        `section[data-column="backlog"] [data-board-card-id="${above.nodeId}"]`,
+      ),
+    ).toBeVisible({ timeout: 15_000 });
+    // The case's own premise, named when it does not hold: a column kept in
+    // place by scroll anchoring leaves the tile under the pointer.
+    await expect
+      .poll(async () => (await tile.boundingBox())?.y ?? box.y, {
+        message: "the pressed tile did not move from under the pointer",
+      })
+      .toBeGreaterThanOrEqual(box.y + box.height);
+    await page.mouse.up();
+    const detail = page.getByTestId("kanban-card-detail");
+    await expect(detail).toBeVisible();
+    await expect(
+      detail.getByRole("heading", {
+        name: `New file: pressed-${stamp}`,
+        exact: true,
+      }),
+    ).toBeVisible();
+    expect(errors, errors.join("\n")).toEqual([]);
+  });
+
+  // Gate run, WebKit: a board read during the press topped a card from below
+  // the pressed one; the pressed tile's node was moved to redraw the order,
+  // WebKit sent no click for that press, and nothing opened.
+  test("a card topped above a tile while it is pressed leaves the press opening that tile", async ({
+    page,
+  }, info) => {
+    const errors = collectBrowserErrors(page);
+    const { work } = repo(info);
+    const stamp = `${info.project.name}-${Date.now().toString(36)}`;
+    // Newest first: the pressed card, made last, is drawn above the other.
+    const topped = mint(info, `topped-${stamp}`);
+    const pressed = mint(info, `pressed-${stamp}`);
+    await recordPresses(page);
+    await page.goto(`/kanban.html?dir=${encodeURIComponent(work)}`);
+    const tile = await boardTile(page, pressed.nodeId, { column: "backlog" });
+    await tile.scrollIntoViewIfNeeded();
+    await expect(
+      page.locator(
+        `section[data-column="backlog"] [data-board-card-id="${topped.nodeId}"]`,
+      ),
+    ).toBeAttached();
+    expect(
+      await drawnAbove(page, pressed.nodeId, topped.nodeId),
+      "the pressed card is drawn above the other before the press",
+    ).toBe(true);
+    const box = await tile.boundingBox();
+    if (box === null) throw new Error("the pressed tile has no box");
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    // An escalation puts its card back on top of its column, over the
+    // pressed one, so the board moves the pressed tile's node.
+    workWrite("hylla_card_comment", {
+      card_key: topped.key,
+      author: ORCH,
+      body: "Topped by board-new-attachment.spec.ts.",
+      escalate: true,
+    });
+    await expect
+      .poll(() => drawnAbove(page, topped.nodeId, pressed.nodeId), {
+        message: "the topped card was not drawn above the pressed one",
+        timeout: 15_000,
+      })
+      .toBe(true);
+    await page.mouse.up();
+    const detail = page.getByTestId("kanban-card-detail");
+    try {
+      await expect(detail).toBeVisible();
+      await expect(
+        detail.getByRole("heading", {
+          name: `New file: pressed-${stamp}`,
+          exact: true,
+        }),
+      ).toBeVisible();
+    } finally {
+      const presses = await page.evaluate(
+        () => (window as unknown as { __presses: PressEvent[] }).__presses,
+      );
+      await info.attach("press-events", {
+        body: JSON.stringify(presses, null, 2),
+        contentType: "application/json",
+      });
+    }
     expect(errors, errors.join("\n")).toEqual([]);
   });
 

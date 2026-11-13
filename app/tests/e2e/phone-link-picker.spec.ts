@@ -162,22 +162,22 @@ test.describe("phone: the [[ picker keeps its search field in sight (live devser
     await expectHeadShown(page, info, "opened");
     // Typed words that match many files, cards, comments and people.
     await page.keyboard.type("e");
-    await expect(
-      form.getByRole("listbox", { name: "What you can link" }),
-    ).toBeVisible();
+    const list = form.getByRole("listbox", { name: "What you can link" });
+    await expect(list).toBeVisible();
     await expect(form.getByRole("option").first()).toBeVisible();
+    // The old rows stay, marked busy, until the rows for "e" are drawn; the
+    // scroll and replay below need those rows, as a person waits for them.
+    await expect(list).not.toHaveAttribute("aria-busy", "true");
     await expectHeadShown(page, info, "typed");
     await page.screenshot({
       path: info.outputPath(`picker-typed-${info.project.name}.png`),
     });
 
     // A finger scrolls the list to its end.
-    await form
-      .getByRole("listbox", { name: "What you can link" })
-      .evaluate((list) => {
-        list.scrollTop = list.scrollHeight;
-        list.dispatchEvent(new Event("scroll"));
-      });
+    await list.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      el.dispatchEvent(new Event("scroll"));
+    });
     await expectHeadShown(page, info, "list scrolled to its end");
 
     const shifted = await form
