@@ -3382,17 +3382,24 @@ mod tests {
 
     /// The phone's bell is the desktop's: it reads the notices the desktop
     /// keeps, its clear takes one off the desktop's list, and it hears each
-    /// change as it happens, the desktop's and its own.
+    /// change as it happens, the desktop's and its own. On both board formats.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_phones_bell_is_the_desktops_and_hears_every_change() {
-        let _fresh = testing::fresh();
+        for format in hylla_test_support::board_format::BOARD_FORMATS {
+            let _fresh = testing::fresh();
+            the_phones_bell_on(format).await;
+        }
+    }
+
+    async fn the_phones_bell_on(format: hylla_test_support::board_format::BoardFormat) {
         use crate::bell;
         use tauri::Manager;
 
         const BELL: u32 = 31;
         let root = tempfile::tempdir().expect("a temp dir");
         let app = tauri::test::mock_app();
-        let (state, _storage) = crate::hylla::test_state(root.path()).await;
+        let (state, _storage) = crate::hylla::test_state_in(root.path(), format).await;
+        assert_eq!(state.work().format(), format);
         app.manage(state);
         let handle = app.handle().clone();
         let server = testing::serve(

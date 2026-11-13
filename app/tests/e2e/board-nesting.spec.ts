@@ -652,6 +652,13 @@ test.describe("sub-cards (live devserver)", () => {
     await expect(page.getByTestId("kanban-answer-status")).toHaveText(
       `Put under “${parent.title}”.`,
     );
+    // The new parent's row arrives above the bar with the next board read and
+    // moves Back down; press Back once it has.
+    await expect(
+      detail
+        .getByRole("navigation", { name: "Card breadcrumb" })
+        .getByRole("button", { name: parent.title, exact: true }),
+    ).toBeVisible({ timeout: 30_000 });
     await page.getByTestId("kanban-card-back").click();
     // Off the board now: only its parent's details count it, and only its
     // parent's opened card lists it.

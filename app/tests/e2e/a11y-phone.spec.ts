@@ -23,6 +23,7 @@ import {
 import { shippedBoardSync } from "./board-sync-seed";
 import { phoneOrigin, stopPhoneVite } from "./phone-vite";
 import { pressOn } from "./press-on";
+import { installPageRecovery, RECOVERY_HANDLER } from "./recovery-store";
 import { expect, test } from "./strict-page";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 import { installTauriStub } from "./tauri-stub";
@@ -611,8 +612,9 @@ async function openPhoneMarkup(
   refusal: Record<string, string>,
 ): Promise<() => Promise<string[]>> {
   const origin = await phoneOrigin();
+  await installPageRecovery(page);
   await page.addInitScript(
-    ([folder, refused, digest, boardSync]) => {
+    ([folder, refused, digest, boardSync, recoveryHandler]) => {
       // A 1x1 PNG, so the sheet draws the copy as the phone does.
       const png = new Uint8Array(
         (
@@ -686,6 +688,18 @@ async function openPhoneMarkup(
           options?: { headers?: Record<string, string> },
         ) => {
           const a = (args ?? {}) as Record<string, unknown>;
+          // The page starts the recovery store on mount. This context's own
+          // store answers, as the shared rig's does (`recovery-store.ts`).
+          if (cmd.startsWith("hylla_recovery_")) {
+            const recovery = w[recoveryHandler] as
+              | ((cmd: string, args: Record<string, unknown>) => unknown)
+              | undefined;
+            if (recovery === undefined) {
+              unanswered.push(cmd);
+              throw `the page's recovery store is not installed for ${cmd}`;
+            }
+            return recovery(cmd, a);
+          }
           switch (cmd) {
             case "plugin:store|load":
               return 1;
@@ -815,6 +829,7 @@ async function openPhoneMarkup(
       // The one card above, as the desktop's digest counts it.
       boardDigest([["hylla.work@main/card/shots", 0]]),
       shippedBoardSync(),
+      RECOVERY_HANDLER,
     ] as const,
   );
   const linked = await linkToBridge(page);

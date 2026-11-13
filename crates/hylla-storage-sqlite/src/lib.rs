@@ -37,6 +37,8 @@ pub mod vector;
 mod work_embedding_jobs;
 pub use board_embedding_settings::{BoardEmbeddingPublicationError, BoardEmbeddingSettings};
 pub use work_embedding_jobs::BoardEmbeddingPublication;
+mod work_notices;
+pub use work_notices::WorkNoticeRow;
 mod work_receipts;
 #[cfg(test)]
 mod write_cost_tests;
@@ -1148,6 +1150,19 @@ pub enum SqliteError {
         /// The language facet the caller requested.
         language: String,
     },
+
+    /// A bell notice's key already holds a row on this Compact board file.
+    /// The row there is left as it was.
+    #[error("a notice with this key is already kept; nothing was written")]
+    WorkNoticeExists,
+
+    /// The bell's notice table lives only on a Compact board file, and this
+    /// file is Legacy, or its format was never read. Nothing was read or
+    /// written.
+    #[error(
+        "the bell's notice table is kept only on a Compact board file; nothing was read or written"
+    )]
+    WorkNoticesNeedCompact,
 }
 
 impl From<SqliteError> for hylla_storage::StorageError {

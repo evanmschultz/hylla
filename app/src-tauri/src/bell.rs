@@ -235,6 +235,7 @@ pub async fn hylla_bell_clear(
 mod tests {
     use super::*;
     use crate::hylla;
+    use hylla_test_support::board_format::BOARD_FORMATS;
 
     fn waiting(session: Option<u32>) -> BellAdd {
         BellAdd {
@@ -273,71 +274,81 @@ mod tests {
     /// notice the first one kept, with the shell its terminal ran.
     #[tokio::test]
     async fn a_kept_notice_is_read_back_after_a_relaunch_with_its_shell() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let n = waiting(Some(41));
-        {
-            let (state, _storage) = hylla::test_state(root.path()).await;
-            let kept = add(state.work(), n.clone(), |s| (s == 41).then_some(9001))
-                .await
-                .expect("kept");
-            assert_eq!(kept.shell_pid, Some(9001));
+        for format in BOARD_FORMATS {
+            let root = tempfile::tempdir().expect("tempdir");
+            let n = waiting(Some(41));
+            {
+                let (state, _storage) = hylla::test_state_in(root.path(), format).await;
+                assert_eq!(state.work().format(), format);
+                let kept = add(state.work(), n.clone(), |s| (s == 41).then_some(9001))
+                    .await
+                    .expect("kept");
+                assert_eq!(kept.shell_pid, Some(9001));
+            }
+            let (state, _storage) = hylla::test_state_in(root.path(), format).await;
+            assert_eq!(state.work().format(), format, "the relaunch keeps it");
+            let listed = list(state.work()).await.expect("listed");
+            assert_eq!(listed.len(), 1);
+            let got = &listed[0];
+            assert_eq!(got.id, n.id.to_string());
+            assert_eq!((got.tab_id, got.leaf_id, got.session), (2, 5, Some(41)));
+            assert_eq!(got.shell_pid, Some(9001));
+            assert_eq!(got.origin.as_deref(), Some("page-1"));
+            assert!(!got.read);
         }
-        let (state, _storage) = hylla::test_state(root.path()).await;
-        let listed = list(state.work()).await.expect("listed");
-        assert_eq!(listed.len(), 1);
-        let got = &listed[0];
-        assert_eq!(got.id, n.id.to_string());
-        assert_eq!((got.tab_id, got.leaf_id, got.session), (2, 5, Some(41)));
-        assert_eq!(got.shell_pid, Some(9001));
-        assert_eq!(got.origin.as_deref(), Some("page-1"));
-        assert!(!got.read);
     }
 
     /// No terminal named, no shell looked up.
     #[tokio::test]
     async fn a_notice_naming_no_terminal_keeps_no_shell() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let (state, _storage) = hylla::test_state(root.path()).await;
-        let kept = add(state.work(), waiting(None), |_| panic!("no lookup"))
-            .await
-            .expect("kept");
-        assert_eq!(kept.shell_pid, None);
+        for format in BOARD_FORMATS {
+            let root = tempfile::tempdir().expect("tempdir");
+            let (state, _storage) = hylla::test_state_in(root.path(), format).await;
+            let kept = add(state.work(), waiting(None), |_| panic!("no lookup"))
+                .await
+                .expect("kept");
+            assert_eq!(kept.shell_pid, None);
+        }
     }
 
     #[tokio::test]
     async fn read_and_clear_say_how_many_and_refuse_an_id_that_is_no_notices() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let (state, _storage) = hylla::test_state(root.path()).await;
-        let work = state.work();
-        let a = add(work, waiting(None), |_| None).await.expect("a");
-        let b = add(work, waiting(None), |_| None).await.expect("b");
-        let both = [a.id.clone(), b.id.clone()];
+        for format in BOARD_FORMATS {
+            let root = tempfile::tempdir().expect("tempdir");
+            let (state, _storage) = hylla::test_state_in(root.path(), format).await;
+            let work = state.work();
+            let a = add(work, waiting(None), |_| None).await.expect("a");
+            let b = add(work, waiting(None), |_| None).await.expect("b");
+            let both = [a.id.clone(), b.id.clone()];
 
-        assert_eq!(read(work, &both).await, Ok(2));
-        assert!(list(work).await.expect("list").iter().all(|n| n.read));
-        assert_eq!(clear(work, std::slice::from_ref(&a.id)).await, Ok(1));
-        assert_eq!(clear(work, &both).await, Ok(1));
-        assert!(list(work).await.expect("list").is_empty());
+            assert_eq!(read(work, &both).await, Ok(2));
+            assert!(list(work).await.expect("list").iter().all(|n| n.read));
+            assert_eq!(clear(work, std::slice::from_ref(&a.id)).await, Ok(1));
+            assert_eq!(clear(work, &both).await, Ok(1));
+            assert!(list(work).await.expect("list").is_empty());
 
-        let bad = clear(work, &["n12".to_owned()]).await;
-        assert_eq!(bad, Err("\"n12\" is not a notice's id".to_owned()));
+            let bad = clear(work, &["n12".to_owned()]).await;
+            assert_eq!(bad, Err("\"n12\" is not a notice's id".to_owned()));
+        }
     }
 
     /// A notice that could not open anything is refused in words, and nothing
     /// is kept.
     #[tokio::test]
     async fn a_notice_that_opens_nothing_is_refused() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let (state, _storage) = hylla::test_state(root.path()).await;
-        let question = BellAdd {
-            kind: BellKind::Question,
-            ..waiting(None)
-        };
-        let err = add(state.work(), question, |_| None)
-            .await
-            .expect_err("refused");
-        assert!(err.contains("names no board question"), "{err}");
-        assert!(list(state.work()).await.expect("list").is_empty());
+        for format in BOARD_FORMATS {
+            let root = tempfile::tempdir().expect("tempdir");
+            let (state, _storage) = hylla::test_state_in(root.path(), format).await;
+            let question = BellAdd {
+                kind: BellKind::Question,
+                ..waiting(None)
+            };
+            let err = add(state.work(), question, |_| None)
+                .await
+                .expect_err("refused");
+            assert!(err.contains("names no board question"), "{err}");
+            assert!(list(state.work()).await.expect("list").is_empty());
+        }
     }
 
     /// Each write that changed the list tells the windows; one that changed
@@ -348,28 +359,30 @@ mod tests {
         use std::sync::Arc;
         use tauri::Listener;
 
-        let root = tempfile::tempdir().expect("tempdir");
-        let app = tauri::test::mock_app();
-        let (state, _storage) = hylla::test_state(root.path()).await;
-        let heard = Arc::new(AtomicUsize::new(0));
-        let count = heard.clone();
-        app.listen_any(BELL_CHANGED_EVENT, move |_| {
-            count.fetch_add(1, Ordering::SeqCst);
-        });
-        let app = app.handle().clone();
-        let work = state.work();
-        let told = || heard.load(Ordering::SeqCst);
+        for format in BOARD_FORMATS {
+            let root = tempfile::tempdir().expect("tempdir");
+            let app = tauri::test::mock_app();
+            let (state, _storage) = hylla::test_state_in(root.path(), format).await;
+            let heard = Arc::new(AtomicUsize::new(0));
+            let count = heard.clone();
+            app.listen_any(BELL_CHANGED_EVENT, move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+            });
+            let app = app.handle().clone();
+            let work = state.work();
+            let told = || heard.load(Ordering::SeqCst);
 
-        let kept = add_told(&app, work, waiting(None)).await.expect("kept");
-        assert_eq!(told(), 1, "a notice kept");
-        let ids = [kept.id];
-        assert_eq!(read_told(&app, work, &ids).await, Ok(1));
-        assert_eq!(told(), 2, "a notice read");
-        assert_eq!(read_told(&app, work, &ids).await, Ok(0));
-        assert_eq!(told(), 2, "nothing left to read");
-        assert_eq!(clear_told(&app, work, &ids).await, Ok(1));
-        assert_eq!(told(), 3, "a notice cleared");
-        assert_eq!(clear_told(&app, work, &ids).await, Ok(0));
-        assert_eq!(told(), 3, "nothing left to clear");
+            let kept = add_told(&app, work, waiting(None)).await.expect("kept");
+            assert_eq!(told(), 1, "{format:?}: a notice kept");
+            let ids = [kept.id];
+            assert_eq!(read_told(&app, work, &ids).await, Ok(1));
+            assert_eq!(told(), 2, "{format:?}: a notice read");
+            assert_eq!(read_told(&app, work, &ids).await, Ok(0));
+            assert_eq!(told(), 2, "{format:?}: nothing left to read");
+            assert_eq!(clear_told(&app, work, &ids).await, Ok(1));
+            assert_eq!(told(), 3, "{format:?}: a notice cleared");
+            assert_eq!(clear_told(&app, work, &ids).await, Ok(0));
+            assert_eq!(told(), 3, "{format:?}: nothing left to clear");
+        }
     }
 }

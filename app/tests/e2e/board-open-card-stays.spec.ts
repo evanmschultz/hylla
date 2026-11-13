@@ -1,3 +1,4 @@
+import { BACKEND_URL } from "./backend";
 import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { expect, type Locator, type Page, test } from "./protocol-capture";
@@ -77,6 +78,21 @@ function readCard(key: string): {
   return workWrite("hylla_card_get", { card_id: key }) as ReturnType<
     typeof readCard
   >;
+}
+
+/**
+ * The text kept for `box` in this context's recovery store on the devserver,
+ * or null when it keeps no such record.
+ */
+async function keptText(session: string, box: string): Promise<unknown> {
+  const response = await fetch(
+    `${BACKEND_URL}/recovery?session=${encodeURIComponent(session)}`,
+  );
+  expect(response.status).toBe(200);
+  const loaded = (await response.json()) as {
+    records: { key: string; body: Record<string, unknown> }[];
+  };
+  return loaded.records.find((r) => r.key === box)?.body.text ?? null;
 }
 
 function deleteCard(card: Minted): void {
@@ -265,6 +281,7 @@ test.describe("an open card stays open (live devserver)", () => {
   for (const how of ["archived", "deleted"] as const) {
     test(`a card ${how} by someone else stays open, says so, and keeps the typed text`, async ({
       page,
+      recoverySession,
     }, testInfo) => {
       const card = mint(testInfo.project.name, how);
       const saved = page.waitForResponse(async (response) => {
@@ -394,13 +411,19 @@ test.describe("an open card stays open (live devserver)", () => {
         ),
       });
       if (how === "deleted") {
-        const key = `hylla:field-draft:board-answer:${encodeURIComponent(card.nodeId)}:${encodeURIComponent(card.questionId)}`;
+        // The reply box's record in the recovery store (`fieldPlace`).
+        const box = `answer/${encodeURIComponent(card.nodeId)}/${encodeURIComponent(card.questionId)}`;
+        const loaded = page.waitForResponse(
+          (response) => new URL(response.url()).pathname === "/recovery",
+        );
         await page.reload();
+        await loaded;
+        await expect(page.locator("[data-board-card-id]").first()).toBeVisible({
+          timeout: 30_000,
+        });
         // A deleted card cannot be reopened from the board. Its local words
         // must survive reload even though the board no longer holds a draft.
-        expect(
-          await page.evaluate((key) => localStorage.getItem(key), key),
-        ).toBe(TYPED);
+        expect(await keptText(recoverySession, box)).toBe(TYPED);
       }
     });
   }
