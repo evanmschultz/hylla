@@ -691,7 +691,7 @@ export function MobileApp(): React.ReactElement {
           {LEFT_KINDS.some((what) => left[what] !== undefined) ? (
             <div
               data-testid="left-over-paired"
-              className="fixed inset-x-0 top-0 z-50 flex flex-col gap-2 p-3 pt-[calc(env(safe-area-inset-top)+0.75rem)]"
+              className="fixed inset-x-0 top-0 z-50 flex flex-col gap-2 p-3 pt-[calc(var(--safe-top)+0.75rem)]"
             >
               {notice}
             </div>
