@@ -1119,7 +1119,7 @@ impl SqliteStorage {
             .with_read(move |conn| {
                 let mut statement = conn.prepare(&sql)?;
                 let mut orders = Vec::new();
-                for column in columns {
+                for column in &columns {
                     push_card_orders(&mut statement, &params, column, &mut orders)?;
                 }
                 // The statement's count holds every run of it since it was prepared.
@@ -1141,8 +1141,11 @@ impl SqliteStorage {
     /// Whether the card has a version outside the working band, without which it is not
     /// on the board yet, is decided from the open row; only a row in the working band,
     /// which only a working pin sees, seeks its earlier versions for one. Its thread's
-    /// `on` edges are walked once, each with its answers. A step edge is sought only
-    /// for a card whose raw row holds no column, because only then can a step place it.
+    /// `on` edges are walked once. Each item's row is sought from its latest version
+    /// down and the seek stops at the first one the pin sees, so it reads no row past
+    /// it, and only a question seeks answers: an answer edge admits no other item. A
+    /// step edge is sought only for a card whose raw row holds no column, because only
+    /// then can a step place it.
     ///
     /// `metadata`: the compact card rows exist to read from. `indexed`: the board read
     /// indexes exist, so the card rows and every thread seek name their index.
@@ -1217,7 +1220,7 @@ impl SqliteStorage {
         let sql = format!(
             "WITH window_of AS NOT MATERIALIZED (SELECT node_id
                  FROM nodes {windows_by} WHERE kind='work.card' AND {nodes} AND {WORK_LIVE_END} > ?),
-             n AS NOT MATERIALIZED (SELECT node_id, version_start FROM nodes WHERE {nodes}),
+             n AS NOT MATERIALIZED (SELECT node_id, version_start, kind FROM nodes WHERE {nodes}),
              e AS NOT MATERIALIZED (SELECT from_id, to_id
                  FROM edges INDEXED BY {on_index} WHERE relation_kind = 'on' AND {edges} AND {WORK_LIVE_END} > ?),
              answer_edge AS NOT MATERIALIZED (SELECT from_id, to_id
@@ -1233,12 +1236,15 @@ impl SqliteStorage {
                          WHERE first.scope_kind = ? AND first.artifact_id = ? AND first.branch = ?
                          AND first.node_id = nodes.node_id AND first.version_start <= ?
                          AND (first.version_start < ? OR first.version_start % ? = 0)) END,
-                 (SELECT MAX(MAX(CASE WHEN item.node_id IS NULL THEN {MISSING_THREAD_ENDPOINT} ELSE item.version_start END,
-                         COALESCE((SELECT MAX(CASE WHEN reply.node_id IS NULL THEN {MISSING_THREAD_ENDPOINT} ELSE reply.version_start END)
-                             FROM answer_edge answer LEFT JOIN n reply ON reply.node_id = answer.from_id
-                             WHERE answer.to_id = on_edge.from_id), 0)))
-                     FROM e on_edge LEFT JOIN n item ON item.node_id = on_edge.from_id
-                     WHERE on_edge.to_id = nodes.node_id),
+                 (SELECT MAX(COALESCE((SELECT CASE WHEN item.kind = 'work.question'
+                             THEN MAX(item.version_start, COALESCE((SELECT MAX(COALESCE((SELECT reply.version_start
+                                     FROM n reply WHERE reply.node_id = answer.from_id
+                                     ORDER BY reply.version_start DESC LIMIT 1), {MISSING_THREAD_ENDPOINT}))
+                                 FROM answer_edge answer WHERE answer.to_id = item.node_id), 0))
+                             ELSE item.version_start END
+                         FROM n item WHERE item.node_id = on_edge.from_id
+                         ORDER BY item.version_start DESC LIMIT 1), {MISSING_THREAD_ENDPOINT}))
+                     FROM e on_edge WHERE on_edge.to_id = nodes.node_id),
                  (SELECT count(*) FROM window_of WHERE window_of.node_id = nodes.node_id)
              FROM nodes {driven_by}
              WHERE kind='work.card' AND {nodes} AND {WORK_LIVE_END} > ? AND {WORK_CARD_PLACE} = ?",
@@ -2840,13 +2846,13 @@ fn push_card_facts(
 fn push_card_orders(
     statement: &mut rusqlite::Statement<'_>,
     params: &[Value],
-    column: String,
+    column: &str,
     orders: &mut Vec<hylla_storage::WorkCardOrder>,
 ) -> Result<(), SqliteError> {
     let bound = params
         .iter()
         .cloned()
-        .chain(std::iter::once(Value::Text(column.clone())));
+        .chain(std::iter::once(Value::Text(column.to_owned())));
     let mut rows = statement.query(rusqlite::params_from_iter(bound))?;
     while let Some(row) = rows.next()? {
         // No committed version through the pin: not on the board yet.
@@ -2854,7 +2860,7 @@ fn push_card_orders(
             continue;
         }
         let id = parse_node_id(&row.get::<_, String>(0)?)?;
-        match card_order_from(row, &id, &column) {
+        match card_order_from(row, &id, column) {
             Ok(Some(order)) => orders.push(order),
             Ok(None) => {}
             Err(SqliteError::CorruptRow(reason)) => {
@@ -5861,7 +5867,9 @@ mod tests {
     /// A column's order read costs the same steps whatever the board holds outside the
     /// column, whatever receipts hang on its cards and comments, and whatever closed
     /// history its cards and edges hold. Without stats every plan is fixed by its hints,
-    /// so the steps are equal; stats alone move a statement, as in
+    /// so the steps are equal. That holds only while no seek reads a row past the one it
+    /// wants: a walk that checks the next row of an index would pay one step more when
+    /// a receipt sorts after the board's last item. Stats alone move a statement, as in
     /// `a_column_reads_cost_does_not_grow_with_history`.
     #[tokio::test]
     async fn a_column_orders_read_costs_its_column_alone() {

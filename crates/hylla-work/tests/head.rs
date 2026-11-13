@@ -33,13 +33,15 @@ async fn every_card(
 }
 
 /// The order those facts make with the board's order rows. Each column's order
-/// is held equal to the one its order read makes, which reads no full facts.
+/// is held equal to the one its order read makes, which reads no full facts. Both
+/// orders share one read of the order rows, so the check maps no payload of its own.
 async fn whole_order(
     work: &WorkGraph,
     at: hylla_model::Snapshot,
 ) -> Result<hylla_work::BoardOrder, WorkError> {
     let facts = every_card(work, at).await?;
-    let order = work.board_order_from_facts_at(&facts, at).await?;
+    let head = work.board_orders_head_at(at).await?;
+    let order = head.board_order_from_facts(&facts)?;
     let columns: Vec<String> = facts
         .iter()
         .filter(|fact| !fact.archived)
@@ -59,10 +61,7 @@ async fn whole_order(
             .collect::<Vec<_>>(),
         "the order read of {columns:?} and the facts of its cards"
     );
-    let narrow = work
-        .board_orders_head_at(at)
-        .await?
-        .board_order_from_orders(&orders)?;
+    let narrow = head.board_order_from_orders(&orders)?;
     assert_eq!(
         narrow.columns, order.columns,
         "the order from the order read and from the facts"

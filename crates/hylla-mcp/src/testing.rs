@@ -300,8 +300,9 @@ pub(crate) struct Faulty {
     /// A second writer's call, run once when `high_water` next returns: a write
     /// landing above the pin the caller just took, before it reads anything at it.
     pub(crate) after_high_water: OneShot,
-    /// A second writer's call, run once when a card facts read next returns: a
-    /// write landing after the caller took its pin and read its facts.
+    /// A second writer's call, run once when a card facts read or a column's order
+    /// read next returns: a write landing after the caller took its pin and read
+    /// its facts.
     pub(crate) after_card_facts: OneShot,
     /// Reads that take the whole work graph or every card's body. Their cost
     /// grows with the whole board whatever the caller asked for.
@@ -715,7 +716,10 @@ impl Storage for Faulty {
         columns: &[String],
         at: Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardOrder>, StorageError> {
-        self.inner.work_card_orders_in(scope, columns, at).await
+        // A column's order read is the facts read a move takes of its column.
+        let orders = self.inner.work_card_orders_in(scope, columns, at).await;
+        run_one_shot(&self.after_card_facts).await;
+        orders
     }
 
     async fn work_card_places(
