@@ -41,7 +41,7 @@ async function signOut(): Promise<void> {
 function isCopyWrite(cmd: string, args: unknown): boolean {
   return (
     cmd === "plugin:store|set" &&
-    (args as { key?: unknown } | undefined)?.key === "board.with_parents"
+    (args as { key?: unknown } | undefined)?.key === "board.with_adds"
   );
 }
 

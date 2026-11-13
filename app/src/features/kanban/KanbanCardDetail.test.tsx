@@ -3519,6 +3519,189 @@ describe("a growing dock keeps the thread's reading place", () => {
       });
     }
   }
+
+  it("never scrolls the question's top above the thread's top when the thread nearly folds", () => {
+    let height = 101;
+    let dockHeight = 167;
+    const scrollHeight = 603;
+    const headingOffset = 89;
+    let body: HTMLElement | null = null;
+    const callbacks: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          callbacks.push(() => callback([], this as unknown as ResizeObserver));
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const rect = (top: number, size: number) => ({
+      top,
+      bottom: top + size,
+      height: size,
+      left: 0,
+      right: 268,
+      width: 268,
+      x: 0,
+      y: top,
+      toJSON() {},
+    });
+    const bounds = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.dataset.testid === "kanban-card-body") return rect(45, height);
+        if (this.hasAttribute("data-card-dock"))
+          return rect(45 + height, dockHeight);
+        if (this.matches("[data-question-id] h3"))
+          return rect(45 + headingOffset - (body?.scrollTop ?? 0), 40);
+        return rect(0, 0);
+      });
+    const client = vi
+      .spyOn(HTMLElement.prototype, "clientHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.dataset.testid === "kanban-card-body" ? height : 0;
+      });
+    const scroll = vi
+      .spyOn(HTMLElement.prototype, "scrollHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.dataset.testid === "kanban-card-body" ? scrollHeight : 0;
+      });
+    try {
+      renderPanel(vi.fn(), boardCard());
+      body = screen.getByTestId("kanban-card-body");
+      let scrollTop = 0;
+      Object.defineProperty(body, "scrollTop", {
+        configurable: true,
+        get: () => scrollTop,
+        set: (top: number) => {
+          scrollTop = Math.max(0, Math.min(top, scrollHeight - height));
+        },
+      });
+      body.scrollTop = 76;
+      fireEvent.scroll(body);
+      // The reply box folds to its line for a frame: the thread nearly closes.
+      height = 9;
+      dockHeight = 259;
+      act(() => {
+        for (const callback of callbacks) callback();
+      });
+      expect(body.scrollTop).toBe(89);
+      // The thread opens again with the question's top still at its top.
+      height = 85;
+      dockHeight = 183;
+      act(() => {
+        for (const callback of callbacks) callback();
+      });
+      expect(body.scrollTop).toBe(89);
+      const heading = body.querySelector("[data-question-id] h3");
+      if (heading === null) throw new Error("no question heading");
+      expect(heading.getBoundingClientRect().top).toBe(
+        body.getBoundingClientRect().top,
+      );
+    } finally {
+      bounds.mockRestore();
+      client.mockRestore();
+      scroll.mockRestore();
+    }
+  });
+
+  it("keeps the question in view when a row above it shows for a moment and goes", () => {
+    let height = 101;
+    let dockHeight = 167;
+    let scrollHeight = 603;
+    let headingOffset = 89;
+    let body: HTMLElement | null = null;
+    const callbacks: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          callbacks.push(() => callback([], this as unknown as ResizeObserver));
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const rect = (top: number, size: number) => ({
+      top,
+      bottom: top + size,
+      height: size,
+      left: 0,
+      right: 268,
+      width: 268,
+      x: 0,
+      y: top,
+      toJSON() {},
+    });
+    const bounds = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.dataset.testid === "kanban-card-body") return rect(45, height);
+        if (this.hasAttribute("data-card-dock"))
+          return rect(45 + height, dockHeight);
+        if (this.matches("[data-question-id] h3"))
+          return rect(45 + headingOffset - (body?.scrollTop ?? 0), 40);
+        return rect(0, 0);
+      });
+    const client = vi
+      .spyOn(HTMLElement.prototype, "clientHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.dataset.testid === "kanban-card-body" ? height : 0;
+      });
+    const scroll = vi
+      .spyOn(HTMLElement.prototype, "scrollHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.dataset.testid === "kanban-card-body" ? scrollHeight : 0;
+      });
+    const deliver = () =>
+      act(() => {
+        for (const callback of callbacks) callback();
+      });
+    try {
+      renderPanel(vi.fn(), boardCard());
+      body = screen.getByTestId("kanban-card-body");
+      let scrollTop = 0;
+      Object.defineProperty(body, "scrollTop", {
+        configurable: true,
+        get: () => scrollTop,
+        set: (top: number) => {
+          scrollTop = Math.max(0, Math.min(top, scrollHeight - height));
+        },
+      });
+      body.scrollTop = 76;
+      fireEvent.scroll(body);
+      // The reply's list closes. Until focus is back in the box, the card's
+      // author row shows above the question and the "To" row takes the
+      // thread's room.
+      headingOffset = 133;
+      scrollHeight = 647;
+      height = 53;
+      dockHeight = 215;
+      deliver();
+      expect(body.scrollTop).toBe(120);
+      // The keeper's own scroll is heard.
+      fireEvent.scroll(body);
+      // Focus is back in the box: both rows go, and the question moves up.
+      headingOffset = 89;
+      scrollHeight = 603;
+      height = 85;
+      dockHeight = 183;
+      deliver();
+      const heading = body.querySelector("[data-question-id] h3");
+      if (heading === null) throw new Error("no question heading");
+      const shown = body.getBoundingClientRect();
+      const question = heading.getBoundingClientRect();
+      expect(body.scrollTop).toBe(89);
+      expect(question.top).toBeGreaterThanOrEqual(shown.top);
+      expect(question.bottom).toBeLessThanOrEqual(shown.bottom);
+    } finally {
+      bounds.mockRestore();
+      client.mockRestore();
+      scroll.mockRestore();
+    }
+  });
 });
 
 describe("a comment arriving while the card is open", () => {

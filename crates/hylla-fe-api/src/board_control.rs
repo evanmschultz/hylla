@@ -4,7 +4,7 @@
 //!
 //! Every card change goes through [`hylla_work::Board`], the same as the MCP
 //! tools and the command line, so it writes the same line in the card's
-//! thread. Each is checked against the version the person was shown, so no
+//! history. Each is checked against the version the person was shown, so no
 //! change lands on a card they did not see.
 
 use hylla_settings::{BoardTags, SettingsDb, SettingsError};
@@ -165,7 +165,7 @@ pub async fn kanban_card_style(
 
 /// Puts the card the request names under the card `parent_id`, or takes it
 /// out from under its parent when `parent_id` is absent (DL-665 item 3). Only
-/// the parent link changes, and the card's thread records it.
+/// the parent link changes, and the card's history records it.
 ///
 /// # Errors
 /// [`CardChangeError::ParentRefused`] for a card under itself, a loop, or a

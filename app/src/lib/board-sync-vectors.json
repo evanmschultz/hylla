@@ -140,7 +140,8 @@
         "created_seq": 8,
         "topped_seq": 8,
         "updated_seq": 10,
-        "comments": [
+        "comments": [],
+        "history": [
           {
             "id": "hylla.work@main/comment/uuid-1",
             "kind": "board_change",
@@ -399,24 +400,7 @@
         "created_seq": 8,
         "topped_seq": 8,
         "updated_seq": 10,
-        "comments": [
-          {
-            "id": "hylla.work@main/comment/uuid-1",
-            "kind": "board_change",
-            "label": null,
-            "notify": false,
-            "change": {
-              "action": "reparented",
-              "to": "hylla.work@main/card/v-first"
-            },
-            "author": "evan",
-            "body": "",
-            "attachments": [],
-            "to": [],
-            "sent_at": "time-2",
-            "receipts": []
-          }
-        ],
+        "comments": [],
         "questions": [],
         "outcomes": [],
         "writers": [

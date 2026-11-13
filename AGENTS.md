@@ -43,6 +43,10 @@ loaded at the end, holds each rule in full.
   types `[[` for the same thing. Links are what a reader clicks and what builds the board's graph.
 - A new card has no parent unless it is truly a part of one piece of work. The board shows
   top-level cards only.
+- An orchestrator session or a verifier asks the developer directly, on its own question card. No
+  session relays another's question or answer. Sessions settle their own work with each other on
+  the piece's card. Go to orch for load, heavy slots, the gate, landing, the order of the queue,
+  and when two sessions' work must be untangled.
 - Search the board before you ask or create. Each question explains itself in full: what the
   thing is, where it stands, what each answer does, and your recommendation. One decision per
   ask; several asks go on one `Q:` card in one batch.

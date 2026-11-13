@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use futures::TryStreamExt;
-use hylla_model::{ArtifactRef, EdgeQuery, Node, NodeId, NodeQuery, Scope, Snapshot};
+use hylla_model::{ArtifactRef, Edge, EdgeQuery, Node, NodeId, NodeQuery, Scope, Snapshot};
 use hylla_settings::SettingsDb;
 use hylla_storage::StorageError;
 use hylla_work::{
@@ -15,9 +15,9 @@ use hylla_work::{
 use hylla_work::BoardOrder;
 
 use super::{
-    BoardEntry, CardThread, KanbanBoardError, WORK_ARTIFACT_ID, WORK_BRANCH, attachment_read_back,
-    board_looks, card_writers, corrupt, default_recipients, entry_kind, kanban_links, step_of_card,
-    unescape, write_number,
+    BoardEntry, CardThread, CommentShape, KanbanBoardError, WORK_ARTIFACT_ID, WORK_BRANCH,
+    attachment_read_back, board_looks, corrupt, default_recipients, entry_kind, kanban_links,
+    step_of_card, unescape, write_number,
 };
 use crate::dto::{
     KanbanAttachment, KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry, KanbanFreeCard,
@@ -140,6 +140,7 @@ async fn card_thread(
 ) -> Result<(CardThread, Option<Snapshot>, Option<Snapshot>), KanbanBoardError> {
     let mut thread = CardThread {
         comments: Vec::new(),
+        history: Vec::new(),
         questions: Vec::new(),
         outcomes: Vec::new(),
         escalated: None,
@@ -155,8 +156,8 @@ async fn card_thread(
         let node = read.node;
         match node.kind {
             WorkNodeKind::Comment => {
-                thread.comment(&node, read.window.version_start);
-                thread.comments.push(entry(work, node).await?);
+                let shape = CommentShape::of(&node);
+                thread.comment(shape, read.window.version_start, entry(work, node).await?);
             }
             WorkNodeKind::Outcome => thread.outcomes.push(entry(work, node).await?),
             WorkNodeKind::Question => {
@@ -268,7 +269,7 @@ async fn incoming(
     to: &NodeId,
     kind: WorkEdgeKind,
 ) -> Result<Vec<NodeId>, KanbanBoardError> {
-    let mut from: Vec<NodeId> = work
+    let edges: Vec<Edge> = work
         .storage()
         .edges(EdgeQuery {
             scope: Some(scope.clone()),
@@ -276,11 +277,11 @@ async fn incoming(
             ..EdgeQuery::default()
         })
         .try_filter(|e| std::future::ready(e.relation_kind.as_deref() == Some(kind.as_str())))
-        .map_ok(|e| e.from)
         .try_collect()
         .await?;
-    from.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-    Ok(from)
+    // The batched read's order, earliest written first, so a card's thread and
+    // its history read in the same order on both.
+    Ok(hylla_work::added_order(edges.iter()))
 }
 
 async fn board_entry(
@@ -368,12 +369,7 @@ async fn read_board_entry(
                 archived,
                 attachments: attachments(work, &id).await?,
                 receipts: receipts(work, &id).await?,
-                writers: card_writers(
-                    &author,
-                    &thread.comments,
-                    &thread.questions,
-                    &thread.outcomes,
-                ),
+                writers: thread.writers(&author),
                 to: card.to.clone(),
                 sent_at: origin.node.sent_at.clone(),
                 id: id.as_str().to_owned(),
@@ -387,6 +383,7 @@ async fn read_board_entry(
                 topped_seq: thread.topped(created_at),
                 updated_seq,
                 comments: thread.comments,
+                history: thread.history,
                 questions: thread.questions,
                 outcomes: thread.outcomes,
             };
@@ -419,12 +416,7 @@ async fn read_board_entry(
     Ok(Some(BoardEntry::Run(KanbanCard {
         touched_seq,
         thread_held: true,
-        writers: card_writers(
-            &author,
-            &thread.comments,
-            &thread.questions,
-            &thread.outcomes,
-        ),
+        writers: thread.writers(&author),
         attachments: attachments(work, &id).await?,
         position: order.position(&column, &id),
         id: id.as_str().to_owned(),
@@ -436,6 +428,7 @@ async fn read_board_entry(
         topped_seq: thread.topped(created_at),
         updated_seq,
         comments: thread.comments,
+        history: thread.history,
         questions: thread.questions,
         outcomes: thread.outcomes,
     })))

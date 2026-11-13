@@ -2199,6 +2199,42 @@ async fn cards_queued_in_one_column_under_a_brief_lock_all_land_within_the_polic
     assert_eq!(order.len(), QUEUED_CARDS, "{order:?}");
 }
 
+/// An agent that adds the person to a card writes the person's one name,
+/// [`hylla_work::DEVELOPER`], in the line's change: the app tells "a card was
+/// sent to me" by that name and no other.
+#[tokio::test]
+async fn an_agent_adding_the_person_names_them_developer_in_the_change() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let c = card(&s, "sent", "backlog").await;
+    assert!(c.to.is_empty(), "control: the card goes to no one yet");
+
+    let added = board
+        .set_recipients(
+            &now(&s, &c).await,
+            &agent(),
+            vec![hylla_work::DEVELOPER.to_owned()],
+        )
+        .await
+        .expect("added");
+    assert_eq!(added.to, ["developer"]);
+    let said = lines(&s, &c).await;
+    assert_eq!(said.len(), 1, "one line");
+    assert_eq!(said[0].author.as_str(), "orchestrator");
+    assert_eq!(
+        said[0].change,
+        Some(BoardChange::Recipients {
+            added: vec!["developer".to_owned()],
+            removed: Vec::new(),
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(&said[0].change).expect("json"),
+        serde_json::json!({ "action": "recipients", "added": ["developer"] }),
+        "as the app reads it"
+    );
+}
+
 /// A card's own recipients change after it is made (DL-681 item 6), each
 /// add and remove with a thread line naming who did it (DL-688 item 3). The
 /// line never goes to whom it adds or removes: the card itself is an added
