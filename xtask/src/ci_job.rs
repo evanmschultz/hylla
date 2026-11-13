@@ -477,7 +477,9 @@ fn frontend_unit_shard_refused(_: &Path) -> Result<()> {
     }
 }
 
-/// The frontend unit job's steps for `shard`; `None` runs every suite whole.
+/// The frontend unit job's steps for `shard`; `None` runs every suite whole. With `mapped`, each
+/// project runs what the gate map decided for it: nothing, `vitest related` over the changed
+/// files (on the first shard alone, as an unsplit project), or the whole suite.
 ///
 /// `vitest run`, never watch mode: watch waits for input and a CI step would hang. Run from each
 /// project dir so vitest finds that project's config. `--allowOnly=false` because vitest's default
@@ -486,16 +488,28 @@ fn frontend_unit_shard_refused(_: &Path) -> Result<()> {
 /// verdict. vitest refuses a shard count above the file count, so a shard can never run nothing.
 /// The gate's checkout takes every core; any other keeps the config's cap
 /// ([`gate_checkout::vitest_workers_env`]).
-fn frontend_unit_steps(root: &Path, shard: Option<(u32, u32)>) -> Vec<Step> {
+fn frontend_unit_steps(
+    root: &Path,
+    shard: Option<(u32, u32)>,
+    mapped: Option<&Mapped>,
+) -> Vec<Step> {
     let first = shard.is_none_or(|(i, _)| i == 1);
     let vitest = VITEST_PROJECTS.iter().filter_map(|p| {
         let split = *p == FRONTEND_UNIT_SPLIT_PROJECT;
-        let mut args = vec!["run".to_owned(), "--allowOnly=false".to_owned()];
-        match shard {
-            Some((i, n)) if split => args.push(format!("--shard={i}/{n}")),
-            Some(_) if !first => return None,
-            _ => {}
-        }
+        let args = match mapped.and_then(|m| m.vitest(p)) {
+            Some(gate_map::Vitest::None) => return None,
+            Some(gate_map::Vitest::Related(_)) if !first => return None,
+            Some(gate_map::Vitest::Related(files)) => gate_map::vitest_related_args(root, files),
+            Some(gate_map::Vitest::Full) | None => {
+                let mut args = vec!["run".to_owned(), "--allowOnly=false".to_owned()];
+                match shard {
+                    Some((i, n)) if split => args.push(format!("--shard={i}/{n}")),
+                    Some(_) if !first => return None,
+                    _ => {}
+                }
+                args
+            }
+        };
         let dir = root.join(p);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let mut step = cmd(root, dir.join("node_modules/.bin/vitest"), &args);
@@ -1048,10 +1062,27 @@ pub(crate) fn frontend_static_commands() -> serde_json::Value {
     serde_json::json!(commands)
 }
 
-/// What the gate map narrows a merge run to: the test job's packages and the e2e job's specs.
+/// What the gate map narrows a merge run to: the test job's packages, the e2e job's specs and
+/// each vitest project's share of the frontend unit job.
 struct Mapped<'a> {
     packages: &'a str,
     e2e: &'a gate_map::E2eSpecs,
+    app: &'a gate_map::Vitest,
+    mobile: &'a gate_map::Vitest,
+}
+
+impl Mapped<'_> {
+    /// What the map decided for vitest project `project`; `None` for a project it does not
+    /// decide, which runs whole.
+    fn vitest(&self, project: &str) -> Option<&gate_map::Vitest> {
+        [
+            (gate_map::Project::App, self.app),
+            (gate_map::Project::Mobile, self.mobile),
+        ]
+        .into_iter()
+        .find(|(p, _)| p.dir() == project)
+        .map(|(_, v)| v)
+    }
 }
 
 /// The selection `ci-job changed` runs `plan` with.
@@ -1059,6 +1090,8 @@ fn mapped<'a>(packages: &'a str, plan: &'a gate_map::Plan) -> Mapped<'a> {
     Mapped {
         packages,
         e2e: &plan.e2e,
+        app: &plan.app,
+        mobile: &plan.mobile,
     }
 }
 
@@ -1149,7 +1182,7 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
             FRONTEND_UNIT_SHARD_ENV,
             std::env::var(FRONTEND_UNIT_SHARD_ENV).ok().as_deref(),
         ) {
-            Ok(shard) => frontend_unit_steps(root, shard),
+            Ok(shard) => frontend_unit_steps(root, shard, mapped),
             Err(_) => vec![task("frontend unit shard", frontend_unit_shard_refused)],
         },
         // `--all-vulns` so nothing is filtered as unimportant: any finding, a MAL- malicious-package
@@ -3928,7 +3961,7 @@ pub(crate) mod tests {
             let checkout = gate_checkout::tests::checkout(gate);
             for shard in [None, Some((1, 2)), Some((2, 2))] {
                 let mut runs = 0;
-                for s in frontend_unit_steps(checkout.path(), shard) {
+                for s in frontend_unit_steps(checkout.path(), shard, None) {
                     let Action::Cmd {
                         program, args, env, ..
                     } = &s.action
@@ -5092,12 +5125,129 @@ pub(crate) mod tests {
         assert!(s.iter().all(|x| x.independent));
     }
 
+    /// The frontend unit steps `ci-job changed` runs for `plan`.
+    fn changed_unit_steps(plan: &gate_map::Plan) -> Vec<Step> {
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        let packages = gate_map::test_packages(&pkgs, plan);
+        steps_with_packages(
+            job(FRONTEND_UNIT).unwrap(),
+            &root(),
+            Some(&mapped(&packages, plan)),
+        )
+    }
+
+    /// Each vitest run among `steps`: its project dir and its arguments.
+    fn vitest_runs(steps: &[Step]) -> Vec<(PathBuf, Vec<String>)> {
+        steps
+            .iter()
+            .filter_map(|s| match &s.action {
+                Action::Cmd {
+                    program, args, cwd, ..
+                } if program.ends_with("node_modules/.bin/vitest") => {
+                    Some((cwd.clone(), args.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A Rust change's plan, with its vitest decisions set to `app` and `mobile`.
+    fn plan_with_vitest(app: gate_map::Vitest, mobile: gate_map::Vitest) -> gate_map::Plan {
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        let mut plan = gate_map::plan(&pkgs, &["crates/hylla-bench/src/lib.rs".to_owned()]);
+        plan.app = app;
+        plan.mobile = mobile;
+        plan
+    }
+
+    /// `ci-job changed` runs a project the map leaves out not at all, and the other whole.
+    #[test]
+    fn changed_frontend_unit_skips_a_project_the_plan_does_not_run() {
+        let plan = plan_with_vitest(gate_map::Vitest::None, gate_map::Vitest::Full);
+        let runs = vitest_runs(&changed_unit_steps(&plan));
+        let whole = ["run", "--allowOnly=false"].map(str::to_owned).to_vec();
+        assert_eq!(runs, [(root().join("mobile"), whole)]);
+    }
+
+    /// `ci-job changed` runs a related plan as the gate recipe does: `vitest related` over exactly
+    /// the plan's files, absolute, with the checkout's worker environment.
+    #[test]
+    fn changed_frontend_unit_runs_the_plans_related_files_alone() {
+        let root = root();
+        let files: BTreeSet<String> = ["app/src/App.tsx", "app/src/main.tsx"]
+            .map(str::to_owned)
+            .into();
+        let plan = plan_with_vitest(gate_map::Vitest::Related(files), gate_map::Vitest::None);
+        let steps = changed_unit_steps(&plan);
+        let mut want: Vec<String> = "related --run --allowOnly=false --passWithNoTests"
+            .split(' ')
+            .map(str::to_owned)
+            .collect();
+        for f in ["app/src/App.tsx", "app/src/main.tsx"] {
+            want.push(root.join(f).to_string_lossy().into_owned());
+        }
+        assert_eq!(vitest_runs(&steps), [(root.join("app"), want)]);
+        let env: Vec<_> = gate_checkout::vitest_workers_env(&root)
+            .into_iter()
+            .collect();
+        for s in &steps {
+            if let Action::Cmd {
+                program, env: e, ..
+            } = &s.action
+                && program.ends_with("node_modules/.bin/vitest")
+            {
+                assert_eq!(e, &env, "{}", s.label);
+            }
+        }
+        assert!(steps.iter().all(|s| s.independent));
+    }
+
+    /// A plan that runs neither project leaves the job its project check and no vitest run, and
+    /// the map never selects the job for it: a prose-only change is such a plan.
+    #[test]
+    fn changed_frontend_unit_runs_no_vitest_when_the_plan_runs_neither_project() {
+        let plan = plan_with_vitest(gate_map::Vitest::None, gate_map::Vitest::None);
+        let labels: Vec<String> = changed_unit_steps(&plan)
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(labels, ["vitest projects"]);
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        let prose = gate_map::plan(&pkgs, &["docs/HANDOFF.md".to_owned()]);
+        assert_eq!(
+            (&prose.app, &prose.mobile),
+            (&gate_map::Vitest::None, &gate_map::Vitest::None)
+        );
+        let (run, _) = partition(&prose);
+        assert!(run.iter().all(|j| j.name != FRONTEND_UNIT));
+    }
+
+    /// The plain job runs both suites whole, and so does a changed plan that runs both whole.
+    #[test]
+    fn plain_frontend_unit_and_a_whole_plan_run_both_suites_whole() {
+        let root = root();
+        let whole = ["run", "--allowOnly=false"].map(str::to_owned).to_vec();
+        let both: Vec<(PathBuf, Vec<String>)> = VITEST_PROJECTS
+            .iter()
+            .map(|p| (root.join(p), whole.clone()))
+            .collect();
+        let plain = steps(job(FRONTEND_UNIT).unwrap(), &root);
+        assert_eq!(vitest_runs(&plain), both);
+        let full = plan_with_vitest(gate_map::Vitest::Full, gate_map::Vitest::Full);
+        let changed: Vec<String> = changed_unit_steps(&full)
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        let plain: Vec<String> = plain.into_iter().map(|s| s.label).collect();
+        assert_eq!(changed, plain);
+    }
+
     /// Across the shards, app's vitest runs once per shard with that shard's slice, and every
     /// other suite runs exactly once, on the first shard. Together they are the unsharded job.
     #[test]
     fn the_frontend_unit_shards_together_run_every_suite_once() {
         assert_eq!(FRONTEND_UNIT_SHARDS, 3);
-        let unsharded: Vec<String> = frontend_unit_steps(&root(), None)
+        let unsharded: Vec<String> = frontend_unit_steps(&root(), None, None)
             .into_iter()
             .map(|s| s.label)
             .collect();
@@ -5105,7 +5255,7 @@ pub(crate) mod tests {
         let n = FRONTEND_UNIT_SHARDS;
         let mut every: Vec<String> = Vec::new();
         for i in 1..=n {
-            let s = frontend_unit_steps(&root(), Some((i, n)));
+            let s = frontend_unit_steps(&root(), Some((i, n)), None);
             assert!(s.iter().all(|x| x.independent), "shard {i}");
             let l: Vec<String> = s.into_iter().map(|s| s.label).collect();
             assert_eq!(l[0], "vitest projects", "shard {i}: {l:?}");
