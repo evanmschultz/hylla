@@ -1517,7 +1517,7 @@ mod tests {
             .free_card
             .expect("card");
         let line = card
-            .comments
+            .history
             .iter()
             .find(|c| {
                 c.change

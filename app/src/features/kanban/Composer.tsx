@@ -1062,6 +1062,7 @@ function OutsideOnlyShuts({
   onOpenChange,
   onPressOutside,
   contentRef,
+  onCloseAutoFocus,
   children,
   ...content
 }: {
@@ -1072,9 +1073,13 @@ function OutsideOnlyShuts({
   contentRef: RefObject<HTMLDivElement | null>;
 } & Omit<ComponentProps<typeof DropdownMenuContent>, "ref">): ReactElement {
   const [open, setOpen] = useState(false);
+  // Open, or shut and still drawn until its close puts focus back: what gave
+  // way for the list stays away until then (`data-list-active`).
+  const [active, setActive] = useState(false);
   const list = useRef<HTMLDivElement | null>(null);
   const change = (next: boolean): void => {
     setOpen(next);
+    if (next) setActive(true);
     onOpenChange(next);
   };
   const latest = useRef({ change, onPressOutside });
@@ -1104,7 +1109,9 @@ function OutsideOnlyShuts({
   }, [open]);
   return (
     <DropdownMenu modal={false} open={open} onOpenChange={change}>
-      <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
+      <DropdownMenuTrigger asChild data-list-active={active ? "" : undefined}>
+        {trigger}
+      </DropdownMenuTrigger>
       <DropdownMenuContent
         ref={(el) => {
           // Cleared only where it still names this list, not another's.
@@ -1113,6 +1120,12 @@ function OutsideOnlyShuts({
           list.current = el;
         }}
         {...content}
+        // Called once the list is gone, as focus is put back: the close is
+        // done, with or without its animation.
+        onCloseAutoFocus={(e) => {
+          onCloseAutoFocus?.(e);
+          setActive(false);
+        }}
       >
         {children}
       </DropdownMenuContent>
@@ -1131,7 +1144,10 @@ function OutsideOnlyShuts({
 interface ToPicker {
   menu: (trigger: ReactElement, edge?: "start" | "end") => ReactElement;
   said: ReactNode;
-  /** The list is open: the box's area is measured again as it opens or shuts. */
+  /**
+   * The list is open, or shut with its close not yet done: the box's area is
+   * measured again as it opens and once focus is back, not in between.
+   */
   open: boolean;
 }
 
@@ -1215,8 +1231,8 @@ function useToPicker(
       fromBox.current =
         box.current !== null && document.activeElement === box.current;
       outside.current = "none";
+      setOpen(true);
     }
-    setOpen(next);
     setPickedAtOpen(next ? picked : []);
     if (!next) setRemoving(false);
   };
@@ -1271,6 +1287,7 @@ function useToPicker(
         // A finger's tap gives it back as it lifts, not now: iOS would
         // draw the box focused with no keyboard.
         if (back && how !== "touch") giveBack();
+        setOpen(false);
       }}
     >
       {removing ? (
@@ -2407,8 +2424,8 @@ export function Composer({
   // held leaves it and the box room, or the first frame puts the box out of
   // sight.
   const refusing = Boolean(refused);
-  // Measured again as writing starts or ends and as who it goes to's list
-  // opens or shuts: folded into the label line, the row is kept there only
+  // Measured again as writing starts or ends, as who it goes to's list
+  // opens, and once its close is done: folded into the label line, the row is kept there only
   // while one of them lasts, and its end resizes nothing, so no observer
   // hears it. Unmeasured, a fold made while typing would outlast the writing
   // in a window grown meanwhile.
@@ -2651,10 +2668,12 @@ export function Composer({
         // Folded into the label line, it stays folded while the box is
         // written in or its list is open: the thread gives the area its room
         // then, and unfolding into that room would take it back, folding the
-        // row again under the person's eyes.
+        // row again under the person's eyes. A list shut but still drawn, its
+        // close not yet done, counts as open: focus is in it or on the page.
         const listOpen =
-          form.querySelector('[aria-haspopup="menu"][aria-expanded="true"]') !==
-          null;
+          form.querySelector(
+            '[aria-haspopup="menu"][aria-expanded="true"], [aria-haspopup="menu"][data-list-active]',
+          ) !== null;
         const writing = form.contains(document.activeElement) || listOpen;
         // On a phone, with Send's row drawn, the row alone held left the label
         // line over it to scroll away as Send was brought into view, and it

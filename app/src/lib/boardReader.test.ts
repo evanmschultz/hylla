@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 
 import { type Answer, desktop } from "@/features/kanban/desktop.test-support";
+import { lostThread } from "@/features/kanban/KanbanCardDetail";
+import { openOn } from "@/features/kanban/seen";
 import type {
   KanbanBoardChanges,
   KanbanBoardSinceRequest,
+  KanbanEntry,
   KanbanFreeCard,
   KanbanQuestion,
 } from "@/lib/hylla";
@@ -733,6 +736,43 @@ describe("BoardReader", () => {
       "thread_stale",
       true,
     );
+    release();
+    w.stop();
+  });
+
+  it("lays a held card's history beside its thread, and keeps the one read before while its new read is on the way", async () => {
+    const b = backend();
+    const moved = {
+      id: `${ID("k")}/moved`,
+      kind: "board_change" as const,
+      change: { action: "moved", from: "todo", to: "doing" },
+      author: "orchestrator",
+      body: "Moved from todo to doing.",
+    };
+    b.nextAnswer("hylla_kanban_card", () => ({
+      card: null,
+      free_card: {
+        ...b.world.cards.get(ID("k")),
+        thread_held: true,
+        history: [moved],
+      },
+    }));
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const release = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().board?.free_cards[0].history).toEqual([moved]);
+    // The light list carries no history; the next whole read is held back,
+    // so the card is shown from the light list with the earlier read laid in.
+    b.nextAnswer("hylla_kanban_card", () => new Promise(() => {}));
+    b.write("k", "After a move");
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(w.last().board?.free_cards[0]).toMatchObject({
+      title: "After a move",
+      thread_stale: true,
+      history: [moved],
+    });
     release();
     w.stop();
   });
@@ -1768,6 +1808,233 @@ describe("BoardReader keeps closed threads", () => {
     expect(b.cardReads()).toBe(KEPT_THREADS_MAX + 1);
     await openAndClose(keys[0]);
     expect(b.cardReads()).toBe(KEPT_THREADS_MAX + 2);
+    w.stop();
+  });
+});
+
+/**
+ * A card's history is apart from its thread whatever the age of the copy
+ * saved on the device or of the desktop that sent it: only the thread counts.
+ */
+describe("BoardReader keeps a card's history apart", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    clearMocks();
+  });
+
+  const COMMENT = `${ID("k")}/c`;
+  const MOVE = `${ID("k")}/moved`;
+  const moveLine = (body: string): KanbanEntry => ({
+    id: MOVE,
+    kind: "board_change",
+    change: { action: "moved", from: "todo", to: "doing" },
+    author: "orchestrator",
+    body,
+  });
+  /** Card k as a desktop that keeps the history apart reads it whole. */
+  const wholeK = (b: ReturnType<typeof backend>) => ({
+    card: null,
+    free_card: {
+      ...b.wholeRead(ID("k")).free_card,
+      history: [moveLine("Moved from todo to doing.")],
+    },
+  });
+  const cardK = (s: BoardReadState) =>
+    s.board?.free_cards.find((c) => c.id === ID("k"));
+
+  it("a copy saved with a move among a card's comments shows the move in its history, counted nowhere, and the card opens", async () => {
+    const b = backend();
+    // Saved before the history was kept apart; the card has not changed
+    // since, so the desktop sends it again in none of its answers.
+    const saved: BoardCopy = applyChanges(null, {
+      ...b.answer({ since: 0 }),
+      free_cards: [
+        {
+          ...light("k", "First", 1),
+          comments: [
+            { id: COMMENT, author: "orchestrator", body: "" },
+            moveLine(""),
+          ],
+        },
+      ],
+    });
+    const store: BoardCopyStore = {
+      load: async () => ({ copy: saved, savedAt: "2026-10-12T08:00:00Z" }),
+      save: async () => {},
+    };
+    b.nextAnswer("hylla_kanban_card", () => wholeK(b));
+    const reader = new BoardReader(b.client, store);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().stale).toBe(false);
+    const listed = cardK(w.last());
+    if (listed === undefined) throw new Error("card k is not shown");
+    expect(listed.comments.map((c) => c.id)).toEqual([COMMENT]);
+    expect(listed.history?.map((c) => c.id)).toEqual([MOVE]);
+    expect(openOn(listed)).toEqual([COMMENT]);
+
+    const letGo = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    const opened = cardK(w.last());
+    if (opened === undefined) throw new Error("card k is not shown");
+    expect(opened.thread_held).toBe(true);
+    // The page keeps the card it showed when a read holds less of its
+    // thread; the whole read holds all of it, so the card leaves "loading".
+    expect(lostThread(listed, opened)).toBe(false);
+    expect(opened.history?.map((c) => c.body)).toEqual([
+      "Moved from todo to doing.",
+    ]);
+    letGo();
+    w.stop();
+  });
+
+  it("a card closed and opened again keeps its history apart, and so does a reader started from the saved copy", async () => {
+    const b = backend();
+    b.nextAnswer("hylla_kanban_card", () => wholeK(b));
+    let kept: BoardCopy | null = null;
+    const store: BoardCopyStore = {
+      load: async () =>
+        kept === null ? null : { copy: kept, savedAt: "2026-10-12T08:00:00Z" },
+      save: async (copy) => {
+        kept = copy;
+      },
+    };
+    const reader = new BoardReader(b.client, store);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const first = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    first();
+    await vi.advanceTimersByTimeAsync(POLL);
+
+    const again = reader.hold(ID("k"));
+    expect(b.cardReads()).toBe(1);
+    expect(cardK(w.last())).toMatchObject({
+      thread_held: true,
+      comments: [{ id: COMMENT }],
+      history: [{ id: MOVE, body: "Moved from todo to doing." }],
+    });
+    again();
+    w.stop();
+    expect(kept).not.toBeNull();
+
+    // The next start shows the saved copy, then reads the card whole again.
+    b.nextAnswer("hylla_kanban_card", () => wholeK(b));
+    const next = new BoardReader(b.client, store);
+    const w2 = watching(next, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const opened = next.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cardK(w2.last())).toMatchObject({
+      thread_held: true,
+      comments: [{ id: COMMENT }],
+      history: [{ id: MOVE, body: "Moved from todo to doing." }],
+    });
+    opened();
+    w2.stop();
+  });
+
+  const ADDED = `${ID("k")}/added`;
+  /** A line adding the developer, as the light list carries it: no text. */
+  const addLine: KanbanEntry = {
+    id: ADDED,
+    kind: "board_change",
+    change: { action: "recipients", added: ["developer"], removed: [] },
+    author: "orchestrator",
+    body: "",
+    to: ["developer"],
+    sent_at: "2026-10-12T08:00:00Z",
+    notify: true,
+    receipts: [],
+  };
+
+  it("a light card's adds stay in its history through the read, the copy saved and the next start", async () => {
+    const b = backend();
+    b.world.cards.set(ID("k"), {
+      ...light("k", "First", 1),
+      history: [addLine],
+    });
+    let kept: BoardCopy | null = null;
+    const store: BoardCopyStore = {
+      load: async () =>
+        kept === null ? null : { copy: kept, savedAt: "2026-10-12T08:00:00Z" },
+      save: async (copy) => {
+        kept = copy;
+      },
+    };
+    const reader = new BoardReader(b.client, store);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const listed = cardK(w.last());
+    expect(listed?.history?.map((e) => e.id)).toEqual([ADDED]);
+    expect(listed?.comments.map((e) => e.id)).toEqual([COMMENT]);
+    if (listed !== undefined) expect(openOn(listed)).toEqual([COMMENT, ADDED]);
+    w.stop();
+    expect(kept).not.toBeNull();
+
+    // The next start shows the saved copy before its first read lands.
+    b.nextAnswer(
+      "hylla_kanban_board_since",
+      () => new Promise<never>(() => undefined),
+    );
+    const next = new BoardReader(b.client, store);
+    const w2 = watching(next, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w2.last().stale).toBe(true);
+    expect(cardK(w2.last())?.history?.map((e) => e.id)).toEqual([ADDED]);
+    w2.stop();
+  });
+
+  it("a copy saved before history was kept apart shows its first board with the history apart", async () => {
+    const b = backend();
+    const saved: BoardCopy = applyChanges(null, {
+      ...b.answer({ since: 0 }),
+      free_cards: [
+        {
+          ...light("k", "First", 1),
+          comments: [
+            { id: COMMENT, author: "orchestrator", body: "" },
+            moveLine(""),
+          ],
+        },
+      ],
+    });
+    const store: BoardCopyStore = {
+      load: async () => ({ copy: saved, savedAt: "2026-10-12T08:00:00Z" }),
+      save: async () => {},
+    };
+    b.nextAnswer(
+      "hylla_kanban_board_since",
+      () => new Promise<never>(() => undefined),
+    );
+    const reader = new BoardReader(b.client, store);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().stale).toBe(true);
+    const shown = cardK(w.last());
+    expect(shown?.comments.map((e) => e.id)).toEqual([COMMENT]);
+    expect(shown?.history?.map((e) => e.id)).toEqual([MOVE]);
+    w.stop();
+  });
+
+  it("a copy saved with no history on any card still shows and reads", async () => {
+    const b = backend();
+    const saved: BoardCopy = applyChanges(null, b.answer({ since: 0 }));
+    const store: BoardCopyStore = {
+      load: async () => ({ copy: saved, savedAt: "2026-10-12T08:00:00Z" }),
+      save: async () => {},
+    };
+    const reader = new BoardReader(b.client, store);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().stale).toBe(false);
+    const shown = cardK(w.last());
+    expect(shown?.history).toBeUndefined();
+    expect(shown?.comments.map((e) => e.id)).toEqual([COMMENT]);
     w.stop();
   });
 });
