@@ -570,19 +570,7 @@ async fn a_search_by_meaning_reads_what_it_returns_on(format: BoardFormat) {
         );
         let grew = large_steps.saturating_sub(steps);
         let whole_grew = large_whole_steps.saturating_sub(whole_steps);
-        if format == BoardFormat::Compact {
-            // Declared skip: a Compact file has no card projection yet, so the
-            // read of where every card sits maps each card's raw content, body
-            // included, with no index to drive it, and its steps grow with the
-            // board's text. Turn back on and fix once the feature is built; card
-            // slow-compact-card-places-unindexed-read-2026-11-13 (conversion P8,
-            // card dbconv-p5-to-p13-queue-2026-11-12).
-            println!(
-                "{leg}: VM steps grew by {grew}; the whole-graph read's by {whole_grew} \
-                 (ratio not asserted on Compact; card dbconv-p5-to-p13-queue-2026-11-12 (P8))"
-            );
-            continue;
-        }
+        println!("{format} {leg}: VM steps grew by {grew}; the whole-graph read's by {whole_grew}");
         assert!(
             grew * 3 < whole_grew,
             "{leg}: VM steps grew by {grew}; the whole-graph read's by {whole_grew}"
