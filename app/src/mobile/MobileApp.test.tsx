@@ -212,6 +212,17 @@ class SeenStorage implements Storage {
   }
 }
 
+/** The web view's storage, refusing to delete one key. */
+class RefusingStorage extends SeenStorage {
+  constructor(readonly refused: string) {
+    super();
+  }
+  override removeItem(name: string): void {
+    if (name === this.refused) throw new Error("the disk is locked");
+    super.removeItem(name);
+  }
+}
+
 // The phone's link is native: nothing may reach for a browser WebSocket.
 class NoWebSocket {
   constructor() {
@@ -1306,6 +1317,73 @@ describe("mobile entry", () => {
       0,
       [],
     ]);
+  });
+
+  // The same ruling for the rest a sign-out deletes: each kind that stays is
+  // said on the pair screen, with why, and nothing else is.
+  it.each([
+    {
+      what: "the bell's kept changes",
+      title: "Hylla could not delete your notification changes",
+      why: "the disk is locked",
+      refuse: (link: FakeNativeLink) => {
+        mockPhone({}, link);
+        vi.stubGlobal("localStorage", new RefusingStorage("hylla:bell-unsent"));
+      },
+    },
+    {
+      what: "the cards seen",
+      title: "Hylla could not forget which cards you opened",
+      why: "the disk is locked",
+      refuse: (link: FakeNativeLink) => {
+        mockPhone({}, link);
+        vi.stubGlobal("localStorage", new RefusingStorage("hylla:board-seen"));
+      },
+    },
+    {
+      what: "the saved board",
+      title: "Hylla could not delete the saved board from that computer",
+      why: "the board file is locked",
+      refuse: (link: FakeNativeLink) => {
+        mockPhoneShell({
+          files: { [PHONE_STORE]: {} },
+          link,
+          answer: (cmd) => {
+            if (cmd === "link_open") return new Promise(() => {});
+            if (cmd === "plugin:app|name") return "Hylla Dev";
+            if (cmd === "markup_pending") return [];
+            // Only the saved board's file is cleared at a sign-out.
+            if (cmd === "plugin:store|clear") {
+              throw new Error("the board file is locked");
+            }
+            return undefined;
+          },
+        });
+      },
+    },
+  ])("says on the pair screen that $what stays after a sign-out, with why", async ({
+    title,
+    why,
+    refuse,
+  }) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    refuse(link);
+    const MobileApp = await freshMobileApp();
+    render(<MobileApp />);
+    await screen.findByText(/connecting to the computer/i);
+
+    forgetComputer();
+    await screen.findByLabelText(/pairing link/i);
+    const alert = (await screen.findByText(title)).closest('[role="alert"]');
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect({
+      alert: alert !== null,
+      why: alert?.textContent?.includes(why),
+      alerts: screen.queryAllByRole("alert").length,
+    }).toEqual({ alert: true, why: true, alerts: 1 });
   });
 
   // The ruling: he is told before he confirms that his unsent text goes. A

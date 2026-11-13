@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { sayPairingEndLeft } from "./pairingEndLeft";
 import { onPairingEnd } from "./remote/linkStatus";
 import {
   type BoxBody,
@@ -199,30 +200,14 @@ const OLDER_NOTICE_CLOSED_KEY = "hylla:editor-draft-notice-closed";
 /** What the phone says when a pairing's end leaves unsent text here. */
 export const NOT_DELETED_TITLE = "Hylla could not delete your unsent text";
 
-const leftListeners = new Set<(description: string | null) => void>();
-
-/**
- * Hears, each time a pairing's end has deleted unsent text, what stays on
- * this device and why, or `null` when nothing stays. The phone shows it on
- * the screen it lands on: a toast would need the paired app, which a
- * sign-out has just closed.
- */
-export function onUnsentTextLeft(
-  fn: (description: string | null) => void,
-): () => void {
-  leftListeners.add(fn);
-  return () => {
-    leftListeners.delete(fn);
-  };
-}
-
 /**
  * Deletes every unsent text this device keeps, as a pairing ends (the
  * developer's sign-out ruling): every box of the recovery store, and every
  * copy an older build left in the web view's storage. Until
  * `reopenDeviceDrafts`, a change to any box keeps nothing, so a screen still
  * closing, or a save armed before, writes none of it back. A text that stays
- * is told to `onUnsentTextLeft`, with why. Only the phone ends a pairing.
+ * is said, with why, to the screen a sign-out lands on, through
+ * `sayPairingEndLeft`. Only the phone ends a pairing.
  */
 export async function forgetDeviceDrafts(): Promise<void> {
   const drafts = installed;
@@ -244,12 +229,7 @@ export async function forgetDeviceDrafts(): Promise<void> {
     left.length === 0
       ? null
       : `Some of it stays on this device. ${[...new Set(left)].join(" ")}`;
-  if (description !== null && leftListeners.size === 0) {
-    console.error(
-      `[hylla] no screen heard that unsent text stays: ${description}`,
-    );
-  }
-  for (const fn of [...leftListeners]) fn(description);
+  sayPairingEndLeft("drafts", description);
 }
 onPairingEnd(() => void forgetDeviceDrafts());
 

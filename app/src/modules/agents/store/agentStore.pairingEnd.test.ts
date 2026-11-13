@@ -61,6 +61,7 @@ vi.mock("sonner", () => ({
 }));
 
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import { onPairingEndLeft } from "@/lib/pairingEndLeft";
 import { endPairing, setLinkStatus } from "@/lib/remote/linkStatus";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import { bellSettled, useAgentStore } from "./agentStore";
@@ -161,6 +162,29 @@ describe("a pairing's end leaves none of the bell's changes on the phone", () =>
     await bellSettled();
 
     expect([leftOnDevice(), of("hylla_bell_add").length]).toEqual([[], 1]);
+  });
+
+  // A sign-out lands on the pair screen, where no toast draws.
+  it("says what stays to the screen a sign-out lands on, and that nothing does once it goes", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const heard: (string | null)[] = [];
+    const stop = onPairingEndLeft((kind, why) => {
+      if (kind === "bell") heard.push(why);
+    });
+    const remove = localStorage.removeItem.bind(localStorage);
+    vi.spyOn(localStorage, "removeItem").mockImplementation((name) => {
+      if (name === KEPT_KEY) throw new Error("the disk is locked");
+      remove(name);
+    });
+    endPairing();
+    vi.restoreAllMocks();
+    endPairing();
+    stop();
+
+    expect([heard, toastError.mock.calls]).toEqual([
+      ["They stay on this device. the disk is locked", null],
+      [],
+    ]);
   });
 
   it("keeps what changes under the next pairing", async () => {

@@ -12,6 +12,7 @@
  */
 
 import type { KanbanBoard, KanbanCard, KanbanFreeCard } from "@/lib/hylla";
+import { sayPairingEndLeft } from "@/lib/pairingEndLeft";
 import { onPairingEnd } from "@/lib/remote/linkStatus";
 import { DEVELOPER_AUTHOR } from "@/modules/notices/text";
 import { useSyncExternalStore } from "react";
@@ -28,7 +29,6 @@ const KEY = "hylla:board-seen";
 const COMMENTS_COUNTED_KEY = "hylla:board-seen-comments-counted";
 const NOT_KEPT_ID = "board-seen-not-kept";
 const NOT_READ_ID = "board-seen-not-read";
-const NOT_FORGOTTEN_ID = "board-seen-not-forgotten";
 
 const NONE: ReadonlySet<string> = new Set();
 
@@ -182,6 +182,7 @@ export function forgetAllSeen(): void {
   last = null;
   held = null;
   countedHere = false;
+  let stays: string | null = null;
   try {
     const store = storage();
     store?.removeItem(KEY);
@@ -189,11 +190,10 @@ export function forgetAllSeen(): void {
   } catch (e) {
     // Hidden for this session; the old ids stay on the device.
     held = NONE;
-    toast.error("Hylla could not forget which cards you opened", {
-      id: NOT_FORGOTTEN_ID,
-      description: `They stay on this device. ${why(e)}`,
-    });
+    stays = `They stay on this device. ${why(e)}`;
   }
+  // Said on the screen a sign-out lands on, where no toast draws.
+  sayPairingEndLeft("seen", stays);
   for (const l of listeners) l();
 }
 onPairingEnd(forgetAllSeen);

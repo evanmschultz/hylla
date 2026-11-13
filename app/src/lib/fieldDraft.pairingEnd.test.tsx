@@ -28,13 +28,13 @@ const toast = vi.hoisted(() => ({
 vi.mock("sonner", () => ({ toast }));
 
 import { useEditorDraft } from "@/modules/editor/lib/drafts";
+import { onPairingEndLeft } from "./pairingEndLeft";
 import purgeVectors from "./recovery-purge-vectors.json";
 import { endPairing } from "./remote/linkStatus";
 import {
   installedDeviceDrafts,
   OLDER_EDITOR_PREFIX,
   OLDER_FIELD_PREFIX,
-  onUnsentTextLeft,
   reopenDeviceDrafts,
   startDeviceDrafts,
   useFieldDraft,
@@ -204,8 +204,8 @@ beforeEach(async () => {
   toast.error.mockClear();
   told = [];
   // `null` says nothing stays; only what stays is a thing told to him.
-  stopTelling = onUnsentTextLeft((why) => {
-    if (why !== null) told.push(why);
+  stopTelling = onPairingEndLeft((kind, why) => {
+    if (kind === "drafts" && why !== null) told.push(why);
   });
 });
 

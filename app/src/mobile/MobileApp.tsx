@@ -4,11 +4,13 @@ import { forgetPhoneMarkups } from "@/features/kanban/markup/phoneMarkup";
 import { forgetAllSeen } from "@/features/kanban/seen";
 import { forgetExpandedSubCards } from "@/features/kanban/subCardExpanded";
 import { hasSavedBoard, keepBoardCopiesIn } from "@/lib/boardReader";
+import { NOT_DELETED_TITLE, reopenDeviceDrafts } from "@/lib/fieldDraft";
 import {
-  NOT_DELETED_TITLE,
-  onUnsentTextLeft,
-  reopenDeviceDrafts,
-} from "@/lib/fieldDraft";
+  LEFT_KINDS,
+  type LeftKind,
+  onPairingEndLeft,
+  sayPairingEndLeft,
+} from "@/lib/pairingEndLeft";
 import { endPairing } from "@/lib/remote/linkStatus";
 import { useApplyZoom } from "@/lib/useZoom";
 import { forgetKeptBellChanges } from "@/modules/agents/lib/bellKept";
@@ -333,13 +335,11 @@ function keepBoardOf(desktop: Paired | null): void {
 
 /**
  * Forgets the pinned desktop and what this phone kept of it. Throws when the
- * native forget fails, which leaves the pairing in place.
- *
- * @returns what of the computer's files stays on this device, and why, or
- *   `null` when all of it went. The unsent text says its own, through
- *   `onUnsentTextLeft`, once its store answers.
+ * native forget fails, which leaves the pairing in place. Each kind it
+ * deletes says what stays, or that nothing does, through
+ * `sayPairingEndLeft`; the unsent text says its own once its store answers.
  */
-async function dropPairing(desktop: Paired | null): Promise<string | null> {
+async function dropPairing(desktop: Paired | null): Promise<void> {
   await invoke("link_forget");
   // After, never before: a forget that failed leaves the pairing, and the
   // typing it lost is still the reader's to see. Every store that holds the
@@ -349,19 +349,23 @@ async function dropPairing(desktop: Paired | null): Promise<string | null> {
   // The saved board was that desktop's; it goes with the pairing.
   keepBoardOf(null);
   if (desktop !== null) {
+    let stays: string | null = null;
     await forgetSavedBoard(desktop).catch((e: unknown) => {
       console.error("hylla: the saved board could not be deleted:", e);
+      stays = `It stays on this device. ${message(e)}`;
     });
+    sayPairingEndLeft("board", stays);
   }
-  return forgetComputerFiles();
+  sayPairingEndLeft("files", await forgetComputerFiles());
 }
 
 /**
  * Deletes what this device keeps of the computer outside the stores that
  * forget it themselves as the pairing ends: here, because their own modules
- * load only with the board, and the sign-out may come before it.
+ * load only with the board, and the sign-out may come before it. The bell's
+ * changes and the cards seen say their own.
  *
- * @returns what stays, and why, or `null` when all of it went
+ * @returns what of the rest stays, and why, or `null` when all of it went
  */
 async function forgetComputerFiles(): Promise<string | null> {
   forgetKeptBellChanges();
@@ -386,11 +390,14 @@ async function forgetComputerFiles(): Promise<string | null> {
 }
 
 /** What a sign-out could not delete, by what it was, and why. */
-type Left = { drafts?: string; files?: string };
+type Left = Partial<Record<LeftKind, string>>;
 
-const LEFT_TITLES: Record<keyof Left, string> = {
+const LEFT_TITLES: Record<LeftKind, string> = {
   drafts: NOT_DELETED_TITLE,
   files: "Hylla could not delete everything from that computer",
+  board: "Hylla could not delete the saved board from that computer",
+  bell: "Hylla could not delete your notification changes",
+  seen: "Hylla could not forget which cards you opened",
 };
 
 /**
@@ -402,11 +409,9 @@ function LeftOnDevice({
   onDismiss,
 }: {
   left: Left;
-  onDismiss: (what: keyof Left) => void;
+  onDismiss: (what: LeftKind) => void;
 }): React.ReactElement | null {
-  const said = (Object.keys(LEFT_TITLES) as (keyof Left)[]).filter(
-    (what) => left[what] !== undefined,
-  );
+  const said = LEFT_KINDS.filter((what) => left[what] !== undefined);
   if (said.length === 0) return null;
   return (
     <>
@@ -449,20 +454,16 @@ export function MobileApp(): React.ReactElement {
   const [askingPair, setAskingPair] = React.useState(false);
   const [left, setLeft] = React.useState<Left>({});
 
-  // The unsent text's store answers after the screen has changed. Each
-  // deletion says what it left, or that it left nothing, and that replaces
-  // what the one before said.
+  // Some stores answer after the screen has changed. Each deletion says what
+  // of its kind it left, or that it left nothing, and that replaces what the
+  // one before said.
   React.useEffect(
     () =>
-      onUnsentTextLeft((drafts) =>
-        setLeft((was) => ({ ...was, drafts: drafts ?? undefined })),
+      onPairingEndLeft((kind, why) =>
+        setLeft((was) => ({ ...was, [kind]: why ?? undefined })),
       ),
     [],
   );
-
-  function sayFilesLeft(files: string | null): void {
-    setLeft((was) => ({ ...was, files: files ?? undefined }));
-  }
 
   React.useEffect(() => {
     let live = true;
@@ -507,7 +508,7 @@ export function MobileApp(): React.ReactElement {
     const back = state.kind === "unpaired" ? state.back : undefined;
     if (back !== undefined) {
       try {
-        sayFilesLeft(await dropPairing(back.desktop));
+        await dropPairing(back.desktop);
       } catch (e) {
         // The old pairing is still pinned and readable, so this is no damaged
         // link: the pair screen stays, Back still reaches it, and a retry
@@ -579,9 +580,7 @@ export function MobileApp(): React.ReactElement {
 
   async function forget(): Promise<void> {
     try {
-      sayFilesLeft(
-        await dropPairing(state.kind === "paired" ? state.desktop : null),
-      );
+      await dropPairing(state.kind === "paired" ? state.desktop : null);
       setState({ kind: "unpaired", error: null });
     } catch (e) {
       setState(failed(e, true));
@@ -689,7 +688,7 @@ export function MobileApp(): React.ReactElement {
           />
           {/* What an earlier sign-out left stays said under the next pairing
               too, until he dismisses it or a later deletion takes it. */}
-          {left.drafts !== undefined || left.files !== undefined ? (
+          {LEFT_KINDS.some((what) => left[what] !== undefined) ? (
             <div
               data-testid="left-over-paired"
               className="fixed inset-x-0 top-0 z-50 flex flex-col gap-2 p-3 pt-[calc(env(safe-area-inset-top)+0.75rem)]"

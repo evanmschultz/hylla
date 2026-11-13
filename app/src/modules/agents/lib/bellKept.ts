@@ -5,22 +5,24 @@
  * without loading the bell's store.
  */
 
-import { toast } from "sonner";
+import { sayPairingEndLeft } from "@/lib/pairingEndLeft";
 
 export const BELL_KEPT_KEY = "hylla:bell-unsent";
-const NOT_FORGOTTEN_ID = "bell-unsent-not-forgotten";
 
-/** Deletes the kept changes; says so when they stay. */
+/**
+ * Deletes the kept changes, as a pairing ends, and says whether they stay.
+ * A sign-out lands on the pair screen, where no toast draws.
+ */
 export function forgetKeptBellChanges(): void {
+  let stays: string | null = null;
   try {
-    if (typeof localStorage === "undefined") return;
-    localStorage.removeItem(BELL_KEPT_KEY);
+    if (typeof localStorage !== "undefined") {
+      localStorage.removeItem(BELL_KEPT_KEY);
+    }
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
     console.error("[hylla] bell: kept changes not deleted:", why);
-    toast.error("Hylla could not delete your notification changes", {
-      id: NOT_FORGOTTEN_ID,
-      description: `They stay on this device. ${why}`,
-    });
+    stays = `They stay on this device. ${why}`;
   }
+  sayPairingEndLeft("bell", stays);
 }
