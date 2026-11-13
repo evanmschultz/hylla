@@ -176,7 +176,11 @@ const MOVE_HINT = "Alt and the arrow keys move it.";
 
 /** What a board card hands the board for moving it, by pointer or by key. */
 interface CardMover {
-  onPointerDown: (card: KanbanFreeCard, e: ReactPointerEvent) => void;
+  /** Also opens the card a press with no drag began on, on its click. */
+  onPointerDown: (
+    card: KanbanFreeCard,
+    e: ReactPointerEvent<HTMLButtonElement>,
+  ) => void;
   onKey: (card: KanbanFreeCard, e: ReactKeyboardEvent) => void;
   /** True once, for the click that ends a drag: it opens nothing. */
   takeClick: () => boolean;
@@ -474,6 +478,9 @@ function BoardCard({
         data-dragging={dragged ? "" : undefined}
         aria-label={`Open ${card.title}${pinned ? ", pinned" : ""}${restWords(marks)}${unseen ? NEW_WORDS : ""}`}
         aria-describedby={mover ? `${authorId} ${hintId}` : authorId}
+        // A pointer's click on a movable tile is opened by its mover, for
+        // the card the press began on; a key's or a screen reader's click,
+        // which comes with no press, opens here.
         onClick={(e) => {
           if (mover?.takeClick()) return;
           onOpenCard?.(card.id, e.currentTarget);
@@ -946,12 +953,20 @@ export function KanbanBoardView({
   useEffect(() => {
     if (followed?.done === true) setFollowed(null);
   }, [followed]);
+  const openTapped = useMemo(
+    () =>
+      openCard &&
+      ((card: KanbanFreeCard, opener: HTMLButtonElement) =>
+        openCard(card.id, opener)),
+    [openCard],
+  );
   const moving = useCardMover(
     strip,
     () => keyOrder(columns),
     followMove,
     onNotMoved,
     board.free_cards,
+    openTapped,
   );
   const { dragging, onPointerDown, onKey, takeClick } = moving;
   const steadyMover = useMemo(

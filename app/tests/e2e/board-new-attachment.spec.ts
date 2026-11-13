@@ -11,6 +11,7 @@ import path from "node:path";
 import type { Page, TestInfo } from "@playwright/test";
 import { BACKEND, transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
+import { boardCardInReach } from "./board-tile";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { expect, test } from "./strict-page";
@@ -325,6 +326,54 @@ test.describe("a new file (live devserver)", () => {
     });
     await expect(linked.locator("img")).toHaveAttribute("src", /^blob:/);
     await picture(page, info, "new-card-made");
+    expect(errors, errors.join("\n")).toEqual([]);
+  });
+
+  // Gate run: cards from other workers came in above the pressed tile during
+  // the press, and the press opened nothing.
+  test("a card drawn above a tile while it is pressed leaves the press opening that tile", async ({
+    page,
+  }, info) => {
+    const errors = collectBrowserErrors(page);
+    const { work } = repo(info);
+    const stamp = `${info.project.name}-${Date.now().toString(36)}`;
+    const pressed = mint(info, `pressed-${stamp}`);
+    await page.goto(`/kanban.html?dir=${encodeURIComponent(work)}`);
+    const tile = await boardCardInReach(
+      page,
+      "backlog",
+      pressed.nodeId,
+      30_000,
+    );
+    await tile.scrollIntoViewIfNeeded();
+    const box = await tile.boundingBox();
+    if (box === null) throw new Error("the pressed tile has no box");
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    // Newest first: the card made now is drawn above the pressed one, and
+    // the pressed tile moves out from under the pointer.
+    const above = mint(info, `above-${stamp}`);
+    await expect(
+      page.locator(
+        `section[data-column="backlog"] [data-board-card-id="${above.nodeId}"]`,
+      ),
+    ).toBeVisible({ timeout: 15_000 });
+    // The case's own premise, named when it does not hold: a column kept in
+    // place by scroll anchoring leaves the tile under the pointer.
+    await expect
+      .poll(async () => (await tile.boundingBox())?.y ?? box.y, {
+        message: "the pressed tile did not move from under the pointer",
+      })
+      .toBeGreaterThanOrEqual(box.y + box.height);
+    await page.mouse.up();
+    const detail = page.getByTestId("kanban-card-detail");
+    await expect(detail).toBeVisible();
+    await expect(
+      detail.getByRole("heading", {
+        name: `New file: pressed-${stamp}`,
+        exact: true,
+      }),
+    ).toBeVisible();
     expect(errors, errors.join("\n")).toEqual([]);
   });
 

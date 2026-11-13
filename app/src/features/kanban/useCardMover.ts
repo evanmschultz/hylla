@@ -43,10 +43,21 @@ const EDGE = 48;
 const EDGE_STEP = 18;
 const EDGE_TICK_MS = 30;
 /**
- * How long after a drag ends its click is still taken as the drag's: on the
- * phone WebKit sends it well after the finger lifts, past the next task.
+ * How long after a press ends its click is still taken as the press's: on
+ * the phone WebKit sends it well after the finger lifts, past the next task.
  */
 const CLICK_AFTER_DRAG_MS = 700;
+
+/**
+ * A press let go with no drag, until its click comes. The board may draw
+ * other cards in during the press, so the click can land on another tile or
+ * on the column; the card the press began on is the one it opens.
+ */
+interface Tap {
+  card: KanbanFreeCard;
+  opener: HTMLButtonElement;
+  until: number;
+}
 
 /** A drag on screen: where the pointer is and where the card would land. */
 export interface Dragging {
@@ -58,6 +69,8 @@ export interface Dragging {
 
 interface Press {
   card: KanbanFreeCard;
+  /** The tile's button the press began on. */
+  opener: HTMLButtonElement;
   pointerId: number;
   touch: boolean;
   x0: number;
@@ -180,6 +193,9 @@ function pressCount(queue: readonly Burst[]): number {
  * @param onSay told what a key press did when no move says it, in words to say
  * @param cards the board's cards as read now: presses made after a move are
  *   worked out from the card as it is after that move
+ * @param onTap told, on the click a press with no drag ends with, the card
+ *   the press began on and its tile's button; absent, the tile's own click
+ *   opens it
  */
 export function useCardMover(
   strip: RefObject<HTMLElement | null>,
@@ -187,9 +203,13 @@ export function useCardMover(
   onMove: MoveCard | undefined,
   onSay: ((words: string) => void) | undefined,
   cards: readonly KanbanFreeCard[] = [],
+  onTap?: (card: KanbanFreeCard, opener: HTMLButtonElement) => void,
 ): {
   dragging: Dragging | null;
-  onPointerDown: (card: KanbanFreeCard, e: ReactPointerEvent) => void;
+  onPointerDown: (
+    card: KanbanFreeCard,
+    e: ReactPointerEvent<HTMLButtonElement>,
+  ) => void;
   onKey: (card: KanbanFreeCard, e: ReactKeyboardEvent) => void;
   takeClick: () => boolean;
   /** Where the key presses not yet made would leave their card. */
@@ -199,6 +219,9 @@ export function useCardMover(
   const [dragging, setDragging] = useState<Dragging | null>(null);
   // Until when the click a drag ends with opens nothing; 0 when no drag ended.
   const swallowClick = useRef(0);
+  const tap = useRef<Tap | null>(null);
+  const tapRef = useRef(onTap);
+  tapRef.current = onTap;
   const moveRef = useRef(onMove);
   moveRef.current = onMove;
   const sayRef = useRef(onSay);
@@ -351,6 +374,14 @@ export function useCardMover(
       if (p === null || e.pointerId !== p.pointerId) return;
       if (!p.active) {
         end(false);
+        // Opened on the click, not here: a card drawn open now would sit
+        // under the pointer and take that click.
+        if (tapRef.current !== undefined)
+          tap.current = {
+            card: p.card,
+            opener: p.opener,
+            until: performance.now() + CLICK_AFTER_DRAG_MS,
+          };
         return;
       }
       p.x = e.clientX;
@@ -382,17 +413,37 @@ export function useCardMover(
     const touchMove = (e: TouchEvent): void => {
       if (press.current?.active === true) e.preventDefault();
     };
+    // Any new press, on a tile or not, comes after the last tap's click.
+    const anyDown = (): void => {
+      tap.current = null;
+    };
+    // A tap's click, wherever it lands, opens the card the press began on
+    // and nothing else. A click with no count is a key's or a screen
+    // reader's: the tile it reaches opens itself.
+    const click = (e: MouseEvent): void => {
+      const t = tap.current;
+      if (t === null || e.detail === 0) return;
+      tap.current = null;
+      if (performance.now() >= t.until) return;
+      e.stopPropagation();
+      e.preventDefault();
+      tapRef.current?.(t.card, t.opener);
+    };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", cancel);
     window.addEventListener("keydown", key, true);
     window.addEventListener("touchmove", touchMove, { passive: false });
+    window.addEventListener("pointerdown", anyDown, true);
+    window.addEventListener("click", click, true);
     return () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", cancel);
       window.removeEventListener("keydown", key, true);
       window.removeEventListener("touchmove", touchMove);
+      window.removeEventListener("pointerdown", anyDown, true);
+      window.removeEventListener("click", click, true);
       const p = press.current;
       if (p?.timer) clearTimeout(p.timer);
     };
@@ -415,7 +466,7 @@ export function useCardMover(
   }, [active, strip, landingAt]);
 
   const onPointerDown = useCallback(
-    (card: KanbanFreeCard, e: ReactPointerEvent): void => {
+    (card: KanbanFreeCard, e: ReactPointerEvent<HTMLButtonElement>): void => {
       if (moveRef.current === undefined || e.button !== 0) return;
       // A new press: whatever click the last drag ended with has come or gone.
       swallowClick.current = 0;
@@ -423,6 +474,7 @@ export function useCardMover(
       const touch = e.pointerType === "touch";
       const p: Press = {
         card,
+        opener: e.currentTarget,
         pointerId: e.pointerId,
         touch,
         x0: e.clientX,
@@ -477,6 +529,8 @@ export function useCardMover(
   const takeClick = useCallback((): boolean => {
     const until = swallowClick.current;
     swallowClick.current = 0;
+    // A click a tile handles itself ends any tap still waiting for its own.
+    tap.current = null;
     return performance.now() < until;
   }, []);
 

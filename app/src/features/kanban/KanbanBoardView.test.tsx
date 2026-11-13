@@ -758,6 +758,151 @@ describe("moving a card", () => {
     expect(onMoveCard).not.toHaveBeenCalled();
   });
 
+  describe("a press opens the card it began on", () => {
+    const mouse = { pointerId: 1, pointerType: "mouse", button: 0 };
+    const at = { clientX: 50, clientY: 150 };
+    /** A pointer's click: a browser counts it, where a key's click is 0. */
+    const pointerClick = { detail: 1 };
+
+    function setUp(onOpenCard = vi.fn()) {
+      const b = twoColumns();
+      const view = render(
+        <KanbanBoardView
+          board={b}
+          runId={null}
+          onMoveCard={vi.fn()}
+          onOpenCard={onOpenCard}
+        />,
+      );
+      layOut();
+      const card = screen.getByRole("button", { name: /^Open Title c/ });
+      const list = card.closest("[data-board-card-tile]")?.parentElement;
+      if (list == null) throw new Error("no column list");
+      return { b, view, card, list, onOpenCard };
+    }
+
+    // Gate run: two cards from other writers came in above the pressed tile
+    // during the press, the pointer came up over another tile, and the
+    // click went to the column list, so nothing opened.
+    it("a card drawn above the tile during the press still opens the pressed card", () => {
+      const { b, view, card, list, onOpenCard } = setUp();
+      fireEvent.pointerDown(card, { ...mouse, ...at });
+      const moved: KanbanBoard = {
+        ...b,
+        free_cards: [
+          { ...freeCard("n", "intake", 4), position: 0 },
+          ...b.free_cards.map((c, i) => ({ ...c, position: i + 1 })),
+        ],
+      };
+      view.rerender(
+        <KanbanBoardView
+          board={moved}
+          runId={null}
+          onMoveCard={vi.fn()}
+          onOpenCard={onOpenCard}
+        />,
+      );
+      const tiles = [...list.querySelectorAll("[data-board-card-id]")];
+      expect(tiles.map((t) => t.getAttribute("data-board-card-id"))).toEqual([
+        "n",
+        "a",
+        "b",
+        "c",
+      ]);
+      fireEvent.pointerUp(list, { ...mouse, ...at });
+      // Opened by the click, never by the release: a view drawn on the
+      // release would take the click meant for the tile.
+      expect(onOpenCard).not.toHaveBeenCalled();
+      fireEvent.click(list, pointerClick);
+      expect(onOpenCard).toHaveBeenCalledTimes(1);
+      expect(onOpenCard).toHaveBeenCalledWith("c", card);
+    });
+
+    it("a click that lands on another tile opens the pressed card, once", () => {
+      const { card, onOpenCard } = setUp();
+      const other = screen.getByRole("button", { name: /^Open Title a/ });
+      fireEvent.pointerDown(card, { ...mouse, ...at });
+      fireEvent.pointerUp(other, { ...mouse, ...at });
+      fireEvent.click(other, pointerClick);
+      expect(onOpenCard).toHaveBeenCalledTimes(1);
+      expect(onOpenCard).toHaveBeenCalledWith("c", card);
+    });
+
+    it("a plain press and release opens the card exactly once", () => {
+      const { card, onOpenCard } = setUp();
+      fireEvent.pointerDown(card, { ...mouse, ...at });
+      fireEvent.pointerUp(card, { ...mouse, ...at });
+      fireEvent.click(card, pointerClick);
+      expect(onOpenCard).toHaveBeenCalledTimes(1);
+      expect(onOpenCard).toHaveBeenCalledWith("c", card);
+    });
+
+    it("a drag that moves the card opens nothing, wherever its click lands", () => {
+      const { card, list, onOpenCard } = setUp();
+      fireEvent.pointerDown(card, { ...mouse, ...at });
+      fireEvent.pointerMove(window, { ...mouse, clientX: 60, clientY: 45 });
+      fireEvent.pointerUp(list, { ...mouse, clientX: 60, clientY: 45 });
+      fireEvent.click(list, pointerClick);
+      fireEvent.click(card, pointerClick);
+      expect(onOpenCard).not.toHaveBeenCalled();
+    });
+
+    it("Enter or Space on a focused tile, or a screen reader's click, opens it", () => {
+      const { card, onOpenCard } = setUp();
+      card.focus();
+      // A key's click on a button, and VoiceOver's, come with no press.
+      fireEvent.click(card, { detail: 0 });
+      expect(onOpenCard).toHaveBeenCalledTimes(1);
+      // A key's click right after a press whose click never came still opens.
+      fireEvent.pointerDown(card, { ...mouse, ...at });
+      fireEvent.pointerUp(card, { ...mouse, ...at });
+      fireEvent.click(card, { detail: 0 });
+      expect(onOpenCard).toHaveBeenCalledTimes(2);
+      expect(onOpenCard).toHaveBeenLastCalledWith("c", card);
+    });
+
+    it("a cancelled press, or a finger that scrolls, opens nothing", () => {
+      const { card, list, onOpenCard } = setUp();
+      fireEvent.pointerDown(card, { ...mouse, ...at });
+      fireEvent.pointerCancel(window, { ...mouse, ...at });
+      fireEvent.click(list, pointerClick);
+      const touch = { pointerId: 2, pointerType: "touch", button: 0 };
+      fireEvent.pointerDown(card, { ...touch, ...at });
+      fireEvent.pointerMove(window, { ...touch, clientX: 50, clientY: 100 });
+      fireEvent.pointerUp(list, { ...touch, clientX: 50, clientY: 100 });
+      fireEvent.click(list, pointerClick);
+      expect(onOpenCard).not.toHaveBeenCalled();
+    });
+
+    it("a finger's tap opens the card it began on", () => {
+      const { card, list, onOpenCard } = setUp();
+      const touch = { pointerId: 2, pointerType: "touch", button: 0 };
+      fireEvent.pointerDown(card, { ...touch, ...at });
+      fireEvent.pointerUp(list, { ...touch, ...at });
+      fireEvent.click(list, pointerClick);
+      expect(onOpenCard).toHaveBeenCalledTimes(1);
+      expect(onOpenCard).toHaveBeenCalledWith("c", card);
+    });
+
+    it("a secondary press opens nothing; a press with Ctrl or Cmd opens only when its click comes", () => {
+      const { card, onOpenCard } = setUp();
+      fireEvent.pointerDown(card, { ...mouse, ...at, button: 2 });
+      fireEvent.pointerUp(card, { ...mouse, ...at, button: 2 });
+      fireEvent.contextMenu(card);
+      expect(onOpenCard).not.toHaveBeenCalled();
+      // Ctrl on a Mac makes a context menu and no click.
+      fireEvent.pointerDown(card, { ...mouse, ...at, ctrlKey: true });
+      fireEvent.contextMenu(card, { ctrlKey: true });
+      fireEvent.pointerUp(card, { ...mouse, ...at, ctrlKey: true });
+      expect(onOpenCard).not.toHaveBeenCalled();
+      fireEvent.pointerDown(card, { ...mouse, ...at, metaKey: true });
+      fireEvent.pointerUp(card, { ...mouse, ...at, metaKey: true });
+      fireEvent.click(card, { ...pointerClick, metaKey: true });
+      expect(onOpenCard).toHaveBeenCalledTimes(1);
+      expect(onOpenCard).toHaveBeenCalledWith("c", card);
+    });
+  });
+
   it("a finger drags only after a long press; a quick swipe scrolls", () => {
     vi.useFakeTimers();
     try {
