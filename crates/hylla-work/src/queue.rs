@@ -1192,6 +1192,22 @@ impl WorkGraph {
         who: &str,
         rules: QueueRules<'_>,
     ) -> Result<NextWork, WorkError> {
+        self.queue_available_after_read(who, rules, || std::future::ready(()))
+            .await
+    }
+
+    /// [`queue_available`](Self::queue_available), with `after_read` run once, after
+    /// the read and before the write lands: where a rival can land unseen by that read.
+    async fn queue_available_after_read<F, Fut>(
+        &self,
+        who: &str,
+        rules: QueueRules<'_>,
+        after_read: F,
+    ) -> Result<NextWork, WorkError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         let head = self.queue_view(&[]).await?;
         let mut write = QueueWrite::new(self, &head, rules)?;
         write.settle()?;
@@ -1208,6 +1224,7 @@ impl WorkGraph {
         let own = write.hand_over(who, &mut cause)?;
         let mut stopped = Cause::new(QueueTrigger::Released, rules.names.current(who), None);
         write.hand_over_stopped(&mut stopped)?;
+        after_read().await;
         let offered = write.land().await?;
         let own = offered
             .into_iter()
@@ -1476,6 +1493,31 @@ impl WorkGraph {
         rules: QueueRules<'_>,
         limits: &WorkLimits,
     ) -> Result<Assignment, WorkError> {
+        self.assignment_report_after_read(who, id, version, state, note, rules, limits, || {
+            std::future::ready(())
+        })
+        .await
+    }
+
+    /// [`assignment_report`](Self::assignment_report), with `after_read` run once,
+    /// after the first attempt's read and before it lands: where a rival can land
+    /// unseen by that read.
+    #[allow(clippy::too_many_arguments)]
+    async fn assignment_report_after_read<F, Fut>(
+        &self,
+        who: &str,
+        id: &NodeId,
+        version: Uuid,
+        state: &str,
+        note: Option<String>,
+        rules: QueueRules<'_>,
+        limits: &WorkLimits,
+        after_read: F,
+    ) -> Result<Assignment, WorkError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         let declared = rules
             .queue
             .state(state)
@@ -1491,9 +1533,18 @@ impl WorkGraph {
             limits.check_body("note", note)?;
         }
         let retry = WriteRetry::new(self.lock);
+        let mut after_read = Some(after_read);
         loop {
             match self
-                .assignment_report_once(who, id, version, declared, note.clone(), rules)
+                .assignment_report_once(
+                    who,
+                    id,
+                    version,
+                    declared,
+                    note.clone(),
+                    rules,
+                    after_read.take(),
+                )
                 .await
             {
                 // A rival on other work leaves this report's version standing.
@@ -1503,7 +1554,8 @@ impl WorkGraph {
         }
     }
 
-    async fn assignment_report_once(
+    #[allow(clippy::too_many_arguments)]
+    async fn assignment_report_once<F, Fut>(
         &self,
         who: &str,
         id: &NodeId,
@@ -1511,7 +1563,12 @@ impl WorkGraph {
         to: &QueueState,
         note: Option<String>,
         rules: QueueRules<'_>,
-    ) -> Result<Assignment, WorkError> {
+        after_read: Option<F>,
+    ) -> Result<Assignment, WorkError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         let head = self.queue_view(&[]).await?;
         let refused = || WorkError::BadAssignment {
             reason: format!("{who} holds no such assignment"),
@@ -1576,6 +1633,9 @@ impl WorkGraph {
             write.release(id, &mut freed)?;
         }
         write.hand_over_stopped(&mut freed)?;
+        if let Some(after_read) = after_read {
+            after_read().await;
+        }
         match write.land().await {
             Ok(_) => Ok(reported),
             Err(WorkError::Drift { id: drifted, .. }) if drifted == *id => {
@@ -2558,5 +2618,188 @@ mod look_tests {
         assert_eq!(l.now(&on).await.record.offer, None, "a write spent it");
         move_to(&moved, "ready").await;
         assert_eq!(l.lines(&on).await.len(), 2, "so what frees it tells again");
+    }
+
+    /// A row for `who` at `rank` with no offer, so the ranks say which comes next.
+    async fn ranked(l: &Look, on: &WorkNode, who: &str, rank: u32) -> Assignment {
+        l.work
+            .assignment_set(
+                AssignmentSet {
+                    rank: Some(rank),
+                    ..l.set(&on.id, who, l.state(QueueStateMeans::Waiting), Vec::new())
+                },
+                None,
+                l.quiet_rules(),
+                &[who.to_owned()],
+                &l.limits,
+            )
+            .await
+            .expect("row")
+    }
+
+    /// `who` reports `row` as `means` under the shipped queue.
+    async fn said(
+        l: &Look,
+        who: &str,
+        row: &Assignment,
+        means: QueueStateMeans,
+    ) -> Result<Assignment, WorkError> {
+        l.work
+            .assignment_report(
+                who,
+                &row.id,
+                row.version,
+                &l.state(means),
+                None,
+                l.rules(),
+                &l.limits,
+            )
+            .await
+    }
+
+    /// A rival's write on the next row, landing after a finish report read the board
+    /// and before it lands, is no refusal of the report: the report's own version still
+    /// stands, so the report is built again over the rival's row and lands, and the
+    /// rival's write stands under it.
+    #[tokio::test]
+    async fn a_rival_on_the_next_row_after_a_reports_read_has_it_built_again() {
+        let l = Look::new().await;
+        let doing = l.ready_card("doing").await;
+        let after = l.ready_card("after").await;
+        let row = ranked(&l, &doing, "r1", 1).await;
+        let next_row = ranked(&l, &after, "r1", 2).await;
+        let started = said(&l, "r1", &row, QueueStateMeans::Active)
+            .await
+            .expect("started");
+        let rival = std::cell::Cell::new(None);
+
+        let done = l
+            .work
+            .assignment_report_after_read(
+                "r1",
+                &started.id,
+                started.version,
+                &l.state(QueueStateMeans::Finished),
+                None,
+                l.rules(),
+                &l.limits,
+                || async {
+                    let edited = l
+                        .work
+                        .assignment_set(
+                            AssignmentSet {
+                                rank: Some(2),
+                                scope: "the rival's scope".to_owned(),
+                                ..l.set(
+                                    &after.id,
+                                    "r1",
+                                    l.state(QueueStateMeans::Waiting),
+                                    Vec::new(),
+                                )
+                            },
+                            Some(next_row.version),
+                            l.rules(),
+                            &["r1".to_owned()],
+                            &l.limits,
+                        )
+                        .await;
+                    rival.set(Some(edited));
+                },
+            )
+            .await
+            .expect("the report stands over a rival on the next row");
+        let edited = rival
+            .into_inner()
+            .expect("the rival ran between the report's read and its landing")
+            .expect("the rival landed first, over the row the report had read");
+        assert_eq!(
+            edited.record.offer, None,
+            "control: running work, so the rival handed nothing over"
+        );
+        assert_eq!(done.record.state, l.state(QueueStateMeans::Finished));
+        assert_eq!(l.now(&doing).await.version, done.version);
+        let next = l.now(&after).await;
+        assert_ne!(
+            next.version, edited.version,
+            "the report was built again and wrote over the rival's row"
+        );
+        assert_eq!(next.scope, "the rival's scope", "the rival's write stands");
+        assert_eq!(
+            next.record.offer.as_ref().map(|offer| offer.generation),
+            Some(next.version),
+            "the rebuilt report handed it over"
+        );
+        assert_eq!(l.lines(&after).await.len(), 1);
+    }
+
+    /// Two handovers from one read land once: a rival handing the row over after this
+    /// handover read the board leaves this one's write refused as drift, whole, with no
+    /// second line, and the rival's offer stands.
+    #[tokio::test]
+    async fn a_handover_after_a_rival_landed_on_its_read_is_refused_whole() {
+        let l = Look::new().await;
+        let on = l.ready_card("raced").await;
+        l.row(&on, "r1", Vec::new()).await;
+        let rival = std::cell::Cell::new(None);
+
+        let lost = l
+            .work
+            .queue_available_after_read("r1", l.rules(), || async {
+                rival.set(Some(l.work.queue_available("r1", l.rules()).await));
+            })
+            .await;
+        let won = match rival
+            .into_inner()
+            .expect("the rival ran between the read and the landing")
+        {
+            Ok(NextWork::Next(row)) => row,
+            other => panic!("the rival hands it over: {other:?}"),
+        };
+        assert!(matches!(lost, Err(WorkError::Drift { .. })), "{lost:?}");
+        assert_eq!(l.lines(&on).await.len(), 1);
+        let stands = l.now(&on).await;
+        assert_eq!(stands.version, won.version);
+        assert_eq!(
+            stands.record.offer.expect("offered").generation,
+            stands.version
+        );
+    }
+
+    /// Two reports of a start from one version land once: a rival's start landing
+    /// after this report read the row leaves this one told the row moved, naming the
+    /// version there.
+    #[tokio::test]
+    async fn a_start_after_a_rival_started_on_its_read_is_told_the_row_moved() {
+        let l = Look::new().await;
+        let on = l.ready_card("raced").await;
+        let row = l.row(&on, "r1", Vec::new()).await;
+        let rival = std::cell::Cell::new(None);
+
+        let lost = l
+            .work
+            .assignment_report_after_read(
+                "r1",
+                &row.id,
+                row.version,
+                &l.state(QueueStateMeans::Active),
+                None,
+                l.rules(),
+                &l.limits,
+                || async {
+                    rival.set(Some(said(&l, "r1", &row, QueueStateMeans::Active).await));
+                },
+            )
+            .await;
+        let won = rival
+            .into_inner()
+            .expect("the rival ran between the read and the landing")
+            .expect("the rival's start lands");
+        match lost {
+            Err(WorkError::AssignmentDrift { current }) => {
+                assert_eq!(current, Some(won.version.to_string()), "says what is there");
+            }
+            other => panic!("exactly one lands: {other:?}"),
+        }
+        assert_eq!(l.now(&on).await.version, won.version);
     }
 }

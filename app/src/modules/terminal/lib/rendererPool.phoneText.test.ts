@@ -17,6 +17,8 @@ vi.hoisted(() => {
 });
 
 vi.mock("@xterm/addon-webgl", () => import("../terminalBoundary.test-support"));
+// The text layer is the old way of selecting by touch: this file holds it.
+vi.mock("./touchSelectionSwitch", () => ({ APP_DRAWS_TOUCH_SELECTION: false }));
 
 const ipc = new DesktopIpc().install();
 const shells = new DesktopShells(ipc);
