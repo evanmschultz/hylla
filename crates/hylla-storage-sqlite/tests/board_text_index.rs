@@ -208,6 +208,59 @@ async fn the_index_is_filled_once_when_it_is_made() {
     assert_eq!(indexed(&path), before, "a second open changes nothing");
 }
 
+/// A Compact file made before the index listed its words gains the list at
+/// its next schema open, with the index left as it was; a second open writes
+/// nothing.
+#[tokio::test]
+async fn a_file_without_the_word_list_gains_it_at_its_next_schema_open() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (store, path) = compact(&dir).await;
+    store
+        .apply(make_changeset(
+            scope(),
+            vec![card("early", 1, "first line\ngnu gnat")],
+        ))
+        .await
+        .expect("apply");
+    drop(store);
+    rusqlite::Connection::open(&path)
+        .expect("raw")
+        .execute_batch("DROP TABLE board_text_vocab;")
+        .expect("drop the word list");
+    let listed = |path: &Path| names(path).iter().any(|n| n == "board_text_vocab");
+    let indexed_rows = |path: &Path| -> i64 {
+        rusqlite::Connection::open(path)
+            .expect("raw")
+            .query_row("SELECT count(*) FROM board_text_docsize", [], |row| {
+                row.get(0)
+            })
+            .expect("docsize")
+    };
+    assert!(!listed(&path), "control: the file has no word list");
+    assert_eq!(indexed_rows(&path), 1, "control: the index holds the row");
+
+    let store = open(&path, StoreRole::Work).await;
+    let terms = store
+        .keyword_terms_at(&scope(), &[], Some("gn"), Snapshot::new(Snapshot::SCALE))
+        .await
+        .expect("terms")
+        .expect("the file lists its words again");
+    let mut words: Vec<&str> = terms.iter().map(|term| term.term.as_str()).collect();
+    words.sort_unstable();
+    assert_eq!(
+        words,
+        ["gnat", "gnu"],
+        "the list reads the index the file already had"
+    );
+    drop(store);
+    assert!(listed(&path));
+    assert_eq!(indexed_rows(&path), 1, "the index was not filled again");
+    let master = names(&path);
+    let store = open(&path, StoreRole::Work).await;
+    drop(store);
+    assert_eq!(names(&path), master, "a second open changes nothing");
+}
+
 #[tokio::test]
 async fn compact_history_predicates_are_refused_and_head_answers() {
     let dir = tempfile::tempdir().expect("dir");
