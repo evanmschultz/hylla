@@ -4394,7 +4394,11 @@ export function KanbanCardDetail({
       };
     };
     let before = measure();
+    // Where this keeper last scrolled the thread to, while nothing else has
+    // scrolled it and the reader has not touched it since.
+    let kept: { top: number; intent: number } | null = null;
     const onScroll = () => {
+      if (cardBody.scrollTop !== kept?.top) kept = null;
       // A resize can dispatch a scroll before its observer reports it.
       if (cardBody.clientHeight === before.height) before = measure();
     };
@@ -4407,32 +4411,39 @@ export function KanbanCardDetail({
       // A newer reveal wins even when its scroll event has not arrived.
       const samePlace =
         now.scrollTop === before.scrollTop || now.scrollTop === clampedTop;
-      if (
+      if (!samePlace) kept = null;
+      const shrunk =
         samePlace &&
         now.height < before.height &&
-        now.dockHeight > before.dockHeight
-      ) {
-        if (heading !== null && before.questionVisible) {
-          const body = cardBody.getBoundingClientRect();
-          const question = heading.getBoundingClientRect();
-          // Keep the question, not the end of its long thread, under the eye.
-          // A thread shorter than the question shows its top, never past it.
-          if (question.bottom > body.bottom)
-            scrollInCard(cardBody, () => {
-              cardBody.scrollTop += Math.min(
-                question.bottom - body.bottom,
-                Math.max(0, question.top - body.top),
-              );
-            });
-          else if (question.top < body.top)
-            scrollInCard(cardBody, () => {
-              cardBody.scrollTop += question.top - body.top;
-            });
-        } else if (heading === null && before.atEnd) {
+        now.dockHeight > before.dockHeight;
+      // Once kept, the question stays kept as the card settles: a row that
+      // shows above it for a moment, and goes, would carry it out of sight.
+      const keeping =
+        kept !== null &&
+        now.scrollTop === kept.top &&
+        bodyIntent.current === kept.intent;
+      if (heading !== null && ((shrunk && before.questionVisible) || keeping)) {
+        const body = cardBody.getBoundingClientRect();
+        const question = heading.getBoundingClientRect();
+        // Keep the question, not the end of its long thread, under the eye.
+        // A thread shorter than the question shows its top, never past it.
+        if (question.bottom > body.bottom)
           scrollInCard(cardBody, () => {
-            cardBody.scrollTop = cardBody.scrollHeight - cardBody.clientHeight;
+            cardBody.scrollTop += Math.min(
+              question.bottom - body.bottom,
+              Math.max(0, question.top - body.top),
+            );
           });
-        }
+        else if (question.top < body.top)
+          scrollInCard(cardBody, () => {
+            cardBody.scrollTop += question.top - body.top;
+          });
+        if (cardBody.scrollTop !== now.scrollTop)
+          kept = { top: cardBody.scrollTop, intent: bodyIntent.current };
+      } else if (shrunk && heading === null && before.atEnd) {
+        scrollInCard(cardBody, () => {
+          cardBody.scrollTop = cardBody.scrollHeight - cardBody.clientHeight;
+        });
       }
       before = measure();
     });
