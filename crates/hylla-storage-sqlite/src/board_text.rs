@@ -51,6 +51,27 @@ const TABLE_SQL: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS board_text USING fts
     key, text, content='', contentless_delete=1,
     tokenize='unicode61 remove_diacritics 1')";
 
+/// The list of every word the index holds, with the row, column and place of
+/// each: a view of the index that stores nothing of its own, so a keyword
+/// read learns which words a typed beginning stands for, and where each word
+/// is, without reading a row. It names `board_text` by name, so it still
+/// reads the index once that is dropped and remade. A query-only connection
+/// cannot make it, even in its own `temp` schema, so it lives in the file.
+pub(crate) const VOCAB: &str = "board_text_vocab";
+
+const VOCAB_SQL: &str =
+    "CREATE VIRTUAL TABLE IF NOT EXISTS board_text_vocab USING fts5vocab(board_text, instance)";
+
+/// Whether `conn`'s file has [`VOCAB`]: a file made before it and opened
+/// where no open could add it has none, and its keyword reads read the rows.
+pub(crate) fn vocab_present(conn: &Connection) -> Result<bool, SqliteError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [VOCAB],
+        |row| row.get(0),
+    )?)
+}
+
 /// `kind IN (...)` over [`BOARD_TEXT_KINDS`].
 fn kind_list() -> String {
     BOARD_TEXT_KINDS
@@ -154,18 +175,22 @@ fn triggers_current(conn: &Connection) -> Result<bool, SqliteError> {
     Ok(true)
 }
 
-/// Makes the index on a Compact file. A file that has it with every trigger
-/// as written takes no lock and no write. Otherwise one immediate transaction
-/// creates what is missing and fills the index only when it made the table,
-/// so two handles opening one fresh file fill it once.
+/// Makes the index, and its word list ([`VOCAB`]), on a Compact file. A file
+/// that has both with every trigger as written takes no lock and no write.
+/// Otherwise one immediate transaction creates what is missing and fills the
+/// index only when it made the table, so two handles opening one fresh file
+/// fill it once.
 pub(crate) fn ensure_board_text(conn: &mut Connection) -> Result<(), SqliteError> {
-    if table_present(conn)? && triggers_current(conn)? {
+    if table_present(conn)? && vocab_present(conn)? && triggers_current(conn)? {
         return Ok(());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let created = !table_present(&tx)?;
     if created {
         tx.execute_batch(TABLE_SQL)?;
+    }
+    if !vocab_present(&tx)? {
+        tx.execute_batch(VOCAB_SQL)?;
     }
     for (name, wanted) in triggers() {
         if crate::schema::trigger_sql(&tx, name)?.as_deref() != Some(wanted.as_str()) {

@@ -429,6 +429,15 @@ impl Storage for CallCount {
     ) -> Result<Vec<NodeId>, StorageError> {
         self.inner.keyword_prefix_ids(scope, prefix, at).await
     }
+    async fn keyword_terms_at(
+        &self,
+        scope: &Scope,
+        words: &[String],
+        prefix: Option<&str>,
+        at: Snapshot,
+    ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, StorageError> {
+        self.inner.keyword_terms_at(scope, words, prefix, at).await
+    }
     fn vector(&self) -> Option<&dyn VectorIndex> {
         self.inner.vector()
     }

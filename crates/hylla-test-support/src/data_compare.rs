@@ -712,6 +712,11 @@ pub fn compare_databases(
         });
     for (table, old_object, new_object) in shared {
         let read = if old_object.is_virtual() || new_object.is_virtual() {
+            // A word list stores nothing: it reads its FTS5 table, which is
+            // compared under its own name.
+            if old_object.is_fts5_vocab() && new_object.is_fts5_vocab() {
+                continue;
+            }
             if !(old_object.is_fts5() && new_object.is_fts5()) {
                 report
                     .differences
@@ -950,7 +955,12 @@ impl SchemaObject {
     }
 
     fn is_fts5(&self) -> bool {
-        self.is_virtual() && self.upper_sql().contains("USING FTS5")
+        self.is_virtual() && self.upper_sql().contains("USING FTS5") && !self.is_fts5_vocab()
+    }
+
+    /// An `fts5vocab` table: the words of an FTS5 table, with no rows of its own.
+    fn is_fts5_vocab(&self) -> bool {
+        self.is_virtual() && self.upper_sql().contains("USING FTS5VOCAB")
     }
 
     fn has_rowid(&self) -> bool {
