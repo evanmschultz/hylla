@@ -166,6 +166,7 @@ impl SqliteStorage {
         expected_mutation_epoch: Option<u64>,
     ) -> Result<ApplyReport, SqliteError> {
         let batch_version = prevalidate_apply_batch(&cs)?;
+        let format = self.high_water_format();
         self.conn
             .with_conn(move |conn| {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -191,7 +192,7 @@ impl SqliteStorage {
                 }
                 if landing == Landing::AboveHighWater {
                     let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
-                    reject_stale_landing(&tx, scope_kind, artifact_id, branch, &cs)?;
+                    reject_stale_landing(&tx, scope_kind, artifact_id, branch, format, &cs)?;
                 }
                 let report = write_prevalidated_batch(&tx, &cs, batch_version)?;
                 if let Some(artifact) = artifact {
@@ -994,7 +995,14 @@ impl SqliteStorage {
         // the drift it is; before the batch, so the mark is what every other
         // writer committed and nothing of ours.
         if landing == Landing::AboveHighWater {
-            reject_stale_landing(&tx, scope_kind, artifact_id, branch, cs)?;
+            reject_stale_landing(
+                &tx,
+                scope_kind,
+                artifact_id,
+                branch,
+                self.high_water_format(),
+                cs,
+            )?;
         }
 
         // W11-5c ruling 1 (session-band arm): a Structural working-band NODE
@@ -4124,7 +4132,9 @@ enum Landing {
 /// Refuses a forward batch any of whose rows opens or closes at or below the
 /// scope's high-water mark, read in `tx` before the batch lands. The row's
 /// landing is its close when it carries one, else its open: a close carries
-/// the window it ends, which was recorded long ago.
+/// the window it ends, which was recorded long ago. On a Compact file the mark
+/// includes the receipt change numbers, so node, edge and receipt writes share
+/// one rising sequence.
 ///
 /// # Errors
 /// [`SqliteError::CasDrift`] (`StaleSnapshot`) naming the lowest-landing row
@@ -4134,9 +4144,10 @@ fn reject_stale_landing(
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
+    format: hylla_storage::BoardFormat,
     cs: &ChangeSet,
 ) -> Result<(), SqliteError> {
-    let high = crate::reads::scope_high_water(tx, scope_kind, artifact_id, branch, None)?;
+    let high = crate::reads::scope_high_water(tx, scope_kind, artifact_id, branch, format, None)?;
     let landing = |window: SnapshotWindow| window.version_end.unwrap_or(window.version_start);
     let lowest = cs
         .nodes

@@ -1685,6 +1685,62 @@ pub struct WorkReceiptRoute {
     pub recipient: String,
 }
 
+/// One stage a recipient reaches on a board item, in the order they happen.
+/// The board graph keeps its own stage type; this is the storage port's,
+/// since the port cannot depend on the board crate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WorkReceiptStage {
+    /// The item reached the recipient's session.
+    Delivered,
+    /// The recipient read the item.
+    Received,
+    /// The item was pushed to the recipient's phone.
+    Pushed,
+}
+
+/// One stage time to record for one (item, recipient) pair on a Compact board
+/// file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkReceiptStamp {
+    /// The board item the receipt is for.
+    pub item: NodeId,
+    /// Who reached the stage. Never empty.
+    pub recipient: String,
+    /// Which stage was reached.
+    pub stage: WorkReceiptStage,
+    /// When, as RFC 3339 text. Stored and returned verbatim, because the phone
+    /// receives this text. Never empty.
+    pub at: String,
+}
+
+/// What one [`Storage::stamp_work_receipts`] call wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkReceiptStamped {
+    /// The change number every row this call wrote now carries, or `None` when
+    /// every stage was already recorded and nothing changed.
+    pub seq: Option<Snapshot>,
+    /// Per input stamp, in order: `true` when this call recorded its stage.
+    pub written: Vec<bool>,
+}
+
+/// One (item, recipient) receipt row of a Compact board file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkReceiptRow {
+    /// The board item.
+    pub item: NodeId,
+    /// The recipient.
+    pub recipient: String,
+    /// The first time the item was delivered, if it was.
+    pub delivered_at: Option<String>,
+    /// The first time the item was received, if it was.
+    pub received_at: Option<String>,
+    /// The first time the item was pushed, if it was.
+    pub pushed_at: Option<String>,
+    /// The change number of the row's latest stage: a committed band, part of
+    /// the same rising sequence node and edge writes take.
+    pub seq: Snapshot,
+}
+
 /// An item version whose routing metadata was validated by the Work decoder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkAddressedRoute {
@@ -3096,6 +3152,80 @@ pub trait Storage: Send + Sync {
         at: Snapshot,
     ) -> BoxStream<'_, Result<Edge, StorageError>> {
         self.edges_by_ids_at(scope, ids, true, &["receipt_of".into()], at)
+    }
+
+    /// Records each stamp's stage time on a Compact board file, keeping the
+    /// first time each stage was recorded. Every row the call writes takes
+    /// one new change number above the scope's high-water mark, so the mark
+    /// moves and a waiting reader wakes. A call that writes nothing takes no
+    /// number.
+    ///
+    /// # Errors
+    /// [`StorageError::CompactOnly`] on a Legacy or corpus file, before any
+    /// statement; [`StorageError::BoardFormatUnreported`] before a schema open
+    /// read the format; [`StorageError::WorkReceiptsNeedArtifactScope`] for the
+    /// corpus scope; [`StorageError::WorkReceiptStampInvalid`] for a stamp with
+    /// an empty recipient or time. The default is
+    /// [`StorageError::CompactReceiptsUnsupported`]: a wrapper forwards this.
+    async fn stamp_work_receipts(
+        &self,
+        _scope: &Scope,
+        _stamps: &[WorkReceiptStamp],
+    ) -> Result<WorkReceiptStamped, StorageError> {
+        Err(StorageError::CompactReceiptsUnsupported {
+            method: "stamp_work_receipts",
+        })
+    }
+
+    /// Streams every receipt row of `items` on a Compact board file, ordered
+    /// by (item, recipient). Errors as
+    /// [`stamp_work_receipts`](Self::stamp_work_receipts).
+    fn work_receipts_of_items(
+        &self,
+        _scope: &Scope,
+        _items: &[NodeId],
+    ) -> BoxStream<'_, Result<WorkReceiptRow, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::CompactReceiptsUnsupported {
+                method: "work_receipts_of_items",
+            })
+        }))
+    }
+
+    /// Streams every receipt row of `recipients` on a Compact board file,
+    /// ordered by (recipient, item). Errors as
+    /// [`stamp_work_receipts`](Self::stamp_work_receipts).
+    fn work_receipts_of_recipients(
+        &self,
+        _scope: &Scope,
+        _recipients: &[String],
+    ) -> BoxStream<'_, Result<WorkReceiptRow, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::CompactReceiptsUnsupported {
+                method: "work_receipts_of_recipients",
+            })
+        }))
+    }
+
+    /// Streams every receipt row whose change number is above `since`, ordered
+    /// by (number, item, recipient). Errors as
+    /// [`stamp_work_receipts`](Self::stamp_work_receipts).
+    ///
+    /// There is no upper bound. A row keeps one number, its latest stage's, so
+    /// a reader pinned between two stages that kept only rows at or below its
+    /// pin would lose the earlier stage and could deliver it twice. A reader
+    /// folds rows as monotone facts instead: a stage once recorded never goes
+    /// away.
+    fn work_receipts_changed_since(
+        &self,
+        _scope: &Scope,
+        _since: Snapshot,
+    ) -> BoxStream<'_, Result<WorkReceiptRow, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::CompactReceiptsUnsupported {
+                method: "work_receipts_changed_since",
+            })
+        }))
     }
 
     /// Streams every node matching `q`, cursor-drained by the adapter
