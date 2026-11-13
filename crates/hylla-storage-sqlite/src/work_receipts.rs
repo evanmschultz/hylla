@@ -1,10 +1,112 @@
-use hylla_model::Scope;
-use hylla_storage::{WorkReceiptProjectionState, WorkReceiptRoute};
+use hylla_model::{Scope, Snapshot};
+use hylla_storage::{
+    BoardFormat, WorkReceiptProjectionState, WorkReceiptRoute, WorkReceiptStage, WorkReceiptStamp,
+    WorkReceiptStamped,
+};
 use rusqlite::{OptionalExtension, TransactionBehavior};
 
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
+/// Records one stage time, keeping a time already recorded. The stage's time
+/// is bound only into its own column, so the conflict `WHERE` writes the row
+/// only when that stage is new; otherwise nothing changes, not even `seq`.
+const STAMP_WORK_RECEIPT_SQL: &str = "INSERT INTO work_receipts
+     (item, recipient, delivered_at, received_at, pushed_at, seq)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+     ON CONFLICT (item, recipient) DO UPDATE SET
+       delivered_at = COALESCE(delivered_at, excluded.delivered_at),
+       received_at = COALESCE(received_at, excluded.received_at),
+       pushed_at = COALESCE(pushed_at, excluded.pushed_at),
+       seq = excluded.seq
+     WHERE (excluded.delivered_at IS NOT NULL AND delivered_at IS NULL)
+        OR (excluded.received_at IS NOT NULL AND received_at IS NULL)
+        OR (excluded.pushed_at IS NOT NULL AND pushed_at IS NULL)";
+
 impl SqliteStorage {
+    /// Backs [`hylla_storage::Storage::stamp_work_receipts`]. One `BEGIN
+    /// IMMEDIATE` transaction reads the high-water mark under the write lock,
+    /// takes the next committed band as the batch's number, records each new
+    /// stage at it, and bumps the scope's mutation epoch when any row changed,
+    /// as every other board write does. A call that records nothing commits
+    /// nothing and uses no number.
+    ///
+    /// # Errors
+    /// [`SqliteError::CompactOnly`], [`SqliteError::BoardFormatUnread`] or
+    /// [`SqliteError::WorkReceiptsNeedArtifactScope`] before any statement;
+    /// [`SqliteError::WorkReceiptStampInvalid`] for an empty recipient or time;
+    /// [`SqliteError::Backend`] on a SQLite failure, the batch rolled back.
+    pub async fn stamp_work_receipts(
+        &self,
+        scope: &Scope,
+        stamps: &[WorkReceiptStamp],
+    ) -> Result<WorkReceiptStamped, SqliteError> {
+        self.require_compact_receipts(scope)?;
+        let Scope::Artifact(artifact) = scope else {
+            return Err(SqliteError::WorkReceiptsNeedArtifactScope);
+        };
+        for (index, stamp) in stamps.iter().enumerate() {
+            let field = if stamp.recipient.is_empty() {
+                "recipient"
+            } else if stamp.at.is_empty() {
+                "at"
+            } else {
+                continue;
+            };
+            return Err(SqliteError::WorkReceiptStampInvalid { index, field });
+        }
+        if stamps.is_empty() {
+            return Ok(WorkReceiptStamped {
+                seq: None,
+                written: Vec::new(),
+            });
+        }
+        let artifact = artifact.clone();
+        let scope = scope.clone();
+        let stamps = stamps.to_vec();
+        self.conn
+            .with_conn(move |conn| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (kind, artifact_id, branch) = scope_columns(&scope);
+                let high = crate::reads::scope_high_water(
+                    &tx,
+                    kind,
+                    artifact_id,
+                    branch,
+                    BoardFormat::Compact,
+                    None,
+                )?;
+                let seq = Snapshot::committed(high.value() / Snapshot::SCALE + 1)?;
+                let mut written = Vec::with_capacity(stamps.len());
+                {
+                    let mut upsert = tx.prepare_cached(STAMP_WORK_RECEIPT_SQL)?;
+                    for stamp in &stamps {
+                        let at = |stage| (stamp.stage == stage).then_some(stamp.at.as_str());
+                        let changed = upsert.execute((
+                            stamp.item.as_str(),
+                            stamp.recipient.as_str(),
+                            at(WorkReceiptStage::Delivered),
+                            at(WorkReceiptStage::Received),
+                            at(WorkReceiptStage::Pushed),
+                            seq.value(),
+                        ))?;
+                        written.push(changed == 1);
+                    }
+                }
+                if !written.contains(&true) {
+                    // Nothing changed: the transaction ends with no write.
+                    tx.rollback()?;
+                    return Ok(WorkReceiptStamped { seq: None, written });
+                }
+                crate::artifact_mutation::bump_mutation_epoch(&tx, &artifact)?;
+                tx.commit()?;
+                Ok(WorkReceiptStamped {
+                    seq: Some(seq),
+                    written,
+                })
+            })
+            .await
+    }
+
     pub async fn work_receipt_projection_state(
         &self,
         scope: &Scope,
