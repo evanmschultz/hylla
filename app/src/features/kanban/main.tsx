@@ -1,9 +1,10 @@
 import "../../styles/globals.css";
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { LoadFailedBoundary } from "@/components/LoadFailedBoundary";
 import { Spinner } from "@/components/ui/spinner";
 import { startDeviceDrafts } from "@/lib/fieldDraft";
 import { createHyllaClient } from "@/lib/hylla";
+import { lazyWithRetry } from "@/lib/lazyWithRetry";
 import { VIEW_NAME } from "@/lib/viewNames";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { paintStoredTheme } from "@/modules/theme/fastPath";
@@ -24,51 +25,16 @@ import ReactDOM from "react-dom/client";
  *
  * WHY lazy import: keeps the board + its poll stack out of this route's eager
  * modulepreload — it loads on demand once KanbanBoard mounts, proving the eager
- * budget stays free of the graph/xterm stacks.
+ * budget stays free of the graph/xterm stacks. A load that fails once is tried
+ * again, so a busy dev server never leaves the board crashed.
  */
 
-const KanbanBoard = React.lazy(() => import("./KanbanPage"));
+const KanbanBoard = lazyWithRetry(() => import("./KanbanPage"), {
+  what: "the board",
+});
 
 // The board's kept words come from the devserver's recovery store here.
 startDeviceDrafts(createHyllaClient());
-
-/**
- * Catches lazy-chunk load rejection + render crashes below the Suspense
- * boundary and surfaces them as a `[role="alert"]` (never console-only) so the
- * failure is user-visible. Guards genuine chunk-load / render faults; no test
- * scaffolding injects a synthetic failure (the live poller's own error surface
- * covers the backend-unreachable path in KanbanPage).
- */
-class KanbanErrorBoundary extends React.Component<
-  { children: React.ReactNode },
-  { error: Error | null }
-> {
-  state: { error: Error | null } = { error: null };
-
-  static getDerivedStateFromError(error: Error): { error: Error } {
-    return { error };
-  }
-
-  componentDidCatch(error: Error): void {
-    // Keep the console trace for devtools; the alert below is the user surface.
-    console.error("standalone kanban route crashed:", error);
-  }
-
-  render(): React.ReactNode {
-    const { error } = this.state;
-    if (error) {
-      return (
-        <div className="flex min-h-dvh items-center justify-center p-6">
-          <Alert variant="destructive" data-tone="error" className="max-w-md">
-            <AlertTitle>{VIEW_NAME.kanban} failed to load</AlertTitle>
-            <AlertDescription>{error.message}</AlertDescription>
-          </Alert>
-        </div>
-      );
-    }
-    return this.props.children;
-  }
-}
 
 /** Suspense fallback while the lazy board chunk resolves. */
 function KanbanFallback(): React.ReactElement {
@@ -107,11 +73,17 @@ if (workingDir !== null && workingDir !== "") {
 ReactDOM.createRoot(kanbanRoot).render(
   <React.StrictMode>
     <main className="@container">
-      <KanbanErrorBoundary>
+      {/* A load that failed or a crash shows as an alert, never console-only. */}
+      <LoadFailedBoundary
+        title={VIEW_NAME.kanban}
+        className="flex min-h-dvh items-center justify-center p-6"
+        onRetry={KanbanBoard.retry}
+        crashLog="standalone kanban route crashed:"
+      >
         <React.Suspense fallback={<KanbanFallback />}>
-          <KanbanBoard />
+          <KanbanBoard.Page />
         </React.Suspense>
-      </KanbanErrorBoundary>
+      </LoadFailedBoundary>
     </main>
   </React.StrictMode>,
 );

@@ -1,6 +1,7 @@
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL, backendRoute } from "./backend";
 import { ownCard } from "./board-own-card";
+import { boardTile } from "./board-tile";
 import { cardActionsTrigger, openCardHeader } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import {
@@ -64,9 +65,7 @@ async function deleteTarget(
 
 async function openPanel(page: Page, card: FreeCard) {
   await page.goto(KANBAN_URL);
-  const button = page.locator(
-    `[data-column="${card.column}"] [data-board-card-id="${card.id}"]`,
-  );
+  const button = await boardTile(page, card.id, { column: card.column });
   await expect(button).toBeVisible({ timeout: 30_000 });
   await expect(button).toHaveAccessibleName(`Open ${card.title}`);
   await button.focus();
