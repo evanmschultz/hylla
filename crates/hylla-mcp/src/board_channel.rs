@@ -995,10 +995,6 @@ pub(crate) struct Watcher {
     owed_looked: Option<tokio::time::Instant>,
     #[cfg(test)]
     read_calls: ReadCalls,
-    /// Builds the head afresh at every read, with no cached view: the
-    /// reference serve of the differential harness.
-    #[cfg(test)]
-    full_read: bool,
 }
 
 /// Hands `who` the work it is owed, under what the board declares now.
@@ -1072,8 +1068,6 @@ impl Watcher {
             owed_looked: None,
             #[cfg(test)]
             read_calls: ReadCalls::default(),
-            #[cfg(test)]
-            full_read: false,
         }
     }
 
@@ -1269,17 +1263,9 @@ impl Watcher {
                 vec![self.channel.author.as_str().to_owned()],
             ),
         };
-        #[cfg(test)]
-        let cached = if self.full_read {
-            None
-        } else {
-            self.view.as_ref()
-        };
-        #[cfg(not(test))]
-        let cached = self.view.as_ref();
         let (mut head, projection, hydration) = self
             .work
-            .recipient_head_cached_at(&names, written, cached)
+            .recipient_head_cached_at(&names, written, self.view.as_ref())
             .await?;
         #[cfg(test)]
         {
@@ -4292,6 +4278,12 @@ mod tests {
         let before = (watcher.last, watcher.eligibility_completed);
         let fresh = watcher.poll_after_sample(after_sample).await.expect("poll");
         watcher.replace_pending(pending, before, fresh);
+        take_until_replay(pending)
+    }
+
+    /// The items one tick takes from its send queue: up to and with the first
+    /// replay, as [`Watcher::run`] yields at a replay.
+    fn take_until_replay(pending: &mut Vec<ChannelEvent>) -> Vec<ChannelEvent> {
         let mut handed = Vec::new();
         while !pending.is_empty() {
             let event = pending.remove(0);
@@ -4304,10 +4296,72 @@ mod tests {
         handed
     }
 
+    /// What a serve with no memory of earlier polls owes `watcher`'s name now,
+    /// oldest first: the board read whole at its newest write, under the
+    /// settings as they are now. It takes no shortcut of
+    /// [`Watcher::poll_after_sample`]: no data-version or high-water early
+    /// return, no settings sameness check, no kept view, no kept send queue.
+    /// It reads no field of `watcher` but its name, its pin, its stores and
+    /// `sent`. `sent` is what this session handed over; a serve keeps it in
+    /// memory, so a restarted serve lacks it and replays from the receipts.
+    async fn owed_from_scratch(watcher: &Watcher) -> Vec<ChannelEvent> {
+        let written = watcher.work.high_water().await.expect("high water");
+        let author = watcher.channel.author.as_str();
+        let (private, names) = match &watcher.settings {
+            Some(db) => (
+                hylla_work::board_columns(db)
+                    .await
+                    .expect("columns")
+                    .private(),
+                db.board_names().await.expect("names").all_names_of(author),
+            ),
+            None => (BTreeSet::new(), vec![author.to_owned()]),
+        };
+        let (mut head, _, _) = watcher
+            .work
+            .recipient_head_cached_at(&names, written, None)
+            .await
+            .expect("head");
+        let decided = match &watcher.settings {
+            Some(db) => {
+                let scan = (&watcher.channel, names.as_slice(), &watcher.sent);
+                decisions_a_scan_needs(&watcher.work, &head, scan, db)
+                    .await
+                    .expect("decisions")
+            }
+            None => DecisionsAhead::default(),
+        };
+        let policy = match &watcher.settings {
+            Some(db) => Some(db.require_board_delivery().await.expect("delivery")),
+            None => None,
+        };
+        let events = due_events(
+            &mut head,
+            &watcher.channel,
+            &names,
+            &watcher.sent,
+            &private,
+            &decided,
+        )
+        .await
+        .expect("due");
+        declared_due_events(
+            &watcher.work,
+            &head,
+            events,
+            &decided,
+            policy.as_ref(),
+            &mut Default::default(),
+        )
+        .await
+        .expect("declared")
+    }
+
     /// Two serves of one name on one board, driven by one script: `served`
-    /// polls as a serve does; `reference` builds its head afresh at every
-    /// read. Both must hand over the same events, in the same order, with the
-    /// same replay marks, at every tick.
+    /// polls as a serve does; `reference` keeps only what it handed over and
+    /// at every tick takes its send queue from [`owed_from_scratch`]. Both
+    /// must hand over the same events, in the same order, with the same
+    /// replay marks, and keep the same send queue, at every tick.
     struct Differential {
         served: Watcher,
         reference: Watcher,
@@ -4320,9 +4374,7 @@ mod tests {
     impl Differential {
         fn start(work: &Arc<WorkGraph>, settings: &hylla_settings::SettingsDb) -> Self {
             let served = Watcher::start(channel(None), Arc::clone(work), Some(settings.clone()));
-            let mut reference =
-                Watcher::start(channel(None), Arc::clone(work), Some(settings.clone()));
-            reference.full_read = true;
+            let reference = Watcher::start(channel(None), Arc::clone(work), Some(settings.clone()));
             Self {
                 served,
                 reference,
@@ -4349,10 +4401,15 @@ mod tests {
             Fut: std::future::Future<Output = ()>,
         {
             let served = tick_hands(&mut self.served, &mut self.served_pending, after_sample).await;
-            let reference = tick_hands(&mut self.reference, &mut self.reference_pending, || {
-                std::future::ready(())
-            })
-            .await;
+            // A kept view at another write than the one read last costs every
+            // later read its decodes and hands over the same events.
+            assert_eq!(
+                self.served.view.as_ref().map(WorkHead::at),
+                self.served.last,
+                "step {step}: the served serve keeps the view it read last"
+            );
+            self.reference_pending = owed_from_scratch(&self.reference).await;
+            let reference = take_until_replay(&mut self.reference_pending);
             assert_eq!(
                 served, reference,
                 "step {step}: the two serves handed over different events"
@@ -4389,10 +4446,13 @@ mod tests {
         }
     }
 
-    /// The differential harness: a serve as it runs today and a serve forced
-    /// to build its head afresh at every read go through one script and hand
-    /// over the same events after every step. The reference stays on today's
-    /// full read when the served path changes.
+    /// The differential harness: a serve as it runs today and a reference
+    /// that works out from scratch at every tick what is owed go through one
+    /// script and hand over the same events after every step. The reference
+    /// shares none of the served poll's shortcuts and stays on a full read
+    /// when the served path changes. Each settings write that changes what is
+    /// due is followed by a tick before any board write, so a missed re-read
+    /// shows there and is not healed by the next write.
     #[tokio::test]
     async fn a_served_poll_hands_over_what_a_full_read_does_after_every_step() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -4444,14 +4504,17 @@ mod tests {
         comment(&work, &c3, "c3-after", "developer", &["planner"]).await;
         both.settle("removed").await;
 
-        // A name changed: an old name becomes an alias of the reader.
+        // A name changed: an old name becomes an alias of the reader. The item
+        // to the old name is written first, so the alias alone, a settings
+        // write with no board write after it, is what makes it due.
+        let by_old = comment(&work, &c1, "to-old", "planner", &["old-orch"]).await;
+        assert!(!ids(&both.settle("to a name not yet the reader's").await).contains(&by_old.id));
         settings
             .board_aliases_set(&hylla_settings::BoardAliases {
                 aliases: [("old-orch".to_owned(), me.to_owned())].into(),
             })
             .await
             .expect("alias");
-        let by_old = comment(&work, &c1, "to-old", "planner", &["old-orch"]).await;
         assert!(ids(&both.settle("an alias").await).contains(&by_old.id));
 
         // A card into a private column and out of it.
@@ -4523,32 +4586,78 @@ mod tests {
             "the answer releases what waited"
         );
 
+        // Waiting no longer declared: the settings write alone releases what waited.
+        let c9 = card(&work, "c9", "developer", &[]).await;
+        ask(&work, &c9, "c9-q", "planner", "Ready too?").await;
+        let held_too = comment(&work, &c9, "c9-held", "planner", &[me]).await;
+        let waiting = both.settle("a second waiting card").await;
+        assert!(!ids(&waiting).contains(&held_too.id), "{waiting:?}");
+        let mut undeclared = delivery.clone();
+        undeclared
+            .skip_states
+            .retain(|state| *state != hylla_settings::BoardDeliveryState::Waiting);
+        settings
+            .board_delivery_set(&undeclared)
+            .await
+            .expect("waiting undeclared");
+        assert!(
+            ids(&both.settle("waiting undeclared").await).contains(&held_too.id),
+            "the settings write releases what waited"
+        );
+        settings
+            .board_delivery_set(&delivery)
+            .await
+            .expect("waiting declared again");
+        both.settle("waiting declared again").await;
+
+        // A private column opened: the settings write alone releases what it held.
+        let c8 = card(&work, "c8", "developer", &[me]).await;
+        both.settle("a card for the held column").await;
+        board
+            .place(&c8, &developer, "done", None)
+            .await
+            .expect("into done");
+        let held_in = comment(&work, &c8, "c8-kept", "planner", &[me]).await;
+        let inside = both.settle("held in a private column").await;
+        assert!(!ids(&inside).contains(&held_in.id), "{inside:?}");
+
         // A revealed move: a decision moves a card out of a column made private.
         // The decision's column, `done`, is opened first, or it would hide the card.
         settings
             .board_column_set_private("done", false)
             .await
             .expect("done opened");
-        both.settle("done opened").await;
+        assert!(
+            ids(&both.settle("done opened").await).contains(&held_in.id),
+            "opening the column releases what it held"
+        );
         let c7 = card(&work, "c7", "developer", &[]).await;
         let revealed = comment(&work, &c7, "c7-words", "planner", &[me]).await;
-        decided_ahead(&work, &settings, &c7).await;
+        let (request, changes) = asked_settings(&work, &settings, &c7).await;
         settings
             .board_column_set_private("todo", true)
             .await
             .expect("private");
-        both.settle("a revealed move").await;
+        let withheld = both.settle("a request on a card in a private column").await;
+        assert!(!ids(&withheld).contains(&revealed.id), "{withheld:?}");
+        // The decision is a settings write alone; it is what reveals the card.
+        settings
+            .settings_request_decide(
+                request.id.as_str(),
+                hylla_settings::SettingsDecision::Approve,
+                &changes,
+            )
+            .await
+            .expect("record only");
+        assert!(
+            ids(&both.settle("a revealed move").await).contains(&revealed.id),
+            "the decision reveals the item"
+        );
         settings
             .board_column_set_private("todo", false)
             .await
             .expect("open again");
         both.settle("open again").await;
-        assert!(
-            both.log
-                .iter()
-                .any(|(_, events)| ids(events).contains(&revealed.id)),
-            "the revealed item arrives"
-        );
 
         // A purge.
         work.archive_card(&c5, developer.clone())
