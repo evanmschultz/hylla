@@ -771,9 +771,7 @@ test.describe("sub-cards (live devserver)", () => {
         .column;
     const literal = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     await page.goto(KANBAN_URL);
-    await page.locator(`[data-board-card-id="${parent.id}"]`).click({
-      timeout: 30_000,
-    });
+    await (await boardTile(page, parent.id)).click();
     const detail = page.getByTestId("kanban-card-detail");
     await expect(detail).toBeVisible();
     const rowOf = (id: string) => detail.locator(`[data-sub-card-row="${id}"]`);
