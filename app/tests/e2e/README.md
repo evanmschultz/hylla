@@ -114,7 +114,7 @@ given, so a programmatic focus can leave the indicator unrendered and the check 
 broken default. `target-size` is WCAG 2.2, invisible to the 2.1 tag set, so it is named as a
 rule.
 
-A green run is never acceptance for a surface (RULE ZERO §3). The main-window screenshot
+A green run is never acceptance for a surface (Rule Zero). The main-window screenshot
 each run writes to `main-window.png` is there to be opened.
 
 **Contrast debt is a ratchet, not an allowlist.** `KNOWN_CONTRAST_DEBT` is empty at every

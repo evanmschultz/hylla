@@ -49,7 +49,7 @@ function GraphBody(): React.ReactElement {
   // starved past the transport deadline into a false decode error → canvas
   // detach (FE2e). `buildGraphChunked` yields between batches so none of that
   // happens; `graph` stays `null` until it resolves, so the lifecycle below shows
-  // the loading Spinner (never a blank canvas, §9) while it builds. GraphCanvas
+  // the loading Spinner (never a blank canvas) while it builds. GraphCanvas
   // projects the completed semantic model into Cosmos's typed-array inputs.
   // The AbortController cancels a superseded build (new view, or StrictMode's
   // throwaway mount) so a stale graph is never handed to the renderer.
@@ -94,7 +94,7 @@ function GraphBody(): React.ReactElement {
     };
   }, [fold.isFolded, graph, selection, toggleSelectedFold]);
   // Rendered edge count can be < wire `edge_total`: edges whose endpoint was
-  // kind-filtered out of the view are dropped + COUNTED (never silent, §1.1.22).
+  // kind-filtered out of the view are dropped + COUNTED (never silent).
   // Surface both so the summary can't overstate what the model actually holds.
   const droppedEdges = graph?.getAttribute("droppedEdges") ?? 0;
 
