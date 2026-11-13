@@ -47,8 +47,15 @@ pub const HOUR_MS: u64 = 3_600_000;
 /// route names as the agent's upstream. In hylla-cli it is that crate's own; in hylla-fe-api's
 /// devserver suite it is the one cargo builds beside the devserver. hylla-cli depends on
 /// hylla-fe-api, so a run that tests fe-api tests cli too and builds it from the same tree; a run
-/// that did not build it fails here by name.
+/// that did not build it fails here by name. Run once before it is returned, so the OS's first-run
+/// cost of a new program file is paid before the run's upstream probe starts it.
 pub fn hylla_bin() -> PathBuf {
+    let hylla = located_hylla_bin();
+    hylla_test_support::warm_up(&hylla, None);
+    hylla
+}
+
+fn located_hylla_bin() -> PathBuf {
     let devserver = match (
         option_env!("CARGO_BIN_EXE_hylla"),
         option_env!("CARGO_BIN_EXE_devserver"),
