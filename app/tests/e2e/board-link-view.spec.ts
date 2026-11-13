@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
+import { boardTile } from "./board-tile";
 import { collectBrowserErrors } from "./console-collectors";
 import { expect, type Page, test } from "./protocol-capture";
 import { serveFolder, workWrite } from "./work-writes";
@@ -238,7 +239,7 @@ test.describe("a linked file's preview and full view (live devserver)", () => {
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme });
       await page.goto(KANBAN_URL);
-      const opener = page.locator(`[data-board-card-id="${seeded.cardId}"]`);
+      const opener = await boardTile(page, seeded.cardId);
       await expect(opener).toBeAttached({ timeout: 30_000 });
       await opener.scrollIntoViewIfNeeded();
       await opener.click();
@@ -342,7 +343,7 @@ test.describe("a linked file's preview and full view (live devserver)", () => {
     const errors = collectBrowserErrors(page);
     const seeded = await seed(page, testInfo.project.name);
     await page.goto(KANBAN_URL);
-    const opener = page.locator(`[data-board-card-id="${seeded.cardId}"]`);
+    const opener = await boardTile(page, seeded.cardId);
     await expect(opener).toBeAttached({ timeout: 30_000 });
     await opener.scrollIntoViewIfNeeded();
     await opener.click();

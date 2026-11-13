@@ -1,4 +1,5 @@
 import { backendRoute } from "./backend";
+import { boardTile } from "./board-tile";
 import { ownedLongCard } from "./owned-long-card";
 import { openPinnedBox } from "./card-box";
 import { expect, type Page, type TestInfo, test } from "./protocol-capture";
@@ -56,7 +57,7 @@ test.describe("board read fails with a card open (live devserver)", () => {
       );
 
       await page.goto("/kanban.html");
-      const opener = page.locator(`[data-board-card-id="${cardId}"]`);
+      const opener = await boardTile(page, cardId);
       await expect(opener).toBeVisible({ timeout: 30_000 });
       await opener.click();
       const detail = page.getByTestId("kanban-card-detail");

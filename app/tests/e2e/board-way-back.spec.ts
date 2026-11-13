@@ -1,5 +1,6 @@
 import type { Locator, Page, TestInfo } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
+import { boardTile } from "./board-tile";
 import { collectBrowserErrors } from "./console-collectors";
 import { expect, test } from "./strict-page";
 import {
@@ -118,7 +119,7 @@ async function boardInSidebar(page: Page, hylla: Locator): Promise<Locator> {
 }
 
 async function openCard(scope: Locator, id: string): Promise<Locator> {
-  const opener = scope.locator(`[data-board-card-id="${id}"]`);
+  const opener = await boardTile(scope, id, { firstRead: 60_000 });
   await expect(opener).toBeAttached({ timeout: 60_000 });
   await opener.scrollIntoViewIfNeeded();
   await opener.click();

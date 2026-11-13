@@ -1,6 +1,6 @@
 import { BACKEND_URL } from "./backend";
 import { clearCardDrafts } from "./board-drafts";
-import { boardCardInReach } from "./board-tile";
+import { boardTile } from "./board-tile";
 import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { framePhoneShell } from "./fake-keyboard";
@@ -235,7 +235,7 @@ async function expectSendShown(page: Page, what: string): Promise<void> {
 async function openOnPhone(page: Page, card: FreeCard) {
   await page.addInitScript(fakeKeyboard);
   await page.goto(KANBAN_URL);
-  const opener = await boardCardInReach(page, card.column, card.id, 30_000);
+  const opener = await boardTile(page, card.id, { column: card.column });
   await expect(opener).toBeVisible();
   await opener.click();
   // Mounted as the phone entry mounts it; Vite serves the modules as source.
@@ -424,7 +424,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     });
     await page.addInitScript(fakeKeyboard);
     await page.goto(KANBAN_URL);
-    const opener = await boardCardInReach(page, card.column, card.id, 30_000);
+    const opener = await boardTile(page, card.id, { column: card.column });
     await expect(opener).toBeVisible();
     await opener.click();
     await page.addScriptTag({

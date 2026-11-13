@@ -9,6 +9,7 @@ import path from "node:path";
 import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
+import { boardTile } from "./board-tile";
 import { collectBrowserErrors } from "./console-collectors";
 import { pressOn } from "./press-on";
 import { expect, type Page, type TestInfo, test } from "./protocol-capture";
@@ -137,7 +138,7 @@ test.describe("marking up a card's file (live devserver)", () => {
     expect(trust.ok()).toBe(true);
 
     await page.goto("/kanban.html");
-    const opener = page.locator(`[data-board-card-id="${card.nodeId}"]`);
+    const opener = await boardTile(page, card.nodeId);
     await expect(opener).toBeVisible({ timeout: 30_000 });
     await opener.click();
     const detail = page.getByTestId("kanban-card-detail");

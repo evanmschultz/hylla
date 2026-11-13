@@ -1,3 +1,4 @@
+import { boardTile } from "./board-tile";
 import { collectBrowserErrors } from "./console-collectors";
 import { expect, type Page, test } from "./protocol-capture";
 import { workWrite, workWrites } from "./work-writes";
@@ -196,7 +197,7 @@ test("every board text is a role of the base; attention is bold at the same size
   const ids = mint(info.project.name);
   await page.goto(KANBAN_URL);
   for (const id of [ids.quiet, ids.asking]) {
-    await expect(page.locator(`[data-board-card-id="${id}"]`)).toBeAttached({
+    await expect(await boardTile(page, id)).toBeAttached({
       timeout: 30_000,
     });
   }
@@ -280,7 +281,7 @@ test("Markdown bold and headings draw bold at their role's size; the board's tit
     { cardKey: key, agentId: "builder" },
   );
   await page.goto(KANBAN_URL);
-  const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+  const opener = await boardTile(page, card.node_id);
   await expect(opener).toBeAttached({ timeout: 30_000 });
   const [base, weight, normal, bold, step] = BASES[0];
   await applyFonts(page, base, weight, step);
@@ -331,9 +332,9 @@ test("a board with its own size draws its roles from that size, not the base", a
   const errors = collectBrowserErrors(page);
   const ids = mint(`${info.project.name}-own`);
   await page.goto(KANBAN_URL);
-  await expect(
-    page.locator(`[data-board-card-id="${ids.quiet}"]`),
-  ).toBeAttached({ timeout: 30_000 });
+  await expect(await boardTile(page, ids.quiet)).toBeAttached({
+    timeout: 30_000,
+  });
   await page.evaluate(async () => {
     type Mod = Record<string, (...a: unknown[]) => unknown>;
     const fonts = (await import(

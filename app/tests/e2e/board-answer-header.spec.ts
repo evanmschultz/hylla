@@ -4,7 +4,7 @@ import seedBoard from "../../../fixtures/e2e-seed-board.json" with {
 };
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
-import { boardCardInReach } from "./board-tile";
+import { boardTile } from "./board-tile";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import {
@@ -104,7 +104,7 @@ async function open(
 ) {
   if (phone) await page.addInitScript(fakeKeyboard);
   await page.goto(KANBAN_URL);
-  const opener = await boardCardInReach(page, card.column, card.id, 30_000);
+  const opener = await boardTile(page, card.id, { column: card.column });
   await expect(opener).toBeVisible();
   await opener.click();
   if (phone) await mountPhoneHandling(page);
@@ -503,6 +503,7 @@ test.describe("answering a board question (live devserver)", () => {
       );
       const opener = sidebar.locator(`[data-board-card-id="${made.node_id}"]`);
       await step("wait for the card's opener on the Board", async () => {
+        await boardTile(sidebar, made.node_id);
         await expect(opener).toBeVisible({ timeout: 30_000 });
       });
       await opener.click();
@@ -2155,7 +2156,7 @@ test.describe("answering a board question (live devserver)", () => {
             height: Math.round(874 / zoom),
           });
           await page.goto(KANBAN_URL);
-          await page.locator(`[data-board-card-id="${made.node_id}"]`).click();
+          await (await boardTile(page, made.node_id)).click();
           await mountPhoneHandling(page);
           const detail = page.getByTestId("kanban-card-detail");
           await openPinnedBox(detail);
@@ -2372,7 +2373,7 @@ test.describe("answering a board question (live devserver)", () => {
     await page.evaluate((z) => {
       document.documentElement.style.setProperty("--app-zoom", String(z));
     }, ZOOM);
-    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    const opener = await boardTile(page, card.node_id);
     await expect(opener).toBeVisible({ timeout: 30_000 });
     await opener.click();
     await mountPhoneHandling(page);
@@ -2467,14 +2468,14 @@ test.describe("answering a board question (live devserver)", () => {
     // once the person opens the box.
     await page.keyboard.press("Escape");
     await expect(detail).toBeHidden();
-    await page.locator(`[data-board-card-id="${card.id}"]`).click();
+    await (await boardTile(page, card.id, { column: card.column })).click();
     await openPinnedBox(detail);
     await expect(box).toHaveValue(typed);
     expect((await box.boundingBox())?.height ?? 0).toBeGreaterThan(oneLine);
 
     // The page gone and back, as the app is after a relaunch.
     await page.reload();
-    await (await boardCardInReach(page, card.column, card.id)).click();
+    await (await boardTile(page, card.id, { column: card.column })).click();
     await openPinnedBox(detail);
     await expect(box).toHaveValue(typed);
     await box.click();
@@ -2487,7 +2488,7 @@ test.describe("answering a board question (live devserver)", () => {
     await page.keyboard.press("Backspace");
     await expect(box).toHaveValue("");
     await page.reload();
-    await (await boardCardInReach(page, card.column, card.id)).click();
+    await (await boardTile(page, card.id, { column: card.column })).click();
     await openPinnedBox(detail);
     await expect(box).toHaveValue("");
     await expect
@@ -2700,7 +2701,7 @@ test.describe("answering a board question (live devserver)", () => {
       ),
     });
 
-    await (await boardCardInReach(page, card.column, card.id)).click();
+    await (await boardTile(page, card.id, { column: card.column })).click();
     const detail = page.getByTestId("kanban-card-detail");
     await expect(detail.locator('[data-slot="card-description"]')).toHaveText(
       "In Waiting on you",
@@ -2737,7 +2738,7 @@ test.describe("answering a board question (live devserver)", () => {
           body: oldBody,
         }) as { node_id: string };
         await page.goto(KANBAN_URL);
-        const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+        const opener = await boardTile(page, card.node_id);
         await expect(opener).toBeVisible();
         workWrite("hylla_card_edit", {
           card_key: `e2e-edited-question-${stamp}`,
@@ -2829,7 +2830,7 @@ test.describe("answering a board question (live devserver)", () => {
     });
 
     await page.goto(KANBAN_URL);
-    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    const opener = await boardTile(page, card.node_id);
     await expect(opener).toBeAttached({ timeout: 30_000 });
     await opener.scrollIntoViewIfNeeded();
     await opener.click();

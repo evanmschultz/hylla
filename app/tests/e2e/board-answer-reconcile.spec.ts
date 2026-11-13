@@ -1,6 +1,7 @@
 import type { BoardReader } from "../../src/lib/boardReader";
 import type { HyllaClient } from "../../src/lib/hylla";
 import { BACKEND_URL, backendRoute } from "./backend";
+import { boardTile } from "./board-tile";
 import { openPinnedBox } from "./card-box";
 import { expect, test } from "./protocol-capture";
 import { workWrite } from "./work-writes";
@@ -32,7 +33,7 @@ test("commit with lost ACK stays checking until the authoritative thread is read
     body: "Keep checking while the authoritative read is on its way.",
   }) as { node_id: string };
   await page.goto("/kanban.html");
-  await page.locator(`[data-board-card-id="${card.node_id}"]`).click();
+  await (await boardTile(page, card.node_id)).click();
   const detail = page.getByTestId("kanban-card-detail");
   await openPinnedBox(detail);
   const box = detail.getByRole("textbox", {

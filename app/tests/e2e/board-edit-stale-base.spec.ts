@@ -1,3 +1,4 @@
+import { boardTile } from "./board-tile";
 import { test, expect } from "./protocol-capture";
 import { workWrite } from "./work-writes";
 
@@ -41,7 +42,7 @@ test("an edit from an already used version refuses without replacing words", asy
   expect(saved.title).toBe("Accepted choice");
   expect(saved.body).toBe("Accepted body");
   await page.goto("/kanban.html");
-  await page.locator(`[data-board-card-id="${saved.node_id}"]`).click();
+  await (await boardTile(page, saved.node_id)).click();
   const detail = page.getByTestId("kanban-card-detail");
   await expect(
     detail.getByText("Accepted choice", { exact: true }),

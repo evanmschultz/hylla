@@ -180,6 +180,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-card.spec.ts": "not-readiness",
   // A link's preview and full view; its "settled" is an animation, never the graph renderer.
   "board-link-view.spec.ts": "not-readiness",
+  "board-load-retry.spec.ts": "not-readiness",
   // Its `ready` is the board's Ready column, never the graph renderer.
   "board-card-actions.spec.ts": "not-readiness",
   "board-card-delete.spec.ts": "not-readiness",
