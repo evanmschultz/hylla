@@ -3,6 +3,7 @@ import path from "node:path";
 import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder, WCAG_TAGS } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
+import { boardTile } from "./board-tile";
 import {
   openPinnedBox,
   type RecipientWordsSight,
@@ -93,7 +94,7 @@ function askForDays(days: number): Asked {
 
 async function openRequest(page: Page, asked: Asked) {
   await page.goto(KANBAN_URL);
-  const opener = page.locator(`[data-board-card-id="${asked.cardNode}"]`);
+  const opener = await boardTile(page, asked.cardNode);
   await expect(opener).toBeAttached({ timeout: 30_000 });
   // The card's title names the setting as the Settings window does.
   await expect(opener).toContainText("Change setting: Sessions listed for");
@@ -608,7 +609,7 @@ test.describe("a delivery line in a narrow window (live devserver)", () => {
 
     await page.setViewportSize({ width: 320, height: 720 });
     await page.goto(KANBAN_URL);
-    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    const opener = await boardTile(page, card.node_id);
     await expect(opener).toBeAttached({ timeout: 30_000 });
     await opener.scrollIntoViewIfNeeded();
     await opener.click();

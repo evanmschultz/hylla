@@ -336,7 +336,7 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
   // F1 head-poll live-growth: an out-of-process POST /ingest advances the pinned
   // artifact's max_snapshot; the 2s poll observes it AND drives a graph_view
   // refetch. Asserts BOTH legs — head marker moving (poll DETECTED) AND the ready
-  // surface surviving the refetch re-render (no GraphErrorBoundary unmount).
+  // surface surviving the refetch re-render (no error-boundary unmount).
   //
   // Historical DL-29 FC3: an in-place Sigma reconstruction crashed and made a
   // live head poll appear stale. Current GraphPage revision-keys GraphCanvas;
