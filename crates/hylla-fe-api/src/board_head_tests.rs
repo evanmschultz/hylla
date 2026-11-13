@@ -612,6 +612,9 @@ impl Storage for Swappable {
     async fn ensure_schema(&self) -> Result<(), StorageError> {
         self.now().ensure_schema().await
     }
+    fn board_format(&self) -> Option<hylla_storage::BoardFormat> {
+        self.now().board_format()
+    }
     async fn upsert_artifact(&self, r: &ArtifactRef, m: &ArtifactMeta) -> Result<(), StorageError> {
         self.now().upsert_artifact(r, m).await
     }

@@ -16,6 +16,7 @@
 #[cfg(feature = "apns")]
 pub mod apns_server;
 pub mod apns_tls;
+pub mod board_format;
 pub mod contract;
 pub mod data_compare;
 pub mod dev_route;

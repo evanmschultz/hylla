@@ -859,7 +859,8 @@ pub const REGISTRY: &[ToolSpec] = &[
     ToolSpec {
         wire_name: "hylla_settings_board_search_get",
         summary: "Orch-only: reads whether board embeddings are on, which model makes them, its \
-                  similarity threshold, and mixed search's keyword and vector weights.",
+                  similarity threshold, mixed search's keyword and vector weights, and whether \
+                  comments are embedded.",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -871,7 +872,9 @@ pub const REGISTRY: &[ToolSpec] = &[
                   declared models.<id> embedding row and similarity_threshold, the least cosine \
                   similarity a card must reach for that model. The model is checked when asked; \
                   the board's vector index is made when the person approves, before the setting \
-                  is applied, and a model gone by then applies nothing. Off by default.",
+                  is applied, and a model gone by then applies nothing. Off by default. \
+                  embed_comments (off when omitted) also embeds comments for vector and mixed \
+                  search; the next such search embeds any comment not embedded yet.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,

@@ -439,9 +439,11 @@ async fn immediate_provider_cold_and_warm_distributions_at_30_and_3000_cards() {
                             .collect(),
                     )
                 });
+                // Every piece is measured, comments included.
                 let vectors = BoardVectors::open(&work, &cascade(), model(&url), KEEP_ALL)
                     .await
-                    .expect("measurement vectors");
+                    .expect("measurement vectors")
+                    .embedding_comments(true);
                 verify_embedding_rows(&dir, &manifest, false);
 
                 // Keyword does not mutate the cache, so its cold samples can share these fixtures.
@@ -580,9 +582,11 @@ async fn delayed_successful_batches_outlive_fixture_budget_then_mixed_is_query_o
                 .collect(),
         )
     });
+    // Every piece is measured, comments included.
     let vectors = BoardVectors::open(&work, &cascade(), model(&url), KEEP_ALL)
         .await
-        .expect("vectors");
+        .expect("vectors")
+        .embedding_comments(true);
 
     let keyword = work
         .search_board(&search(keyword(QUERY)), Some(&vectors))
@@ -652,9 +656,11 @@ async fn failed_cold_batch_retries_all_pieces_then_mixed_becomes_query_only() {
             )
         }
     });
+    // Every piece is retried, comments included.
     let vectors = BoardVectors::open(&work, &cascade(), model(&url), KEEP_ALL)
         .await
-        .expect("vectors");
+        .expect("vectors")
+        .embedding_comments(true);
     let error = work
         .search_board(&mixed(), Some(&vectors))
         .await

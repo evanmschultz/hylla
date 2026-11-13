@@ -1912,6 +1912,7 @@ async fn a_meaning_search_index_that_cannot_be_made_is_said_with_its_reason_and_
             keyword_weight: 1.0,
             vector_weight: 1.0,
             search_deadline_ms: Some(30_000),
+            embed_comments: false,
         })
         .await
         .expect("meaning search on");
@@ -2010,6 +2011,7 @@ async fn turning_meaning_search_on_when_the_host_fails_keeps_the_settings_own_re
             keyword_weight: 1.0,
             vector_weight: 1.0,
             search_deadline_ms: Some(30_000),
+            embed_comments: false,
         },
     )
     .await
@@ -2052,6 +2054,7 @@ async fn a_serve_whose_own_index_build_failed_says_so_rather_than_getting_ready(
             keyword_weight: 1.0,
             vector_weight: 1.0,
             search_deadline_ms: Some(30_000),
+            embed_comments: false,
         })
         .await
         .expect("meaning search on");

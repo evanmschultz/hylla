@@ -25,7 +25,8 @@
 //! declared for the model: each model scores on its own scale, so no one
 //! number fits them all. Before ranking it embeds any piece not embedded yet,
 //! so a card written by any process, on any path, is searchable on the next
-//! search with no hook on each write.
+//! search with no hook on each write. A comment is embedded and scored only
+//! when `board.search` turns `embed_comments` on; a board-change line never is.
 //!
 //! MIXED is the corpus fusion stage over both legs as above, the threshold
 //! included: each card's best keyword and best vector score is put on the one
@@ -691,6 +692,17 @@ struct Piece {
     hides_names: bool,
 }
 
+impl Piece {
+    /// The text a vector search embeds and scores for this piece; a comment
+    /// has none unless `board.search` turns comments on.
+    fn embedded(&self, comments: bool) -> Option<&str> {
+        if self.vector_field == MatchField::Comment && !comments {
+            return None;
+        }
+        self.embed.as_deref()
+    }
+}
+
 struct Board {
     cards: Vec<Card>,
     pieces: HashMap<NodeId, Piece>,
@@ -1224,10 +1236,11 @@ impl WorkGraph {
         };
         let hits = scan().await?;
 
+        let comments = vectors.embeds_comments();
         let have: HashSet<&NodeId> = hits.iter().map(|h| &h.id).collect();
         let mut missing: Vec<(&NodeId, &str)> = Vec::new();
         for (id, piece) in &board.pieces {
-            let Some(text) = piece.embed.as_deref() else {
+            let Some(text) = piece.embedded(comments) else {
                 continue;
             };
             if have.contains(id) || head.row_of(id)?.core.embedding_rejected {
@@ -1279,8 +1292,8 @@ impl WorkGraph {
                 continue;
             };
             // A piece that is not embedded never scores, even through a
-            // vector stored for it before it stopped being embedded.
-            if piece.embed.is_none() {
+            // vector stored for it while it was embedded.
+            if piece.embedded(comments).is_none() {
                 continue;
             }
             embedded.insert(found.id.clone());
@@ -1313,7 +1326,9 @@ impl WorkGraph {
             .pieces
             .iter()
             .filter(|(id, piece)| {
-                piece.embed.is_some() && board.cards[piece.card].kept && !embedded.contains(*id)
+                piece.embedded(comments).is_some()
+                    && board.cards[piece.card].kept
+                    && !embedded.contains(*id)
             })
             .map(|(id, _)| id.clone())
             .collect();

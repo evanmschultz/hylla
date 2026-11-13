@@ -506,9 +506,11 @@ async fn paid_openrouter_cold_3000_cards_15000_pieces() -> Result<(), ContentRun
     }
     assert!(preflight <= COLD_INPUT_TOKEN_CAP);
     let model = BoardEmbedder::new(route.embedder, route.guard, route.counter, route.dim.value);
+    // Every piece is paid for, comments included.
     let vectors = BoardVectors::open(&work, &declared, model, KEEP_ALL)
         .await
-        .expect("real declared vectors");
+        .expect("real declared vectors")
+        .embedding_comments(true);
     assert!(
         stored_vectors(&path, &inputs).is_empty(),
         "cold has no preexisting vectors"
@@ -575,9 +577,11 @@ async fn paid_openrouter_warm_keyword_vector_mixed_20_samples() -> Result<(), Co
     let route = resolved(&declared, meter.clone())?;
     assert!(route.counter.count(QUERY) < 200);
     let model = BoardEmbedder::new(route.embedder, route.guard, route.counter, route.dim.value);
+    // The cold fixture holds every piece's vector, comments included.
     let vectors = BoardVectors::reading(&work, &declared, model, KEEP_ALL)
         .await
-        .expect("existing real cold cache");
+        .expect("existing real cold cache")
+        .embedding_comments(true);
     for mode in ["keyword", "vector", "mixed"] {
         let mut durations = Vec::new();
         let mut calls = Vec::new();

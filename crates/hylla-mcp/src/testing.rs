@@ -429,6 +429,10 @@ impl Storage for Faulty {
         self.inner.ensure_schema().await
     }
 
+    fn board_format(&self) -> Option<hylla_storage::BoardFormat> {
+        self.inner.board_format()
+    }
+
     async fn upsert_artifact(&self, r: &ArtifactRef, m: &ArtifactMeta) -> Result<(), StorageError> {
         self.inner.upsert_artifact(r, m).await
     }

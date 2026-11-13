@@ -763,7 +763,9 @@ async fn vector_search_embeds_what_is_missing_once_and_ranks_by_nearest_piece() 
     card(&work, "b", "backlog", "garden notes", "water the tomatoes").await;
     note(&work, WorkNodeKind::Comment, "a-c", &a, "tag the release").await;
     let f = fixture();
-    let vectors = vectors(&work, f.clone(), 8192).await;
+    let vectors = vectors(&work, f.clone(), 8192)
+        .await
+        .embedding_comments(true);
 
     let page = work
         .search_board(&search(vector("water tomatoes garden")), Some(&vectors))
@@ -914,7 +916,10 @@ async fn a_change_line_is_never_embedded_and_keyword_still_finds_it() {
     note(&work, WorkNodeKind::Comment, "m-c", &moving, "a remark").await;
     let line = move_with_line(&work, &moving, "Moved from Backlog to Done.").await;
     let f = fixture();
-    let vectors = vectors(&work, f.clone(), 8192).await;
+    // Comments on, so the change line is the only piece kept out.
+    let vectors = vectors(&work, f.clone(), 8192)
+        .await
+        .embedding_comments(true);
 
     let page = work
         .search_board(
@@ -1074,7 +1079,10 @@ async fn a_stored_change_line_vector_never_scores() {
         .await
         .expect("query vector")
         .remove(0);
-    let vectors = vectors_above(&work, fixture(), 8192, 0.5).await;
+    // Comments on, so a real comment's vector scores beside the change line's.
+    let vectors = vectors_above(&work, fixture(), 8192, 0.5)
+        .await
+        .embedding_comments(true);
     let row = work
         .storage()
         .nodes(NodeQuery::default())
@@ -1110,6 +1118,161 @@ async fn a_stored_change_line_vector_never_scores() {
         (MatchVia::Vector, MatchField::Comment)
     );
     assert_eq!(page.report.newer_than_view, 0);
+}
+
+/// Comments stay out of meaning search unless `board.search` turns
+/// `embed_comments` on: off, a mixed search embeds the card alone, sends no
+/// comment to the model and counts none as not embedded, while keyword still
+/// finds the comment. On, the next search embeds the comment and it scores.
+#[tokio::test]
+async fn a_comment_is_embedded_only_when_comments_are_on() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let said = card(&work, "said", "backlog", "moving card", "otters").await;
+    let comment = note(
+        &work,
+        WorkNodeKind::Comment,
+        "said-c",
+        &said,
+        "albatross migration",
+    )
+    .await;
+    let mixed = || {
+        search(Some(BoardQuery::Mixed {
+            text: "albatross".to_owned(),
+            weights: mixed_weights(1.0, 1.0),
+        }))
+    };
+    let f = fixture();
+    let off = vectors(&work, f.clone(), 8192).await;
+    assert!(!off.embeds_comments(), "off unless set");
+
+    let page = work
+        .search_board(&mixed(), Some(&off))
+        .await
+        .expect("mixed search");
+    assert_eq!(page.report.embedded_now, 1, "the card alone");
+    assert_eq!(
+        f.embedded.load(Ordering::SeqCst),
+        2,
+        "the card and the query"
+    );
+    assert!(page.report.not_embedded.is_empty(), "{:?}", page.report);
+    assert_eq!(keys(&page), vec!["said"]);
+    let reasons: Vec<_> = page.cards[0]
+        .reasons
+        .iter()
+        .map(|r| (r.via, r.field, r.node.clone()))
+        .collect();
+    assert!(
+        reasons.contains(&(MatchVia::Keyword, MatchField::Comment, comment.id.clone())),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons
+            .iter()
+            .all(|(via, field, _)| (*via, *field) != (MatchVia::Vector, MatchField::Comment)),
+        "{reasons:?}"
+    );
+
+    let on = vectors(&work, f.clone(), 8192)
+        .await
+        .embedding_comments(true);
+    let page = work
+        .search_board(&mixed(), Some(&on))
+        .await
+        .expect("mixed search");
+    assert_eq!(page.report.embedded_now, 1, "the comment, embedded now");
+    assert_eq!(
+        f.embedded.load(Ordering::SeqCst),
+        4,
+        "the comment and the query"
+    );
+    let vector = page.cards[0]
+        .reasons
+        .iter()
+        .find(|r| r.via == MatchVia::Vector)
+        .expect("a meaning reason");
+    assert_eq!(
+        (vector.field, &vector.node),
+        (MatchField::Comment, &comment.id)
+    );
+}
+
+/// A comment vector stored while comments were on never scores once they are
+/// off, even one sitting exactly on the query; turned back on, it scores
+/// again with nothing embedded twice.
+#[tokio::test]
+async fn a_stored_comment_vector_never_scores_while_comments_are_off() {
+    use futures::TryStreamExt;
+    use hylla_model::{ArtifactRef, EmbeddingFacet, NodeQuery, Scope};
+    use hylla_storage::{EmbeddingOutcome, EmbeddingWrite};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let said = card(&work, "said", "backlog", "first card", "otters").await;
+    let comment = note(&work, WorkNodeKind::Comment, "said-c", &said, "quokka").await;
+
+    let provider = fixture();
+    let client = OpenAiCompat::new(
+        format!("{}/v1", provider.base_url),
+        FIXTURE_MODEL,
+        None,
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+    )
+    .expect("client");
+    let pull = Embedder::embed(&client, &["quokka"])
+        .await
+        .expect("query vector")
+        .remove(0);
+    let off = vectors_above(&work, fixture(), 8192, 0.5).await;
+    let row = work
+        .storage()
+        .nodes(NodeQuery::default())
+        .try_collect::<Vec<hylla_model::Node>>()
+        .await
+        .expect("rows")
+        .into_iter()
+        .find(|row| row.core.id == comment.id)
+        .expect("the comment's row");
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("artifact"));
+    hylla_search::vector::apply_embedding_outcomes(
+        off.graph().storage().as_ref(),
+        &scope,
+        vec![EmbeddingWrite {
+            node_id: comment.id.clone(),
+            facet: EmbeddingFacet::Content,
+            expected_version_start: row.version.version_start,
+            expected_content_fingerprint: row.core.content_fingerprint(),
+            outcome: EmbeddingOutcome::Embedded(pull),
+        }],
+    )
+    .await
+    .expect("a comment vector stored while comments were on");
+
+    let page = work
+        .search_board(&search(vector("quokka")), Some(&off))
+        .await
+        .expect("vector search");
+    assert!(page.cards.is_empty(), "{:?}", page.cards);
+    assert_eq!(page.report.below_threshold, 1, "the card's own text is far");
+    assert!(page.report.not_embedded.is_empty(), "{:?}", page.report);
+
+    let on = vectors_above(&work, fixture(), 8192, 0.5)
+        .await
+        .embedding_comments(true);
+    let page = work
+        .search_board(&search(vector("quokka")), Some(&on))
+        .await
+        .expect("vector search");
+    assert_eq!(keys(&page), vec!["said"], "{:?}", page.cards);
+    let reason = &page.cards[0].reasons[0];
+    assert_eq!(
+        (reason.field, &reason.node),
+        (MatchField::Comment, &comment.id)
+    );
+    assert_eq!(page.report.embedded_now, 0, "the stored vector is used");
 }
 
 /// Text the model's declared cap refuses is recorded as refused, named in
@@ -1469,9 +1632,9 @@ async fn meaning_search_returns_only_cards_at_or_above_the_models_threshold() {
     }
 }
 
-/// A comment, a question and an answer are each their own embedded unit, so a
-/// search by the meaning of any one of them finds the card it is on, and says
-/// which piece matched.
+/// With comments on, a comment, a question and an answer are each their own
+/// embedded unit, so a search by the meaning of any one of them finds the card
+/// it is on, and says which piece matched.
 #[tokio::test]
 async fn every_comment_question_and_answer_is_its_own_unit_and_finds_its_card() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1493,7 +1656,9 @@ async fn every_comment_question_and_answer_is_its_own_unit_and_finds_its_card() 
         .answer(&other, orch(), "submarine periscope")
         .await
         .expect("answer");
-    let vectors = vectors(&work, fixture(), 8192).await;
+    let vectors = vectors(&work, fixture(), 8192)
+        .await
+        .embedding_comments(true);
 
     let first = work
         .search_board(&search(vector("albatross migration")), Some(&vectors))
@@ -1757,7 +1922,8 @@ async fn real_model_ranks_a_card_by_meaning_not_shared_words() {
     .await;
     let vectors = BoardVectors::open(&work, &declared, model, KEEP_ALL)
         .await
-        .expect("vectors");
+        .expect("vectors")
+        .embedding_comments(true);
     let page = work
         .search_board(
             &search(vector("ship a new build to customers")),

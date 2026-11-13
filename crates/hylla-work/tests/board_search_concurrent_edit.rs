@@ -85,6 +85,7 @@ async fn world() -> World {
             keyword_weight: 1.0,
             vector_weight: 1.0,
             search_deadline_ms: Some(30_000),
+            embed_comments: false,
         })
         .await
         .expect("meaning search on");

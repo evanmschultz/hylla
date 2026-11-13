@@ -300,6 +300,7 @@ async fn vectors(
     work: &WorkGraph,
     cascade: Option<&Cascade>,
     (algo, min_similarity): (&str, f64),
+    embed_comments: bool,
     mode: SearchMode,
 ) -> Result<BoardVectors, BoardSearchRefusal> {
     let cascade = cascade.ok_or(BoardSearchRefusal::ModelsNotWired)?;
@@ -308,7 +309,11 @@ async fn vectors(
     if work.vector_index_width().await?.is_none() {
         return Err(BoardSearchRefusal::GettingReady { mode });
     }
-    Ok(BoardVectors::reading(work, cascade, embedder, min_similarity).await?)
+    Ok(
+        BoardVectors::reading(work, cascade, embedder, min_similarity)
+            .await?
+            .embedding_comments(embed_comments),
+    )
 }
 
 /// Mixed search's weights: the setting's leg weights on the corpus's
@@ -454,9 +459,10 @@ async fn search_board_reading(
             ),
             (Some(text), _) => Some(mode.query(text, None).ok_or_else(off)?),
         };
+        let embed_comments = setting.as_ref().is_some_and(|s| s.embed_comments);
         let vectors = match (&query, embedding) {
             (Some(q), Some(embedding)) if q.needs_vectors() => {
-                Some(vectors(work, cascade, embedding, mode).await?)
+                Some(vectors(work, cascade, embedding, embed_comments, mode).await?)
             }
             _ => None,
         };
@@ -752,6 +758,7 @@ mod cascade_search_cost {
                 keyword_weight: 1.0,
                 vector_weight: 1.0,
                 search_deadline_ms: Some(10_000),
+                embed_comments: false,
             })
             .await
             .unwrap();
