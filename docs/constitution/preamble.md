@@ -1,7 +1,6 @@
 # Constitution detail — Rule Zero, precedence, §4 how work is run, §13 recovery
 
-> Detail tier of `HYLLA.md`, same authority. `HYLLA.md` states each rule here in brief and points
-> here; "this file" below means the constitution. Read this when a question turns on precedence, on
+> Detail tier of the constitution, same authority. "this file" below means the constitution. Read this when a question turns on precedence, on
 > Rule Zero's exact wording, or on how work is dispatched.
 
 > ## RULE ZERO — ACCESSIBLE, CLEAR, AND SEEN BY THE AGENT THAT BUILT IT (dev-ruled 2026-09-19)

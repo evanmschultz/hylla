@@ -1,10 +1,5 @@
-import {
-  CheckListIcon,
-  ClaudeIcon,
-  SparklesIcon,
-} from "@hugeicons/core-free-icons";
+import { CheckListIcon, ClaudeIcon } from "@hugeicons/core-free-icons";
 import { usePlanStore } from "../store/planStore";
-import { PROJECT_MEMORY_FILE } from "./projectMemory";
 
 /**
  * Outcome of intercepting a slash command from the composer.
@@ -32,30 +27,14 @@ You are the orchestrator, not the implementer. Do not write the code yourself.
 Sharpen vague requests into precise engineering instructions; keep each agent prompt focused on one coherent unit of work.`;
 }
 
-const INIT_PROMPT = `Scan this workspace and produce ${PROJECT_MEMORY_FILE} at the workspace root with:
-
-- One-paragraph project description.
-- Build / test / dev commands.
-- Architecture overview (subsystems, data flow, key dirs).
-- Conventions worth knowing (naming, patterns, gotchas).
-- Paths to entry points.
-
-Use grep/glob/list_directory/read_file to explore. Cap ${PROJECT_MEMORY_FILE} under 200 lines. Use write_file to create it (will go through normal approval).`;
-
 export type SlashCommandMeta = {
   name: string;
   invocation: string;
   label: string;
-  icon: typeof SparklesIcon;
+  icon: typeof CheckListIcon;
 };
 
 export const SLASH_COMMANDS: Record<string, SlashCommandMeta> = {
-  init: {
-    name: "init",
-    invocation: "/init",
-    label: "Initialize workspace",
-    icon: SparklesIcon,
-  },
   plan: {
     name: "plan",
     invocation: "/plan",
@@ -106,13 +85,6 @@ export function tryRunSlashCommand(input: string): SlashOutcome {
       return {
         kind: "handled",
         toast: nowActive ? "Plan mode on" : "Plan mode off",
-      };
-    }
-    case "init": {
-      return {
-        kind: "send-prompt",
-        prompt: INIT_PROMPT,
-        commandName: "init",
       };
     }
     case "claude-code": {

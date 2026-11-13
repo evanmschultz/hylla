@@ -23,7 +23,7 @@ import {
 import { workWrite, workWrites } from "./work-writes";
 
 /**
- * Replying to a board question against the LIVE devserver (HYLLA.md §9): the
+ * Replying to a board question against the LIVE devserver: the
  * card's header gives its room to the thread while a reply is typed in the box
  * pinned under it, Delete sits away from Back and asks first, and a column
  * shows its declared words, never its id.

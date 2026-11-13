@@ -42,7 +42,7 @@ export type HyllaSidebarPanel = SidebarPanel<SidebarPanelContext>;
 /**
  * OUR SEED ROWS, not a policy. The declaration says which sidebar each lands
  * in and which side that sidebar sits on; a declared panel joins this list
- * later with no recompile (HYLLA.md §1).
+ * later with no recompile.
  */
 export const SIDEBAR_PANELS: readonly HyllaSidebarPanel[] = [
   {

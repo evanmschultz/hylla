@@ -8,7 +8,7 @@ import {
 
 /**
  * FE1b — graph data wiring @ corpus scale, vs the LIVE devserver (never a
- * fixture/binding-less build; HYLLA.md §9). Exercises the store + `useGraphData`
+ * fixture/binding-less build). Exercises the store + `useGraphData`
  * poll through the real `/graph.html` window against http://127.0.0.1:4952.
  *
  * CORS NOTE: the slim devserver now ships a NATIVE permissive dev-CORS layer

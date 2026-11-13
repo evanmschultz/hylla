@@ -14,7 +14,7 @@
 //! `hylla_harness::workflow`'s prompt composition, from the canonical `hylla_llm` definition.
 //! Substituting or re-fencing here would fork that contract into a second site.
 //!
-//! # HARDCODE NOTHING (HYLLA.md §1)
+//! # HARDCODE NOTHING
 //!
 //! No default body, no fallback group, no compiled key. An undeclared group and an undeclared
 //! template are DISTINCT typed refusals — an editing surface that cannot tell an unknown group

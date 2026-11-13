@@ -176,7 +176,7 @@ export interface Edge {
  * plus every node with an `expresses` edge to it. Membership is whatever the
  * minting caller supplied, not anything detected from the graph, so members
  * may share NO edges at all. That is why this type vacated the network-science
- * name it once bore (`SPEC.md` §4.20.1): that construct is detected from
+ * name it once bore: that construct is detected from
  * topology ALONE, which `hylla_search::analytics::communities` does, separately.
  */
 export interface ConceptGroup {
@@ -498,7 +498,7 @@ export type HarnessAuthMode = "subscription" | "api_key" | "none";
  * full 12-field v11 `hylla_settings::HarnessProfile` tuple (SPEC §14.1). Both
  * legs carry the IDENTICAL shape; enum fields are lowercase string tokens.
  *
- * SECURITY (HYLLA.md §12): `api_key_env_var` is the NAME of an env var, NEVER a
+ * SECURITY: `api_key_env_var` is the NAME of an env var, NEVER a
  * secret value — the value stays in the environment/keychain and never crosses
  * this seam. `updated_at` (Unix seconds) is OUTPUT-only: the backend restamps it
  * on every upsert, so an inbound value is ignored.
@@ -507,8 +507,8 @@ export interface HarnessProfile {
   /** Primary key: profile name (`claude`, `codex`, `omp`, …). */
   name: string;
   /**
-   * Full declared argument vector, `argv[0]` = program (HYLLA.md §1 "calling an
-   * agent is JUST running a CLI command"). Crosses BOTH transports as a JSON
+   * Full declared argument vector, `argv[0]` = program (calling an
+   * agent is JUST running a CLI command). Crosses BOTH transports as a JSON
    * array and is NEVER joined/shell-split — a join+split round trip silently
    * tears any element containing a space (`crates/hylla-harness/src/profile.rs`).
    */
@@ -545,7 +545,7 @@ export interface HarnessProfile {
  * One prompt-registry row on the wire — byte-mirror of devserver `PromptRow` /
  * src-tauri `PromptTemplateWire`, itself `hylla_settings::PromptTemplate`
  * (SPEC §14.3). Key = `(prompt_group, node_type, action)`; there is NO generic
- * fallback on read (HYLLA.md §1, DL-253) — a missing key fails loud, and one
+ * fallback on read (DL-253) — a missing key fails loud, and one
  * group NEVER borrows another group's body.
  */
 export interface PromptTemplate {
@@ -585,7 +585,7 @@ export interface AlgoModelSetting {
    * Aggregate per-request token budget; MUST be `> 0` (backend fail-loud).
    * Distinct axis from {@link AlgoModelSetting.max_input_tokens}: that bounds ONE
    * item, this bounds a whole request. Absent stays absent — a value dropped here
-   * silently falls the resolver back to the shipped definition (HYLLA.md §1).
+   * silently falls the resolver back to the shipped definition.
    */
   max_batch_tokens?: number;
   /** Per-request item cap; MUST be `> 0` (backend fail-loud). */

@@ -7,7 +7,7 @@
  * either way. Any other file is read from this device's disk, which only the
  * desktop has; the phone says it cannot show one rather than drawing nothing.
  *
- * ERROR SURFACE (HYLLA.md §9): a file that cannot be read renders
+ * ERROR SURFACE: a file that cannot be read renders
  * `[role="alert"][data-tone="error"]` with the reason.
  */
 

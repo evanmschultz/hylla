@@ -22,7 +22,7 @@ import { ViteWarmupOwner } from "./vite-warm-entry";
  * use: the default is 1 MiB, and a 3 MiB child lost its tail with no notice.
  * 8 MiB clears a verbose seeder run while staying a real bound: an unbounded
  * capture lets a looping child exhaust the runner's memory.
- * Overflow is ANNOUNCED by {@link runSeeder}; a silent cap is HYLLA.md §1.
+ * Overflow is ANNOUNCED by {@link runSeeder}; a silent cap breaks the fail-loud rule.
  */
 const SEED_CAPTURE_LIMIT_BYTES = 8 * 1024 * 1024;
 

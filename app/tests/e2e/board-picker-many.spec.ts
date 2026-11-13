@@ -3,8 +3,8 @@ import { expect, test } from "./protocol-capture";
 import { connectSession, settingsSet } from "./work-writes";
 
 /**
- * The "To" list with many sessions in it, against the LIVE devserver
- * (HYLLA.md §9): the list grows past the room it has and scrolls, and a
+ * The "To" list with many sessions in it, against the LIVE devserver:
+ * the list grows past the room it has and scrolls, and a
  * scrolling list must be reached and scrolled with the keyboard
  * (axe `scrollable-region-focusable`, WCAG 2.1.1). The real-app run met it
  * once the picker held one more session each run.

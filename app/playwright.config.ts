@@ -84,7 +84,7 @@ const EMBEDDINGS_HOST = embeddingsBaseUrl.hostname;
 const EMBEDDINGS_PORT = BASE_PORTS.embeddings + PORT_OFFSET;
 const EMBEDDINGS_ROUTE = `${embeddingsBaseUrl.pathname.replace(/\/$/, "")}/embeddings`;
 
-/** Loopback port the Rust devserver binds (SPEC.md DES-154). */
+/** Loopback port the Rust devserver binds (DES-154). */
 const DEVSERVER_PORT = BASE_PORTS.devserver + PORT_OFFSET;
 
 /** Loopback port Vite binds (`strictPort`, vite.config.ts). */
@@ -106,7 +106,7 @@ process.env.HYLLA_E2E_VITE_ORIGIN = `http://localhost:${VITE_PORT}`;
  * Adopt an already-bound server INSTEAD of starting the declared one. OPT-IN,
  * because a socket is not a declaration: an unattended run silently inheriting
  * a backend nobody declared gates on an unknown corpus, which is the
- * binding-less-Vite false-PASS (HYLLA.md §9) one layer out — wrong BACKEND
+ * binding-less-Vite false-PASS one layer out — wrong BACKEND
  * rather than wrong frontend. Iteration against a warm devserver stays one
  * variable away, and any spelling but `1` refuses.
  */
@@ -396,8 +396,8 @@ function declaredWorkers(
  * Playwright e2e harness (FE0e). Starts its own embeddings fixture, Rust
  * devserver (:4952) and Vite dev server (:1420, strictPort per
  * vite.config.ts), so the tier gates with no operator setup — never a
- * binding-less static build, whose empty state is a silent false-PASS
- * (HYLLA.md §9). Playwright launches each `webServer` detached and tears it
+ * binding-less static build, whose empty state is a silent false-PASS.
+ * Playwright launches each `webServer` detached and tears it
  * down with a process-GROUP SIGKILL, so a devserver the command's shell
  * started dies with it rather than holding :4952 for the next run.
  *

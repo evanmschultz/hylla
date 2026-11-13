@@ -85,7 +85,7 @@ use crate::event::{Event, EventId, EventIdGen, EventName};
 pub const AUDIT_RUN_KIND: &str = "audit";
 
 /// Placeholder tokens a stubbed `StructuredOutput` emits (known subagent failure
-/// mode, HYLLA.md §4). [`AuditReport::validate`] rejects any field whose whole
+/// mode). [`AuditReport::validate`] rejects any field whose whole
 /// trimmed value equals one of these — a stub report can never grade as complete.
 const STUB_TOKENS: [&str; 3] = ["test", "a", "b"];
 
@@ -289,8 +289,7 @@ impl FailureTaxonomy {
     }
 }
 
-/// Why a failure taxonomy refused — typed, branched never string-matched
-/// (HYLLA.md §8).
+/// Why a failure taxonomy refused — typed, branched never string-matched.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum TaxonomyError {
     /// The declaration document could not be parsed.
@@ -320,7 +319,7 @@ pub enum TaxonomyError {
 /// The audit agent's prompting-vs-model root-cause verdict. The concrete
 /// [`Self::PromptingIssue`]/[`Self::ModelIssue`] split is a JUDGMENT — produced by
 /// the LLM tier ([`spawn_audit`]); the deterministic layer emits
-/// [`Self::Undetermined`] rather than fabricate one (fail-visible, HYLLA.md §8).
+/// [`Self::Undetermined`] rather than fabricate one (fail-visible).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RootCause {
@@ -1401,7 +1400,7 @@ impl AuditReport {
 }
 
 /// Why [`AuditReport::validate`] rejected a report — typed, branched never
-/// string-matched (HYLLA.md §8).
+/// string-matched.
 #[derive(Debug, Clone, PartialEq, Error)]
 pub enum AuditReportError {
     /// A required identifier/evidence field was empty.
@@ -1575,7 +1574,7 @@ pub fn audit_workflow(runs: &[AgentRunView]) -> AuditReport {
 /// content slot.
 ///
 /// The prompt BODY is a definition row, never compiled here: a compiled prompt
-/// is compiled policy (HYLLA.md §1). Only the user's own vocabulary is
+/// is compiled policy. Only the user's own vocabulary is
 /// assembled, so the agent is told the modes this run declared and no others.
 pub fn audit_declared_modes(taxonomy: &FailureTaxonomy) -> String {
     taxonomy
@@ -1587,7 +1586,7 @@ pub fn audit_declared_modes(taxonomy: &FailureTaxonomy) -> String {
 }
 
 /// Why [`spawn_audit`] did not yield an outcome — typed, branched never
-/// string-matched (HYLLA.md §8). Cancellation-before-dispatch is DISTINCT from a
+/// string-matched. Cancellation-before-dispatch is DISTINCT from a
 /// spawn/run failure: the caller MUST be able to tell "we never spent tokens" from
 /// "the run failed".
 #[derive(Debug, Error)]

@@ -2,7 +2,7 @@
 //! read tool (B3/B4) calls to turn its loose call-authority args + the server's
 //! [`AuthorityBinding`] into a CONCRETE, storage-resolved [`BoundedRead`].
 //!
-//! Why one helper: the authority model (HYLLA.md §14.1) rests on the pin being
+//! Why one helper: the authority model rests on the pin being
 //! resolved IDENTICALLY at every tool — a per-tool re-implementation would let
 //! one tool's rounding/clamp drift from another's and open a scope hole. So the
 //! resolve-and-enforce sequence lives here once:

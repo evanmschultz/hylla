@@ -10,7 +10,7 @@ import { installTauriShellBridge } from "./tauri-shell-bridge";
 /**
  * TEXT ON THE PHONE CAN BE SELECTED AND COPIED: what a person reads is
  * selectable, what a person presses is not, and nothing cancels the touch a
- * long-press starts with. Against the LIVE devserver (HYLLA.md §9).
+ * long-press starts with. Against the LIVE devserver.
  *
  * The phone build's own page needs a paired desktop, so this opens the board
  * and the settings page Vite serves and loads the phone entry's stylesheet and

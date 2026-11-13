@@ -3,7 +3,7 @@
 //! corpus is reachable without a user first authoring a definition from nothing.
 //!
 //! The definition is DATA, not compiled behaviour — a user edits or replaces the
-//! row and seeding never writes over it (HYLLA.md §1 first rule).
+//! row and seeding never writes over it (the hardcode-nothing rule).
 
 use camino::Utf8PathBuf;
 use hylla_settings::{ProfileName, SettingsDb};

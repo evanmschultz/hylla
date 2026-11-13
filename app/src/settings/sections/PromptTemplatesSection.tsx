@@ -3,7 +3,7 @@
  * `settings.db` prompt registry (SPEC §14.3) over the {@link HyllaClient} seam
  * (HTTP D2 in the browser, Tauri `invoke` in the desktop shell — one surface).
  *
- * FAIL-LOUD, NO GENERIC FALLBACK (HYLLA.md §1, DL-253): templates are keyed
+ * FAIL-LOUD, NO GENERIC FALLBACK (DL-253): templates are keyed
  * strictly by PROFILE × node-TYPE × ACTION; there is NO "default" template and
  * this UI offers NO fallback affordance — an unregistered key is a hard miss the
  * enrichment/LLM path errors on, never a silently-substituted default, and one
@@ -16,7 +16,7 @@
  * address a row in another profile — silently overwriting a row the user was
  * not looking at. The backend refuses a write naming no profile, and a write
  * into a profile that does not exist. Profile names are USER-NAMED with no
- * fixed vocabulary (HYLLA.md §1), so the field is free text and this UI offers
+ * fixed vocabulary, so the field is free text and this UI offers
  * no vocabulary of its own: a profile is found again by typing its name,
  * exactly as it was declared.
  *
@@ -165,7 +165,7 @@ export function PromptTemplatesSection() {
       setTemplates(await client.promptList());
       setLoadError(null);
     } catch (e) {
-      // Surface via a DOM alert, never console-only (HYLLA.md §9).
+      // Surface via a DOM alert, never console-only.
       setLoadError(e instanceof HyllaClientError ? e.message : String(e));
     }
   }
@@ -455,7 +455,7 @@ export function PromptTemplatesSection() {
               // Key axis — immutable on edit, exactly like the other two.
               disabled={!isNew}
               // Free text: a profile is user-named with no fixed vocabulary
-              // (HYLLA.md §1), so nothing here constrains it to a known set.
+              // so nothing here constrains it to a known set.
               onChange={(e) => set("prompt_group", e.target.value)}
             />
             <p className="text-small text-muted-foreground">

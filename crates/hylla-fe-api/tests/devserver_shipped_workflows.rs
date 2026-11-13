@@ -247,7 +247,7 @@ async fn a_stored_judge_declaration_reads_back_resolved() {
 /// it. So `GET /workflow_def` resolves against the stored rows and nothing else.
 ///
 /// Playwright cannot see this — the property is a JSON contract, not a rendering — so the narrowest
-/// instrument is the real binary over a socket (HYLLA.md §9).
+/// instrument is the real binary over a socket.
 #[tokio::test]
 async fn a_stored_composite_reads_back_resolved_and_a_deletion_is_refused() {
     const WF: &str = "wf-fe-composite-9c14";

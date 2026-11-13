@@ -1,7 +1,6 @@
 # Constitution detail — §10 architecture map (per-crate; invariants inline)
 
-> Detail tier of `HYLLA.md`, same authority. `HYLLA.md` §10 points here; "this file" below means the
-> constitution. `cargo xtask doc-counts` checks the `crates[N]` table in THIS file against the
+> Detail tier of the constitution, same authority. "this file" below means the constitution. `cargo xtask doc-counts` checks the `crates[N]` table in THIS file against the
 > workspace.
 
 **THIS TABLE CARRIES NORMATIVE BOUNDARIES ONLY — WHAT EACH CRATE IS FOR, AND THE RULES THAT BIND IT.
@@ -59,5 +58,5 @@ crates[39]{crate,role,invariants}:
 is finished: `graphify query` then read the bytes (§7) · `git log`. Work in flight, owed and
 waiting on the developer: the board (DL-447). Unit specs and tracks:
 `docs/MVP_EXECUTION_PLAN.md`. Ratified intent, resolved by DL NUMBER: `docs/MVP_DECISIONS_LOG.md`.
-Normative detail: `SPEC.md`. Process: THIS FILE — cascade is RETIRED (DL-355) and its docs are
+Process: THIS FILE — cascade is RETIRED (DL-355) and its docs are
 deleted; `git show <sha>:<path>` still reads them.

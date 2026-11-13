@@ -7,7 +7,7 @@
  * WHY a run selector THEN a per-run board: `step_key` is unique only WITHIN a
  * run, so the strip shows ONE run's cards and never bleeds another run's in.
  *
- * ERROR SURFACE (HYLLA.md §9): a rejected poll on either feed renders as a
+ * ERROR SURFACE: a rejected poll on either feed renders as a
  * `[role="alert"][data-tone="error"]` banner — never console-only. The pollers
  * keep retrying, so the banner clears itself on the next successful poll.
  * With a card shown, the card says it in its own scrolling part instead.
