@@ -403,13 +403,19 @@ export function viewBoard(
   };
 }
 
-/** Everyone who created a card there is to see, A–Z. */
+/**
+ * Everyone who created a card there is to see, A–Z. A sub-card is there to
+ * see only while `text`, the search box, holds words, as in {@link viewBoard}.
+ */
 export function cardAuthors(
   board: KanbanBoard,
   runId: string | null,
+  text = "",
 ): string[] {
+  const searched = !asksNothing(askedWords(text));
   const names = new Set<string>();
-  for (const c of board.free_cards) names.add(c.author);
+  for (const c of board.free_cards)
+    if (searched || onBoardFace(c)) names.add(c.author);
   for (const c of board.cards) if (c.run_id === runId) names.add(c.author);
   return [...names].sort(byTitle.compare);
 }
