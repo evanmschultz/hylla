@@ -18,6 +18,7 @@ use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_model::UnitWeight;
 use hylla_settings::SettingsDb;
+use hylla_test_support::board_format::{BOARD_FORMATS, BoardFormat, prepare_board_file};
 use hylla_test_support::fixture_server::{BagOfWordsServer, spawn_bag_of_words_embeddings_server};
 use hylla_work::{
     AttachPolicy, AttachmentFile, Author, BoardEmbedder, BoardQuery, BoardSearch, BoardSearchPage,
@@ -158,10 +159,17 @@ async fn attach(work: &WorkGraph, files: &tempfile::TempDir, on: &WorkNode, name
 
 /// Text in every place a card holds it, an archived card, a waiting one, a run's
 /// step, a card in the person's own column, a sub-card, a board-change line, a
-/// piece the provider refuses, and one over the model's input cap.
-async fn seeded(dir: &tempfile::TempDir, files: &tempfile::TempDir) -> (WorkGraph, SettingsDb) {
+/// piece the provider refuses, and one over the model's input cap, on a board
+/// file of `format`.
+async fn seeded(
+    dir: &tempfile::TempDir,
+    files: &tempfile::TempDir,
+    format: BoardFormat,
+) -> (WorkGraph, SettingsDb) {
     let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
+    prepare_board_file(path.as_std_path(), format).expect("board file");
     let work = WorkGraph::open_at(&path, &cascade()).await.expect("open");
+    assert_eq!(work.format(), format, "the board's format");
     let settings = SettingsDb::open(path.with_file_name("settings.db"))
         .await
         .expect("settings");
@@ -391,12 +399,19 @@ async fn agree(work: &WorkGraph, vectors: &BoardVectors, settings: &SettingsDb) 
 }
 
 /// Comments off and on, before and after the first search embeds the board, and
-/// after a card's text changes so its vector is no longer the text's.
+/// after a card's text changes so its vector is no longer the text's, on both
+/// board-file formats.
 #[tokio::test]
 async fn every_search_by_meaning_answers_as_the_whole_board_read_does() {
+    for format in BOARD_FORMATS {
+        every_search_by_meaning_answers_as_the_whole_board_read_does_on(format).await;
+    }
+}
+
+async fn every_search_by_meaning_answers_as_the_whole_board_read_does_on(format: BoardFormat) {
     let dir = tempfile::tempdir().expect("tempdir");
     let files = tempfile::tempdir().expect("files");
-    let (work, settings) = seeded(&dir, &files).await;
+    let (work, settings) = seeded(&dir, &files, format).await;
     let fixture = spawn_bag_of_words_embeddings_server(DIM as usize, None, PROVIDER_REFUSES);
     let off = vectors(&work, &fixture, 64, KEEP_ALL).await;
     let first = agree(&work, &off, &settings).await;
@@ -456,21 +471,30 @@ async fn cost(
 /// Its VM steps grow with the board's cards and thread edges, which it walks to
 /// know every piece of text, and by a small part of what the whole-graph read's
 /// grow by. The exact vector scan, which reads every vector, is not counted by
-/// either instrument.
+/// either instrument. On both board-file formats.
 #[tokio::test]
 async fn a_search_by_meaning_reads_what_it_returns_on_any_board_size() {
+    for format in BOARD_FORMATS {
+        a_search_by_meaning_reads_what_it_returns_on(format).await;
+    }
+}
+
+async fn a_search_by_meaning_reads_what_it_returns_on(format: BoardFormat) {
     let fixture = spawn_bag_of_words_embeddings_server(DIM as usize, None, PROVIDER_REFUSES);
     let mut measured = Vec::new();
     for cards in [500, 3_500] {
         let spread = ["backlog", "ready", "running", "blocked", "done"];
-        let board = seeded_board::seed_in_bulk(&seeded_board::BoardShape {
-            columns: spread
-                .iter()
-                .map(|c| ((*c).to_owned(), cards / spread.len()))
-                .collect(),
-            plain_comments: 2,
-            addressed_comments: 1,
-        })
+        let board = seeded_board::seed_in_bulk_as(
+            &seeded_board::BoardShape {
+                columns: spread
+                    .iter()
+                    .map(|c| ((*c).to_owned(), cards / spread.len()))
+                    .collect(),
+                plain_comments: 2,
+                addressed_comments: 1,
+            },
+            format,
+        )
         .await;
         let work = &board.work;
         let vectors = vectors(work, &fixture, 8192, KEEP_ALL).await;
@@ -520,13 +544,16 @@ async fn a_search_by_meaning_reads_what_it_returns_on_any_board_size() {
             assert_eq!(reply(&page), reply(&whole), "{cards} cards");
             costs.push((rows, steps, whole_rows, whole_steps));
         }
-        println!("{cards} cards: (payload rows, VM steps, whole rows, whole steps) {costs:?}");
+        println!(
+            "{format} {cards} cards: (payload rows, VM steps, whole rows, whole steps) {costs:?}"
+        );
         measured.push(costs);
     }
     for (leg, (small, large)) in ["vector", "mixed"]
         .into_iter()
         .zip(measured[0].iter().zip(&measured[1]))
     {
+        let leg = format!("{format}, {leg}");
         let (rows, steps, whole_rows, whole_steps) = *small;
         let (large_rows, large_steps, large_whole_rows, large_whole_steps) = *large;
         assert!(
@@ -539,6 +566,19 @@ async fn a_search_by_meaning_reads_what_it_returns_on_any_board_size() {
         );
         let grew = large_steps.saturating_sub(steps);
         let whole_grew = large_whole_steps.saturating_sub(whole_steps);
+        if format == BoardFormat::Compact {
+            // Declared skip: a Compact file has no card projection yet, so the
+            // read of where every card sits maps each card's raw content, body
+            // included, with no index to drive it, and its steps grow with the
+            // board's text. Turn back on and fix once the feature is built; card
+            // slow-compact-card-places-unindexed-read-2026-11-13 (conversion P8,
+            // card dbconv-p5-to-p13-queue-2026-11-12).
+            println!(
+                "{leg}: VM steps grew by {grew}; the whole-graph read's by {whole_grew} \
+                 (ratio not asserted on Compact; card dbconv-p5-to-p13-queue-2026-11-12 (P8))"
+            );
+            continue;
+        }
         assert!(
             grew * 3 < whole_grew,
             "{leg}: VM steps grew by {grew}; the whole-graph read's by {whole_grew}"

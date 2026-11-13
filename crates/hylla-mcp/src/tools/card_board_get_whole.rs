@@ -1,20 +1,23 @@
 //! `hylla_board_get` with no card named, read from the whole work graph: every
-//! open node and edge, and every card's first version. The oracle the
-//! card-scoped read is held equal to; nothing outside the tests reaches it.
+//! open node and edge, and every card's first version. It serves a read whose
+//! reply holds much of the board (no limit, a large limit, or `changed_since`),
+//! which it reads in fewer steps than the card-scoped read. It is also the oracle
+//! the card-scoped read is held equal to.
 
 use super::*;
 
 impl HyllaServer {
     /// [`run_board_get`](HyllaServer::run_board_get) for the whole board, as
-    /// it reads when every row of the graph is read.
-    pub(super) async fn run_board_get_whole(
+    /// it reads when every row of the graph is read, at one write.
+    pub(super) async fn board_get_whole(
         &self,
-        params: BoardGetParams,
+        work: &WorkGraph,
+        params: &BoardGetParams,
     ) -> Result<BoardOutput, CardToolError> {
         const TOOL: &str = "hylla_board_get";
-        let work = self.work_for(TOOL)?;
         let work_err = |source| CardToolError::work(TOOL, source);
         let mut head = work.head().await.map_err(work_err)?;
+        // Read after the view, so every card in it has its first version here.
         let created = work
             .first_versions(WorkNodeKind::Card)
             .await
@@ -22,6 +25,8 @@ impl HyllaServer {
         let ahead = self.decisions_ahead(TOOL, work, &head).await?;
         let mut order = head.board_order(&created).map_err(work_err)?;
         ahead.reorder(&head, &mut order).map_err(work_err)?;
+        // The person's own columns are not an agent's to see: their cards are
+        // neither listed nor counted.
         let sight = self.sight(TOOL).await?;
         let mut visible = Vec::new();
         for id in head.ids_of(WorkNodeKind::Card) {
@@ -60,6 +65,8 @@ impl HyllaServer {
         }
         filtered.archived = Some(archived);
         let names = self.names_for_links(TOOL).await?;
+        // The cap applies to what passed the filters, so a card left out never
+        // spends it.
         let limit = params.limit.map(|l| l as usize);
         let reached: Vec<_> = shown
             .iter()
@@ -105,6 +112,8 @@ impl HyllaServer {
             )
             .await
             .map_err(work_err)?;
+            // A decision ahead of the card's row changed what it reads, though
+            // its seq has not moved yet.
             let decided = lay_decisions(&mut view, &card.id, &ahead, &order);
             if params
                 .changed_since
@@ -126,5 +135,16 @@ impl HyllaServer {
             truncated: filtered.cut_by_limit > 0,
             filtered,
         })
+    }
+
+    /// The whole-graph read alone, whatever the reply would hold: the oracle the
+    /// card-scoped read is compared with.
+    #[cfg(test)]
+    pub(super) async fn run_board_get_whole(
+        &self,
+        params: BoardGetParams,
+    ) -> Result<BoardOutput, CardToolError> {
+        let work = self.work_for("hylla_board_get")?;
+        self.board_get_whole(work, &params).await
     }
 }

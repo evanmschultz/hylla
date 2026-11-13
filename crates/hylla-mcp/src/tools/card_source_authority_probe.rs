@@ -41,6 +41,9 @@ use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
 use hylla_settings::SettingsDb;
 use hylla_storage_sqlite::SqliteStorage;
+use hylla_test_support::board_format::{
+    BOARD_FORMATS, BoardFormat, DEFAULT_BOARD_FORMAT, prepare_board_file,
+};
 use hylla_work::{Author, NewCard, WorkEdgeKind, WorkGraph, WorkNodeKind};
 
 use super::*;
@@ -88,12 +91,22 @@ impl Rig {
     /// Only a card's maker may edit it, and the person's name is refused to an
     /// MCP editor, so the rival-edit control needs a card an agent made.
     async fn with_maker(maker: &str) -> Self {
+        Self::with_maker_as(maker, DEFAULT_BOARD_FORMAT).await
+    }
+
+    /// [`Self::new`] on a board file of `format`.
+    async fn new_as(format: BoardFormat) -> Self {
+        Self::with_maker_as("developer", format).await
+    }
+
+    async fn with_maker_as(maker: &str, format: BoardFormat) -> Self {
         let dir = tempfile::tempdir().expect("fixture");
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
         let db_path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
         let settings_path =
             Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        prepare_board_file(db_path.as_std_path(), format).expect("board file");
         let real = Arc::new(
             hylla_work::open_sqlite_at(&db_path, &cascade)
                 .await
@@ -7184,8 +7197,17 @@ async fn board_reads_agree(server: &HyllaServer, since: &[Option<i64>]) -> i64 {
                             read.map(|out| serde_json::to_string(&out).expect("json"))
                                 .map_err(|error| error.to_string())
                         };
-                        let scoped = text(server.run_board_get(params()).await);
+                        // The scoped read is forced: this board is small, so the
+                        // served read would take the whole-graph read for most pages.
+                        let scoped = text(server.run_board_get_scoped(params()).await);
                         let whole = text(server.run_board_get_whole(params()).await);
+                        assert_eq!(
+                            text(server.run_board_get(params()).await),
+                            whole,
+                            "the served read: limit {limit:?}, archived {include_archived}, \
+                             columns {columns:?}, threads {include_threads:?}, changed since \
+                             {changed_since:?}"
+                        );
                         assert_eq!(
                             scoped, whole,
                             "limit {limit:?}, archived {include_archived}, columns {columns:?}, \
@@ -7218,11 +7240,20 @@ async fn board_reads_agree(server: &HyllaServer, since: &[Option<i64>]) -> i64 {
 /// a private column, a card renamed there before it left, archived cards in a
 /// public and a private column, sub-cards under a public and a private parent, an
 /// answered and an open question, a linked file, a link to a private card and a
-/// pinned card, under every filter, before and after a write between two calls.
+/// pinned card, a card with a settings decision ahead of its row, and a run's step
+/// card in a public and in a private column, under every filter, before and after a
+/// write between two calls, on both board-file formats.
 /// Card speed-3-card-scoped-reads-2026-11-12.
 #[tokio::test]
 async fn board_get_reads_as_the_whole_graph_read_on_a_varied_board() {
-    let mut rig = Rig::new().await;
+    for format in BOARD_FORMATS {
+        board_get_reads_as_the_whole_graph_read_on_a_varied_board_as(format).await;
+    }
+}
+
+async fn board_get_reads_as_the_whole_graph_read_on_a_varied_board_as(format: BoardFormat) {
+    let mut rig = Rig::new_as(format).await;
+    assert_eq!(rig.witness.format(), format, "the board's format");
     let server = rig.server(None).await;
     let person = Person::of(&rig);
     rig.make_private("secret", true).await;
@@ -7286,6 +7317,54 @@ async fn board_get_reads_as_the_whole_graph_read_on_a_varied_board() {
     let _project = person.link_a_file(&rig, "parent").await;
     person.link_a_card(&rig, KEY, &hidden).await;
     person.pin("child").await;
+    // Decided in `settings.db` alone: the card's row and number do not move.
+    person.born_in("decided", "backlog", "decided body").await;
+    let request = asked_on(&rig, "decided").await;
+    hylla_work::settings_request::record(
+        &rig.witness,
+        &rig.witness_settings,
+        &request.id,
+        &Person::me(),
+        hylla_settings::SettingsDecision::Deny { comment: None },
+        None,
+    )
+    .await
+    .expect("recorded ahead of the board");
+    // A run's step cards hold their column in their body.
+    let orch = Author::new("orch").expect("author");
+    let run = person
+        .work
+        .create(
+            hylla_work::NewWorkNode {
+                kind: WorkNodeKind::Run,
+                key: "run1".into(),
+                author: orch.clone(),
+                body: "wf".into(),
+                to: Vec::new(),
+            },
+            &[],
+        )
+        .await
+        .expect("run");
+    for (key, column) in [
+        ("run1:open-step", "backlog"),
+        ("run1:hidden-step", "secret"),
+    ] {
+        person
+            .work
+            .create(
+                hylla_work::NewWorkNode {
+                    kind: WorkNodeKind::Card,
+                    key: key.into(),
+                    author: orch.clone(),
+                    body: column.into(),
+                    to: Vec::new(),
+                },
+                &[(WorkEdgeKind::StepOf, run.id.clone())],
+            )
+            .await
+            .expect("step card");
+    }
 
     let latest = board_reads_agree(&server, &[None, Some(0)]).await;
     // The fixture holds what the replies are compared on.
@@ -7297,10 +7376,19 @@ async fn board_get_reads_as_the_whole_graph_read_on_a_varied_board() {
         .await
         .expect("the whole board");
     let keys: Vec<&str> = every.cards.iter().map(|c| c.card_id.as_str()).collect();
-    for key in [KEY, "was-secret", "parent", "child", "under-hidden", "old"] {
+    for key in [
+        KEY,
+        "was-secret",
+        "parent",
+        "child",
+        "under-hidden",
+        "old",
+        "decided",
+        "run1:open-step",
+    ] {
         assert!(keys.contains(&key), "{key} in {keys:?}");
     }
-    for key in ["hidden", "old-hidden"] {
+    for key in ["hidden", "old-hidden", "run1:hidden-step"] {
         assert!(!keys.contains(&key), "{key} is private: {keys:?}");
     }
     let card = |key: &str| {
@@ -7318,8 +7406,14 @@ async fn board_get_reads_as_the_whole_graph_read_on_a_varied_board() {
     assert_eq!(card(KEY).questions.len(), 1);
     assert!(!card(KEY).questions[0].answers.is_empty(), "answered");
     assert!(card("parent").questions[0].open, "open");
+    let decided = card("decided").column.as_deref();
+    assert!(
+        decided.is_some() && decided != Some("backlog"),
+        "the decision ahead shows the card where it goes: {decided:?}"
+    );
 
-    // A write between two calls: only what changed since is returned.
+    // A write between two calls: only what changed since is returned, and the
+    // card whose decision is ahead of its unchanged row.
     person
         .comment("child", "later-note", "a later note", &[])
         .await;
@@ -7332,14 +7426,9 @@ async fn board_get_reads_as_the_whole_graph_read_on_a_varied_board() {
         })
         .await
         .expect("changed since");
-    assert_eq!(
-        changed
-            .cards
-            .iter()
-            .map(|c| c.card_id.as_str())
-            .collect::<Vec<_>>(),
-        vec!["child"]
-    );
+    let mut changed: Vec<&str> = changed.cards.iter().map(|c| c.card_id.as_str()).collect();
+    changed.sort_unstable();
+    assert_eq!(changed, vec!["child", "decided"]);
 }
 
 #[path = "card_board_change_tests.rs"]

@@ -5502,7 +5502,18 @@ impl HyllaServer {
         if let Some(card_ids) = &params.card_ids {
             return self.board_get_named(work, card_ids, &params).await;
         }
-        self.board_get_all(work, &params).await
+        self.board_get_all(work, &params, Route::BySize).await
+    }
+
+    /// The card-scoped read alone, whatever the reply would hold: what the
+    /// tests hold equal to the whole-graph read.
+    #[cfg(test)]
+    pub(crate) async fn run_board_get_scoped(
+        &self,
+        params: BoardGetParams,
+    ) -> Result<BoardOutput, CardToolError> {
+        let work = self.work_for("hylla_board_get")?;
+        self.board_get_all(work, &params, Route::Scoped).await
     }
 
     /// [`run_board_get`](Self::run_board_get) for every card the caller sees, at
@@ -5512,13 +5523,26 @@ impl HyllaServer {
     /// order facts of the columns the returned cards sit in, to place them; and
     /// the threads of the returned cards alone. No other card's thread is read,
     /// so a page costs its own cards, not the board.
+    ///
+    /// A reply that holds much of the board is read from the whole graph
+    /// instead ([`Route::BySize`]): that read costs less for it.
     async fn board_get_all(
         &self,
         work: &WorkGraph,
         params: &BoardGetParams,
+        route: Route,
     ) -> Result<BoardOutput, CardToolError> {
         const TOOL: &str = "hylla_board_get";
         let work_err = |source| CardToolError::work(TOOL, source);
+        // No limit, or `changed_since`: the reply may hold the whole board, and
+        // under `changed_since` the scoped read would read every shown card's
+        // latest write, one statement a card. The session's "what is new" is
+        // card speed-4-session-cursor-2026-11-12.
+        if matches!(route, Route::BySize)
+            && (params.limit.is_none() || params.changed_since.is_some())
+        {
+            return self.board_get_whole(work, params).await;
+        }
         let at = work.high_water().await.map_err(work_err)?;
         // Reading the decisions asks only the pin.
         let pin = work
@@ -5569,6 +5593,19 @@ impl HyllaServer {
         // spends it. Which cards the reply holds is settled before any thread is
         // read: a card's latest write is a fact of its row and its thread's edges.
         let limit = params.limit.map(|l| l as usize);
+        if matches!(route, Route::BySize) {
+            // A page of more than a quarter of the cards shown is cheaper from
+            // the whole graph.
+            let small = limit.is_some_and(|limit| {
+                limit
+                    .min(shown.len())
+                    .saturating_mul(WHOLE_READ_CARDS_PER_SCOPED_CARD)
+                    <= shown.len()
+            });
+            if !small {
+                return self.board_get_whole(work, params).await;
+            }
+        }
         let returned = match params.changed_since {
             None => {
                 let take = limit.unwrap_or(usize::MAX).min(shown.len());
@@ -10811,7 +10848,22 @@ async fn thread_fault_named(work: &WorkGraph, error: WorkError, at: Snapshot) ->
     }
 }
 
-#[cfg(test)]
+/// How [`HyllaServer::run_board_get`] reads a board with no card named.
+#[derive(Clone, Copy)]
+enum Route {
+    /// The card-scoped read for a small page, the whole-graph read otherwise.
+    BySize,
+    /// The card-scoped read, whatever the reply holds.
+    #[cfg(test)]
+    Scoped,
+}
+
+/// Measured at 3,500 cards on both board-file formats: one returned card
+/// costs the card-scoped read about what four board cards cost the
+/// whole-graph read. So the scoped read serves a page of at most a quarter of
+/// the cards shown.
+const WHOLE_READ_CARDS_PER_SCOPED_CARD: usize = 4;
+
 #[path = "card_board_get_whole.rs"]
 mod board_get_whole;
 

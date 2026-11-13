@@ -173,7 +173,9 @@ async fn an_unfiltered_board_read_takes_no_bulk_read() {
         include_archived: true,
         ..BoardGetParams::default()
     };
-    let (read, bulk) = rig.counting(rig.server.run_board_get(params())).await;
+    let (read, bulk) = rig
+        .counting(rig.server.run_board_get_scoped(params()))
+        .await;
     assert_eq!(bulk, 0, "no whole-graph read");
     let whole = rig
         .server
