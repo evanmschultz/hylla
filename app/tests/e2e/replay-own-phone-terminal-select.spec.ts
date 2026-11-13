@@ -1,5 +1,8 @@
 import type { Page, TestInfo } from "@playwright/test";
-import { readClaudeCodeSession } from "../fixtures/claude-code-session/session";
+import {
+  ALWAYS_TEXT,
+  readClaudeCodeSession,
+} from "../fixtures/claude-code-session/session";
 import { collectBrowserErrors } from "./console-collectors";
 import { picture } from "./picture";
 import { expect, test } from "./strict-page";
@@ -297,9 +300,13 @@ test.describe("selecting while a real Claude Code session streams", () => {
     const written = await keepClipboardWrites(page);
     await moreOutput(page);
     await timeMoves(page);
-    const row = 10;
-    const from = await cellPoint(page, 2, row);
-    const to = await cellPoint(page, 60, row);
+    // Cells the program repaints all through its stream and never leaves
+    // blank, so the copy below reads text at whatever moment this engine's
+    // timing lands on. Another row may be blank for seconds (row 10 is, while
+    // the program thinks).
+    const { row, from: fromCol, to: toCol } = ALWAYS_TEXT;
+    const from = await cellPoint(page, fromCol, row);
+    const to = await cellPoint(page, toCol, row);
     // A move with no button is the program's to hear (?1003h): that one is
     // before the drag, and what it was sent is forgotten.
     await page.mouse.move(from.x, from.y);
@@ -364,7 +371,9 @@ test.describe("selecting while a real Claude Code session streams", () => {
     // Not one mouse report reached the program.
     expect((await sent(page)).filter((d) => MOUSE_REPORT.test(d))).toEqual([]);
     await picture(page, info, "replay-mouse-select");
-    // One moment: what the grid shows between the ends, and Cmd+C then.
+    // One moment: what the grid shows between the ends, and Cmd+C then. The
+    // pause waits until xterm has parsed every write it was given; a range
+    // still held means the other screen is still up, so its cells hold text.
     await pause(page);
     const expected = await heldText(page);
     expect(expected).toBeTruthy();

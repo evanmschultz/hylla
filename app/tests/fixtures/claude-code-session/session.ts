@@ -18,6 +18,15 @@ export function readClaudeCodeSession(): Recording {
   return JSON.parse(readFileSync(FILE, "utf8")) as Recording;
 }
 
+/**
+ * Cells of the other screen that hold text at every moment the program shows
+ * it: row 2, from column 2 up to column 60. The program repaints that row many
+ * times (its header, then its count), and never leaves it blank there. A spec
+ * that must read text from a held range, at whatever moment its engine's
+ * timing lands on, selects these. `screen.test.ts` proves it frame by frame.
+ */
+export const ALWAYS_TEXT = { row: 2, from: 2, to: 60 } as const;
+
 /** A frame's bytes, as the program wrote them. */
 export function frameBytes(frame: Frame): Uint8Array {
   return Uint8Array.from(Buffer.from(frame.data, "base64"));
