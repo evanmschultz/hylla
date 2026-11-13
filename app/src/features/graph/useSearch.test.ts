@@ -244,7 +244,7 @@ describe("explainSearchFailure copy (RULE ZERO)", () => {
   });
 });
 
-describe("SearchRunner mixed-query guard (honest counts, SPEC §1.1.22)", () => {
+describe("SearchRunner mixed-query guard (honest counts)", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 

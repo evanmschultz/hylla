@@ -1,5 +1,5 @@
 /**
- * SearchPane — the graph window's search-first surface (SPEC §1.1.23). A query
+ * SearchPane — the graph window's search-first surface. A query
  * box + a kind facet select drive {@link useSearch}; a hit click selects
  * the node in {@link useGraphStore} AND asks the renderer to focus it, so
  * search is the primary way to NAVIGATE the corpus (not just list it).
@@ -7,10 +7,10 @@
  * It has no renderer-context dependency: GraphCanvas supplies a narrow
  * `focusNode(id): boolean` capability and owns the imperative cosmos instance.
  *
- * NO SILENT CAPS (SPEC §1.1.22): a truncated result page shows an explicit
+ * NO SILENT CAPS: a truncated result page shows an explicit
  * load-more with honest counts; a drained page shows none. Empty results render
  * an explicit empty state (never a blank panel), and a backend failure surfaces
- * as a `[role="alert"]`/`[data-tone="error"]` node, never console-only (§9).
+ * as a `[role="alert"]`/`[data-tone="error"]` node, never console-only.
  *
  * A ROW EARNS ITS INK BY DISTINGUISHING ITSELF (RULE ZERO). Name and kind alone
  * repeat — a real query answers with rows sharing a name, a kind AND a file — so
@@ -60,7 +60,7 @@ function HitWhere({ head, tail }: HitWhereParts): React.ReactElement {
  * The hit's name with the query's literal occurrences marked.
  *
  * A mark says "your term is here"; its ABSENCE says nothing, because the
- * backend also matches content this row never displays (SPEC §5.9).
+ * backend also matches content this row never displays.
  */
 function HitName({
   name,
@@ -100,7 +100,7 @@ function HitName({
  * from what is actually present (kinds in the current view + returned hits) rather
  * than a speculative hardcoded set — it only ever offers a value that can match.
  *
- * NO language facet (SPEC names kind/language, but): the live storage adapter has
+ * NO language facet: the live storage adapter has
  * no language column and returns a typed "language filter not supported" error on
  * any non-null `language`, and every real {@link SearchHit.language} is `null` — a
  * language `<select>` could only ever offer "Any" or 500 the backend. Shipping it
