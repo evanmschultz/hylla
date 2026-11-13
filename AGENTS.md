@@ -25,6 +25,8 @@ loaded at the end, holds each rule in full.
 - All communication goes through the board. Chat is three to five words plus a card's title and
   column, unless the developer asks in chat.
 - Write short sentences, one idea each, common words, active voice.
+- Write no clock time or date of writing in a card or comment: the board stamps every entry. Write
+  a time only for a goal or an estimate, when needed.
 - Notify the developer only to ask him something or to answer him. Address a session (`to`) only
   for a state change it must act on. Progress goes on the card with `notify: false` and no `to`.
   Never pass both `to` and `notify: false`.
@@ -53,7 +55,7 @@ loaded at the end, holds each rule in full.
     card. Do not make a second one.
   - When he asks for something new, add its row in the same turn.
   - When a card's column or owner changes, change its row in the same turn, and add one line to
-    the ledger's Log with the time from `date -u`.
+    the ledger's Log.
   - The first section of the ledger is the work that comes before any new work. Follow it.
 
 ## Git and worktrees
