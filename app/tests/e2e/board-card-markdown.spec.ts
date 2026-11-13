@@ -1,5 +1,6 @@
 import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
+import { boardTile } from "./board-tile";
 import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { expect, test } from "./protocol-capture";
@@ -104,7 +105,7 @@ test.describe("card text as Markdown (live devserver)", () => {
     for (const scheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
       await page.goto(KANBAN_URL);
-      const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+      const opener = await boardTile(page, card.node_id);
       await opener.scrollIntoViewIfNeeded();
       await opener.click();
       const detail = page.getByTestId("kanban-card-detail");
@@ -181,7 +182,7 @@ test.describe("card text as Markdown (live devserver)", () => {
     }) as { node_id: string };
 
     await page.goto(KANBAN_URL);
-    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    const opener = await boardTile(page, card.node_id);
     await expect(opener).toBeAttached({ timeout: 30_000 });
     await opener.scrollIntoViewIfNeeded();
     await opener.click();
@@ -288,7 +289,7 @@ test.describe("card text as Markdown (live devserver)", () => {
       body: "Say which.",
     });
     await page.goto(KANBAN_URL);
-    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    const opener = await boardTile(page, card.node_id);
     await expect(opener).toBeAttached({ timeout: 30_000 });
     await opener.scrollIntoViewIfNeeded();
     await opener.click();
@@ -341,7 +342,7 @@ test.describe("card text as Markdown (live devserver)", () => {
         .join("\n\n"),
     }) as { node_id: string };
     await page.goto(KANBAN_URL);
-    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    const opener = await boardTile(page, card.node_id);
     await expect(opener).toBeAttached({ timeout: 30_000 });
     await opener.scrollIntoViewIfNeeded();
     await opener.click();
@@ -454,7 +455,7 @@ test.describe("card text as Markdown (live devserver)", () => {
       body: [MATH, WIDE_MATH, DEEP_MATH].join("\n\n"),
     }) as { node_id: string };
     await page.goto(KANBAN_URL);
-    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    const opener = await boardTile(page, card.node_id);
     await expect(opener).toBeAttached({ timeout: 30_000 });
     await opener.scrollIntoViewIfNeeded();
     await opener.click();
@@ -544,7 +545,7 @@ test.describe("card text as Markdown (live devserver)", () => {
       ].join("\n\n"),
     }) as { node_id: string };
     await page.goto(KANBAN_URL);
-    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    const opener = await boardTile(page, card.node_id);
     await expect(opener).toBeAttached({ timeout: 30_000 });
     await opener.scrollIntoViewIfNeeded();
     await opener.click();
@@ -635,7 +636,7 @@ test.describe("card text as Markdown (live devserver)", () => {
       body: [MATH, WIDE_MATH].join("\n\n"),
     }) as { node_id: string };
     await page.goto(KANBAN_URL);
-    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    const opener = await boardTile(page, card.node_id);
     await expect(opener).toBeAttached({ timeout: 30_000 });
     await opener.scrollIntoViewIfNeeded();
     await opener.click();
@@ -793,7 +794,7 @@ test.describe("card text as Markdown (live devserver)", () => {
     );
 
     await page.goto(KANBAN_URL);
-    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    const opener = await boardTile(page, card.node_id);
     await expect(opener).toBeAttached({ timeout: 30_000 });
     await opener.scrollIntoViewIfNeeded();
     await opener.click();
@@ -991,7 +992,7 @@ test.describe("card text as Markdown (live devserver)", () => {
     }) as { node_id: string };
 
     await page.goto(KANBAN_URL);
-    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    const opener = await boardTile(page, card.node_id);
     await expect(opener).toBeAttached({ timeout: 30_000 });
     await opener.scrollIntoViewIfNeeded();
     await opener.click();
@@ -1095,7 +1096,7 @@ test.describe("card text as Markdown (live devserver)", () => {
     }) as { node_id: string };
 
     await page.goto(KANBAN_URL);
-    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    const opener = await boardTile(page, card.node_id);
     await expect(opener).toBeAttached({ timeout: 30_000 });
     await opener.scrollIntoViewIfNeeded();
     await opener.click();
@@ -1175,7 +1176,7 @@ test.describe("card text as Markdown (live devserver)", () => {
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme });
       await page.goto(KANBAN_URL);
-      const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+      const opener = await boardTile(page, card.node_id);
       await expect(opener).toBeAttached({ timeout: 30_000 });
       await opener.scrollIntoViewIfNeeded();
       await opener.click();

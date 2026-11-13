@@ -3,6 +3,7 @@ import { HYLLA_CLI, pinnedBinary } from "../e2e-bins";
 import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
+import { boardTile } from "./board-tile";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import {
@@ -108,7 +109,7 @@ function mint(info: TestInfo): {
 
 async function openCard(page: Page, id: string): Promise<Locator> {
   await page.goto(KANBAN_URL);
-  const opener = page.locator(`[data-board-card-id="${id}"]`);
+  const opener = await boardTile(page, id);
   await expect(opener).toBeAttached({ timeout: 30_000 });
   await opener.scrollIntoViewIfNeeded();
   await opener.click();

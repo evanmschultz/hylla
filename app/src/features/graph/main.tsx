@@ -1,7 +1,8 @@
 import "../../styles/globals.css";
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { LoadFailedBoundary } from "@/components/LoadFailedBoundary";
 import { Spinner } from "@/components/ui/spinner";
+import { lazyWithRetry } from "@/lib/lazyWithRetry";
 import { VIEW_NAME } from "@/lib/viewNames";
 import { paintStoredTheme } from "@/modules/theme/fastPath";
 import * as React from "react";
@@ -26,57 +27,23 @@ import ReactDOM from "react-dom/client";
  * WHY lazy: cosmos.gl/luma.gl/graphology are heavy; React.lazy keeps them out
  * of this route's eager modulepreload — they load when GraphPage mounts.
  */
-const GraphPage = React.lazy(() =>
-  // `?__forceGraphError` = deterministic chunk-load-failure injection for the
-  // error-boundary acceptance test. Gated to `import.meta.env.DEV` so the crash
-  // branch is DCE'd out of the production build (never ships test scaffolding);
-  // Playwright exercises it against `vite dev` where DEV is true. Real path keeps
-  // `import()` so the lazy chunk is genuinely emitted.
-  import.meta.env.DEV &&
-  new URLSearchParams(window.location.search).has("__forceGraphError")
-    ? Promise.reject(new Error("forced graph chunk load failure"))
-    : import.meta.env.VITE_GRAPH_INSPECTION_COMPARISON === "true" &&
-        new URLSearchParams(window.location.search).get("inspection") ===
-          "compare"
-      ? import("./NodeInspectionComparison")
-      : import("./GraphPage"),
+const GraphPage = lazyWithRetry(
+  () =>
+    // `?__forceGraphError` = deterministic chunk-load-failure injection for the
+    // error-boundary acceptance test. Gated to `import.meta.env.DEV` so the crash
+    // branch is DCE'd out of the production build (never ships test scaffolding);
+    // Playwright exercises it against `vite dev` where DEV is true. Real path keeps
+    // `import()` so the lazy chunk is genuinely emitted.
+    import.meta.env.DEV &&
+    new URLSearchParams(window.location.search).has("__forceGraphError")
+      ? Promise.reject(new Error("forced graph chunk load failure"))
+      : import.meta.env.VITE_GRAPH_INSPECTION_COMPARISON === "true" &&
+          new URLSearchParams(window.location.search).get("inspection") ===
+            "compare"
+        ? import("./NodeInspectionComparison")
+        : import("./GraphPage"),
+  { what: "the graph" },
 );
-
-/**
- * Catches lazy-chunk load rejection + render crashes below the Suspense
- * boundary and surfaces them as a `[role="alert"]` (never console-only) so the
- * failure is user-visible + Playwright-assertable.
- */
-class GraphErrorBoundary extends React.Component<
-  { children: React.ReactNode },
-  { error: Error | null }
-> {
-  state: { error: Error | null } = { error: null };
-
-  static getDerivedStateFromError(error: Error): { error: Error } {
-    return { error };
-  }
-
-  componentDidCatch(error: Error): void {
-    // Keep the console trace for devtools; the alert below is the user surface.
-    console.error("standalone graph route crashed:", error);
-  }
-
-  render(): React.ReactNode {
-    const { error } = this.state;
-    if (error) {
-      return (
-        <div className="flex min-h-dvh items-center justify-center p-6">
-          <Alert variant="destructive" data-tone="error" className="max-w-md">
-            <AlertTitle>{VIEW_NAME.graph} failed to load</AlertTitle>
-            <AlertDescription>{error.message}</AlertDescription>
-          </Alert>
-        </div>
-      );
-    }
-    return this.props.children;
-  }
-}
 
 /** Suspense fallback while the lazy 'graph' chunk resolves. */
 function GraphFallback(): React.ReactElement {
@@ -108,11 +75,17 @@ paintStoredTheme(document.documentElement);
 ReactDOM.createRoot(graphRoot).render(
   <React.StrictMode>
     <main>
-      <GraphErrorBoundary>
+      {/* A load that failed or a crash shows as an alert, never console-only. */}
+      <LoadFailedBoundary
+        title={VIEW_NAME.graph}
+        className="flex min-h-dvh items-center justify-center p-6"
+        onRetry={GraphPage.retry}
+        crashLog="standalone graph route crashed:"
+      >
         <React.Suspense fallback={<GraphFallback />}>
-          <GraphPage />
+          <GraphPage.Page />
         </React.Suspense>
-      </GraphErrorBoundary>
+      </LoadFailedBoundary>
     </main>
   </React.StrictMode>,
 );

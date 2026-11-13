@@ -1,4 +1,5 @@
 import { BACKEND_URL } from "./backend";
+import { boardTile } from "./board-tile";
 import { collectBrowserErrors } from "./console-collectors";
 import { expect, type Page, test } from "./protocol-capture";
 
@@ -117,7 +118,7 @@ test.describe("board polling (live devserver)", () => {
     const { events: traffic, settled } = boardTraffic(page);
 
     await page.goto(KANBAN_URL);
-    const shown = page.locator(`[data-board-card-id="${card.id}"]`);
+    const shown = await boardTile(page, card.id);
     await expect(shown).toHaveCount(1, { timeout: 30_000 });
 
     // Idle: the mark polled about once a second, and the board read only
