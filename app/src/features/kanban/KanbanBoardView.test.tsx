@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
+import { ArrowDown01Icon, ArrowUp01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
   act,
   cleanup,
@@ -9,6 +11,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { layoutBoard } from "./board";
 import { NO_FILTER, viewBoard } from "./boardView";
@@ -239,6 +242,21 @@ describe("BoardCard", () => {
     }
     const toggle = () =>
       screen.getByRole("button", { name: /card data of Title k1$/ });
+    /** The arrow's own drawing, to tell up from down by what is drawn. */
+    const drawn = (icon: typeof ArrowUp01Icon) =>
+      renderToStaticMarkup(<HugeiconsIcon icon={icon} />).match(
+        / d="[^"]+"/,
+      )?.[0] as string;
+
+    it("point down while closed, as the data opens below, and up while open", () => {
+      shown();
+      expect(drawn(ArrowDown01Icon)).not.toBe(drawn(ArrowUp01Icon));
+      const arrow = () =>
+        toggle().querySelector("[data-fold-arrow]")?.outerHTML ?? "";
+      expect(arrow()).toContain(drawn(ArrowDown01Icon));
+      fireEvent.click(toggle());
+      expect(arrow()).toContain(drawn(ArrowUp01Icon));
+    });
 
     it("are closed by default, behind a named down arrow button at the card's foot", () => {
       const tile = shown();
@@ -252,6 +270,12 @@ describe("BoardCard", () => {
       expect(button.querySelector("[data-fold-arrow]")).not.toBeNull();
       // The touch size every board button keeps.
       expect(button.getAttribute("data-size")).toBe("icon-touch");
+      // Drawn small so the foot row stays low; its pseudo-element keeps the
+      // 44 px target, which the end-to-end board test measures.
+      const classes = button.className.split(" ");
+      expect(classes).toContain("size-7");
+      expect(classes).not.toContain("size-(--touch-target)");
+      expect(classes).toContain("after:-inset-2");
       expect(tile.lastElementChild?.contains(button)).toBe(true);
       expect(tile.querySelector("[data-card-data]")).toBeNull();
       expect(within(tile).queryByText("Waiting on you")).toBeNull();

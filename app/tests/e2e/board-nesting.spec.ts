@@ -309,6 +309,68 @@ test.describe("sub-cards (live devserver)", () => {
       await shot(page, info, `board-width-${width}`);
     }
   });
+  test("a closed card with a one-line title and one mark is compact, and its data arrow keeps a finger-sized target", async ({
+    page,
+  }, info) => {
+    // A short title with no stamp, so it is one line at every width; the
+    // stamped key keeps the card this test's own.
+    const key = `e2e-compact-${ownStamp(info)}`.toLowerCase();
+    const made = workWrite("hylla_card_create", {
+      card_id: key,
+      author: "orchestrator",
+      column: "backlog",
+      title: "Short card",
+      body: "A compact card made by board-nesting.spec.ts.",
+    }) as { node_id: string };
+    workWrite("hylla_question_ask", {
+      card_id: key,
+      author: "orchestrator",
+      title: "Which size?",
+      body: "Is this card small enough?",
+    });
+    await page.goto(KANBAN_URL);
+    const tile = tileOf(page, made.node_id);
+    await expect(tile).toBeVisible({ timeout: 30_000 });
+    await expect(tile.locator("[data-open-questions]")).toHaveText("1 open");
+    // Centred in its column, so the points round the arrow fall inside the
+    // column's scroll box and not under its edge.
+    await tile.evaluate((t) => t.scrollIntoView({ block: "center" }));
+    const seen = await tile.evaluate((t) => {
+      const title = t.querySelector("[data-board-card-id] span span");
+      const toggle = t.querySelector("[data-card-data-toggle]");
+      if (title === null || toggle === null) return null;
+      const lines =
+        title.getBoundingClientRect().height /
+        parseFloat(getComputedStyle(title).lineHeight);
+      const box = toggle.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      const y = box.top + box.height / 2;
+      // A pseudo-element's box is not in any rect: ask what each point hits.
+      const hits = [
+        [x - 20, y],
+        [x + 20, y],
+        [x, y - 20],
+        [x, y + 20],
+      ].map(([px, py]) => {
+        const hit = document.elementFromPoint(px, py);
+        return hit !== null && toggle.contains(hit)
+          ? "toggle"
+          : (hit?.outerHTML.slice(0, 120) ?? "nothing");
+      });
+      return {
+        height: t.getBoundingClientRect().height,
+        lines: Math.round(lines),
+        hits,
+      };
+    });
+    const said = JSON.stringify({ project: info.project.name, seen });
+    expect(seen, said).not.toBeNull();
+    expect(seen?.lines, said).toBe(1);
+    expect(seen?.height, said).toBeLessThanOrEqual(84);
+    expect(seen?.hits, said).toEqual(["toggle", "toggle", "toggle", "toggle"]);
+    await noSideScroll(page);
+    await shot(page, info, "compact-card");
+  });
   test("the narrowest cards stay on screen: long title, longest kind and question at 320 and 375", async ({
     page,
   }, info) => {

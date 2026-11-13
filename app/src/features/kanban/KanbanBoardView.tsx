@@ -321,7 +321,9 @@ function CardData({
   const colour = columns.find((c) => c.name === card.column)?.colour;
   return (
     <>
-      <div className="flex min-w-0 items-end gap-1 pl-2">
+      {/* A compact row: the marks sit centred beside the arrow, and the arrow
+          stays at the bottom right when many marks wrap. */}
+      <div className="flex min-h-7 min-w-0 items-center gap-1 pl-2">
         {marks}
         <Button
           type="button"
@@ -334,10 +336,14 @@ function CardData({
           // opened card's Details fold keep their names to themselves.
           aria-label={`${open ? "Hide" : "Show"} card data of ${card.title}`}
           title={open ? "Hide card data" : "Show card data"}
-          className="ml-auto aria-expanded:bg-transparent"
+          // Drawn in a 28 px box so the row stays low; the pseudo-element
+          // keeps the finger's 44 px target around it.
+          className="relative ml-auto size-7 self-end after:absolute after:-inset-2 after:content-[''] aria-expanded:bg-transparent"
           onClick={() => setOpen(!open)}
         >
-          <FoldArrow folded={!open} foldsTo="bottom" className="size-5" />
+          {/* The data folds up into this row: down while closed, as it opens
+              below, and up while open. */}
+          <FoldArrow folded={!open} foldsTo="top" className="size-5" />
         </Button>
       </div>
       {open && (
@@ -478,7 +484,7 @@ function BoardCard({
         onContextMenu={mover ? (e) => e.preventDefault() : undefined}
         data-attention={unseen ? "" : undefined}
         className={cn(
-          "flex min-h-(--touch-target) w-full min-w-0 flex-col items-start gap-1 rounded-md bg-background px-2 py-1.5 text-left text-body text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+          "flex min-h-(--touch-target) w-full min-w-0 flex-col items-start justify-center gap-1 rounded-md bg-background px-2 py-1.5 text-left text-body text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
           unseen && "font-bold",
           mover && "select-none [-webkit-touch-callout:none]",
           dragged && "opacity-40",
