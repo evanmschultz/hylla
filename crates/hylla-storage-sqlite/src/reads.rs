@@ -443,6 +443,14 @@ impl SqliteStorage {
     pub(crate) fn high_water_format(&self) -> BoardFormat {
         self.board_format().unwrap_or(BoardFormat::Legacy)
     }
+
+    /// Whether a board read may name the board read indexes: the work schema
+    /// step made them, on either format. Without the names the planner walks
+    /// every thread row of the scope.
+    pub(crate) fn work_board_read_indexes(&self) -> bool {
+        self.work_board_read_indexes
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
 }
 
 /// Runs the `SELECT COUNT(*), COALESCE(MAX(version_start), 0)` open-window
@@ -495,12 +503,7 @@ impl SqliteStorage {
     ) -> BoxStream<'static, Result<NodeId, SqliteError>> {
         Box::pin(row_stream(
             self.conn.clone(),
-            Self::work_pending_request_read(
-                scope,
-                at,
-                self.work_projection_schema
-                    .load(std::sync::atomic::Ordering::Acquire),
-            ),
+            Self::work_pending_request_read(scope, at, self.work_board_read_indexes()),
             row_to_node_id,
             STREAM_CHUNK_ROWS,
         ))
@@ -508,8 +511,9 @@ impl SqliteStorage {
 
     /// The read walks settings requests alone, so it costs what they hold and no
     /// ordinary question, however many a board has answered. Both clauses are literal:
-    /// a bound kind does not imply the partial index's predicate.
-    fn work_pending_request_read(scope: Scope, at: Snapshot, metadata: bool) -> KeysetRead {
+    /// a bound kind does not imply the partial index's predicate. Without the hint
+    /// the planner walks every open row of the scope by `version_start`.
+    fn work_pending_request_read(scope: Scope, at: Snapshot, indexed: bool) -> KeysetRead {
         let mut read = node_keyset_read(
             &NodeQuery {
                 scope: Some(scope.clone()),
@@ -518,7 +522,7 @@ impl SqliteStorage {
             },
             NODE_ID_COLUMN,
         );
-        if metadata {
+        if indexed {
             read.table = "nodes INDEXED BY idx_work_requests";
         }
         read.clauses.push("kind = 'work.question'".into());
@@ -738,7 +742,8 @@ impl SqliteStorage {
         let metadata = self
             .work_projection_schema
             .load(std::sync::atomic::Ordering::Acquire);
-        let (sql, params) = Self::work_card_places_query(scope, at, metadata);
+        let (sql, params) =
+            Self::work_card_places_query(scope, at, metadata, self.work_board_read_indexes());
         let steps = self.conn.read_steps();
         self.conn
             .with_read(move |conn| {
@@ -794,7 +799,15 @@ impl SqliteStorage {
             .await
     }
 
-    fn work_card_places_query(scope: &Scope, at: Snapshot, metadata: bool) -> (String, Vec<Value>) {
+    /// `metadata`: the compact card rows exist to read from. `indexed`: the
+    /// board read indexes exist, so the read is driven by the live-card index;
+    /// without the hint the planner walks every thread row of the scope.
+    fn work_card_places_query(
+        scope: &Scope,
+        at: Snapshot,
+        metadata: bool,
+        indexed: bool,
+    ) -> (String, Vec<Value>) {
         let (node_clauses, node_params) = node_predicates(&NodeQuery {
             scope: Some(scope.clone()),
             snapshot: Some(SnapshotPredicate::At(at)),
@@ -817,10 +830,15 @@ impl SqliteStorage {
                 }
             })
             .collect();
-        let (content, driven_by) = if metadata {
-            (COMPACT_CARD_CONTENT, "INDEXED BY idx_work_card_live")
+        let content = if metadata {
+            COMPACT_CARD_CONTENT
         } else {
-            ("nodes.content", "")
+            "nodes.content"
+        };
+        let driven_by = if indexed {
+            "INDEXED BY idx_work_card_live"
+        } else {
+            ""
         };
         let sql = format!(
             "SELECT nodes.node_id, CAST(nodes.name AS BLOB), CAST(({content}) AS BLOB),

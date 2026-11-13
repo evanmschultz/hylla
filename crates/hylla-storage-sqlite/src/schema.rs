@@ -863,7 +863,10 @@ impl SqliteStorage {
         if self.is_compact() {
             // The projection flag stays unset: every board read takes its
             // projection-free path, and the embedding queue refuses.
-            return self.conn.with_conn(ensure_compact_work_schema).await;
+            self.conn.with_conn(ensure_compact_work_schema).await?;
+            self.work_board_read_indexes
+                .store(true, std::sync::atomic::Ordering::Release);
+            return Ok(());
         }
         self.conn
             .with_conn(|conn| {
@@ -871,6 +874,8 @@ impl SqliteStorage {
                 crate::work_embedding_jobs::ensure_schema(conn)
             })
             .await?;
+        self.work_board_read_indexes
+            .store(true, std::sync::atomic::Ordering::Release);
         self.work_projection_schema
             .store(true, std::sync::atomic::Ordering::Release);
         Ok(())
