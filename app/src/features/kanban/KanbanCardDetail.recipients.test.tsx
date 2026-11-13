@@ -1517,6 +1517,74 @@ describe("the pinned box's To row on a narrow screen", () => {
     }
   });
 
+  // Shut, the list is still drawn, and focus still in it or on the page,
+  // until its close puts focus back. The phone's rows that gave way while
+  // it was open (`phoneInputs.css`) stay away until then: back for that
+  // moment, they pushed the question and the box about under the eye.
+  it("marks the label line's list as shown from its opening until its close puts focus back", async () => {
+    const restore = pinnedAreaOf(80);
+    try {
+      panel(boardCard());
+      opened();
+      const form = screen.getByTestId("kanban-comment-form");
+      const line = within(form).getByTestId("composer-to-line");
+      expect(line.hasAttribute("data-list-active")).toBe(false);
+      act(() => line.focus());
+      fireEvent.keyDown(line, { key: "Enter" });
+      const menu = await screen.findByRole("menu");
+      await waitFor(() =>
+        expect(menu.contains(document.activeElement)).toBe(true),
+      );
+      expect(line.getAttribute("aria-expanded")).toBe("true");
+      expect(line.hasAttribute("data-list-active")).toBe(true);
+      fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+      // Shut, with focus not yet back in the box's form.
+      expect(line.getAttribute("aria-expanded")).toBe("false");
+      expect(form.contains(document.activeElement)).toBe(false);
+      expect(line.hasAttribute("data-list-active")).toBe(true);
+      // The close done, focus is back on the line's button.
+      await waitFor(() => expect(document.activeElement).toBe(line));
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(line.hasAttribute("data-list-active")).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  // Measured in that moment, focus on the page and the list shut, the box
+  // was neither written in nor its list open: the row unfolded, and folded
+  // again once focus came back, so the same keys ended in either layout.
+  it("keeps the To row folded into the label line while its list's close puts focus back", async () => {
+    const area = { room: 80 };
+    const restore = pinnedAreaOf(() => area.room);
+    try {
+      panel(boardCard());
+      opened();
+      const form = screen.getByTestId("kanban-comment-form");
+      const box = within(form).getByRole("textbox", { name: "Comment" });
+      act(() => box.focus());
+      expect(form.hasAttribute("data-composer-line")).toBe(true);
+      const line = within(form).getByTestId("composer-to-line");
+      act(() => line.focus());
+      fireEvent.keyDown(line, { key: "Enter" });
+      const menu = await screen.findByRole("menu");
+      await waitFor(() =>
+        expect(menu.contains(document.activeElement)).toBe(true),
+      );
+      area.room = 600;
+      fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+      expect(form.contains(document.activeElement)).toBe(false);
+      expect(form.hasAttribute("data-composer-line")).toBe(true);
+      // A resize in that moment holds it too.
+      opened();
+      expect(form.hasAttribute("data-composer-line")).toBe(true);
+      await waitFor(() => expect(document.activeElement).toBe(line));
+      expect(form.hasAttribute("data-composer-line")).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
   // A new observer is told of every box it watches in the browser's next
   // resize step. One built inside that step, as a pick in the open list can
   // make happen through the list's placer, leaves the shallower boxes' notices,
