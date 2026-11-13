@@ -480,6 +480,67 @@ fn a_second_purge_finds_nothing_more_to_remove() {
     assert!(s.load().unwrap().unreadable.is_empty());
 }
 
+/// A write's temp file holds words not yet answered, and the purge removes
+/// every temp file it finds. The two take the same lock, so a purge only ever
+/// sees a temp file no write still owns. Without it, a purge beside a write
+/// takes the write's file before its rename: the write fails and its words are
+/// lost.
+#[test]
+fn a_purge_beside_a_write_never_takes_the_writes_own_file() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    const KEYS: usize = 4;
+    const SEQS: u64 = 10;
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(dir.path());
+    let e = s.load().unwrap().epoch;
+    let done = AtomicBool::new(false);
+
+    let (wrong_writes, wrong_purges, purges) = std::thread::scope(|scope| {
+        let purger = scope.spawn(|| {
+            let mut wrong = Vec::new();
+            let mut purges = 0_usize;
+            while !done.load(Ordering::SeqCst) {
+                match s.remove_unreadable() {
+                    Ok(p) if p.removed == 0 && p.left.is_empty() => {}
+                    other => wrong.push(format!("{other:?}")),
+                }
+                purges += 1;
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            (wrong, purges)
+        });
+        let mut wrong = Vec::new();
+        for seq in 1..=SEQS {
+            for k in 0..KEYS {
+                let r = record(&format!("comment/c{k}"), e, seq, &format!("{k} {seq}"));
+                match answer_write(&s, &r) {
+                    Ok(WriteAnswer::Written) => {}
+                    other => wrong.push(format!("comment/c{k} seq {seq}: {other:?}")),
+                }
+            }
+        }
+        done.store(true, Ordering::SeqCst);
+        let (wrong_purges, purges) = purger.join().unwrap();
+        (wrong, wrong_purges, purges)
+    });
+
+    assert!(purges > 0, "no purge ran beside the writes");
+    assert!(wrong_writes.is_empty(), "writes failed: {wrong_writes:?}");
+    assert!(
+        wrong_purges.is_empty(),
+        "a purge removed or left a file: {wrong_purges:?}"
+    );
+    let loaded = store(dir.path()).load().unwrap();
+    let want: Vec<_> = (0..KEYS)
+        .map(|k| record(&format!("comment/c{k}"), e, SEQS, &format!("{k} {SEQS}")))
+        .collect();
+    assert_eq!(loaded.records, want);
+    assert!(loaded.unreadable.is_empty(), "{:?}", loaded.unreadable);
+}
+
 /// The purge's answer as the page reads it: the file holds it under one name,
 /// so the page's test reads it as one value.
 #[derive(Serialize)]
