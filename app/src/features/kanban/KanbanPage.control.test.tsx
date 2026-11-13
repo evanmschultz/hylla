@@ -764,6 +764,22 @@ describe("moving cards on the board", () => {
     expect(screen.queryByText("No workflow runs yet.")).toBeNull();
   });
 
+  // A sub-card shows only in its opened parent, so sub-cards whose parent
+  // is not on the board leave nothing for the columns to show.
+  it("a board holding only sub-cards whose parent is not on it says it has no cards", async () => {
+    board.free_cards = board.free_cards.map((c) => ({
+      ...c,
+      parent: ID("gone"),
+    }));
+    archivedCards = [];
+    board.archived_count = 0;
+    board.archived_lane_shown = false;
+    page();
+    const empty = await screen.findByTestId("kanban-empty");
+    expect(empty.textContent).toBe("No cards yet.Make one with New card.");
+    expect(screen.queryByTestId("kanban-board")).toBeNull();
+  });
+
   it("a board with cards and no run says only that no run has started", async () => {
     page();
     const said = await screen.findByTestId("kanban-empty");
