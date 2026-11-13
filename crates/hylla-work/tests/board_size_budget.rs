@@ -1000,6 +1000,67 @@ async fn keyword_cost(board: &SeededBoard, text: &str) -> (Vec<String>, u64, u64
     (keys, rows, steps)
 }
 
+/// The most payload rows a Compact keyword page of twenty may read: each of its
+/// cards' rows of text (a card and its three comments on the read board) for
+/// its reasons, and a row more a card for its title.
+const COMPACT_PAGE_ROWS_MOST: u64 = 20 * 4 + 20;
+
+/// A page of a Compact keyword search reads its own cards' rows alone, however
+/// many cards match: a word every card's text holds, a beginning every card's
+/// title holds, and one letter that begins a word of every row of text. The
+/// page is the whole board read's.
+#[tokio::test]
+async fn a_compact_keyword_page_reads_its_own_cards_alone_at_any_board_size() {
+    let texts = ["card ", "seed", "a"];
+    let mut rows = Vec::new();
+    for cards in [500, 3_500] {
+        let board = seed_in_bulk_as(&read_board(cards), BoardFormat::Compact).await;
+        let mut at_size = Vec::new();
+        for text in texts {
+            let started = Instant::now();
+            let (keys, read, steps) = keyword_cost(&board, text).await;
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            println!(
+                "Compact page of {text:?} on {cards} cards: {read} rows, {steps} VM steps, {ms:.1} ms"
+            );
+            assert_eq!(keys.len(), 20, "{cards} {text:?}: a full page");
+            let search = BoardSearch {
+                query: Some(BoardQuery::Keyword(text.to_owned())),
+                every_word: true,
+                limit: NonZeroUsize::new(20),
+                ..BoardSearch::default()
+            };
+            let page = board
+                .work
+                .search_board_deciding(&search, None, Some(&board.settings))
+                .await
+                .expect("search");
+            let whole = board
+                .work
+                .search_board_whole_read(&search, Some(&board.settings))
+                .await
+                .expect("whole read");
+            assert_eq!(
+                (&page.cards, page.matched, &page.next_cursor),
+                (&whole.cards, whole.matched, &whole.next_cursor),
+                "{cards} {text:?}: the whole board read's page"
+            );
+            assert_eq!(page.matched, cards, "{cards} {text:?}: every card matches");
+            at_size.push(read);
+        }
+        rows.push(at_size);
+    }
+    assert_eq!(
+        rows[0], rows[1],
+        "{texts:?}: the same rows on 500 and 3500 cards"
+    );
+    assert!(
+        rows[1].iter().all(|read| *read <= COMPACT_PAGE_ROWS_MOST),
+        "{texts:?}: {:?} rows, at most {COMPACT_PAGE_ROWS_MOST}",
+        rows[1]
+    );
+}
+
 /// A version uuid whose first word begins with the digits the keyword search
 /// of [`measure_reads`] types, `00042`, as one random v4 uuid in about a
 /// million does.
