@@ -234,6 +234,7 @@ function isSessionInfo(entry: unknown): entry is DesktopSessionInfo {
 export async function listDesktopSessions(
   readAgain = false,
 ): Promise<DesktopSessionInfo[]> {
+  const askedIn = listingGeneration;
   const answer = await invoke<unknown>(
     "remote_sessions",
     readAgain ? { readAgain: true } : undefined,
@@ -241,7 +242,32 @@ export async function listDesktopSessions(
   if (!Array.isArray(answer) || !answer.every(isSessionInfo)) {
     throw new DesktopSessionsMalformed(answer);
   }
+  // An answer asked before the pairing ended lists the computer that is gone.
+  if (askedIn === listingGeneration) held = answer;
   return answer;
+}
+
+/** The last list the paired computer gave, or null before one came. */
+let held: DesktopSessionInfo[] | null = null;
+/** Moves on each forget, so a read asked before it is never held after it. */
+let listingGeneration = 0;
+
+// Another computer's terminals are never this one's.
+onPairingEnd(forgetDesktopListing);
+
+/**
+ * The computer's terminals as last read. The phone reads them for as long as
+ * it is paired and again each time one opens or closes, so a list opened now
+ * shows them at once while its own read crosses the link.
+ */
+export function heldDesktopListing(): DesktopSessionInfo[] | null {
+  return held;
+}
+
+/** Drops the held list, as when the pairing ends. */
+export function forgetDesktopListing(): void {
+  held = null;
+  listingGeneration += 1;
 }
 
 /**
