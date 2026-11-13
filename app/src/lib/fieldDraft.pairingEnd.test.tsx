@@ -34,6 +34,7 @@ import {
   installedDeviceDrafts,
   OLDER_EDITOR_PREFIX,
   OLDER_FIELD_PREFIX,
+  onUnsentTextLeft,
   reopenDeviceDrafts,
   startDeviceDrafts,
   useFieldDraft,
@@ -91,6 +92,9 @@ const THEME_KEY = "hylla-ui-theme-shadow";
 let local: WebStorage;
 let session: WebStorage;
 let store: HeldStore;
+/** What the sign-out said stays, as the phone's pair screen hears it. */
+let told: string[];
+let stopTelling: () => void = () => {};
 
 const at = (seq: number): Generation => ({ epoch: 1, seq });
 
@@ -198,9 +202,15 @@ beforeEach(async () => {
   await drafts.moved();
   // The launch says the older copy it left; that is not this test's notice.
   toast.error.mockClear();
+  told = [];
+  // `null` says nothing stays; only what stays is a thing told to him.
+  stopTelling = onUnsentTextLeft((why) => {
+    if (why !== null) told.push(why);
+  });
 });
 
 afterEach(() => {
+  stopTelling();
   cleanup();
   reopenDeviceDrafts();
   vi.useRealTimers();
@@ -250,6 +260,7 @@ describe("a pairing's end leaves no unsent text on the phone", () => {
     expect(leftOnDevice()).toEqual([]);
     expect(store.records.size).toBe(0);
     expect(local.getItem(THEME_KEY)).toBe("dark");
+    expect(told).toEqual([]);
     expect(toast.error).not.toHaveBeenCalled();
   });
 
@@ -304,6 +315,7 @@ describe("a pairing's end leaves no unsent text on the phone", () => {
     endPairing();
     await pastEverySave();
     expect(odd.unreadable).toEqual([]);
+    expect(told).toEqual([]);
     expect(toast.error).not.toHaveBeenCalled();
   });
 
@@ -395,7 +407,7 @@ describe("a pairing's end leaves no unsent text on the phone", () => {
     );
   });
 
-  it("shows the notice when a file stays", async () => {
+  it("tells the phone, not a toast, when a file stays", async () => {
     const { odd } = await startWithUnreadable();
     odd.recoveryRemoveUnreadable = async () => ({
       removed: 0,
@@ -405,12 +417,10 @@ describe("a pairing's end leaves no unsent text on the phone", () => {
     });
     endPairing();
     await pastEverySave();
-    expect(toast.error).toHaveBeenCalledWith(
-      "Hylla could not delete your unsent text",
-      expect.objectContaining({
-        description: expect.stringContaining("remove: it is locked"),
-      }),
-    );
+    expect(told).toEqual([
+      "Some of it stays on this device. remove: it is locked",
+    ]);
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it("says once that the unreadable records stay when their removal fails", async () => {
@@ -426,19 +436,17 @@ describe("a pairing's end leaves no unsent text on the phone", () => {
     expect(drafts.state("comment/c7").kind).toBe("unreadable");
   });
 
-  it("shows the notice when the removal fails", async () => {
+  it("tells the phone when the removal fails", async () => {
     const { odd } = await startWithUnreadable();
     odd.recoveryRemoveUnreadable = async () => {
       throw new Error("the folder cannot be listed");
     };
     endPairing();
     await pastEverySave();
-    expect(toast.error).toHaveBeenCalledWith(
-      "Hylla could not delete your unsent text",
-      expect.objectContaining({
-        description: expect.stringContaining("the folder cannot be listed"),
-      }),
-    );
+    expect(told).toEqual([
+      expect.stringContaining("the folder cannot be listed"),
+    ]);
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it("removes the unreadable records even when the store's load failed", async () => {
@@ -464,11 +472,7 @@ describe("a pairing's end leaves no unsent text on the phone", () => {
     store.failWith = new Error("the disk is full");
     endPairing();
     await pastEverySave();
-    expect(toast.error).toHaveBeenCalledWith(
-      "Hylla could not delete your unsent text",
-      expect.objectContaining({
-        description: expect.stringContaining("the disk is full"),
-      }),
-    );
+    expect(told).toEqual([expect.stringContaining("the disk is full")]);
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });

@@ -48,6 +48,13 @@ type Props = {
    * until a new one starts; `label` names where it goes.
    */
   back?: { label: string; onBack: () => void };
+  /**
+   * Asked before a link is tried. A no leaves the screen as it was, with a
+   * typed link still in its field.
+   */
+  beforePair?: (link: string) => Promise<boolean>;
+  /** What a sign-out could not delete, shown on every view of this screen. */
+  notice?: React.ReactNode;
 };
 
 function message(e: unknown): string {
@@ -65,34 +72,44 @@ export function PairScreen({
   matchCode = null,
   scanner = camera,
   back,
+  beforePair,
+  notice = null,
 }: Props): React.ReactElement {
   const [code, setCode] = React.useState("");
   // The computer asks the owner about the phone by this name.
   const [label, setLabel] = React.useState(thisDevice);
   const [waiting, setWaiting] = React.useState(false);
+  const [asking, setAsking] = React.useState(false);
   const [scanProblem, setScanProblem] = React.useState<ScanProblem>(null);
   const [moreOpen, setMoreOpen] = React.useState(false);
   const trimmed = code.trim();
   const name = label.trim() || thisDevice();
   // The swipe in from the left edge is the same back as the arrow, exactly
-  // while the arrow shows (DL-556 item 4).
-  useBack(() => back?.onBack(), back !== undefined && !waiting);
+  // while the arrow shows and no ask covers it (DL-556 item 4).
+  useBack(() => back?.onBack(), back !== undefined && !waiting && !asking);
 
-  async function pair(link: string): Promise<void> {
+  /** Whether the link was tried: a no to `beforePair` tries nothing. */
+  async function pair(link: string): Promise<boolean> {
     // A scan that failed before this try is not this try's outcome.
     setScanProblem(null);
+    if (beforePair !== undefined) {
+      setAsking(true);
+      const yes = await beforePair(link).finally(() => setAsking(false));
+      if (!yes) return false;
+    }
     setWaiting(true);
     try {
       await onPair(link, name);
     } finally {
       setWaiting(false);
     }
+    return true;
   }
 
   // The scanned secret goes straight to pairing: never into the visible input,
   // the store, or a log, and not trimmed, so the desktop's bytes are what pair.
   async function scanAndPair(): Promise<void> {
-    if (waiting) return;
+    if (waiting || asking) return;
     setScanProblem(null);
     let link: string;
     try {
@@ -109,12 +126,11 @@ export function PairScreen({
 
   async function submit(e: React.FormEvent): Promise<void> {
     e.preventDefault();
-    if (!trimmed || waiting) return;
-    await pair(trimmed);
-    // The link is spent whichever way it went. Left in the dotted field, the
-    // next link, inserted by a keyboard rather than pasted, would run on after
-    // it into one no computer made.
-    setCode("");
+    if (!trimmed || waiting || asking) return;
+    // Once tried, the link is spent whichever way it went. Left in the dotted
+    // field, the next link, inserted by a keyboard rather than pasted, would
+    // run on after it into one no computer made. One never tried stays.
+    if (await pair(trimmed)) setCode("");
   }
 
   // The live region wraps the heading rather than replacing its role: a heading
@@ -149,6 +165,7 @@ export function PairScreen({
         <Button size="touch" variant="outline" onClick={onCancel}>
           Cancel
         </Button>
+        {notice}
       </main>
     );
   }
@@ -171,6 +188,8 @@ export function PairScreen({
       ) : null}
       <h1 className="text-page">Pair with your computer</h1>
       <p className="text-body">On the computer: Settings, then Pairing.</p>
+
+      {notice}
 
       <Button type="button" size="touch" onClick={() => void scanAndPair()}>
         Scan QR code

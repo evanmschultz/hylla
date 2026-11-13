@@ -28,6 +28,7 @@ import {
 // Transforms the graph `freshMobileApp` re-imports while collecting, where no
 // test timeout runs; cold, it costs seconds under load inside the first spec.
 import "./MobileApp";
+import type { Purged } from "@/lib/deviceDrafts";
 import {
   mockPhoneShell,
   PHONE_STORE,
@@ -79,6 +80,40 @@ function forgetComputer(): void {
       name: "Forget computer",
     }),
   );
+}
+
+/** Confirms the forget ask that a new pairing from Pair again opens. */
+async function confirmForget(): Promise<void> {
+  fireEvent.click(
+    within(await screen.findByRole("alertdialog")).getByRole("button", {
+      name: "Forget computer",
+    }),
+  );
+}
+
+const NOT_DELETED = "Hylla could not delete your unsent text";
+
+/** A purge answer that leaves one file of typed text, with why. */
+const PURGE_LEFT: Purged = {
+  removed: 0,
+  left: [{ file: "a1b2.json", key: "comment/c7", why: "remove: it is locked" }],
+};
+
+/**
+ * Installs a recovery store holding one typed text into the modules the
+ * fresh app reads: call it after `freshMobileApp`.
+ */
+async function keptDraft() {
+  const drafts = await import("@/lib/fieldDraft");
+  const { DeviceDrafts } = await import("@/lib/deviceDrafts");
+  const { MemoryRecoveryStore } = await import("@/lib/fieldDraft.test-support");
+  const recovery = new MemoryRecoveryStore();
+  recovery.epoch = 1;
+  const page = DeviceDrafts.loaded(recovery, 1);
+  drafts.installDeviceDrafts(page);
+  drafts.writeFieldDraft("board-comment:c1", "Typed under the old pairing.");
+  await page.flush();
+  return { recovery, page };
 }
 
 /** Taps Forget link and pair again on a damaged pairing, then confirms. */
@@ -890,6 +925,7 @@ describe("mobile entry", () => {
 
     fireEvent.click(again);
     await pairWith(LINK);
+    await confirmForget();
     await screen.findByText(/connecting to the computer/i);
     const afterPair = structuredClone(disk);
 
@@ -965,6 +1001,7 @@ describe("mobile entry", () => {
     fireEvent.click(screen.getByRole("button", { name: /^pair again$/i }));
     await screen.findByRole("button", { name: /back to saved board/i });
     await pairWith(LINK);
+    await confirmForget();
     await screen.findByText(/connecting to the computer/i);
     const order = cmds().filter(
       (c) => c === "link_forget" || c === "link_pair",
@@ -1013,6 +1050,7 @@ describe("mobile entry", () => {
     );
     await screen.findByTestId("pair-back");
     await pairWith(LINK);
+    await confirmForget();
     const alert = await screen.findByRole("alert");
     const detail = within(alert).getByTestId("pair-error-detail");
     const folded = {
@@ -1099,9 +1137,17 @@ describe("mobile entry", () => {
     );
     await screen.findByTestId("pair-back");
     await pairWith(LINK);
-    const alert = await screen.findByRole("alert");
+    await confirmForget();
+    const alert = (
+      await screen.findByText("Couldn't start pairing. Try again.")
+    ).closest("[role='alert']");
     const atOnce = {
-      line: alert.textContent?.includes("Couldn't start pairing. Try again."),
+      line: alert !== null,
+      // The drop landed, and the mark it could not delete is said too.
+      filesLeft:
+        within(await screen.findByTestId("left-files")).queryByText(
+          /That it removed this device: store write refused/,
+        ) !== null,
       forgot: calls.some((c) => c.cmd === "link_forget"),
       pinned: link.paired,
       paired: calls.some((c) => c.cmd === "link_pair"),
@@ -1130,6 +1176,7 @@ describe("mobile entry", () => {
     expect({ atOnce, relaunched, afterPair: disk }).toEqual({
       atOnce: {
         line: true,
+        filesLeft: true,
         forgot: true,
         pinned: null,
         paired: false,
@@ -1145,6 +1192,271 @@ describe("mobile entry", () => {
       },
       afterPair: {},
     });
+  });
+
+  // The developer's sign-out ruling: text that could not be deleted is said
+  // where he is, the pair screen, even when it is known after that screen
+  // shows; no toast, which has no place to draw there.
+  it("says on the pair screen what a sign-out could not delete, and keeps it until dismissed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    mockPhone({}, link);
+    const MobileApp = await freshMobileApp();
+    const { recovery } = await keptDraft();
+    let answer: (p: Purged) => void = () => {};
+    recovery.recoveryRemoveUnreadable = () =>
+      new Promise<Purged>((r) => {
+        answer = r;
+      });
+    render(<MobileApp />);
+    await screen.findByText(/connecting to the computer/i);
+
+    forgetComputer();
+    await screen.findByLabelText(/pairing link/i);
+    const beforeAnswer = screen.queryAllByRole("alert").length;
+    await act(async () => answer(PURGE_LEFT));
+    const alert = await screen.findByRole("alert");
+    const said = {
+      title: within(alert).queryByText(NOT_DELETED) !== null,
+      why: alert.textContent?.includes("remove: it is locked"),
+    };
+    // Still there after a while: it waits for him.
+    await new Promise((r) => setTimeout(r, 50));
+    const stays = screen.queryByText(NOT_DELETED) !== null;
+    fireEvent.click(within(alert).getByRole("button", { name: "Dismiss" }));
+
+    expect({
+      beforeAnswer,
+      said,
+      stays,
+      afterDismiss: screen.queryByText(NOT_DELETED),
+    }).toEqual({
+      beforeAnswer: 0,
+      said: { title: true, why: true },
+      stays: true,
+      afterDismiss: null,
+    });
+  });
+
+  it("clears what a sign-out could not delete once a new pairing succeeds", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    link.pairAnswer = PINNED;
+    mockPhone({}, link);
+    const MobileApp = await freshMobileApp();
+    const { recovery } = await keptDraft();
+    recovery.recoveryRemoveUnreadable = async () => PURGE_LEFT;
+    render(<MobileApp />);
+    await screen.findByText(/connecting to the computer/i);
+
+    forgetComputer();
+    const shown = (await screen.findByText(NOT_DELETED)) !== null;
+    // The new pairing's own start forgets again, and leaves nothing.
+    recovery.recoveryRemoveUnreadable = async () => ({ removed: 0, left: [] });
+    await pairWith(LINK);
+    await screen.findByText(/connecting to the computer/i);
+
+    expect([shown, screen.queryByText(NOT_DELETED)]).toEqual([true, null]);
+  });
+
+  it("keeps saying what stays through a new pairing that still could not delete it, over the paired app", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    link.pairAnswer = PINNED;
+    mockPhone({}, link);
+    const MobileApp = await freshMobileApp();
+    const { recovery } = await keptDraft();
+    recovery.recoveryRemoveUnreadable = async () => PURGE_LEFT;
+    render(<MobileApp />);
+    await screen.findByText(/connecting to the computer/i);
+
+    forgetComputer();
+    await screen.findByText(NOT_DELETED);
+    // The new pairing's own start tries again, and the file still stays.
+    await pairWith(LINK);
+    await screen.findByText(/connecting to the computer/i);
+    await new Promise((r) => setTimeout(r, 50));
+
+    const alert = screen.getByText(NOT_DELETED).closest('[role="alert"]');
+    expect(alert).not.toBeNull();
+    fireEvent.click(
+      within(alert as HTMLElement).getByRole("button", { name: "Dismiss" }),
+    );
+    expect(screen.queryByText(NOT_DELETED)).toBeNull();
+  });
+
+  it("says nothing on the pair screen when a sign-out deleted everything", async () => {
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    mockPhone({}, link);
+    const MobileApp = await freshMobileApp();
+    const { recovery } = await keptDraft();
+    render(<MobileApp />);
+    await screen.findByText(/connecting to the computer/i);
+
+    forgetComputer();
+    await screen.findByLabelText(/pairing link/i);
+    await waitFor(() => expect(recovery.calls).toContain("purge"));
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect([recovery.records.size, screen.queryAllByRole("alert")]).toEqual([
+      0,
+      [],
+    ]);
+  });
+
+  // The ruling: he is told before he confirms that his unsent text goes. A
+  // new pairing from Pair again forgets the old computer, so it asks the same.
+  it("a new pairing from Pair again asks first; Cancel deletes nothing and Back still works", async () => {
+    const disk: Record<string, unknown> = {
+      "link.removed_by": PINNED.fingerprint,
+    };
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    link.pairAnswer = PINNED;
+    const calls = mockPhoneShell({
+      files: { [PHONE_STORE]: disk },
+      link,
+      answer: (cmd) => {
+        if (cmd === "link_open") return new Promise(() => {});
+        if (cmd === "plugin:app|name") return "Hylla Dev";
+        if (cmd === "markup_pending") return [];
+        return undefined;
+      },
+    });
+    const App = await freshMobileApp();
+    const { recovery } = await keptDraft();
+    render(<App />);
+    const cmds = () =>
+      calls
+        .map((c) => c.cmd)
+        .filter((c) => c === "link_forget" || c === "link_pair");
+    const kept = () => recovery.records.has("comment/c1");
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^pair again$/i }),
+    );
+    await screen.findByTestId("pair-back");
+    const more = await screen.findByTestId("pair-more");
+    fireEvent.click(within(more).getByText("More"));
+    fireEvent.change(await screen.findByLabelText(/pairing link/i), {
+      target: { value: LINK },
+    });
+    const pairButton = screen.getByRole("button", { name: /^pair$/i });
+    pairButton.focus();
+    fireEvent.click(pairButton);
+    const ask = await screen.findByRole("alertdialog");
+    const asked = {
+      title: within(ask).getByRole("heading").textContent,
+      drafts: ask.textContent?.includes(
+        "Text you typed here and did not send will be deleted.",
+      ),
+      cmds: cmds(),
+      kept: kept(),
+    };
+
+    fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect([
+        screen.queryByRole("alertdialog"),
+        document.activeElement,
+      ]).toEqual([null, pairButton]),
+    );
+    const cancelled = {
+      cmds: cmds(),
+      kept: kept(),
+      back: screen.queryByTestId("pair-back") !== null,
+      // Not spent: the link is still there to pair with.
+      link: (screen.getByLabelText(/pairing link/i) as HTMLInputElement).value,
+    };
+    fireEvent.click(screen.getByTestId("pair-back"));
+    await screen.findByRole("button", { name: /^pair again$/i });
+    const backHome = { cmds: cmds(), kept: kept() };
+
+    fireEvent.click(screen.getByRole("button", { name: /^pair again$/i }));
+    await screen.findByTestId("pair-back");
+    await pairWith(LINK);
+    await confirmForget();
+    await screen.findByText(/connecting to the computer/i);
+    await waitFor(() => expect(recovery.calls).toContain("purge"));
+
+    expect({
+      asked,
+      cancelled,
+      backHome,
+      confirmed: cmds(),
+      kept: kept(),
+    }).toEqual({
+      asked: {
+        title: "Forget this computer?",
+        drafts: true,
+        cmds: [],
+        kept: true,
+      },
+      cancelled: { cmds: [], kept: true, back: true, link: LINK },
+      backHome: { cmds: [], kept: true },
+      confirmed: ["link_forget", "link_pair"],
+      kept: false,
+    });
+  });
+
+  it("a new pairing from Pair again, confirmed and then refused, has deleted the text and says why it did not pair", async () => {
+    const disk: Record<string, unknown> = {
+      "link.removed_by": PINNED.fingerprint,
+    };
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    link.refusePair = {
+      kind: "refused",
+      message: "x",
+      code: 4000,
+      reason: "rejected",
+    } as typeof link.refusePair;
+    const calls = mockPhoneShell({
+      files: { [PHONE_STORE]: disk },
+      link,
+      answer: (cmd) => {
+        if (cmd === "link_open") return new Promise(() => {});
+        if (cmd === "plugin:app|name") return "Hylla Dev";
+        if (cmd === "markup_pending") return [];
+        return undefined;
+      },
+    });
+    const App = await freshMobileApp();
+    const { recovery } = await keptDraft();
+    render(<App />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^pair again$/i }),
+    );
+    await screen.findByTestId("pair-back");
+    await pairWith(LINK);
+    await confirmForget();
+    const alert = await screen.findByText(/no longer works/);
+    await waitFor(() => expect(recovery.calls).toContain("purge"));
+
+    expect({
+      said: alert !== null,
+      forgot: calls.some((c) => c.cmd === "link_forget"),
+      kept: recovery.records.size,
+      notDeleted: screen.queryByText(NOT_DELETED),
+    }).toEqual({ said: true, forgot: true, kept: 0, notDeleted: null });
+  });
+
+  it("a first pairing, with no computer held, asks nothing", async () => {
+    const link = new FakeNativeLink();
+    link.pairAnswer = PINNED;
+    mockPhone({}, link);
+    const MobileApp = await freshMobileApp();
+    render(<MobileApp />);
+    await pairWith(LINK);
+    await screen.findByText(/connecting to the computer/i);
+    expect([screen.queryByRole("alertdialog"), link.pairs.length]).toEqual([
+      null,
+      1,
+    ]);
   });
 
   // The ruling: the lock does not offer to reach a computer that removed this
