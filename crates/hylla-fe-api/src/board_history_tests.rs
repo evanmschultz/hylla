@@ -232,6 +232,32 @@ async fn a_move_raises_no_comment_count_and_no_unread_mark() {
     }
 }
 
+/// Someone who only moved a card, and never wrote in its thread, is still
+/// one of its writers on every read: who may be addressed does not shrink
+/// because the lines left the thread.
+#[tokio::test]
+async fn someone_who_only_changed_a_card_is_one_of_its_writers() {
+    for format in BOARD_FORMATS {
+        let dir = tempfile::tempdir().expect("dir");
+        let (work, settings) = board(&dir, format).await;
+        let card_id = remarked_card(&work).await;
+        for card in every_read(&work, &settings, &card_id).await {
+            assert_eq!(card.writers, ["orch", "builder"], "{format}: control");
+        }
+        moved_pinned_archived_restored(&work, &settings, &card_id).await;
+        for (read, card) in ["card", "board", "oracle"]
+            .into_iter()
+            .zip(every_read(&work, &settings, &card_id).await)
+        {
+            assert_eq!(
+                card.writers,
+                ["orch", "builder", "evan"],
+                "{format} {read}: the mover counts"
+            );
+        }
+    }
+}
+
 /// The thread a card is shown with holds no board line, so a delete of a
 /// moved card given that thread goes; one given the lines too, as a reader
 /// from before the lines left the thread sends, goes as well; and one that
