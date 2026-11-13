@@ -226,8 +226,9 @@ async fn spec(bridge: &str) -> (bool, String) {
             "--project",
             "desktop-link",
             "--allowOnly=false",
+            // No worker count: the project runs its files one at a time by its
+            // own `fileParallelism: false`; a `--maxWorkers` loses to its config.
             "--pool=forks",
-            "--maxWorkers=1",
         ])
         .current_dir(&app)
         .env("HYLLA_DESKTOP_RPC_BRIDGE", bridge)

@@ -468,36 +468,56 @@ describe("a hidden tab's output still queued when another tab opens", () => {
       .map((s) => s.leafId)
       .filter((id) => id !== null && id !== hidden.leafId);
     const grid = hidden.term;
-    // xterm parses for 12ms a timer, then yields: a slow first write leaves
-    // the next for a later timer, after the new tab's grid has parsed.
-    let slow = true;
-    const burn = grid.parser.registerOscHandler(7777, () => {
-      if (slow) {
-        slow = false;
-        const from = performance.now();
-        while (performance.now() - from < 13) {}
-      }
-      return true;
+    // Hold the hidden grid's parser before its queued output, so the new
+    // tab's grid parses first whatever the timers or the machine's load do.
+    let resume!: (handled: boolean) => void;
+    const released = new Promise<boolean>((resolve) => {
+      resume = resolve;
     });
-    shells.output(hidden.pty, "\x1b]7777;slow\x07");
-    shells.output(hidden.pty, "queued-output");
-    hidden.show(false);
-    await microtasks();
-    const next = openTab();
-    await microtasks();
+    const hold = grid.parser.registerOscHandler(7777, () => released);
     const stillQueued: boolean[] = [];
-    gridOf(next).write("", () =>
-      stillQueued.push(!bufferText(grid).includes("queued-output")),
-    );
-    await parsed(grid);
+    let next = 0;
+    let duringHold: (number | null)[] = [];
+    try {
+      shells.output(hidden.pty, "\x1b]7777;hold\x07");
+      shells.output(hidden.pty, "queued-output");
+      hidden.show(false);
+      await microtasks();
+      next = openTab();
+      await microtasks();
+      const opened = gridOf(next);
+      // Control: the pool ran over its size rather than take the hidden grid.
+      expect(opened).not.toBe(grid);
+      await new Promise<void>((done) =>
+        opened.write("", () => {
+          stillQueued.push(!bufferText(grid).includes("queued-output"));
+          done();
+        }),
+      );
+      // The shrink the new grid's parse asked for has run.
+      await microtasks();
+      duringHold = [...shown, next].map(
+        (leafId) =>
+          pool.getSlotForLeaf(leafId as number)?.currentLeafId ?? null,
+      );
+    } finally {
+      resume(true);
+      try {
+        await parsed(grid);
+      } finally {
+        hold.dispose();
+      }
+    }
     await settle();
-    burn.dispose();
     // Control: the new tab's grid parsed while the hidden tab's had not.
     expect(stillQueued).toEqual([true]);
     expect(shown).toHaveLength(pool.POOL_MAX_SIZE - 1);
+    // While the hidden grid still parsed, every pane on screen kept its grid.
+    expect(duringHold).toEqual([...shown, next]);
     for (const leafId of [...shown, next]) {
       expect(pool.getSlotForLeaf(leafId as number)).not.toBeNull();
     }
+    expect(bufferText(grid)).toContain("queued-output");
     expect(pool.poolSize()).toBe(pool.POOL_MAX_SIZE);
     expect(said()).toEqual([]);
   });
