@@ -120,6 +120,10 @@ export class DeviceDrafts {
   private loadState: "loading" | "loaded" | { failed: string } = "loading";
   private loading: Promise<void> | null = null;
   private unnamedUnreadable = false;
+  /** Between a forget and `reopen`: a change to any box keeps nothing. */
+  private closed = false;
+  /** A forget asked before the load answered, run as it answers. */
+  private forgetOnLoad: Map<string, Generation> | null = null;
   private settleMoves!: (problems: MoveProblem[]) => void;
   private readonly movesDone = new Promise<MoveProblem[]>((resolve) => {
     this.settleMoves = resolve;
@@ -220,6 +224,8 @@ export class DeviceDrafts {
       }
       moves = this.placeOlder(older, problems);
       this.loadState = "loaded";
+      // Before any box is told the load answered, so none writes first.
+      if (this.forgetOnLoad !== null) this.removeEvery(this.forgetOnLoad);
     } catch (e) {
       this.loadState = { failed: message(e) };
     }
@@ -357,8 +363,19 @@ export class DeviceDrafts {
     key: string,
     change: (was: BoxBody | undefined) => BoxBody | undefined,
   ): void {
+    // Forgotten with the pairing: a screen still closing, or a save armed
+    // before the forget, must not write its words back.
+    if (this.closed) return;
     const why = pausedWhy(this.state(key));
     if (why !== null) throw new Error(why);
+    this.change(key, change);
+  }
+
+  /** One change to the whole box, sent on to the store in turn. */
+  private change(
+    key: string,
+    change: (was: BoxBody | undefined) => BoxBody | undefined,
+  ): Generation {
     const generation = this.next();
     const box: Box = this.boxes.get(key) ?? {
       body: undefined,
@@ -376,6 +393,87 @@ export class DeviceDrafts {
     if (box.inFlight) box.queued = true;
     else box.inFlight = this.send(key, box);
     this.notify(key);
+    return generation;
+  }
+
+  /**
+   * Removes every box from this device, and keeps no change to any box until
+   * `reopen`. A write on its way lands first and is removed after it, in the
+   * box's own turn. A store still opening is forgotten as it opens.
+   *
+   * @returns each box whose words are still on this device, with why
+   */
+  async forgetAll(): Promise<MoveProblem[]> {
+    this.closed = true;
+    const removing = new Map<string, Generation>();
+    if (this.loadState === "loaded") this.removeEvery(removing);
+    else this.forgetOnLoad = removing;
+    await this.load();
+    if (typeof this.loadState === "object") {
+      return [
+        {
+          key: "(recovery store)",
+          why: `your saved drafts could not be opened: ${this.loadState.failed}`,
+        },
+      ];
+    }
+    for (;;) {
+      const waiting = [...removing.keys()]
+        .map((key) => this.boxes.get(key)?.inFlight ?? null)
+        .filter((p): p is Promise<void> => p !== null);
+      if (waiting.length === 0) break;
+      await Promise.all(waiting);
+    }
+    const left: MoveProblem[] = [];
+    for (const [key, box] of this.boxes) {
+      const gone = removing.get(key);
+      if (gone === undefined) {
+        // Never asked to go: its record could not be read. Any other box is
+        // one typed into under a new pairing.
+        if (box.state.kind === "unreadable") {
+          left.push({ key, why: box.state.why });
+        }
+        continue;
+      }
+      // Typed into again under a new pairing: those words are that pairing's.
+      if (!sameGeneration(box.generation, gone)) continue;
+      if (box.state.kind === "empty") continue;
+      left.push({
+        key,
+        why:
+          box.state.kind === "not-kept" || box.state.kind === "unreadable"
+            ? box.state.why
+            : `it is ${box.state.kind}`,
+      });
+    }
+    if (this.unnamedUnreadable) {
+      left.push({
+        key: "(unreadable recovery file)",
+        why: "a file of the store cannot be read, so it cannot be removed",
+      });
+    }
+    return left;
+  }
+
+  /** Keeps changes again, as a new pairing starts. */
+  reopen(): void {
+    this.closed = false;
+  }
+
+  /** Starts the removal of every box with words, naming each removal. */
+  private removeEvery(removing: Map<string, Generation>): void {
+    this.forgetOnLoad = null;
+    for (const [key, box] of this.boxes) {
+      // Its record cannot be read, so the store cannot be asked to remove it.
+      if (box.state.kind === "unreadable") continue;
+      if (box.body === undefined && box.onDisk === null && !box.inFlight) {
+        continue;
+      }
+      removing.set(
+        key,
+        this.change(key, () => undefined),
+      );
+    }
   }
 
   /** The generation of what the box holds now, to name what a send carries. */
@@ -499,6 +597,10 @@ interface Move {
 
 function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+function sameGeneration(a: Generation | null, b: Generation): boolean {
+  return a !== null && a.epoch === b.epoch && a.seq === b.seq;
 }
 
 function keptBox(r: StoreRecord): Box {

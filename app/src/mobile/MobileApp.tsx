@@ -1,6 +1,7 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { hasSavedBoard, keepBoardCopiesIn } from "@/lib/boardReader";
+import { reopenDeviceDrafts } from "@/lib/fieldDraft";
 import { endPairing } from "@/lib/remote/linkStatus";
 import { useApplyZoom } from "@/lib/useZoom";
 import { usePreferencesStore } from "@/modules/settings/preferences";
@@ -441,6 +442,9 @@ export function MobileApp(): React.ReactElement {
       // app opens straight away. What the old link lost was lost on another
       // pairing, and would read as this one's.
       endPairing();
+      // After the old pairing's end, before this one's screen: what is typed
+      // from here is this pairing's, and kept.
+      reopenDeviceDrafts();
       keepBoardOf(desktop);
       setState({ kind: "paired", desktop, removed: false });
     } catch (e) {

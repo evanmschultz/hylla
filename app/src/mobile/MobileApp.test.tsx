@@ -458,6 +458,47 @@ describe("mobile entry", () => {
     ]).toEqual([true, [[], 1], [], 2, null]);
   });
 
+  // The developer's sign-out ruling: text typed and not sent goes with the
+  // pairing; what is typed under the next one is kept.
+  it("deletes unsent text at Forget computer, and keeps what is typed under the next pairing", async () => {
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    mockPhone({}, link);
+    const MobileApp = await freshMobileApp();
+    // After the reset, so they are the modules the fresh app reads.
+    const drafts = await import("@/lib/fieldDraft");
+    const { DeviceDrafts } = await import("@/lib/deviceDrafts");
+    const { MemoryRecoveryStore } = await import(
+      "@/lib/fieldDraft.test-support"
+    );
+    const recovery = new MemoryRecoveryStore();
+    recovery.epoch = 1;
+    const page = DeviceDrafts.loaded(recovery, 1);
+    drafts.installDeviceDrafts(page);
+    drafts.writeFieldDraft("board-comment:c1", "Typed under the old pairing.");
+    await page.flush();
+    const before = [...recovery.records.keys()];
+
+    render(<MobileApp />);
+    await screen.findByText(/connecting to the computer/i);
+    fireEvent.click(screen.getByRole("button", { name: /^connecting$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /forget computer/i }));
+    await screen.findByLabelText(/pairing link/i);
+    await page.flush();
+    const afterForget = [...recovery.records.keys()];
+
+    await pairWith(LINK);
+    await screen.findByText(/connecting to the computer/i);
+    drafts.writeFieldDraft("board-comment:c2", "Typed under the new pairing.");
+    await page.flush();
+
+    expect([before, afterForget, recovery.body("comment/c2")]).toEqual([
+      ["comment/c1"],
+      [],
+      { text: "Typed under the new pairing." },
+    ]);
+  });
+
   // The pairing is still there when the forget fails, so what it lost is still
   // the reader's to see, and nothing attached under it may end.
   it("keeps the typing band and every session when the forget fails", async () => {

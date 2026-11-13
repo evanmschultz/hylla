@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { onPairingEnd } from "./remote/linkStatus";
 import {
   type BoxBody,
   DeviceDrafts,
@@ -190,6 +191,67 @@ function sayNotMoved(problems: MoveProblem[]): void {
       .map((p) => p.why)
       .join(" ")}`,
   });
+}
+
+const NOT_FORGOTTEN_ID = "field-draft-not-forgotten";
+/** The editor's record of closed notices: file paths of that computer. */
+const OLDER_NOTICE_CLOSED_KEY = "hylla:editor-draft-notice-closed";
+
+/**
+ * Deletes every unsent text this device keeps, as a pairing ends (the
+ * developer's sign-out ruling): every box of the recovery store, and every
+ * copy an older build left in the web view's storage. Until
+ * `reopenDeviceDrafts`, a change to any box keeps nothing, so a screen still
+ * closing, or a save armed before, writes none of it back. A text that stays
+ * is said, with why. Only the phone ends a pairing.
+ */
+export async function forgetDeviceDrafts(): Promise<void> {
+  const drafts = installed;
+  const left: string[] = [];
+  try {
+    forgetOlderCopies(webStorage());
+  } catch (e) {
+    left.push(
+      `An older version's copy could not be deleted: ${e instanceof Error ? e.message : String(e)}`,
+    );
+  }
+  if (drafts !== null) {
+    for (const p of await drafts.forgetAll()) {
+      console.error(`[hylla] draft ${p.key} not deleted: ${p.why}`);
+      left.push(p.why);
+    }
+  }
+  if (left.length === 0) return;
+  toast.error("Hylla could not delete your unsent text", {
+    id: NOT_FORGOTTEN_ID,
+    duration: Number.POSITIVE_INFINITY,
+    description: `Some of it stays on this device. ${[...new Set(left)].join(" ")}`,
+  });
+}
+onPairingEnd(() => void forgetDeviceDrafts());
+
+/** Keeps what is typed again, as a new pairing starts. */
+export function reopenDeviceDrafts(): void {
+  installed?.reopen();
+}
+
+/** Removes every draft an older build kept in `storage`. */
+function forgetOlderCopies(storage: Storage | null): void {
+  if (storage === null) return;
+  const names: string[] = [];
+  for (let i = 0; i < storage.length; i++) {
+    const name = storage.key(i);
+    if (
+      name !== null &&
+      (name.startsWith(OLDER_FIELD_PREFIX) ||
+        name.startsWith(OLDER_PLACE_PREFIX) ||
+        name.startsWith(OLDER_EDITOR_PREFIX) ||
+        name === OLDER_NOTICE_CLOSED_KEY)
+    ) {
+      names.push(name);
+    }
+  }
+  for (const name of names) storage.removeItem(name);
 }
 
 /** The installed store, or `null` on a page that installed none. */
