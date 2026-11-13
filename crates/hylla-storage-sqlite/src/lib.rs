@@ -2520,6 +2520,18 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    async fn keyword_terms_at(
+        &self,
+        scope: &Scope,
+        words: &[String],
+        prefix: Option<&str>,
+        at: Snapshot,
+    ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, StorageError> {
+        SqliteStorage::keyword_terms_at(self, scope, words, prefix, at)
+            .await
+            .map_err(StorageError::from)
+    }
+
     fn vector(&self) -> Option<&dyn VectorIndex> {
         // Capability-ACTIVATION: this adapter backs a vector index ONLY once a
         // width is configured (dim = parameter). Unconfigured = honestly

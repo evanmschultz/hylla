@@ -332,6 +332,70 @@ impl SqliteStorage {
             .await
     }
 
+    /// Backs [`hylla_storage::Storage::keyword_terms_at`] from the Compact
+    /// index's word list ([`crate::board_text::VOCAB`]): each of `words`, and
+    /// each word that begins with `prefix`, with every row of `scope` at the
+    /// pin `search` applies that holds it and the column it is in, read from
+    /// the index alone. `None` on a Legacy file, whose index holds each row's
+    /// stored JSON, and on a file without the word list.
+    ///
+    /// # Errors
+    /// [`SqliteError::Backend`] on a query failure; [`SqliteError::CorruptRow`]
+    /// for an id this adapter did not write; [`SqliteError::KeywordPinOutrun`]
+    /// when a row the pin saw has closed since.
+    pub async fn keyword_terms_at(
+        &self,
+        scope: &hylla_model::Scope,
+        words: &[String],
+        prefix: Option<&str>,
+        at: Snapshot,
+    ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, SqliteError> {
+        if self.keyword_index() != KeywordIndex::Compact {
+            return Ok(None);
+        }
+        let pin_check = PinCheck::of(Some(scope), Some(SnapshotPredicate::At(at)))?;
+        let mut asks: Vec<(String, Vec<Value>)> = words
+            .iter()
+            .map(|word| terms_sql(scope, TermAsk::Word(word), at))
+            .collect();
+        if let Some(prefix) = prefix {
+            asks.push(terms_sql(scope, TermAsk::Prefix(prefix), at));
+        }
+        let steps = self.conn.read_steps();
+        self.conn
+            .with_read(move |conn| {
+                if !crate::board_text::vocab_present(conn)? {
+                    return Ok(None);
+                }
+                if let Some(check) = &pin_check {
+                    check.run(conn, &steps)?;
+                }
+                // The list names a word once for each place it holds it.
+                let mut seen = std::collections::HashSet::new();
+                let mut terms = Vec::new();
+                for (sql, params) in &asks {
+                    let mut stmt = conn.prepare(sql)?;
+                    let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
+                    while let Some(row) = rows.next()? {
+                        let id: String = row.get(0)?;
+                        let column: String = row.get(2)?;
+                        let term = hylla_storage::KeywordTerm {
+                            id: parse_node_id(&id)?,
+                            term: row.get(1)?,
+                            in_key: column == "key",
+                        };
+                        if seen.insert(term.clone()) {
+                            terms.push(term);
+                        }
+                    }
+                    drop(rows);
+                    steps.add(&stmt);
+                }
+                Ok(Some(terms))
+            })
+            .await
+    }
+
     /// The keyword index this file keeps, from its format stamp.
     fn keyword_index(&self) -> KeywordIndex {
         if self.is_compact() {
@@ -383,6 +447,51 @@ fn prefix_ids_sql(
              CROSS JOIN nodes n ON n.rowid = {table}.rowid
              WHERE {}
              ORDER BY n.node_id",
+        clauses.join(" AND ")
+    );
+    (sql, params)
+}
+
+/// One ask of the Compact word list.
+enum TermAsk<'a> {
+    /// This word, whole.
+    Word(&'a str),
+    /// Every word that begins with this.
+    Prefix(&'a str),
+}
+
+/// The rows of `scope` open at `at` that hold the words `ask` names, read
+/// from the word list, which drives the join as the index drives `search_sql`.
+fn terms_sql(scope: &hylla_model::Scope, ask: TermAsk<'_>, at: Snapshot) -> (String, Vec<Value>) {
+    let (mut clauses, mut params) = match ask {
+        TermAsk::Word(word) => (
+            vec!["v.term = ?1".to_owned()],
+            vec![Value::Text(word.to_owned())],
+        ),
+        // No word the index holds has U+10FFFF in it: it is no letter, digit
+        // or private-use character, so the tokenizer splits on it. Every word
+        // from `prefix` up to `prefix` and it begins with `prefix`.
+        TermAsk::Prefix(prefix) => (
+            vec!["v.term >= ?1 AND v.term < ?2".to_owned()],
+            vec![
+                Value::Text(prefix.to_owned()),
+                Value::Text(format!("{prefix}\u{10FFFF}")),
+            ],
+        ),
+    };
+    push_snapshot_predicate(&mut clauses, &mut params, Some(SnapshotPredicate::At(at)));
+    let (scope_kind, artifact_id, branch) = scope_columns(scope);
+    clauses.push("n.scope_kind = ?".to_string());
+    params.push(Value::Text(scope_kind.to_string()));
+    clauses.push("n.artifact_id = ?".to_string());
+    params.push(Value::Text(artifact_id.to_string()));
+    clauses.push("n.branch = ?".to_string());
+    params.push(Value::Text(branch.to_string()));
+    let sql = format!(
+        "SELECT n.node_id, v.term, v.col FROM {} v
+             CROSS JOIN nodes n ON n.rowid = v.doc
+             WHERE {}",
+        crate::board_text::VOCAB,
         clauses.join(" AND ")
     );
     (sql, params)
