@@ -8,6 +8,9 @@
 
 import { useSettingsSheet } from "@/modules/settings/settingsSheet";
 import { SettingsSheet } from "@/settings/SettingsSheet";
+// The sheet loads the settings app lazily. Imported here, it is compiled when
+// the file loads, never inside a case's find.
+import "@/settings/SettingsApp";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -32,18 +35,19 @@ afterEach(async () => {
   clearMocks();
 });
 
+/**
+ * The settings app's first render takes about 0.6 s on a busy machine, near
+ * the find's 1 s default; this is about five times that render.
+ */
+const FIRST_RENDER = { timeout: 3_000 };
+
 describe("the settings sheet", () => {
   // A close floating over the header covers whichever tab scrolls under it;
   // in the header's own row it takes its room and the tabs get the rest.
-  // The sheet loads the settings app lazily, so the first find pays for
-  // transforming it; under load that alone passes vitest's 5 s default. The
-  // test's budget sits above the find's own wait, so the find decides.
-  it("puts Close in the tab strip's row, never over it", {
-    timeout: 15_000,
-  }, async () => {
+  it("puts Close in the tab strip's row, never over it", async () => {
     render(<SettingsSheet />);
     act(() => useSettingsSheet.getState().show("shortcuts"));
-    const tabs = await screen.findByRole("tablist", {}, { timeout: 10_000 });
+    const tabs = await screen.findByRole("tablist", {}, FIRST_RENDER);
     const close = screen.getByRole("button", { name: "Close" });
     const header = tabs.closest("header");
     expect(header).not.toBe(null);
@@ -53,9 +57,7 @@ describe("the settings sheet", () => {
 
   // Sideways, the notch stands at one side of the screen: a sheet that drops
   // the side insets puts Close under it, where a tap reaches nothing.
-  it("keeps every side of the sheet clear of the notch and the home bar", {
-    timeout: 15_000,
-  }, async () => {
+  it("keeps every side of the sheet clear of the notch and the home bar", async () => {
     vi.stubEnv("MODE", "mobile");
     // jsdom has none; the phone's settings measure their rows with one.
     vi.stubGlobal(
@@ -71,7 +73,7 @@ describe("the settings sheet", () => {
     const close = await screen.findByRole(
       "button",
       { name: "Close" },
-      { timeout: 10_000 },
+      FIRST_RENDER,
     );
     const sheet = close.closest('[data-side="bottom"]');
     expect(sheet).not.toBe(null);
