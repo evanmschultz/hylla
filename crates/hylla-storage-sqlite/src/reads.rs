@@ -35,7 +35,7 @@ use hylla_model::{
 use rusqlite::types::Value;
 use rusqlite::{Connection, Row};
 
-use hylla_storage::{GraphHead, WorkingBandState};
+use hylla_storage::{BoardFormat, GraphHead, WorkReceiptRow, WorkingBandState};
 
 use crate::conn::Conn;
 use crate::cursor::{ResumeKey, ResumeKind};
@@ -420,12 +420,28 @@ impl SqliteStorage {
     pub async fn high_water(&self, scope: &Scope) -> Result<Snapshot, SqliteError> {
         let scope = scope.clone();
         let counter = Arc::clone(&self.reader_high_water_queries);
+        let format = self.high_water_format();
         self.conn
             .with_read(move |conn| {
                 let (scope_kind, artifact_id, branch) = scope_columns(&scope);
-                scope_high_water(conn, scope_kind, artifact_id, branch, Some(&counter))
+                scope_high_water(
+                    conn,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    format,
+                    Some(&counter),
+                )
             })
             .await
+    }
+
+    /// The format the high-water mark is read for. A store whose format no
+    /// schema open read yet reads the Legacy mark, which leaves out receipt
+    /// numbers. Every board opener reads the format first, and the board graph
+    /// refuses a store that reports none.
+    pub(crate) fn high_water_format(&self) -> BoardFormat {
+        self.board_format().unwrap_or(BoardFormat::Legacy)
     }
 }
 
@@ -1260,6 +1276,87 @@ impl SqliteStorage {
         read
     }
 
+    /// Backs [`hylla_storage::Storage::work_receipts_of_items`]: every receipt
+    /// row of `items` on a Compact file, by (item, recipient), one window of
+    /// identities per statement.
+    pub fn work_receipts_of_items(
+        &self,
+        scope: &Scope,
+        items: &[NodeId],
+    ) -> BoxStream<'static, Result<WorkReceiptRow, SqliteError>> {
+        if let Err(refused) = self.require_compact_receipts(scope) {
+            return refused_stream(refused);
+        }
+        if items.is_empty() {
+            return Box::pin(futures::stream::empty());
+        }
+        let mut read = work_receipt_read(vec!["item", "recipient"]);
+        read.restrict_to_identities(items);
+        self.work_receipt_stream(read)
+    }
+
+    /// Backs [`hylla_storage::Storage::work_receipts_of_recipients`]: every
+    /// receipt row of `recipients` on a Compact file, by (recipient, item),
+    /// one window of recipients per statement.
+    pub fn work_receipts_of_recipients(
+        &self,
+        scope: &Scope,
+        recipients: &[String],
+    ) -> BoxStream<'static, Result<WorkReceiptRow, SqliteError>> {
+        if let Err(refused) = self.require_compact_receipts(scope) {
+            return refused_stream(refused);
+        }
+        if recipients.is_empty() {
+            return Box::pin(futures::stream::empty());
+        }
+        let mut read = work_receipt_read(vec!["recipient", "item"]);
+        read.restrict_to_keys(recipients.to_vec());
+        self.work_receipt_stream(read)
+    }
+
+    /// Backs [`hylla_storage::Storage::work_receipts_changed_since`]: every
+    /// receipt row whose number is above `since`, by (number, item,
+    /// recipient), with no upper bound.
+    pub fn work_receipts_changed_since(
+        &self,
+        scope: &Scope,
+        since: Snapshot,
+    ) -> BoxStream<'static, Result<WorkReceiptRow, SqliteError>> {
+        if let Err(refused) = self.require_compact_receipts(scope) {
+            return refused_stream(refused);
+        }
+        let mut read = work_receipt_read(vec!["seq", "item", "recipient"]);
+        read.clauses.push("seq > ?".to_owned());
+        read.params.push(Value::Integer(since.value()));
+        self.work_receipt_stream(read)
+    }
+
+    /// Refuses a receipt read or write unless the file is Compact and the
+    /// scope is the board's artifact scope.
+    pub(crate) fn require_compact_receipts(&self, scope: &Scope) -> Result<(), SqliteError> {
+        self.require_compact("the board receipt table")?;
+        match scope {
+            Scope::Artifact(_) => Ok(()),
+            Scope::Corpus => Err(SqliteError::WorkReceiptsNeedArtifactScope),
+        }
+    }
+
+    fn work_receipt_stream(
+        &self,
+        read: KeysetRead,
+    ) -> BoxStream<'static, Result<WorkReceiptRow, SqliteError>> {
+        let payload_rows = Arc::clone(&self.reader_payload_rows);
+        Box::pin(row_stream(
+            self.conn.clone(),
+            read,
+            move |row| {
+                count_payload(&payload_rows);
+                row_to_work_receipt(row)
+            },
+            STREAM_CHUNK_ROWS,
+        ))
+    }
+
     /// [`SqliteStorage::nodes`] fetching `chunk_rows` rows per statement.
     pub(crate) fn nodes_chunked(
         &self,
@@ -1431,8 +1528,18 @@ pub(crate) const HIGH_WATER_SQL: [&str; 2] = [
      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3",
 ];
 
+/// What a Compact board file adds to the high-water mark: the greatest receipt
+/// change number and the floor of numbers handed to rows since removed. A
+/// Compact file is one board, so neither is filtered by scope. Each is one
+/// index seek.
+pub(crate) const HIGH_WATER_COMPACT_SQL: [&str; 2] = [
+    "SELECT COALESCE(MAX(seq), 0) FROM work_receipts",
+    "SELECT COALESCE((SELECT floor FROM work_change_floor WHERE id = 1), 0)",
+];
+
 /// The greatest snapshot any node or edge row of one scope opened or closed
-/// at, closed history included. Takes a connection so a write transaction
+/// at, closed history included, and on a Compact file the greatest receipt
+/// change number ever handed out. Takes a connection so a write transaction
 /// reads it under its own lock, where no other writer can move it.
 ///
 /// # Errors
@@ -1442,16 +1549,27 @@ pub(crate) fn scope_high_water(
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
+    format: BoardFormat,
     reader_queries: Option<&AtomicU64>,
 ) -> Result<Snapshot, SqliteError> {
     let mut high = 0_i64;
-    for sql in HIGH_WATER_SQL {
-        let mut stmt = conn.prepare_cached(sql)?;
+    let count = || {
         if let Some(counter) = reader_queries {
             let _previous = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 Some(n.saturating_add(1))
             });
         }
+    };
+    if format == BoardFormat::Compact {
+        for sql in HIGH_WATER_COMPACT_SQL {
+            let mut stmt = conn.prepare_cached(sql)?;
+            count();
+            high = high.max(stmt.query_row((), |row| row.get::<_, i64>(0))?);
+        }
+    }
+    for sql in HIGH_WATER_SQL {
+        let mut stmt = conn.prepare_cached(sql)?;
+        count();
         let mut rows = stmt.query((scope_kind, artifact_id, branch))?;
         let row = rows.next()?.ok_or_else(|| {
             SqliteError::CorruptRow("high-water aggregate returned no row".to_string())
@@ -1500,8 +1618,7 @@ struct BulkIdentities {
 }
 
 impl BulkIdentities {
-    fn new(bind: usize, ids: &[NodeId]) -> Self {
-        let mut ids: Vec<String> = ids.iter().map(|id| id.as_str().to_owned()).collect();
+    fn new(bind: usize, mut ids: Vec<String>) -> Self {
         ids.sort_unstable();
         ids.dedup();
         Self {
@@ -1545,11 +1662,17 @@ impl KeysetRead {
     /// follow the cursor. The clause text stays one `json_each` subquery whatever
     /// the window holds, so the plan does not depend on the window.
     fn restrict_to_identities(&mut self, ids: &[NodeId]) {
+        self.restrict_to_keys(ids.iter().map(|id| id.as_str().to_owned()).collect());
+    }
+
+    /// [`restrict_to_identities`](Self::restrict_to_identities) for a first key
+    /// that holds text other than a node identity.
+    fn restrict_to_keys(&mut self, keys: Vec<String>) {
         self.clauses.push(format!(
             "{} IN (SELECT value FROM json_each(?))",
             self.keys[0]
         ));
-        self.bulk = Some(BulkIdentities::new(self.params.len(), ids));
+        self.bulk = Some(BulkIdentities::new(self.params.len(), keys));
     }
 
     /// One chunk's statement. The key columns follow the projection, so a
@@ -2169,6 +2292,66 @@ fn id_prefix_end(prefix: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The columns a Compact receipt row is decoded from, in
+/// [`row_to_work_receipt`]'s order.
+const WORK_RECEIPT_COLUMNS: &str = "item, recipient, delivered_at, received_at, pushed_at, seq";
+
+/// A stream read over `work_receipts` resuming on `keys`, which are the
+/// primary key's columns with the read's seek column first, so each is unique
+/// and NOT NULL.
+fn work_receipt_read(keys: Vec<&'static str>) -> KeysetRead {
+    KeysetRead {
+        projection: WORK_RECEIPT_COLUMNS,
+        table: "work_receipts",
+        clauses: Vec::new(),
+        params: Vec::new(),
+        keys,
+        bulk: None,
+    }
+}
+
+/// One receipt row. A row the table's checks should have refused (a number
+/// off a committed band, no stage time, an empty text) is a corrupt row.
+fn row_to_work_receipt(row: &Row<'_>) -> Result<WorkReceiptRow, SqliteError> {
+    let item: String = row.get(0)?;
+    let recipient: String = row.get(1)?;
+    let stage = |index: usize| -> Result<Option<String>, SqliteError> {
+        match row.get::<_, Option<String>>(index)? {
+            Some(at) if at.is_empty() => Err(SqliteError::CorruptRow(format!(
+                "receipt row {item} for {recipient} holds an empty stage time"
+            ))),
+            at => Ok(at),
+        }
+    };
+    let (delivered_at, received_at, pushed_at) = (stage(2)?, stage(3)?, stage(4)?);
+    let seq = Snapshot::new(row.get(5)?);
+    if recipient.is_empty()
+        || seq.value() <= 0
+        || !seq.is_committed()
+        || (delivered_at.is_none() && received_at.is_none() && pushed_at.is_none())
+    {
+        return Err(SqliteError::CorruptRow(format!(
+            "receipt row {item} for {recipient:?} at {} breaks the table's shape",
+            seq.value()
+        )));
+    }
+    Ok(WorkReceiptRow {
+        item: parse_node_id(&item)?,
+        recipient,
+        delivered_at,
+        received_at,
+        pushed_at,
+        seq,
+    })
+}
+
+/// A stream that yields only `refused`.
+fn refused_stream<T: Send + 'static>(
+    refused: SqliteError,
+) -> BoxStream<'static, Result<T, SqliteError>> {
+    Box::pin(futures::stream::once(async move { Err(refused) }))
 }
 
 /// The open rows of `scope` whose id starts with `prefix`, as a range the primary
@@ -6276,6 +6459,171 @@ mod tests {
         }).await.expect("measure the id range");
     }
 
+    /// The production receipt statements, planned and run at 100 and at 10,000
+    /// rows: each read and each Compact high-water statement seeks its key or
+    /// index, never scans the table or sorts, and its VM work does not grow
+    /// with the table.
+    #[tokio::test]
+    async fn each_receipt_read_and_the_high_water_seek_their_index() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("work.db");
+        hylla_test_support::board_format::create_compact_at(&path).expect("compact file");
+        let storage = SqliteStorage::open_local_as(&path, crate::StoreRole::Work)
+            .await
+            .expect("open");
+        storage
+            .configure_write_contention(
+                crate::WriteContention::from_millis(5_000, 8, 5, 200).expect("policy"),
+            )
+            .await
+            .expect("contention");
+        storage.ensure_schema().await.expect("schema");
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let scope = Scope::Artifact(hylla_model::ArtifactRef::new("hylla.work", "main").unwrap());
+        let scale = Snapshot::SCALE;
+        let item = |n: i64| format!("hylla.work@main/card/c{n:06}");
+        let probes: Vec<NodeId> = (0..5)
+            .map(|n| parse_node_id(&item(n)).expect("id"))
+            .collect();
+
+        // Rows `from..to`, one per number; the three `probe` rows come first.
+        let seed = |from: i64, to: i64| {
+            format!(
+                "WITH RECURSIVE n(i) AS (VALUES({from}) UNION ALL SELECT i + 1 FROM n WHERE i + 1 < {to})
+                 INSERT INTO work_receipts (item, recipient, delivered_at, seq)
+                 SELECT printf('hylla.work@main/card/c%06d', i),
+                        CASE WHEN i < 3 THEN 'probe' ELSE 'r' || (i % 50) END,
+                        '2026-11-12T10:00:00.000000Z', {scale} * (i + 1) FROM n"
+            )
+        };
+        let mut costs = Vec::new();
+        for (from, to) in [(0, 100), (100, 10_000)] {
+            storage
+                .conn
+                .execute_batch(&seed(from, to))
+                .await
+                .expect("seed");
+            let since = Snapshot::new(scale * (to - 3));
+            let mut cost = Vec::new();
+            for (read, expected) in [
+                (storage.work_receipts_of_items(&scope, &probes), 5),
+                (
+                    storage.work_receipts_of_recipients(&scope, &["probe".to_owned()]),
+                    3,
+                ),
+                (storage.work_receipts_changed_since(&scope, since), 3),
+            ] {
+                let before = storage.reader_vm_step_count();
+                let rows: Vec<_> = read.collect().await;
+                assert_eq!(rows.len(), expected, "{rows:?}");
+                assert!(rows.iter().all(Result::is_ok), "{rows:?}");
+                cost.push(storage.reader_vm_step_count() - before);
+            }
+            let high = storage
+                .conn
+                .with_read(|conn| {
+                    HIGH_WATER_COMPACT_SQL
+                        .iter()
+                        .map(|sql| {
+                            let mut statement = conn.prepare(sql)?;
+                            let value: i64 = statement.query_row((), |row| row.get(0))?;
+                            Ok((
+                                value,
+                                statement.get_status(rusqlite::StatementStatus::VmStep),
+                                statement.get_status(rusqlite::StatementStatus::FullscanStep),
+                            ))
+                        })
+                        .collect::<Result<Vec<_>, SqliteError>>()
+                })
+                .await
+                .expect("high water statements");
+            assert_eq!(high[0].0, scale * to, "MAX(seq)");
+            assert_eq!(high[1].0, 0, "no floor yet");
+            assert!(high.iter().all(|(_, _, scan)| *scan == 0), "{high:?}");
+            assert_eq!(
+                storage.high_water(&scope).await.expect("mark"),
+                Snapshot::new(scale * to)
+            );
+            eprintln!(
+                "RECEIPT_READ_COST rows={to} vm_steps(items,recipients,since)={cost:?} \
+                 high_water(value,VmStep,FullscanStep)={high:?}"
+            );
+            costs.push((cost, high));
+        }
+        assert_eq!(
+            costs[0].0, costs[1].0,
+            "receipt read VM work must not grow with the table"
+        );
+        for (small, large) in costs[0].1.iter().zip(&costs[1].1) {
+            assert_eq!(small.1, large.1, "high-water VM work must not grow");
+        }
+
+        // The plans, first chunk and a resumed one, as the streams issue them.
+        let mut by_item = work_receipt_read(vec!["item", "recipient"]);
+        by_item.restrict_to_identities(&probes);
+        let mut by_recipient = work_receipt_read(vec!["recipient", "item"]);
+        by_recipient.restrict_to_keys(vec!["probe".to_owned()]);
+        let mut since = work_receipt_read(vec!["seq", "item", "recipient"]);
+        since.clauses.push("seq > ?".to_owned());
+        since.params.push(Value::Integer(scale));
+        let resume = |read: &KeysetRead| -> Vec<Value> {
+            read.keys
+                .iter()
+                .map(|key| match *key {
+                    "seq" => Value::Integer(scale * 2),
+                    "recipient" => Value::Text("probe".into()),
+                    _ => Value::Text(item(1)),
+                })
+                .collect()
+        };
+        let mut statements = Vec::new();
+        for (read, index) in [
+            (&by_item, "PRIMARY KEY"),
+            (&by_recipient, "idx_work_receipts_recipient"),
+            (&since, "idx_work_receipts_seq"),
+        ] {
+            for after in [None, Some(resume(read))] {
+                let (sql, params) = read.chunk_sql(after.as_deref(), 256).expect("chunk");
+                statements.push((sql, params, index));
+            }
+        }
+        for (sql, index) in HIGH_WATER_COMPACT_SQL.iter().zip([
+            "COVERING INDEX idx_work_receipts_seq",
+            "INTEGER PRIMARY KEY",
+        ]) {
+            statements.push(((*sql).to_owned(), Vec::new(), index));
+        }
+        storage
+            .conn
+            .with_read(move |conn| {
+                for (sql, params, index) in &statements {
+                    let mut plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                    let plan = plan
+                        .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                            row.get::<_, String>(3)
+                        })?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    eprintln!("RECEIPT_PLAN {plan:?} for {sql}");
+                    assert!(
+                        plan.iter()
+                            .any(|detail| detail.starts_with("SEARCH") && detail.contains(index)),
+                        "{index}: {plan:?}"
+                    );
+                    assert!(
+                        !plan.iter().any(|detail| detail.starts_with("SCAN work_")
+                            || detail.contains("TEMP B-TREE")),
+                        "{plan:?}"
+                    );
+                }
+                Ok(())
+            })
+            .await
+            .expect("plans");
+    }
+
     /// Execute the production aggregates, not an equivalent benchmark query.
     #[tokio::test]
     async fn high_water_statement_work_is_flat_across_retained_history() {
@@ -6322,7 +6670,7 @@ mod tests {
                 assert!(plan.iter().any(|detail| detail.contains(index)), "{plan:?}");
             }
             for (kind, id, branch) in [("artifact", "missing", "main"), ("artifact", "history", "other"), ("corpus", "history", "main")] {
-                assert_eq!(scope_high_water(conn, kind, id, branch, None)?, Snapshot::new(0));
+                assert_eq!(scope_high_water(conn, kind, id, branch, hylla_storage::BoardFormat::Legacy, None)?, Snapshot::new(0));
             }
             Ok(())
         }).await.expect("measure production SQL");

@@ -1,8 +1,9 @@
 # This package is outside the workspace, so builds need their own scratch target.
 # The optional include holds a host-specific target path without tracking it.
-# Without that file, callers must set CARGO_TARGET_DIR explicitly to avoid an
-# in-repo target directory; this include alone does not enforce scratch use.
+# Without that file, the repo root's config (its include of `.hylla/cargo-build.toml`) decides,
+# and without either file cargo builds in an in-repo target directory.
 #
-# Cargo discovers config from the current directory, not --manifest-path.
-# Callers from the repo root must set CARGO_TARGET_DIR explicitly.
+# Cargo discovers config from the current directory, not --manifest-path. From the repo root,
+# the root config's checkout build folder applies instead; set CARGO_TARGET_DIR to keep the Tauri
+# build apart from the workspace's.
 include = [{ path = "../../../.hylla/cargo-tauri.toml", optional = true }]
