@@ -347,6 +347,36 @@ fn searches() -> Vec<(&'static str, BoardSearch)> {
     ]
 }
 
+/// Searches only the narrow-against-whole check reads. A Legacy index holds
+/// each board-change line ("Archived."), which a Compact one never does, so a
+/// beginning such a line holds finds more on Legacy, by design, and these stay
+/// out of the Legacy-against-Compact list.
+fn typed_searches() -> Vec<(&'static str, BoardSearch)> {
+    let q = |text: &str| BoardSearch {
+        query: keyword(text),
+        ..BoardSearch::default()
+    };
+    vec![
+        ("one letter that begins most words", q("a")),
+        ("two letters typed", q("an")),
+        ("a beginning no word has", q("seed")),
+        (
+            "every word, the last begun",
+            BoardSearch {
+                every_word: true,
+                ..q("the qu")
+            },
+        ),
+        (
+            "withheld, a beginning only the withheld card holds",
+            BoardSearch {
+                withheld: BTreeSet::from(["mine".to_owned()]),
+                ..q("quokka ag")
+            },
+        ),
+    ]
+}
+
 /// The reply as its caller reads it, apart from what the read cost.
 fn reply(page: &BoardSearchPage) -> String {
     let mut page = page.clone();
@@ -366,7 +396,7 @@ async fn every_search_answers_as_the_whole_board_read_does_on(format: BoardForma
     let files = tempfile::tempdir().expect("files");
     let work = seeded_as(&dir, &files, format).await;
     let mut compared = 0;
-    for (name, req) in searches() {
+    for (name, req) in searches().into_iter().chain(typed_searches()) {
         let name = format!("{format}: {name}");
         let whole = work
             .search_board_whole_read(&req, None)
@@ -463,6 +493,90 @@ async fn every_search_answers_as_the_whole_board_read_does_on(format: BoardForma
         "control: seen unwithheld"
     );
     assert!(compared >= 60, "{format}: {compared} replies compared");
+}
+
+/// A word only a withheld card holds never joins what an agent's typed
+/// beginning stands for: the agent's every page, its scores, its counts and
+/// the index hits it read, are the whole board read's, which never sees that
+/// card. The person's own search, which reads the card, finds the word: the
+/// control that the beginning does stand for it there.
+#[tokio::test]
+async fn a_word_only_a_withheld_card_holds_never_moves_an_agents_search() {
+    for format in BOARD_FORMATS {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let files = tempfile::tempdir().expect("files");
+        let work = seeded_as(&dir, &files, format).await;
+        card(&work, "mz", "mine", "zygote", "zymurgy").await;
+        let agent = BoardSearch {
+            query: keyword("quokka zy"),
+            withheld: BTreeSet::from(["mine".to_owned()]),
+            // Two cards match, "a" and "d": a page each.
+            limit: NonZeroUsize::new(1),
+            ..BoardSearch::default()
+        };
+        let mut paged = agent.clone();
+        let mut pages = 0;
+        loop {
+            let whole = work
+                .search_board_whole_read(&paged, None)
+                .await
+                .expect("whole page");
+            let narrow = work.search_board(&paged, None).await.expect("narrow page");
+            assert_eq!(reply(&narrow), reply(&whole), "{format}, page {pages}");
+            assert!(
+                narrow.cards.iter().all(|c| c.key != "mz" && c.key != "m"),
+                "{format}: a withheld card is never returned"
+            );
+            pages += 1;
+            match narrow.next_cursor {
+                Some(next) => paged.after = Some(next),
+                None => break,
+            }
+        }
+        assert!(pages >= 2, "{format}: the agent's search spans pages");
+        let agent_hits = work
+            .search_board(&agent, None)
+            .await
+            .expect("agent")
+            .report
+            .keyword_hits_read;
+        let person = BoardSearch {
+            withheld: BTreeSet::new(),
+            ..agent
+        };
+        let seen = work.search_board(&person, None).await.expect("person");
+        let whole = work
+            .search_board_whole_read(&person, None)
+            .await
+            .expect("whole");
+        assert_eq!(reply(&seen), reply(&whole), "{format}: the person's search");
+        let every = work
+            .search_board(
+                &BoardSearch {
+                    limit: None,
+                    ..person.clone()
+                },
+                None,
+            )
+            .await
+            .expect("person, every match");
+        let terms: BTreeSet<&str> = every
+            .cards
+            .iter()
+            .flat_map(|c| c.reasons.iter())
+            .flat_map(|r| r.terms.iter().map(String::as_str))
+            .collect();
+        assert!(
+            terms.contains("zygote") && terms.contains("zymurgy"),
+            "{format}: control: the beginning stands for the card's words: {terms:?}"
+        );
+        assert!(
+            seen.report.keyword_hits_read > agent_hits,
+            "{format}: control: the person's search reads the card's row as a hit, \
+             {} against {agent_hits}",
+            seen.report.keyword_hits_read
+        );
+    }
 }
 
 /// A reply as both formats must agree on it: each card by key with its kind,

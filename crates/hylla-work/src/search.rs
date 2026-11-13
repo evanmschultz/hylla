@@ -492,14 +492,19 @@ fn matches(
                 .by_card
                 .remove(&idx)
                 .unwrap_or((f64::NEG_INFINITY, Vec::new()));
-            reasons.sort_by(|a, b| {
-                b.score
-                    .total_cmp(&a.score)
-                    .then_with(|| a.node.as_str().cmp(b.node.as_str()))
-            });
+            best_first(&mut reasons);
             (idx, Some(score), reasons)
         })
         .collect()
+}
+
+/// One card's reasons, best first, the node breaking a tie.
+fn best_first(reasons: &mut [MatchReason]) {
+    reasons.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.node.as_str().cmp(b.node.as_str()))
+    });
 }
 
 /// Whether `req`'s filters keep a card in `column` and `states`, counting a
