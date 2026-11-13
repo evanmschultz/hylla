@@ -330,7 +330,7 @@ impl WorkGraph {
     }
 
     /// One page of a keyword search answered as [`Self::narrow_keyword`] and
-    /// [`matches`] answer it, from the index's list of its words
+    /// [`matches()`] answer it, from the index's list of its words
     /// ([`hylla_storage::Storage::keyword_terms_at`]) and the edges: which
     /// words the last word stands for, which cards match, each card's score,
     /// their order and every count, with no row read. Only the rows of the
