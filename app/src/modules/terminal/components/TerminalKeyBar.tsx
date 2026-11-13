@@ -48,6 +48,7 @@ import { KEYS_OPEN_FLAG, useTerminalKeysSlot } from "../lib/keysSlot";
 import { noteTypedInto } from "../lib/mirrorFit";
 import { findLeafCwd } from "../lib/panes";
 import { clampZoom, MAGNIFY_MIN, trackPinch } from "../lib/pinchGesture";
+import { trackTerminalPointer } from "../lib/pointerSelection";
 import { formatDroppedPaths } from "../lib/quoteShellPath";
 import { focusSlot, getSlotForLeaf } from "../lib/rendererPool";
 import {
@@ -621,7 +622,9 @@ export function TerminalKeyBar({ leafId, cwd = null }: Props) {
  * a word selects it: in the terminal's own selection, with the app's handles
  * and Copy bar (`touchSelection.ts`), or, with the switch in
  * `touchSelectionSwitch.ts` off, in the text laid over the grid for iOS to
- * select (`textLayer.ts`). A long-press where there are none opens Paste, as
+ * select (`textLayer.ts`). With the app's own, a mouse's drag over a program
+ * that took the mouse selects in it too (`pointerSelection.ts`). A long-press
+ * where there are none opens Paste, as
  * a text field's empty space does; the grid is no text field, so the system
  * offers no Paste of its own.
  *
@@ -676,8 +679,10 @@ function useTerminalGestures(
         onEmptyHold: (p) => setAt(p),
         wordAt: wordCellsAt,
       });
+      const unpoint = trackTerminalPointer(el, { term });
       return () => {
         unpress();
+        unpoint();
         resetPinch();
         // A selection in a terminal no longer shown ends with it.
         const t = term();

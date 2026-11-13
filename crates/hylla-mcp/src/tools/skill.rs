@@ -2075,6 +2075,7 @@ mod tests {
                 "validated work receipt projection is not supported"
             }
             StorageError::CompactReceiptsUnsupported { .. } => "compact-receipts-unsupported",
+            StorageError::WorkChangesUnsupported { .. } => "work-changes-unsupported",
             _ => "some other variant",
         }
     }
@@ -2315,6 +2316,12 @@ mod tests {
         (
             "work_receipts_changed_since",
             Inherited::Refuses("compact-receipts-unsupported"),
+        ),
+        // What changed after a cursor is read at the board's live high-water
+        // mark, never at a pin, so the view has no honest answer.
+        (
+            "work_changes_since",
+            Inherited::Refuses("work-changes-unsupported"),
         ),
         // A row's dated window names the snapshot that CLOSED it, which may lie
         // above the pin, and a uuid or node lookup is not narrowed to the
@@ -2690,6 +2697,19 @@ mod tests {
             (
                 door("work_receipts_changed_since", receipts_since),
                 "compact-receipts-unsupported",
+            ),
+            (
+                door(
+                    "work_changes_since",
+                    view.work_changes_since(
+                        &scope,
+                        &["reader".into()],
+                        Snapshot::new(0),
+                        std::num::NonZeroU32::MIN,
+                    )
+                    .await,
+                ),
+                "work-changes-unsupported",
             ),
             (
                 door("work_validation_nodes_at", validation_nodes),
