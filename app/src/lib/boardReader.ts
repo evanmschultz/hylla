@@ -35,7 +35,7 @@ import type {
   KanbanCard,
   KanbanFreeCard,
 } from "@/lib/hylla";
-import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
+import { createHyllaClient, HyllaClientError, historyApart } from "@/lib/hylla";
 import { onLinkStatus, onPairingEnd } from "@/lib/remote/linkStatus";
 import { isLinkFailure } from "@/mobile/ipc/routes";
 
@@ -160,6 +160,22 @@ function entryIds(c: WholeCard): string[] {
 function lostEntries(kept: WholeCard, now: WholeCard): boolean {
   const listed = new Set(entryIds(now));
   return entryIds(kept).some((id) => !listed.has(id));
+}
+
+/**
+ * `copy` with every card's history apart from its comments: a copy saved
+ * before the desktop kept them apart holds its board-change lines among the
+ * comments of every card not changed since, and the client's reads never
+ * pass through it.
+ */
+function historyApartIn(copy: BoardCopy): BoardCopy {
+  const each = <T extends WholeCard>(
+    cards: Record<string, T>,
+  ): Record<string, T> =>
+    Object.fromEntries(
+      Object.entries(cards).map(([id, c]) => [id, historyApart(c)]),
+    );
+  return { ...copy, free: each(copy.free), runCards: each(copy.runCards) };
 }
 
 function message(err: unknown): string {
@@ -535,11 +551,12 @@ export class BoardReader {
   }
 
   /**
-   * The board from the copy, with the threads of cards held open laid in. A
-   * whole read must match its card revision to replace its fields: a new
-   * comment or answer can leave the content version unchanged. Until the
-   * matching read lands, only the earlier thread stays shown so an answer
-   * just given does not fold away under the person who gave it.
+   * The board from the copy, with the threads of cards held open laid in,
+   * each with its history beside it: the light list carries none. A whole
+   * read must match its card revision to replace its fields: a new comment or
+   * answer can leave the content version unchanged. Until the matching read
+   * lands, only the earlier thread and history stay shown so an answer just
+   * given does not fold away under the person who gave it.
    */
   private shown(copy: BoardCopy): KanbanBoard {
     const board = boardOf(copy);
@@ -561,6 +578,7 @@ export class BoardReader {
         ...c,
         questions: w.questions,
         comments: w.comments,
+        history: w.history,
         thread_held: w.thread_held,
         thread_stale: true,
       };
@@ -640,10 +658,10 @@ export class BoardReader {
     try {
       const saved = await this.store.load();
       if (saved === null || this.copy !== null || this.ended) return;
-      this.copy = saved.copy;
+      this.copy = historyApartIn(saved.copy);
       this.publish({
         ...this.state,
-        board: this.shown(saved.copy),
+        board: this.shown(this.copy),
         stale: true,
         savedAt: saved.savedAt,
       });

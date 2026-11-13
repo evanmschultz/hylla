@@ -258,20 +258,24 @@ html[data-keyboard="open"]
  * in a row of finger-sized chips: the thread above needs that row (DL-641).
  * The chips come back when focus leaves the box, as the keyboard goes. While
  * the line's own list is open the line stays, focus being in the list: gone,
- * the list would hang from a button no longer drawn.
+ * the list would hang from a button no longer drawn. Shut, the list is still
+ * drawn until its close puts focus back (`data-list-active`), and focus is
+ * neither in the box nor on an open list's button: every rule here that
+ * gives way to the list names that moment too, or what it hid comes back
+ * for it, and the thread and the box jump.
  */
 html[data-keyboard="open"]
-  [data-card-panel]:has([data-composer] :focus, [data-composer-to-summary] [aria-expanded="true"])
+  [data-card-panel]:has([data-composer] :focus, [data-composer-to-summary] [aria-expanded="true"], [data-composer-to-summary] [data-list-active])
   [data-composer-to],
-[data-card-panel]:has([data-composer-to-summary] [aria-expanded="true"])
+[data-card-panel]:has([data-composer-to-summary] [aria-expanded="true"], [data-composer-to-summary] [data-list-active])
   [data-composer-to] {
   display: none;
 }
 
 html[data-keyboard="open"]
-  [data-card-panel]:has([data-composer] :focus, [data-composer-to-summary] [aria-expanded="true"])
+  [data-card-panel]:has([data-composer] :focus, [data-composer-to-summary] [aria-expanded="true"], [data-composer-to-summary] [data-list-active])
   [data-composer-to-summary],
-[data-card-panel]:has([data-composer-to-summary] [aria-expanded="true"])
+[data-card-panel]:has([data-composer-to-summary] [aria-expanded="true"], [data-composer-to-summary] [data-list-active])
   [data-composer-to-summary] {
   display: block;
 }
@@ -298,7 +302,7 @@ html[data-keyboard="open"] [data-card-tight] [data-composer-head] [data-fold-con
 
 /* The author comes back when typing ends; the question needs this row's room. */
 html[data-keyboard="open"]
-  [data-card-tight]:has([data-composer] :focus, [data-composer-to-summary] [aria-expanded="true"])
+  [data-card-tight]:has([data-composer] :focus, [data-composer-to-summary] [aria-expanded="true"], [data-composer-to-summary] [data-list-active])
   [data-card-made-by] {
   display: none;
 }
@@ -310,7 +314,7 @@ html[data-keyboard="open"]
  * files waiting to be added, stay: those are not said anywhere else.
  */
 html[data-keyboard="open"]
-  [data-card-panel]:has([data-composer] :focus, [data-composer-to-summary] [aria-expanded="true"])
+  [data-card-panel]:has([data-composer] :focus, [data-composer-to-summary] [aria-expanded="true"], [data-composer-to-summary] [data-list-active])
   [data-composer-note]:not(:has([data-add-files-why], [data-add-files-error], [data-testid="add-files-held"])) {
   display: none;
 }
@@ -318,13 +322,13 @@ html[data-keyboard="open"]
 /* The attachment button opens the project choice and keeps this explanation
  * as its description. Only this information gives way while typing tight. */
 html[data-keyboard="open"]
-  [data-card-tight]:has([data-composer] :focus, [data-composer-to-summary] [aria-expanded="true"])
+  [data-card-tight]:has([data-composer] :focus, [data-composer-to-summary] [aria-expanded="true"], [data-composer-to-summary] [data-list-active])
   [data-add-files-why] {
   @apply sr-only;
 }
 
 @container card-panel (max-height: 24rem) {
-  html[data-keyboard="open"] [data-card-panel]:has([data-composer] :focus, [data-composer-to-summary] [aria-expanded="true"]) [data-card-made-by] {
+  html[data-keyboard="open"] [data-card-panel]:has([data-composer] :focus, [data-composer-to-summary] [aria-expanded="true"], [data-composer-to-summary] [data-list-active]) [data-card-made-by] {
     display: none;
   }
 

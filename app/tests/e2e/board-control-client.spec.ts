@@ -139,7 +139,8 @@ test.describe("board control client against the real backend", () => {
         steps.after = (await read()).board;
         // The card goes, then its column.
         ({ card } = await read());
-        // Every change above wrote a line in the card's thread.
+        // Every change above wrote a line in the card's history, never its
+        // thread: the delete is given the thread the person is shown.
         const thread = (
           card as unknown as { comments: { id: string }[] }
         ).comments.map((c) => c.id);
