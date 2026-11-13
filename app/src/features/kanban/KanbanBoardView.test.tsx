@@ -76,6 +76,17 @@ describe("StepCard", () => {
     fireEvent.click(button);
     expect(onOpenCard).toHaveBeenCalledWith(b.cards[0].id, button);
   });
+
+  it("counts no line of the card's history as a comment", () => {
+    const b = board(["triage"]);
+    b.cards[0].comments = [{ id: "c1", author: "a", body: "x" }];
+    b.cards[0].history = [
+      { id: "h1", kind: "board_change", author: "a", body: "Moved." },
+      { id: "h2", kind: "board_change", author: "a", body: "Pinned." },
+    ];
+    render(<KanbanBoardView board={b} runId="r1" />);
+    expect(screen.getByLabelText("1 comments")).toBeTruthy();
+  });
 });
 
 describe("KanbanBoardView", () => {
@@ -1180,6 +1191,94 @@ describe("moving a card", () => {
     const b = twoColumns();
     render(<KanbanBoardView board={b} runId={null} />);
     expect(screen.queryByText(/Alt and the arrow keys/)).toBeNull();
+  });
+});
+
+describe("a card's history on the board", () => {
+  const MOVE = {
+    id: "h-move",
+    kind: "board_change" as const,
+    change: { action: "moved", from: "intake", to: "triage" },
+    author: "orch",
+    body: "Moved from intake to triage.",
+  };
+  const EDIT = {
+    id: "h-edit",
+    kind: "board_change" as const,
+    change: { action: "edited" },
+    author: "orch",
+    body: "Renamed from Old to Title k1 and edited the text.",
+  };
+  function tile(card: KanbanFreeCard): HTMLElement {
+    const b = board([]);
+    b.free_cards = [card];
+    render(<KanbanBoardView board={b} runId={null} seen={new Set()} />);
+    return document.querySelector("[data-board-card-tile]") as HTMLElement;
+  }
+  const quiet = (): KanbanFreeCard => ({
+    ...freeCard("k1", "triage"),
+    questions: [],
+  });
+
+  it.each([
+    ["a move", MOVE],
+    ["an edit", EDIT],
+  ])("marks nothing new for %s someone else made", (_, line) => {
+    const shown = tile({ ...quiet(), history: [line] });
+    expect(document.querySelector("[data-attention]")).toBeNull();
+    const open = within(shown).getByRole("button", { name: /^Open Title k1/ });
+    expect(open.getAttribute("aria-label")).not.toContain(", new");
+    expect(within(shown).queryByLabelText(/comments?$/)).toBeNull();
+  });
+
+  it("marks a comment someone else wrote new, as the control", () => {
+    tile({
+      ...quiet(),
+      comments: [{ id: "c1", author: "orch", body: "Built it." }],
+      history: [MOVE],
+    });
+    expect(document.querySelector("[data-attention]")).not.toBeNull();
+  });
+
+  const recipients = (
+    author: string,
+    added: string[],
+    removed: string[] = [],
+  ) => ({
+    id: "h-to",
+    kind: "board_change" as const,
+    change: { action: "recipients", added, removed },
+    author,
+    body: "",
+  });
+
+  it("marks the card new when someone else adds the developer to it, with no comment count", () => {
+    const shown = tile({
+      ...quiet(),
+      history: [recipients("orch", ["developer"])],
+    });
+    expect(document.querySelector("[data-attention]")).not.toBeNull();
+    const open = within(shown).getByRole("button", { name: /^Open Title k1/ });
+    expect(open.getAttribute("aria-label")).toContain(", new");
+    expect(within(shown).queryByLabelText(/comments?$/)).toBeNull();
+  });
+
+  it.each([
+    ["someone else is added", recipients("orch", ["valv"])],
+    ["the developer adds himself", recipients("developer", ["developer"])],
+    ["the developer is taken off", recipients("orch", [], ["developer"])],
+  ])("marks nothing new when %s", (_, line) => {
+    tile({ ...quiet(), history: [line] });
+    expect(document.querySelector("[data-attention]")).toBeNull();
+  });
+
+  it("marks nothing once the add is seen", () => {
+    const b = board([]);
+    b.free_cards = [
+      { ...quiet(), history: [recipients("orch", ["developer"])] },
+    ];
+    render(<KanbanBoardView board={b} runId={null} seen={new Set(["h-to"])} />);
+    expect(document.querySelector("[data-attention]")).toBeNull();
   });
 });
 

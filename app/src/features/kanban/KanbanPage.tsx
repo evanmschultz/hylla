@@ -580,24 +580,26 @@ export default function KanbanPage({
     else if (to === "button") newCardButton.current?.focus();
   }, [creating]);
 
-  // What this reader has seen, so a card asking something new, or holding a
-  // comment someone else wrote, wears a bubble. Opening a card sees its
-  // questions and comments and takes their notices out of the bell; a re-read
-  // while it is open sees any it gained.
+  // What this reader has seen, so a card asking something new, holding a
+  // comment someone else wrote, or that someone added him to, wears a bubble.
+  // Opening a card sees all of it and takes their notices out of the bell (a
+  // notice of an add names the card itself); a re-read while it is open sees
+  // any it gained.
   const seen = useSeenQuestions();
   useEffect(() => {
     if (openCard === null) return;
     markSeen(openOn(openCard));
     dropOpenedQuestions([
+      openCard.id,
       ...openCard.questions.map((q) => q.id),
       ...openCard.comments.map((c) => c.id),
     ]);
   }, [openCard]);
-  // Before paint, so the comments already on the board when this device
-  // first reads it never flash a bubble.
+  // Before paint, so the comments and adds already on the board when this
+  // device first reads it never flash a bubble.
   useLayoutEffect(() => {
-    if (board !== null) countCommentsOnce(board);
-  }, [board]);
+    if (board !== null) countCommentsOnce(board, !stale);
+  }, [board, stale]);
   // Each read: what is answered leaves the bell, and what is no longer open
   // is forgotten, so the seen list never outgrows the board.
   useEffect(() => {

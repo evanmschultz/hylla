@@ -99,7 +99,8 @@ describe("who a write goes to (DL-554, DL-555 item 3)", () => {
         author: "lead",
         body: "",
         to,
-        comments: changes.map((change, i) => ({
+        comments: [],
+        history: changes.map((change, i) => ({
           id: `c${i}`,
           author: ME,
           body: "changed",
@@ -144,7 +145,8 @@ describe("who a write goes to (DL-554, DL-555 item 3)", () => {
         author: ME,
         body: "",
         to: ["planner"],
-        comments: [
+        comments: [],
+        history: [
           {
             id: "line",
             author: ME,
@@ -190,8 +192,8 @@ describe("who a write goes to (DL-554, DL-555 item 3)", () => {
         author: "lead",
         body: "",
         to,
-        comments: [
-          { id: "said", author: "lead", body: "words" },
+        comments: [{ id: "said", author: "lead", body: "words" }],
+        history: [
           ...changes.map(([id, change]) => ({
             id,
             author: ME,
@@ -261,6 +263,65 @@ describe("who a write goes to (DL-554, DL-555 item 3)", () => {
         null,
       ),
     ).toEqual(["orch"]);
+  });
+
+  it("reads a recipients change from the card's history, which is where the board writes it", () => {
+    const names = { ...BOARD, defaults: ["orchestrator", "planner"] };
+    const card = {
+      id: "card",
+      author: "lead",
+      body: "",
+      to: ["planner"],
+      thread_held: true,
+      comments: [{ id: "said", author: "lead", body: "words" }],
+      history: [
+        {
+          id: "line",
+          kind: "board_change",
+          author: ME,
+          body: "Changed who it goes to.",
+          change: { action: "recipients", removed: ["orchestrator"] },
+        },
+      ],
+      questions: [],
+      outcomes: [],
+    } as unknown as Parameters<typeof defaultRecipients>[2];
+    expect(lastRecipientsChange(card)).toBe("line");
+    expect(defaultRecipients(names, ME, card)).toEqual(["planner"]);
+    expect(replyRecipients("valv", names, ME, card)).toEqual([
+      "valv",
+      "planner",
+    ]);
+    expect(
+      keptOnCard({ names: ["orch", "planner"], seen: null }, names, card),
+    ).toEqual(["planner"]);
+    expect(
+      keptOnCard({ names: ["orch", "planner"], seen: "line" }, names, card),
+    ).toEqual(["orch", "planner"]);
+  });
+
+  it("works out nothing from a card listed without its thread: its history is not here, not empty", () => {
+    const names = { ...BOARD, defaults: ["orchestrator", "planner"] };
+    const listed = {
+      id: "card",
+      author: "lead",
+      body: "",
+      to: ["planner"],
+      thread_held: false,
+      comments: [],
+      questions: [],
+      outcomes: [],
+    } as unknown as Parameters<typeof defaultRecipients>[2];
+    expect(defaultRecipients(names, ME, listed)).toBeNull();
+    expect(replyRecipients("valv", names, ME, listed)).toBeNull();
+    expect(
+      keptOnCard({ names: ["orch", "planner"], seen: null }, names, listed),
+    ).toBeNull();
+    // The control: the same card with its thread held, and no change on it.
+    const held = { ...listed, thread_held: true } as typeof listed;
+    expect(defaultRecipients(names, ME, held)).toEqual(["orch", "planner"]);
+    // No card at all is a new one: every default.
+    expect(defaultRecipients(names, ME)).toEqual(["orch", "planner"]);
   });
 
   it("a reply goes to whoever asked, then the default recipients, each once", () => {

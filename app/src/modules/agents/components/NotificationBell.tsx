@@ -5,8 +5,10 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { linkedWhatOf } from "@/lib/questionLink";
 import { cn } from "@/lib/utils";
 import { openQuestion } from "@/modules/notices/open";
+import { ADDED_HEADING } from "@/modules/notices/text";
 import {
   computerWord,
   useKnownDesktopName,
@@ -148,6 +150,24 @@ function isBoardKind(
   return kind in BOARD_KIND;
 }
 
+/**
+ * What a board row says first. The bell keeps an add of the developer to a
+ * card as a comment, the one kind it has for news on a card; that row opens
+ * the card itself, so it says what happened instead.
+ */
+function boardKindWords(
+  kind: keyof typeof BOARD_KIND,
+  questionId: string | undefined,
+): string {
+  if (
+    kind === "comment" &&
+    questionId !== undefined &&
+    linkedWhatOf(questionId) === "card"
+  )
+    return ADDED_HEADING;
+  return BOARD_KIND[kind];
+}
+
 const HOOK_AGENTS = ["claude", "codex", "gemini"] as const;
 
 /** The phone's list: the screen's usual gutter, and the desktop list's width at most. */
@@ -269,7 +289,7 @@ function NotificationRow({
           )}
         >
           <span className="shrink-0" data-board-kind="">
-            {BOARD_KIND[n.kind]}
+            {boardKindWords(n.kind, n.questionId)}
           </span>
           {" · "}
           <span className={cn("min-w-0", fit)}>

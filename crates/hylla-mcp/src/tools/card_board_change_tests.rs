@@ -169,6 +169,90 @@ async fn board_change_lines_leave_every_thread_read_and_its_counts() {
     }
 }
 
+/// An agent edits the title and text of a card it made, then its text alone:
+/// each edit's line is the card's history, and no card read's thread or
+/// `counts.comments` holds it, so the real comment stays the only one.
+#[tokio::test]
+async fn an_edits_line_leaves_every_thread_read_and_its_counts() {
+    let mut rig = Rig::with_maker("orch").await;
+    let server = rig.server(None).await;
+    let comment = server
+        .run_card_comment(CardCommentParams {
+            card_key: Some(KEY.into()),
+            author: Some("orch".into()),
+            body: NOTE.into(),
+            notify: Some(false),
+            ..CardCommentParams::default()
+        })
+        .await
+        .expect("a real comment")
+        .node_id;
+    for (title, body) in [
+        (Some("Renamed"), Some("new words")),
+        (None, Some("newer words")),
+    ] {
+        server
+            .run_card_edit(CardEditParams {
+                card_key: KEY.into(),
+                author: "orch".into(),
+                version: None,
+                title: title.map(Into::into),
+                body: body.map(Into::into),
+                links: None,
+                to: None,
+                editors: None,
+            })
+            .await
+            .expect("the maker's edit");
+    }
+    let lines = stored_lines(&rig, KEY, 2).await;
+
+    let card = card_read(&server, KEY).await;
+    assert_thread_holds_none("hylla_card_get", &card, &lines);
+    assert_eq!(
+        card.comments
+            .iter()
+            .map(|c| c.node_id.as_str())
+            .collect::<Vec<_>>(),
+        [comment.as_str()]
+    );
+    assert_eq!(card.counts.comments, 1);
+    let bare = server
+        .run_card_get(CardGetParams {
+            card_id: KEY.into(),
+            include_threads: Some(false),
+        })
+        .await
+        .expect("the card without its thread");
+    assert_eq!(bare.counts.comments, 1, "counts kept without the thread");
+    let board = server
+        .run_board_get(BoardGetParams {
+            card_ids: Some(vec![KEY.to_owned()]),
+            ..Default::default()
+        })
+        .await
+        .expect("one card by key");
+    let listed = board
+        .cards
+        .iter()
+        .find(|card| card.card_id == KEY)
+        .expect("hylla_board_get reads the card");
+    assert_thread_holds_none("hylla_board_get", listed, &lines);
+    assert_eq!(listed.counts.comments, 1);
+
+    let actions: Vec<_> = read_history(&server, KEY)
+        .await
+        .board_changes
+        .iter()
+        .filter_map(|l| l.change.as_ref().map(|c| c["action"].clone()))
+        .collect();
+    assert_eq!(
+        actions,
+        [serde_json::json!("edited"), serde_json::json!("edited")],
+        "each edit is one line of history"
+    );
+}
+
 /// The card's history returns every line, oldest first, each as its entry read
 /// gives it, with its recorded change.
 #[tokio::test]
@@ -226,46 +310,69 @@ async fn board_change_lines_are_in_the_cards_history_oldest_first() {
     }
 }
 
-/// A word only a board-change line holds finds no card for an agent, in whole
-/// or as the start of a word; the person's own search still finds the line, so
-/// the word is in the index. A card a real comment matches lists only that
-/// comment as its reason.
+/// A word only a board-change line holds finds no card, for an agent or for
+/// the person, in whole or as the start of a word, though the stored lines say
+/// each word. A card a real comment matches lists only that comment as its
+/// reason, on both searches.
 #[tokio::test]
 async fn board_change_lines_are_never_a_search_match_for_an_agent() {
     let mut rig = Rig::new().await;
     let server = rig.server(None).await;
     let comment = walk_every_change(&server).await;
     let lines = stored_lines(&rig, KEY, 6).await;
+    let mut said = String::new();
+    for line in &lines {
+        said.push_str(
+            &rig.witness
+                .node(line)
+                .await
+                .expect("line")
+                .body
+                .to_lowercase(),
+        );
+        said.push('\n');
+    }
 
-    let person = rig
-        .witness
-        .search_board(
-            &hylla_work::BoardSearch {
-                query: Some(hylla_work::BoardQuery::Keyword("teal".into())),
-                ..Default::default()
-            },
-            None,
-        )
-        .await
-        .expect("the person's search");
-    assert!(
-        person
-            .cards
-            .iter()
-            .flat_map(|card| &card.reasons)
-            .any(|reason| lines.contains(&reason.node)),
-        "control: the person's search finds the style line: {:?}",
-        person.cards
-    );
-
+    let person = |word: &str| {
+        let query = hylla_work::BoardSearch {
+            query: Some(hylla_work::BoardQuery::Keyword(word.into())),
+            ..Default::default()
+        };
+        let witness = &rig.witness;
+        async move {
+            witness
+                .search_board(&query, None)
+                .await
+                .expect("the person's search")
+        }
+    };
     for word in ["teal", "blocked", "Blocke", "pinned"] {
+        assert!(
+            said.contains(&word.to_lowercase()),
+            "control: a stored line says {word}: {said}"
+        );
         let found = search(&server, word).await;
         assert!(found.cards.is_empty(), "{word}: {:?}", found.cards);
         assert_eq!(found.matched, 0, "{word}");
+        let theirs = person(word).await;
+        assert!(theirs.cards.is_empty(), "person {word}: {:?}", theirs.cards);
+        assert_eq!(theirs.matched, 0, "person {word}");
     }
 
     let found = search_hits(&server, KEY, "pelican teal blocked").await;
-    assert_eq!(found, [(comment, "comment".to_owned())]);
+    assert_eq!(found, [(comment.clone(), "comment".to_owned())]);
+    let theirs: Vec<String> = person("pelican teal blocked")
+        .await
+        .cards
+        .iter()
+        .flat_map(|card| &card.reasons)
+        .map(|reason| reason.node.to_string())
+        .collect();
+    assert_eq!(
+        theirs,
+        [comment],
+        "the person's search finds the comment alone"
+    );
 }
 
 /// What the card's private era hid from its thread stays hidden in its history:

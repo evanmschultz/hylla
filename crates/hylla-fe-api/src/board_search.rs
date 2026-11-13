@@ -291,6 +291,61 @@ mod tests {
         assert_eq!(wire["modes"], serde_json::json!(["keyword"]));
     }
 
+    /// The person's search reads the card's thread, which holds no board
+    /// line: the words of a move find no card and name no line as a reason.
+    #[tokio::test]
+    async fn the_persons_search_never_finds_a_card_by_its_move_line() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = board(&dir).await;
+        let db = seeded().await;
+        db.vocab_column_declare("backlog", 1000)
+            .await
+            .expect("column");
+        db.vocab_column_declare("done", 1010).await.expect("column");
+        let id = work
+            .id_for(hylla_work::WorkNodeKind::Card, "a")
+            .expect("id");
+        let card = work.node(&id).await.expect("card");
+        hylla_work::Board::new(&work, &db)
+            .place(&card, &Author::new("person").expect("author"), "done", None)
+            .await
+            .expect("move");
+        let head = work.head().await.expect("head");
+        let line = head
+            .sources_into(&id, hylla_work::WorkEdgeKind::On)
+            .into_iter()
+            .map(|on| head.node(&on).expect("line"))
+            .find(hylla_work::WorkNode::is_board_change)
+            .expect("control: the move wrote its line");
+        let cascade = cascade();
+        let search = |query: &str| {
+            board_search(
+                &work,
+                &db,
+                Some(&cascade),
+                BoardSearchRequest {
+                    query: Some(query.to_owned()),
+                    ..BoardSearchRequest::default()
+                },
+            )
+        };
+        let found = search("nest").await.expect("search");
+        assert_eq!(
+            found
+                .cards
+                .iter()
+                .map(|c| c.key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a"],
+            "control: the card is found by its own words"
+        );
+        for words in [line.body.as_str(), "moved"] {
+            let out = search(words).await.expect("search");
+            assert!(out.cards.is_empty(), "{words:?}: {:?}", out.cards);
+            assert_eq!(out.matched, 0, "{words:?}");
+        }
+    }
+
     #[tokio::test]
     async fn vector_and_mixed_are_refused_while_embeddings_are_off() {
         let dir = tempfile::tempdir().expect("tempdir");
