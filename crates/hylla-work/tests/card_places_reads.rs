@@ -51,17 +51,6 @@ async fn measured(cards: usize, thread: usize, format: BoardFormat) -> u64 {
     steps
 }
 
-/// Whether `format`'s card-places read is held to cost nothing for a thread.
-fn thread_steps_checked(format: BoardFormat) -> bool {
-    match format {
-        BoardFormat::Legacy => true,
-        // Compact: the card-places read is not card-indexed until conversion
-        // piece P8; turn back on and fix once P8 is built; card
-        // slow-compact-card-places-unindexed-read-2026-11-13
-        BoardFormat::Compact => false,
-    }
-}
-
 /// The read walks each card's own row and its step edge, never a thread: ten
 /// times the thread on the same cards costs the same steps, and twice the cards
 /// about twice.
@@ -76,9 +65,7 @@ async fn the_card_places_read_follows_the_cards_alone() {
             "{format:?} card places steps: 250 cards {few}, with ten times the thread {many}, \
              500 cards {twice}"
         );
-        if !thread_steps_checked(format) {
-            println!("{format:?}: thread-axis steps check skipped until P8");
-        } else if many != few {
+        if many != few {
             failures.push(format!(
                 "{format:?}: ten times the thread on 250 cards cost {many} steps against {few}"
             ));
