@@ -211,11 +211,14 @@ describe("BoardColumns", () => {
     ]);
   });
 
-  it("leaves the additive sub-card switch beside Columns, outside this dialog", () => {
+  // Sub-cards are never on the board (card "Board UI Fixes"), so there is no
+  // view choice for them here either.
+  it("offers no sub-card view choice", () => {
     const { dialog } = open();
     expect(
       within(dialog).queryByTestId("kanban-sub-cards-separate"),
     ).toBeNull();
+    expect(within(dialog).queryByText(/sub-card/i)).toBeNull();
   });
 
   // Showing the lane is saved on the desktop: with no way to reach it, the

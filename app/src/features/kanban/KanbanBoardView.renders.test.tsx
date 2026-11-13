@@ -7,19 +7,20 @@
  */
 
 import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { KanbanBoardView } from "./KanbanBoardView";
 
-// Counts each card header drawn; the real header still draws.
+// Counts each board card drawn: a tile counts its files once per draw. The
+// real count still runs.
 const drawn = vi.hoisted(() => ({ headers: [] as string[] }));
-vi.mock("./CardHeader", async (original) => {
-  const real = await original<typeof import("./CardHeader")>();
+vi.mock("./board", async (original) => {
+  const real = await original<typeof import("./board")>();
   return {
     ...real,
-    CardHeader: (props: Parameters<typeof real.CardHeader>[0]) => {
-      drawn.headers.push(props.card.id);
-      return real.CardHeader(props);
+    attachmentCount: (card: Parameters<typeof real.attachmentCount>[0]) => {
+      drawn.headers.push(card.id);
+      return real.attachmentCount(card);
     },
   };
 });
@@ -116,6 +117,13 @@ describe("KanbanBoardView draws again only what changed", () => {
     const watch = vi.spyOn(MutationObserver.prototype, "observe");
     try {
       render(page(read(cards)));
+      // The colours are read where a card's details say them: every card's
+      // details open at once. Found by attribute: a role query reads styles.
+      for (const toggle of document.querySelectorAll<HTMLElement>(
+        "[data-card-data-toggle]",
+      ))
+        fireEvent.click(toggle);
+      expect(document.querySelectorAll("[data-card-data]")).toHaveLength(CARDS);
       // Three columns, so at most three colours to look up, and one watch on
       // the theme for every card.
       expect(computed.mock.calls.length).toBeLessThanOrEqual(COLUMNS.length);

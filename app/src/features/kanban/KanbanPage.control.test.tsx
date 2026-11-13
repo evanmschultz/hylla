@@ -539,43 +539,32 @@ describe("moving cards on the board", () => {
     expect(alert.textContent).toContain("changed since it was read");
   });
 
-  it("says when the sub-card view saved but its board refresh failed", async () => {
-    let saved = false;
-    mockIPC((cmd, raw) => {
-      const args = (raw ?? {}) as Record<string, unknown>;
-      sent.push({ cmd, args });
-      if (cmd === "hylla_board_sub_cards") {
-        saved = true;
-        return { separate: true };
-      }
-      if (cmd === "hylla_workflow_events")
-        return { items: [], truncated: false };
-      if (cmd === "hylla_kanban_archived") return archivedPage();
-      if (saved) throw "Board read stopped";
-      if (cmd === "hylla_kanban_board_mark") return { mark: "1" };
-      return boardRead(cmd, args);
-    });
+  // Developer, card "Board UI Fixes": the header is one line, with no count
+  // of hidden columns and no sub-card view choice.
+  it("keeps the header to one row: Board, New card, Columns and search, with no hidden count and no sub-card choice", async () => {
     page();
-    const box = await screen.findByRole("checkbox", {
-      name: "Also show sub-cards in their own columns",
-    });
-    fireEvent.click(box);
-    await waitFor(() =>
-      expect(document.body.textContent).toContain(
-        "View saved, but the board could not refresh. Try again.",
-      ),
-    );
-    const alert = screen
-      .getAllByRole("alert")
-      .find((node) =>
-        node.textContent?.includes(
-          "View saved, but the board could not refresh",
-        ),
+    const header = (await screen.findByTestId("kanban-columns-open")).closest(
+      "header",
+    ) as HTMLElement;
+    const row = header.querySelector("[data-board-header-row]") as HTMLElement;
+    expect(row.className).toContain("flex-nowrap");
+    expect(row.className).not.toMatch(/(^|\s)flex-wrap(\s|$)/);
+    for (const name of ["New card", "Columns", "Search cards"])
+      expect(row.contains(within(header).getByRole("button", { name }))).toBe(
+        true,
       );
-    expect(alert).toBeDefined();
-    expect(box.hasAttribute("disabled")).toBe(false);
-    expect(box.getAttribute("aria-disabled")).toBeNull();
-    expect(calls("hylla_board_sub_cards")).toHaveLength(1);
+    expect(
+      row.contains(within(header).getByRole("heading", { name: "Board" })),
+    ).toBe(true);
+    // The board has a hidden column; the header never counts it.
+    expect(board.columns.some((c) => c.hidden === true)).toBe(true);
+    expect(header.textContent).not.toMatch(/hidden/i);
+    expect(screen.queryByRole("button", { name: /hidden/i })).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(document.body.textContent).not.toContain(
+      "Also show sub-cards in their own columns",
+    );
+    expect(calls("hylla_board_sub_cards")).toHaveLength(0);
   });
 
   it("shows a failed board refresh after a restore through the shared reader", async () => {
@@ -679,9 +668,7 @@ describe("moving cards on the board", () => {
       return boardRead(cmd, args);
     });
     page();
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Columns, 1 hidden" }),
-    );
+    fireEvent.click(await screen.findByRole("button", { name: "Columns" }));
     const dialog = await screen.findByRole("dialog", { name: "Columns" });
     fireEvent.click(
       within(dialog).getByRole("checkbox", { name: "Show Later" }),
@@ -695,11 +682,9 @@ describe("moving cards on the board", () => {
     );
   });
 
-  it("a Columns button in the header says how many are hidden and opens the list", async () => {
+  it("a Columns button in the header opens the list", async () => {
     page();
-    const button = await screen.findByRole("button", {
-      name: "Columns, 1 hidden",
-    });
+    const button = await screen.findByRole("button", { name: "Columns" });
     fireEvent.click(button);
     expect(await screen.findByRole("dialog", { name: "Columns" })).toBeTruthy();
   });
@@ -740,9 +725,7 @@ describe("moving cards on the board", () => {
     ],
   ])("closing the Columns list with %s puts focus back on the Columns button", async (_how, close) => {
     page();
-    const button = await screen.findByRole("button", {
-      name: "Columns, 1 hidden",
-    });
+    const button = await screen.findByRole("button", { name: "Columns" });
     button.focus();
     fireEvent.click(button);
     const dialog = await screen.findByRole("dialog", { name: "Columns" });

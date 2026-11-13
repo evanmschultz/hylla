@@ -931,6 +931,38 @@ impl Storage for StorageAdapter {
         self.0.work_receipt_edges_at(scope, ids, recipients, at)
     }
 
+    async fn stamp_work_receipts(
+        &self,
+        scope: &Scope,
+        stamps: &[hylla_storage::WorkReceiptStamp],
+    ) -> Result<hylla_storage::WorkReceiptStamped, StorageError> {
+        self.0.stamp_work_receipts(scope, stamps).await
+    }
+
+    fn work_receipts_of_items(
+        &self,
+        scope: &Scope,
+        items: &[NodeId],
+    ) -> BoxStream<'_, Result<hylla_storage::WorkReceiptRow, StorageError>> {
+        self.0.work_receipts_of_items(scope, items)
+    }
+
+    fn work_receipts_of_recipients(
+        &self,
+        scope: &Scope,
+        recipients: &[String],
+    ) -> BoxStream<'_, Result<hylla_storage::WorkReceiptRow, StorageError>> {
+        self.0.work_receipts_of_recipients(scope, recipients)
+    }
+
+    fn work_receipts_changed_since(
+        &self,
+        scope: &Scope,
+        since: hylla_model::Snapshot,
+    ) -> BoxStream<'_, Result<hylla_storage::WorkReceiptRow, StorageError>> {
+        self.0.work_receipts_changed_since(scope, since)
+    }
+
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         self.0.nodes(q)
     }

@@ -68,13 +68,16 @@ env:
 
 jobs:
     # Reads today's Actions spend and refuses the run at the stop line. Checks out only the
-    # script, runs no code from the pull request but it, and holds a read-only Actions token.
+    # script, runs no code from the pull request but it, and holds a read-only token: `actions`
+    # to read the day's runs, `contents` because the repository is private and the checkout
+    # cannot see it otherwise.
     budget:
         name: budget (today's Actions spend)
         runs-on: ubuntu-24.04
         timeout-minutes: 5
         permissions:
             actions: read
+            contents: read
         steps:
             - name: Checkout the budget script
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

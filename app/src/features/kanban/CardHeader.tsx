@@ -161,6 +161,67 @@ export function StateChip({
   );
 }
 
+/** A card's kind, edged in the kind's colour and named in words. */
+export function KindBadge({
+  kind,
+  className,
+}: {
+  kind: KanbanTag;
+  className?: string;
+}): ReactElement {
+  return (
+    <span
+      data-card-kind-colour={kind.colour ?? undefined}
+      style={colourStyle(kind.colour)}
+      className={`max-w-full rounded-md border border-l-4 px-1 text-small text-foreground wrap-anywhere ${className ?? ""}`}
+      title={kind.label ?? kind.name}
+    >
+      {kind.label ?? kind.name}
+    </span>
+  );
+}
+
+/**
+ * What a card says when the theme lacks its state's colour, or its kind's:
+ * the colour then falls back to muted, and the words keep it readable.
+ */
+export function ColourWarnings({
+  colour,
+  kind,
+}: {
+  colour: string | null | undefined;
+  kind: KanbanTag | undefined;
+}): ReactElement | null {
+  const missing = useColourAbsent(colour);
+  const kindColourAbsent = useColourAbsent(kind?.colour);
+  const kindMissing = kind !== undefined && kindColourAbsent;
+  if (!missing && !kindMissing) return null;
+  return (
+    <>
+      {missing && (
+        <span
+          data-board-colour-warning=""
+          className="text-small text-muted-foreground"
+        >
+          {colour
+            ? `Theme has no board colour “${colour}”.`
+            : "No state colour declared."}
+        </span>
+      )}
+      {kindMissing && (
+        <span
+          data-board-kind-colour-warning=""
+          className="text-small text-muted-foreground"
+        >
+          {kind?.colour
+            ? `Theme has no board colour “${kind.colour}” for this kind.`
+            : "No kind colour declared."}
+        </span>
+      )}
+    </>
+  );
+}
+
 /** Shared card identity keeps state and kind readable without colour. */
 export function CardHeader({
   card,
@@ -191,25 +252,9 @@ export function CardHeader({
 }) {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const column = columns.find((c) => c.name === card.column);
   const kind = kinds.find((k) => k.name === card.kind);
-  const colour = column?.colour;
-  const missing = useColourAbsent(colour);
-  const kindColourAbsent = useColourAbsent(kind?.colour);
-  const kindMissing = kind !== undefined && kindColourAbsent;
   const kindBadge = kind && (
-    <span
-      data-card-kind-colour={kind.colour ?? undefined}
-      style={colourStyle(kind.colour)}
-      className={
-        compact
-          ? "max-w-full shrink-0 rounded-md border border-l-4 px-1 text-small text-foreground wrap-anywhere"
-          : "w-fit max-w-full rounded-md border border-l-4 px-1 text-small text-foreground wrap-anywhere"
-      }
-      title={kind.label ?? kind.name}
-    >
-      {kind.label ?? kind.name}
-    </span>
+    <KindBadge kind={kind} className={compact ? "shrink-0" : "w-fit"} />
   );
   return (
     <div data-card-header="" className="flex min-w-0 flex-col gap-1">
@@ -262,26 +307,10 @@ export function CardHeader({
       {!compact && kindBadge}
       {!compact && attention}
       {children}
-      {missing && (
-        <span
-          data-board-colour-warning=""
-          className="text-small text-muted-foreground"
-        >
-          {colour
-            ? `Theme has no board colour “${colour}”.`
-            : "No state colour declared."}
-        </span>
-      )}
-      {kindMissing && (
-        <span
-          data-board-kind-colour-warning=""
-          className="text-small text-muted-foreground"
-        >
-          {kind?.colour
-            ? `Theme has no board colour “${kind.colour}” for this kind.`
-            : "No kind colour declared."}
-        </span>
-      )}
+      <ColourWarnings
+        colour={columns.find((c) => c.name === card.column)?.colour}
+        kind={kind}
+      />
       {failure && (
         <p
           role="alert"
