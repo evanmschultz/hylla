@@ -23,7 +23,7 @@ import {
   writeTerminalClipboard,
 } from "./terminalClipboard";
 import { loadTerminalFace, terminalStack } from "./terminalFace";
-import { TextLayerAddon } from "./textLayer";
+import { copyOnPhoneKey, TextLayerAddon } from "./textLayer";
 
 export const POOL_MAX_SIZE = 5;
 const FIT_DEBOUNCE_MS = 8;
@@ -388,6 +388,8 @@ function createSlot(): Slot {
       if (event.type === "keydown") bridge.writeToPty("\x1b\r");
       return false;
     }
+    // The phone's hardware Cmd+C; the desktop's stays WebKit's Copy.
+    if (isPhoneBuild() && copyOnPhoneKey(term, event)) return false;
     if (isTerminalCopy(event)) {
       if (event.type === "keydown" && slot.term.hasSelection()) {
         const sel = slot.term.getSelection();

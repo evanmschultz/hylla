@@ -272,6 +272,76 @@ function revealInCard(
   scrollInCard(body, () => entry?.scrollIntoView?.(options));
 }
 
+/** A line kept in view stays there until the card has been still this long. */
+const KEEP_QUIET_MS = 1000;
+/** And never longer than this, however the card goes on moving. */
+const KEEP_MOST_MS = 5000;
+/** A person's own press, touch, wheel or key, anywhere on the page. */
+const READER_INPUTS = [
+  "pointerdown",
+  "wheel",
+  "touchstart",
+  "keydown",
+] as const;
+
+/**
+ * Brings `entry` into its card's body a frame from now, and keeps it there
+ * while the card settles. The thread, the box and the keyboard each move it a
+ * frame or more later, and WebKit moves the body's scroll as they do, in ways
+ * the card cannot tell from a reader's scroll. So only the reader's own press,
+ * touch, wheel or key ends it early; else the card being still for
+ * `KEEP_QUIET_MS`, or `KEEP_MOST_MS` in all.
+ *
+ * @returns what ends it
+ */
+function keepInCardView(entry: HTMLElement | null): () => void {
+  const body = entry?.closest<HTMLElement>('[data-testid="kanban-card-body"]');
+  if (entry == null || body == null) return () => {};
+  const doc = body.ownerDocument;
+  const dock = body.parentElement?.querySelector("[data-card-dock]") ?? null;
+  // An observer's report already queued can still arrive once it is ended.
+  let live = true;
+  const reveal = () => {
+    if (live && entry.isConnected) revealInCard(entry, { block: "nearest" });
+  };
+  let quiet = 0;
+  const moved = () => {
+    if (!live) return;
+    window.clearTimeout(quiet);
+    quiet = window.setTimeout(end, KEEP_QUIET_MS);
+    reveal();
+  };
+  // The body's own size, and what is drawn in it above the line.
+  const observer =
+    typeof ResizeObserver === "undefined" ? null : new ResizeObserver(moved);
+  observer?.observe(body);
+  for (const child of body.children) observer?.observe(child);
+  if (dock !== null) observer?.observe(dock);
+  body.addEventListener("scroll", moved);
+  for (const input of READER_INPUTS)
+    doc.addEventListener(input, end, { capture: true, passive: true });
+  const most = window.setTimeout(end, KEEP_MOST_MS);
+  quiet = window.setTimeout(end, KEEP_QUIET_MS);
+  // A frame later, after the header has come back over the body and the body
+  // has been scrolled to keep its text in place (`useCardHeader`).
+  let frame: number | null = requestAnimationFrame(() => {
+    frame = null;
+    reveal();
+  });
+  function end(): void {
+    live = false;
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
+    window.clearTimeout(quiet);
+    window.clearTimeout(most);
+    observer?.disconnect();
+    body?.removeEventListener("scroll", moved);
+    for (const input of READER_INPUTS)
+      doc.removeEventListener(input, end, { capture: true });
+  }
+  return end;
+}
+
 function scrollInCard(body: HTMLElement, change: () => void): void {
   const previous = cardScrolls.get(body);
   const before = body.scrollTop;
@@ -1644,22 +1714,17 @@ function QuestionItem({
     keepRecipients(answerToKey(cardId, question.id), null);
   }, [landed, keyed, cardId, question.id]);
   // The reply takes the box's place, and a long one pushes the line saying
-  // it was sent below what shows. That line is brought into view as the send
-  // lands, once: a card opened again later is read from its top. A frame
-  // later, after the header has come back over the body and the body has
-  // been scrolled to keep its text in place (`useCardHeader`).
+  // it was sent below what shows. That line is kept in view as the send
+  // lands and the card settles, once: a card opened again later is read from
+  // its top. A reader who scrolled while it was on its way keeps their place.
+  // Judged as it lands, before the new layout's own scrolls are dispatched.
   const sentLine = useRef<HTMLParagraphElement | null>(null);
   const wasSent = useRef(sent !== null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const landed = sent !== null && !wasSent.current;
     wasSent.current = sent !== null;
-    if (!landed || sent === null) return;
-    const intent = sent.intent;
-    const frame = requestAnimationFrame(() => {
-      if (intent === bodyIntent.current)
-        revealInCard(sentLine.current, { block: "nearest" });
-    });
-    return () => cancelAnimationFrame(frame);
+    if (!landed || sent === null || sent.intent !== bodyIntent.current) return;
+    return keepInCardView(sentLine.current);
   }, [sent, bodyIntent]);
   const priorIndex =
     question.caused_by === null

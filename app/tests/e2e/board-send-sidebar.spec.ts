@@ -102,6 +102,19 @@ async function cardInSidebar(page: Page, id: string): Promise<Locator> {
   return detail;
 }
 
+/**
+ * Folds the Workspace sidebar with the header's button, as a person does. The
+ * workspace keeps its least share of the row, so with the Workspace sidebar
+ * open the Hylla pane cannot reach 440 px in an 800 px window.
+ */
+async function foldWorkspace(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Toggle sidebar" }).click();
+  await expect(
+    page.locator('aside[data-sidebar-group="Workspace"]'),
+  ).toHaveAttribute("data-folded", "true");
+  await transitionsDone(page);
+}
+
 /** Whom the comment box addresses, as its row carries them. */
 async function recipients(form: Locator): Promise<string[]> {
   const row = form
@@ -332,6 +345,7 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
 
     // The sidebar at its narrowest: Send is never cut at its edge (card
     // 652ef8a9 items 2 and 3).
+    await foldWorkspace(page);
     const handle = page.locator('[data-slot="resizable-handle"]').nth(1);
     const grip = await handle.boundingBox();
     if (grip === null) throw new Error("the Hylla sidebar has no handle");
@@ -444,6 +458,7 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
     const errors = collectBrowserErrors(page);
     const { id } = mint(info);
     const detail = await cardInSidebar(page, id);
+    await foldWorkspace(page);
     const handle = page.locator('[data-slot="resizable-handle"]').nth(1);
     const header = detail.locator('[data-slot="card-header"]');
     const stateRow = detail.locator("[data-card-state-row]");
