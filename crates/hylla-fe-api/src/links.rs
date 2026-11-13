@@ -236,13 +236,11 @@ pub async fn link_candidates(
             file_candidates(work, settings, &view, &sight, &query).await?
         }
         LinkMode::Card => {
-            // Every open card's title is matched and counted, so this reads the
-            // graph's held board, which moves forward only by what changed.
-            let board = work.board_head().await?;
-            (
-                card_candidates(&board.head, &sight, &query, here.as_ref())?,
-                None,
-            )
+            // Still reads the whole graph: the card-rows read holds no title,
+            // and the held board is to be replaced, not extended. Card
+            // speed-3-card-scoped-reads-2026-11-12.
+            let head = work.head().await?;
+            (card_candidates(&head, &sight, &query, here.as_ref())?, None)
         }
         LinkMode::Comment => {
             let in_card = request.in_card.as_deref().ok_or(LinksError::NoCardChosen)?;
