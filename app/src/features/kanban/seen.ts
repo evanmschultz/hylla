@@ -14,7 +14,11 @@
 
 import type { KanbanBoard, KanbanCard, KanbanFreeCard } from "@/lib/hylla";
 import { onPairingEnd } from "@/lib/remote/linkStatus";
-import { addsDeveloper, DEVELOPER_AUTHOR } from "@/modules/notices/text";
+import {
+  addsDeveloper,
+  DEVELOPER_AUTHOR,
+  keepRecentGone,
+} from "@/modules/notices/text";
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
 
@@ -122,12 +126,14 @@ export function markSeen(ids: readonly string[]): void {
 }
 
 /**
- * Forgets every seen id that can no longer wear a bubble, so the store holds
- * only what is still on the board and never grows with its history.
+ * Forgets the oldest seen ids that can no longer wear a bubble, beyond
+ * `GONE_KEPT`, so the store never grows with the board's history. An
+ * archived card is absent from `open` as a deleted one is; its ids stay, so a
+ * restore shows nothing seen before as new.
  */
 export function forgetClosed(open: ReadonlySet<string>): void {
   const was = seenQuestions();
-  const kept = [...was].filter((id) => open.has(id));
+  const kept = keepRecentGone(was, open);
   if (kept.length === was.size) return;
   save(new Set(kept));
 }
