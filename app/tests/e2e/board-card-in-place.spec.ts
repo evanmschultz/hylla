@@ -350,11 +350,13 @@ test.describe("a card in the board's own area (live devserver)", () => {
     await expect(opener).toHaveAccessibleName(
       `Open ${title}, 1 open question, new`,
     );
-    const bubble = opener.locator("[data-unseen]");
+    // The bubble sits on the card's tile, the box its border draws.
+    const tile = opener.locator("xpath=ancestor::*[@data-board-card-tile][1]");
+    const bubble = tile.locator("[data-unseen]");
     await expect(bubble).toBeVisible();
     // On the card's upper-right corner, and not cut off by the column.
     const b = await bubble.boundingBox();
-    const o = await opener.boundingBox();
+    const o = await tile.boundingBox();
     if (b === null || o === null) throw new Error("not laid out");
     expect(Math.abs(b.x + b.width / 2 - (o.x + o.width))).toBeLessThanOrEqual(
       3,

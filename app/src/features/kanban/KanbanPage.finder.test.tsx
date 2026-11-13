@@ -400,12 +400,15 @@ describe("the search box asks the one board search (DL-531)", () => {
     const d = screen.getByRole("button", {
       name: "Open Card d, found in a comment, 1 open question, new",
     });
-    expect(d.querySelector("[data-match-mark='comment']")?.textContent).toBe(
-      "In a comment",
-    );
+    // The mark sits on the card's tile, beside its details arrow.
+    const tile = (button: HTMLElement) =>
+      button.closest("[data-board-card-tile]") as HTMLElement;
+    expect(
+      tile(d).querySelector("[data-match-mark='comment']")?.textContent,
+    ).toBe("In a comment");
     // The card its own title shows wears no mark.
     const a = screen.getByRole("button", { name: /^Open Heron count/ });
-    expect(a.querySelector("[data-match-mark]")).toBeNull();
+    expect(tile(a).querySelector("[data-match-mark]")).toBeNull();
     expect(a.getAttribute("aria-label")).not.toContain("found");
   }, 60_000);
 

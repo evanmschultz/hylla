@@ -108,7 +108,6 @@ import { BOARD_DOWN, FEED_DOWN, LoadError } from "./LoadError";
 import { UnsentMarkup } from "./markup/PhoneMarkupViews";
 import { NewCardPanel } from "./NewCard";
 import { sentTo } from "./recipients";
-import { SubCardsSwitch } from "./SubCardsSwitch";
 import {
   countCommentsOnce,
   forgetClosed,
@@ -937,35 +936,25 @@ export default function KanbanPage({
         }}
       >
         <HugeiconsIcon icon={Add01Icon} aria-hidden="true" />
-        New card
+        {/* The header is one line on every width: on the narrowest board
+            the button keeps its name and shows only its icon. */}
+        <span className="sr-only @min-[20rem]:not-sr-only">New card</span>
       </Button>
     ) : null;
+  // Which columns are hidden is said in the Columns list itself, so the
+  // button carries no count that would widen the header past one line.
   const columnsButton =
     board !== null && !away ? (
       <Button
         variant="ghost"
         size={isPhoneBuild() ? "touch" : "sm"}
         data-testid="kanban-columns-open"
-        // In a narrow panel the words wrap inside the button, never run past
-        // the panel's edge where "hidden" would be cut off.
-        className={`h-auto max-w-full shrink whitespace-normal py-1 text-start ${
-          isPhoneBuild() ? "min-h-(--touch-target)" : "min-h-8"
-        }`}
-        aria-label={
-          hiddenColumns.length > 0
-            ? `Columns, ${hiddenColumns.length} hidden`
-            : "Columns"
-        }
+        aria-label="Columns"
         ref={columnsButtonRef}
         onClick={(e) => openColumns(e.currentTarget)}
       >
         <HugeiconsIcon icon={LayoutTwoColumnIcon} aria-hidden="true" />
-        Columns
-        {hiddenColumns.length > 0 && (
-          <span aria-hidden className="whitespace-nowrap text-muted-foreground">
-            · {hiddenColumns.length} hidden
-          </span>
-        )}
+        <span className="sr-only @min-[24rem]:not-sr-only">Columns</span>
       </Button>
     ) : null;
   return (
@@ -1010,9 +999,12 @@ export default function KanbanPage({
             data-sticky={headerSticks ? "" : undefined}
             className={`${headerSticks ? "sticky top-0 z-10" : ""} -mx-4 -mt-4 border-b bg-background px-4 py-2 @min-[48rem]:-mx-6 @min-[48rem]:-mt-6 @min-[48rem]:px-6`}
           >
-            {/* Wraps rather than squeezes: in a narrow place the view's actions
-            drop below, and the board's name is never squeezed away. */}
-            <div className="flex min-h-11 flex-wrap items-start gap-x-2 gap-y-1">
+            {/* One line on every width (developer, card "Board UI Fixes"):
+            the buttons keep their size and the board's name gives way. */}
+            <div
+              data-board-header-row=""
+              className="flex min-h-11 min-w-0 flex-nowrap items-center gap-x-2"
+            >
               {creating ? (
                 <BackArrow
                   data-testid="kanban-card-back"
@@ -1059,20 +1051,18 @@ export default function KanbanPage({
                   />
                 </div>
               ) : (
-                <div className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                <div className="flex min-h-11 min-w-0 flex-nowrap items-center gap-x-2">
                   {/* The panel's title, the size of every panel's (DL-598 item 2). */}
-                  <h1 data-panel-title="" className="text-panel tracking-tight">
+                  <h1
+                    data-panel-title=""
+                    className="min-w-0 truncate text-panel tracking-tight"
+                  >
                     {VIEW_NAME.kanban}
                   </h1>
                   {newCard}
                 </div>
               )}
-              {/* Wraps inside itself where even its own line is too narrow, as
-              a board in a narrow main area is: no button runs past the
-              view's edge, under whatever stands beside it. Columns sits with
-              the search, so a narrow board's header takes two lines, not
-              three. */}
-              <div className="ml-auto flex min-h-11 min-w-0 flex-wrap items-center justify-end gap-1">
+              <div className="ml-auto flex min-h-11 shrink-0 flex-nowrap items-center justify-end gap-1">
                 {searching ? null : columnsButton}
                 {canSearch && !searching ? (
                   <Button
@@ -1089,25 +1079,6 @@ export default function KanbanPage({
                 ) : null}
                 {actions}
               </div>
-              {/* A view choice, under Columns at the row's end: on a line of
-                its own, cut to one line, so it never splits the header's
-                buttons over more lines (DL-701). */}
-              {!searching && board !== null && !away && (
-                <div className="flex w-full min-w-0 justify-end">
-                  <SubCardsSwitch
-                    client={seam}
-                    separate={board.sub_cards_separate === true}
-                    writesOff={writesOff}
-                    onChanged={async () => {
-                      if (!(await refresh())) {
-                        throw new Error(
-                          "View saved, but the board could not refresh. Try again.",
-                        );
-                      }
-                    }}
-                  />
-                </div>
-              )}
             </div>
           </header>
         )}

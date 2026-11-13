@@ -296,7 +296,11 @@ test.describe("board sort and filter (live devserver)", () => {
     // best reason, a question or that question's answer.
     for (const id of expected) {
       const card = page.locator(`[data-column] [data-board-card-id="${id}"]`);
-      await expect(card.locator("[data-match-mark]")).toHaveText(
+      // The mark sits on the card's tile, beside its details arrow.
+      const tile = page.locator(
+        `[data-column] [data-board-card-tile]:has([data-board-card-id="${id}"])`,
+      );
+      await expect(tile.locator("[data-match-mark]")).toHaveText(
         /^In an? (question|answer)$/,
       );
       await expect(card).toHaveAttribute(

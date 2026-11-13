@@ -15,7 +15,7 @@ import type {
   KanbanCard,
   KanbanFreeCard,
 } from "@/lib/hylla/types";
-import { attachmentCount, isBoardCard } from "./board";
+import { attachmentCount, isBoardCard, onBoardFace } from "./board";
 import { cardUnreceived } from "./recipients";
 
 export const BOARD_SORTS = [
@@ -332,7 +332,10 @@ export interface BoardView {
   board: KanbanBoard;
   /** Cards that match. */
   shown: number;
-  /** Cards there are to see: every board card, and the shown run's steps. */
+  /**
+   * Cards there are to see: every board card under no other, and the shown
+   * run's steps.
+   */
   total: number;
   /** Each shown card the board search added, by id, with where it matched. */
   marks: ReadonlyMap<string, MatchMark>;
@@ -356,7 +359,10 @@ export function viewBoard(
   const passes = (c: AnyCard) => cardMatches(c, filter, answer, asked);
   const steps = board.cards.filter((c) => c.run_id === runId);
   const cards = steps.filter(passes).sort(order);
-  const free_cards = board.free_cards.filter(passes).sort(order);
+  // A sub-card is never on the board's face ({@link onBoardFace}), so it is
+  // neither shown nor counted among the cards there are to see.
+  const faced = board.free_cards.filter(onBoardFace);
+  const free_cards = faced.filter(passes).sort(order);
   const marks = new Map<string, MatchMark>();
   if (answer !== null && !asksNothing(asked)) {
     for (const c of [...cards, ...free_cards]) {
@@ -367,7 +373,7 @@ export function viewBoard(
   return {
     board: { ...board, cards, free_cards },
     shown: cards.length + free_cards.length,
-    total: steps.length + board.free_cards.length,
+    total: steps.length + faced.length,
     marks,
   };
 }

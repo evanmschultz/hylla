@@ -471,7 +471,7 @@ describe("board attachments", () => {
     }
   });
 
-  it("badges a board card with how many linked files it holds", () => {
+  it("says in a board card's details how many linked files it holds", () => {
     render(
       <KanbanBoardView
         board={{
@@ -483,10 +483,15 @@ describe("board attachments", () => {
         runId={null}
       />,
     );
-    const button = screen.getByRole("button", {
-      name: "Open Screenshots, 5 linked files",
-    });
-    const badge = within(button).getByTestId("kanban-card-files");
+    expect(
+      screen.getByRole("button", { name: "Open Screenshots, 5 linked files" }),
+    ).toBeTruthy();
+    // Not on the card's face: in its details, closed until asked for.
+    expect(screen.queryByTestId("kanban-card-files")).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Show details of Screenshots" }),
+    );
+    const badge = screen.getByTestId("kanban-card-files");
     expect(badge.textContent).toBe("5 linked files");
     expect(
       badge.querySelector('[data-testid="attachment-link-icon"]'),

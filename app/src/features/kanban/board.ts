@@ -134,83 +134,28 @@ export function layoutBoard(
   };
 }
 
-/** How the board nests sub-cards in their parents ({@link nestBoard}). */
-export interface Nesting {
-  /** Cards drawn inside a parent's tile, so not as tiles of their own. */
-  nested: ReadonlySet<string>;
-  /** Each card's sub-cards drawn inside its tile, in board order. */
-  inside: ReadonlyMap<string, readonly KanbanFreeCard[]>;
-  /** Each card's sub-cards anywhere on the board, for its count by column. */
-  children: ReadonlyMap<string, readonly KanbanFreeCard[]>;
-  /** Each sub-card's parent, where the board holds it (Archived included). */
-  parents: ReadonlyMap<string, KanbanFreeCard>;
+/**
+ * Whether a card stands on the board's columns. A sub-card never does, at any
+ * width and under any filter or search: it shows only in its parent's opened
+ * card, and each level only in the opened card above it (developer, card
+ * "Board UI Fixes", 2026-11-12). The stored `sub_cards_separate` stays
+ * readable and is not read here.
+ */
+export function onBoardFace(card: KanbanFreeCard): boolean {
+  return card.parent === undefined;
 }
 
 /**
- * Which cards sit inside their parent (DL-665 item 1). `drawn` holds the
- * cards the view may draw at all (they pass its filters, in a column not
- * hidden); `columns` the columns it draws. A sub-card goes inside its
- * parent's tile while the parent is itself drawn, as a tile or inside one;
- * one whose parent is archived, hidden or filtered out stands in its own
- * column, with a chip naming its parent. With `separate`, every card also
- * stands on its own without losing its parent's row. A stored loop still
- * draws every card once. `board` is the whole board, which names parents and
- * counts sub-cards; `order` the cards the view shows, in its order.
+ * How many sub-cards sit directly under each card on the board, by the
+ * card's id: the live board's cards, never the Archived lane's.
  */
-export function nestBoard(
-  board: KanbanBoard,
-  order: readonly KanbanFreeCard[],
-  drawn: ReadonlySet<string>,
-  columns: ReadonlySet<string>,
-  separate: boolean,
-): Nesting {
-  const all = [...board.free_cards, ...(board.archived_cards ?? [])];
-  const byId = new Map(all.map((c) => [c.id, c]));
-  const children = new Map<string, KanbanFreeCard[]>();
-  const parents = new Map<string, KanbanFreeCard>();
-  for (const card of all) {
-    if (card.parent === undefined) continue;
-    const parent = byId.get(card.parent);
-    if (parent === undefined) continue;
-    parents.set(card.id, parent);
-    if (card.archived === true) continue;
-    const list = children.get(parent.id) ?? [];
-    list.push(card);
-    children.set(parent.id, list);
+export function subCardCounts(board: KanbanBoard): ReadonlyMap<string, number> {
+  const counts = new Map<string, number>();
+  for (const card of board.free_cards) {
+    if (card.parent === undefined || card.archived === true) continue;
+    counts.set(card.parent, (counts.get(card.parent) ?? 0) + 1);
   }
-  const nested = new Set<string>();
-  const inside = new Map<string, KanbanFreeCard[]>();
-  // Where each card lands: inside its parent, as a tile, or nowhere. A card
-  // met again while its own place is still being found is in a loop, and
-  // lands nowhere for the one asking, so the loop opens at that card.
-  const placed = new Map<string, "inside" | "tile" | "none">();
-  const finding = new Set<string>();
-  const place = (id: string): "inside" | "tile" | "none" => {
-    const known = placed.get(id);
-    if (known !== undefined) return known;
-    if (finding.has(id)) return "none";
-    const card = byId.get(id);
-    if (card === undefined || !drawn.has(id)) return "none";
-    finding.add(id);
-    const up = card.parent;
-    const where =
-      up !== undefined && drawn.has(up) && place(up) !== "none"
-        ? "inside"
-        : columns.has(card.column)
-          ? "tile"
-          : "none";
-    finding.delete(id);
-    placed.set(id, where);
-    return where;
-  };
-  for (const card of order) {
-    if (place(card.id) !== "inside" || card.parent === undefined) continue;
-    if (!separate) nested.add(card.id);
-    const list = inside.get(card.parent) ?? [];
-    list.push(card);
-    inside.set(card.parent, list);
-  }
-  return { nested, inside, children, parents };
+  return counts;
 }
 
 /**
