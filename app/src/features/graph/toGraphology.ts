@@ -50,7 +50,7 @@ export type GraphEdgeAttributes = {
  */
 export type GraphMetaAttributes = {
   /** Edges dropped because an endpoint was kind-filtered out of `view.nodes`
-   * (observable, never silent — SPEC §1.1.22). */
+   * (observable, never silent). */
   droppedEdges: number;
 };
 
@@ -87,7 +87,7 @@ function putNode(graph: HyllaGraph, gn: GraphView["nodes"][number]): void {
 
 /** Add ONE wire edge, or report a drop. An endpoint may have been kind-filtered
  * out of `view.nodes`; adding an edge to a missing node throws in graphology, so
- * guard + COUNT (never silent, SPEC §1.1.22). Returns 1 if dropped, else 0. */
+ * guard + COUNT (never silent). Returns 1 if dropped, else 0. */
 function putEdge(graph: HyllaGraph, edge: GraphView["edges"][number]): 0 | 1 {
   if (!graph.hasNode(edge.from) || !graph.hasNode(edge.to)) return 1;
   graph.addDirectedEdge(edge.from, edge.to, {
@@ -106,7 +106,7 @@ function putEdge(graph: HyllaGraph, edge: GraphView["edges"][number]): 0 | 1 {
  * (a `contains` AND a `depends_on`) are both real relationships — collapsing
  * them would lie. Edges whose endpoint node was excluded by the decl-level KIND
  * filter reference a node not in `view.nodes`; those are dropped and COUNTED into
- * the `droppedEdges` graph attribute — never silently swallowed (SPEC §1.1.22).
+ * the `droppedEdges` graph attribute — never silently swallowed.
  */
 export function toGraphology(view: GraphView): HyllaGraph {
   const graph = emptyGraph();

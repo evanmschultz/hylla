@@ -1,5 +1,5 @@
 /**
- * Search-first (SPEC §1.1.23) query engine for the graph window: a debounced,
+ * Search-first query engine for the graph window: a debounced,
  * cancel-on-retype driver over {@link HyllaClient.search} plus its cursor-paged
  * load-more. WHY a framework-free {@link SearchRunner} core wrapped by the
  * {@link useSearch} hook: the debounce + in-flight-cancel + page-append logic is
@@ -7,7 +7,7 @@
  * no testing-library — mirrors `useFold`'s extracted `collectDescendants`), so it
  * lives in a plain class the hook merely bridges to React state.
  *
- * NO SILENT CAPS (SPEC §1.1.22): a truncated {@link Page} surfaces its
+ * NO SILENT CAPS: a truncated {@link Page} surfaces its
  * `next_cursor` as a walkable load-more, never a silently dropped tail — the
  * runner threads `after` through {@link SearchQuery} exactly as the adapter
  * returned it.
@@ -64,7 +64,7 @@ export interface SearchState {
   hits: SearchHit[];
   /** Adapter continuation for the next page, or `null` when the page is drained. */
   nextCursor: Cursor | null;
-  /** The adapter's explicit "this page was cut" flag (SPEC §1.1.22). */
+  /** The adapter's explicit "this page was cut" flag, never a silent cap. */
   truncated: boolean;
   /** Plain-language failure the pane shows when `status === "error"`, else `null`. */
   error: SearchFailure | null;
@@ -249,7 +249,7 @@ export class SearchRunner {
    * clickable against the OLD query's cursor (paging one query into another). The
    * error path wipes them too so a failed search can never leave a stale count +
    * live load-more (which would then page the FAILED params against the prior
-   * cursor). Honest-count invariant (SPEC §1.1.22): counts/load-more only ever
+   * cursor). Honest-count invariant: counts/load-more only ever
    * describe the page currently on screen.
    */
   private async execute(
