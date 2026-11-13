@@ -288,18 +288,18 @@ describe.skipIf(!declared)("board control on the real desktop app", () => {
     await shot("board-control-2-key");
   }, 60_000);
 
-  /** The lines card `k`'s thread holds for a move within its column. */
+  /** The lines card `k`'s history holds for a move within its column. */
   async function movedLines(k: string): Promise<string[]> {
     const read = await wd.invoke("hylla_kanban_board");
     if (!("ok" in read)) throw new Error(JSON.stringify(read));
     type Card = {
       id: string;
-      comments: { body: string; change?: { action: string } | null }[];
+      history?: { body: string; change?: { action: string } | null }[];
     };
     const card = (read.ok as { free_cards: Card[] }).free_cards.find(
       (c) => c.id === ids[k],
     );
-    return (card?.comments ?? [])
+    return (card?.history ?? [])
       .filter((c) => c.change?.action === "reordered")
       .map((c) => c.body);
   }
