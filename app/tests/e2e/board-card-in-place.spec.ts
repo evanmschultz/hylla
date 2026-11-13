@@ -87,6 +87,24 @@ async function place(page: Page, cardId: string) {
 }
 
 /**
+ * A click listener on the window, put there before the app's own scripts run.
+ * The board opens a pressed card from a click listener on the window too, and
+ * listeners on one target run in the order they were added: one added after
+ * the board mounted would read the board already hidden behind the card.
+ */
+async function listenAheadOfTheApp(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    window.addEventListener(
+      "click",
+      (e) => {
+        (window as unknown as { __press?: (e: Event) => void }).__press?.(e);
+      },
+      true,
+    );
+  });
+}
+
+/**
  * Where the card sits the moment it is pressed open, read in the press itself,
  * before the app answers it. Other specs add and answer cards on the same
  * board, and a read landing between an earlier look and the press moves the
@@ -94,15 +112,18 @@ async function place(page: Page, cardId: string) {
  */
 async function armOpen(page: Page, cardId: string): Promise<void> {
   await page.evaluate((id) => {
-    const w = window as unknown as { __open?: unknown };
+    const w = window as unknown as {
+      __open?: unknown;
+      __press?: (e: Event) => void;
+    };
     w.__open = undefined;
-    const take = (e: Event) => {
+    w.__press = (e: Event) => {
       if (!(e.target instanceof Element)) return;
       const button = e.target.closest<HTMLElement>(
         `[data-board-card-id="${id}"]`,
       );
       if (button === null) return;
-      window.removeEventListener("click", take, true);
+      w.__press = undefined;
       const strip = document.querySelector<HTMLElement>(
         '[data-testid="kanban-board"] [data-column-strip]',
       );
@@ -116,8 +137,6 @@ async function armOpen(page: Page, cardId: string): Promise<void> {
         y: Math.round(r.y),
       };
     };
-    // Ahead of the app's own handler, which listens below the window.
-    window.addEventListener("click", take, true);
   }, cardId);
 }
 
@@ -220,6 +239,7 @@ test.describe("a card in the board's own area (live devserver)", () => {
       ask: false,
     });
     const oldest = ids[0];
+    await listenAheadOfTheApp(page);
     await page.goto(KANBAN_URL);
     const opener = page.locator(`[data-board-card-id="${oldest}"]`);
     await expect(opener).toBeAttached({ timeout: 30_000 });

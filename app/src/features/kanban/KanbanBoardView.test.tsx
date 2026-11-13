@@ -874,6 +874,34 @@ describe("moving a card", () => {
       expect(onOpenCard).not.toHaveBeenCalled();
     });
 
+    // The press's click opens the card from a listener on the window, so a
+    // window listener added after the board mounted sees the card already
+    // open; one added before sees the board as the press left it. The
+    // in-place spec reads the board at the press, so it listens from before.
+    it("a window click listener added before the board sees the press first", () => {
+      const opened = vi.fn();
+      const seen: { early?: number; late?: number } = {};
+      const early = () => {
+        seen.early = opened.mock.calls.length;
+      };
+      const late = () => {
+        seen.late = opened.mock.calls.length;
+      };
+      window.addEventListener("click", early, true);
+      try {
+        const { card } = setUp(opened);
+        window.addEventListener("click", late, true);
+        fireEvent.pointerDown(card, { ...mouse, ...at });
+        fireEvent.pointerUp(card, { ...mouse, ...at });
+        fireEvent.click(card, pointerClick);
+        expect(opened).toHaveBeenCalledTimes(1);
+        expect(seen).toEqual({ early: 0, late: 1 });
+      } finally {
+        window.removeEventListener("click", early, true);
+        window.removeEventListener("click", late, true);
+      }
+    });
+
     it("a finger's tap opens the card it began on", () => {
       const { card, list, onOpenCard } = setUp();
       const touch = { pointerId: 2, pointerType: "touch", button: 0 };
