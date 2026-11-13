@@ -25,6 +25,7 @@ import { drawnCell, glyphSize, resyncScrollArea } from "./cellSize";
 import { keysSheetOpen } from "./keysSlot";
 import { clampZoom, REFIT_MIN, trackPinch } from "./pinchGesture";
 import { getLiveSlotForLeaf } from "./rendererPool";
+import { touchSelectionFor } from "./touchSelection";
 import { reportRemoteScreen } from "./useTerminalSession";
 
 /** Height of one row as drawn, in CSS px; 0 until the renderer has measured. */
@@ -414,6 +415,8 @@ export function useMirrorFit(
           // A program taking or leaving the whole screen changes which rows
           // the desktop is told this screen has.
           term.buffer.onBufferChange(schedule),
+          // Let go of a selection's handle, the view follows again.
+          touchSelectionFor(term).onDragChange(schedule),
         ];
       }
       const ratio = fontRatio(term);
@@ -506,7 +509,10 @@ export function useMirrorFit(
       }
       const touched = readerMoved;
       readerMoved = false;
-      if (following) {
+      // A finger on a selection's handle is choosing cells: the view stays
+      // under it until it lifts.
+      const held = touchSelectionFor(term).handleDragging;
+      if (following && !held) {
         view.scrollTop = top;
         pinnedAt = view.scrollTop;
         readAt = view.scrollTop - slide;

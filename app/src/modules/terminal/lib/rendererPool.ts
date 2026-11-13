@@ -24,6 +24,8 @@ import {
 } from "./terminalClipboard";
 import { loadTerminalFace, terminalStack } from "./terminalFace";
 import { copyOnPhoneKey, TextLayerAddon } from "./textLayer";
+import { endTouchSelectionOnEscape } from "./touchSelection";
+import { APP_DRAWS_TOUCH_SELECTION } from "./touchSelectionSwitch";
 
 export const POOL_MAX_SIZE = 5;
 const FIT_DEBOUNCE_MS = 8;
@@ -316,8 +318,11 @@ function createSlot(): Slot {
   // first drag back after it moved by the rows the grid gained or lost too.
   term.onResize(() => resyncScrollArea(term));
   installDomCharMeasure(term);
-  // Disposed with the terminal, as every addon is.
-  if (isPhoneBuild()) term.loadAddon(new TextLayerAddon());
+  // Disposed with the terminal, as every addon is. Only the old way of
+  // selecting by touch needs it (`touchSelectionSwitch.ts`).
+  if (isPhoneBuild() && !APP_DRAWS_TOUCH_SELECTION) {
+    term.loadAddon(new TextLayerAddon());
+  }
 
   const slot: Slot = {
     id: slots.length,
@@ -373,6 +378,7 @@ function createSlot(): Slot {
     const bridge = adapter?.resolveLeaf(leafId);
     if (!bridge) return true;
     // The phone build only: a desktop keyboard keeps xterm's own handling.
+    if (isPhoneBuild() && endTouchSelectionOnEscape(term, event)) return false;
     if (isPhoneBuild() && takePhoneKey(term, event)) return false;
     const rewrite = terminalShellRewrite(event, {
       isMac: IS_MAC,

@@ -63,6 +63,20 @@
       "name": "Weight of meaning in mixed search",
       "tab": "board",
       "value": "plain"
+    },
+    "boardSearchDeadline": {
+      "key": "board.search",
+      "field": "value.search_deadline_ms",
+      "name": "Longest time a search may take",
+      "tab": "board",
+      "value": "millis"
+    },
+    "boardSearchEmbedComments": {
+      "key": "board.search",
+      "field": "value.embed_comments",
+      "name": "Embed comments for meaning search",
+      "tab": "board",
+      "value": "off_unless_stored"
     }
   },
   "tabs": {

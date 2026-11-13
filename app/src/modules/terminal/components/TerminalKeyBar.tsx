@@ -69,6 +69,13 @@ import {
   selectionIn,
   wordCellsAt,
 } from "../lib/textLayer";
+import {
+  LONG_PRESS_MS,
+  TOUCH_SLOP_PX,
+  touchSelectionFor,
+  trackTerminalPress,
+} from "../lib/touchSelection";
+import { APP_DRAWS_TOUCH_SELECTION } from "../lib/touchSelectionSwitch";
 import { useTap } from "../lib/useTap";
 import {
   desktopPtyForLeaf,
@@ -77,10 +84,7 @@ import {
 } from "../lib/useTerminalSession";
 import { NerdFontNotice } from "./NerdFontNotice";
 import { modifierNames, TerminalKeySheet } from "./TerminalKeySheet";
-
-const LONG_PRESS_MS = 500;
-/** A finger drifting further than this is a scroll, not a long-press. */
-const TOUCH_SLOP_PX = 10;
+import { TerminalTouchSelection } from "./TerminalTouchSelection";
 
 /** Ctrl+L: every shell and TUI repaints on it. */
 const REDRAW = "\x0c";
@@ -614,10 +618,12 @@ export function TerminalKeyBar({ leafId, cwd = null }: Props) {
 /**
  * xterm 6.0.0 owns no touch gesture, so the phone gets them here: pinch
  * magnifies the pixels for as long as the fingers are down. A long-press on
- * words is the system's: it selects them, with handles and its Copy menu, in
- * the text laid over the grid (`textLayer.ts`). A long-press where there are
- * none opens Paste, as a text field's empty space does; the grid is no text
- * field, so the system offers no Paste of its own.
+ * a word selects it: in the terminal's own selection, with the app's handles
+ * and Copy bar (`touchSelection.ts`), or, with the switch in
+ * `touchSelectionSwitch.ts` off, in the text laid over the grid for iOS to
+ * select (`textLayer.ts`). A long-press where there are none opens Paste, as
+ * a text field's empty space does; the grid is no text field, so the system
+ * offers no Paste of its own.
  *
  * The magnifier is deliberately not a font change: the font is what the grid
  * is measured from, so writing it would refit, resize the pty, and reflow the
@@ -654,6 +660,30 @@ function useTerminalGestures(
       ignore: (t) =>
         t instanceof Element && t.closest("[data-mirror-scroll]") !== null,
     });
+    const resetPinch = () => {
+      unpinch();
+      // Unbinding mid-pinch reports no release, and a left-behind scale or
+      // clip would outlive the gesture on a surface that is still on screen.
+      el.style.transform = "";
+      el.style.transformOrigin = "";
+      if (clip) clip.style.overflow = "";
+    };
+    if (APP_DRAWS_TOUCH_SELECTION) {
+      const term = () => getSlotForLeaf(leafId)?.term;
+      const unpress = trackTerminalPress(el, {
+        term,
+        onPress: () => setAt(null),
+        onEmptyHold: (p) => setAt(p),
+        wordAt: wordCellsAt,
+      });
+      return () => {
+        unpress();
+        resetPinch();
+        // A selection in a terminal no longer shown ends with it.
+        const t = term();
+        if (t) touchSelectionFor(t).clear();
+      };
+    }
     let press: {
       x: number;
       y: number;
@@ -745,12 +775,7 @@ function useTerminalGestures(
     return () => {
       cancelPress();
       dropLift();
-      unpinch();
-      // Unbinding mid-pinch reports no release, and a left-behind scale or
-      // clip would outlive the gesture on a surface that is still on screen.
-      el.style.transform = "";
-      el.style.transformOrigin = "";
-      if (clip) clip.style.overflow = "";
+      resetPinch();
       el.removeEventListener("touchstart", onStart, opts);
       el.removeEventListener("touchmove", onMove, opts);
       el.removeEventListener("touchend", onEnd, opts);
@@ -859,6 +884,7 @@ function PhoneTerminalControls({
     <>
       <NerdFontNotice />
       <TerminalKeyBar leafId={leafId} cwd={cwd} />
+      {APP_DRAWS_TOUCH_SELECTION ? <TerminalTouchSelection /> : null}
       {at ? (
         <TerminalEditMenu leafId={leafId} at={at} dismiss={dismiss} />
       ) : null}

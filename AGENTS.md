@@ -1,0 +1,78 @@
+# Hylla: rules for agents
+
+Hylla is a local-first knowledge-graph app: a Rust workspace, a Tauri and React desktop app, and
+an iPhone and iPad app. Its kanban board is served over MCP. These are contributor rules, not a
+product feature. This file holds what must be in view at every start. The shared constitution,
+loaded at the end, holds each rule in full.
+
+## Standing order
+
+- Do not bump the version (v0.0.1) until release. Only the developer removes this line.
+
+## Where things live
+
+- The order of work is the board: the newest order card, the Running column, and Waiting on you.
+  No file holds it.
+- Lasting rules and procedures live in `constitutions/hylla.json`. `cargo xtask constitution
+  install` writes `.claude/constitution/shared.md`, the role files and the skills from it. Edit
+  the JSON, then run the install. Never edit a written file.
+- Memory is for temporary notes only. Write one rarely, name the card that will replace it, and
+  delete it when that card holds the content. Never keep a rule in memory.
+- Code location: use graphify, then read the current bytes.
+
+## Talking
+
+- All communication goes through the board. Chat is three to five words plus a card's title and
+  column, unless the developer asks in chat.
+- Write short sentences, one idea each, common words, active voice.
+- Notify the developer only to ask him something or to answer him. Address a session (`to`) only
+  for a state change it must act on. Progress goes on the card with `notify: false` and no `to`.
+  Never pass both `to` and `notify: false`.
+- Every mention of a card, comment or file in a card or comment is a link, never a bare key or
+  title: pass it in the item's `links` and write `[its title](./ref/<key>)` in the text. A person
+  types `[[` for the same thing. Links are what a reader clicks and what builds the board's graph.
+- A new card has no parent unless it is truly a part of one piece of work. The board shows
+  top-level cards only.
+- Search the board before you ask or create. Each question explains itself in full: what the
+  thing is, where it stands, what each answer does, and your recommendation. One decision per
+  ask; several asks go on one `Q:` card in one batch.
+
+## Board state
+
+- Every agreed step, finding or promise becomes a card with a named owner in the same turn.
+- Every card sits in its true column. Whoever changes a card's state moves it in the same turn.
+- Waiting on you holds only what waits on the developer. An answer he asked for stays there until
+  he says "heard".
+- Before a compaction, write the handoff card the handoff mod asks for. After one, read it, check
+  it against git and the board, then archive it.
+
+<!-- The ledger rules below move to orch's constitution once sessions are started by the launcher. -->
+- The ledger card (ledger-2026-10-24) lists every ask of the developer with its card, column and
+  owner. Use it:
+  - Before you start, ask or create anything, find the ask's row. If the work is there, use its
+    card. Do not make a second one.
+  - When he asks for something new, add its row in the same turn.
+  - When a card's column or owner changes, change its row in the same turn, and add one line to
+    the ledger's Log with the time from `date -u`.
+  - The first section of the ledger is the work that comes before any new work. Follow it.
+
+## Git and worktrees
+
+- Only an orchestrator session changes git. Every other agent uses read-only git.
+- A commit message is one lowercase conventional subject, about 72 characters, with no body and
+  no trailers.
+- Make and remove worktrees only with worktrunk, from the main checkout:
+  `wt switch --create <name> --no-cd --yes`, then `wt step copy-ignored --from main --to <name>`;
+  remove with `wt remove <name> --yes` after its pull request is merged. Never use
+  `git worktree add` or `git worktree remove`, `wt merge` or `wt step push`.
+- Land through a pull request: the local gate passes on the exact commit
+  (`cargo xtask ci-job changed --base origin/main`), then the hosted run of that commit ends
+  green, then merge.
+- Never rename a user-facing name without the developer's yes. No new external dependency without
+  his approval.
+- Never signal the stable Hylla app or its session daemon. Never go around a refused action.
+
+@.claude/constitution/shared.md
+
+<!-- This import leaves for orch's constitution once sessions are started by the launcher. -->
+@.hylla/MACHINE.md
