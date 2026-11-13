@@ -83,10 +83,11 @@ fn scalar(path: &Path, sql: &str) -> i64 {
 }
 
 /// The objects this table brings, by name.
-const RECEIPT_OBJECTS: [&str; 7] = [
+const RECEIPT_OBJECTS: [&str; 8] = [
     "work_receipts",
     "idx_work_receipts_recipient",
     "idx_work_receipts_seq",
+    "idx_work_receipts_recipient_seq",
     "work_receipts_first_wins",
     "work_receipts_removed_raise_floor",
     "work_change_floor",

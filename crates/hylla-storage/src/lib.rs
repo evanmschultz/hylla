@@ -39,7 +39,7 @@ pub use traits::{
     IngestCheckpointState, IngestDigest, IngestFinalize, IngestFinalizeOutcome, PromoteReport,
     PromoteWorking, ReconcileReport, RetainedSummaryInvalidation, RetireAnchor, RowWindowTimes,
     SnapshotTime, SnapshotVersion, Storage, VectorIndex, VeracityAnchor, VersionedRowKind,
-    WorkAddressedRoute, WorkCardFacts, WorkCardPlace, WorkCardSelection,
+    WorkAddressedRoute, WorkCardFacts, WorkCardPlace, WorkCardSelection, WorkChange, WorkChanges,
     WorkReceiptProjectionState, WorkReceiptRoute, WorkReceiptRow, WorkReceiptStage,
     WorkReceiptStamp, WorkReceiptStamped, WorkingAdvance, WorkingAdvanceReport, WorkingBandState,
     WorkingClose, WorkingEdgeClose, WorkingEdgeOpen, WorkingOpen, WorkingSetOp,
