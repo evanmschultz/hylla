@@ -1276,12 +1276,12 @@ impl HyllaServer {
     /// this crate dispatches through — the single point later build units
     /// extend by adding their own `+ Self::..._tool_router()` term here.
     ///
-    /// Factored into a named method (rather than inlined at each of
-    /// `call_tool`/`list_tools`/the `#[tool_handler]` attribute below) so
-    /// the three call sites that all need "the combined router" can never
-    /// drift out of sync with each other as sibling `tools::*` modules are
-    /// added.
+    /// The server reads it once, through [`Self::served_tool_router`], so
+    /// `call_tool`, `list_tools` and the `#[tool_handler]` attribute below
+    /// can never drift out of sync as sibling `tools::*` modules are added.
     fn combined_tool_router() -> rmcp::handler::server::router::tool::ToolRouter<Self> {
+        #[cfg(test)]
+        tests::ROUTER_BUILDS.with(|builds| builds.set(builds.get() + 1));
         let mut router = Self::search_tool_router()
             + Self::read_tool_router()
             + Self::analytics_tool_router()
@@ -1320,6 +1320,17 @@ impl HyllaServer {
         router
     }
 
+    /// The one combined router every `tools/list`, `tools/call` and tool
+    /// lookup reads. Its routes call static methods and hold no server state,
+    /// so one build serves every server in the process; building it inlines
+    /// every input schema, which costs more than the call it serves.
+    fn served_tool_router() -> &'static rmcp::handler::server::router::tool::ToolRouter<Self> {
+        static ROUTER: std::sync::LazyLock<
+            rmcp::handler::server::router::tool::ToolRouter<HyllaServer>,
+        > = std::sync::LazyLock::new(HyllaServer::combined_tool_router);
+        &ROUTER
+    }
+
     /// The live router's full tool set, filtered down to what this server's
     /// bound [`ScopeBinding`] allows — the actual logic `ServerHandler::
     /// list_tools` below wraps into a `ListToolsResult`. Factored out (sync,
@@ -1331,11 +1342,19 @@ impl HyllaServer {
     /// path that CAN be exercised directly, and is the part the tool-identity
     /// gate actually cares about (does a denied tool ever appear in the list).
     fn visible_router_tools(&self) -> Vec<rmcp::model::Tool> {
+        self.visible_tools_in(Self::served_tool_router())
+    }
+
+    /// `router`'s tools as this server offers them.
+    fn visible_tools_in(
+        &self,
+        router: &rmcp::handler::server::router::tool::ToolRouter<Self>,
+    ) -> Vec<rmcp::model::Tool> {
         let scope = self.scope();
         // A card-pinned serve refuses every board-state write, so it is never
         // offered one.
         let card_pinned = self.card_pin().is_some();
-        Self::combined_tool_router()
+        router
             .list_all()
             .into_iter()
             .filter(|tool| scope.allows_tool(tool.name.as_ref()))
@@ -1426,7 +1445,7 @@ impl HyllaServer {
         tcc: rmcp::handler::server::tool::ToolCallContext<'_, Self>,
     ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
         let name = tcc.name().to_string();
-        finished_answer(&name, Self::combined_tool_router().call(tcc).await?)
+        finished_answer(&name, Self::served_tool_router().call(tcc).await?)
     }
 
     /// This server's live run id, starting the run on first use. The run is
@@ -1553,7 +1572,7 @@ fn result_digest(bytes: &[u8]) -> Result<String, rmcp::ErrorData> {
 // `version` stays UNSET deliberately: omitting it makes the macro emit
 // `env!("CARGO_PKG_VERSION")` into THIS crate, tracking the workspace version,
 // where a literal would freeze at whatever was typed.
-#[rmcp::tool_handler(router = Self::combined_tool_router(), name = "hylla")]
+#[rmcp::tool_handler(router = Self::served_tool_router(), name = "hylla")]
 impl rmcp::ServerHandler for HyllaServer {
     /// The macro's `get_info` plus, only when a board channel is declared, the
     /// Claude Code channel capability and what its events mean. A client that
@@ -2086,6 +2105,46 @@ mod tests {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         Arc::new(storage)
+    }
+
+    thread_local! {
+        /// How many times this thread built the combined router.
+        pub(super) static ROUTER_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Every `tools/list` and `tools/call` reads one router built once per
+    /// process, and it lists what a fresh build lists, byte for byte. The
+    /// count is per thread, so a sibling test building its own router does not
+    /// move it; this thread may build none if another one built it first.
+    #[tokio::test]
+    async fn the_served_router_is_built_once_and_lists_what_a_fresh_build_lists() {
+        let mut binding = ScopeBinding::unrestricted();
+        binding.tools_deny = std::collections::HashSet::from([String::from("hylla_board_next")]);
+        let servers = [
+            HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await),
+            HyllaServer::new(binding, test_storage().await),
+        ];
+        let before = ROUTER_BUILDS.with(std::cell::Cell::get);
+        let served: Vec<String> = (0..3)
+            .flat_map(|_| servers.iter().map(HyllaServer::visible_router_tools))
+            .map(|tools| serde_json::to_string(&tools).expect("tools serialize"))
+            .collect();
+        let builds = ROUTER_BUILDS.with(std::cell::Cell::get) - before;
+        assert!(
+            builds <= 1,
+            "six tool lists built the router {builds} times"
+        );
+
+        let fresh = HyllaServer::combined_tool_router();
+        for (served, server) in served.iter().zip(servers.iter().cycle()) {
+            let built =
+                serde_json::to_string(&server.visible_tools_in(&fresh)).expect("tools serialize");
+            assert_eq!(served, &built, "the served list differs from a fresh build");
+        }
+        assert!(
+            !served[1].contains("\"hylla_board_next\""),
+            "the scoped server still lists its denied tool"
+        );
     }
 
     /// The serve offers only revisions that start with `initialize`: the newest such one is

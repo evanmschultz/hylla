@@ -325,6 +325,9 @@ export interface RunSummary {
   status: RunStatus;
   /** Latest `ts_ms` observed across the run's events (recency marker). */
   lastTsMs: number;
+  /** Position of the run's last event in the id-ordered log. It ranks two runs
+   * whose last events share a millisecond; -1 when the log has no row for it. */
+  lastSeq: number;
   /** `ts_ms` of the run's FIRST event (id-ordered log ⇒ run start). Surfaced in
    * the run selector so duplicate-workflow-named runs are disambiguable by
    * start time for keyboard + screen-reader users (a11y). */
@@ -371,7 +374,9 @@ function isUnseeded(name: WorkflowEventName): boolean {
 export function deriveRuns(events: Iterable<WorkflowEvent>): RunSummary[] {
   const byRun = new Map<string, RunSummary>();
   const closed = new Set<string>();
+  let seq = -1;
   for (const event of events) {
+    seq += 1;
     if (event.run_id === null) {
       continue;
     }
@@ -382,6 +387,7 @@ export function deriveRuns(events: Iterable<WorkflowEvent>): RunSummary[] {
         workflow: event.workflow,
         status: "running",
         lastTsMs: event.ts_ms,
+        lastSeq: seq,
         startedTsMs: event.ts_ms,
       };
       byRun.set(event.run_id, summary);
@@ -392,6 +398,7 @@ export function deriveRuns(events: Iterable<WorkflowEvent>): RunSummary[] {
     if (event.ts_ms > summary.lastTsMs) {
       summary.lastTsMs = event.ts_ms;
     }
+    summary.lastSeq = seq;
     const terminal = terminalStatus(event.name);
     if (terminal !== null) {
       summary.status = terminal;
@@ -401,4 +408,15 @@ export function deriveRuns(events: Iterable<WorkflowEvent>): RunSummary[] {
     }
   }
   return [...byRun.values()];
+}
+
+/**
+ * Sort comparator, newest run first: the later last event time wins, and on a
+ * same-millisecond tie the run whose last event comes later in the log wins.
+ */
+export function newestRunFirst(
+  a: Pick<RunSummary, "lastTsMs" | "lastSeq">,
+  b: Pick<RunSummary, "lastTsMs" | "lastSeq">,
+): number {
+  return b.lastTsMs - a.lastTsMs || b.lastSeq - a.lastSeq;
 }

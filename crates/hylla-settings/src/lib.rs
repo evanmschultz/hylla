@@ -132,7 +132,9 @@ pub use board_queue::{
     BOARD_QUEUE_KEY, BoardQueue, QueueState, QueueStateMeans, QueueTrigger, shipped_board_queue,
 };
 pub use board_recipients::{BOARD_RECIPIENTS_KEY, BoardRecipients, shipped_board_recipients};
-pub use board_search::{BOARD_SEARCH_KEY, BoardSearchSettings, shipped_board_search};
+pub use board_search::{
+    BOARD_SEARCH_KEY, BoardSearchChange, BoardSearchSettings, shipped_board_search,
+};
 pub use board_sessions::{BOARD_SESSIONS_KEY, BoardSessions, shipped_board_sessions};
 pub use board_settled::{BOARD_SETTLED_KEY, BoardSettled, shipped_board_settled};
 pub use board_sync::{BOARD_SYNC_KEY, BoardSync, shipped_board_sync};

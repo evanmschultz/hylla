@@ -57,6 +57,11 @@ export default async function expirySetup(): Promise<void> {
       { address: address.address, port: address.port },
       { address: "127.0.0.1", port },
     );
+    // The helper prints its own FAILED line for this warm-up; a reader of a
+    // passing log must see that the control asked for it.
+    console.info(
+      "[vite-warm-entry controls] expected failure follows: entry response held past the bound",
+    );
     const start = performance.now();
     await assert.rejects(
       warmViteEntry(`http://127.0.0.1:${address.port}`),

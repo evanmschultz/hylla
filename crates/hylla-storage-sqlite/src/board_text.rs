@@ -1,0 +1,266 @@
+//! The keyword index of a Compact board file: `board_text`, the plain text of
+//! each open row of card text and nothing else.
+//!
+//! It holds a card's key, title and body, a run step's key, and the text of
+//! each comment, question, answer and outcome, and the name of each file. It
+//! holds no author, recipient, id, JSON key, board-change line or file path,
+//! so a word found only there is never a hit, and a person's private names
+//! and columns never reach it. Text is read out of the stored JSON, so a word
+//! at the start of a line is a word of its own.
+//!
+//! Triggers on `nodes` keep it in the same write as the row, and drop a row
+//! when its version closes, so it holds open rows only. A read pinned at an
+//! earlier write is exact while nothing it could have seen has closed since;
+//! [`PinCheck`] proves that inside the read's own transaction, and refuses the
+//! read when it cannot.
+//!
+//! The index is keyed on `nodes.rowid`. A full `VACUUM` may renumber rowids,
+//! so a full `VACUUM` of a Compact file must drop and refill `board_text` in
+//! the same transaction. The open only creates and fills the index when it is
+//! missing; when it exists the open re-asserts the trigger texts alone, so a
+//! change to which rows qualify needs the table dropped, recreated and
+//! refilled in one transaction as well.
+
+use hylla_model::{Scope, SnapshotPredicate};
+use rusqlite::{Connection, TransactionBehavior};
+
+use crate::conn::ReadSteps;
+use crate::{SqliteError, scope_columns};
+
+/// The index's name. It does not begin `nodes_fts`, the Legacy index's
+/// prefix, so nothing that finds the Legacy objects by name finds it.
+pub(crate) const TABLE: &str = "board_text";
+
+/// The node kinds whose open rows are card text: a card, a comment, a
+/// question, an answer, an outcome and a file.
+pub const BOARD_TEXT_KINDS: [&str; 6] = [
+    "work.card",
+    "work.comment",
+    "work.question",
+    "work.answer",
+    "work.outcome",
+    "work.attachment",
+];
+
+/// Two indexed columns, as the Legacy index has (`name`, `content`), so bm25
+/// weighs a hit the same way. Contentless: the text lives in `nodes.content`
+/// and nothing reads it back from here. Full detail, as a query sends a
+/// whole-phrase operand. The tokenizer is the one the Legacy index gets by
+/// default, written out.
+const TABLE_SQL: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS board_text USING fts5(
+    key, text, content='', contentless_delete=1,
+    tokenize='unicode61 remove_diacritics 1')";
+
+/// `kind IN (...)` over [`BOARD_TEXT_KINDS`].
+fn kind_list() -> String {
+    BOARD_TEXT_KINDS
+        .iter()
+        .map(|kind| format!("'{kind}'"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Whether row `r` belongs in the index: open, of a card-text kind, valid
+/// JSON, and no board-change line. Bad JSON is guarded first, so a row of it
+/// stays writable and is left out.
+fn qualifies(r: &str) -> String {
+    format!(
+        "{r}.version_end IS NULL AND {r}.kind IN ({}) AND CASE WHEN json_valid({r}.content) THEN json_type({r}.content, '$.change') IS NULL ELSE 0 END",
+        kind_list()
+    )
+}
+
+/// The `key` column of row `r`: a card's key, so a board card's key and a run
+/// step's key are found. No other row's key is card text.
+fn key_of(r: &str) -> String {
+    format!("CASE WHEN {r}.kind = 'work.card' THEN {r}.name ELSE '' END")
+}
+
+/// The `text` column of row `r`, as the board search reads it: a run step's
+/// body is its column, which is no text of its; a file's is its name; every
+/// other row's is its title, a blank line, and its body.
+fn text_of(r: &str) -> String {
+    format!(
+        "CASE WHEN {r}.kind = 'work.card' AND json_extract({r}.content, '$.column') IS NULL THEN '' \
+         WHEN {r}.kind = 'work.attachment' THEN COALESCE(json_extract({r}.content, '$.body'), '') \
+         ELSE COALESCE(json_extract({r}.content, '$.title') || char(10) || char(10), '') || COALESCE(json_extract({r}.content, '$.body'), '') END"
+    )
+}
+
+/// The three triggers as `(name, definition)`, each definition the exact text
+/// `sqlite_master` stores, so an up-to-date file compares equal and the open
+/// writes nothing. The update trigger fires only on the columns it reads; a
+/// close, a reopen and an in-place rewrite all pass through it.
+fn triggers() -> [(&'static str, String); 3] {
+    let (new, old) = (qualifies("NEW"), qualifies("OLD"));
+    [
+        (
+            "board_text_ai",
+            format!(
+                "CREATE TRIGGER board_text_ai AFTER INSERT ON nodes WHEN {new} BEGIN
+    INSERT INTO board_text(rowid, key, text) VALUES (NEW.rowid, {}, {});
+END",
+                key_of("NEW"),
+                text_of("NEW")
+            ),
+        ),
+        (
+            "board_text_ad",
+            format!(
+                "CREATE TRIGGER board_text_ad AFTER DELETE ON nodes WHEN {old} BEGIN
+    DELETE FROM board_text WHERE rowid = OLD.rowid;
+END"
+            ),
+        ),
+        (
+            "board_text_au",
+            format!(
+                "CREATE TRIGGER board_text_au AFTER UPDATE OF kind, name, content, version_end ON nodes WHEN ({old}) OR ({new}) BEGIN
+    DELETE FROM board_text WHERE rowid = OLD.rowid AND ({old});
+    INSERT INTO board_text(rowid, key, text) SELECT NEW.rowid, {}, {} WHERE {new};
+END",
+                key_of("NEW"),
+                text_of("NEW")
+            ),
+        ),
+    ]
+}
+
+/// Indexes every row of `nodes` that qualifies, for a file that has rows
+/// before the index exists.
+fn fill_sql() -> String {
+    format!(
+        "INSERT INTO board_text(rowid, key, text) SELECT rowid, {}, {} FROM nodes WHERE {}",
+        key_of("nodes"),
+        text_of("nodes"),
+        qualifies("nodes")
+    )
+}
+
+fn table_present(conn: &Connection) -> Result<bool, SqliteError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'board_text')",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+fn triggers_current(conn: &Connection) -> Result<bool, SqliteError> {
+    for (name, wanted) in triggers() {
+        if crate::schema::trigger_sql(conn, name)?.as_deref() != Some(wanted.as_str()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Makes the index on a Compact file. A file that has it with every trigger
+/// as written takes no lock and no write. Otherwise one immediate transaction
+/// creates what is missing and fills the index only when it made the table,
+/// so two handles opening one fresh file fill it once.
+pub(crate) fn ensure_board_text(conn: &mut Connection) -> Result<(), SqliteError> {
+    if table_present(conn)? && triggers_current(conn)? {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let created = !table_present(&tx)?;
+    if created {
+        tx.execute_batch(TABLE_SQL)?;
+    }
+    for (name, wanted) in triggers() {
+        if crate::schema::trigger_sql(&tx, name)?.as_deref() != Some(wanted.as_str()) {
+            tx.execute_batch(&format!("DROP TRIGGER IF EXISTS {name}; {wanted};"))?;
+        }
+    }
+    if created {
+        tx.execute(&fill_sql(), [])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Whether a qualifying row of the scope closed after the pin: such a row was
+/// open at the pin and has left the index. Seeks `idx_nodes_closed` from the
+/// pin on, so it reads only what closed since.
+const OUTRUN_SQL: &str = "SELECT EXISTS(SELECT 1 FROM nodes WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND version_end > ?4 AND kind IN ('work.card','work.comment','work.question','work.answer','work.outcome','work.attachment'))";
+
+/// What a pinned read of the Compact index must prove before it answers.
+#[derive(Debug, Clone)]
+pub(crate) struct PinCheck {
+    scope_kind: &'static str,
+    artifact_id: String,
+    branch: String,
+    pin: i64,
+}
+
+impl PinCheck {
+    /// The check a read at `snapshot` in `scope` needs: none at HEAD, which
+    /// the open rows answer exactly; one for a point in one scope.
+    ///
+    /// # Errors
+    /// [`SqliteError::KeywordHistoryUnsupported`] for a point in no scope or
+    /// any range: the index keeps no closed version to answer them from.
+    pub(crate) fn of(
+        scope: Option<&Scope>,
+        snapshot: Option<SnapshotPredicate>,
+    ) -> Result<Option<Self>, SqliteError> {
+        match (snapshot, scope) {
+            (None, _) => Ok(None),
+            (Some(SnapshotPredicate::At(at)), Some(scope)) => {
+                let (scope_kind, artifact_id, branch) = scope_columns(scope);
+                Ok(Some(Self {
+                    scope_kind,
+                    artifact_id: artifact_id.to_owned(),
+                    branch: branch.to_owned(),
+                    pin: at.value(),
+                }))
+            }
+            (Some(_), _) => Err(SqliteError::KeywordHistoryUnsupported),
+        }
+    }
+
+    /// Runs the check on `conn`, inside the read's own transaction, so it
+    /// sees the state the index read sees.
+    ///
+    /// Board writes stamp committed snapshots only; a working close, which a
+    /// committed pin would still see, never lands on a board scope.
+    ///
+    /// # Errors
+    /// [`SqliteError::KeywordPinOutrun`] when a row the pin saw has closed;
+    /// [`SqliteError::Backend`] on a query failure.
+    pub(crate) fn run(&self, conn: &Connection, steps: &ReadSteps) -> Result<(), SqliteError> {
+        let mut stmt = conn.prepare(OUTRUN_SQL)?;
+        let outrun: bool = stmt.query_row(
+            rusqlite::params![self.scope_kind, self.artifact_id, self.branch, self.pin],
+            |row| row.get(0),
+        )?;
+        steps.add(&stmt);
+        if outrun {
+            return Err(SqliteError::KeywordPinOutrun { pin: self.pin });
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_outrun_check_names_every_kind_the_index_holds() {
+        assert!(OUTRUN_SQL.contains(&format!("kind IN ({})", kind_list())));
+    }
+
+    #[test]
+    fn the_index_name_is_not_a_legacy_name() {
+        assert!(!TABLE.starts_with("nodes_fts"));
+        assert!(TABLE_SQL.contains(&format!("EXISTS {TABLE} USING")));
+        for (name, sql) in triggers() {
+            assert!(name.starts_with(TABLE), "{name}");
+            assert!(
+                sql.starts_with(&format!("CREATE TRIGGER {name} ")),
+                "{name}"
+            );
+        }
+    }
+}
