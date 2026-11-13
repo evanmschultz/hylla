@@ -824,6 +824,15 @@ impl WorkNode {
         }
     }
 
+    /// Whether this entry is a line the board wrote to record a change to its
+    /// card (a move, pin, style, archive, edit, re-parent or recipients
+    /// change), not words anyone wrote in the thread. An agent reads such a
+    /// line in the card's history, never in its thread or its search.
+    #[must_use]
+    pub fn is_board_change(&self) -> bool {
+        self.kind == WorkNodeKind::Comment && self.change.is_some()
+    }
+
     /// What this entry says to the one reading it now. A re-parent line names
     /// each parent by `name`, asked at read time: the reader's surface knows
     /// whether that reader may see the parent, and its title then
@@ -5201,7 +5210,9 @@ impl WorkGraph {
     /// that leaves out an entry is refused as [`WorkError::Drift`], so nothing
     /// goes that the person never saw. A thread naming an entry not on the card,
     /// or empty while the card has entries, is refused as
-    /// [`WorkError::ThreadNotAsRead`].
+    /// [`WorkError::ThreadNotAsRead`]. The card's board-change lines
+    /// ([`WorkNode::is_board_change`]) are its history, shown to no one as its
+    /// thread: they go with it, named in `thread` or not.
     ///
     /// # Errors
     /// [`WorkError::ThreadNotAsRead`], or as [`delete_card`](Self::delete_card).
@@ -5240,22 +5251,34 @@ impl WorkGraph {
 
         let mut doomed = vec![expected.id.clone()];
         let mut questions = Vec::new();
+        // A board-change line is the card's history, which no reader is shown
+        // as its thread: it goes with the card, and the thread compared below
+        // leaves it out, whether or not the caller named it.
+        let mut history = BTreeSet::new();
         for on in self.sources_into(&expected.id, WorkEdgeKind::On).await? {
-            if self.read_node(&on).await?.kind == WorkNodeKind::Question {
+            let node = self.read_node(&on).await?;
+            if node.kind == WorkNodeKind::Question {
                 doomed.extend(self.sources_into(&on, WorkEdgeKind::Answers).await?);
                 questions.push(on.clone());
+            }
+            if node.is_board_change() {
+                history.insert(on.clone());
             }
             doomed.push(on);
         }
         if let Some(seen) = seen {
-            let thread: std::collections::BTreeSet<&NodeId> =
-                doomed.iter().filter(|id| **id != expected.id).collect();
-            if thread != seen.iter().collect() {
+            let thread: std::collections::BTreeSet<&NodeId> = doomed
+                .iter()
+                .filter(|id| **id != expected.id && !history.contains(*id))
+                .collect();
+            let seen: std::collections::BTreeSet<&NodeId> =
+                seen.iter().filter(|id| !history.contains(*id)).collect();
+            if thread != seen {
                 // No writer takes one entry off a live card, so an entry given and
                 // not here never was, and no other writer did anything. Named
                 // limit: a comment landing after a true read of no entries looks
                 // the same as a caller sending none, so it reads these words too.
-                let not_as_read = seen.is_empty() || seen.iter().any(|id| !thread.contains(&id));
+                let not_as_read = seen.is_empty() || seen.iter().any(|id| !thread.contains(id));
                 return Err(if not_as_read {
                     WorkError::ThreadNotAsRead
                 } else {
