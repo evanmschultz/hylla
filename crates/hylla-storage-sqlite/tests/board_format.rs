@@ -340,6 +340,41 @@ async fn a_compact_board_file_holds_work_notices_and_a_legacy_one_never_does() {
     }
 }
 
+fn holds_change_lines_index(path: &Path) -> bool {
+    master(path)
+        .iter()
+        .any(|(kind, name, _)| kind == "index" && name == "idx_work_change_lines")
+}
+
+/// The index of board-change lines is a Compact file's alone. A Legacy work
+/// file, after its full schema step and after a second open, holds none, and
+/// its search by meaning reads the comments' rows instead.
+#[tokio::test]
+async fn only_a_compact_board_file_holds_the_change_lines_index() {
+    let dir = tempfile::tempdir().expect("dir");
+    let compact = dir.path().join("compact.db");
+    drop(compact_store(&compact).await);
+    assert!(
+        holds_change_lines_index(&compact),
+        "a Compact file holds it"
+    );
+
+    let legacy = dir.path().join("legacy.db");
+    for open_number in ["first", "second"] {
+        let store = open(&legacy, StoreRole::Work).await;
+        Storage::ensure_schema(&store).await.expect("schema");
+        Storage::ensure_work_receipt_schema(&store)
+            .await
+            .expect("work schema");
+        assert_eq!(store.board_format(), Some(BoardFormat::Legacy));
+        drop(store);
+        assert!(
+            !holds_change_lines_index(&legacy),
+            "a Legacy file after its {open_number} open"
+        );
+    }
+}
+
 fn row(key: u8) -> WorkNoticeRow {
     WorkNoticeRow {
         key: [key; 16],
