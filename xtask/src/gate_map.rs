@@ -36,7 +36,6 @@ pub enum Tier {
     GateTests,
     Doctests,
     Coverage,
-    Size,
     FeatureChecks,
     Foundation,
     FrontendStatic,
@@ -52,7 +51,7 @@ pub enum Tier {
 }
 
 impl Tier {
-    pub const ALL: [Tier; 21] = [
+    pub const ALL: [Tier; 20] = [
         Tier::OwnedPins,
         Tier::Lint,
         Tier::Clippy,
@@ -61,7 +60,6 @@ impl Tier {
         Tier::GateTests,
         Tier::Doctests,
         Tier::Coverage,
-        Tier::Size,
         Tier::FeatureChecks,
         Tier::Foundation,
         Tier::FrontendStatic,
@@ -86,7 +84,6 @@ impl Tier {
             Tier::GateTests => "gate-tests",
             Tier::Doctests => "doctests",
             Tier::Coverage => "coverage",
-            Tier::Size => "size",
             Tier::FeatureChecks => "feature-checks",
             Tier::Foundation => "foundation",
             Tier::FrontendStatic => "frontend-static",
@@ -115,7 +112,6 @@ impl Tier {
             }
             Tier::GateTests => "only prose or front end changed",
             Tier::Doctests => "no changed path reaches a workspace package with a library",
-            Tier::Size => "no changed path reaches hylla-cli",
             Tier::FeatureChecks => "no changed path reaches hylla-fe-api",
             Tier::Foundation => "no changed path reaches hylla-foundation",
             Tier::FrontendStatic => "no changed path is front-end source, config or lockfile",
@@ -990,7 +986,6 @@ pub const COVERAGE_OFF_PUSH: &str = "weekly on GitHub and before a release (`car
      the push gate runs the Rust tests once (DL-591)";
 
 const FOUNDATION: &str = "hylla-foundation";
-const CLI: &str = "hylla-cli";
 const FE_API: &str = "hylla-fe-api";
 const XTASK: &str = "xtask";
 
@@ -1098,7 +1093,6 @@ pub const LOCAL_ONLY: &[(Tier, &str)] = &[
         Tier::Coverage,
         "the nightly coverage workflow, not a pull request",
     ),
-    (Tier::Size, "a report that never fails"),
     (
         Tier::FeatureChecks,
         "one crate's feature gates, which no shipped build narrows to",
@@ -1663,7 +1657,6 @@ pub fn plan_with(
                 Tier::Clippy | Tier::Discovery => ws_why.clone(),
                 Tier::Tests => (!tested.is_empty()).then(|| format!("reaches {}", list(&tested))),
                 Tier::Doctests => (!libs.is_empty()).then(|| format!("reaches {}", list(&libs))),
-                Tier::Size => has(CLI).then(|| format!("reaches {CLI}")),
                 Tier::FeatureChecks => has(FE_API).then(|| format!("reaches {FE_API}")),
                 Tier::Foundation => has(FOUNDATION).then(|| format!("reaches {FOUNDATION}")),
                 Tier::TauriClippy | Tier::TauriTest => {
@@ -2282,6 +2275,16 @@ fn match_scope(stamp: &mut Option<gate_stamp::Stamp>, scope: &serde_json::Value)
 
 /// Uses the recipe's own argument builder so scope and execution cannot disagree.
 pub(crate) fn stamp_scope(pkgs: &Packages, p: &Plan, merge_base: &str) -> serde_json::Value {
+    stamp_scope_with(pkgs, p, merge_base, &|key| std::env::var(key).ok())
+}
+
+/// [`stamp_scope`] reading each environment variable through `var`.
+pub(crate) fn stamp_scope_with(
+    pkgs: &Packages,
+    p: &Plan,
+    merge_base: &str,
+    var: &dyn Fn(&str) -> Option<String>,
+) -> serde_json::Value {
     let args: Vec<String> = shell(Path::new("/"), pkgs, p, &[], &Err(String::new()))
         .into_iter()
         .filter(|line| {
@@ -2304,9 +2307,15 @@ pub(crate) fn stamp_scope(pkgs: &Packages, p: &Plan, merge_base: &str) -> serde_
         "XTASK_CI_TEST_SHARD",
         "XTASK_CI_FRONTEND_UNIT_SHARD",
         "XTASK_CI_TEST_PACKAGES",
+        // A required real Pdfium turns a skipped PDF test into a run, so a pass without it
+        // proves less.
+        "PDFIUM_TEST_LIB_DIR",
+        "PDFIUM_TEST_REQUIRED",
+        "NEXTEST_RETRIES",
+        "RUSTDOCFLAGS",
     ]
     .into_iter()
-    .map(|key| (key, std::env::var(key).ok()))
+    .map(|key| (key, var(key)))
     .collect();
     serde_json::json!({
         "merge_base": merge_base,
@@ -2519,6 +2528,24 @@ mod tests {
         );
     }
 
+    /// The release-mode, LTO build of hylla-cli only reports its size and never fails, so the
+    /// push gate does not pay for it: no tier is named for it, and the recipe never runs it.
+    /// `cargo xtask size` and `cargo xtask ci` run it at release time.
+    #[test]
+    fn the_push_gate_leaves_the_size_report_to_release() {
+        assert!(
+            Tier::ALL.iter().all(|t| t.name() != "size"),
+            "a push gate tier builds the release CLI"
+        );
+        let recipe = recipe();
+        assert!(
+            !recipe.contains("cargo xtask size"),
+            "the recipe builds the release CLI"
+        );
+        let main = std::fs::read_to_string(root().join("xtask/src/main.rs")).unwrap();
+        assert!(main.contains("Some(\"size\") => size::size(&workspace_root()?)"));
+    }
+
     #[test]
     fn a_docs_only_change_selects_no_tier() {
         let pkgs = real();
@@ -2677,7 +2704,6 @@ mod tests {
             "tests",
             "doctests",
             "coverage",
-            "size",
             "feature-checks",
             "foundation",
             "mobile-test",
@@ -2725,7 +2751,7 @@ mod tests {
         let pkgs = real();
         let p = of(&pkgs, &["crates/hylla-storage/src/lib.rs"]);
         let runs = run_set(&p);
-        for t in ["e2e", "tauri-test", "size", "tests"] {
+        for t in ["e2e", "tauri-test", "tests"] {
             assert!(runs.contains(t), "{t}: {runs:?}");
         }
         assert!(ws_names(&pkgs, &p).contains("hylla-fe-api"));
@@ -4454,7 +4480,7 @@ GATE_FAILURES=''
             "a tier the stamp lacks runs"
         );
         // A stamp never turns a skipped tier into a run.
-        assert_eq!(of_tier(&d, Tier::Size), of_tier(&none, Tier::Size));
+        assert_eq!(of_tier(&d, Tier::Coverage), of_tier(&none, Tier::Coverage));
         let ran: Vec<&str> = none
             .iter()
             .filter(|(t, r)| r.is_ok() && SUITES.contains(t))
