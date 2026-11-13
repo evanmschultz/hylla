@@ -36,7 +36,7 @@ import type {
   KanbanFreeCard,
 } from "@/lib/hylla";
 import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
-import { onLinkStatus } from "@/lib/remote/linkStatus";
+import { onLinkStatus, onPairingEnd } from "@/lib/remote/linkStatus";
 import { isLinkFailure } from "@/mobile/ipc/routes";
 
 export interface BoardReadState {
@@ -274,6 +274,8 @@ export class BoardReader {
   private keptOnce = false;
   /** A save under way: saves never overlap, and the newest goes next. */
   private keeping = false;
+  /** The pairing it read for ended: it holds and reads nothing more. */
+  private ended = false;
 
   constructor(client: HyllaClient, store: BoardCopyStore | null = null) {
     this.client = client;
@@ -291,6 +293,10 @@ export class BoardReader {
    * the way to stop.
    */
   watch(onState: (s: BoardReadState) => void, intervalMs?: number): () => void {
+    if (this.ended) {
+      onState(this.state);
+      return () => {};
+    }
     const key = Symbol("board watcher");
     this.watchers.set(key, { onState, intervalMs: intervalMs ?? null });
     // A read can land after the watcher took its first state and before it
@@ -338,6 +344,7 @@ export class BoardReader {
    * changes, until every holder lets go. Returns the way to let go.
    */
   hold(id: string): () => void {
+    if (this.ended) return () => {};
     const holders = this.held.get(id) ?? 0;
     this.held.set(id, holders + 1);
     if (holders > 0 || !this.reopen(id)) void this.readWhole(id);
@@ -363,11 +370,50 @@ export class BoardReader {
   }
 
   /**
-   * Drops every kept thread: the link was signed out or the board is
-   * another one, so none of them may show again.
+   * Drops every kept thread: the board is another one, so none of them may
+   * show again. A pairing's end drops all the reader holds ({@link end}).
    */
   forgetKept(): void {
     this.kept.clear();
+  }
+
+  /**
+   * Drops everything read from the desktop, for good: its pairing ended, so
+   * nothing of it may stay on this device or show again. Its watchers are
+   * told of an empty board and then let go; it never reads, saves or lays in
+   * a read again, even one already on its way.
+   */
+  end(): void {
+    this.copy = null;
+    this.mark = null;
+    this.unkept = null;
+    this.forceAgain = false;
+    this.kept.clear();
+    this.held.clear();
+    this.whole.clear();
+    this.wholeAsked.clear();
+    this.wholeReceipts.clear();
+    this.wholeFailed.clear();
+    this.reading.clear();
+    this.unconfirmed.clear();
+    if (this.timer !== null) clearInterval(this.timer);
+    this.timer = null;
+    this.timerMs = null;
+    this.unlink?.();
+    this.unlink = null;
+    this.publish(NO_BOARD_READ);
+    this.ended = true;
+    this.watchers.clear();
+  }
+
+  /** What a reader whose pairing ended answers every read with. */
+  private endedOutcome(): Outcome {
+    return {
+      ok: false,
+      err: new Error(
+        "The pairing with this computer ended: its board is no longer read.",
+      ),
+    };
   }
 
   /** Card `id` as the board's light list holds it now. */
@@ -426,6 +472,7 @@ export class BoardReader {
    * also how a phone opened from a notification catches up.
    */
   private retime(): void {
+    if (this.ended) return;
     if (this.watchers.size > 0 && this.unlink === null) {
       const unlinked = onLinkStatus((status) => {
         if (status === "live") void this.tick(true);
@@ -465,6 +512,7 @@ export class BoardReader {
   }
 
   private publish(next: BoardReadState): void {
+    if (this.ended) return;
     const threadReads = new Map<string, number>();
     for (const card of [
       ...(next.board?.cards ?? []),
@@ -569,6 +617,7 @@ export class BoardReader {
    * predate the change the caller made.
    */
   private tick(force: boolean): Promise<Outcome> {
+    if (this.ended) return Promise.resolve(this.endedOutcome());
     if (this.running !== null) {
       if (force) this.forceAgain = true;
       return this.running;
@@ -590,7 +639,7 @@ export class BoardReader {
     this.loadedSaved = true;
     try {
       const saved = await this.store.load();
-      if (saved === null || this.copy !== null) return;
+      if (saved === null || this.copy !== null || this.ended) return;
       this.copy = saved.copy;
       this.publish({
         ...this.state,
@@ -630,7 +679,13 @@ export class BoardReader {
    * a rare edge, card phone-board-copy-older-after-kill-while-busy-2026-11-12.
    */
   private keepNewest(): void {
-    if (this.store === null || this.keeping || this.unkept === null) return;
+    if (
+      this.ended ||
+      this.store === null ||
+      this.keeping ||
+      this.unkept === null
+    )
+      return;
     const { copy, savedAt } = this.unkept;
     this.unkept = null;
     this.keeping = true;
@@ -679,6 +734,7 @@ export class BoardReader {
       // The mark first: a write landing between it and the read is in the
       // read, and the next poll's mark differs, so it is read again.
       const { mark } = await this.client.kanbanBoardMark();
+      if (this.ended) return this.endedOutcome();
       const matched = this.copy !== null && !this.state.stale;
       if (!force && matched && mark === this.mark) {
         // The board is quiet: the newest copy is kept now.
@@ -690,6 +746,8 @@ export class BoardReader {
       }
       const before = this.copy;
       const next = await this.caughtUp(this.copy);
+      // A read that lands after the pairing ended is that computer's board.
+      if (this.ended) return this.endedOutcome();
       this.copy = next;
       this.mark = mark;
       // A kept thread goes with its card, and all go with another store.
@@ -733,6 +791,7 @@ export class BoardReader {
       }
       return { ok: true };
     } catch (err) {
+      if (this.ended) return this.endedOutcome();
       this.publish({
         ...this.state,
         error: readFailure(err),
@@ -771,6 +830,14 @@ export function keepBoardCopiesIn(store: BoardCopyStore | null): void {
   shared?.forgetKept();
   shared = null;
 }
+
+// The phone's pairing ended (signed out, or paired anew): the app's reader
+// lets go of that computer's board whatever store is set, and a view still
+// holding it shows nothing of it again. The next use starts a new reader.
+onPairingEnd(() => {
+  shared?.end();
+  shared = null;
+});
 
 /**
  * Whether the app's reader has a board saved on this device to show before

@@ -19,7 +19,7 @@ import {
   sharedBoardReader,
 } from "./boardReader";
 import { applyChanges, type BoardCopy, boardDigest } from "./boardSync";
-import { setLinkStatus } from "./remote/linkStatus";
+import { endPairing, setLinkStatus } from "./remote/linkStatus";
 
 const POLL = 1000;
 const ID = (key: string) => `hylla.work@main/card/${key}`;
@@ -1583,6 +1583,162 @@ describe("BoardReader keeps closed threads", () => {
     keepBoardCopiesIn({ load: async () => null, save: async () => {} });
     expect(forget).toHaveBeenCalledTimes(1);
     keepBoardCopiesIn(null);
+  });
+
+  /** No app reader left from an earlier test, and no store set. */
+  function freshAppReader() {
+    keepBoardCopiesIn({ load: async () => null, save: async () => {} });
+    keepBoardCopiesIn(null);
+  }
+
+  /** A store in memory, counting its saves. */
+  function memoryStore() {
+    let saved: { copy: BoardCopy; savedAt: string } | null = null;
+    const store = {
+      saves: 0,
+      load: async () => saved,
+      save: async (copy: BoardCopy, savedAt: string) => {
+        store.saves += 1;
+        saved = { copy, savedAt };
+      },
+    };
+    return store;
+  }
+
+  /**
+   * The app's reader with card k closed (its thread kept) and card j held
+   * open (its thread laid in), as a phone signed in to a computer has.
+   */
+  async function signedIn() {
+    const b = backend();
+    b.world.cards.set(ID("j"), light("j", "Second", 1));
+    const reader = sharedBoardReader();
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const first = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    first();
+    const held = reader.hold(ID("j"));
+    await vi.advanceTimersByTimeAsync(0);
+    const card = (s: BoardReadState, key: string) =>
+      s.board?.free_cards.find((c) => c.id === ID(key));
+    expect(card(reader.current, "j")?.thread_held).toBe(true);
+    expect(b.cardReads()).toBe(2);
+    return { b, reader, w, held, card };
+  }
+
+  describe.each<[string, () => ReturnType<typeof memoryStore> | null]>([
+    ["with no store set", () => null],
+    ["with a store set", memoryStore],
+  ])("a pairing's end, %s", (_, storeOf) => {
+    beforeEach(freshAppReader);
+    afterEach(() => {
+      keepBoardCopiesIn(null);
+    });
+
+    it("leaves the old reader holding no board, no held thread and no kept thread", async () => {
+      const store = storeOf();
+      keepBoardCopiesIn(store);
+      const { b, reader, w, held, card } = await signedIn();
+      const savesBefore = store?.saves ?? 0;
+
+      endPairing();
+
+      expect(reader.current.board).toBeNull();
+      expect(w.last().board).toBeNull();
+      // Nothing the old reader does after shows its board again or reads it.
+      held();
+      const again = reader.hold(ID("k"));
+      await vi.advanceTimersByTimeAsync(POLL * 3);
+      expect(w.last().board).toBeNull();
+      expect(reader.current.board).toBeNull();
+      expect(card(reader.current, "k")).toBeUndefined();
+      expect(b.cardReads()).toBe(2);
+      again();
+      w.stop();
+      // Nor is the signed-out computer's board saved again on this phone.
+      expect(store?.saves ?? 0).toBe(savesBefore);
+    });
+
+    it("lets a new pairing start as a first start, reading the thread again", async () => {
+      const store = storeOf();
+      keepBoardCopiesIn(store);
+      const { b, reader, w, held } = await signedIn();
+      held();
+      w.stop();
+
+      endPairing();
+      // The same computer paired again: the same card at the same change.
+      const fresh = sharedBoardReader();
+      expect(fresh).not.toBe(reader);
+      const w2 = watching(fresh, POLL);
+      expect(w2.last().board).toBeNull();
+      await vi.advanceTimersByTimeAsync(0);
+      const shown = () =>
+        w2.last().board?.free_cards.find((c) => c.id === ID("k"));
+      expect(shown()?.thread_held).toBe(false);
+
+      const again = fresh.hold(ID("k"));
+
+      expect(shown()?.thread_held).toBe(false);
+      expect(b.cardReads()).toBe(3);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown()).toMatchObject({
+        thread_held: true,
+        comments: [{ body: "the words of First" }],
+      });
+      again();
+      w2.stop();
+    });
+
+    it("drops a read on its way, so it never lands in the old reader", async () => {
+      keepBoardCopiesIn(storeOf());
+      const { b, reader, w, held } = await signedIn();
+      b.write("m", "Third");
+      await vi.advanceTimersByTimeAsync(POLL);
+      const land = b.slowRead();
+      const open = reader.hold(ID("m"));
+      expect(b.cardReads()).toBe(3);
+      b.change("j", { title: "Changed" });
+      let answer = (_: unknown) => {};
+      b.nextAnswer(
+        "hylla_kanban_board_since",
+        (args) =>
+          new Promise((resolve) => {
+            answer = () =>
+              resolve(b.answer(args.request as KanbanBoardSinceRequest));
+          }),
+      );
+      await vi.advanceTimersByTimeAsync(POLL);
+
+      endPairing();
+      land();
+      answer(null);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(reader.current.board).toBeNull();
+      expect(w.last().board).toBeNull();
+      open();
+      held();
+      w.stop();
+    });
+  });
+
+  it("a pairing's end with nothing held is harmless", async () => {
+    freshAppReader();
+    endPairing();
+    const untouched = sharedBoardReader();
+    endPairing();
+    expect(untouched.current.board).toBeNull();
+
+    const b = backend();
+    const reader = sharedBoardReader();
+    expect(reader).not.toBe(untouched);
+    const read = reader.read();
+    await vi.advanceTimersByTimeAsync(0);
+    const board = await read;
+    expect(board.free_cards.map((c) => c.title)).toEqual(["First"]);
+    expect(b.cardReads()).toBe(0);
   });
 
   it(`keeps at most ${KEPT_THREADS_MAX} closed threads, dropping the least recently opened`, async () => {
