@@ -1,0 +1,17 @@
+{
+  "purged": {
+    "removed": 1,
+    "left": [
+      {
+        "file": "d6f7f697e634413c0dcf34a9eb3e39ea8c47870d8827116c2ef241470dd9c2ed.json",
+        "key": null,
+        "why": "not a plain file, so it is left"
+      },
+      {
+        "file": "stray.txt",
+        "key": null,
+        "why": "not a file this store writes, so it is left"
+      }
+    ]
+  }
+}

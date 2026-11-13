@@ -480,6 +480,62 @@ fn a_second_purge_finds_nothing_more_to_remove() {
     assert!(s.load().unwrap().unreadable.is_empty());
 }
 
+/// The purge's answer as the page reads it: the file holds it under one name,
+/// so the page's test reads it as one value.
+#[derive(Serialize)]
+struct PurgeVectors<'a> {
+    purged: &'a Purged,
+}
+
+/// The purge's answer, made by the real store, is held in
+/// `app/src/lib/recovery-purge-vectors.json`, and the page's test reads its
+/// `Purged` type (`app/src/lib/deviceDrafts.ts`) from that file, so the two
+/// sides cannot drift. Each case left has a fixed `why`, with no error text
+/// from the operating system and no folder path, and `file` is a name in the
+/// folder, so the bytes are the same on every machine. A drift fails here
+/// with the answer the store gives now; `HYLLA_RECOVERY_PURGE_BLESS=1`
+/// rewrites the file once the page's side has been brought to it.
+#[test]
+fn the_pages_purged_type_is_held_to_the_stores_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(dir.path());
+    let e = s.load().unwrap().epoch;
+    let good = record("comment/good", e, 1, "readable words");
+    s.write(&good).unwrap();
+    let torn = record_file(dir.path(), "comment/torn");
+    std::fs::write(
+        &torn,
+        b"{\"format\":1,\"key\":\"comment/torn\",\"body\":{\"text\":\"typed and lo",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("stray.txt"), b"stray words").unwrap();
+    std::fs::create_dir(record_file(dir.path(), "comment/folder")).unwrap();
+
+    let purged = s.remove_unreadable().unwrap();
+    assert!(!torn.exists(), "the torn record is still on disk");
+    assert_eq!(store(dir.path()).load().unwrap().records, vec![good]);
+
+    let now = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&PurgeVectors { purged: &purged }).expect("vectors print")
+    );
+    let vectors =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app/src/lib/recovery-purge-vectors.json");
+    let shown = vectors.display();
+    if std::env::var_os("HYLLA_RECOVERY_PURGE_BLESS").is_some() {
+        std::fs::write(&vectors, &now).expect("write vectors");
+        return;
+    }
+    let held = std::fs::read_to_string(&vectors)
+        .unwrap_or_else(|err| panic!("{shown}: {err} (write with HYLLA_RECOVERY_PURGE_BLESS=1)"));
+    assert_eq!(
+        held, now,
+        "the store's purge answer drifted from {shown}: bring the app's `Purged` type \
+         (`app/src/lib/deviceDrafts.ts`) to the new answer, then rewrite the file with \
+         HYLLA_RECOVERY_PURGE_BLESS=1"
+    );
+}
+
 #[test]
 fn moved_from_is_kept_with_the_record() {
     let dir = tempfile::tempdir().unwrap();
