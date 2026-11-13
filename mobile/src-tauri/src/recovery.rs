@@ -14,7 +14,7 @@
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use hylla_recovery::{DeleteAnswer, Generation, Loaded, Record, Store, WriteAnswer};
+use hylla_recovery::{DeleteAnswer, Generation, Loaded, Purged, Record, Store, WriteAnswer};
 use tauri::State;
 
 /// The folder under the app's data directory.
@@ -143,6 +143,17 @@ pub async fn hylla_recovery_delete(
         .await
 }
 
+/// Removes every record that cannot be read, and every unfinished write, so
+/// signing the phone out leaves none of their words on it. The page deletes
+/// the readable records itself, each by the generation it was given.
+#[tauri::command]
+pub async fn hylla_recovery_remove_unreadable(
+    state: State<'_, RecoveryState>,
+) -> Result<Purged, String> {
+    let store = state.store()?;
+    blocking(move || store.remove_unreadable().map_err(|e| e.to_string())).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,6 +209,54 @@ mod tests {
         let loaded = second.store().expect("reopened").load().expect("load");
         assert_eq!(loaded.records, vec![record]);
         assert!(root.join(DIR).is_dir(), "the store is not under drafts/");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A sign-out deletes each readable box by its generation, then removes
+    /// what cannot be read: no typed word is left under drafts/.
+    #[test]
+    fn a_sign_out_leaves_no_typed_word_on_the_phone() {
+        let root = tempdir("sign-out");
+        let state = RecoveryState::default();
+        state.open(Ok(&root));
+        let store = state.store().expect("the store opened");
+        let epoch = store.load().expect("load").epoch;
+        let sent = Generation { epoch, seq: 1 };
+        let record = Record {
+            key: "comment/card-1".into(),
+            generation: sent,
+            moved_from: None,
+            body: serde_json::json!({ "text": "typed on the phone" }),
+        };
+        hylla_recovery::answer_write(&store, &record).expect("write");
+        let drafts = root.join(DIR);
+        let torn = drafts.join(format!(
+            "{}.json",
+            hylla_recovery::key_hash("comment/card-2")
+        ));
+        std::fs::write(&torn, b"{\"format\":1,\"body\":{\"text\":\"typed on").expect("torn");
+
+        let loaded = store.load().expect("load");
+        for kept in &loaded.records {
+            assert_eq!(
+                hylla_recovery::answer_delete(&store, &kept.key, kept.generation).expect("delete"),
+                DeleteAnswer::Removed
+            );
+        }
+        assert_eq!(loaded.unreadable.len(), 1);
+        let purged = store.remove_unreadable().expect("purge");
+        assert_eq!(purged.removed, 1, "{purged:?}");
+        assert!(purged.left.is_empty(), "{:?}", purged.left);
+
+        for entry in std::fs::read_dir(&drafts).expect("list drafts") {
+            let path = entry.expect("entry").path();
+            let bytes = std::fs::read(&path).expect("read");
+            assert!(
+                !bytes.windows(8).any(|w| w == b"typed on"),
+                "{} still holds typed words",
+                path.display()
+            );
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

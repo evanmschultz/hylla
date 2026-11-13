@@ -132,6 +132,18 @@ pub enum Deleted {
     Newer(Generation),
 }
 
+/// What [`Store::remove_unreadable`] did, as every host sends it to the page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Purged {
+    /// Record files that could not be read, and unfinished writes, now gone
+    /// from disk.
+    pub removed: usize,
+    /// Files still in the folder that are not a readable record, each with
+    /// why it was left. Empty means no unsent words are left but the
+    /// readable records the page deletes itself.
+    pub left: Vec<Unreadable>,
+}
+
 /// A file operation that failed, naming the file.
 #[derive(Debug, thiserror::Error)]
 #[error("{op} {path}: {source}")]
@@ -303,6 +315,88 @@ impl Store {
         Ok(Deleted::Removed)
     }
 
+    /// Removes every record file of this store that cannot be read, and every
+    /// unfinished write, so a sign-out leaves none of their words on the
+    /// device. A readable record has a generation, so the page deletes it with
+    /// [`Store::delete_if`]; one that cannot be read gives none, and only this
+    /// reaches it.
+    ///
+    /// Each file is judged again here, under the lock every write takes, so a
+    /// record that became readable since [`Store::load`] stays. Only a plain
+    /// file named as this store names its records is ever removed: anything
+    /// else in the folder is left and listed, and nothing outside the folder
+    /// is reached. A record whose bytes could not be read at all is left too,
+    /// since nothing says it is damaged. Running it again removes nothing more.
+    ///
+    /// # Errors
+    /// The folder cannot be listed, or synced after a removal.
+    pub fn remove_unreadable(&self) -> Result<Purged, StoreError> {
+        let _held = self.locked();
+        let mut removed = 0;
+        let mut left = Vec::new();
+        let entries = fs::read_dir(&self.dir).map_err(failed("list", &self.dir))?;
+        for entry in entries {
+            let entry = entry.map_err(failed("list", &self.dir))?;
+            let file = entry.file_name().to_string_lossy().into_owned();
+            if file == EPOCH_FILE {
+                continue;
+            }
+            let temp = file.strip_suffix(TEMP_SUFFIX);
+            if !is_record_name(temp.unwrap_or(file.as_str())) {
+                left.push(unreadable(
+                    &file,
+                    None,
+                    "not a file this store writes, so it is left".to_owned(),
+                ));
+                continue;
+            }
+            // Not followed: a link or a folder under a record's name is not
+            // one of this store's files.
+            match entry.file_type() {
+                Ok(kind) if kind.is_file() => {}
+                Ok(_) => {
+                    left.push(unreadable(
+                        &file,
+                        None,
+                        "not a plain file, so it is left".to_owned(),
+                    ));
+                    continue;
+                }
+                Err(e) => {
+                    left.push(unreadable(&file, None, format!("look at: {e}")));
+                    continue;
+                }
+            }
+            let path = entry.path();
+            // A temp file is a write that never reached its rename: it was
+            // never answered, so no page counts on its words.
+            let mut key = None;
+            if temp.is_none() {
+                let bytes = match fs::read(&path) {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        left.push(unreadable(&file, None, format!("read: {e}")));
+                        continue;
+                    }
+                };
+                match parse_record(&bytes, &file) {
+                    Ok(_) => continue,
+                    Err(bad) => key = bad.key,
+                }
+            }
+            match fs::remove_file(&path) {
+                Ok(()) => removed += 1,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => left.push(unreadable(&file, key, format!("remove: {e}"))),
+            }
+        }
+        if removed > 0 {
+            self.sync_dir()?;
+        }
+        left.sort_by(|a, b| a.file.cmp(&b.file));
+        Ok(Purged { removed, left })
+    }
+
     /// The record kept at `path` for `key`, if any.
     fn kept(&self, path: &Path, key: &str) -> Result<Option<Record>, WriteError> {
         if !path.try_exists().map_err(failed("look for", path))? {
@@ -401,17 +495,41 @@ pub fn answer_delete(
 }
 
 fn read_record(path: &Path, file: &str) -> Result<Record, Unreadable> {
-    let bad = |key: Option<String>, why: String| Unreadable {
+    if file.strip_suffix(RECORD_SUFFIX).is_none() {
+        return Err(unreadable(
+            file,
+            None,
+            "not a record of this store".to_owned(),
+        ));
+    }
+    let bytes = fs::read(path).map_err(|e| unreadable(file, None, format!("read: {e}")))?;
+    parse_record(&bytes, file)
+}
+
+fn unreadable(file: &str, key: Option<String>, why: String) -> Unreadable {
+    Unreadable {
         file: file.to_owned(),
         key,
         why,
-    };
+    }
+}
+
+/// Whether `file` is a name this store gives a record: the hex SHA-256 of a
+/// key, then the record suffix. Only such a file is ever the store's to remove.
+fn is_record_name(file: &str) -> bool {
+    file.strip_suffix(RECORD_SUFFIX).is_some_and(|hash| {
+        hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// The record in `bytes`, read from the file `file`.
+fn parse_record(bytes: &[u8], file: &str) -> Result<Record, Unreadable> {
+    let bad = |key: Option<String>, why: String| unreadable(file, key, why);
     let Some(hash) = file.strip_suffix(RECORD_SUFFIX) else {
         return Err(bad(None, "not a record of this store".to_owned()));
     };
-    let bytes = fs::read(path).map_err(|e| bad(None, format!("read: {e}")))?;
     let value: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|e| bad(None, format!("not JSON: {e}")))?;
+        serde_json::from_slice(bytes).map_err(|e| bad(None, format!("not JSON: {e}")))?;
     let key = value.get("key").and_then(|k| k.as_str()).map(str::to_owned);
     match value.get("format").and_then(serde_json::Value::as_u64) {
         Some(f) if f == u64::from(FORMAT) => {}

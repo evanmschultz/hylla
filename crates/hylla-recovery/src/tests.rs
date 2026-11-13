@@ -267,6 +267,181 @@ fn the_protect_step_runs_on_every_new_file_before_any_words() {
     assert!(loaded.records.is_empty() && loaded.unreadable.is_empty());
 }
 
+/// Every file under `dir`, at any depth, whose raw bytes hold `words`.
+fn files_holding(dir: &Path, words: &str) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let kind = std::fs::symlink_metadata(&path).unwrap().file_type();
+        if kind.is_dir() {
+            found.extend(files_holding(&path, words));
+        } else if kind.is_file()
+            && std::fs::read(&path)
+                .unwrap()
+                .windows(words.len())
+                .any(|w| w == words.as_bytes())
+        {
+            found.push(path);
+        }
+    }
+    found
+}
+
+fn record_file(dir: &Path, key: &str) -> std::path::PathBuf {
+    dir.join(format!("{}.json", key_hash(key)))
+}
+
+#[test]
+fn a_purge_leaves_no_byte_of_an_unreadable_record_or_an_unfinished_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(dir.path());
+    s.write(&record("comment/good", 1, 1, "readable words"))
+        .unwrap();
+    std::fs::write(
+        record_file(dir.path(), "comment/torn"),
+        b"{\"format\":1,\"key\":\"comment/torn\",\"body\":{\"text\":\"typed and lo",
+    )
+    .unwrap();
+    std::fs::write(
+        record_file(dir.path(), "comment/next"),
+        br#"{"format":2,"key":"comment/next","body":{"text":"typed and lost too"}}"#,
+    )
+    .unwrap();
+    let mut temp = record_file(dir.path(), "comment/good").into_os_string();
+    temp.push(".tmp");
+    std::fs::write(&temp, b"{\"format\":1,\"body\":{\"text\":\"typed and lo").unwrap();
+    assert_eq!(files_holding(dir.path(), "typed and lo").len(), 3);
+
+    let purged = s.remove_unreadable().unwrap();
+    assert_eq!(purged.removed, 3, "{purged:?}");
+    assert!(purged.left.is_empty(), "{:?}", purged.left);
+    assert!(
+        files_holding(dir.path(), "typed and lo").is_empty(),
+        "unsent words are still on disk"
+    );
+    let loaded = store(dir.path()).load().unwrap();
+    assert_eq!(
+        loaded.records,
+        vec![record("comment/good", 1, 1, "readable words")]
+    );
+    assert!(loaded.unreadable.is_empty(), "{:?}", loaded.unreadable);
+}
+
+#[test]
+fn a_purge_never_touches_a_readable_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(dir.path());
+    let e = s.load().unwrap().epoch;
+    let kept = [
+        record("comment/a", e, 1, "a"),
+        record("comment/b", e, 4, "b"),
+    ];
+    for r in &kept {
+        s.write(r).unwrap();
+    }
+    let before = std::fs::read(record_file(dir.path(), "comment/a")).unwrap();
+
+    let purged = s.remove_unreadable().unwrap();
+    assert_eq!(
+        purged,
+        Purged {
+            removed: 0,
+            left: Vec::new()
+        }
+    );
+    assert_eq!(store(dir.path()).load().unwrap().records, kept.to_vec());
+    assert_eq!(
+        std::fs::read(record_file(dir.path(), "comment/a")).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn a_record_that_became_readable_since_the_load_is_not_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = record_file(dir.path(), "comment/c1");
+    std::fs::write(&path, b"{ half a rec").unwrap();
+    let s = store(dir.path());
+    let loaded = s.load().unwrap();
+    assert_eq!(loaded.unreadable.len(), 1);
+
+    // Mended on disk after the page was told it could not be read.
+    let mended = record("comment/c1", 3, 1, "mended words");
+    let bytes = serde_json::to_vec(&OnDisk {
+        format: FORMAT,
+        record: mended.clone(),
+    })
+    .unwrap();
+    std::fs::write(&path, bytes).unwrap();
+
+    let purged = s.remove_unreadable().unwrap();
+    assert_eq!(purged.removed, 0, "{purged:?}");
+    assert_eq!(store(dir.path()).load().unwrap().records, vec![mended]);
+}
+
+#[test]
+fn a_purge_removes_only_files_named_as_this_stores_records_and_nothing_outside() {
+    let dir = tempfile::tempdir().unwrap();
+    let inside = dir.path().join("drafts");
+    let s = store(&inside);
+    let outside = dir.path().join(format!("{}.json", key_hash("comment/out")));
+    std::fs::write(&outside, b"outside words").unwrap();
+
+    std::fs::write(inside.join("stray.txt"), b"stray words").unwrap();
+    std::fs::write(inside.join("not-a-hash.json"), b"short-name words").unwrap();
+    let upper = format!("{}.json", key_hash("comment/up").to_uppercase());
+    std::fs::write(inside.join(&upper), b"upper-case words").unwrap();
+    let folder = record_file(&inside, "comment/folder");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("inner.json"), b"folder words").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, record_file(&inside, "comment/link")).unwrap();
+
+    let purged = s.remove_unreadable().unwrap();
+    assert_eq!(purged.removed, 0, "{purged:?}");
+    let mut want = vec![
+        "not-a-hash.json".to_owned(),
+        "stray.txt".to_owned(),
+        upper,
+        format!("{}.json", key_hash("comment/folder")),
+    ];
+    if cfg!(unix) {
+        want.push(format!("{}.json", key_hash("comment/link")));
+    }
+    want.sort_unstable();
+    let left: Vec<_> = purged.left.iter().map(|u| u.file.clone()).collect();
+    assert_eq!(left, want);
+    for words in [
+        "stray words",
+        "short-name words",
+        "upper-case words",
+        "folder words",
+    ] {
+        assert_eq!(
+            files_holding(&inside, words).len(),
+            1,
+            "{words} was removed"
+        );
+    }
+    assert_eq!(std::fs::read(&outside).unwrap(), b"outside words");
+}
+
+#[test]
+fn a_second_purge_finds_nothing_more_to_remove() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(record_file(dir.path(), "comment/c1"), b"damaged words").unwrap();
+    let s = store(dir.path());
+    assert_eq!(s.remove_unreadable().unwrap().removed, 1);
+    assert_eq!(
+        s.remove_unreadable().unwrap(),
+        Purged {
+            removed: 0,
+            left: Vec::new()
+        }
+    );
+    assert!(s.load().unwrap().unreadable.is_empty());
+}
+
 #[test]
 fn moved_from_is_kept_with_the_record() {
     let dir = tempfile::tempdir().unwrap();
