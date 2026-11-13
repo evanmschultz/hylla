@@ -26,8 +26,9 @@ use hylla_test_support::board_format::{BOARD_FORMATS, BoardFormat, prepare_board
 use super::{CursorAdvance, CursorWake, FullReadReason, RecipientCursor};
 use crate::head::WorkHead;
 use crate::{
-    ArchivePurgePolicy, Author, Board, DeclaredColumns, NewCard, NewQuestion, NewWorkNode,
-    ReceiptStage, WorkEdgeKind, WorkGraph, WorkLimits, WorkNode, WorkNodeKind, board_columns,
+    ArchivePurgePolicy, Author, Board, BoardChange, DeclaredColumns, NewCard, NewQuestion,
+    NewWorkNode, ReceiptStage, WorkEdgeKind, WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
+    board_columns,
 };
 
 const READER: &str = "reader";
@@ -607,6 +608,149 @@ async fn an_unreadable_receipt_reads_whole() {
     }
 }
 
+/// A write that lands after the store pinned its mark, seen only in part, is
+/// read again from that mark next time. Here the store reports the comment's
+/// edge but not its node. Catches a cursor that moves to the largest number
+/// among the changes: it would pass the comment and never owe it.
+#[tokio::test]
+async fn a_write_seen_in_part_above_the_mark_comes_again() {
+    for format in BOARD_FORMATS {
+        let s = stores(format).await;
+        let (store, reader) = faulty(&s).await;
+        let elsewhere = s.card("elsewhere", &[]).await;
+        let mut r = Reader::new(&[READER], ROOMY);
+        r.step(&reader, &format!("{format:?}: first")).await;
+        let pin = r.cursor.upto().expect("held");
+        let late = s.comment(&elsewhere.id, "late", OTHER, &[READER]).await;
+        store.set(Fault::Torn(pin));
+        let step = format!("{format:?}: seen in part");
+        let advance = r.advance(&reader).await;
+        assert_eq!(advance, CursorAdvance::Skipped, "{step}");
+        assert_eq!(
+            r.cursor.upto(),
+            Some(pin),
+            "{step}: the cursor is at the mark the store reported"
+        );
+        r.matches_full_read(&reader, &step, advance).await;
+        store.set(Fault::Off);
+        let step = format!("{format:?}: seen whole");
+        assert!(applied(r.step(&reader, &step).await), "{step}");
+        assert!(r.owes(&late.id), "{step}: the late comment is owed");
+    }
+}
+
+/// A failed advance leaves the cursor holding nothing, so the next advance
+/// reads whole and loses nothing written meanwhile. Catches a cursor that
+/// keeps its old holding, or moves its mark, on a failed change read.
+#[tokio::test]
+async fn a_failed_advance_leaves_no_cursor_and_the_next_reads_whole() {
+    for format in BOARD_FORMATS {
+        let s = stores(format).await;
+        let (store, reader) = faulty(&s).await;
+        let c = s.card("c", &[READER]).await;
+        let mut r = Reader::new(&[READER], ROOMY);
+        r.step(&reader, &format!("{format:?}: first")).await;
+        let said = s.comment(&c.id, "said", OTHER, &[READER]).await;
+        let missing = s.work.id_for(WorkNodeKind::Comment, "missing").expect("id");
+        store.set(Fault::Fail(missing));
+        let step = format!("{format:?}: failed");
+        let wake = CursorWake {
+            sent: &r.sent,
+            waiting: r.waiting,
+        };
+        let failed = r.cursor.advance(&reader, &r.names, wake).await;
+        assert!(failed.is_err(), "{step}: {failed:?}");
+        assert!(
+            r.cursor.head().is_none() && r.cursor.upto().is_none(),
+            "{step}: the cursor holds nothing"
+        );
+        store.set(Fault::Off);
+        let step = format!("{format:?}: after the failure");
+        assert_eq!(
+            r.step(&reader, &step).await,
+            CursorAdvance::Full(FullReadReason::NoCursor),
+            "{step}"
+        );
+        assert!(r.owes(&c.id) && r.owes(&said.id), "{step}");
+    }
+}
+
+/// An item the reader wrote is never owed to it, even when it names the
+/// reader. Catches a cursor that owes every new version addressed to it.
+#[tokio::test]
+async fn an_item_the_reader_wrote_is_not_owed() {
+    for format in BOARD_FORMATS {
+        let s = stores(format).await;
+        let c = s.card("c", &[READER]).await;
+        let mut r = Reader::new(&[READER], ROOMY);
+        r.step(&s.work, &format!("{format:?}: first")).await;
+        let own = s.comment(&c.id, "own", READER, &[READER, OTHER]).await;
+        let step = format!("{format:?}: its own comment");
+        assert!(applied(r.step(&s.work, &step).await), "{step}");
+        assert!(!r.owes(&own.id), "{step}: its own comment is not owed");
+        assert!(r.owes(&c.id), "{step}");
+    }
+}
+
+/// The thread line that adds the reader back to a card it already received
+/// stays owed after the reader's own Received receipt on that line. The full
+/// read keeps an item owed despite such a receipt while the item's version at
+/// the mark is a change line whose recipients-added names one of the reader's
+/// names. Catches a cursor whose re-check drops that rule and so misses the
+/// re-add notice; the receipt also lands on an item opened exactly at the
+/// cursor's mark, so a cursor that reads such an item whole fails too.
+#[tokio::test]
+async fn a_line_that_adds_the_reader_back_stays_owed_after_its_receipt() {
+    for format in BOARD_FORMATS {
+        let s = stores(format).await;
+        let board = Board::new(&s.work, &s.settings);
+        let developer = who(crate::DEVELOPER);
+        let at = |step: &str| format!("{format:?}: {step}");
+        let mut r = Reader::new(&[READER], ROOMY);
+        let c = s.card("c", &[READER]).await;
+        r.step(&s.work, &at("first")).await;
+        assert!(r.owes(&c.id));
+        s.receipt(&c.id, READER, ReceiptStage::Received).await;
+        r.step(&s.work, &at("received")).await;
+        assert!(!r.owes(&c.id));
+        let c = board
+            .set_recipients(&c, &developer, names(&[OTHER]))
+            .await
+            .expect("removed");
+        r.step(&s.work, &at("removed")).await;
+        board
+            .set_recipients(&c, &developer, names(&[OTHER, READER]))
+            .await
+            .expect("added back");
+        r.step(&s.work, &at("added back")).await;
+        assert!(
+            !r.owes(&c.id),
+            "{}: the card was received",
+            at("added back")
+        );
+        let head = r.cursor.head().expect("held");
+        let line = head
+            .delivery_candidates
+            .iter()
+            .flatten()
+            .find(|id| {
+                let node = head.node_ref(id).expect("held row");
+                matches!(
+                    &node.change,
+                    Some(BoardChange::Recipients { added, .. })
+                        if added.iter().any(|name| name == READER)
+                )
+            })
+            .cloned()
+            .expect("the line that adds the reader back is owed");
+        s.receipt(&line, READER, ReceiptStage::Received).await;
+        let step = at("the line received");
+        let advance = r.step(&s.work, &step).await;
+        assert!(applied(advance), "{step}: {advance:?}");
+        assert!(r.owes(&line), "{step}: the line stays owed");
+    }
+}
+
 /// What one advance cost the graph's own file reader.
 #[derive(Debug, PartialEq, Eq)]
 struct Cost {
@@ -663,8 +807,11 @@ async fn one_new_item_costs_the_same_however_many_were_sent_before() {
             println!("{step}: {cost:?}");
             assert!(cost.payload_rows > 0, "{step}: the read is counted");
             costs.push(cost);
+            // `new` opened exactly at the cursor's mark: its receipt is folded
+            // in, not read whole.
             s.receipt(&new.id, READER, ReceiptStage::Received).await;
-            r.advance(&s.work).await;
+            let advance = r.advance(&s.work).await;
+            assert!(applied(advance), "{step}: received: {advance:?}");
             assert!(!r.owes(&new.id), "{step}: received");
         }
         assert_eq!(
@@ -715,6 +862,11 @@ enum Fault {
     Behind(Snapshot),
     /// Adds an unreadable receipt with this id.
     Unreadable(NodeId),
+    /// Reports this mark and drops every node change above it, as a read
+    /// that a write lands in after the pin and is seen only in part.
+    Torn(Snapshot),
+    /// Fails with a missing-node error on this id, as a storage failure does.
+    Fail(NodeId),
 }
 
 /// A second handle on the board file that forwards every read the cursor and
@@ -859,10 +1011,19 @@ impl Storage for Faulty {
         limit: NonZeroU32,
     ) -> Result<WorkChanges, StorageError> {
         let fault = self.fault.lock().expect("fault").clone();
-        if matches!(fault, Fault::Refuse) {
-            return Err(StorageError::WorkChangesUnsupported {
-                method: "work_changes_since",
-            });
+        match &fault {
+            Fault::Refuse => {
+                return Err(StorageError::WorkChangesUnsupported {
+                    method: "work_changes_since",
+                });
+            }
+            Fault::Fail(id) => {
+                return Err(StorageError::NodeNotFound {
+                    scope: scope.clone(),
+                    id: id.clone(),
+                });
+            }
+            Fault::Off | Fault::Behind(_) | Fault::Unreadable(_) | Fault::Torn(_) => {}
         }
         let mut changes = self
             .inner
@@ -874,7 +1035,14 @@ impl Storage for Faulty {
                 id,
                 seq: changes.upto,
             }),
-            Fault::Off | Fault::Refuse => {}
+            Fault::Torn(mark) => {
+                changes.upto = mark;
+                changes.changes.retain(|change| match change {
+                    WorkChange::Node { seq, .. } => *seq <= mark,
+                    _ => true,
+                });
+            }
+            Fault::Off | Fault::Refuse | Fault::Fail(_) => {}
         }
         Ok(changes)
     }
