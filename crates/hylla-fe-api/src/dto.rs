@@ -1069,8 +1069,12 @@ pub struct KanbanFreeCard {
     pub comments: Vec<KanbanEntry>,
     /// The card's history: each line the board wrote to record a move, pin,
     /// style, archive, restore, edit, re-parent or recipients change, oldest
-    /// first, each of kind `board_change`. Absent on the wire when empty, and
-    /// empty when [`Self::thread_held`] is `false`.
+    /// first, each of kind `board_change`. Absent on the wire when empty.
+    /// When [`Self::thread_held`] is `false` it holds only each line that adds
+    /// a recipient, its `body` empty and its `change` naming who was added:
+    /// such a line can be the only trace that the card now goes to someone,
+    /// so the board must see it to show the card as new to them. No count or
+    /// mark reads any other history line.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<KanbanEntry>,
     /// Every question on the card, answered or open, in the order they were added.

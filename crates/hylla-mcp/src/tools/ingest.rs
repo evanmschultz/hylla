@@ -1018,6 +1018,16 @@ impl Storage for StorageAdapter {
         self.0.keyword_prefix_ids(scope, prefix, at).await
     }
 
+    async fn keyword_terms_at(
+        &self,
+        scope: &Scope,
+        words: &[String],
+        prefix: Option<&str>,
+        at: hylla_model::Snapshot,
+    ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, StorageError> {
+        self.0.keyword_terms_at(scope, words, prefix, at).await
+    }
+
     async fn graph_head(
         &self,
         scope: Option<Scope>,
