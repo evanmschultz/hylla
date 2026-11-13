@@ -3,7 +3,7 @@ import { boardColourToken } from "@/modules/theme/boardColours";
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { CSSProperties, ReactElement, ReactNode } from "react";
-import { useState, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { columnLabel } from "./board";
 
 /**
@@ -222,87 +222,43 @@ export function ColourWarnings({
   );
 }
 
-/** Shared card identity keeps state and kind readable without colour. */
+/**
+ * A sub-card row's identity: title, kind and state, readable without colour.
+ * The state is words only, as on a board tile: a picker per row drew one
+ * select and an option per column for every sub-card, and a large parent was
+ * slow to open. A sub-card moves from its own opened card.
+ */
 export function CardHeader({
   card,
   columns,
   kinds = [],
   title,
   children,
-  onMove,
   compact = false,
-  inline = false,
   attention,
 }: {
   compact?: boolean;
-  /**
-   * A board tile's title: it gives the state chip room on its own first line
-   * down to 6rem, so a tile gains a line for the chip only where even that
-   * does not fit. The chip's words are never cut.
-   */
-  inline?: boolean;
   attention?: ReactNode;
   card: KanbanFreeCard;
   columns: readonly KanbanColumn[];
   kinds?: readonly KanbanTag[];
-  /** Absent where the title is shown elsewhere, as in an opened card's bar. */
-  title?: ReactNode;
+  title: ReactNode;
   children?: ReactNode;
-  onMove?: (column: string) => Promise<boolean>;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
   const kind = kinds.find((k) => k.name === card.kind);
   const kindBadge = kind && (
     <KindBadge kind={kind} className={compact ? "shrink-0" : "w-fit"} />
   );
   return (
     <div data-card-header="" className="flex min-w-0 flex-col gap-1">
-      <div
-        className={
-          inline
-            ? "flex min-w-0 flex-wrap items-start gap-1"
-            : "flex min-w-0 flex-wrap items-center gap-1"
-        }
-      >
+      <div className="flex min-w-0 flex-wrap items-center gap-1">
         {/* Room for a readable title beside a row's expand button, never
           more than the row has; the title is cut before the state chip
           leaves the title's line. */}
-        {title !== undefined && (
-          <div
-            className={
-              inline
-                ? "min-w-[min(6rem,100%)] flex-1"
-                : "min-w-[min(10rem,100%)] max-w-full flex-1"
-            }
-          >
-            {title}
-          </div>
-        )}
+        <div className="min-w-[min(10rem,100%)] max-w-full flex-1">{title}</div>
         {compact && kindBadge}
         {compact && attention}
-        <StateChip
-          card={card}
-          columns={columns}
-          busy={busy}
-          onMove={
-            onMove &&
-            (async (next) => {
-              setBusy(true);
-              setFailure(null);
-              try {
-                if (!(await onMove(next)))
-                  setFailure("Card not moved. Its state has not changed.");
-              } catch (error) {
-                setFailure(
-                  error instanceof Error ? error.message : String(error),
-                );
-              } finally {
-                setBusy(false);
-              }
-            })
-          }
-        />
+        <StateChip card={card} columns={columns} />
       </div>
       {!compact && kindBadge}
       {!compact && attention}
@@ -311,15 +267,6 @@ export function CardHeader({
         colour={columns.find((c) => c.name === card.column)?.colour}
         kind={kind}
       />
-      {failure && (
-        <p
-          role="alert"
-          data-tone="error"
-          className="text-small text-destructive"
-        >
-          {failure}
-        </p>
-      )}
     </div>
   );
 }

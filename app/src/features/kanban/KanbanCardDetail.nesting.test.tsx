@@ -341,7 +341,7 @@ describe("the card's immediate sub-cards", () => {
     expect(screen.queryByTestId("kanban-card-sub-cards")).toBeNull();
   });
 
-  it("says each child's open questions, and moves a child from its own chip", async () => {
+  it("says each child's open questions, and names a child's state in words with no picker", () => {
     const p = card("p", "ready");
     const one = {
       ...card("one", "ready", "p"),
@@ -355,13 +355,7 @@ describe("the card's immediate sub-cards", () => {
         { id: "q4", answers: [{}] },
       ],
     } as unknown as KanbanFreeCard;
-    desktop.hylla_card_move = () => ({
-      card_id: one.id,
-      version: "one-v2",
-      column: "done",
-      archived: false,
-    });
-    const { onMoved } = open(p, [p, one, two]);
+    open(p, [p, one, two]);
     const tree = screen.getByRole("list", { name: "Sub-cards of Card p" });
     expect(
       within(tree).getByRole("button", {
@@ -379,17 +373,11 @@ describe("the card's immediate sub-cards", () => {
     expect(
       tree.querySelector(`[data-tree-card="${one.id}"]`)?.textContent,
     ).toBe("In Ready · 1 open");
-    fireEvent.change(
-      within(tree).getByRole("combobox", { name: "State of Card one" }),
-      { target: { value: "done" } },
-    );
-    await waitFor(() => expect(onMoved).toHaveBeenCalledTimes(1));
-    expect(sent.map((s) => s.args)).toEqual([
-      { request: { card_id: one.id, card_version: "one-v1", column: "done" } },
-    ]);
+    // A sub-card moves from its own opened card, never from its row.
+    expect(within(tree).queryByRole("combobox")).toBeNull();
     expect(
-      screen.queryByText("Card not moved. Its state has not changed."),
-    ).toBeNull();
+      [...tree.querySelectorAll("[data-card-state]")].map((s) => s.textContent),
+    ).toEqual(["Ready", "Done"]);
   });
 
   it("says only where a quiet child is, and draws no section without children", () => {
@@ -404,6 +392,63 @@ describe("the card's immediate sub-cards", () => {
     const lone = card("lone", "ready");
     open(lone, [lone]);
     expect(screen.queryByTestId("kanban-card-sub-cards")).toBeNull();
+  });
+
+  // A release card holds about 200 sub-cards on a board of 14 columns: a
+  // picker per row drew 200 selects and 2,800 options on opening it.
+  it("with 200 sub-cards draws one state picker, its own, and each row names its column in words and opens its card", () => {
+    const many: KanbanColumn[] = Array.from({ length: 14 }, (_, i) => ({
+      name: `col${i}`,
+      label: `Column ${i}`,
+      position: i,
+    }));
+    const p = card("p", "col0");
+    const kids = Array.from({ length: 200 }, (_, i) =>
+      card(`kid${i}`, `col${i % 14}`, "p"),
+    );
+    const started = performance.now();
+    render(
+      <KanbanCardDetail
+        card={p}
+        columns={many}
+        boardCards={[p, ...kids]}
+        client={createHyllaClient({ transport: { kind: "tauri" } })}
+        onAnswered={vi.fn()}
+        onClose={vi.fn()}
+        onDeleted={vi.fn()}
+        onArchived={vi.fn()}
+        onMoved={vi.fn()}
+      />,
+    );
+    const took = performance.now() - started;
+    // A measure for the report, never a pass mark: machines differ.
+    console.info(
+      `render of an opened card with 200 sub-cards: ${took.toFixed(1)} ms, ${document.querySelectorAll("select").length} select, ${document.querySelectorAll("option").length} option`,
+    );
+    expect(document.querySelectorAll("select")).toHaveLength(1);
+    expect(screen.getByRole("combobox", { name: "State of Card p" })).toBe(
+      document.querySelector("select"),
+    );
+    const tree = screen.getByRole("list", { name: "Sub-cards of Card p" });
+    for (const [i, kid] of kids.entries()) {
+      const where = `Column ${i % 14}`;
+      const row = tree.querySelector(
+        `[data-sub-card-row="${kid.id}"]`,
+      ) as HTMLElement;
+      expect(row.querySelector("[data-card-state]")?.textContent).toBe(where);
+      within(row).getByRole("button", {
+        name: `Open ${kid.title}, in ${where}`,
+      });
+    }
+    const opener = within(tree).getByRole("button", {
+      name: "Open Card kid15, in Column 1",
+    });
+    // A native button: Enter and Space press it once it holds focus.
+    expect(opener.tagName).toBe("BUTTON");
+    opener.focus();
+    expect(document.activeElement).toBe(opener);
+    fireEvent.click(opener);
+    expect(pendingQuestion()).toMatchObject({ id: kids[15].id, what: "card" });
   });
 
   it("shows no tree for a card with no sub-cards", () => {

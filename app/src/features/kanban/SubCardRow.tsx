@@ -14,7 +14,6 @@ export function SubCardRow({
   title,
   children,
   onOpen,
-  onMove,
   openLabel,
   attention,
   unseen,
@@ -28,7 +27,6 @@ export function SubCardRow({
   title: ReactNode;
   children?: ReactNode;
   onOpen: (button: HTMLButtonElement) => void;
-  onMove?: (column: string) => Promise<boolean>;
 }) {
   const key = `hylla:sub-card-expanded:${encodeURIComponent(card.id)}`;
   const [expanded, setExpanded] = useState(() => {
@@ -72,7 +70,6 @@ export function SubCardRow({
         card={card}
         columns={columns}
         kinds={kinds}
-        onMove={onMove}
         compact={!expanded}
         attention={
           said !== "" && (

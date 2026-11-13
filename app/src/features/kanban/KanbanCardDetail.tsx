@@ -2710,20 +2710,20 @@ function Family({
 
 /**
  * Immediate children only: each row opens the next level without squeezing
- * a deep chain into one view.
+ * a deep chain into one view. A row names its column in words; a sub-card
+ * moves from its own opened card, so a parent with hundreds of sub-cards
+ * draws no picker per row.
  */
 function SubCardTree({
   card,
   boardCards,
   columns,
   kinds,
-  onMove,
 }: {
   card: KanbanFreeCard;
   boardCards: readonly DetailCard[];
   columns: readonly KanbanColumn[];
   kinds: readonly KanbanTag[];
-  onMove?: (card: KanbanFreeCard, column: string) => Promise<boolean>;
 }): ReactElement | null {
   const board = boardCards.filter(isBoardCard);
   const under = new Map<string, KanbanFreeCard[]>();
@@ -2751,7 +2751,6 @@ function SubCardTree({
                 card={c}
                 columns={columns}
                 kinds={kinds}
-                onMove={onMove ? (column) => onMove(c, column) : undefined}
                 onOpen={() => requestQuestion(c.id, "card")}
                 title={c.title}
               >
@@ -4864,19 +4863,6 @@ export function KanbanCardDetail({
                 boardCards={boardCards}
                 columns={columns}
                 kinds={kinds}
-                onMove={
-                  writesOff === null
-                    ? async (child, column) => {
-                        await client.kanbanCardMove(
-                          child.id,
-                          child.version,
-                          column,
-                        );
-                        onMoved();
-                        return true;
-                      }
-                    : undefined
-                }
               />
             )}
             {/* In the part that scrolls, so it never takes the thread's or the
