@@ -809,6 +809,11 @@ Local properties that need care:
 `changed [--base <rev>]` (only the jobs the gate map selects) · `list`. The verdict is the
 `CI_JOB_RESULT` token; missing prerequisites refuse before anything runs, and a macOS job on another
 host is a NAMED SKIP.
+- Jobs run one at a time, `deps-security` first, then the order of `JOBS` in
+  `xtask/src/ci_job.rs`. The scan is cheap, and a new advisory can fail it on an unchanged tree.
+- `all`, `changed` and `release-check` stop at the first failed job. The summary names each later
+  job NOT RUN, never PASS or SKIP, and the run fails with no receipt. `--keep-going` runs every job
+  and reports every red.
 **THE CONTAINER RUN IN THE PRE-PUSH HOOK IS RETIRED (DL-440 item 3).** So the orchestrator pushes
 the batch branch with `--no-verify` after both local checkpoints pass (DL-436 item 2); main is
 reached only by merging that pull request. Whether the hook is still

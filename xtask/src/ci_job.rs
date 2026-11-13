@@ -159,7 +159,25 @@ const E2E_TOOLS: &[Tool] = &[
     },
 ];
 
+/// Every job, in the order a multi-job run runs them. `deps-security` is first: it is cheap, and an
+/// advisory published today can fail it on a tree that passed yesterday.
 pub const JOBS: &[Job] = &[
+    // `per_push: true` blocks a push while an advisory is open, which is the tier working. An open
+    // advisory is answered by the dependency bump, never by demoting the tier that found it.
+    Job {
+        name: "deps-security",
+        host: Host::Any,
+        per_push: true,
+        tools: &[
+            Tool {
+                what: "osv-scanner",
+                probe: Probe::Runs("osv-scanner", &["--version"]),
+                hint: "install osv-scanner 2.6.0: brew install osv-scanner, or \
+                       https://github.com/google/osv-scanner/releases",
+            },
+            CARGO_DENY,
+        ],
+    },
     Job {
         name: "lint",
         host: Host::Any,
@@ -226,22 +244,6 @@ pub const JOBS: &[Job] = &[
                 probe: Probe::File("mobile/node_modules/.bin/vitest"),
                 hint: "cd mobile && pnpm install --frozen-lockfile",
             },
-        ],
-    },
-    // `per_push: true` blocks a push while an advisory is open, which is the tier working. An open
-    // advisory is answered by the dependency bump, never by demoting the tier that found it.
-    Job {
-        name: "deps-security",
-        host: Host::Any,
-        per_push: true,
-        tools: &[
-            Tool {
-                what: "osv-scanner",
-                probe: Probe::Runs("osv-scanner", &["--version"]),
-                hint: "install osv-scanner 2.6.0: brew install osv-scanner, or \
-                       https://github.com/google/osv-scanner/releases",
-            },
-            CARGO_DENY,
         ],
     },
     Job {
@@ -1532,16 +1534,22 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>, shard: Option<(u32, u32)>
 /// Entry point for `cargo xtask ci-job <args>`.
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
-        Some("all") => run_jobs(root, &per_push_jobs(), &[]),
+        Some("all") => run_jobs(
+            root,
+            &per_push_jobs(),
+            &[],
+            keep_going_flag("all", &args[1..])?,
+        ),
         Some("changed") => changed(root, &args[1..]),
         Some(LINT_NO_CLIPPY) => run_jobs_keeping(
             root,
             &[job("lint").expect("lint is registered")],
             &[],
             &|s| !is_workspace_build(s),
+            false,
         ),
         Some("pre-push") => prepush::run(root),
-        Some("release-check") => release_check(root),
+        Some("release-check") => release_check(root, keep_going_flag("release-check", &args[1..])?),
         Some("list") => {
             for j in JOBS {
                 println!(
@@ -1554,7 +1562,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             Ok(())
         }
         Some(name) => match job(name) {
-            Some(j) => run_jobs(root, &[j], &[]),
+            Some(j) => run_jobs(root, &[j], &[], false),
             None => bail!("unknown ci-job '{name}'.\n{}", usage()),
         },
         None => bail!("{}", usage()),
@@ -1564,10 +1572,24 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
 fn usage() -> String {
     let names: Vec<_> = JOBS.iter().map(|j| j.name).collect();
     format!(
-        "usage: cargo xtask ci-job <{}|all|changed [--base <rev>]\
-         |lint-no-clippy|pre-push|release-check|list>",
+        "usage: cargo xtask ci-job <{}|all [{KEEP_GOING}]\
+         |changed [--base <rev>] [{KEEP_GOING}]|lint-no-clippy|pre-push\
+         |release-check [{KEEP_GOING}]|list>",
         names.join("|")
     )
+}
+
+/// Runs every job of a multi-job run past a failed one, so one run reports every red. Without it
+/// the run stops at the first failed job.
+const KEEP_GOING: &str = "--keep-going";
+
+/// Whether `args`, the arguments after `mode`, ask for [`KEEP_GOING`]; anything else is refused.
+fn keep_going_flag(mode: &str, args: &[String]) -> Result<bool> {
+    match args {
+        [] => Ok(false),
+        [a] if a.as_str() == KEEP_GOING => Ok(true),
+        [other, ..] => bail!("ci-job {mode}: unexpected argument '{other}'"),
+    }
 }
 
 pub(crate) fn per_push_jobs() -> Vec<&'static Job> {
@@ -1590,17 +1612,21 @@ enum Verdict {
     Fail(String),
     Skip(String),
     NotSelected(String),
+    /// Selected, but an earlier job failed and the run stopped before this one.
+    NotRun(String),
 }
 
-/// Runs `jobs` in order: prerequisites for every runnable job first, then each job's steps, a
-/// job stopping at its first failed step as a hosted job does. Jobs continue past a failed job so
-/// one run reports every red, and the summary's `CI_JOB_RESULT` token is the verdict.
+/// Runs `jobs` in [`JOBS`] order: prerequisites for every runnable job first, then each job's
+/// steps, a job stopping at its first failed step as a hosted job does. The run stops at the first
+/// failed job and names the rest NOT RUN; `keep_going` runs them all so one run reports every red.
+/// The summary's `CI_JOB_RESULT` token is the verdict.
 fn run_jobs(
     root: &Path,
     jobs: &[&'static Job],
     not_selected: &[(&'static Job, String)],
+    keep_going: bool,
 ) -> Result<()> {
-    run_jobs_keeping(root, jobs, not_selected, &|_| true)
+    run_jobs_keeping(root, jobs, not_selected, &|_| true, keep_going)
 }
 
 /// [`run_jobs`], running only the steps `keep` admits.
@@ -1609,8 +1635,9 @@ fn run_jobs_keeping(
     jobs: &[&'static Job],
     not_selected: &[(&'static Job, String)],
     keep: &dyn Fn(&Step) -> bool,
+    keep_going: bool,
 ) -> Result<()> {
-    run_jobs_results(root, jobs, not_selected, keep, None).map(|_| ())
+    run_jobs_results(root, jobs, not_selected, keep, None, keep_going).map(|_| ())
 }
 
 /// Keeps process substitution outside planning, internal checks and completion evidence.
@@ -1625,6 +1652,7 @@ fn run_jobs_results(
     not_selected: &[(&'static Job, String)],
     keep: &dyn Fn(&Step) -> bool,
     mapped: Option<&Mapped>,
+    keep_going: bool,
 ) -> Result<Vec<(String, Verdict)>> {
     run_jobs_results_with(
         root,
@@ -1636,6 +1664,7 @@ fn run_jobs_results(
             status: &mut Command::status,
             output: &mut Command::output,
         },
+        keep_going,
     )
 }
 
@@ -1646,8 +1675,18 @@ fn run_jobs_results_with(
     keep: &dyn Fn(&Step) -> bool,
     mapped: Option<&Mapped>,
     runner: &mut CommandRunner<'_>,
+    keep_going: bool,
 ) -> Result<Vec<(String, Verdict)>> {
-    run_jobs_reusing_with(root, jobs, not_selected, keep, mapped, runner, None)
+    run_jobs_reusing_with(
+        root,
+        jobs,
+        not_selected,
+        keep,
+        mapped,
+        runner,
+        None,
+        keep_going,
+    )
 }
 
 /// A recipe pass covers only explicitly equal commands, never a job's internal checks.
@@ -1731,6 +1770,7 @@ impl RecipeReuse {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_jobs_reusing_with(
     root: &Path,
     jobs: &[&'static Job],
@@ -1739,8 +1779,10 @@ fn run_jobs_reusing_with(
     mapped: Option<&Mapped>,
     runner: &mut CommandRunner<'_>,
     mut reuse: Option<&mut RecipeReuse>,
+    keep_going: bool,
 ) -> Result<Vec<(String, Verdict)>> {
-    let mut plan: Vec<(&Job, Option<String>)> = jobs.iter().map(|j| (*j, host_skip(j))).collect();
+    let mut plan: Vec<(&'static Job, Option<String>)> =
+        jobs.iter().map(|j| (*j, host_skip(j))).collect();
     plan.sort_by_key(|(j, _)| JOBS.iter().position(|k| k.name == j.name));
 
     let mut missing: Vec<String> = Vec::new();
@@ -1774,13 +1816,7 @@ fn run_jobs_reusing_with(
         bail!("{} ci-job prerequisite(s) missing", missing.len());
     }
 
-    let mut results: Vec<(&str, Verdict)> = Vec::new();
-    for (j, skip) in plan {
-        if let Some(why) = skip {
-            println!("\n\x1b[33m■ ci-job {}: SKIP — {why}\x1b[0m", j.name);
-            results.push((j.name, Verdict::Skip(why)));
-            continue;
-        }
+    let mut results = job_verdicts(plan, keep_going, |j| {
         println!("\n\x1b[1m■ ci-job {}\x1b[0m", j.name);
         let kept: Vec<Step> = match mapped {
             Some(m) => steps_with_packages(j, root, Some(m)),
@@ -1789,31 +1825,71 @@ fn run_jobs_reusing_with(
         .into_iter()
         .filter(|s| keep(s))
         .collect();
-        let verdict = if kept.is_empty() {
-            Verdict::Fail("no admitted steps; empty filtering cannot prove a job".to_owned())
-        } else {
-            let uncovered: Vec<_> = kept
-                .into_iter()
-                .filter(|step| {
-                    !reuse
-                        .as_deref_mut()
-                        .is_some_and(|r| r.covers(root, j.name, step))
-                })
-                .collect();
-            match run_steps_with(root, &uncovered, runner) {
-                Ok(()) => Verdict::Pass,
-                Err(e) => Verdict::Fail(format!("{e:#}")),
-            }
-        };
-        results.push((j.name, verdict));
-    }
+        if kept.is_empty() {
+            return Verdict::Fail(
+                "no admitted steps; empty filtering cannot prove a job".to_owned(),
+            );
+        }
+        let uncovered: Vec<_> = kept
+            .into_iter()
+            .filter(|step| {
+                !reuse
+                    .as_deref_mut()
+                    .is_some_and(|r| r.covers(root, j.name, step))
+            })
+            .collect();
+        match run_steps_with(root, &uncovered, &mut *runner) {
+            Ok(()) => Verdict::Pass,
+            Err(e) => Verdict::Fail(format!("{e:#}")),
+        }
+    });
     for (j, why) in not_selected {
         results.push((j.name, Verdict::NotSelected(why.clone())));
     }
+    report(&results)?;
+    Ok(results
+        .into_iter()
+        .map(|(name, verdict)| (name.to_owned(), verdict))
+        .collect())
+}
 
+/// Each planned job's verdict, in plan order: a host skip is SKIP and `run` judges the rest.
+/// After the first failed job every later one is NOT RUN, unless `keep_going`.
+fn job_verdicts(
+    plan: Vec<(&'static Job, Option<String>)>,
+    keep_going: bool,
+    mut run: impl FnMut(&'static Job) -> Verdict,
+) -> Vec<(&'static str, Verdict)> {
+    let mut results = Vec::new();
+    let mut first_failed: Option<&'static str> = None;
+    for (j, skip) in plan {
+        if let Some(failed) = first_failed.filter(|_| !keep_going) {
+            results.push((
+                j.name,
+                Verdict::NotRun(format!("{failed} failed first; {KEEP_GOING} runs it")),
+            ));
+            continue;
+        }
+        let verdict = match skip {
+            Some(why) => {
+                println!("\n\x1b[33m■ ci-job {}: SKIP — {why}\x1b[0m", j.name);
+                Verdict::Skip(why)
+            }
+            None => run(j),
+        };
+        if first_failed.is_none() && matches!(verdict, Verdict::Fail(_)) {
+            first_failed = Some(j.name);
+        }
+        results.push((j.name, verdict));
+    }
+    results
+}
+
+/// Prints the summary and its `CI_JOB_RESULT` token; any failed job is an error.
+fn report(results: &[(&str, Verdict)]) -> Result<()> {
     println!("\nci-job summary:");
-    let mut failed = 0;
-    for (name, v) in &results {
+    let (mut failed, mut skipped, mut not_run) = (0, 0, 0);
+    for (name, v) in results {
         match v {
             Verdict::Pass => println!("  PASS          {name}"),
             Verdict::Fail(e) => {
@@ -1823,27 +1899,36 @@ fn run_jobs_reusing_with(
                     e.lines().next().unwrap_or("")
                 );
             }
-            Verdict::Skip(why) => println!("  SKIP          {name} — {why}"),
+            Verdict::Skip(why) => {
+                skipped += 1;
+                println!("  SKIP          {name} — {why}");
+            }
             Verdict::NotSelected(why) => println!("  NOT SELECTED  {name} — {why}"),
+            Verdict::NotRun(why) => {
+                not_run += 1;
+                println!("  NOT RUN       {name} — {why}");
+            }
         }
     }
-    let skipped = results
-        .iter()
-        .filter(|(_, v)| matches!(v, Verdict::Skip(_)))
-        .count();
     if failed > 0 {
-        println!("CI_JOB_RESULT: FAIL ({failed} failed)");
+        if not_run > 0 {
+            println!("CI_JOB_RESULT: FAIL ({failed} failed, {not_run} NOT RUN)");
+        } else {
+            println!("CI_JOB_RESULT: FAIL ({failed} failed)");
+        }
         bail!("{failed} ci-job(s) failed");
+    }
+    if not_run > 0 {
+        // Only a failed job stops a run, so this is unreachable; it stays loud, never a pass.
+        println!("CI_JOB_RESULT: FAIL ({not_run} NOT RUN)");
+        bail!("{not_run} ci-job(s) not run");
     }
     if skipped > 0 {
         println!("CI_JOB_RESULT: PASS ({skipped} SKIPPED — named above; not a pass for those)");
     } else {
         println!("CI_JOB_RESULT: PASS");
     }
-    Ok(results
-        .into_iter()
-        .map(|(name, verdict)| (name.to_owned(), verdict))
-        .collect())
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2103,9 +2188,11 @@ pub(crate) fn local_base(root: &Path) -> Result<Option<(String, String)>> {
 /// Select full local check groups against the resolved base, including working-tree changes.
 fn changed(root: &Path, args: &[String]) -> Result<()> {
     let mut explicit_base = None;
+    let mut keep_going = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            KEEP_GOING => keep_going = true,
             "--base" => {
                 explicit_base = Some(
                     it.next()
@@ -2160,6 +2247,7 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
             output: &mut Command::output,
         },
         Some(&mut reuse),
+        keep_going,
     )?;
     require_selected_passes(&run.iter().map(|j| j.name).collect::<Vec<_>>(), &results)?;
     let jobs: Vec<_> = run.iter().map(|j| j.name).collect();
@@ -2218,8 +2306,8 @@ fn require_selected_passes(jobs: &[&str], results: &[(String, Verdict)]) -> Resu
 }
 
 /// Every per-push check on the local host; no hosted-platform proof is implied.
-fn release_check(root: &Path) -> Result<()> {
-    let result = run_jobs(root, &per_push_jobs(), &[]);
+fn release_check(root: &Path, keep_going: bool) -> Result<()> {
+    let result = run_jobs(root, &per_push_jobs(), &[], keep_going);
     println!(
         "RELEASE_CHECK_RESULT: {}",
         if result.is_ok() { "PASS" } else { "FAIL" }
@@ -2259,6 +2347,7 @@ pub(crate) mod tests {
             Verdict::Skip("host".into()),
             Verdict::Fail("PASS".into()),
             Verdict::NotSelected("map".into()),
+            Verdict::NotRun("lint failed first".into()),
         ] {
             assert_eq!(
                 require_selected_passes(&["test"], &[("test".into(), verdict)])
@@ -2288,6 +2377,7 @@ pub(crate) mod tests {
             Some(Verdict::Fail("PASS".into())),
             Some(Verdict::Skip("host".into())),
             Some(Verdict::NotSelected("map".into())),
+            Some(Verdict::NotRun("test failed first".into())),
             None,
         ] {
             let mut results = vec![("test".into(), Verdict::Pass)];
@@ -2317,6 +2407,132 @@ pub(crate) mod tests {
             );
         }
         assert!(refuse_merge_narrowing(|_| false).is_ok());
+    }
+
+    fn word(v: &Verdict) -> &'static str {
+        match v {
+            Verdict::Pass => "PASS",
+            Verdict::Fail(_) => "FAIL",
+            Verdict::Skip(_) => "SKIP",
+            Verdict::NotSelected(_) => "NOT SELECTED",
+            Verdict::NotRun(_) => "NOT RUN",
+        }
+    }
+
+    /// The first failed job stops the run: every later job is NOT RUN, never PASS or SKIP, the
+    /// verdict is a failure and no selected job counts as passed. `--keep-going` runs them all.
+    #[test]
+    fn a_failed_job_stops_the_run_unless_keep_going() {
+        let names = ["deps-security", "lint", TEST, "tauri-suites"];
+        let plan = || -> Vec<(&'static Job, Option<String>)> {
+            names
+                .iter()
+                .map(|n| {
+                    let skip = (*n == "tauri-suites").then(|| "needs macOS".to_owned());
+                    (job(n).unwrap(), skip)
+                })
+                .collect()
+        };
+        let judge = |j: &'static Job| match j.name {
+            "deps-security" => Verdict::Fail("an open advisory".into()),
+            _ => Verdict::Pass,
+        };
+
+        let mut ran = Vec::new();
+        let stopped = job_verdicts(plan(), false, |j| {
+            ran.push(j.name);
+            judge(j)
+        });
+        assert_eq!(ran, ["deps-security"]);
+        let got: Vec<_> = stopped.iter().map(|(n, v)| (*n, word(v))).collect();
+        assert_eq!(
+            got,
+            [
+                ("deps-security", "FAIL"),
+                ("lint", "NOT RUN"),
+                (TEST, "NOT RUN"),
+                ("tauri-suites", "NOT RUN"),
+            ]
+        );
+        let Verdict::NotRun(why) = &stopped[1].1 else {
+            panic!("lint was not marked NOT RUN");
+        };
+        assert_eq!(why, "deps-security failed first; --keep-going runs it");
+        assert_eq!(
+            report(&stopped).unwrap_err().to_string(),
+            "1 ci-job(s) failed"
+        );
+        let owned: Vec<(String, Verdict)> = stopped
+            .into_iter()
+            .map(|(n, v)| (n.to_owned(), v))
+            .collect();
+        assert_eq!(
+            require_selected_passes(&names[1..], &owned)
+                .unwrap_err()
+                .to_string(),
+            "ci-job changed: selected job lint did not PASS; no completion receipt"
+        );
+
+        let mut ran = Vec::new();
+        let kept = job_verdicts(plan(), true, |j| {
+            ran.push(j.name);
+            judge(j)
+        });
+        assert_eq!(ran, ["deps-security", "lint", TEST]);
+        let got: Vec<_> = kept.iter().map(|(n, v)| (*n, word(v))).collect();
+        assert_eq!(
+            got,
+            [
+                ("deps-security", "FAIL"),
+                ("lint", "PASS"),
+                (TEST, "PASS"),
+                ("tauri-suites", "SKIP"),
+            ]
+        );
+        assert_eq!(report(&kept).unwrap_err().to_string(), "1 ci-job(s) failed");
+
+        // A run with no failure is unchanged: every job runs and the run passes.
+        let mut ran = Vec::new();
+        let clean = job_verdicts(plan(), false, |j| {
+            ran.push(j.name);
+            Verdict::Pass
+        });
+        assert_eq!(ran, ["deps-security", "lint", TEST]);
+        assert!(clean.iter().all(|(_, v)| !matches!(v, Verdict::NotRun(_))));
+        assert!(report(&clean).is_ok());
+    }
+
+    /// The security scan runs first; the rest keep their order.
+    #[test]
+    fn deps_security_runs_before_every_other_job() {
+        let order: Vec<_> = per_push_jobs().iter().map(|j| j.name).collect();
+        assert_eq!(
+            order,
+            [
+                "deps-security",
+                "lint",
+                "frontend-static",
+                FRONTEND_UNIT,
+                TEST,
+                "tauri-suites",
+                E2E,
+            ]
+        );
+    }
+
+    #[test]
+    fn keep_going_is_the_only_flag_the_multi_job_modes_take() {
+        let args = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert!(!keep_going_flag("all", &[]).unwrap());
+        assert!(keep_going_flag("all", &args(&["--keep-going"])).unwrap());
+        assert_eq!(
+            keep_going_flag("release-check", &args(&["--keep"]))
+                .unwrap_err()
+                .to_string(),
+            "ci-job release-check: unexpected argument '--keep'"
+        );
+        assert!(keep_going_flag("all", &args(&["--keep-going", "--keep-going"])).is_err());
+        assert!(usage().contains("changed [--base <rev>] [--keep-going]"));
     }
 
     #[test]
@@ -2354,6 +2570,7 @@ pub(crate) mod tests {
             Verdict::Skip("host".into()),
             Verdict::Fail("step".into()),
             Verdict::NotSelected("map".into()),
+            Verdict::NotRun("lint failed first".into()),
         ] {
             assert_eq!(
                 complete_changed(
@@ -2391,6 +2608,7 @@ pub(crate) mod tests {
             Some(Verdict::Fail("PASS".into())),
             Some(Verdict::Skip("host".into())),
             Some(Verdict::NotSelected("map".into())),
+            Some(Verdict::NotRun("test failed first".into())),
             None,
         ] {
             let mut results = vec![(TEST.to_owned(), Verdict::Pass)];
@@ -2689,6 +2907,7 @@ pub(crate) mod tests {
                     output: &mut |_| panic!("frontend-static has no output probe"),
                 },
                 Some(&mut reuse),
+                false,
             );
             (result, dispatched)
         };
@@ -2774,6 +2993,7 @@ pub(crate) mod tests {
             None,
             &mut runner,
             Some(&mut reuse),
+            false,
         )
         .unwrap();
         assert_eq!(reuse.reused.len(), expected.len());
@@ -2796,6 +3016,7 @@ pub(crate) mod tests {
             None,
             &mut runner,
             Some(&mut reuse),
+            false,
         );
         assert!(
             failed.is_err(),
@@ -2811,6 +3032,7 @@ pub(crate) mod tests {
                 None,
                 &mut runner,
                 Some(&mut reuse),
+                false,
             )
             .is_err(),
             "empty filtering passed"
@@ -4377,7 +4599,7 @@ pub(crate) mod tests {
             "Cargo.lock",
             "rust-toolchain.toml",
             "some/new/dir/file.txt",
-            "SECURITY.md",
+            "NEW_ROOT_FILE.md",
             "xtask/src/ci_job.rs",
             ".github/workflows/ci.yml",
             ".github/actions/language-servers/action.yml",
@@ -4395,6 +4617,9 @@ pub(crate) mod tests {
             ".claude/settings.json",
             "graphify-out/graph.json",
             "CLAUDE.md",
+            "SECURITY.md",
+            ".gitignore",
+            ".hylla/launcher/src/main.rs",
             "app/src/App.tsx",
         ];
         assert!(!tauri(&unrelated));

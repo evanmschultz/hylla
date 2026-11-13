@@ -284,6 +284,47 @@ pub const RULES: &[Rule] = &[
         effects: &[Prose],
         why: "project prose; READS routes the tests that read it",
     },
+    Rule {
+        pat: Pat::File("SECURITY.md"),
+        effects: &[Prose],
+        why: "governance prose",
+    },
+    Rule {
+        pat: Pat::File("CONNECTIONS_PARADOX_KICKOFF.md"),
+        effects: &[Prose],
+        why: "planning prose",
+    },
+    Rule {
+        pat: Pat::File("REGRESSION_EVIDENCE.md"),
+        effects: &[Prose],
+        why: "a regression audit's evidence, which no test reads",
+    },
+    Rule {
+        pat: Pat::File("REGRESSION_EVIDENCE.index.txt"),
+        effects: &[Prose],
+        why: "a regression audit's evidence, which no test reads",
+    },
+    Rule {
+        pat: Pat::File("REGRESSION_EVIDENCE.raw.json"),
+        effects: &[Prose],
+        why: "a regression audit's evidence, which no test reads",
+    },
+    // A test that depends on ignore rules writes its own `.gitignore` into a temp repository.
+    Rule {
+        pat: Pat::File(".gitignore"),
+        effects: &[Prose],
+        why: "the checkout's ignore rules; no build or test reads the root file",
+    },
+    Rule {
+        pat: Pat::File(".worktreeinclude"),
+        effects: &[Prose],
+        why: "which ignored files a new worktree copies; no build or test reads it",
+    },
+    Rule {
+        pat: Pat::File("rustfmt.toml"),
+        effects: &[T(Tier::Lint)],
+        why: "rustfmt's configuration, which lint's format checks read",
+    },
     // The root lock and manifest reach what their resolve or inheritance reaches; what cannot be
     // compared reaches everything. `rust-toolchain.toml` has no rule, so it reaches everything.
     Rule {
@@ -326,6 +367,22 @@ pub const RULES: &[Rule] = &[
         pat: Pat::Under(".claude/"),
         effects: &[T(Tier::Lint), T(Tier::GateTests)],
         why: "contributor configuration reaches the native gate's checks",
+    },
+    // The contributor tools are workspace members: a change reaches the tool and its dependents.
+    Rule {
+        pat: Pat::Under(".hylla/launcher/"),
+        effects: &[Owner],
+        why: "the agent launcher, a workspace package",
+    },
+    Rule {
+        pat: Pat::Under(".hylla/build-clean/"),
+        effects: &[Owner],
+        why: "the build-folder cleaner, a workspace package",
+    },
+    Rule {
+        pat: Pat::File(".config/wt.toml"),
+        effects: &[PackageAt(".hylla/build-clean/")],
+        why: "worktrunk's hooks, which run the build-folder cleaner",
     },
     // `licence lists current` (frontend-static) reads both Tauri graphs through cargo metadata.
     Rule {
@@ -2486,6 +2543,99 @@ mod tests {
         assert_eq!(skipped, Tier::ALL.len(), "every tier is named as skipped");
     }
 
+    /// Root files no build compiles and no test reads select nothing, each on its own.
+    #[test]
+    fn root_prose_and_checkout_files_select_no_tier() {
+        let pkgs = real();
+        for f in [
+            "SECURITY.md",
+            "CONNECTIONS_PARADOX_KICKOFF.md",
+            "REGRESSION_EVIDENCE.md",
+            "REGRESSION_EVIDENCE.index.txt",
+            "REGRESSION_EVIDENCE.raw.json",
+            ".gitignore",
+            ".worktreeinclude",
+        ] {
+            assert!(is_prose(rule_for(f).unwrap()), "{f}");
+            let p = of(&pkgs, &[f]);
+            assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
+            assert_eq!(run_set(&p), BTreeSet::new(), "{f}");
+            assert!(p.reached.is_empty(), "{f}");
+            assert_eq!(outputs(&pkgs, &p)["deps_security"], "false", "{f}");
+        }
+    }
+
+    /// The contributor tools are workspace packages: a change to one, or to the worktrunk hooks
+    /// that run the cleaner, reaches that package and its dependents, never every tier.
+    #[test]
+    fn contributor_tool_paths_select_their_own_package() {
+        let pkgs = real();
+        for (f, owner) in [
+            (".hylla/launcher/src/main.rs", "hylla-agent-launch"),
+            (".hylla/launcher/profiles.json", "hylla-agent-launch"),
+            (
+                ".hylla/launcher/roles/builder.settings.json",
+                "hylla-agent-launch",
+            ),
+            (".hylla/launcher/tests/roles.rs", "hylla-agent-launch"),
+            (".hylla/build-clean/src/lib.rs", "hylla-build-clean"),
+            (".hylla/build-clean/wt.toml.example", "hylla-build-clean"),
+            (".config/wt.toml", "hylla-build-clean"),
+        ] {
+            let p = of(&pkgs, &[f]);
+            assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
+            let got = ws_names(&pkgs, &p);
+            let want: BTreeSet<String> = dependents_by_toml(&pkgs, owner)
+                .into_iter()
+                .filter(|n| {
+                    pkgs.0
+                        .iter()
+                        .any(|x| &x.name == n && x.graph == Graph::Workspace)
+                })
+                .collect();
+            assert_eq!(got, want, "{f}");
+            let runs = run_set(&p);
+            assert!(runs.contains("tests"), "{f}: {runs:?}");
+            for t in ["vitest-app", "tauri-test", "real-app", "e2e"] {
+                assert!(!runs.contains(t), "{f} selects {t}: {runs:?}");
+            }
+        }
+    }
+
+    /// rustfmt's configuration changes only what the format checks judge, so it runs lint.
+    #[test]
+    fn the_rustfmt_configuration_runs_lint_not_every_tier() {
+        let pkgs = real();
+        let p = of(&pkgs, &["rustfmt.toml"]);
+        assert!(p.everything.is_none(), "{:?}", p.everything);
+        let runs = run_set(&p);
+        assert!(runs.contains("lint"), "{runs:?}");
+        for t in [
+            "tests",
+            "foundation",
+            "vitest-app",
+            "tauri-test",
+            "real-app",
+            "e2e",
+        ] {
+            assert!(!runs.contains(t), "rustfmt.toml selects {t}: {runs:?}");
+        }
+        assert_eq!(outputs(&pkgs, &p)["deps_security"], "false");
+    }
+
+    /// A root file the map has not been taught, and the configuration it leaves unmapped, still
+    /// select every tier.
+    #[test]
+    fn an_unknown_root_file_still_selects_every_tier() {
+        let pkgs = real();
+        for f in ["NEW_ROOT_FILE.md", "new-tool.toml", ".config/nextest.toml"] {
+            assert!(rule_for(f).is_none(), "{f} has a rule");
+            let p = of(&pkgs, &[f]);
+            assert!(p.everything.is_some(), "{f}");
+            assert_eq!(run_set(&p).len(), Tier::ALL.len() - 2, "{f}");
+        }
+    }
+
     #[test]
     fn every_tier_names_why_it_skips() {
         for t in Tier::ALL {
@@ -3648,6 +3798,11 @@ GATE_FAILURES=''
             "crates/hylla-ingest/src/surfaces/lockfile.rs",
             "app/src-tauri/Cargo.lock",
             "a path shape inside a temp repository the test builds",
+        ),
+        (
+            "crates/hylla-ingest/src/surfaces/lockfile.rs",
+            ".gitignore",
+            "a file the tests write into a temp repository",
         ),
         (
             "crates/hylla-ingest/src/pipeline.rs",
