@@ -362,3 +362,78 @@ async fn board_change_lines_stored_before_the_serve_started_are_hidden_alike() {
         history.board_changes
     );
 }
+
+/// An agent deletes a changed card with the thread its card read showed: the
+/// lines are no part of that thread, and they go with the card.
+#[tokio::test]
+async fn a_changed_card_is_deleted_with_the_thread_its_read_showed() {
+    let mut rig = Rig::new().await;
+    let server = rig.server(None).await;
+    let comment = walk_every_change(&server).await;
+    let lines = stored_lines(&rig, KEY, 6).await;
+
+    let card = card_read(&server, KEY).await;
+    let thread: Vec<String> = card.comments.iter().map(|c| c.node_id.clone()).collect();
+    assert_eq!(
+        thread,
+        [comment],
+        "control: the read shows the comment alone"
+    );
+    let out = server
+        .run_card_delete(CardDeleteParams {
+            card_key: KEY.into(),
+            version: card.version,
+            thread,
+        })
+        .await
+        .expect("the delete of a changed card");
+    for line in &lines {
+        assert!(
+            out.nodes_closed.iter().any(|id| id == line.as_str()),
+            "the line {line} goes with its card: {:?}",
+            out.nodes_closed
+        );
+    }
+}
+
+/// The lines stand in for no real entry: a thread that names every line and
+/// leaves the real comment out is refused, and one that names the lines beside
+/// the comment is accepted.
+#[tokio::test]
+async fn a_delete_naming_lines_still_needs_every_real_entry() {
+    let mut rig = Rig::new().await;
+    let server = rig.server(None).await;
+    let comment = walk_every_change(&server).await;
+    let lines: Vec<String> = stored_lines(&rig, KEY, 6)
+        .await
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+
+    let card = card_read(&server, KEY).await;
+    let refused = server
+        .run_card_delete(CardDeleteParams {
+            card_key: KEY.into(),
+            version: card.version.clone(),
+            thread: lines.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), "thread-not-as-read", "{refused:?}");
+    assert_eq!(
+        card_read(&server, KEY).await.comments.len(),
+        1,
+        "nothing went"
+    );
+
+    let mut named = lines;
+    named.push(comment);
+    server
+        .run_card_delete(CardDeleteParams {
+            card_key: KEY.into(),
+            version: card.version,
+            thread: named,
+        })
+        .await
+        .expect("the lines named beside the comment");
+}
