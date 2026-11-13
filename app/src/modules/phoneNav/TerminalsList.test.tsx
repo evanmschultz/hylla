@@ -1,9 +1,17 @@
 // @vitest-environment jsdom
 
-import { setLinkRemoved, setLinkStatus } from "@/lib/remote/linkStatus";
+import {
+  endPairing,
+  setLinkRemoved,
+  setLinkStatus,
+} from "@/lib/remote/linkStatus";
 import { RemoteError } from "@/lib/remote/rpcClient";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
+import {
+  forgetDesktopListing,
+  listDesktopSessions,
+} from "@/modules/sidebar/lib/desktopSession";
 import { forgetDesktopName } from "@/modules/terminal/lib/desktopName";
 import { SESSIONS_EVENT } from "@/modules/terminal/lib/terminalNames";
 import { rememberMyConnection } from "@/modules/terminal/lib/terminalOwner";
@@ -73,6 +81,7 @@ beforeEach(() => {
   computer.owners.clear();
   computer.described = [];
   forgetDesktopName();
+  forgetDesktopListing();
   // This phone, as the computer numbers its connection.
   rememberMyConnection(7);
 });
@@ -432,6 +441,95 @@ describe("the phone's terminal list", () => {
     }
   });
 
+  // The phone reads the computer's terminals all the time it is paired, to
+  // keep its tabs. A list opened later shows that read at once, then the
+  // answer to its own read, so it never opens empty while the link answers.
+  it("opens on the terminals the phone last read, and takes its own read when it lands", async () => {
+    computer.sessions = [session(51, 510), session(52, 520)];
+    await listDesktopSessions();
+    const real = invoke.getMockImplementation();
+    if (!real) throw new Error("the computer's answers are not set");
+    let answer: (v: Session[]) => void = () => {};
+    const listing = new Promise<Session[]>((resolve) => (answer = resolve));
+    try {
+      invoke.mockImplementation((cmd, args) =>
+        cmd === "remote_sessions" ? listing : real(cmd, args),
+      );
+      render(
+        <TerminalsList
+          terminals={[]}
+          activeId={0}
+          onPick={vi.fn()}
+          onNew={vi.fn()}
+          desktop={DESKTOP}
+          shells={SHELLS}
+        />,
+      );
+      // The first frame, before any answer: the rows already known.
+      expect(allLines().map((line) => line[0])).toEqual([
+        "Terminal 51",
+        "Terminal 52",
+      ]);
+      expect(screen.queryByText("Loading...")).toBeNull();
+      await act(async () => {
+        answer([session(51, 510), session(53, 530)]);
+        await listing;
+      });
+      await waitFor(() =>
+        expect(allLines().map((line) => line[0])).toEqual([
+          "Terminal 51",
+          "Terminal 53",
+        ]),
+      );
+    } finally {
+      try {
+        await act(async () => {
+          answer([]);
+          await listing;
+        });
+      } finally {
+        invoke.mockImplementation(real);
+      }
+    }
+  });
+
+  // A terminal closed while the list was shut is gone from the phone's next
+  // read, which the close itself sets off; the list opens on that read.
+  it("never opens on a terminal closed since, nor on another computer's", async () => {
+    computer.sessions = [session(51, 510), session(52, 520)];
+    await listDesktopSessions();
+    computer.sessions = [session(51, 510)];
+    await listDesktopSessions();
+    const real = invoke.getMockImplementation();
+    if (!real) throw new Error("the computer's answers are not set");
+    const never = new Promise<Session[]>(() => {});
+    try {
+      invoke.mockImplementation((cmd, args) =>
+        cmd === "remote_sessions" ? never : real(cmd, args),
+      );
+      const list = (
+        <TerminalsList
+          terminals={[]}
+          activeId={0}
+          onPick={vi.fn()}
+          onNew={vi.fn()}
+          desktop={DESKTOP}
+          shells={SHELLS}
+        />
+      );
+      render(list);
+      expect(allLines().map((line) => line[0])).toEqual(["Terminal 51"]);
+      cleanup();
+      // Paired with another computer: the old one's terminals are not its.
+      endPairing();
+      render(list);
+      expect(screen.queryByTestId("terminal-rows")).toBeNull();
+      expect(screen.getByText("Loading...")).toBeTruthy();
+    } finally {
+      invoke.mockImplementation(real);
+    }
+  });
+
   // DL-660 item 2: a terminal closed from any device is on no list. The tab
   // that showed it is closed where it was open; until then it is no row.
   it("lists no row for a tab whose terminal the computer no longer lists", async () => {
@@ -658,6 +756,8 @@ describe("the phone's terminal list", () => {
     ]) {
       computer.sessions = away;
       setLinkStatus("connecting");
+      // Each round is a phone that has read no list yet.
+      forgetDesktopListing();
       render(
         <TerminalsList
           terminals={[]}

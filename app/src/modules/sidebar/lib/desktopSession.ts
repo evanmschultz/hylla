@@ -241,7 +241,34 @@ export async function listDesktopSessions(
   if (!Array.isArray(answer) || !answer.every(isSessionInfo)) {
     throw new DesktopSessionsMalformed(answer);
   }
+  holdListing(answer);
   return answer;
+}
+
+/** The last list the paired computer gave, or null before one came. */
+let held: DesktopSessionInfo[] | null = null;
+let heldUntilPairingEnds = false;
+
+function holdListing(listed: DesktopSessionInfo[]): void {
+  held = listed;
+  if (heldUntilPairingEnds) return;
+  heldUntilPairingEnds = true;
+  // Another computer's terminals are never this one's.
+  onPairingEnd(forgetDesktopListing);
+}
+
+/**
+ * The computer's terminals as last read. The phone reads them for as long as
+ * it is paired and again each time one opens or closes, so a list opened now
+ * shows them at once while its own read crosses the link.
+ */
+export function heldDesktopListing(): DesktopSessionInfo[] | null {
+  return held;
+}
+
+/** Drops the held list, as when the pairing ends. */
+export function forgetDesktopListing(): void {
+  held = null;
 }
 
 /**
