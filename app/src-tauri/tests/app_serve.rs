@@ -338,6 +338,9 @@ fn an_agent_the_app_spawns_reaches_hylla_tools_through_the_app_binary_alone() {
         return;
     }
     let s = Sandbox::new();
+    // The app's first run is paid here, not inside the start's upstream probe. Started as `hylla`
+    // it is the CLI, so `--version` exits at once and opens no window.
+    hylla_test_support::warm_up(Path::new(APP), Some(hylla_cli::host::COMMAND_NAME));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

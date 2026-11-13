@@ -318,7 +318,7 @@ export function GraphCanvas({
   // The kind filter is a REDUCTION, so `graph` holds only what survived it and
   // can never account for what it dropped. That count exists ONLY on the wire;
   // reading it here is what keeps the HUD from understating the corpus by six
-  // figures (§1.1.22 NO SILENT CAPS).
+  // figures (NO SILENT CAPS).
   const excluded = useGraphStore((state) => state.view?.excluded ?? null);
   const input = useMemo(
     () => toCosmos(graph, fold.hidden, selection),

@@ -1,6 +1,6 @@
 /**
  * FE4b — harness-profiles settings section. Lists / edits / deletes the
- * `settings.db` harness tuples (SPEC §14.1) over the {@link HyllaClient} seam
+ * `settings.db` harness tuples over the {@link HyllaClient} seam
  * (HTTP D2 in the browser, Tauri `invoke` in the desktop shell — one identical
  * surface). The form validates fail-loud CLIENT-side (empty required field →
  * inline `[role="alert"]`, ZERO request fired) so a bad tuple never reaches the

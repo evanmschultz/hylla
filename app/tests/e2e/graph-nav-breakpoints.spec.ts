@@ -3,7 +3,7 @@ import { pickCandidateNode } from "./hover-sweep";
 import { expect, type Page, test } from "./protocol-capture";
 
 /**
- * FE1F — closes the §9 breakpoint gap. graph-canvas.spec.ts asserts the full
+ * FE1F — closes the breakpoint gap. graph-canvas.spec.ts asserts the full
  * nav contract (select/highlight, zoom/pan camera, fold/expand) ONLY at
  * desktop-1280x800 (test.skip on every other project); this spec runs that SAME
  * contract at mobile-375x667 + tablet-768x1024 vs the LIVE devserver
