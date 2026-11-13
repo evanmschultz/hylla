@@ -276,7 +276,8 @@ function Handle({
       aria-label={first ? START_HANDLE_NAME : END_HANDLE_NAME}
       data-end={first ? "start" : "end"}
       data-testid="terminal-selection-handle"
-      className="fixed top-0 left-0 z-50 rounded-full hover:bg-transparent dark:hover:bg-transparent"
+      // A circle by its own classes: the knob's target is as wide as it is tall.
+      className="fixed top-0 left-0 z-50 size-(--touch-target) rounded-full hover:bg-transparent dark:hover:bg-transparent"
       style={{ touchAction: "none", visibility: "hidden" }}
       onMouseDown={keepFocus}
       onKeyDown={(e) => stepHandle(sel, end, e)}
