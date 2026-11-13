@@ -2413,7 +2413,11 @@ export function Composer({
   // hears it. Unmeasured, a fold made while typing would outlast the writing
   // in a window grown meanwhile.
   const pickerOpen = picker.open;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: measured again as a refusal shows or goes, and as writing or the list starts or ends, before it is drawn.
+  // The measure below, for measuring again without a new observer: one built
+  // inside the browser's resize step, as a pick in the open list can cause
+  // through the list's placer, is told of every box it watches in that step,
+  // and the shallower boxes' notices go undelivered ("ResizeObserver loop").
+  const placeAgain = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
     const form = top?.parentElement;
     const area = form?.parentElement;
@@ -2428,7 +2432,30 @@ export function Composer({
       return;
     areaOf.current = area;
     // The thread over the area: what it can give the box changes with it.
-    const thread = scrollerBefore(area);
+    let thread: HTMLElement | null = null;
+    // The tab bar coming back as the keyboard goes covers the area's foot.
+    let bar: Element | null = null;
+    const observer = new ResizeObserver(() => place());
+    // The form too: the "To" row outside `top` changes height as it folds.
+    observer.observe(top);
+    observer.observe(form);
+    observer.observe(area);
+    // Either may be drawn after the box is: found again at each measure made
+    // without a resize, and watched once found.
+    const watch = () => {
+      const threadNow = scrollerBefore(area);
+      if (threadNow !== thread) {
+        if (thread !== null) observer.unobserve(thread);
+        if (threadNow !== null) observer.observe(threadNow);
+        thread = threadNow;
+      }
+      const barNow = document.querySelector(PHONE_TAB_BAR);
+      if (barNow !== bar) {
+        if (bar !== null) observer.unobserve(bar);
+        if (barNow !== null) observer.observe(barNow);
+        bar = barNow;
+      }
+    };
     const place = () => {
       const gap = Number.parseFloat(getComputedStyle(form).rowGap) || 0;
       if (thread !== null && !form.hasAttribute("data-composer-squeezed"))
@@ -2698,18 +2725,23 @@ export function Composer({
               : 0,
       );
     };
-    const observer = new ResizeObserver(place);
-    // The form too: the "To" row outside `top` changes height as it folds.
-    observer.observe(top);
-    observer.observe(form);
-    observer.observe(area);
-    if (thread !== null) observer.observe(thread);
-    // The tab bar coming back as the keyboard goes covers the area's foot.
-    const bar = document.querySelector(PHONE_TAB_BAR);
-    if (bar !== null) observer.observe(bar);
+    watch();
     place();
-    return () => observer.disconnect();
-  }, [top, refusing, writing, pickerOpen]);
+    placeAgain.current = () => {
+      watch();
+      place();
+    };
+    return () => {
+      placeAgain.current = null;
+      observer.disconnect();
+    };
+  }, [top, phone]);
+  // Measured again the moment a refusal shows or goes, and as writing or the
+  // list starts or ends, before it is drawn.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: these are what call for a measure no resize brings.
+  useLayoutEffect(() => {
+    placeAgain.current?.();
+  }, [refusing, writing, pickerOpen]);
   // The thread gets its room back when the refusal goes, and once the window
   // has settled at a new size where the refusal still fits with the thread's
   // least back (`fitsWithThread`): a taller one may fit it all. Settled, not
