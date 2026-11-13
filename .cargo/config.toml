@@ -1,6 +1,6 @@
 # This checkout's own build folder. The worktrunk pre-start hook (.config/wt.toml) writes
-# `.hylla/cargo-build.toml` (`[build] target-dir = "<folder>"`) into each new worktree, so a plain
-# `cargo ...` builds there with no prefix. The file is per-host and gitignored (`.hylla/*`); a
+# `.hylla/cargo-build.toml` (`[build] target-dir = "<folder>"`, and `jobs` outside the gate's
+# checkout) into each new worktree, so a plain `cargo ...` builds there, capped, with no prefix. The file is per-host and gitignored (`.hylla/*`); a
 # checkout without it builds in `target/`. CARGO_TARGET_DIR and `--target-dir` still win over it,
 # which is how the gate recipe picks its own dirs.
 include = [{ path = "../.hylla/cargo-build.toml", optional = true }]

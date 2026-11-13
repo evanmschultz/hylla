@@ -19,10 +19,22 @@
 # the known-red ratchet in `cargo xtask foundation`, which passes
 # `--ignore-default-filter`. A plain workspace run cannot read that list, so it
 # would report the designed reds as failures.
+#
+# test-threads: a run outside the gate leaves the gate the rest of the machine (DL-771), so
+# `default` runs 6 tests at once: half of this project's 12-core reference machine. nextest takes
+# only a fixed count, "num-cpus", or "num-cpus minus N" (a negative number), never a share of the
+# cores, so the count is fixed. The gate's own checkout runs `--profile gate` (below), which xtask
+# passes only where `.hylla/gate-checkout` exists (`xtask/src/gate_checkout.rs`).
 [profile.default]
 default-filter = 'not package(hylla-foundation)'
 slow-timeout = { period = "45s", terminate-after = 2 }
 global-timeout = "20m"
+test-threads = 6
+
+# The gate takes the whole machine. Like every profile here it inherits `default`: its filter,
+# timeouts, test groups and overrides, so only the thread count differs.
+[profile.gate]
+test-threads = "num-cpus"
 
 # Foundation tests drive real ingest and, as the foundation lands, real
 # language servers, whose cold start is slower than any other suite's tests;
@@ -38,17 +50,131 @@ global-timeout = "20m"
 # 12 cores, so servers miss `lsp.session_bounds.ready_deadline_ms` and tests
 # that assert PRESENT behaviour fail as if it were absent. Reserving 4 slots
 # per test sizes the run by the work a test actually starts, and scales with
-# the machine because the budget is the profile's test-threads (num-cpus).
+# the run because the budget is the profile's test-threads (6 in `default`,
+# every core in `gate`).
 [[profile.default.overrides]]
 filter = 'package(hylla-foundation)'
 slow-timeout = { period = "60s", terminate-after = 3 }
 threads-required = 4
 
-# CI mirrors default; kept explicit so a future CI-only tweak has a home.
+# TIMING: tests whose verdict depends on wall-clock time, or that come near the 90 s kill when the
+# machine is busy, run one at a time, so one never competes with another for the cores it measures
+# (developer, 2026-11-13, DL-771). A group bounds its members against each other only; every other
+# test still runs beside them. Each filter names exact targets and tests, and
+# `xtask/tests/nextest_groups.rs` fails when one no longer exists in the tree.
+[test-groups]
+timing = { max-threads = 1 }
+
+# The board-size budgets: the 3500-card read budget and the write cost take 40 to 70 s under load,
+# close to the kill; the 500-card read and the seed check share their fixture.
+[[profile.default.overrides]]
+filter = 'package(=hylla-work) & binary(=board_size_budget)'
+test-group = 'timing'
+
+# Search timing: each search must answer within 2 s while work.db is held.
+[[profile.default.overrides]]
+filter = 'package(=hylla-work) & binary(=board_search_held_lock)'
+test-group = 'timing'
+
+# Search timing: provider replies are delayed against a fixed observation budget.
+[[profile.default.overrides]]
+filter = '''package(=hylla-work) & binary(=board_search) & (
+    test(=board_search_timing::delayed_successful_batches_outlive_fixture_budget_then_mixed_is_query_only)
+    | test(=board_search_timing::failed_cold_batch_retries_all_pieces_then_mixed_becomes_query_only)
+    | test(=board_search_timing::immediate_provider_cold_and_warm_distributions_at_30_and_3000_cards)
+)'''
+test-group = 'timing'
+
+# Search cost across board sizes: it builds several large boards and reached the 90 s kill under
+# load.
+[[profile.default.overrides]]
+filter = 'package(=hylla-work) & binary(=board_search_narrow) & test(=a_keyword_search_costs_what_its_hits_name_on_any_board_size)'
+test-group = 'timing'
+
+# Session daemon timing: the daemon must close a silent or trickling first frame inside a window
+# of its 500 ms open timeout (under 3 s), and a client of a killed daemon must get its typed error
+# within 5 s.
+[[profile.default.overrides]]
+filter = '''package(=hylla-sessions) & (
+    (binary(=hardening) & (
+        test(=a_connection_that_never_sends_its_open_is_closed_after_the_open_timeout)
+        | test(=a_first_frame_trickled_a_byte_at_a_time_is_closed_after_the_open_timeout)
+    ))
+    | (binary(=daemon) & test(=a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang))
+)'''
+test-group = 'timing'
+
+# TWO THREADS: a test that starts a language server or a compile does more than one thread of
+# work, so it takes two of the run's slots. The foundation's own weight is above.
+
+# Real rust-analyzer or gopls sessions, started by the test.
+[[profile.default.overrides]]
+filter = '''package(=hylla-ingest) & kind(lib) & (
+    test(/^lsp::pool::tests::/)
+    | test(=lsp::session::tests::real_gopls_initialize_timeout_names_session_and_hop)
+    | test(=lsp::session::tests::real_gopls_initialize_with_declared_time_is_a_healthy_control)
+    | test(=lsp::session::tests::real_gopls_initialize_reaches_declared_jsonl_before_shutdown)
+    | test(=lsp::session::tests::real_gopls_document_timeout_trace_names_path_and_position)
+    | test(=pipeline::tests::a_call_in_a_nested_piece_narrower_than_no_outer_piece_is_the_nested_one_s)
+    | test(=pipeline::tests::a_crate_in_no_workspace_refuses_the_ingest_naming_it)
+    | test(=pipeline::tests::a_dependant_of_a_changed_node_is_restated_and_owes_a_new_summary)
+    | test(=pipeline::tests::a_piece_naming_a_symbol_it_does_not_declare_builds_no_call_edge)
+    | test(=pipeline::tests::a_real_server_not_ready_by_the_declared_deadline_refuses_the_ingest)
+    | test(=pipeline::tests::a_real_server_ready_by_the_declared_deadline_ingests_the_same_crate)
+    | test(=pipeline::tests::a_split_unit_gets_calls_edges_on_every_piece_that_holds_a_call)
+    | test(=pipeline::tests::a_warm_server_answers_from_the_new_head_not_the_file_it_held_open)
+    | test(=pipeline::tests::call_hierarchy_builds_calls_edges_between_declared_units)
+    | test(=pipeline::tests::ready_session_is_closed_when_the_ingest_fails_after_it_opened)
+    | test(=pipeline::tests::real_server_timing_covers_success_and_a_failed_calls_phase)
+    | test(=pipeline::tests::same_branch_reingest_reuses_its_server_at_its_own_checkout)
+    | test(=pipeline::tests::unchanged_rows_are_kept_and_a_one_file_change_writes_only_what_depends_on_it)
+)'''
+threads-required = 2
+
+[[profile.default.overrides]]
+filter = '''package(=hylla-ingest) & binary(=pipeline) & (
+    test(=retained_caller_reversioned_target_full_route)
+    | test(=retained_caller_reversioned_target_update_route)
+)'''
+threads-required = 2
+
+# A real `hylla ingest`, whose shipped declarations start the fixture's language servers.
+[[profile.default.overrides]]
+filter = '''package(=hylla-cli) & (
+    binary(=fresh_install_e2e)
+    | binary(=ingest_seeds_declarations)
+    | binary(=ingest_ts_readiness)
+    | binary(=serve_prompt_profile_pin)
+)'''
+threads-required = 2
+
+# `hylla_test_support::build_scripted_*_agent` runs `cargo build` for its agent binary when it is
+# older than its source.
+[[profile.default.overrides]]
+filter = '''package(=hylla-cli) & (
+    binary(=one_node_agents)
+    | binary(=scripted_agent_drain)
+    | (binary(=workflow_run_command) & (
+        test(=a_fresh_db_run_seeds_its_own_route_and_spawns_through_the_passed_path)
+        | test(=a_fresh_install_runs_enrich_through_the_seeded_route_with_its_model_in_argv)
+        | test(=a_fresh_install_runs_the_shipped_enrichment_definition_by_name)
+        | test(=live_seeded_enrichment_route_runs_real_claude_on_subscription)
+    ))
+    | (binary(=workflow_run_executes) & (
+        test(=a_run_completes_with_no_lagom_anywhere_on_path)
+        | test(=the_host_placeholder_serves_through_the_running_binary_with_nothing_on_path)
+        | test(=a_step_agent_without_the_embedding_key_uses_its_card_through_its_server)
+    ))
+)'''
+threads-required = 2
+
+# CI mirrors default; kept explicit so a future CI-only tweak has a home. A hosted runner is no
+# shared machine, so it keeps every core rather than `default`'s cap.
 [profile.ci]
 default-filter = 'not package(hylla-foundation)'
 slow-timeout = { period = "45s", terminate-after = 2 }
 global-timeout = "20m"
+test-threads = "num-cpus"
 
 [[profile.ci.overrides]]
 filter = 'package(hylla-foundation)'

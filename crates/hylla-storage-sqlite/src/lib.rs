@@ -41,6 +41,7 @@ pub use board_text::BOARD_TEXT_KINDS;
 pub use work_embedding_jobs::BoardEmbeddingPublication;
 mod work_notices;
 pub use work_notices::WorkNoticeRow;
+mod work_changes;
 mod work_receipts;
 #[cfg(test)]
 mod write_cost_tests;
@@ -1432,6 +1433,9 @@ pub struct SqliteStorage {
     reader_payload_rows: Arc<AtomicU64>,
     cas_commits: Arc<AtomicU64>,
     work_projection_schema: Arc<AtomicBool>,
+    /// Whether the board read indexes exist, so a board read may name them.
+    /// Both formats hold them once the work schema step has run.
+    work_board_read_indexes: Arc<AtomicBool>,
     /// Which file the opener says this is. It decides which stamps the schema
     /// open accepts; only the board file may be Compact.
     role: StoreRole,
@@ -1501,6 +1505,7 @@ impl SqliteStorage {
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
+            work_board_read_indexes: Arc::new(AtomicBool::new(false)),
             role,
             board_format: Arc::new(std::sync::atomic::AtomicU8::new(schema::FORMAT_UNREAD)),
             embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
@@ -2399,6 +2404,18 @@ impl Storage for SqliteStorage {
             SqliteStorage::work_receipts_changed_since(self, scope, since),
             |row| row.map_err(StorageError::from),
         ))
+    }
+
+    async fn work_changes_since(
+        &self,
+        scope: &Scope,
+        recipients: &[String],
+        since: Snapshot,
+        limit: NonZeroU32,
+    ) -> Result<hylla_storage::WorkChanges, StorageError> {
+        SqliteStorage::work_changes_since(self, scope, recipients, since, limit)
+            .await
+            .map_err(StorageError::from)
     }
 
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {

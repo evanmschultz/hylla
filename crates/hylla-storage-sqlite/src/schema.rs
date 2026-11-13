@@ -863,7 +863,10 @@ impl SqliteStorage {
         if self.is_compact() {
             // The projection flag stays unset: every board read takes its
             // projection-free path, and the embedding queue refuses.
-            return self.conn.with_conn(ensure_compact_work_schema).await;
+            self.conn.with_conn(ensure_compact_work_schema).await?;
+            self.work_board_read_indexes
+                .store(true, std::sync::atomic::Ordering::Release);
+            return Ok(());
         }
         self.conn
             .with_conn(|conn| {
@@ -871,6 +874,8 @@ impl SqliteStorage {
                 crate::work_embedding_jobs::ensure_schema(conn)
             })
             .await?;
+        self.work_board_read_indexes
+            .store(true, std::sync::atomic::Ordering::Release);
         self.work_projection_schema
             .store(true, std::sync::atomic::Ordering::Release);
         Ok(())
@@ -1122,7 +1127,9 @@ fn ensure_compact_work_schema(conn: &mut Connection) -> Result<(), SqliteError> 
 /// rows are small and the read by item seeks the leading key column; the
 /// recipient index serves the read by recipient, and the `seq` index serves
 /// the read of changes since a number and the `MAX(seq)` of the high-water
-/// mark, each in one seek. A Compact file is one board, so there is no scope
+/// mark, each in one seek. The (recipient, seq) index serves a reader's
+/// changes since its cursor, one seek per name it goes by, so another
+/// recipient's rows cost it nothing. A Compact file is one board, so there is no scope
 /// column. `uuid` follows DL-321, with no UNIQUE index, as on
 /// `work_receipt_routes`.
 ///
@@ -1154,6 +1161,7 @@ fn compact_receipt_schema_sql() -> String {
         ) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS idx_work_receipts_recipient ON work_receipts (recipient);
         CREATE INDEX IF NOT EXISTS idx_work_receipts_seq ON work_receipts (seq);
+        CREATE INDEX IF NOT EXISTS idx_work_receipts_recipient_seq ON work_receipts (recipient, seq);
         CREATE TRIGGER IF NOT EXISTS work_receipts_first_wins BEFORE UPDATE ON work_receipts
         WHEN (OLD.delivered_at IS NOT NULL AND NEW.delivered_at IS NOT OLD.delivered_at)
           OR (OLD.received_at IS NOT NULL AND NEW.received_at IS NOT OLD.received_at)

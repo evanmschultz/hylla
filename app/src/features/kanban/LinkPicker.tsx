@@ -77,6 +77,12 @@ export type ComposerLinking = {
 const PAGE_LIMIT = 50;
 
 /**
+ * How long typing must pause before the picker asks for the words: each ask
+ * is a read, over the link on the phone.
+ */
+export const LINK_PICKER_PAUSE_MS = 150;
+
+/**
  * Whether going from `prev` to `next` was one `[` typed right after
  * another, the caret now after both.
  */
@@ -487,6 +493,24 @@ export function LinkPicker({
   listMax?: number | null;
 }): ReactElement {
   const [query, setQuery] = useState("");
+  // The words asked for. Typing moves them after a pause; anything else
+  // asks for the words in the box at once.
+  const [wanted, setWanted] = useState("");
+  const pause = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const askNow = (q: string): void => {
+    clearTimeout(pause.current);
+    pause.current = undefined;
+    setWanted(q);
+  };
+  const typed = (q: string): void => {
+    setQuery(q);
+    clearTimeout(pause.current);
+    pause.current = setTimeout(() => {
+      pause.current = undefined;
+      setWanted(q);
+    }, LINK_PICKER_PAUSE_MS);
+  };
+  useEffect(() => () => clearTimeout(pause.current), []);
   // `q` is the query the page answers, which the box may have moved past;
   // `k` the list it is of, a mode and, in Comment mode, the card picked.
   const [shown, setPage] = useState<{
@@ -514,6 +538,7 @@ export function LinkPicker({
   const tabs = useRef<Map<LinkMode, HTMLButtonElement>>(new Map());
   const setMode = (next: LinkMode, focusTab = false): void => {
     if (next !== mode) {
+      askNow(query);
       setModeShown(next);
       setInCard(null);
       setGone(new Set());
@@ -545,10 +570,10 @@ export function LinkPicker({
   // biome-ignore lint/correctness/useExhaustiveDependencies: `listKey` changes with `ask`.
   useEffect(() => {
     const n = ++asked.current;
-    ask(query).then(
+    ask(wanted).then(
       (p) => {
         if (n !== asked.current) return;
-        setPage({ n, q: query, k: listKey, page: p });
+        setPage({ n, q: wanted, k: listKey, page: p });
         setFailed(null);
       },
       (e: unknown) => {
@@ -556,13 +581,15 @@ export function LinkPicker({
         setFailed(wordsOf(e));
       },
     );
-  }, [ask, query]);
+  }, [ask, wanted]);
   const [loadingMore, setLoadingMore] = useState(false);
   const showMore = (): void => {
     const from = shown;
     if (from === null || from.page.next === undefined || loadingMore) return;
     setLoadingMore(true);
-    ask(query, from.page.next).then(
+    // The words of the list on screen: the box may hold newer ones not yet
+    // asked, whose page is not this one.
+    ask(from.q, from.page.next).then(
       (p) => {
         setLoadingMore(false);
         // Only onto the list it follows: a new query asked meanwhile wins.
@@ -679,6 +706,7 @@ export function LinkPicker({
     else onClose(query);
   };
   const backToCards = (): void => {
+    askNow(query);
     setInCard(null);
     input.current?.focus();
   };
@@ -687,6 +715,7 @@ export function LinkPicker({
   const openCard = (card: { id: string; title: string }): void => {
     setInCard(card);
     setQuery("");
+    askNow("");
     setRefused(null);
   };
   // The rows on screen answer an older query, or another list, until the new
@@ -740,7 +769,8 @@ export function LinkPicker({
     // Return on a list the typed words did not ask for would link a row
     // those words never named; it waits for the person to press again on
     // the new list. The field's own value is read, not the last render's.
-    // cmdk's root skips Return once it is prevented here.
+    // cmdk's root skips Return once it is prevented here. Return in the
+    // pause after typing asks for the words at once.
     if (
       e.key === "Enter" &&
       !e.nativeEvent.isComposing &&
@@ -748,6 +778,7 @@ export function LinkPicker({
       (shown === null || shown.q !== input.current.value || shown.k !== listKey)
     ) {
       e.preventDefault();
+      if (pause.current !== undefined) askNow(input.current.value);
     }
   };
 
@@ -776,8 +807,10 @@ export function LinkPicker({
     inCard === null &&
     cardId !== undefined &&
     query.trim() === "";
+  // Rows of older words stay while newer ones are asked, but an empty list of
+  // them says nothing of the words in the box.
   const empty =
-    page === null && failed === null
+    (page === null || searching) && failed === null
       ? "Looking…"
       : mode === "file" && page !== null && page.project === undefined
         ? "Open a project to link its files."
@@ -873,7 +906,7 @@ export function LinkPicker({
               autoFocus
               value={query}
               onValueChange={(q) => {
-                setQuery(q);
+                typed(q);
                 // A new query is a new list to pick from.
                 setRefused(null);
               }}
