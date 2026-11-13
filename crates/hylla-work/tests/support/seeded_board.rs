@@ -19,6 +19,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_model::{NodeId, Snapshot};
 use hylla_settings::SettingsDb;
+use hylla_test_support::board_format::{BoardFormat, DEFAULT_BOARD_FORMAT, prepare_board_file};
 use hylla_work::{
     Author, DeclaredColumns, NewCard, NewWorkNode, ReceiptStage, WorkEdgeKind, WorkGraph,
     WorkNodeKind, board_columns,
@@ -464,8 +465,20 @@ fn write_in_bulk(path: &Utf8Path, shape: &BoardShape, t: &Templates) -> Vec<Node
 /// `shape` on a new board in one transaction, opened and settled the way the app
 /// opens one, so the first measured call pays only for itself.
 pub async fn seed_in_bulk(shape: &BoardShape) -> SeededBoard {
+    seed_in_bulk_as(shape, DEFAULT_BOARD_FORMAT).await
+}
+
+/// [`seed_in_bulk`] on a board file of `format`. A Compact file keeps receipts in
+/// a table of its own, which this writer does not fill, so a Compact shape holds
+/// no addressed comment.
+pub async fn seed_in_bulk_as(shape: &BoardShape, format: BoardFormat) -> SeededBoard {
+    assert!(
+        format == BoardFormat::Legacy || shape.addressed_comments == 0,
+        "a bulk-seeded Compact board holds no receipts, so no addressed comment"
+    );
     let templates = templates().await;
     let dir = tempfile::tempdir().expect("tempdir");
+    prepare_board_file(&dir.path().join("work.db"), format).expect("board file");
     // The production open makes the schema; the bulk write then lands on a closed file.
     let schema = open(dir).await;
     let (dir, path) = (schema.dir, schema.path);

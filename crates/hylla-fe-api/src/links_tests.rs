@@ -7,7 +7,8 @@ use hylla_ingest::testing::git_opens_of;
 use hylla_ingest::testing::git_repo::GitRepo;
 use hylla_settings::{SettingsDb, TrustDecision};
 use hylla_storage_sqlite::SqliteStorage;
-use hylla_work::{Author, WorkGraph};
+use hylla_test_support::board_format::{BOARD_FORMATS, BoardFormat, prepare_board_file};
+use hylla_work::{Author, ReceiptStage, WorkGraph, WorkHead};
 
 use super::*;
 use crate::card_write::{card_comment, card_create};
@@ -26,12 +27,12 @@ struct World {
 }
 
 async fn world(files: &[(&str, &[u8])]) -> World {
-    world_on(files, false).await
+    world_on(files, None).await
 }
 
-/// [`world`], its graph on its own `work.db` when `on_file`, so the rows a
-/// read decodes can be counted.
-async fn world_on(files: &[(&str, &[u8])], on_file: bool) -> World {
+/// [`world`], its graph on its own `work.db` in `file`'s format when one is
+/// given, so the rows and steps a read costs can be counted.
+async fn world_on(files: &[(&str, &[u8])], file: Option<BoardFormat>) -> World {
     let dir = tempfile::tempdir().expect("tempdir");
     let base = std::fs::canonicalize(dir.path()).expect("canonical");
     let root = base.join("project");
@@ -40,7 +41,7 @@ async fn world_on(files: &[(&str, &[u8])], on_file: bool) -> World {
     repo.commit("main", None, files);
     repo.checkout("main", files);
     let settings = SettingsDb::open_in_memory().await.expect("settings");
-    let work = if on_file {
+    let work = if let Some(format) = file {
         use hylla_config::{
             Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML,
         };
@@ -48,6 +49,7 @@ async fn world_on(files: &[(&str, &[u8])], on_file: bool) -> World {
         let data = base.join("data");
         std::fs::create_dir(&data).expect("data folder");
         let path = camino::Utf8PathBuf::from_path_buf(data.join("work.db")).expect("utf8 path");
+        prepare_board_file(path.as_std_path(), format).expect("board file");
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("write policy"));
         cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits"));
@@ -1145,72 +1147,138 @@ async fn a_cards_link_status_is_read_now_and_never_before_trust() {
     ));
 }
 
-/// A picker query in file or comment mode costs the same rows on a board of
-/// any size. Card mode still reads the whole graph, since the card-rows read
-/// holds no title, so its cost is not claimed here; only its total is checked.
-/// Card speed-3-card-scoped-reads-2026-11-12.
+/// Comments `range` on `card`, keyed from `key`, each to the planner, who has
+/// had it delivered and has read it, so each also leaves its two receipts.
+async fn received_comments(w: &World, card: &str, key: &str, range: std::ops::Range<usize>) {
+    let planner = Author::new("planner").expect("planner");
+    for n in range {
+        let made = card_comment(
+            &w.work,
+            &w.settings,
+            &person(),
+            comment_by(
+                card,
+                &format!("{key}-{n}"),
+                "Another card's thread.",
+                &["planner"],
+            ),
+        )
+        .await
+        .expect("comment");
+        let id = crate::parse_node_id(&made.node_id).expect("comment id");
+        w.work
+            .record_receipts(std::slice::from_ref(&id), &planner, ReceiptStage::Delivered)
+            .await
+            .expect("delivered");
+        w.work
+            .record_receipt(&id, &planner, ReceiptStage::Received)
+            .await
+            .expect("received");
+    }
+}
+
+/// What one picker query costs once a first one has run, written on `here`:
+/// payload rows in each of [`ALL_MODES`], and SQLite steps in card mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PickerCost {
+    rows: [u64; 3],
+    card_steps: u64,
+}
+
+async fn picker_cost(w: &World, here: &str) -> PickerCost {
+    let counts = || {
+        (
+            w.work.reader_payload_row_count().expect("real adapter"),
+            w.work.reader_vm_step_count().expect("real adapter"),
+        )
+    };
+    let mut cost = PickerCost {
+        rows: [0; 3],
+        card_steps: 0,
+    };
+    for (slot, mode) in ALL_MODES.into_iter().enumerate() {
+        let in_card = (mode == LinkMode::Comment).then_some(here);
+        w.page_in(mode, in_card, Some(here), "", None, 500)
+            .await
+            .expect("first query");
+        let (rows, steps) = counts();
+        w.page_in(mode, in_card, Some(here), "", None, 500)
+            .await
+            .expect("page");
+        let (rows_after, steps_after) = counts();
+        cost.rows[slot] = rows_after - rows;
+        if mode == LinkMode::Card {
+            cost.card_steps = steps_after - steps;
+        }
+    }
+    cost
+}
+
+/// A picker query reads the same payload rows in every mode on a board of any
+/// size. In card mode it reads each card's own row and nothing of a thread, so
+/// on both board formats the same cards with ten times the comments and
+/// receipts cost the same SQLite steps, and twice the cards cost about twice
+/// the steps the cards add. A read of the whole graph fails both.
 #[tokio::test]
 async fn the_picker_reads_the_same_rows_on_a_board_of_any_size() {
-    let w = world_on(&[("a.txt", b"a\n")], true).await;
-    let here = w.card("here", "Here", "todo", &["planner"]).await;
-    card_comment(
-        &w.work,
-        &w.settings,
-        &person(),
-        comment_by(&here, "c1", "the plan is ready", &["planner"]),
-    )
-    .await
-    .expect("comment");
-    let mut made = 0;
-    // (other cards, rows read in file and comment mode)
-    let mut measured: Vec<(usize, [u64; 2])> = Vec::new();
-    for others in [0, 16, 64] {
-        for index in made..others {
-            let card = w
-                .card(&format!("other-{index}"), "Other", "todo", &["planner"])
-                .await;
-            for entry in 0..2 {
-                card_comment(
-                    &w.work,
-                    &w.settings,
-                    &person(),
-                    comment_by(
-                        &card,
-                        &format!("other-{index}-{entry}"),
-                        "Another card's thread.",
-                        &["planner"],
-                    ),
-                )
-                .await
-                .expect("other comment");
-            }
+    const CARDS: usize = 8;
+    for format in BOARD_FORMATS {
+        let w = world_on(&[("a.txt", b"a\n")], Some(format)).await;
+        let here = w.card("here", "Here", "todo", &["planner"]).await;
+        received_comments(&w, &here, "here", 0..1).await;
+        let bare = picker_cost(&w, &here).await;
+
+        let mut others = Vec::new();
+        for index in 0..CARDS {
+            let key = format!("other-{index}");
+            let card = w.card(&key, "Other", "todo", &["planner"]).await;
+            received_comments(&w, &card, &key, 0..1).await;
+            others.push((key, card));
         }
-        made = others;
+        let few = picker_cost(&w, &here).await;
+        for (key, card) in &others {
+            received_comments(&w, card, key, 1..10).await;
+        }
+        let many = picker_cost(&w, &here).await;
+        for index in CARDS..2 * CARDS {
+            let key = format!("other-{index}");
+            let card = w.card(&key, "Other", "todo", &["planner"]).await;
+            received_comments(&w, &card, &key, 0..10).await;
+        }
+        let twice = picker_cost(&w, &here).await;
         let cards = w
             .page_in(LinkMode::Card, None, Some(&here), "", None, 500)
             .await
             .expect("cards");
-        assert_eq!(cards.total, others as u64, "every other card is offered");
-        let mut rows = [0; 2];
-        for (slot, mode) in [LinkMode::File, LinkMode::Comment].into_iter().enumerate() {
-            let in_card = (mode == LinkMode::Comment).then_some(here.as_str());
-            w.page_in(mode, in_card, Some(&here), "", None, 500)
-                .await
-                .expect("first query");
-            let before = w.work.reader_payload_row_count().expect("real adapter");
-            w.page_in(mode, in_card, Some(&here), "", None, 500)
-                .await
-                .expect("page");
-            rows[slot] = w.work.reader_payload_row_count().expect("rows") - before;
+        assert_eq!(cards.total, 2 * CARDS as u64, "every other card is offered");
+
+        let measured = [bare, few, many, twice];
+        println!("{format:?} picker cost (bare, few, many, twice): {measured:?}");
+        for cost in &measured {
+            assert_eq!(
+                cost.rows, bare.rows,
+                "{format:?}: a query in (file, card, comment) mode read {:?} rows; on the \
+                 bare board {:?}: {measured:?}",
+                cost.rows, bare.rows
+            );
         }
-        measured.push((others, rows));
-    }
-    let bare = measured[0].1;
-    for (others, rows) in &measured {
         assert_eq!(
-            *rows, bare,
-            "beside {others} other cards a query in (file, comment) mode read {rows:?} \
-             rows; on the bare board {bare:?}: {measured:?}"
+            many.card_steps, few.card_steps,
+            "{format:?}: ten times the comments and receipts on the same {CARDS} cards cost \
+             {} card-mode steps against {}",
+            many.card_steps, few.card_steps
+        );
+        let one = few.card_steps - bare.card_steps;
+        let two = twice.card_steps - bare.card_steps;
+        assert!(
+            one > 0,
+            "{format:?}: the cards' read is counted: {measured:?}"
+        );
+        assert!(
+            two * 10 >= one * 18 && two * 10 <= one * 22,
+            "{format:?}: {CARDS} cards add {one} card-mode steps and {} cards add {two}, \
+             not about twice: {measured:?}",
+            2 * CARDS
         );
     }
 }
@@ -1271,14 +1339,55 @@ async fn whole_board_comments(
     Ok(comment_candidates(&card, query))
 }
 
-/// The picker answers as it did when it read the whole board: the same cards
-/// in the same order, the same comments, and the same refusals, written on an
-/// open card, on a private one and on a new one. The board holds an archived
-/// card, a sub-card two levels down, a private card, comments on each, a
-/// comment's id asked as a card and a card that is not there.
+/// Card mode's answer as it was read from the whole graph: every card's row,
+/// the one access check on each, then its title.
+fn whole_board_cards(
+    head: &WorkHead,
+    sight: &Sight,
+    query: &str,
+    here: Option<&KanbanFreeCard>,
+) -> Result<Vec<LinkCandidate>, String> {
+    let mut cards: Vec<(u8, String, String, String)> = Vec::new();
+    for id in head.ids_of(hylla_work::WorkNodeKind::Card) {
+        if here.is_some_and(|h| h.id == id.as_str())
+            || !sight
+                .sees(head, None, Subject::Card(&id))
+                .map_err(|e| e.to_string())?
+        {
+            continue;
+        }
+        let c = head.node(&id).map_err(|e| e.to_string())?;
+        if c.archived {
+            continue;
+        }
+        let Some(column) = c.column else { continue };
+        let title = c.title.unwrap_or_default();
+        if let Some(at) = rank(query, &title, "") {
+            cards.push((at, title, id.as_str().to_owned(), column));
+        }
+    }
+    cards.sort();
+    Ok(cards
+        .into_iter()
+        .map(|(_, title, id, column)| LinkCandidate::Card { id, title, column })
+        .collect())
+}
+
+/// The picker answers as it did when it read the whole board, on both board
+/// formats: the same cards in the same order, the same comments, and the same
+/// refusals, written on an open card, on a private one and on a new one. The
+/// board holds an archived card, a sub-card two levels down, a private card,
+/// comments on each, a comment's id asked as a card and a card that is not
+/// there.
 #[tokio::test]
 async fn the_picker_answers_as_the_whole_board_read_answered() {
-    let w = world(&[("a.txt", b"a\n")]).await;
+    for format in BOARD_FORMATS {
+        answers_as_the_whole_board_read(format).await;
+    }
+}
+
+async fn answers_as_the_whole_board_read(format: BoardFormat) {
+    let w = world_on(&[("a.txt", b"a\n")], Some(format)).await;
     w.settings
         .board_column_add("ideas", Some("Ideas"))
         .await
@@ -1350,17 +1459,16 @@ async fn the_picker_answers_as_the_whole_board_read_answered() {
         let sight = Sight::of_text_in(here.as_ref().map(|card| card.column.as_str()), &columns);
         for query in ["", "plan", "  DEEP ", "zzz"] {
             let asked = query.trim().to_lowercase();
-            let whole = card_candidates(
+            let whole = whole_board_cards(
                 &w.work.head().await.expect("whole board"),
                 &sight,
                 &asked,
                 here.as_ref(),
-            )
-            .map_err(|e| e.to_string());
+            );
             assert_eq!(
                 drained(&w, LinkMode::Card, None, writing_on, query).await,
                 whole,
-                "cards for {query:?} written on {writing_on:?}"
+                "{format:?}: cards for {query:?} written on {writing_on:?}"
             );
         }
         for in_card in [&open, &archived, &deep, &secret, &comment, &gone] {
@@ -1369,7 +1477,7 @@ async fn the_picker_answers_as_the_whole_board_read_answered() {
                 assert_eq!(
                     drained(&w, LinkMode::Comment, Some(in_card), writing_on, query).await,
                     whole_board_comments(&w, &sight, here.as_ref(), in_card, &asked).await,
-                    "comments on {in_card} for {query:?} written on {writing_on:?}"
+                    "{format:?}: comments on {in_card} for {query:?} written on {writing_on:?}"
                 );
             }
         }

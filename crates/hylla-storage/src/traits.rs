@@ -65,6 +65,9 @@ pub struct WorkCardPlace {
     pub step_column: Option<String>,
     /// Whether the card is archived.
     pub archived: bool,
+    /// The card's title, from the same row its place is read from; `None` for
+    /// a card with none, such as a run's card.
+    pub title: Option<String>,
 }
 
 /// The cards one compact facts read covers, so its cost follows those cards and
@@ -2910,8 +2913,8 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkBoardReadUnsupported)
     }
 
-    /// Where every card of `scope` sits at `at`, in id order, in one read that
-    /// maps no card's text and walks no thread.
+    /// Where every card of `scope` sits at `at`, and its title, in id order, in
+    /// one read of each card's own row that walks no thread.
     ///
     /// # Errors
     /// A card row whose place cannot be read, storage failure or an adapter
