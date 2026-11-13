@@ -24,13 +24,15 @@ use std::num::NonZeroUsize;
 use std::time::Instant;
 
 use hylla_model::NodeId;
+use hylla_test_support::board_format::BoardFormat;
 use hylla_work::{
     Board, BoardQuery, BoardSearch, NewWorkNode, ReceiptStage, WorkEdgeKind, WorkGraph, WorkLimits,
     WorkNodeKind,
 };
 use seeded_board::{
     BoardRows, BoardShape, BoardStats, CARD_BODY, COMMENT_BODY, RECIPIENT, SEGMENT_TABLES,
-    SeededBoard, WRITER, author, cascade, count_differences, seed_in_bulk, seed_through_real_calls,
+    SeededBoard, WRITER, author, cascade, count_differences, seed_in_bulk, seed_in_bulk_as,
+    seed_through_real_calls,
 };
 
 #[tokio::test]
@@ -545,6 +547,11 @@ struct BoardRun {
 
 /// Seeds one board and writes every batch of [`WRITE_BUDGETS`] on it in turn.
 async fn write_every_batch() -> BoardRun {
+    write_every_batch_as(BoardFormat::Legacy).await
+}
+
+/// [`write_every_batch`] on a board file of `format`.
+async fn write_every_batch_as(format: BoardFormat) -> BoardRun {
     let started = Instant::now();
     let SeededBoard {
         path,
@@ -552,7 +559,7 @@ async fn write_every_batch() -> BoardRun {
         settings,
         cards,
         dir: _dir,
-    } = seed_in_bulk(&write_board()).await;
+    } = seed_in_bulk_as(&write_board(), format).await;
     println!(
         "seeded 500 cards in {:.1} s",
         started.elapsed().as_secs_f64()
@@ -911,4 +918,130 @@ async fn each_hot_read_stays_within_its_row_budget_at_500_cards() {
 #[tokio::test]
 async fn each_hot_read_stays_within_its_row_budget_at_3500_cards() {
     assert_eq!(measure_reads(3_500).await, READS_AT_3500);
+}
+
+/// Rows the keyword search for one card's number reads on a Compact board of
+/// `cards`, as [`measure_reads`] makes and runs it.
+async fn compact_keyword_reads(cards: usize) -> u64 {
+    let board = seed_in_bulk_as(&read_board(cards), BoardFormat::Compact).await;
+    let work = &board.work;
+    let search = BoardSearch {
+        query: Some(BoardQuery::Keyword("00042".to_owned())),
+        every_word: true,
+        limit: NonZeroUsize::new(20),
+        ..BoardSearch::default()
+    };
+    let searched = Instant::now();
+    let (page, rows) = rows_read(
+        work,
+        work.search_board_deciding(&search, None, Some(&board.settings)),
+    )
+    .await;
+    let search_ms = searched.elapsed().as_secs_f64() * 1000.0;
+    let page = page.expect("search");
+    let whole = work
+        .search_board_whole_read(&search, Some(&board.settings))
+        .await
+        .expect("whole read");
+    assert_eq!(whole.cards, page.cards, "both reads find the same cards");
+    assert_eq!(
+        page.cards
+            .iter()
+            .map(|c| c.key.as_str())
+            .collect::<Vec<_>>(),
+        vec![seeded_board::card_key(42)],
+        "the search finds its card"
+    );
+    println!("Compact keyword search on {cards} cards: {rows} rows read, {search_ms:.1} ms");
+    rows
+}
+
+// The Compact index holds no comment key, so the search reads the card's own
+// row alone. Receipts, routes and notices on Compact (P7, P8) are measured when
+// they land, so only this read is held here.
+const KEYWORD_READS_AT_500_COMPACT: u64 = 1;
+const KEYWORD_READS_AT_3500_COMPACT: u64 = 1;
+
+#[tokio::test]
+async fn a_compact_keyword_search_reads_its_one_card_at_any_board_size() {
+    assert_eq!(
+        compact_keyword_reads(500).await,
+        KEYWORD_READS_AT_500_COMPACT
+    );
+    assert_eq!(
+        compact_keyword_reads(3_500).await,
+        KEYWORD_READS_AT_3500_COMPACT
+    );
+}
+
+/// Payload bytes a merged Compact index holds per row it indexes, on the
+/// 500-card read board: a ratchet, as the write budgets are.
+const COMPACT_INDEX_BYTES_PER_ROW: i64 = 58;
+
+/// The Compact index holds plain text alone, so per row it indexes it holds
+/// no more than the Legacy index holds per row; and it indexes fewer rows.
+#[tokio::test]
+async fn the_compact_index_holds_less_per_row_than_the_legacy_index() {
+    let mut per_row = Vec::new();
+    for (format, index) in [
+        (BoardFormat::Legacy, "nodes_fts"),
+        (BoardFormat::Compact, "board_text"),
+    ] {
+        let board = seed_in_bulk_as(&read_board(500), format).await;
+        let stats = BoardStats::read_merged(&board.path);
+        let payload = stats.table_bytes.get(index).expect("index bytes").1;
+        let rows = stats.table_rows[&format!("{index}_docsize")];
+        println!(
+            "{format}: {index} holds {payload} payload bytes over {rows} rows, {} a row",
+            payload / rows
+        );
+        per_row.push((payload / rows, rows));
+    }
+    let [(legacy, legacy_rows), (compact, compact_rows)] = per_row[..] else {
+        unreachable!("two formats")
+    };
+    assert!(
+        compact <= legacy,
+        "{compact} B a row on Compact, {legacy} on Legacy"
+    );
+    assert!(
+        compact_rows < legacy_rows,
+        "{compact_rows} rows on Compact, {legacy_rows} on Legacy"
+    );
+    let tolerance =
+        COMPACT_INDEX_BYTES_PER_ROW * PAYLOAD_TOLERANCE_PERCENT / 100 + PAYLOAD_TOLERANCE_BYTES;
+    assert!(
+        judged(
+            "Compact index bytes a row",
+            compact,
+            COMPACT_INDEX_BYTES_PER_ROW,
+            tolerance
+        )
+        .is_none(),
+        "{compact} B a row against the ratchet of {COMPACT_INDEX_BYTES_PER_ROW}"
+    );
+}
+
+/// Every write action on a Compact board writes no more to its keyword index
+/// than the Legacy budget lets the Legacy index take for the same action.
+#[tokio::test]
+async fn each_compact_write_costs_its_index_no_more_than_legacy() {
+    let run = write_every_batch_as(BoardFormat::Compact).await;
+    let mut failures = Vec::new();
+    for (budget, batch) in WRITE_BUDGETS.iter().zip(&run.batches) {
+        let legacy = budget
+            .payload
+            .iter()
+            .find(|(table, _)| *table == "nodes_fts")
+            .map_or(0, |(_, bytes)| *bytes);
+        let compact = batch.payload.get("board_text").copied().unwrap_or(0);
+        println!(
+            "{:<44} board_text {compact:>6} B/action, Legacy nodes_fts budget {legacy:>6} B/action",
+            budget.action
+        );
+        if compact > legacy {
+            failures.push(format!("{}: {compact} > {legacy}", budget.action));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
