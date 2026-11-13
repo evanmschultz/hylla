@@ -147,13 +147,44 @@ fn card_in<'a>(board: &'a serde_json::Value, key: &str) -> &'a serde_json::Value
 }
 
 /// Control: the instrument sees a whole-graph read, so a zero below means something.
+/// The unfiltered board read itself now reads card by card
+/// (`an_unfiltered_board_read_takes_no_bulk_read`), so the control is its oracle.
 #[tokio::test]
 async fn the_unfiltered_board_read_counts_as_bulk() {
     let rig = Rig::new().await;
-    let (_, bulk) = rig.counting(rig.whole_board()).await;
+    let (_, bulk) = rig
+        .counting(rig.server.run_board_get_whole(BoardGetParams {
+            include_archived: true,
+            ..BoardGetParams::default()
+        }))
+        .await;
     assert!(
         bulk >= 3,
         "the counter must see every node, every edge and every card's first version: {bulk}"
+    );
+}
+
+/// The board read with no card named reads where every card sits and the threads of
+/// the cards it returns, never the whole graph, and says what the whole-graph read says.
+#[tokio::test]
+async fn an_unfiltered_board_read_takes_no_bulk_read() {
+    let rig = Rig::new().await;
+    let params = || BoardGetParams {
+        include_archived: true,
+        ..BoardGetParams::default()
+    };
+    let (read, bulk) = rig
+        .counting(rig.server.run_board_get_scoped(params()))
+        .await;
+    assert_eq!(bulk, 0, "no whole-graph read");
+    let whole = rig
+        .server
+        .run_board_get_whole(params())
+        .await
+        .expect("whole");
+    assert_eq!(
+        serde_json::to_value(read.expect("board")).expect("json"),
+        serde_json::to_value(whole).expect("json")
     );
 }
 
