@@ -29,8 +29,6 @@ SETTINGS = REPO / ".claude" / "settings.json"
 RUNNER = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else HERE / "fail_closed.py"
 
 BASH_GUARDS = ["secret_guard.py", "tcc_guard.py", "subagent_gate.py",
-               "rg_replace_guard.py", "interpreter_heredoc_guard.py",
-               "pipe_head_tail_guard.py", "cargo_target_guard.py",
                "app_control_guard.py", "signal_guard.py"]
 BOARD_GUARDS = ["board_write_guard.py"]
 # The file tools reach the app's update token as surely as a shell does.
@@ -80,10 +78,8 @@ HONEST_FILE = [file_tool("Read", {"file_path": str(REPO / "README.md")}),
                file_tool("Grep", {"pattern": "fail_closed", "path": str(REPO / ".claude")})]
 KEY = "sk-or-v1-" + "".join(random.choice("0123456789abcdef") for _ in range(64))
 REFUSED = [
-    ("cargo build with no target dir", payload("cargo build"), BASH_GUARDS),
     ("a subagent's git push", payload("git push", True), BASH_GUARDS),
     ("an OpenRouter key in argv", payload("curl -d " + KEY), BASH_GUARDS),
-    ("rg -rn", payload("rg -rn x ."), BASH_GUARDS),
     ("a subagent's card comment", board("hylla_card_comment", True), BOARD_GUARDS),
     ("a shell read of the app's update token", payload("cat /x/app-control.token"), BASH_GUARDS),
     ("a Read of the app's update token",
@@ -410,9 +406,8 @@ def stalled_run(directory, stdin, env, stall, late=0):
 
 
 def marked_env(env, directory):
-    """`env` with a scratch root of its own at `directory`, emptied first. The marker must hold the
-    root's realpath: guards refuse any other, and that refusal also says CARGO_TARGET_DIR, so a
-    wrong marker would pass as the guard's own rule. The `does not resolve` checks hold that open."""
+    """`env` with a scratch root of its own at `directory`, emptied first, so the runner's logs land
+    there and never in the machine's real root. The marker holds the root's realpath."""
     shutil.rmtree(directory, ignore_errors=True)
     directory.mkdir()
     real = os.path.realpath(directory)
@@ -424,12 +419,11 @@ def stalls(tmp):
     """A chain that gets no progress for less than the budget still decides: load must never lock
     an agent out of the shell. Every guard still judges the call, and past the budget it denies."""
     env = marked_env(dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO)), tmp / "stall-scratch")
-    env.pop("CARGO_TARGET_DIR", None)
     with ThreadPoolExecutor(max_workers=5) as pool:
         quick = pool.submit(stalled_run, tmp / "stall-none", payload("uptime"), env, 0)
         late = pool.submit(stalled_run, tmp / "stall-late", payload("uptime"), env, 0, 1)
         within = pool.submit(stalled_run, tmp / "stall-within", payload("uptime"), env, STALL_S)
-        heavy = pool.submit(stalled_run, tmp / "stall-cargo", payload("cargo build"), env, STALL_S)
+        heavy = pool.submit(stalled_run, tmp / "stall-push", payload("git push", True), env, STALL_S)
         past = pool.submit(stalled_run, tmp / "stall-past", payload("uptime"), env, TIMEOUT_S + 3)
     code, out, err = quick.result()
     check(code == 0 and not out.strip(), "control: uptime through the stall guard, unstalled: ALLOWED",
@@ -443,9 +437,9 @@ def stalls(tmp):
           "exit=%s out=%r err=%r" % (code, out, err[-400:]))
     code, out, err = heavy.result()
     # The guard's words, not only a block: a timer's deny blocks too, and proves no guard judged it.
-    check(code == 0 and '"deny"' in out and "CARGO_TARGET_DIR" in out
-          and "does not resolve" not in out,
-          "cargo build stalled %ds: the guard's own DENY, so the rest still judged it" % STALL_S,
+    check(code == 0 and '"deny"' in out and "refused for subagents" in out,
+          "a subagent's git push stalled %ds: the guard's own DENY, so the rest still judged it"
+          % STALL_S,
           "exit=%s out=%r err=%r" % (code, out[-200:], err[-400:]))
     code, out, err = past.result()
     check(code == 2, "uptime stalled past the budget: DENIED",
@@ -669,7 +663,6 @@ def real_guards(tmp, python, newer):
     root = tmp / "guard-scratch"
     env = marked_env(dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO),
                           PATH="%s:/usr/bin:/bin" % bindir), root)
-    env.pop("CARGO_TARGET_DIR", None)
     tag ="%s (%s)" % (python, ".".join(map(str, version_of(python))))
     for stdin in HONEST:
         code, out, err = run_line(line(BASH_GUARDS), stdin, env)

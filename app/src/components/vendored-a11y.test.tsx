@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-// These five files are regenerable: `shadcn add` and the ai-elements generator
+// These five files are regenerable: `pnpm dlx shadcn add` and the ai-elements generator
 // overwrite them, and a regeneration would silently restore the semantics each
 // test below pins. Without a lock the loss is invisible — tsc and biome both
 // pass either way. A red test here means the hand-edit was discarded; re-apply

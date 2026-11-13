@@ -1,5 +1,6 @@
 import { BACKEND_URL } from "./backend";
 import { ownStamp } from "./board-own-column";
+import { pickCardAction } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { expect, type Page, test } from "./protocol-capture";
 
@@ -21,7 +22,7 @@ import { expect, type Page, test } from "./protocol-capture";
 /** Cards per long column: past the first draw of 30, and a few pages more. */
 const CARDS = 130;
 /**
- * Cards in the chip move's target: past the first draw, and near enough that
+ * Cards in the move's target: past the first draw, and near enough that
  * a draw which followed the move to its landing would reach it.
  */
 const NEAR = 45;
@@ -200,7 +201,7 @@ async function cleanUp(
 }
 
 test.describe("a long column draws what is near view", () => {
-  test("two long columns side by side: a jump to the page's end shows no blank column, and both reach their last card; a chip move keeps the window", async ({
+  test("two long columns side by side: a jump to the page's end shows no blank column, and both reach their last card; a move from the opened card keeps the window", async ({
     page,
   }, testInfo) => {
     const project = testInfo.project.name;
@@ -265,17 +266,22 @@ test.describe("a long column draws what is near view", () => {
       for (const name of [tall, short, near])
         expect(await drawnIn(page, name)).toBe(PAGE);
 
-      // A move by a tile's state chip, from a long column into one whose end
-      // is near enough that a draw following the move would reach it, draws
-      // no more of either: the window holds.
+      // A move from the opened card (a tile's face holds no column control,
+      // card "Board UI Fixes"), from a long column into one whose end is
+      // near enough that a draw following the move would reach it, draws no
+      // more of either on the way back: the window holds.
       await page
-        .locator(`section[data-column="${tall}"]`)
-        .getByRole("combobox")
+        .locator(`section[data-column="${tall}"] [data-board-card-id]`)
         .first()
-        .selectOption(near);
+        .click();
+      const detail = page.getByTestId("kanban-card-detail");
+      await expect(detail).toBeVisible();
+      await pickCardAction(page, detail, near);
       await expect(page.getByTestId(`kanban-count-${near}`)).toHaveText(
         String(NEAR + 1),
       );
+      await page.getByTestId("kanban-card-back").click();
+      await expect(detail).toBeHidden();
       await expect(page.getByTestId(`kanban-count-${tall}`)).toHaveText(
         String(CARDS - 1),
       );

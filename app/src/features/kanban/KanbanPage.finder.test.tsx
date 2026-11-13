@@ -400,12 +400,15 @@ describe("the search box asks the one board search (DL-531)", () => {
     const d = screen.getByRole("button", {
       name: "Open Card d, found in a comment, 1 open question, new",
     });
-    expect(d.querySelector("[data-match-mark='comment']")?.textContent).toBe(
-      "In a comment",
-    );
+    // The mark sits on the card's tile, beside its details arrow.
+    const tile = (button: HTMLElement) =>
+      button.closest("[data-board-card-tile]") as HTMLElement;
+    expect(
+      tile(d).querySelector("[data-match-mark='comment']")?.textContent,
+    ).toBe("In a comment");
     // The card its own title shows wears no mark.
     const a = screen.getByRole("button", { name: /^Open Heron count/ });
-    expect(a.querySelector("[data-match-mark]")).toBeNull();
+    expect(tile(a).querySelector("[data-match-mark]")).toBeNull();
     expect(a.getAttribute("aria-label")).not.toContain("found");
   }, 60_000);
 
@@ -431,6 +434,67 @@ describe("the search box asks the one board search (DL-531)", () => {
     next_cursor: null,
     modes: ["keyword"],
   });
+
+  it("shows a sub-card at any depth that the words or the board search find, says where it sits, and none once the words go", async () => {
+    // "s1" under card "a", "s2" under "s1", "s3" under "s2": three deep.
+    const top = board.free_cards[0];
+    const sub = (
+      key: string,
+      parent: string,
+      column: string,
+      title: string,
+    ): KanbanFreeCard => ({
+      ...top,
+      id: `hylla.work@main/card/${key}`,
+      title,
+      column,
+      version: `${key}-v`,
+      questions: [],
+      parent: `hylla.work@main/card/${parent}`,
+    });
+    board.free_cards.push(
+      sub("s1", "a", "done", "Heron nest"),
+      sub("s2", "s1", "backlog", "Egg tally"),
+      sub("s3", "s2", "backlog", "Heron chick"),
+    );
+    answer = (request) =>
+      request.query?.trim() === "kingfisher" ? finding("s2") : finding();
+    page();
+    const box = await searchBox();
+    fireEvent.change(box, { target: { value: "heron " } });
+    // Found by their own titles, at once, at depth 1 and depth 3.
+    await waitFor(() => expect(shownIds().sort()).toEqual(["s1", "s3"]));
+    const tile = (name: RegExp) =>
+      screen
+        .getByRole("button", { name })
+        .closest("[data-board-card-tile]") as HTMLElement;
+    expect(
+      tile(/^Open Heron nest, in: Card a/).querySelector("[data-within]")
+        ?.textContent,
+    ).toBe("in: Card a");
+    expect(
+      tile(/^Open Heron chick, in: Egg tally/).querySelector("[data-within]")
+        ?.textContent,
+    ).toBe("in: Egg tally");
+    // Every card the search reaches, sub-cards included.
+    await waitFor(() =>
+      expect(screen.getByTestId("kanban-shown").textContent).toBe(
+        "2 of 8 cards",
+      ),
+    );
+    // Found only in its comment, by the board search: marked for both.
+    fireEvent.change(box, { target: { value: "kingfisher " } });
+    await waitFor(() => expect(shownIds()).toEqual(["s2"]));
+    const s2 = tile(/^Open Egg tally, in: Heron nest, found in a comment/);
+    expect(s2.querySelector("[data-match-mark='comment']")).not.toBeNull();
+    expect(screen.getByTestId("kanban-shown").textContent).toBe("1 of 8 cards");
+    // No words: no sub-card on the board.
+    fireEvent.change(box, { target: { value: "" } });
+    await waitFor(() =>
+      expect(shownIds().sort()).toEqual(["a", "b", "c", "d", "e"]),
+    );
+    expect(document.querySelector("[data-within]")).toBeNull();
+  }, 60_000);
 
   /** An answer, or a failure, the test hands the page when it chooses. */
   function held() {
