@@ -3870,16 +3870,16 @@ async fn a_handover_moves_a_placed_card_and_no_neighbour() {
     );
 }
 
-/// Two handovers racing from one read land once: forced by a rival's lock, so
-/// both read before either can write, and the loser is refused as drift, whole,
-/// with no second line. A round the lock did not force still lands one line.
+/// Two handovers racing freely from two handles land once, whichever order the
+/// scheduler gives: a loser is refused as drift, whole, with no second line; a pair
+/// read in turn lands one line too. The order where both read before either writes
+/// is forced in `a_handover_after_a_rival_landed_on_its_read_is_refused_whole`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_handovers_racing_land_once() {
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;
     let rival = open(&dir).await;
     let (first, second) = (given(), given());
-    let mut raced = 0;
     for round in 0..5 {
         let who = format!("r{round}");
         let on = card(&work, &format!("race-{round}")).await;
@@ -3905,7 +3905,7 @@ async fn two_handovers_racing_land_once() {
         }
         assert_eq!(lines(&work, &on).await.len(), 1, "round {round}");
         match lost {
-            1 => raced += 1,
+            1 => {}
             0 => assert_eq!(versions[0], versions[1], "round {round}: read in turn"),
             _ => panic!("round {round}: no one landed"),
         }
@@ -3920,17 +3920,18 @@ async fn two_handovers_racing_land_once() {
             "round {round}"
         );
     }
-    assert!(raced > 0, "no round was a race, so nothing was proven");
 }
 
-/// A rival's write on the next row is no refusal of the report it races: the
-/// report's version still stands, so the report is built again and lands.
+/// A rival's write on the next row, racing the report freely from another handle,
+/// never refuses the report, whichever order the scheduler gives: a rival landing
+/// first leaves the report's version standing, and a rival landing second is told
+/// its row is stale. The rival landing between the report's read and its landing is
+/// forced in `a_rival_on_the_next_row_after_a_reports_read_has_it_built_again`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_rival_on_the_next_row_does_not_refuse_the_report() {
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;
     let rival = open(&dir).await;
-    let mut retried = 0;
     for round in 0..5 {
         let who = format!("r{round}");
         let doing = card(&work, &format!("doing-{round}")).await;
@@ -3950,18 +3951,14 @@ async fn a_rival_on_the_next_row_does_not_refuse_the_report() {
         );
         let done = reported.expect("the report stands whichever landed first");
         assert_eq!(done.record.state, finished());
-        match edited {
-            // The rival landed first over a row the report read, so the report
-            // only stands because it was built again.
-            Ok(_) => retried += 1,
-            Err(lost) => assert!(matches!(lost, AssignmentError::Stale { .. }), "{lost:?}"),
+        if let Err(lost) = edited {
+            assert!(
+                matches!(lost, AssignmentError::Stale { .. }),
+                "round {round}: {lost:?}"
+            );
         }
         assert_eq!(lines(&work, &after).await.len(), 1, "round {round}");
     }
-    assert!(
-        retried > 0,
-        "no round had the rival land first, so nothing was proven"
-    );
 }
 
 /// Two sessions under one name reporting a start from one version land once, in

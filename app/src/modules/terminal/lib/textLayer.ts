@@ -8,6 +8,7 @@ import type {
 } from "@xterm/xterm";
 import { drawnCell, glyphSize } from "./cellSize";
 import { writeTerminalClipboard } from "./terminalClipboard";
+import { heldSelectionText } from "./touchSelection";
 
 /**
  * The phone selects text the way iOS does everywhere else: a long-press, two
@@ -100,10 +101,16 @@ const layers = new WeakMap<Terminal, TextLayerAddon>();
 
 /**
  * The text selected in `term`: what the system selected over its grid, else
- * the terminal's own selection; "" when there is neither.
+ * a touch selection held in the terminal's own, else the terminal's own
+ * selection; "" when there is none. The held one is asked first because
+ * xterm may have dropped its copy of it a moment ago.
  */
 export function selectedText(term: Terminal): string {
-  return layers.get(term)?.selectedText() ?? term.getSelection();
+  return (
+    layers.get(term)?.selectedText() ??
+    heldSelectionText(term) ??
+    term.getSelection()
+  );
 }
 
 /**

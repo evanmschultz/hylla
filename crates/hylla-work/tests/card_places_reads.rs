@@ -12,16 +12,11 @@ use hylla_test_support::board_format::{BOARD_FORMATS, BoardFormat};
 use seeded_board::{BoardShape, SeededBoard, seed_in_bulk_as};
 
 /// `cards` over the five default columns, each card with a thread of about
-/// `thread` comments. On Legacy half the thread names the recipient and leaves
-/// its two receipts; a bulk-seeded Compact board holds no receipts, so its
-/// thread is plain comments alone.
-fn shape(cards: usize, thread: usize, format: BoardFormat) -> BoardShape {
+/// `thread` comments, half of which name the recipient and leave its two
+/// receipts.
+fn shape(cards: usize, thread: usize) -> BoardShape {
     let columns = ["backlog", "ready", "running", "blocked", "done"];
-    let addressed = if format == BoardFormat::Legacy {
-        thread / 2
-    } else {
-        0
-    };
+    let addressed = thread / 2;
     BoardShape {
         columns: columns
             .iter()
@@ -49,7 +44,7 @@ async fn places_steps(board: &SeededBoard) -> (usize, u64) {
 }
 
 async fn measured(cards: usize, thread: usize, format: BoardFormat) -> u64 {
-    let board = seed_in_bulk_as(&shape(cards, thread, format), format).await;
+    let board = seed_in_bulk_as(&shape(cards, thread), format).await;
     let (read, steps) = places_steps(&board).await;
     assert_eq!(read, cards, "{format:?}: the read returns every card");
     assert!(steps > 0, "{format:?}: the read's steps are counted");

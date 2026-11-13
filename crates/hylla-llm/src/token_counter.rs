@@ -23,9 +23,21 @@
 //! any unknown name — is a fail-loud [`LlmError::UnknownTokenizer`], never a
 //! silent fallback to a wrong tokenizer.
 
+use std::sync::OnceLock;
+
 use tiktoken_rs::{CoreBPE, cl100k_base_singleton};
 
 use crate::traits::LlmError;
+
+/// The cl100k vocabulary, once built. Kept here, not only in tiktoken, so a
+/// test can see whether it is built yet.
+static CL100K: OnceLock<&'static CoreBPE> = OnceLock::new();
+
+/// The cl100k vocabulary, built on the first call. Building it costs far more
+/// than the rest of a `hylla serve` start, so only a count pays for it.
+fn cl100k() -> &'static CoreBPE {
+    CL100K.get_or_init(cl100k_base_singleton)
+}
 
 /// Canonical name of the only wired tokenizer (the Em3 `tokenizer` config value
 /// that resolves). Kept as a const so the resolver, docstrings, and error text
@@ -37,11 +49,10 @@ pub const CL100K_BASE: &str = "cl100k_base";
 /// Constructed by NAME ([`TokenCounter::resolve`]) so the Em3 `tokenizer` key
 /// selects it; injected into [`crate::guard::guard_embed`] as the pre-flight
 /// `count_tokens` closure (`|s| counter.count(s)`). `Copy` (it holds only a
-/// `&'static` singleton + a static name) so the closure can capture it freely.
+/// static name; the vocabulary is a process-wide singleton built on the first
+/// count) so the closure can capture it freely.
 #[derive(Clone, Copy)]
 pub struct TokenCounter {
-    /// The process-wide tiktoken singleton (init-once, offline, no per-use clone).
-    bpe: &'static CoreBPE,
     /// The resolved tokenizer name, echoed back for provenance/diagnostics.
     name: &'static str,
 }
@@ -68,10 +79,7 @@ impl TokenCounter {
     /// [`LlmError::UnknownTokenizer`] when `tokenizer` is not a wired encoding.
     pub fn resolve(tokenizer: &str) -> Result<Self, LlmError> {
         match tokenizer {
-            CL100K_BASE => Ok(Self {
-                bpe: cl100k_base_singleton(),
-                name: CL100K_BASE,
-            }),
+            CL100K_BASE => Ok(Self { name: CL100K_BASE }),
             other => Err(LlmError::UnknownTokenizer {
                 name: other.to_owned(),
             }),
@@ -83,13 +91,21 @@ impl TokenCounter {
     /// part of an embedding request's counted input).
     #[must_use]
     pub fn count(&self, text: &str) -> usize {
-        self.bpe.encode_ordinary(text).len()
+        cl100k().encode_ordinary(text).len()
     }
 
     /// The resolved tokenizer name (for the fallback-event `model`/provenance).
     #[must_use]
     pub fn tokenizer_name(&self) -> &'static str {
         self.name
+    }
+
+    /// Whether this process has built the vocabulary yet. Test-only: the
+    /// `test-doubles` feature keeps it out of the production API.
+    #[cfg(feature = "test-doubles")]
+    #[must_use]
+    pub fn vocabulary_loaded() -> bool {
+        CL100K.get().is_some()
     }
 }
 
@@ -133,7 +149,7 @@ mod tests {
             ),
         ];
         for (text, ids) in cases {
-            assert_eq!(c.bpe.encode_ordinary(text), ids, "{text}");
+            assert_eq!(cl100k().encode_ordinary(text), ids, "{text}");
             assert_eq!(c.count(text), ids.len(), "{text}");
         }
     }

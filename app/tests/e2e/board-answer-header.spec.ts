@@ -888,8 +888,12 @@ test.describe("answering a board question (live devserver)", () => {
         await page.screenshot({
           path: testInfo.outputPath("question-metadata-entropy-draft.png"),
         });
+        // Only what a person can see: the board behind the open card keeps
+        // the shared seed's failed-run badge hidden, and that is fair state.
         await expect(
-          page.locator('[role="alert"], [data-tone="error"]'),
+          page
+            .locator('[role="alert"], [data-tone="error"]')
+            .filter({ visible: true }),
         ).toHaveCount(0);
         return;
       }
@@ -1242,8 +1246,11 @@ test.describe("answering a board question (live devserver)", () => {
         await page.keyboard.press("Escape");
         await expect(popup).toBeHidden();
         await expect(trigger).toBeFocused();
+        // Only what a person can see; the hidden board may hold a failed run.
         await expect(
-          page.locator('[role="alert"], [data-tone="error"]'),
+          page
+            .locator('[role="alert"], [data-tone="error"]')
+            .filter({ visible: true }),
         ).toHaveCount(0);
         return;
       }
@@ -1609,8 +1616,11 @@ test.describe("answering a board question (live devserver)", () => {
       await expect(popup).toBeHidden();
       await expect(trigger).toBeFocused();
       await expect(detail).toBeVisible();
+      // Only what a person can see; the hidden board may hold a failed run.
       await expect(
-        page.locator('[role="alert"], [data-tone="error"]'),
+        page
+          .locator('[role="alert"], [data-tone="error"]')
+          .filter({ visible: true }),
       ).toHaveCount(0);
     });
   }

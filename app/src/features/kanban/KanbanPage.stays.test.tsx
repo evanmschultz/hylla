@@ -175,13 +175,13 @@ function boardOf(cards: KanbanFreeCard[]): KanbanBoard {
 }
 
 /** The page over a board the test changes; opens the card and types. */
-async function openAndType() {
-  const world = { cards: [freeCard()] };
+async function openAndType(card: KanbanFreeCard = freeCard()) {
+  const world = { cards: [card] };
   // The desktop's side of each command, which a test may change.
   const read = vi.fn<() => unknown>(() => boardOf(world.cards));
   const answer = vi.fn<AnswerDesk>();
   const remove = vi.fn<DeleteDesk>();
-  const { client, wrote } = replyDesktop(answer, remove, {
+  const { client, wrote, calls } = replyDesktop(answer, remove, {
     hylla_kanban_board: () => read(),
   });
   render(<KanbanPage client={client} />);
@@ -204,7 +204,7 @@ async function openAndType() {
     world.cards = next === null ? [] : [next];
     wrote();
   };
-  return { panel, box, change, world, read, answer, remove, wrote };
+  return { panel, box, change, world, read, answer, remove, wrote, calls };
 }
 
 describe("a card open while somebody else changes the board", () => {
@@ -433,6 +433,31 @@ describe("a card open while somebody else changes the board", () => {
     expect(screen.getByRole("region", { name: "Release name" })).toBe(panel);
   }, 15_000);
 
+  it("a card that left the board while open gives focus to the Columns button on the way back", async () => {
+    const world = { cards: [freeCard()] };
+    const { client, wrote } = replyDesktop(vi.fn<AnswerDesk>(), vi.fn(), {
+      hylla_kanban_board: () => boardOf(world.cards),
+    });
+    render(<KanbanPage client={client} />);
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Open Release name, 1 open question, new",
+      }),
+    );
+    const panel = await screen.findByRole("region", { name: "Release name" });
+    // Someone else archives or deletes it: its tile leaves the board.
+    world.cards = [];
+    wrote();
+    await within(panel).findByTestId("kanban-card-gone", undefined, NEXT_READ);
+    fireEvent.click(within(panel).getByTestId("kanban-card-back"));
+    await waitFor(() =>
+      expect(screen.queryByTestId("kanban-card-detail")).toBeNull(),
+    );
+    expect(document.activeElement).toBe(
+      screen.getByTestId("kanban-columns-open"),
+    );
+  }, 15_000);
+
   it("names kept text by its question's words, a link by its label", async () => {
     const { change } = await openAndType();
     change((c) => ({
@@ -543,6 +568,36 @@ describe("a card open while somebody else changes the board", () => {
    * half-read one, so the card kept once it is gone holds no question. The
    * typed text is on the device all the same, and is what gets shown.
    */
+  it("a card closed and opened again unchanged shows its thread and typed text, with no second read", async () => {
+    const { panel, calls } = await openAndType({
+      ...freeCard(),
+      touched_seq: 7,
+    });
+    expect(calls("hylla_kanban_card")).toHaveLength(1);
+    fireEvent.keyDown(panel, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Release name" })).toBe(null),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open Release name/ }));
+
+    const reopened = screen.getByRole("region", { name: "Release name" });
+    await waitFor(() =>
+      expect(reopened.getAttribute("data-thread-loaded")).toBe("true"),
+    );
+    expect(within(reopened).getByTestId("kanban-questions")).toBeTruthy();
+    openPinnedBox(reopened);
+    const box = (await within(reopened).findByLabelText(
+      BOX,
+    )) as HTMLTextAreaElement;
+    expect(box.value).toBe(TYPED);
+    // Polls go on while it is open; none reads the unchanged card again.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS * 1.5));
+    });
+    expect(calls("hylla_kanban_card")).toHaveLength(1);
+  }, 15_000);
+
   it("shows the stored text when the card was reopened onto a read without its thread, then left the board", async () => {
     const { panel, change, read } = await openAndType();
     fireEvent.keyDown(panel, { key: "Escape" });

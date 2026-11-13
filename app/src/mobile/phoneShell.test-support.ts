@@ -37,6 +37,8 @@ export type PhoneShellOptions = {
   events?: boolean;
   /** How long the shell takes to answer `cmd`, as a native call over a radio does. */
   delayMs?: (cmd: string) => number;
+  /** Holds `cmd` until the promise it returns settles; `undefined` holds nothing. */
+  hold?: (cmd: string, args: unknown) => Promise<void> | undefined;
 };
 
 /** The file the phone keeps its own declarations in (`phoneStore`). */
@@ -126,6 +128,7 @@ export function mockPhoneShell(opts: PhoneShellOptions = {}): ShellCall[] {
       calls.push({ cmd, args });
       const delay = opts.delayMs?.(cmd) ?? 0;
       if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+      await opts.hold?.(cmd, args);
       const answered = opts.answer?.(cmd, args);
       if (answered !== undefined) return answered;
       if (cmd.startsWith("plugin:store|")) return store(cmd, args);

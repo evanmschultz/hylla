@@ -13,6 +13,7 @@
 
 import { sharedBoardReader } from "@/lib/boardReader";
 import type { KanbanBoard } from "@/lib/hylla";
+import { onPairingEnd } from "@/lib/remote/linkStatus";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { countCommentsOnce, openOn, useSeenQuestions } from "./seen";
 
@@ -27,6 +28,13 @@ function subscribe(fn: () => void): () => void {
 function clearedNow(): ReadonlySet<string> {
   return cleared;
 }
+
+// The ids cleared were the paired computer's board's; they go with the pairing.
+onPairingEnd(() => {
+  if (cleared.size === 0) return;
+  cleared = new Set();
+  for (const fn of listeners) fn();
+});
 
 /** The ids on the board that are new to this reader. */
 function unseenIds(

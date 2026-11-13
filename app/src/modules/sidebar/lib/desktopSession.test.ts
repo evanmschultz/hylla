@@ -1550,6 +1550,21 @@ describe("the computer's list of terminals, as it crosses the link", () => {
     await expect(listDesktopSessions()).resolves.toEqual(listed);
   });
 
+  // The phone's very first read, still on its way when the pairing ends,
+  // answers for the computer that is gone.
+  it("the first read, landing after the pairing ended, is never held", async () => {
+    vi.resetModules();
+    const status = await import("@/lib/remote/linkStatus");
+    const fresh = await import("./desktopSession");
+    let answer: (v: unknown) => void = () => {};
+    tauri.invoke.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    const read = fresh.listDesktopSessions();
+    status.endPairing();
+    answer([{ id: 3, cols: 80, rows: 24, shell_pid: 300 }]);
+    await read;
+    expect(fresh.heldDesktopListing()).toBeNull();
+  });
+
   it("anything else is refused by a typed error that names the answer", async () => {
     for (const bad of [
       null,

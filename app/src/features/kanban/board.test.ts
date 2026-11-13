@@ -6,7 +6,7 @@ import type {
   WorkflowEventName,
 } from "@/lib/hylla/types";
 import { describe, expect, it } from "vitest";
-import { columnLabel, deriveRuns, layoutBoard } from "./board";
+import { columnLabel, deriveRuns, layoutBoard, newestRunFirst } from "./board";
 
 describe("columnLabel", () => {
   const columns = [
@@ -197,5 +197,31 @@ describe("deriveRuns", () => {
       runEvent("02", "user_declared_thing", 2),
     ]);
     expect(before[0].status).toBe("failed");
+  });
+});
+
+/**
+ * Two runs can end in the same millisecond. The event log is id-ordered, so the
+ * run whose last event comes later in the log is the newer one.
+ */
+describe("newestRunFirst", () => {
+  it("ranks a same-millisecond tie by the later last event in the log", () => {
+    const runs = deriveRuns([
+      runEvent("01", "run_started", 100, "failed_run"),
+      runEvent("02", "run_started", 100, "inflight_run"),
+      runEvent("03", "run_failed", 200, "failed_run"),
+      stepEvent("04", "a", "step_started", 200, "inflight_run"),
+    ]);
+    const order = [...runs].sort(newestRunFirst).map((r) => r.runId);
+    expect(order).toEqual(["inflight_run", "failed_run"]);
+  });
+
+  it("ranks by last time first, whatever the log position", () => {
+    const runs = deriveRuns([
+      runEvent("01", "run_started", 300, "late_clock"),
+      runEvent("02", "run_started", 100, "early_clock"),
+    ]);
+    const order = [...runs].sort(newestRunFirst).map((r) => r.runId);
+    expect(order).toEqual(["late_clock", "early_clock"]);
   });
 });

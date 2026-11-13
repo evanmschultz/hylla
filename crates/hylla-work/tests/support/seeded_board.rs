@@ -9,6 +9,8 @@
 //! the full-text index and the `snapshots` table as they do for a real write, and the
 //! production read that settles the board rebuilds the receipt and recipient routes.
 //! `seeded_board_matches_the_real_calls` holds the two builders to the same rows.
+//! Each row's version uuid and times are fixed ([`seeded_uuid`], [`SEED_TIME`]), so
+//! a seeded board holds the same words in its keyword index on every run.
 
 // Each test binary reaches a different part of this file.
 #![allow(dead_code)]
@@ -79,7 +81,7 @@ pub fn card_title(index: usize) -> String {
     format!("Seeded card {index:05}")
 }
 
-fn plain_key(card: usize, n: usize) -> String {
+pub fn plain_key(card: usize, n: usize) -> String {
     format!("seed-{card:05}-p{n}")
 }
 
@@ -109,10 +111,19 @@ pub struct SeededBoard {
 }
 
 async fn open(dir: tempfile::TempDir) -> SeededBoard {
+    open_as(dir, DEFAULT_BOARD_FORMAT).await
+}
+
+/// The board in `dir`, made in `format` when it is not there yet.
+async fn open_as(dir: tempfile::TempDir, format: BoardFormat) -> SeededBoard {
     let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
+    if !path.exists() {
+        prepare_board_file(path.as_std_path(), format).expect("board file");
+    }
     let work = WorkGraph::open_at(&path, &cascade())
         .await
         .expect("open work.db");
+    assert_eq!(work.format(), format, "the board's format");
     let settings = SettingsDb::open(path.with_file_name("settings.db"))
         .await
         .expect("open settings.db");
@@ -213,6 +224,52 @@ async fn write_through_real_calls(
     cards
 }
 
+/// Every time a seeded row keeps. A clock time would put a different word in
+/// the Legacy keyword index on every run, and a word that begins like a typed
+/// search term would make that search read every row holding it. No word of it
+/// begins with `0`.
+pub const SEED_TIME: &str = "2026-11-12T09:30:15.123456789Z";
+
+/// A version uuid for the seeded row `ordinal`, the same on every run, so the
+/// rows a keyword search reads are the same on every run.
+///
+/// The Legacy keyword index splits a uuid into five words at its dashes. Each
+/// word here begins with a digit from 1 to f: the third with the version `4`,
+/// the fourth with the variant `8` to `b`, and the other three with a digit the
+/// mix below never lets be `0`. Every seeded key, title and number begins its
+/// digits with `0` (`seed-00042`), so no uuid word begins like one.
+///
+/// `ordinal` goes through a bijective mix whose 64 bits are all written, after
+/// the leading digits, in the first four words, so distinct ordinals get
+/// distinct uuids; a second mix fills the leading digits and the last word, so
+/// the words begin as a random uuid's do, apart from never with `0`.
+pub fn seeded_uuid(ordinal: u64) -> String {
+    fn mix(mut z: u64) -> u64 {
+        z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    // A hex digit from 1 to f.
+    let lead = |bits: u64| (bits % 15) + 1;
+    let unique = mix(ordinal);
+    let filler = mix(unique);
+    let uuid = format!(
+        "{:x}{:07x}-{:x}{:03x}-4{:03x}-{:x}{:03x}-{:x}{:011x}",
+        lead(filler >> 60),
+        unique & 0x0fff_ffff,
+        lead((filler >> 56) & 0xf),
+        (unique >> 28) & 0xfff,
+        (unique >> 40) & 0xfff,
+        8 + ((filler >> 54) & 0x3),
+        (unique >> 52) & 0xfff,
+        lead((filler >> 44) & 0xf),
+        filler & 0xfff_ffff_ffff,
+    );
+    debug_assert!(uuid::Uuid::parse_str(&uuid).is_ok_and(|u| u.get_version_num() == 4));
+    uuid
+}
+
 /// One stored row: every column but its own `uuid`, which the table mints.
 #[derive(Clone)]
 struct Row(Vec<(String, Value)>);
@@ -242,12 +299,27 @@ impl Row {
             .1 = value;
     }
 
-    /// This row with its JSON `content` changed by `edit` and a fresh `uuid` in it.
-    fn with_content(&self, edit: impl FnOnce(&mut serde_json::Value)) -> Row {
+    /// This row with its JSON `content` changed by `edit`, the version uuid
+    /// [`seeded_uuid`] gives `ordinal` in it, and [`SEED_TIME`] for every time
+    /// it keeps.
+    fn with_content(&self, ordinal: u64, edit: impl FnOnce(&mut serde_json::Value)) -> Row {
         let mut row = self.clone();
         let mut content: serde_json::Value =
             serde_json::from_str(self.text("content")).expect("content json");
-        content["uuid"] = serde_json::json!(uuid::Uuid::new_v4().to_string());
+        content["uuid"] = serde_json::json!(seeded_uuid(ordinal));
+        // The times `without_times` leaves out are the only ones a row keeps:
+        // the oracle test compares every other field with a real write's.
+        if content
+            .get("sent_at")
+            .is_some_and(serde_json::Value::is_string)
+        {
+            content["sent_at"] = serde_json::json!(SEED_TIME);
+        }
+        if let Some(receipt) = content.get_mut("receipt").and_then(|r| r.as_object_mut())
+            && receipt.contains_key("at")
+        {
+            receipt.insert("at".to_owned(), serde_json::json!(SEED_TIME));
+        }
         edit(&mut content);
         row.set("content", Value::Text(content.to_string()));
         row
@@ -378,12 +450,16 @@ fn write_in_bulk(path: &Utf8Path, shape: &BoardShape, t: &Templates) -> Vec<Node
     };
     let id = |kind, key: &str| t.ids.id_for(kind, key).expect("id");
     let at = |row: &mut Row, start: i64| row.set("version_start", Value::Integer(start));
+    // Each write's snapshot is its own, and a card write's column row is its
+    // second row, so each row's ordinal is its own.
+    let ordinal =
+        |start: i64, second: bool| u64::try_from(start).expect("snapshot") * 2 + u64::from(second);
     let mut column_opened: BTreeMap<&str, i64> = BTreeMap::new();
     let mut cards = Vec::with_capacity(shape.cards());
     for (index, column) in shape.card_columns().into_iter().enumerate() {
         let s = next(&mut writes);
         let card_id = id(WorkNodeKind::Card, &card_key(index));
-        let mut card = t.card.with_content(|c| {
+        let mut card = t.card.with_content(ordinal(s, false), |c| {
             c["title"] = serde_json::json!(card_title(index));
             c["column"] = serde_json::json!(column);
         });
@@ -394,17 +470,29 @@ fn write_in_bulk(path: &Utf8Path, shape: &BoardShape, t: &Templates) -> Vec<Node
         // A card write closes its column's open version and opens the next.
         let column_key = format!("column-{column}");
         let column_id = id(WorkNodeKind::Column, &column_key);
+        // The scope columns lead the primary key, so naming them makes this one
+        // probe; without them each close scans every row written so far.
         if let Some(opened) = column_opened.insert(column, s) {
-            tx.prepare_cached(
-                "UPDATE nodes SET version_end = ?1 WHERE node_id = ?2 AND version_start = ?3",
-            )
-            .expect("close statement")
-            .execute(rusqlite::params![s, column_id.as_str(), opened])
-            .expect("close the column version");
+            let closed = tx
+                .prepare_cached(
+                    "UPDATE nodes SET version_end = ?1 WHERE scope_kind = ?2 AND artifact_id = ?3 \
+                     AND branch = ?4 AND node_id = ?5 AND version_start = ?6",
+                )
+                .expect("close statement")
+                .execute(rusqlite::params![
+                    s,
+                    t.column.get("scope_kind"),
+                    t.column.get("artifact_id"),
+                    t.column.get("branch"),
+                    column_id.as_str(),
+                    opened
+                ])
+                .expect("close the column version");
+            assert_eq!(closed, 1, "one open column version to close");
         }
-        let mut column_row = t
-            .column
-            .with_content(|c| c["body"] = serde_json::json!(column));
+        let mut column_row = t.column.with_content(ordinal(s, true), |c| {
+            c["body"] = serde_json::json!(column);
+        });
         column_row.set("node_id", Value::Text(column_id.as_str().to_owned()));
         column_row.set("name", Value::Text(column_key));
         at(&mut column_row, s);
@@ -413,7 +501,7 @@ fn write_in_bulk(path: &Utf8Path, shape: &BoardShape, t: &Templates) -> Vec<Node
         let on_card = |writes: &mut i64, template: &Row, key: String| {
             let s = next(writes);
             let comment_id = id(WorkNodeKind::Comment, &key);
-            let mut comment = template.with_content(|_| {});
+            let mut comment = template.with_content(ordinal(s, false), |_| {});
             comment.set("node_id", Value::Text(comment_id.as_str().to_owned()));
             comment.set("name", Value::Text(key));
             at(&mut comment, s);
@@ -437,7 +525,7 @@ fn write_in_bulk(path: &Utf8Path, shape: &BoardShape, t: &Templates) -> Vec<Node
                 let s = next(&mut writes);
                 let key = receipt_key(item.as_str(), stage);
                 let receipt = id(WorkNodeKind::Receipt, &key).as_str().to_owned();
-                let mut row = template.with_content(|_| {});
+                let mut row = template.with_content(ordinal(s, false), |_| {});
                 row.set("node_id", Value::Text(receipt.clone()));
                 row.set("name", Value::Text(key));
                 at(&mut row, s);
@@ -468,24 +556,40 @@ pub async fn seed_in_bulk(shape: &BoardShape) -> SeededBoard {
     seed_in_bulk_as(shape, DEFAULT_BOARD_FORMAT).await
 }
 
-/// [`seed_in_bulk`] on a board file of `format`. A Compact file keeps receipts in
-/// a table of its own, which this writer does not fill, so a Compact shape holds
-/// no addressed comment.
+/// [`seed_in_bulk`] on a board file of `format`. The rows are the same in
+/// either; the `nodes` triggers fill each format's own keyword index.
 pub async fn seed_in_bulk_as(shape: &BoardShape, format: BoardFormat) -> SeededBoard {
-    assert!(
-        format == BoardFormat::Legacy || shape.addressed_comments == 0,
-        "a bulk-seeded Compact board holds no receipts, so no addressed comment"
-    );
     let templates = templates().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    prepare_board_file(&dir.path().join("work.db"), format).expect("board file");
     // The production open makes the schema; the bulk write then lands on a closed file.
-    let schema = open(dir).await;
+    let schema = open_as(dir, format).await;
     let (dir, path) = (schema.dir, schema.path);
     drop(schema.work);
     drop(schema.settings);
     let cards = write_in_bulk(&path, shape, &templates);
-    let mut board = open(dir).await;
+    let mut board = open_as(dir, format).await;
+    board.cards = cards;
+    settle(&board.work).await;
+    board
+}
+
+/// `board` closed, changed by `edit` on a plain connection, and opened and
+/// settled again as the app opens it, so no read the graph kept sees the old rows.
+pub async fn edited(board: SeededBoard, edit: impl FnOnce(&rusqlite::Connection)) -> SeededBoard {
+    let format = board.work.format();
+    let SeededBoard {
+        dir,
+        path,
+        work,
+        settings,
+        cards,
+    } = board;
+    drop(work);
+    drop(settings);
+    let conn = rusqlite::Connection::open(path.as_std_path()).expect("work.db");
+    edit(&conn);
+    drop(conn);
+    let mut board = open_as(dir, format).await;
     board.cards = cards;
     settle(&board.work).await;
     board
@@ -633,10 +737,22 @@ impl BoardStats {
         // The read above checkpointed the whole log into the file, so the file alone
         // is the board.
         std::fs::copy(path, &copy).expect("copy work.db");
-        rusqlite::Connection::open(copy.as_std_path())
-            .expect("merged copy")
-            .execute_batch("INSERT INTO nodes_fts(nodes_fts) VALUES ('optimize')")
-            .expect("merge the full-text index");
+        let conn = rusqlite::Connection::open(copy.as_std_path()).expect("merged copy");
+        // Each format keeps its own keyword index; merge whichever it holds.
+        for index in KEYWORD_INDEXES {
+            let present: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                    [index],
+                    |r| r.get(0),
+                )
+                .expect("index present");
+            if present {
+                conn.execute_batch(&format!("INSERT INTO {index}({index}) VALUES ('optimize')"))
+                    .expect("merge the full-text index");
+            }
+        }
+        drop(conn);
         Self {
             file_bytes,
             ..Self::read(&copy)
@@ -725,9 +841,17 @@ impl BoardRows {
     }
 }
 
+/// The keyword index of a Legacy board file and of a Compact one.
+pub const KEYWORD_INDEXES: [&str; 2] = ["nodes_fts", "board_text"];
+
 /// FTS5 keeps its index in segments whose number follows how many transactions
-/// wrote it, not what it holds, so these two tables are compared by size only.
-pub const SEGMENT_TABLES: [&str; 2] = ["nodes_fts_data", "nodes_fts_idx"];
+/// wrote it, not what it holds, so these tables are compared by size only.
+pub const SEGMENT_TABLES: [&str; 4] = [
+    "nodes_fts_data",
+    "nodes_fts_idx",
+    "board_text_data",
+    "board_text_idx",
+];
 
 /// Every difference between what two boards hold, by table, node kind and edge
 /// relation, apart from [`SEGMENT_TABLES`]. Empty when they hold the same rows.
