@@ -694,8 +694,10 @@ impl SqliteStorage {
         let metadata = self
             .work_projection_schema
             .load(std::sync::atomic::Ordering::Acquire);
+        let indexed = self.work_board_read_indexes();
         let scope = scope.clone();
         let cards = cards.clone();
+        let steps = self.conn.read_steps();
         self.conn
             .with_read(move |conn| {
                 let mut facts = Vec::new();
@@ -715,12 +717,15 @@ impl SqliteStorage {
                 if values.is_empty() {
                     return Ok(facts);
                 }
-                let (sql, params) =
-                    Self::work_card_facts_query_with_metadata(&scope, at, metadata, driver);
+                let (sql, params) = Self::work_card_facts_query_with_metadata(
+                    &scope, at, metadata, indexed, driver,
+                );
                 let mut statement = conn.prepare(&sql)?;
                 for value in values {
                     push_card_facts(&mut statement, &params, driver, value, &mut facts)?;
                 }
+                // The statement's count holds every run of it since it was prepared.
+                steps.add(&statement);
                 Ok(sorted_card_facts(facts))
             })
             .await
@@ -878,10 +883,14 @@ impl SqliteStorage {
     ///
     /// Beyond that a card pays for its own thread items' closed versions, and a run's
     /// card for its own closed edges out, once per read. Neither is another card's.
+    ///
+    /// `metadata`: the compact card rows exist to read from. `indexed`: the board read
+    /// indexes exist, so every card row and thread seek names its index.
     fn work_card_facts_query_with_metadata(
         scope: &Scope,
         at: Snapshot,
         metadata: bool,
+        indexed: bool,
         driver: CardFactsDriver,
     ) -> (String, Vec<Value>) {
         let (node_clauses, node_params) = node_predicates(&NodeQuery {
@@ -930,7 +939,7 @@ impl SqliteStorage {
         ]);
         // Without stats the planner would drive a column's cards from every row, and
         // walk a named card's closed versions on the primary key.
-        let (driven_by, windows_by) = if metadata {
+        let (driven_by, windows_by) = if indexed {
             let driven_by = match driver {
                 CardFactsDriver::OneId => "INDEXED BY idx_work_card_live",
                 CardFactsDriver::OneColumn => "INDEXED BY idx_work_card_open_place",
@@ -942,7 +951,7 @@ impl SqliteStorage {
         // With stats on a file heavy with receipts the planner drove the answers from every
         // edge at the pin, and with both indexes open to it, kept the wider one. So each
         // thread seek is named, and `CROSS JOIN` keeps the `on` edge ahead of its answers.
-        let (on_index, answers_index) = if metadata {
+        let (on_index, answers_index) = if indexed {
             ("idx_work_on_into", "idx_work_answers_into")
         } else {
             ("idx_edges_into", "idx_edges_into")
@@ -3900,6 +3909,7 @@ mod tests {
                 &scope,
                 at,
                 false,
+                false,
                 CardFactsDriver::OneColumn,
             );
             params.push(Value::Text("todo".to_owned()));
@@ -5261,26 +5271,30 @@ mod tests {
     /// Every step of every facts read, on the pins a real read takes, with and without
     /// stats: a plan that is wrong on a file a read meets is wrong. A plan cannot see an
     /// index of the wrong shape, which `a_column_reads_cost_does_not_grow_with_history`
-    /// sees.
+    /// sees. A Compact file has the indexes and no compact card rows, so the read that
+    /// takes stored content seeks the same way.
     #[tokio::test]
     async fn card_facts_statements_seek_every_step_and_hold_no_temp_object() {
         let scope = Scope::Artifact(artifact());
         for analyzed in [false, true] {
             let storage = populated_facts_store(analyzed).await;
-            for at in [
+            for (at, metadata) in [
                 Snapshot::committed(2).expect("pin"),
                 Snapshot::working(2, 1).expect("pin"),
-            ] {
+            ]
+            .into_iter()
+            .flat_map(|at| [(at, true), (at, false)])
+            {
                 for (driver, bound) in [
                     (CardFactsDriver::OneId, "a-card"),
                     (CardFactsDriver::OneColumn, "a-column"),
                 ] {
                     let (sql, mut params) = SqliteStorage::work_card_facts_query_with_metadata(
-                        &scope, at, true, driver,
+                        &scope, at, metadata, true, driver,
                     );
                     params.push(Value::Text(bound.to_owned()));
                     let plan = plan_of(&storage, sql, params).await;
-                    let what = format!("{bound} at {at:?} analyzed={analyzed}");
+                    let what = format!("{bound} at {at:?} analyzed={analyzed} metadata={metadata}");
                     assert_no_whole_table_or_temp_object(&plan, &what);
                     assert_plan_holds(&plan, &["SEARCH first", "node_id=?"], &what);
                     let thread = "to_id=? AND <expr>>?";
@@ -5319,14 +5333,69 @@ mod tests {
             (CardFactsDriver::OneId, "a-card"),
             (CardFactsDriver::OneColumn, "a-column"),
         ] {
-            let (sql, mut params) =
-                SqliteStorage::work_card_facts_query_with_metadata(&scope, at, false, driver);
+            let (sql, mut params) = SqliteStorage::work_card_facts_query_with_metadata(
+                &scope, at, false, false, driver,
+            );
             params.push(Value::Text(bound.to_owned()));
             let plan = plan_of(&storage, sql, params).await;
             for temp in ["MATERIALIZE", "AUTOMATIC", "TEMP B-TREE", "CO-ROUTINE"] {
                 assert!(
                     !plan.iter().any(|step| step.contains(temp)),
                     "{temp} in {bound}: {plan:?}"
+                );
+            }
+        }
+    }
+
+    /// The index names follow the indexes alone, and the content choice the compact card
+    /// rows alone: a Compact file has the first and never the second. A name with no
+    /// index behind it is refused by SQLite, so a file without them names none.
+    #[test]
+    fn card_facts_hints_follow_the_indexes_not_the_projection() {
+        let scope = Scope::Artifact(artifact());
+        let at = Snapshot::committed(2).expect("pin");
+        let board_indexes = [
+            "idx_work_card_live",
+            "idx_work_card_open_place",
+            "idx_work_on_into",
+            "idx_work_answers_into",
+        ];
+        for (driver, place) in [
+            (CardFactsDriver::OneId, false),
+            (CardFactsDriver::OneColumn, true),
+        ] {
+            for metadata in [true, false] {
+                let what = format!("place={place} metadata={metadata}");
+                let (sql, _) = SqliteStorage::work_card_facts_query_with_metadata(
+                    &scope, at, metadata, true, driver,
+                );
+                for hint in [
+                    "nodes INDEXED BY idx_work_card_live",
+                    "edges INDEXED BY idx_work_on_into",
+                    "edges INDEXED BY idx_work_answers_into",
+                ] {
+                    assert!(sql.contains(hint), "{what}: no {hint}: {sql}");
+                }
+                assert_eq!(
+                    sql.contains("nodes INDEXED BY idx_work_card_open_place"),
+                    place,
+                    "{what}: {sql}"
+                );
+                assert_eq!(
+                    sql.contains("work_addressed_"),
+                    metadata,
+                    "{what}: the content read: {sql}"
+                );
+
+                let (sql, _) = SqliteStorage::work_card_facts_query_with_metadata(
+                    &scope, at, metadata, false, driver,
+                );
+                for index in board_indexes {
+                    assert!(!sql.contains(index), "{what}: {index} unindexed: {sql}");
+                }
+                assert!(
+                    sql.contains("edges INDEXED BY idx_edges_into"),
+                    "{what}: the corpus index every file has: {sql}"
                 );
             }
         }
@@ -5448,7 +5517,7 @@ mod tests {
         let at = Snapshot::committed(100).expect("pin");
         let cost = |storage: &SqliteStorage, driver: CardFactsDriver, bound: &str| {
             let (sql, mut params) =
-                SqliteStorage::work_card_facts_query_with_metadata(&scope, at, true, driver);
+                SqliteStorage::work_card_facts_query_with_metadata(&scope, at, true, true, driver);
             params.push(Value::Text(bound.to_owned()));
             let conn = storage.conn.clone();
             async move {
@@ -6359,6 +6428,7 @@ mod tests {
         let (sql, mut params) = SqliteStorage::work_card_facts_query_with_metadata(
             &scope,
             at,
+            false,
             false,
             CardFactsDriver::OneId,
         );
