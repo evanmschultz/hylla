@@ -3,6 +3,16 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { usePhoneLaunchMirror } from "@/app/hooks/useTerminalTargets";
+import { useKanbanBoard } from "@/features/kanban/useKanbanBoard";
+import {
+  answerBoardRead,
+  NOT_A_BOARD_READ,
+} from "@/lib/boardSync.test-support";
+import {
+  createHyllaClient,
+  type KanbanBoard,
+  type KanbanFreeCard,
+} from "@/lib/hylla";
 import { desktopSocket } from "@/lib/remote/desktopSocket.test-support";
 import { FakeDesktop } from "@/lib/remote/fakeDesktop.test-support";
 import { CLOSE } from "@/lib/remote/frames";
@@ -46,7 +56,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as desktopLink from "./desktopLink";
 import { Channel, invoke as phoneInvoke } from "./ipc/core";
@@ -3597,5 +3607,95 @@ describe("the screen before the app follows the device's light and dark", () => 
     // The stand-in app follows nothing, so a repaint here is the screen's own.
     act(() => flip(false));
     expect(painted()).toEqual(["dark"]);
+  });
+});
+
+describe("a board change on a live link", () => {
+  /** A board of one card, as the desktop's light list carries it. */
+  function boardOf(title: string, touched: number): KanbanBoard {
+    const card: KanbanFreeCard = {
+      id: "hylla.work@main/card/k",
+      title,
+      column: "todo",
+      branch: null,
+      body: "",
+      attachments: [],
+      version: `v${touched}`,
+      author: "orchestrator",
+      created_seq: 1,
+      topped_seq: 1,
+      updated_seq: touched,
+      touched_seq: touched,
+      comments: [],
+      questions: [],
+      outcomes: [],
+      thread_held: false,
+    };
+    return {
+      columns: [{ name: "todo", position: 0 }],
+      runs: [],
+      cards: [],
+      free_cards: [card],
+    } as KanbanBoard;
+  }
+
+  /** The app as far as the board goes: one reader polling over the link. */
+  function BoardApp() {
+    const [client] = useState(() =>
+      createHyllaClient({ transport: { kind: "tauri" } }),
+    );
+    const read = useKanbanBoard(client, PATH_MS);
+    return (
+      <div data-testid="desktop-app">
+        <PhoneLinkSection />
+        <p data-testid="board">
+          {read.board?.free_cards.map((c) => c.title).join(",")}
+        </p>
+      </div>
+    );
+  }
+
+  it("polls and reads a change over the same link, and dials nothing", async () => {
+    let mark = 1;
+    let board = boardOf("First", 1);
+    desktop.board = (cmd, args) => {
+      if (cmd === "hylla_kanban_board_mark") return { mark: String(mark) };
+      const answer = answerBoardRead(cmd, args, board);
+      return answer === NOT_A_BOARD_READ ? undefined : answer;
+    };
+    declare();
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        locked={false}
+        loadApp={async () => BoardApp}
+      />,
+    );
+    await live();
+    await waitFor(() =>
+      expect(screen.getByTestId("board").textContent).toBe("First"),
+    );
+    const dials = dialsAsked();
+    const marks = () =>
+      desktop.asked.filter((c) => c === "hylla_kanban_board_mark").length;
+    const polled = marks();
+
+    board = boardOf("Second", 2);
+    mark = 2;
+    await waitFor(() =>
+      expect(screen.getByTestId("board").textContent).toBe("Second"),
+    );
+    await sleep(PATH_MS * 6);
+
+    expect(marks()).toBeGreaterThan(polled);
+    expect(dialsAsked()).toBe(dials);
+    expect(desktop.dials).toBe(1);
+    expect(
+      desktop.linkCalls.filter((c) => c.cmd === "rpc_routes").length,
+      "a second link came up",
+    ).toBe(1);
+    expect(desktop.link.abandons).toEqual([]);
+    expect(linkStatus()).toBe("live");
+    expect(dot()).toContain("Connected");
   });
 });
