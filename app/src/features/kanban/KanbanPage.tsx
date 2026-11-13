@@ -595,11 +595,11 @@ export default function KanbanPage({
       ...openCard.comments.map((c) => c.id),
     ]);
   }, [openCard]);
-  // Before paint, so the comments already on the board when this device
-  // first reads it never flash a bubble.
+  // Before paint, so the comments and adds already on the board when this
+  // device first reads it never flash a bubble.
   useLayoutEffect(() => {
-    if (board !== null) countCommentsOnce(board);
-  }, [board]);
+    if (board !== null) countCommentsOnce(board, !stale);
+  }, [board, stale]);
   // Each read: what is answered leaves the bell, and what is no longer open
   // is forgotten, so the seen list never outgrows the board.
   useEffect(() => {

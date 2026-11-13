@@ -14,7 +14,12 @@
 import { sharedBoardReader } from "@/lib/boardReader";
 import type { KanbanBoard } from "@/lib/hylla";
 import { onPairingEnd } from "@/lib/remote/linkStatus";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { countCommentsOnce, openOn, useSeenQuestions } from "./seen";
 
 let cleared: ReadonlySet<string> = new Set();
@@ -81,20 +86,31 @@ export function clearBoardNews(
  *   everything it shows is cleared
  */
 export function useBoardNews(enabled: boolean, onBoard: boolean): number {
-  const [board, setBoard] = useState<KanbanBoard | null>(null);
+  const [read, setRead] = useState<{
+    board: KanbanBoard;
+    stale: boolean;
+  } | null>(null);
   useEffect(() => {
     if (!enabled) return;
     const reader = sharedBoardReader();
     // At the desktop's declared cadence, the one every board view keeps.
-    return reader.watch((s) => setBoard(s.board));
+    return reader.watch((s) =>
+      setRead((was) => {
+        if (s.board === null) return null;
+        if (was?.board === s.board && was.stale === s.stale) return was;
+        return { board: s.board, stale: s.stale };
+      }),
+    );
   }, [enabled]);
+  const board = read?.board ?? null;
   const seen = useSeenQuestions();
   const clearedIds = useSyncExternalStore(subscribe, clearedNow);
-  useEffect(() => {
-    // The comments on the board before this device first read it are not
-    // news, as the board itself counts them (`countCommentsOnce`).
-    if (board !== null) countCommentsOnce(board);
-  }, [board]);
+  // Before paint, so the dot never shows for them: the comments and adds on
+  // the board before this device first read it are not news, as the board
+  // itself counts them (`countCommentsOnce`).
+  useLayoutEffect(() => {
+    if (read !== null) countCommentsOnce(read.board, !read.stale);
+  }, [read]);
   useEffect(() => {
     if (onBoard && board !== null) clearBoardNews(board, seen);
   }, [onBoard, board, seen]);

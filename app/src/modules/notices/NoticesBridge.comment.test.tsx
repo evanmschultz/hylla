@@ -392,4 +392,50 @@ describe("being added to a card", () => {
     expect(posted[1]).toMatchObject({ title: ADDED_HEADING, body: CARD });
     expect(useAgentStore.getState().notifications).toHaveLength(2);
   });
+
+  it("raises nothing for the adds already on the board when the app starts, then one for a fresh add", async () => {
+    const base = board([]).free_cards[0];
+    const many = (fresh: KanbanEntry[]): KanbanBoard => ({
+      ...board([]),
+      free_cards: Array.from({ length: 40 }, (_, i) => ({
+        ...base,
+        id: `hylla.work@main/card/k${i}`,
+        title: `Card ${i}`,
+        updated_seq: 2,
+        history: [
+          recipients(`old-${i}`, "orchestrator", ["developer"]),
+          ...(i === 7 ? fresh : []),
+        ],
+      })),
+    });
+    write(many([]));
+    render(
+      <NoticesBridge
+        tabs={[]}
+        activeId={1}
+        onActivate={vi.fn()}
+        onShowTab={vi.fn()}
+        loadBoard={loadNoticeBoard}
+      />,
+    );
+    await vi.waitFor(() => expect(reads).toBeGreaterThan(0));
+    const first = reads;
+    write(many([]));
+    await vi.waitFor(() => expect(reads).toBeGreaterThan(first));
+    expect(posted).toEqual([]);
+    expect(useAgentStore.getState().notifications).toEqual([]);
+
+    write(many([recipients("fresh", "builder", ["developer"])]));
+    await vi.waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]).toMatchObject({
+      title: ADDED_HEADING,
+      body: "Card 7",
+      target: { kind: "question", questionId: "hylla.work@main/card/k7" },
+    });
+    expect(useAgentStore.getState().notifications).toHaveLength(1);
+    const after = reads;
+    write(many([recipients("fresh", "builder", ["developer"])]));
+    await vi.waitFor(() => expect(reads).toBeGreaterThan(after));
+    expect(posted).toHaveLength(1);
+  });
 });
