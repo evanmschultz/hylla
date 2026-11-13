@@ -1085,6 +1085,170 @@ impl SqliteStorage {
         (sql, params)
     }
 
+    /// Backs [`hylla_storage::Storage::work_card_orders_in`]: what each open card of
+    /// `columns` gives its column's order, in id order, once each. One statement runs
+    /// once per column.
+    ///
+    /// A card the facts read of its column refuses is refused here too, by name, save
+    /// for a card name that is not UTF-8: order reads no name. A compact row whose JSON
+    /// SQLite reads and `serde_json` refuses, such as one past its nesting limit, is
+    /// refused here and read there.
+    ///
+    /// # Errors
+    /// A card of these columns whose compact row is missing, not JSON or of the wrong
+    /// field types, which disagrees with its raw row on its place or pin, which has two
+    /// windows open at the pin, or whose thread names a row that is not there; storage
+    /// failure.
+    pub async fn work_card_orders_in(
+        &self,
+        scope: &Scope,
+        columns: &[String],
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardOrder>, SqliteError> {
+        if columns.is_empty() {
+            return Ok(Vec::new());
+        }
+        let metadata = self
+            .work_projection_schema
+            .load(std::sync::atomic::Ordering::Acquire);
+        let (sql, params) =
+            Self::work_card_orders_query(scope, at, metadata, self.work_board_read_indexes());
+        let columns = columns.to_vec();
+        let steps = self.conn.read_steps();
+        self.conn
+            .with_read(move |conn| {
+                let mut statement = conn.prepare(&sql)?;
+                let mut orders = Vec::new();
+                for column in columns {
+                    push_card_orders(&mut statement, &params, column, &mut orders)?;
+                }
+                // The statement's count holds every run of it since it was prepared.
+                steps.add(&statement);
+                orders.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+                orders.dedup_by(|a, b| a.id == b.id);
+                Ok(orders)
+            })
+            .await
+    }
+
+    /// The order read of one column, bound last. Like the facts read it holds no
+    /// materialized relation, no automatic index and no sort, and every step is a seek.
+    ///
+    /// It reads less than the facts read of a card. The content expression runs once,
+    /// and its JSON is mapped by the caller, so the compact row lookup is not repeated
+    /// for each field. It reads no name and no earliest version: a card's first version
+    /// is no later than its open one, so the thread's latest row alone is its activity.
+    /// Whether the card has a version outside the working band, without which it is not
+    /// on the board yet, is decided from the open row; only a row in the working band,
+    /// which only a working pin sees, seeks its earlier versions for one. Its thread's
+    /// `on` edges are walked once, each with its answers. A step edge is sought only
+    /// for a card whose raw row holds no column, because only then can a step place it.
+    ///
+    /// `metadata`: the compact card rows exist to read from. `indexed`: the board read
+    /// indexes exist, so the card rows and every thread seek name their index.
+    fn work_card_orders_query(
+        scope: &Scope,
+        at: Snapshot,
+        metadata: bool,
+        indexed: bool,
+    ) -> (String, Vec<Value>) {
+        let (node_clauses, node_params) = node_predicates(&NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..NodeQuery::default()
+        });
+        let (edge_clauses, edge_params) = edge_predicates(&EdgeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..EdgeQuery::default()
+        });
+        // As in the facts read: a usable `version_start` would draw the planner to a
+        // range over every edge rather than the seek on `from_id`.
+        let step_clauses: Vec<String> = edge_clauses
+            .iter()
+            .map(|clause| {
+                if clause == "version_start <= ?" {
+                    "+version_start <= ?".to_owned()
+                } else {
+                    clause.clone()
+                }
+            })
+            .collect();
+        let live = Value::Integer(at.value());
+        let (kind, artifact, branch) = scope_columns(scope);
+        // In the order of the statement's placeholders.
+        let mut params = node_params.clone();
+        params.push(live.clone());
+        params.extend(node_params.clone());
+        for _thread in 0..2 {
+            params.extend(edge_params.clone());
+            params.push(live.clone());
+        }
+        params.extend(edge_params);
+        params.extend([
+            Value::Integer(Snapshot::SCALE),
+            Value::Integer(Snapshot::SCALE),
+            Value::Text(kind.into()),
+            Value::Text(artifact.into()),
+            Value::Text(branch.into()),
+            Value::Integer(at.value()),
+            Value::Integer(Snapshot::SCALE),
+            Value::Integer(Snapshot::SCALE),
+        ]);
+        params.extend(node_params);
+        params.push(live);
+        let (driven_by, windows_by, on_index, answers_index) = if indexed {
+            (
+                "INDEXED BY idx_work_card_open_place",
+                "INDEXED BY idx_work_card_live",
+                "idx_work_on_into",
+                "idx_work_answers_into",
+            )
+        } else {
+            ("", "", "idx_edges_into", "idx_edges_into")
+        };
+        let content = if metadata {
+            COMPACT_CARD_CONTENT
+        } else {
+            "nodes.content"
+        };
+        let raw_column =
+            "CASE WHEN json_valid(nodes.content) THEN json_extract(nodes.content, '$.column') END";
+        let sql = format!(
+            "WITH window_of AS NOT MATERIALIZED (SELECT node_id
+                 FROM nodes {windows_by} WHERE kind='work.card' AND {nodes} AND {WORK_LIVE_END} > ?),
+             n AS NOT MATERIALIZED (SELECT node_id, version_start FROM nodes WHERE {nodes}),
+             e AS NOT MATERIALIZED (SELECT from_id, to_id
+                 FROM edges INDEXED BY {on_index} WHERE relation_kind = 'on' AND {edges} AND {WORK_LIVE_END} > ?),
+             answer_edge AS NOT MATERIALIZED (SELECT from_id, to_id
+                 FROM edges INDEXED BY {answers_index} WHERE relation_kind = 'answers' AND {edges} AND {WORK_LIVE_END} > ?),
+             step AS NOT MATERIALIZED (SELECT from_id FROM edges WHERE relation_kind = 'step_of' AND {steps})
+             SELECT nodes.node_id, CAST(({content}) AS BLOB),
+                 CASE WHEN {raw_column} IS NOT NULL THEN NULL
+                     ELSE EXISTS (SELECT 1 FROM step WHERE step.from_id = nodes.node_id) END,
+                 CASE WHEN json_valid(nodes.content) THEN json_type(nodes.content, '$.pinned') END,
+                 nodes.version_start,
+                 CASE WHEN nodes.version_start < ? OR nodes.version_start % ? = 0 THEN 1
+                     ELSE EXISTS (SELECT 1 FROM nodes first
+                         WHERE first.scope_kind = ? AND first.artifact_id = ? AND first.branch = ?
+                         AND first.node_id = nodes.node_id AND first.version_start <= ?
+                         AND (first.version_start < ? OR first.version_start % ? = 0)) END,
+                 (SELECT MAX(MAX(CASE WHEN item.node_id IS NULL THEN {MISSING_THREAD_ENDPOINT} ELSE item.version_start END,
+                         COALESCE((SELECT MAX(CASE WHEN reply.node_id IS NULL THEN {MISSING_THREAD_ENDPOINT} ELSE reply.version_start END)
+                             FROM answer_edge answer LEFT JOIN n reply ON reply.node_id = answer.from_id
+                             WHERE answer.to_id = on_edge.from_id), 0)))
+                     FROM e on_edge LEFT JOIN n item ON item.node_id = on_edge.from_id
+                     WHERE on_edge.to_id = nodes.node_id),
+                 (SELECT count(*) FROM window_of WHERE window_of.node_id = nodes.node_id)
+             FROM nodes {driven_by}
+             WHERE kind='work.card' AND {nodes} AND {WORK_LIVE_END} > ? AND {WORK_CARD_PLACE} = ?",
+            nodes = node_clauses.join(" AND "),
+            edges = edge_clauses.join(" AND "),
+            steps = step_clauses.join(" AND "),
+        );
+        (sql, params)
+    }
+
     /// Reads a single identity with the same temporal predicates as streamed reads.
     ///
     /// # Errors
@@ -2669,6 +2833,141 @@ fn push_card_facts(
         facts.push(fact);
     }
     Ok(())
+}
+
+/// Runs the order statement for one column. A failure names the row, as the facts
+/// read's does.
+fn push_card_orders(
+    statement: &mut rusqlite::Statement<'_>,
+    params: &[Value],
+    column: String,
+    orders: &mut Vec<hylla_storage::WorkCardOrder>,
+) -> Result<(), SqliteError> {
+    let bound = params
+        .iter()
+        .cloned()
+        .chain(std::iter::once(Value::Text(column.clone())));
+    let mut rows = statement.query(rusqlite::params_from_iter(bound))?;
+    while let Some(row) = rows.next()? {
+        // No committed version through the pin: not on the board yet.
+        if !row.get::<_, bool>(5)? {
+            continue;
+        }
+        let id = parse_node_id(&row.get::<_, String>(0)?)?;
+        match card_order_from(row, &id, &column) {
+            Ok(Some(order)) => orders.push(order),
+            Ok(None) => {}
+            Err(SqliteError::CorruptRow(reason)) => {
+                return Err(SqliteError::WorkNodeCorrupt { id, reason });
+            }
+            Err(other) => return Err(other),
+        }
+    }
+    Ok(())
+}
+
+/// One card's order fields from the read of `column`, its faults unnamed so the
+/// caller can name its row. `None` for a row that is in no column: no column in
+/// either row and no open step, though its body names this one. The checks are
+/// those [`card_facts_from`] and [`check_card_place`] make of a column's row, so
+/// both reads refuse the same rows.
+fn card_order_from(
+    row: &Row<'_>,
+    id: &NodeId,
+    column: &str,
+) -> Result<Option<hylla_storage::WorkCardOrder>, SqliteError> {
+    // NULL when the raw row holds a column, so no step was sought.
+    let step: Option<bool> = row.get(2)?;
+    // `None`: no compact row. `Some(None)`: a compact row that is not JSON, which,
+    // as in the facts read, names no column, so the row may be in none.
+    let parsed: Option<Option<serde_json::Value>> = match row.get_ref(1)? {
+        rusqlite::types::ValueRef::Null => None,
+        rusqlite::types::ValueRef::Blob(bytes) | rusqlite::types::ValueRef::Text(bytes) => {
+            Some(serde_json::from_slice(bytes).ok())
+        }
+        _ => Some(None),
+    };
+    let compact_has_column = matches!(
+        &parsed,
+        Some(Some(content)) if content.get("column").is_some_and(|value| !value.is_null())
+    );
+    if !compact_has_column && step == Some(false) {
+        return Ok(None);
+    }
+    let content = match parsed {
+        None => return Err(SqliteError::CorruptRow("no compact row".into())),
+        Some(None) => {
+            return Err(SqliteError::CorruptRow("content is not valid JSON".into()));
+        }
+        Some(Some(content)) => content,
+    };
+    let flag = |field: &str| -> Result<bool, SqliteError> {
+        match content.get(field) {
+            None | Some(serde_json::Value::Bool(false)) => Ok(false),
+            Some(serde_json::Value::Bool(true)) => Ok(true),
+            Some(other) => Err(SqliteError::CorruptRow(format!(
+                "invalid board flag type {other}"
+            ))),
+        }
+    };
+    let archived = flag("archived")?;
+    let pinned = flag("pinned")?;
+    let text = |field: &str, null_is_none: bool| -> Result<Option<String>, SqliteError> {
+        match content.get(field) {
+            None => Ok(None),
+            Some(serde_json::Value::Null) if null_is_none => Ok(None),
+            Some(serde_json::Value::String(text)) => Ok(Some(text.clone())),
+            Some(_) => Err(SqliteError::CorruptRow("board column is not text".into())),
+        }
+    };
+    let own_column = text("column", true)?;
+    // A body that is JSON null names no column, and the facts read refuses it too.
+    let step_column = if own_column.is_none() && step == Some(true) {
+        text("body", false)?
+    } else {
+        None
+    };
+    let raw_pinned = match row.get::<_, Option<String>>(3)?.as_deref() {
+        None | Some("false") => false,
+        Some("true") => true,
+        other => {
+            return Err(SqliteError::CorruptRow(format!(
+                "invalid board flag type {other:?}"
+            )));
+        }
+    };
+    if pinned != raw_pinned {
+        return Err(SqliteError::CorruptRow(format!(
+            "the compact row says pinned {pinned}, and the raw row says pinned {raw_pinned}"
+        )));
+    }
+    let compact = own_column.as_deref().or(step_column.as_deref());
+    if archived || compact != Some(column) {
+        return Err(SqliteError::CorruptRow(format!(
+            "the read of column {column:?} found this row, and its compact row says column \
+             {compact:?}, archived {archived}"
+        )));
+    }
+    if row.get::<_, i64>(7)? > 1 {
+        return Err(SqliteError::CorruptRow(
+            "two windows open at the pin".into(),
+        ));
+    }
+    let current_start: i64 = row.get(4)?;
+    let activity: Option<i64> = row.get(6)?;
+    if activity == Some(MISSING_THREAD_ENDPOINT) {
+        return Err(SqliteError::CorruptRow(
+            "board activity has a missing thread endpoint".into(),
+        ));
+    }
+    Ok(Some(hylla_storage::WorkCardOrder {
+        id: id.clone(),
+        column: own_column,
+        step_column,
+        archived,
+        pinned,
+        active: Snapshot::new(activity.map_or(current_start, |at| at.max(current_start))),
+    }))
 }
 
 /// In id order, once each: the statements hold no sort of their own, and a selection
@@ -5463,6 +5762,293 @@ mod tests {
         }
     }
 
+    /// Every step of a column's order read, on the pins a real read takes, with and
+    /// without stats, on both content sources: each seeks an index and none builds a
+    /// temp object. Without the board indexes it names none of them and still builds
+    /// no temp object.
+    #[tokio::test]
+    async fn card_orders_statement_seeks_every_step_and_holds_no_temp_object() {
+        let scope = Scope::Artifact(artifact());
+        for analyzed in [false, true] {
+            let storage = populated_facts_store(analyzed).await;
+            for (at, metadata) in [
+                Snapshot::committed(2).expect("pin"),
+                Snapshot::working(2, 1).expect("pin"),
+            ]
+            .into_iter()
+            .flat_map(|at| [(at, true), (at, false)])
+            {
+                let (sql, mut params) =
+                    SqliteStorage::work_card_orders_query(&scope, at, metadata, true);
+                assert_eq!(
+                    sql.contains("work_addressed_"),
+                    metadata,
+                    "the content read: {sql}"
+                );
+                params.push(Value::Text("a-column".to_owned()));
+                let plan = plan_of(&storage, sql, params).await;
+                let what = format!("orders at {at:?} analyzed={analyzed} metadata={metadata}");
+                assert_no_whole_table_or_temp_object(&plan, &what);
+                assert_plan_holds(
+                    &plan,
+                    &["idx_work_card_open_place", "<expr>=? AND <expr>>?"],
+                    &what,
+                );
+                let thread = "to_id=? AND <expr>>?";
+                assert_plan_holds(&plan, &["idx_work_on_into", thread], &what);
+                assert_plan_holds(&plan, &["idx_work_answers_into", thread], &what);
+                assert_plan_holds(&plan, &["SEARCH edges", "from_id=?"], &what);
+                assert_plan_holds(&plan, &["SEARCH first", "node_id=?"], &what);
+                assert_plan_holds(
+                    &plan,
+                    &["idx_work_card_live", "node_id=? AND <expr>>?"],
+                    &what,
+                );
+            }
+        }
+        let storage = store().await;
+        let at = Snapshot::committed(2).expect("pin");
+        let (sql, mut params) = SqliteStorage::work_card_orders_query(&scope, at, false, false);
+        for index in [
+            "idx_work_card_live",
+            "idx_work_card_open_place",
+            "idx_work_on_into",
+            "idx_work_answers_into",
+        ] {
+            assert!(!sql.contains(index), "{index} unindexed: {sql}");
+        }
+        params.push(Value::Text("a-column".to_owned()));
+        let plan = plan_of(&storage, sql, params).await;
+        for temp in ["MATERIALIZE", "AUTOMATIC", "TEMP B-TREE", "CO-ROUTINE"] {
+            assert!(
+                !plan.iter().any(|step| step.contains(temp)),
+                "{temp} with no work schema: {plan:?}"
+            );
+        }
+    }
+
+    /// The steps one column's order read runs, with the rows it returned.
+    async fn orders_cost(storage: &SqliteStorage, at: Snapshot) -> (usize, i32) {
+        let (sql, mut params) =
+            SqliteStorage::work_card_orders_query(&Scope::Artifact(artifact()), at, true, true);
+        params.push(Value::Text("todo".to_owned()));
+        let read = storage
+            .conn
+            .with_read(move |conn| {
+                let mut statement = conn.prepare(&sql)?;
+                let mut count = 0;
+                {
+                    let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                    while rows.next()?.is_some() {
+                        count += 1;
+                    }
+                }
+                let counter = |status| statement.get_status(status);
+                Ok((
+                    count,
+                    counter(rusqlite::StatementStatus::VmStep),
+                    counter(rusqlite::StatementStatus::FullscanStep)
+                        + counter(rusqlite::StatementStatus::Sort)
+                        + counter(rusqlite::StatementStatus::AutoIndex),
+                ))
+            })
+            .await
+            .expect("the measured read");
+        assert_eq!(read.2, 0, "a scan, a sort or an automatic index");
+        (read.0, read.1)
+    }
+
+    /// A column's order read costs the same steps whatever the board holds outside the
+    /// column, whatever receipts hang on its cards and comments, and whatever closed
+    /// history its cards and edges hold. Without stats every plan is fixed by its hints,
+    /// so the steps are equal; stats alone move a statement, as in
+    /// `a_column_reads_cost_does_not_grow_with_history`.
+    #[tokio::test]
+    async fn a_column_orders_read_costs_its_column_alone() {
+        let at = Snapshot::committed(100).expect("pin");
+        let filed = |scene: FactsScene| async move {
+            let storage = store().await;
+            storage
+                .ensure_work_receipt_schema()
+                .await
+                .expect("work schema");
+            storage
+                .conn
+                .execute_batch(&seed_facts_sql(&scene))
+                .await
+                .expect("owned fixture");
+            storage
+        };
+        let base = filed(FactsScene::default()).await;
+        let plain = orders_cost(&base, at).await;
+        base.conn.execute_batch("ANALYZE;").await.expect("stats");
+        let analyzed = orders_cost(&base, at).await;
+        assert_eq!(plain.0, 100, "the column's cards");
+        eprintln!(
+            "order read vm_steps of 100 cards with 11 thread items each: {} ({} a card)",
+            plain.1,
+            plain.1 / 100
+        );
+        let scenes = [
+            (
+                "2,000 archived cards",
+                FactsScene {
+                    archived: 2_000,
+                    ..FactsScene::default()
+                },
+            ),
+            (
+                "2,000 cards moved away",
+                FactsScene {
+                    moved_away: 2_000,
+                    ..FactsScene::default()
+                },
+            ),
+            (
+                "100 receipts on each comment",
+                FactsScene {
+                    receipts_per_item: 100,
+                    ..FactsScene::default()
+                },
+            ),
+            (
+                "100 receipts on each card",
+                FactsScene {
+                    receipts_on_card: 100,
+                    ..FactsScene::default()
+                },
+            ),
+            (
+                "20 closed versions of each card",
+                FactsScene {
+                    closed_per_card: 20,
+                    ..FactsScene::default()
+                },
+            ),
+            (
+                "100 closed comment edges into each card",
+                FactsScene {
+                    closed_on_edges: 100,
+                    ..FactsScene::default()
+                },
+            ),
+        ];
+        for (what, scene) in scenes {
+            let storage = filed(scene).await;
+            let measured = orders_cost(&storage, at).await;
+            eprintln!("order read vm_steps base={} {what}={}", plain.1, measured.1);
+            assert_eq!(measured, plain, "{what}, no stats");
+            storage.conn.execute_batch("ANALYZE;").await.expect("stats");
+            let measured = orders_cost(&storage, at).await;
+            assert_eq!(measured.0, analyzed.0, "{what}, stats: the cards it reads");
+            assert!(
+                measured.1.abs_diff(analyzed.1) <= (analyzed.1 / 32).unsigned_abs(),
+                "{what}, stats: {} VM steps against {} with none of it",
+                measured.1,
+                analyzed.1
+            );
+        }
+    }
+
+    /// The order read returns what the facts read of the same column gives order, at
+    /// every pin a column's history shows: a move away, a working close, an archive.
+    #[tokio::test]
+    async fn a_columns_order_read_at_each_pin_is_what_its_facts_give_order() {
+        use hylla_storage::WorkCardSelection::Columns;
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = |n: i64| Snapshot::committed(n).expect("pin");
+        let mut moved = fact_card(&artifact, "moved", at(1).value(), r#"{"column":"todo"}"#);
+        let archived = fact_card(&artifact, "archived", at(1).value(), r#"{"column":"todo"}"#);
+        let pinned = fact_card(
+            &artifact,
+            "pinned",
+            at(1).value(),
+            r#"{"column":"todo","pinned":true}"#,
+        );
+        let edited = fact_card(&artifact, "edited", at(1).value(), r#"{"column":"todo"}"#);
+        let mut changes = make_changeset(
+            scope.clone(),
+            vec![
+                moved.clone(),
+                archived.clone(),
+                pinned,
+                edited.clone(),
+                thread_row(&artifact, "talk", "work.comment", at(1).value()),
+                thread_row(&artifact, "ask", "work.question", at(1).value()),
+            ],
+        );
+        changes
+            .edges
+            .push(relation(&artifact, "talk", "edited", "on", at(1).value()));
+        changes
+            .edges
+            .push(relation(&artifact, "ask", "pinned", "on", at(1).value()));
+        apply(&storage, changes).await;
+        let edited_id = edited.core.id.to_string();
+        let working_close = Snapshot::working(1, 1).expect("working").value();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                conn.execute(
+                    "UPDATE nodes SET version_end = ?1 WHERE node_id = ?2",
+                    (working_close, &edited_id),
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("owned working close");
+        moved.version = SnapshotWindow::open(at(2));
+        moved.core.content = Some(r#"{"column":"away"}"#.to_owned());
+        apply(&storage, make_changeset(scope.clone(), vec![moved])).await;
+        let mut late_answer = make_changeset(
+            scope.clone(),
+            vec![thread_row(&artifact, "reply", "work.answer", at(3).value())],
+        );
+        late_answer.edges.push(relation(
+            &artifact,
+            "reply",
+            "ask",
+            "answers",
+            at(3).value(),
+        ));
+        apply(&storage, late_answer).await;
+        let mut gone = archived;
+        gone.version = SnapshotWindow::open(at(4));
+        gone.core.content = Some(r#"{"column":"todo","archived":true}"#.to_owned());
+        apply(&storage, make_changeset(scope.clone(), vec![gone])).await;
+        let columns = ["todo".to_owned(), "away".to_owned()];
+        for (pin, open) in [(1, 4), (2, 4), (3, 4), (4, 3)] {
+            let facts = storage
+                .work_card_facts_of(&scope, &Columns(columns.to_vec()), at(pin))
+                .await
+                .expect("the facts read");
+            let orders = storage
+                .work_card_orders_in(&scope, &columns, at(pin))
+                .await
+                .expect("the order read");
+            let expected: Vec<_> = facts
+                .iter()
+                .map(hylla_storage::WorkCardOrder::from)
+                .collect();
+            assert_eq!(orders, expected, "pin {pin}");
+            assert_eq!(orders.len(), open, "pin {pin}");
+        }
+        let pinned = storage
+            .work_card_orders_in(&scope, &columns, at(3))
+            .await
+            .expect("the order read")
+            .into_iter()
+            .find(|order| order.pinned)
+            .expect("the pinned card");
+        assert_eq!(pinned.active, at(3), "the late answer is its activity");
+    }
+
     /// The other reads a named card takes each stay on what they name: the settings
     /// requests alone, and the ids that share a start.
     #[tokio::test]
@@ -5884,6 +6470,13 @@ mod tests {
                         .work_card_facts_of(&scope, &Columns(vec![column.to_owned()]), at)
                         .await,
                 );
+                let order = storage
+                    .work_card_orders_in(&scope, &[column.to_owned()], at)
+                    .await;
+                assert!(
+                    matches!(&order, Err(SqliteError::WorkNodeCorrupt { id: named, .. }) if *named == id),
+                    "the order read: raw {raw} compact {compact}: {order:?}"
+                );
             }
             for read in reads {
                 assert!(
@@ -5937,6 +6530,13 @@ mod tests {
                 "no compact row: {read:?}"
             );
         }
+        let order = storage
+            .work_card_orders_in(&scope, &["todo".to_owned()], at)
+            .await;
+        assert!(
+            matches!(&order, Err(SqliteError::WorkNodeCorrupt { id: named, .. }) if *named == id),
+            "the order read, no compact row: {order:?}"
+        );
     }
 
     /// A run's card sits in the column its raw body names. A compact row that lost the
@@ -5977,6 +6577,13 @@ mod tests {
             matches!(&refused, Err(SqliteError::WorkNodeCorrupt { id, .. }) if *id == card.core.id),
             "a run's card with no compact place: {refused:?}"
         );
+        let order = storage
+            .work_card_orders_in(&scope, &["todo".to_owned()], at)
+            .await;
+        assert!(
+            matches!(&order, Err(SqliteError::WorkNodeCorrupt { id, .. }) if *id == card.core.id),
+            "the order read, a run's card with no compact place: {order:?}"
+        );
     }
 
     /// A column-less card whose body happens to name a column is not in it, so a bad
@@ -6015,6 +6622,14 @@ mod tests {
             found.iter().map(|fact| &fact.id).collect::<Vec<_>>(),
             [&keep_id]
         );
+        let orders = storage
+            .work_card_orders_in(&scope, &["todo".to_owned()], at)
+            .await
+            .expect("nor the order read");
+        assert_eq!(
+            orders.iter().map(|order| &order.id).collect::<Vec<_>>(),
+            [&keep_id]
+        );
         let mut changes = make_changeset(
             scope.clone(),
             vec![thread_row(&artifact, "a-run", "work.run", at.value())],
@@ -6027,6 +6642,13 @@ mod tests {
         assert!(
             matches!(&refused, Err(SqliteError::WorkNodeCorrupt { id, .. }) if *id == loose.core.id),
             "a run's card sits in the column its body names: {refused:?}"
+        );
+        let order = storage
+            .work_card_orders_in(&scope, &["todo".to_owned()], at)
+            .await;
+        assert!(
+            matches!(&order, Err(SqliteError::WorkNodeCorrupt { id, .. }) if *id == loose.core.id),
+            "the order read: a run's card sits in the column its body names: {order:?}"
         );
     }
 
@@ -6096,6 +6718,16 @@ mod tests {
                 assert!(
                     matches!(&read, Err(SqliteError::WorkNodeCorrupt { id: named, .. }) if *named == id),
                     "in {doubled_in}, closed between {closed_between}: {read:?}"
+                );
+            }
+            for column in ["todo", doubled_in] {
+                let order = storage
+                    .work_card_orders_in(&scope, &[column.to_owned()], at)
+                    .await;
+                assert!(
+                    matches!(&order, Err(SqliteError::WorkNodeCorrupt { id: named, .. }) if *named == id),
+                    "the order read of {column}, in {doubled_in}, closed between \
+                     {closed_between}: {order:?}"
                 );
             }
         }
@@ -6228,6 +6860,15 @@ mod tests {
             assert_eq!(whole.len(), 1, "pin {pin}");
             assert_eq!(whole[0].current_start, at(1), "pin {pin}");
             assert_eq!(whole[0].thread_latest, at(latest), "pin {pin}");
+            let orders = storage
+                .work_card_orders_in(&scope, &["todo".to_owned()], at(pin))
+                .await
+                .expect("the order read");
+            assert_eq!(
+                orders,
+                [hylla_storage::WorkCardOrder::from(&whole[0])],
+                "pin {pin}"
+            );
         }
     }
 
@@ -6287,6 +6928,13 @@ mod tests {
                     "answers={answers}: {refused:?}"
                 );
             }
+            let order = storage
+                .work_card_orders_in(&scope, &["todo".to_owned()], at)
+                .await;
+            assert!(
+                matches!(&order, Err(SqliteError::WorkNodeCorrupt { id: named, .. }) if *named == id),
+                "the order read, answers={answers}: {order:?}"
+            );
         }
     }
 
@@ -6350,6 +6998,21 @@ mod tests {
         assert!(
             matches!(&refused, Err(SqliteError::WorkNodeCorrupt { id, .. }) if *id == bad_id),
             "a bad row in the column it read: {refused:?}"
+        );
+        let orders = storage
+            .work_card_orders_in(&scope, &["todo".to_owned()], at)
+            .await
+            .expect("the order read of the column it holds");
+        assert_eq!(
+            orders.iter().map(|order| &order.id).collect::<Vec<_>>(),
+            [&keep_id]
+        );
+        let refused = storage
+            .work_card_orders_in(&scope, &["other".to_owned()], at)
+            .await;
+        assert!(
+            matches!(&refused, Err(SqliteError::WorkNodeCorrupt { id, .. }) if *id == bad_id),
+            "the order read: a bad row in the column it read: {refused:?}"
         );
         for damaged in [&bad_id, &torn_id, &numeric_id] {
             let refused = read(Ids(vec![damaged.clone()])).await;
@@ -7859,6 +8522,11 @@ mod tests {
         assert_eq!(forwarded[0].step_column, None);
         assert!(!forwarded[0].archived);
         assert!(forwarded[0].pinned);
+        let orders = port
+            .work_card_orders_in(&scope, &["to\u{0}do".to_owned()], Snapshot::new(1))
+            .await
+            .expect("trait orders");
+        assert_eq!(orders, [hylla_storage::WorkCardOrder::from(&forwarded[0])]);
         assert_eq!(facts.len(), 1);
         assert_eq!(facts[0].column.as_deref(), Some("to\u{0}do"));
         assert!(facts[0].pinned);

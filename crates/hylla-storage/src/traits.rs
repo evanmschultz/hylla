@@ -51,6 +51,44 @@ pub struct WorkCardFacts {
     pub thread_latest: Snapshot,
 }
 
+/// What a column's order needs of one of its cards and nothing more, so a board
+/// page that shows a few cards of a column pays little for the rest of it.
+///
+/// Order puts pinned cards first, then cards active since the column's order row
+/// was written, then the rest in that row's order. So each card costs its own row
+/// and its thread's latest activity: an exact place cannot be read for less.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkCardOrder {
+    /// Stable card identity.
+    pub id: NodeId,
+    /// Explicit board column.
+    pub column: Option<String>,
+    /// Run-card column, only when a step edge supplies its meaning.
+    pub step_column: Option<String>,
+    /// Whether the card is archived. A column's read holds no archived card, so
+    /// it is `false` there; an archived card takes no place in a column's order.
+    pub archived: bool,
+    /// Whether the card is pinned.
+    pub pinned: bool,
+    /// The latest of the card's own open version and its thread's open rows: the
+    /// same snapshot as [`WorkCardFacts::thread_latest`], which order compares
+    /// with the column's order row.
+    pub active: Snapshot,
+}
+
+impl From<&WorkCardFacts> for WorkCardOrder {
+    fn from(facts: &WorkCardFacts) -> Self {
+        Self {
+            id: facts.id.clone(),
+            column: facts.column.clone(),
+            step_column: facts.step_column.clone(),
+            archived: facts.archived,
+            pinned: facts.pinned,
+            active: facts.first_start.max(facts.thread_latest),
+        }
+    }
+}
+
 /// Where one card sits, and nothing else of it: what a board search's filters
 /// and counts read of every card.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2984,6 +3022,26 @@ pub trait Storage: Send + Sync {
         _at: Snapshot,
     ) -> Result<Vec<WorkCardFacts>, StorageError> {
         Err(StorageError::WorkBoardReadUnsupported)
+    }
+
+    /// What each open card of `columns` gives that column's order at one pin, in id
+    /// order: the cards [`WorkCardSelection::Columns`] selects, with no key, no
+    /// creation time and no check of a row that order does not read. An adapter that
+    /// can read less than the whole facts overrides it; this body reads them.
+    ///
+    /// # Errors
+    /// A card of these columns whose order fields cannot be read, a missing thread
+    /// endpoint, storage failure or an adapter without the work board reads.
+    async fn work_card_orders_in(
+        &self,
+        scope: &Scope,
+        columns: &[String],
+        at: Snapshot,
+    ) -> Result<Vec<WorkCardOrder>, StorageError> {
+        let facts = self
+            .work_card_facts_of(scope, &WorkCardSelection::Columns(columns.to_vec()), at)
+            .await?;
+        Ok(facts.iter().map(WorkCardOrder::from).collect())
     }
 
     /// Where every card of `scope` sits at `at`, and its title, in id order, in

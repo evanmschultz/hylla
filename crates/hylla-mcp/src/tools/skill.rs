@@ -2235,6 +2235,10 @@ mod tests {
             Inherited::Refuses("work-board-read-unsupported"),
         ),
         (
+            "work_card_orders_in",
+            Inherited::Refuses("work-board-read-unsupported"),
+        ),
+        (
             "work_card_places",
             Inherited::Refuses("work-board-read-unsupported"),
         ),
@@ -2756,6 +2760,14 @@ mod tests {
                         band,
                     )
                     .await,
+                ),
+                "work-board-read-unsupported",
+            ),
+            (
+                door(
+                    "work_card_orders_in",
+                    view.work_card_orders_in(&scope, &["probe".to_owned()], band)
+                        .await,
                 ),
                 "work-board-read-unsupported",
             ),

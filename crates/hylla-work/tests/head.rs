@@ -32,13 +32,42 @@ async fn every_card(
     work.card_facts_starting_at("", at).await
 }
 
-/// The order those facts make with the board's order rows.
+/// The order those facts make with the board's order rows. Each column's order
+/// is held equal to the one its order read makes, which reads no full facts.
 async fn whole_order(
     work: &WorkGraph,
     at: hylla_model::Snapshot,
 ) -> Result<hylla_work::BoardOrder, WorkError> {
     let facts = every_card(work, at).await?;
-    work.board_order_from_facts_at(&facts, at).await
+    let order = work.board_order_from_facts_at(&facts, at).await?;
+    let columns: Vec<String> = facts
+        .iter()
+        .filter(|fact| !fact.archived)
+        .filter_map(|fact| fact.column.clone().or_else(|| fact.step_column.clone()))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let orders = work.card_orders_in_columns_at(&columns, at).await?;
+    assert_eq!(
+        orders,
+        facts
+            .iter()
+            .filter(|fact| {
+                !fact.archived && (fact.column.is_some() || fact.step_column.is_some())
+            })
+            .map(hylla_storage::WorkCardOrder::from)
+            .collect::<Vec<_>>(),
+        "the order read of {columns:?} and the facts of its cards"
+    );
+    let narrow = work
+        .board_orders_head_at(at)
+        .await?
+        .board_order_from_orders(&orders)?;
+    assert_eq!(
+        narrow.columns, order.columns,
+        "the order from the order read and from the facts"
+    );
+    Ok(order)
 }
 
 fn columns() -> DeclaredColumns {

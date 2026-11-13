@@ -709,6 +709,15 @@ impl Storage for Faulty {
         facts
     }
 
+    async fn work_card_orders_in(
+        &self,
+        scope: &Scope,
+        columns: &[String],
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardOrder>, StorageError> {
+        self.inner.work_card_orders_in(scope, columns, at).await
+    }
+
     async fn work_card_places(
         &self,
         scope: &Scope,
