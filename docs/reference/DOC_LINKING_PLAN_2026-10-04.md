@@ -7,7 +7,7 @@ one oracle, and one named mutation that turns the oracle red.
 It is grounded in the tree at `3b7e8852b`. A `file:line` below is a hint to re-derive (HYLLA §12),
 not a fact.
 Since revision 7's grounding (`0640b4405`) the code that changed is board, card and phone-link code
-(`git diff --stat 0640b4405..HEAD -- crates SPEC.md HYLLA.md Cargo.toml`: `hylla-fe-api` work board,
+(`git diff --stat 0640b4405..HEAD -- crates Cargo.toml`: `hylla-fe-api` work board,
 `hylla-mcp` `card.rs` and `board_channel.rs`, `hylla-work` `head.rs`, `hylla-settings` phone link).
 None of it is cited below.
 Revision 12: DL-493 is built in. The link judge and the drift check may batch several pairs per
@@ -64,7 +64,7 @@ section 9 lists what differs from the board card. The changelog is at the end.
 - DL-377: a container embeds ONLY its summary, never its content; before its summary it embeds nothing (item 1). Broken if the same bytes are embedded at two levels. DL-348 item 6: non-code embeds content plus summary. HYLLA §1: "No eligible byte may be absent from every node."
 - DL-390: every setting in settings.db, no TOML. DL-423 item 5: he reviews every shipped prompt. DL-471: every question put to him is explained.
 - DL-360 items 2, 4, 5, 6 · DL-356 · DL-261 · DL-245 · DL-402 (item 4 refined by DL-403 item 7) · DL-348 items 1, 2, 3, 6, 9, 11 · DL-357 · DL-384 items 3, 4 · DL-423 item 4 · DL-421 item 4 · DL-474 · DL-431.
-- SPEC INV-063 (now names the DL-479 drift check, `SPEC.md:181`), INV-064, INV-080, INV-094, INV-116, INV-121, INV-122, INV-125, INV-126, INV-127, INV-141, DES-115.
+- SPEC INV-063 (now names the DL-479 drift check), INV-064, INV-080, INV-094, INV-116, INV-121, INV-122, INV-125, INV-126, INV-127, INV-141, DES-115.
 - DL-217: two ids on every node and edge, a path id plus a per-version UUID. Not built: `nodes` has no UUID column today (`hylla-storage-sqlite/src/schema.rs:144-166`; a version is keyed by `version_start`, `:153`).
 
 **Answered since revision 3**
@@ -342,7 +342,7 @@ Rules that follow:
 - Each verb is registered by the lane that FIRST EMITS it, in one change: the constant, its re-ingest class with its reason, the self-test mirror, its weight, and the community test guards.
 - An agent may never mint `Extracted` on `documents`, `links-to` or `cites`: an agent proves no target (INV-064). L1b refuses it by verb name, before any lane registers the constants.
 - An LLM link still closes when either END is evicted (`apply.rs` evicted-node probe).
-- **RULED by the orchestrator:** DES-115's doc-side `implements` becomes `realizes` (already in this table). `implements` already means type → trait (`edge.rs:358-360`). A SPEC DES-115 edit is owed: the rename and the `judged-*` verbs (`SPEC.md:260-262`). The orchestrator writes it.
+- **RULED by the orchestrator:** DES-115's doc-side `implements` becomes `realizes` (already in this table). `implements` already means type → trait (`edge.rs:358-360`).
 - `references` is not reused: it is a dependency verb.
 - **DL-360 item 4 and the 0.0 weights: RULED by DL-484 item 5 (Q12).** Community-detection weight is separate from a found connection's weight, so LLM-found links weigh 0.0 for communities. Their connection weight is never zero (DL-360 item 4). The weights stay declared data in `community_edge_weights.json` (DL-402 item 4, DL-403 item 7).
 
@@ -606,7 +606,7 @@ Rules:
   - The frontier reads it. A doc section's FIRST summary waits for the code it documents, and uses those summaries as context (DL-348 item 2).
   - Doc → doc links never wait: they loop (`BOARD_CHANNEL.md` ↔ `BOARD_SETUP.md`).
 - Carry-over keeps reading `is_dependency_ordering` only. A doc's summary is carried across a code change, and the drift check decides (2d).
-- **SPEC INV-094 needs a carve-out (RULED by the orchestrator; SPEC edit owed, the orchestrator writes it).** INV-094 says "a change re-summarises every dependant, all the way up" (`SPEC.md:332`). For a doc linked to code, DL-479 replaces that: the doc is checked, and re-summarised only when it matches and its summary went stale. The carve-out names DL-479 and covers docs only.
+- **SPEC INV-094 needs a carve-out (RULED by the orchestrator).** INV-094 says "a change re-summarises every dependant, all the way up". For a doc linked to code, DL-479 replaces that: the doc is checked, and re-summarised only when it matches and its summary went stale. The carve-out names DL-479 and covers docs only.
 - An `Inferred` link never orders: `judged-*` and `realizes` are not in either predicate, and L1a makes the old one require `Extracted` too. DL-475's broken-if ("an `Inferred` doc-to-doc link changes summary order") holds.
 
 **What L1a changes today, named:**

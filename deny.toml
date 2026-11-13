@@ -33,7 +33,7 @@ ignore = [
 
 [licenses]
 version = 2
-# HYLLA.md §2: no strong copyleft in the shipped binary; MPL-2.0 is file-level and permitted.
+# docs/constitution/dependencies.md: no strong copyleft in the shipped binary; MPL-2.0 is file-level and permitted.
 # LGPL is absent on purpose: a crate offering it only as one alternative still passes on the others.
 allow = [
     "0BSD",

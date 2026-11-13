@@ -11,7 +11,7 @@
 //! The name is whatever the user declared. There is no compiled vocabulary and
 //! no enumeration anywhere on this path: the only constraint is
 //! [`ProfileName::parse`], which refuses a key nobody could see or retype, and
-//! Hylla never decides WHICH groups may exist (HYLLA.md §1).
+//! Hylla never decides WHICH groups may exist.
 //!
 //! A group is a prompt COMPONENT (DL-378 item 2) and carries a description.
 //!

@@ -1,5 +1,5 @@
 //! Hylla's own default process, seeded into `settings.db` as ordinary
-//! user-editable rows (HYLLA.md §1 first rule): the shipped workflow definitions,
+//! user-editable rows (the hardcode-nothing rule): the shipped workflow definitions,
 //! the shipped composites, and the prompt templates every shipped definition and
 //! composite references.
 //!

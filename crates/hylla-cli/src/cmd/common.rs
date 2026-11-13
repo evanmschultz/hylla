@@ -366,7 +366,7 @@ pub fn resolve_gdd_wal_dir(cascade: &Cascade) -> anyhow::Result<String> {
 /// `hylla_gdd_commit` stamps promoted commits with. `None` = neither key set:
 /// `hylla serve` skips `with_commit_identity`, so the boot never blocks non-GDD
 /// usage and the commit leg alone fail-loud rejects (`CommitIdentityUnset`) at
-/// call time — never an ambient-gitconfig read (HYLLA.md §14.1). A
+/// call time — never an ambient-gitconfig read (the agent-isolation rule). A
 /// partial/empty identity is a typed `ConfigError` raised HERE, before serving
 /// a byte.
 pub fn resolve_commit_identity(cascade: &Cascade) -> anyhow::Result<Option<CommitIdentity>> {

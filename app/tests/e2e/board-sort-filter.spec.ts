@@ -4,7 +4,7 @@ import { collectBrowserErrors } from "./console-collectors";
 import { expect, type Page, test } from "./protocol-capture";
 
 /**
- * Sorting and filtering the board against the LIVE devserver (HYLLA.md §9).
+ * Sorting and filtering the board against the LIVE devserver.
  * The phone app renders this same screen, so every viewport project runs it.
  *
  * The oracle is the board read itself: every card carries the write that made

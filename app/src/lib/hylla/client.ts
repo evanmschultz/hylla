@@ -802,7 +802,7 @@ export interface HyllaClient {
   /**
    * Upserts a harness profile (upsert on `name`). Fail-loud backend guards:
    * zero `timeout_ms` / unknown enum token → typed error; `api_key_env_var`
-   * carries only an env-var NAME, never a secret value (HYLLA.md §12). `argv`
+   * carries only an env-var NAME, never a secret value. `argv`
    * ships as a JSON array on both legs — never joined to a string.
    */
   harnessUpsert(profile: HarnessProfile): Promise<void>;
@@ -826,7 +826,7 @@ export interface HyllaClient {
   /**
    * Upserts the template for `(prompt_group, node_type, action)` — the FULL
    * three-axis key (DL-253). `template` round-trips byte-exact; there is NO
-   * generic fallback on read (HYLLA.md §1), so an unregistered key stays a
+   * generic fallback on read, so an unregistered key stays a
    * fail-loud miss and one profile never borrows another profile's body.
    *
    * `promptGroup` leads because it is the axis a two-axis caller silently

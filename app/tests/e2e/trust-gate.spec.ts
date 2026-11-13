@@ -8,7 +8,7 @@ import { makeStandaloneRepo, type StandaloneRepo } from "./standalone-repo";
  * Ingest has NO trust gate at MVP; the form says not to ingest untrusted code
  * instead, because that warning is the only control at the point of use
  * (DL-250). Drives the real {@link IngestLauncher} on `/graph.html` against the
- * LIVE devserver (never a binding-less build; HYLLA.md §9).
+ * LIVE devserver (never a binding-less build).
  *
  * CORS: same passthrough as graph-data.spec — real backend bytes + added ACAO.
  */

@@ -96,7 +96,7 @@ export function classifyCheckout(git: {
   commonDir: string;
   bare: boolean;
 }): Checkout {
-  // An ordinary clone (CI), or `main/` beside a bare repo (HYLLA.md §12).
+  // An ordinary clone (CI), or `main/` beside a bare repo.
   const primary =
     git.gitDir === git.commonDir ||
     (git.bare && git.toplevel === path.join(git.commonDir, "main"));
@@ -336,7 +336,7 @@ function insideRoot(variable: string, dir: string, root: string): string {
   ) {
     throw new Error(
       `${variable}=${dir} is not inside the declared scratch root ${root}. ` +
-        `Every cargo build lands under it (HYLLA.md §2); point ${variable} at a dir inside it.`,
+        `Every cargo build lands under it; point ${variable} at a dir inside it.`,
     );
   }
   return dir;

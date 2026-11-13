@@ -40,7 +40,7 @@ use crate::rundir::SeededRunDir;
 const MARKER_NAME: &str = "promotion.pending";
 
 /// Typed promotion/recovery failures — one variant per fallible step so callers
-/// branch on kind, never string-match (HYLLA.md §8).
+/// branch on kind, never string-match.
 #[derive(Debug, Error)]
 pub enum PromoteError {
     /// fsync of the transcript, or a marker read/write/remove, failed.

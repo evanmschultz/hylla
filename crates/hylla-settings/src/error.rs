@@ -150,7 +150,7 @@ pub enum SettingsError {
     Admission(#[from] hylla_sqlite::admission::AdmissionError),
 
     /// `prompt_get(group, node_type, action)` found no row. There is
-    /// deliberately NO generic fallback template (HYLLA.md §1: "missing type =
+    /// deliberately NO generic fallback template ("missing type =
     /// fail-loud"), so a miss is a hard, typed error carrying the exact lookup
     /// key — never a silently-substituted default the caller could mistake for
     /// a real hit.
@@ -483,7 +483,7 @@ pub enum SettingsError {
 
     /// A caller tried to persist a [`crate::HarnessProfile`] carrying a
     /// non-empty `env`. Resolved env VALUES are secrets and must never reach
-    /// disk (HYLLA.md §12: key NAMES persist, values stay in the environment
+    /// disk (key NAMES persist, values stay in the environment
     /// and are resolved at spawn time only) — the pre-existing plaintext `env`
     /// column was a live defect, so the write is refused fail-loud rather than
     /// silently dropped, which would hide a caller still expecting persistence.
@@ -499,7 +499,7 @@ pub enum SettingsError {
 
     /// A caller tried to persist a [`crate::HarnessProfile`] whose
     /// `api_key_env_var` is not a canonical variable NAME. settings.db holds
-    /// NAMES only (HYLLA.md §12), and length plus character class is the one
+    /// NAMES only, and length plus character class is the one
     /// signal separating a name from a pasted credential, so the write is
     /// refused before serialization rather than storing a possible secret.
     /// The rejected string is NEVER carried here — it may BE the secret. That
@@ -592,7 +592,7 @@ pub enum SettingsError {
     /// Case and Unicode form are deliberately NOT folded: `trust.rs` folds
     /// because one filesystem location has several spellings, whereas two
     /// differently-spelled `agent_type`s are two DECLARATIONS, and collapsing
-    /// them would compile in the vocabulary HYLLA.md §1 forbids. The offending
+    /// them would compile in the vocabulary the hardcode-nothing rule forbids. The offending
     /// string is omitted because it is by construction blank or a padded form of
     /// a name the caller already holds; `reason` carries the rule it broke.
     /// RESIDUAL, declared rather than closed: [`str::trim`] strips Unicode
@@ -603,7 +603,7 @@ pub enum SettingsError {
     /// Refusing every `Cf`/`Zs`/`Zl`/`Zp` char instead needs a Unicode
     /// general-category table this crate does not carry, and the wider rule
     /// would decide which spellings of a DECLARATION exist — the compiled
-    /// vocabulary HYLLA.md §1 forbids.
+    /// vocabulary the hardcode-nothing rule forbids.
     #[error("agent_type is not a usable route key: {reason}")]
     InvalidRouteKey {
         /// Which half of the rule the key broke.
@@ -611,8 +611,8 @@ pub enum SettingsError {
     },
 
     /// An `agent_routes.upstream_env_names` element is not a canonical variable
-    /// NAME. The column holds NAMES so values stay in the environment
-    /// (HYLLA.md §1), and a VALUE written where a NAME belongs is a secret this
+    /// NAME. The column holds NAMES so values stay in the environment,
+    /// and a VALUE written where a NAME belongs is a secret this
     /// crate would otherwise serialize — so the write is refused before any
     /// statement executes rather than stored and later read back.
     /// The rejected element is NEVER carried: it may BE the secret. `position`

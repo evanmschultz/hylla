@@ -252,7 +252,7 @@ mod tests {
     }
 }
 
-/// Crash-recovery leg (HYLLA.md §1): a restart must re-emit ONLY the nodes
+/// Crash-recovery leg: a restart must re-emit ONLY the nodes
 /// still lacking a summary. Real on-disk SQLite, connection dropped and
 /// reopened — an in-memory store cannot falsify durability, and a reasoned
 /// argument is not the evidence this contract asks for.

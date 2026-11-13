@@ -178,7 +178,7 @@ pub enum LlmError {
     /// never confuse a missing template with a provider fault. Carries the
     /// TYPED [`crate::prompts::PromptError`] (not a stringized message) so a
     /// caller can branch `UnknownNodeType` vs `Unregistered` without
-    /// re-parsing text (HYLLA.md §8 typed-variants rule).
+    /// re-parsing text (typed-variants rule).
     #[error("llm prompt template error: {0}")]
     Prompt(#[from] crate::prompts::PromptError),
 

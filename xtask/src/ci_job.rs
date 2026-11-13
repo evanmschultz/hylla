@@ -4394,7 +4394,7 @@ pub(crate) mod tests {
             ".claude/hooks/subagent_gate.py",
             ".claude/settings.json",
             "graphify-out/graph.json",
-            "HYLLA.md",
+            "CLAUDE.md",
             "app/src/App.tsx",
         ];
         assert!(!tauri(&unrelated));

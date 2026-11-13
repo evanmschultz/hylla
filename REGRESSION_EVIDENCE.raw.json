@@ -1,0 +1,1047 @@
+{
+  "summary": "Read-only research and debate: find regressions caused by merging WIP and lanes, across git, code and the board",
+  "agentCount": 10,
+  "logs": [],
+  "result": [
+    {
+      "area": "board-speed",
+      "found": {
+        "findings": [
+          {
+            "title": "PR #33 (board colours, an old WIP lane) merged per-card colour work into a board that already redrew every card on every read; the phone became very slow on stable dda8b733a",
+            "what_was_good": "Before #33, the board had no per-card theme work. Main dda8b733a^1 (e1124ae4c's parent line) had no CardHeader, SubCardRow or CardChildren. The board was already not memoized and rebuilt every card object on each read; that cost predates #33 (b-an1's own reading on card phone-board-redraws-everything-slow-2026-11-12). So there was no earlier render fix that #33 undid.",
+            "what_broke_it": "PR #33, merge dda8b733a (2026-11-11 14:25 PST), branch work/boardcolours. The lane began as WIP save commits: f335c8539 and a48df5758 'chore(wip): save board colours work before the archive purge' (authored 2026-10-23) and 4fffe4599 (2026-10-28). PR #33 was opened about Nov 5 and merged after PRs #34-#89. The lane also took in other unlanded lanes first (aba43570e merged work/wave1, 0475fcffe merged work/helperfe, Nov 9). The merge adds 12,331 lines in 97 files. It gave every card its own CardHeader with a getComputedStyle read and a MutationObserver on the page root.",
+            "evidence": [
+              "MEASURED (git): `git grep MutationObserver|getComputedStyle a48df5758 -- app/src/features/kanban/CardHeader.tsx` gives lines 44 and 51: the per-card observer exists in the Oct 23 WIP commit.",
+              "MEASURED (git): at dda8b733a, CardHeader.tsx:150 `getComputedStyle(document.documentElement)` and :157 `new MutationObserver(check)` run inside each card's header.",
+              "MEASURED (git): `git diff --stat dda8b733a^1 dda8b733a` gives 97 files, +12,331/-571, including CardHeader.tsx +260, SubCardRow.tsx +155 and KanbanBoardView.tsx 318 lines changed.",
+              "MEASURED (git): `git log -S'memo(' -- KanbanBoardView.tsx BoardColumns.tsx KanbanPage.tsx` returns only aaea7d987 and db1bb468b (Nov 11). The board was never memoized before PR #90, so no memo fix was lost.",
+              "BOARD (card phone-board-redraws-everything-slow-2026-11-12): the developer, about 01:5x UTC Nov 12, on stable dda8b733a: 'My phone is stupid slow now...redrawing everything'. b-an1 measured in jsdom with 1,000 cards: 902 card headers drawn per board read before the fix, 1 after; commit time 38-65 ms before, 9-11 ms after.",
+              "FIX (git): PR #90, merge 28167cdc8 (2026-11-11 20:57 PST): aaea7d987, 9e902b4da, b61115f47, db1bb468b. On main today, CardHeader.tsx:18-47 uses one shared themeWatch; KanbanBoardView.tsx:466/485/782 has memo'd BoardCard, StepCard and ParentTile.",
+              "INFERENCE: #33 multiplied an existing per-read full redraw; it did not create it. No A/B run of dda8b733a^1 against dda8b733a was made (b-an1 skipped it on the card), so 'PR #33 caused the phone slowness' is NOT PROVEN by measurement."
+            ],
+            "still_broken_on_main": "no",
+            "confidence": "inferred",
+            "bad_commit_or_merge": "dda8b733a (PR #33, work/boardcolours; WIP origin a48df5758 / 4fffe4599)",
+            "good_commit": "28167cdc8 (PR #90) is the fix; no earlier good state of the render path exists"
+          },
+          {
+            "title": "Narrow board-read fixes were built, measured and then stranded in lanes for 6+ days. Main kept reading the whole graph on every phone check and card open until Nov 11, and some paths still do",
+            "what_was_good": "Fixes measured in lanes, none of them on main: (1) 3bb947a01 'card open reads only its own thread' (work/phoneopen, PR #31, 2026-11-05): card open fell from 71,682 to 29 payload rows. (2) 67108fe6a 'app poll and answer read only changed cards; wal size cap' (Nov 5). (3) boardreads2 slice 2 (PR #43): files-only touched read, narrow link picker, search offer. (4) searchtime-w1 (PR #49) 55d413725 / 5e236ba94 'compact board search reads only matching rows' (Nov 6). (5) rcptmeta/W5 header feed (7893f8adc, 3d04298a2, bb4a53aeb, Nov 8-9): an unchanged refresh read 0 graph payload rows, one card open read 14 rows against 28,467, and a receipt-only refresh read 16 receipts against 41,714.",
+            "what_broke_it": "No merge undid these fixes on main. They were never merged. Each lane re-merged main again and again, with conflicts in head.rs and board_sync.rs: 3692be093 on searchtime-w1, 8805ff68b on pr49, and e0c4a48bf plus 436d2754a on rcptmeta and f3cols. Meanwhile other lanes landed first. On Nov 10, orch ruled that 'W5 does not land as a whole', mainly because of its migration that deletes receipt nodes. The work was then redone as a different design: PR #86 (159930066, 140b0c18a 'a held board view moves forward by what changed', Nov 11). On Nov 8 the developer had ruled 'retrieve ONLY what is asked for... no cache', with a header feed and a client cache of opened cards (card whole-board-read-ios-desktop-again-2026-11-08, orch comment 22:31Z). The held view is the server-cache design (option B) that this ruling dropped; orch ruled '1a' on 2026-11-10 without a new developer ruling. PR #90's b61115f47 (Nov 11) then redid part of rcptmeta's unlanded bb4a53aeb from Nov 9.",
+            "evidence": [
+              "MEASURED (git): `git merge-base --is-ancestor` against origin/main fails for 3bb947a01, 67108fe6a, work/boardreads2 f586b5999 (10 ahead), work/searchtime-w1 ccf352219 (16 ahead), work/rcptmeta 6b4034926 (118 ahead) and work/iosheadall 0ab7e7d92 (4 ahead).",
+              "MEASURED (git): `git branch -a --contains 3bb947a01` lists only lane and wip branches (boardreads2, rcptmeta, searchtime-w1, pr49, f3cols-on49, rcptmeta-mergewip, ...) and never main.",
+              "BOARD (card ios-slowness-measure-on-main-2026-11-10, b-an1, measured): 'since(held)' and 'kanban_card' read 60,930 rows per call on the Nov 4 build 46d9b42e2, the Nov 6 build b12684fa2 and main db683567e. On main that was about 1.1-1.2 s at load, and the phone polls the mark every 1,000 ms.",
+              "BOARD (card phone-card-open-reloads-whole-board-2026-11-05): the red was observed on run b1r4x9v7b (71,682 rows) and the fix measured on bqg2ow73y (29 rows). orch committed checkpoint 3bb947a01 at 21:43Z Nov 5; it was never landed.",
+              "BOARD (card app-board-reads-whole-board-2026-11-05): orch, 2026-11-06 10:36Z: 'merge #49 (lands #43 too)', but #49 waited behind other landings ('Landing order is #44 -> landlocal -> rcptmeta/embedwrite/srcauth -> #49 -> W1 -> F3'). Main has no such merge (`git log --merges origin/main` shows no #31, #43 or #49).",
+              "BOARD (card whole-board-read-ios-desktop-again-2026-11-08, b-oai2, 2026-11-09T03:25Z): board_read_cost 8/8 green on rcptmeta: header refresh 0/0/0 payload rows, card open 14 vs 28,467, receipt-only refresh 16 vs 41,714.",
+              "MEASURED (code, main today): crates/hylla-work/src/head.rs:1242 `head()` still calls the full `head_at(high_water)`. Callers that pay the whole graph on main: crates/hylla-fe-api/src/work_board.rs:1006 (`link_read`), card_write.rs:408 (`item_links` / `resolve_item_links`), links.rs:231 (link picker ranking), crates/hylla-work/src/search.rs:857 (`stage_search_board`, the path searchtime-w1 fixed), board.rs:290 and :1482 (`held_in`). iosheadall's 5df32fab2 'every whole-board read uses the held board' is not on main.",
+              "CONTROL (git): fixes that did land are still on main. F3 dbce40224: BoardDeliverySetting.tsx:40 calls `client.boardColumns()`. 1f3eff7b7: lib.rs:6623 uses `node_versions_by_ids_at`. I found no landed board-speed fix that a later merge reverted."
+            ],
+            "still_broken_on_main": "partly",
+            "confidence": "measured",
+            "bad_commit_or_merge": "none: the fix lanes were never merged (PR #31, #43, #49; rcptmeta/W5). The replacement design landed in 159930066 (PR #86)",
+            "good_commit": "3bb947a01 / 67108fe6a (phoneopen, Nov 5); 5e236ba94 (searchtime-w1, Nov 6); rcptmeta 6b4034926 (header feed, Nov 10)"
+          },
+          {
+            "title": "'iOS was fixed once, then the whole-board read came back' (developer, Nov 8): no regression in the desktop board-check code between the Nov 4 and Nov 6 builds",
+            "what_was_good": "The developer said the phone was fast on the Nov 4 build (46d9b42e2, TestFlight 1793862772) and slow on the Nov 6 (b12684fa2) and Nov 7 (d61bca94e) builds.",
+            "what_broke_it": "Not found in merged board code. b-an1 diffed the two builds: boardReader.ts, boardSync.ts, remote/*, board_sync.rs (kanban_board_since), kanban_board_mark, kanban_card and the head_at SQL are unchanged between Nov 4 and Nov 6. All three builds read the same 60,930 rows per check. Candidates left, none proven: the Tauri bump a3908aea4 (2.12.0 to 2.12.5) in the phone build; the board queue seeded on by default, which moves the mark more often; machine load during the measurements.",
+            "evidence": [
+              "BOARD (card ios-slowness-measure-on-main-2026-11-10, step 1 comment): 'The board-check code is the same on the Nov 4 and Nov 6 builds'.",
+              "BOARD (same card): Nov 4 since median 401 ms, Nov 6 947 ms, main 1,182 ms, with 60,930 rows on all three. b-an1: 'the time differences so far track machine load, not the code' (a quiet mark went from 0.35 ms to 36 ms with no code reason).",
+              "BOARD (card whole-board-read-ios-desktop-again-2026-11-08, body): the developer's claim 'iOS was fixed once; desktop kept the problem; now both have it'.",
+              "MEASURED (git): the only card-open fix (3bb947a01) never reached main or any refs/heads/wip/ios-* build ref, so no main build ever had a narrow card open to lose."
+            ],
+            "still_broken_on_main": "unknown",
+            "confidence": "not-proven",
+            "bad_commit_or_merge": "not identified",
+            "good_commit": "46d9b42e2 (the Nov 4 build, by the developer's report only)"
+          },
+          {
+            "title": "PR #33 also landed a new graph node kind for user reads (UserRead + ReadOf edge) from an Oct 28 WIP commit. That came after the developer asked why read receipts are whole nodes and not metadata",
+            "what_was_good": "On Nov 5 the developer asked 'why is a read receipt a whole node, not metadata?' (card receipts-notices-out-of-graph-2026-11-05). orch agreed: receipts as nodes are about 2/3 of the board, each one moves the board mark, and each one wakes every poller. On Nov 8 orch ruled on card whole-board-read-ios-desktop-again-2026-11-08: 'Seen state stays on the device... No server seen table, no reader id'.",
+            "what_broke_it": "Merge dda8b733a (PR #33, work/boardcolours) carried 4fffe4599 'chore(wip): save notice read-sync and compact layout work in boardcolours' (2026-10-28). It adds WorkNodeKind::UserRead ('work.user_read'), WorkEdgeKind::ReadOf, a `user_read` payload field on every WorkNode, crates/hylla-work/src/user_read.rs (168 lines) and tests/user_reads.rs (614 lines). Each user read is a versioned graph node written through the graph write path.",
+            "evidence": [
+              "MEASURED (git): `git log dda8b733a^1..dda8b733a^2 -- crates/hylla-work/src/user_read.rs` returns only 4fffe4599 (2026-10-28 21:58 PDT).",
+              "MEASURED (git diff dda8b733a^1 dda8b733a -- crates/hylla-work/src/lib.rs): +UserRead in WorkNodeKind::ALL (16 to 18 kinds with AttachmentCleanup), +ReadOf in WorkEdgeKind::ALL, SATELLITE_EDGES gains ReadOf, Payload gains `user_read`.",
+              "MEASURED (code, main): `git grep record_user_read origin/main` finds callers only in tests (draft.rs test module, tests/archive_purge.rs, tests/user_reads.rs). No production writer exists today.",
+              "MEASURED (code, main): user_read.rs:137 `user_read_state` reads through a WorkHead (the whole-board view) by walking `sources_into(target, ReadOf)`.",
+              "INFERENCE: today this does not slow the board, because nothing writes these nodes. If it is wired up, each read would move the board mark, as receipts do. That is NOT PROVEN.",
+              "MEASURED (code, main): receipts are still nodes (lib.rs:7524 `record_receipts`, WorkNodeKind::Receipt). The receipt-metadata move (rcptmeta) did not land."
+            ],
+            "still_broken_on_main": "yes",
+            "confidence": "measured",
+            "bad_commit_or_merge": "dda8b733a (PR #33), carrying WIP 4fffe4599",
+            "good_commit": "dda8b733a^1 (no UserRead kind)"
+          }
+        ],
+        "gaps": [
+          "No A/B run of dda8b733a^1 against dda8b733a on a phone or simulator. Whether #33 caused the phone slowness is inferred from code and a jsdom count, not measured on the device.",
+          "I did not check every lane-into-lane merge (e.g. PR #74 wave1, about 20 lane merges, and work/helperfe's 8 lane merges) hunk by hunk for board-speed effects. First-parent history shows #74 did not touch boardSync.ts, boardReader.ts, board_sync.rs or work_board.rs, but other files were not checked.",
+          "Board threads I did not read in full: perf-board-reads-whole-graph-2026-10-23 (580 comments); app-board-reads-whole-board-2026-11-05 (93 comments; only comments matching keywords were read); receipts-notices-out-of-graph-2026-11-05 (157 comments; body only); board-view-refresh-per-workgraph-2026-11-10 (body only).",
+          "I could not find which commit the developer's stable or TestFlight build ran at each moment, beyond what card ios-slowness-measure-on-main-2026-11-10 records. Whether any stable was built from a lane (phoneopen, rcptmeta) and later replaced by a main build without the fix is NOT PROVEN.",
+          "I did not measure the held-view cost (PR #86) at real board size, and did not measure whether the remaining whole-head callers (link_read, item_links, link picker, stage_search_board, board.rs held_in) are hit on each poll or only on user actions.",
+          "Candidates for the Nov 4 to Nov 6 phone slowdown (Tauri bump a3908aea4, the queue seeded on by default) are unmeasured.",
+          "git fetch was not run. All claims are against the local origin/main at f6d6ecd88."
+        ],
+        "inventory_or_notes": "Short answer: I found no board-speed fix that landed on main and was then reverted by a later merge. The real pattern is different. The speed fixes were built and measured in lanes, then stayed there for days while those lanes kept re-merging main, and they never landed. Those lanes are phoneopen (PR #31), boardreads2 (PR #43), searchtime-w1 (PR #49) and rcptmeta (W5). Meanwhile an old WIP lane, boardcolours (PR #33), work started Oct 23, was merged on Nov 11 with 12k lines. It added per-card work to a board that already redrew every card, and the phone became very slow.\n\nMain has read the whole graph per phone check and card open on every build measured (Nov 4, Nov 6 and Nov 10 main: 60,930 rows each). That changed only with PR #86 (Nov 11, held board view), and some paths still read the whole graph: link_read, item_links, the link picker and board search.\n\nPR #33 also added a 'user read as a graph node' kind (UserRead), from an Oct 28 WIP commit. This goes against the Nov 5 receipts-as-metadata direction and orch's Nov 8 'no server seen table' ruling. It has no production writer yet.\n\nLanded fixes I checked are still in place: F3 columns endpoint dbce40224, history narrow read 1f3eff7b7, MCP card write 3b592ccc9.\n\nKey cards: phone-board-redraws-everything-slow-2026-11-12, ios-slowness-measure-on-main-2026-11-10, whole-board-read-ios-desktop-again-2026-11-08, phone-card-open-reloads-whole-board-2026-11-05, app-board-reads-whole-board-2026-11-05, board-view-refresh-per-workgraph-2026-11-10, receipts-notices-out-of-graph-2026-11-05.\n\nScratch extracts (read-only evidence): /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla-main/41ac9a8e-7cfb-453c-a01c-64446f33d611/scratchpad/wbr.txt, /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla-main/41ac9a8e-7cfb-453c-a01c-64446f33d611/scratchpad/abr.txt, /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla-main/41ac9a8e-7cfb-453c-a01c-64446f33d611/scratchpad/pr33core.diff, /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla-main/41ac9a8e-7cfb-453c-a01c-64446f33d611/scratchpad/pr33rust.diff.\n\nMVP standing order (DL-765, card order-mvp-edge-cases-never-block-2026-11-04) applies to every follow-up: slow, unsafe or core-breaking findings block; a rare edge becomes a card under 7a432ca1."
+      },
+      "refute": {
+        "verdicts": [
+          {
+            "title": "PR #33 (board colours, an old WIP lane) merged per-card colour work into a board that already redrew every card on every read; the phone became very slow on stable dda8b733a",
+            "verdict": "weakened",
+            "reason": "The git facts hold. dda8b733a is PR #33, merged 2026-11-11 14:25 PST. CardHeader.tsx does not exist at dda8b733a^1. The only memo commits on the kanban path are aaea7d987 and db1bb468b (PR #90). But by the finding's own account, this is not a regression in the sense the developer means. No earlier good render state existed, so #33 undid nothing. #33 made an old cost bigger: the board already redrew every card on each read. The finding also names a second phone cost that #33 did not cause. The board was saved whole to the store on every read, and that has been so since 28ade6272 (Oct 12). b61115f47 fixed it. There was no A/B run of dda8b733a^1 against dda8b733a, so the claim that #33 caused the slowness is not proven. Small date error: a48df5758's commit date is 2026-10-28 22:12, not Oct 23.",
+            "extra_evidence": [
+              "MEASURED: `git cat-file -e dda8b733a^1:app/src/features/kanban/CardHeader.tsx` fails, so the file is new in #33.",
+              "MEASURED: `git log -S'memo(' origin/main -- app/src/features/kanban` gives only db1bb468b and aaea7d987.",
+              "MEASURED: git diff --stat dda8b733a^1 dda8b733a over head.rs, board_sync.rs, work_board.rs, boardSync.ts and boardReader.ts is empty. #33 changed no board read path.",
+              "MEASURED: b61115f47's diff removes `this.store.save(next, savedAt)` on every matched read. Its new comment says 'a busy board was written whole about once a second'. That save path comes from 28ade6272 (2026-10-12), not from #33."
+            ]
+          },
+          {
+            "title": "Narrow board-read fixes were built, measured and then stranded in lanes for 6+ days. Main kept reading the whole graph on every phone check and card open until Nov 11, and some paths still do",
+            "verdict": "weakened",
+            "reason": "The core holds, and it is the strongest finding. 3bb947a01, 67108fe6a, 5e236ba94, bb4a53aeb and 5df32fab2 are not ancestors of origin/main. The listed whole-head callers are on main: card_write.rs:408, links.rs:231, work_board.rs:1006, board.rs:290/1482 and search.rs:857 all call `work.head()`, and head.rs:1242 calls the full `head_at`. But this is a missed landing, not a merge regression: nothing good reached main and was then lost. One sub-claim is wrong. 'PR #90's b61115f47 redid part of rcptmeta's unlanded bb4a53aeb' does not hold. bb4a53aeb adds an unchanged-mark skip for fetch, publish and save. b61115f47 instead delays the whole-copy store save until the board is quiet. Also, b-an1 (comment cd8f18ba on card wave-w5-rcptmeta-2026-11-10) found that main's boardReader `pass()` already had the unchanged-mark early return. bb4a53aeb only restored a fast path that W5's own rewrite had dropped. That fast path is on main since df12f590f and 28ade6272 (Oct 4 and Oct 12). The claim that orch ruled '1a' without a new developer ruling was not checked; treat it as unverified. Not every whole-head call is a defect: hylla_board_get without card_ids (mcp card.rs:5485) reads the whole board on purpose, and card.rs:4756 is #[cfg(test)].",
+            "extra_evidence": [
+              "MEASURED: `git merge-base --is-ancestor` fails for 3bb947a01, 67108fe6a, 5e236ba94, bb4a53aeb and 5df32fab2 against origin/main.",
+              "MEASURED: `git log -L` on the `if (!force && matched && mark === this.mark)` block in boardReader.ts at e1124ae4c traces it to df12f590f (2026-10-04), 28ade6272 (2026-10-12) and c46eba11b. The unchanged-mark fast path was on main long before W5.",
+              "BOARD: card wave-w5-rcptmeta-2026-11-10, comment hylla.work@main/comment/cd8f18ba-172a-4b0c-8aec-5e517bff14bb (b-an1, 2026-11-10T10:24Z): 'bb4a53aeb restores, inside W5, a fast path that W5's own earlier rewrite of pass() dropped... Landing it alone gives main nothing.'",
+              "MEASURED: b61115f47 changes only boardReader.ts and its test. It adds keepNewest(), unkept and keptOnce, and saves when the board is quiet or hidden. It is a different change from bb4a53aeb.",
+              "MEASURED: mcp tools/card.rs:4747-4756 `card_get_broad_measurement` is #[cfg(test)]. card.rs:5485 is the hylla_board_get whole-board path when no card_ids are given, which is whole-board by design."
+            ]
+          },
+          {
+            "title": "'iOS was fixed once, then the whole-board read came back' (developer, Nov 8): no regression in the desktop board-check code between the Nov 4 and Nov 6 builds",
+            "verdict": "confirmed",
+            "reason": "An independent card reached the same answer. Card rd-ios-fast-then-reverted-2026-11-10 (r-oai1) investigated the developer's report that the phone was fast and kept threads, then reverted. Its outcome: 'Cause not proved; no code change in the phone path between b12684fa2 and d61bca94e... Missing evidence: the real phone and server builds on each side.' The finding correctly marks this not-proven and finds no merge regression. The investigator missed this card, but it backs the finding.",
+            "extra_evidence": [
+              "BOARD: card rd-ios-fast-then-reverted-2026-11-10, outcome hylla.work@main/outcome/0b9ccc90-f998-4ab1-97cd-0c8e8aae9bc9 (orch): no phone-path code change between b12684fa2 and d61bca94e; cause not proved.",
+              "BOARD: b-an1 on card wave-w5-rcptmeta-2026-11-10 (comment cd8f18ba): not proven that the iOS build he used was at main. An older release would explain the slowness."
+            ]
+          },
+          {
+            "title": "PR #33 also landed a new graph node kind for user reads (UserRead + ReadOf edge) from an Oct 28 WIP commit. That came after the developer asked why read receipts are whole nodes and not metadata",
+            "verdict": "weakened",
+            "reason": "The facts hold. 4fffe4599 (2026-10-28) is the only commit on user_read.rs in #33's second-parent range. record_user_read is called only in draft.rs's #[cfg(test)] module (line 584 onward; the callers are at 1221 and 1263) and in tests. The finding understates one point: #33 also landed live, user-facing surfaces for this feature. These are the notice_read_sync setting (hylla-settings notices.rs, also from 4fffe4599), the MCP tools hylla_settings_notice_read_sync_get and _set, and the app calls hylla_notice_read_sync_get and _set (app/src/modules/notices/api.ts:91,95). notices_clear (notice.rs:326-342) also walks ReadOf edges and retires UserRead nodes. So a setting is exposed whose underlying writer does not exist. But there is no speed effect today, and 'still_broken_on_main: yes' overstates the board-speed side. It is a design conflict with the Nov 5 and Nov 8 direction, not a measured speed regression. Whether this WIP-revived design contradicts a ruling depends on the exact Nov 8 ruling text, which I did not re-read.",
+            "extra_evidence": [
+              "MEASURED: `git log -S'notice_read_sync' origin/main -- crates/hylla-settings/src/notices.rs` gives only 4fffe4599 (2026-10-28 21:58). The setting came in through #33.",
+              "MEASURED: app/src/modules/notices/api.ts:91 and :95 invoke hylla_notice_read_sync_get and hylla_notice_read_sync_set on main.",
+              "MEASURED: draft.rs has #[cfg(test)] mod tests at line 584, so the record_user_read calls at 1221 and 1263 are test-only.",
+              "MEASURED: notice.rs:326-342 notices_clear collects ReadOf sources and fails with BadUserRead if one is not a UserRead node."
+            ]
+          }
+        ],
+        "missed": [
+          "W5 (work/rcptmeta) regressed main's own fast path inside the lane. W5's rewrite of boardReader `pass()` dropped the unchanged-mark early return that main has had since df12f590f (Oct 4) and 28ade6272 (Oct 12). bb4a53aeb (Nov 9) put it back inside the lane. Source: b-an1, card wave-w5-rcptmeta-2026-11-10, comment cd8f18ba (2026-11-10T10:24Z). This is a clear case of a long-lived lane quietly losing main's good code. It did not reach main only because W5 never landed whole. Any future 'land the lane' plan must diff against main's pass().",
+          "The phone saved the whole board copy to the store on every matched read, about once a second on a busy board. This came from 28ade6272 (2026-10-12) and lasted until b61115f47 (PR #90, Nov 11). It is a standing phone cost, not a merge regression, and it is a separate cause of phone slowness from #33's per-card headers.",
+          "Card rd-ios-fast-then-reverted-2026-11-10 (r-oai1, in Waiting on you) answers the developer's report that iOS was fast and then reverted by a stable update. Its outcome: no phone-path code change between b12684fa2 and d61bca94e; cause not proved; real phone and server builds on each side are missing. The investigator did not cite it.",
+          "PR #33 also exposed a live notice read-sync setting (MCP hylla_settings_notice_read_sync_get and _set, app notices/api.ts:91,95, hylla-settings notices.rs) from WIP 4fffe4599. The UserRead writer behind it does not exist in production."
+        ]
+      }
+    },
+    {
+      "area": "ios-local-and-link",
+      "found": {
+        "findings": [
+          {
+            "title": "The phone 'card open reads only its own thread' fix was built on Nov 5, promised for the Nov 6 stable, and never merged. It got stuck inside lane-into-lane merges and was dropped with W5.",
+            "what_was_good": "Lane phoneopen (PR #31, builder b-oai3) held three fixes. 3bb947a01 (2026-11-05 13:43 PST) made card open read only the opened card: 29 payload rows instead of 71,682 in its cost test. Mutation testing ran on it (7 mutants: 3 caught, 4 unviable). 67108fe6a (2026-11-05 17:58 PST) made the poll and answer paths read only changed cards. e6242eb53 (2026-11-05 18:30 PST) read the store id with one seek. On 2026-11-06 03:22 UTC, orch told the developer on card test-talk-to-orch-2026-11-05 that this fix 'comes with the new stable tonight'.",
+            "what_broke_it": "This is a stranding, not a merge that reverted code. The orch handoff card handoff-orch-41ac9a8e-...-124-now (2026-11-06 09:40 UTC) planned to merge #31 phoneopen and #42 leakstop and then build the stable. Only #42 merged (b12684fa2, 2026-11-06 02:05 PST), and stable b126 shipped without the fix. The three commits were then merged into other WIP lanes. `git branch -a --contains` lists work/pr49, boardreads2, rcptmeta, cardpatch2, embedwrite, ingest-s0, searchtime-w1, cardkinds, chanpreview and slowingest. They ended up riding inside W5 (work/rcptmeta). On 2026-11-10 ~10:25 UTC orch ruled on card wave-w5-rcptmeta-2026-11-10 that W5 does not land, and no subset lands. The fix therefore never reached main. `git merge-base --is-ancestor 3bb947a01 origin/main` returns false for all three commits.",
+            "evidence": [
+              "git: 3bb947a01, 67108fe6a and e6242eb53 report NOT_ON_MAIN against origin/main f6d6ecd88.",
+              "Board phone-card-open-reloads-whole-board-2026-11-05: comment 7c5f1ca2 shows the red at 71,682 rows. Comment 8c867dcf shows 29 rows after the fix. Comment aa933bba shows checkpoint 3bb947a01. Comment 196c9767 shows the 'phoneopen gate started'.",
+              "Board test-talk-to-orch-2026-11-05 question: orch said 'The board-reads fix comes with the next stable'. Orch comment 71512a99 says the fix 'comes with the new stable tonight'.",
+              "git first-parent log: b12684fa2 = Merge PR #42 work/leakstop. No PR #31 merge exists on main.",
+              "Board order-land-wip-then-system-fixes-2026-11-08, comment 621aa458 (p-oai1, pr49 audit): 3bb947a01 is KEEP and says 'Main kanban_card_now still uses whole BoardView::read_now'. 67108fe6a is NEEDS-BUILDER.",
+              "Board wave-w5-rcptmeta-2026-11-10: orch ruling 2026-11-10 10:25 UTC says 'W5 does not land ... No subset lands'.",
+              "Measured cost of the missing fix on main db683567e (b-an1, ios-slowness-measure-on-main-2026-11-10, comment 2c28c99f): since(held) 1,182 ms and kanban_card 1,103 ms, each reading 60,930 rows."
+            ],
+            "still_broken_on_main": "partly",
+            "confidence": "measured",
+            "bad_commit_or_merge": "None reverted it. The fix was left out of b12684fa2 (PR #42, the Nov 6 stable) and then dropped with W5 / work/rcptmeta (ruling 2026-11-10).",
+            "good_commit": "3bb947a01, 67108fe6a, e6242eb53 (work/phoneopen, PR #31)"
+          },
+          {
+            "title": "On main, an opened thread is still dropped when the card closes. The only build that kept threads in memory was WIP 7893f8adc in W5, which never shipped. The disk keep the developer ruled for has never been built in any branch.",
+            "what_was_good": "On 2026-11-05 20:28 UTC the developer ruled (relayed by orch on phone-card-open-reloads-whole-board-2026-11-05, comment ef2590c4) that an opened thread stays on the iOS disk and later gets only updates. The closest built code is WIP 7893f8adc (2026-11-08 19:55 PST, work/rcptmeta). Its hold() keeps `whole[id]` when the card closes and shows it again at once on reopen. It never deletes the thread on release (git show 7893f8adc:app/src/lib/boardReader.ts, hold at line 237).",
+            "what_broke_it": "7893f8adc was dropped with W5 on 2026-11-10 and was never on any stable. The disk keep was never written: `git log --all -S opened_threads` finds only 28ade6272 (2026-10-12), which declares `offline.opened_threads` = none. The cache also could not cause the Nov 7 'threads stayed' memory: it was written on Nov 8, after that report.",
+            "evidence": [
+              "main app/src/lib/boardReader.ts:267-282: release runs `this.whole.delete(id)` and then publishes the stripped board at once.",
+              "main app/src/mobile/boardCache.ts:17: KEY_OPENED_THREADS. No branch ever changed it (git log --all -S).",
+              "git: 7893f8adc reports NOT_ON_MAIN. Its only containing branches are work/cardpatch2, embedwrite, ingest-s0 and rcptmeta.",
+              "Board rd-ios-fast-then-reverted-2026-11-10, r-oai1 synthesis comment 214f43b5: W5 fbe63b5e9 holds the reusable in-memory detail cache. Its new calls hylla_kanban_board_headers and hylla_kanban_card_detail were missing from phone_link_full_app.json, so the phone would have been refused."
+            ],
+            "still_broken_on_main": "yes",
+            "confidence": "measured",
+            "bad_commit_or_merge": "The W5 drop (2026-11-10 ruling on wave-w5-rcptmeta-2026-11-10). The disk keep was never built.",
+            "good_commit": "7893f8adc (WIP, in-memory only)"
+          },
+          {
+            "title": "'Fast for half a day, then the next stable reverted it': no phone-path code changed between the stables around it. The fast window matches a data purge. A merge on Nov 9 removed the accidental 'thread stays shown' effect.",
+            "what_was_good": "Timeline from the board, all UTC. Nov 5 20:48: phone on 46d9b42e2 (TestFlight 1793862772). Nov 6 03:22: orch says 'both purges already made the board about a third smaller'. Nov 6 03:23-03:25: the developer says threads 'was taking nearly a minute or more ... before' and 'things are temp faster'. Nov 6 23:10: Mac and phone on b12684fa2 (TestFlight 1794003847). Nov 7 16:27: Mac on d61bca94e. Nov 7 20:23: the 'IOS speed issues' report ('yesterday ... thread was still loaded; today after the new updates slower').",
+            "what_broke_it": "MEASURED: from b12684fa2 to d61bca94e, only tests, xtask, gate tooling and dev-only lockfile overrides changed (@hono/node-server, minimatch). There was no runtime change. From 46d9b42e2 to b12684fa2, boardReader.ts, boardSync.ts, board_sync.rs and the read path did not change. The work_board.rs diff touches only delete and move outcomes. b-an1 timed all three builds: each reads the same 60,930 rows per check. MEASURED: ade33103b (2026-11-08 19:32 PST, merged via PR #66 work/detailsfold, a5e67d0ed, 2026-11-09 03:51 PST) adds an immediate publish of the stripped board on close (boardReader.ts hunk at old line 257). Before it, a closed card's thread stayed in the published board until the next publish. That probably explains 'threads stayed'. It reached the phone only in stables after 060213743, for example 869ddd0bf (TestFlight 1794338123). INFERENCE: the fast window was the smaller board after the purges, and the board then grew again: more agents, receipts stored as nodes, and queue writes. INFERENCE, a candidate: the dispatch2 merge 653f57339 (2026-11-05 20:22 PST) brought WIP commits b498f7ed9 and ebc9e9d82. Those seed board_queue.json on by default with owed_check every 300 s, which moves the board mark more often. Each mark move costs a whole-graph read. This is not measured; his queue_event row count was never found.",
+            "evidence": [
+              "git diff --stat b12684fa2 d61bca94e: 36 files, all .claude/tools, xtask, e2e tests, docs, app/pnpm-lock.yaml and pnpm-workspace.yaml (dev-only overrides, per their comments).",
+              "git diff --stat 46d9b42e2 b12684fa2 over the phone paths: no change to boardReader, boardSync or board_sync.rs. Only tauri 2.12.0 -> 2.12.5 (a3908aea4), seeds, and a test-only cmd_hylla.rs diff (whitespace-insensitive).",
+              "Board stable-install-cli-with-app-2026-11-05, comments 71732308 (b126 complete) and 19fd01b2 (d61 Mac 16:27 UTC).",
+              "Board test-talk-to-orch-2026-11-05: answer 'nearly a minute or more'. Comment b50493c4 says 'things are temp faster'.",
+              "Board ios-slowness-measure-on-main-2026-11-10, comment c2c9ef27: the same 60,930 rows on 46d9, b126 and main. The time differences track machine load.",
+              "git show ade33103b -- app/src/lib/boardReader.ts: release now calls this.publish({... board: this.shown(this.copy)})."
+            ],
+            "still_broken_on_main": "partly",
+            "confidence": "inferred",
+            "bad_commit_or_merge": "There is no code revert at the stable boundary. Related: ade33103b via PR #66 (a5e67d0ed) removed the lazy thread retention. dispatch2 merge 653f57339 added queue write churn (not measured).",
+            "good_commit": "46d9b42e2 / b12684fa2 (code identical in the read path; the fast window matches the data purge)"
+          },
+          {
+            "title": "W5 lane integration dropped main's unchanged-mark fast path inside the lane. Agents found it before it landed.",
+            "what_was_good": "Main's BoardReader.pass() skips the fetch, publish and save when the board mark has not changed (main boardReader.ts, the `if (!force && matched && mark === this.mark)` branch).",
+            "what_broke_it": "W5's (work/rcptmeta) earlier rewrite of pass() dropped that fast path. bb4a53aeb was needed inside the lane to put it back. b-an1 wrote on 2026-11-10 10:24 UTC: 'a fix to W5's regression, not a speed-up over main'. It never reached main because W5 was not landed. It is the same pattern as the developer's claim, caught inside a lane.",
+            "evidence": [
+              "Board wave-w5-rcptmeta-2026-11-10: b-an1 comment at 2026-11-10T10:24:56Z and b-oai2 comment at 10:24:59Z, both confirming main already skips unchanged marks.",
+              "The A/B fix and the read-only fix (e9f6b4ec1, 6b4034926) are also described there as 'repair paths introduced by W5'."
+            ],
+            "still_broken_on_main": "no",
+            "confidence": "measured",
+            "bad_commit_or_merge": "W5's pass() rewrite on work/rcptmeta (it never landed)",
+            "good_commit": "main boardReader.ts pass() fast path (origin 28ade6272 / df12f590f)"
+          },
+          {
+            "title": "LAN/Tailscale 'fixed, then worse again': no merge reverted shipped transport or phone-sync code. The 'fix only the new' sync was only partly built and is the same on main today.",
+            "what_was_good": "28ade6272 (2026-10-12): a lazy phone board with deltas and a light disk cache. The phone keeps the card list and asks only for changed cards. It is still on main: blame shows 28ade6272 owns 257 lines of boardReader.ts, 180 of boardCache.ts and 166 of boardSync.ts.",
+            "what_broke_it": "Nothing reverted it. git blame on main boardReader.ts, boardCache.ts, boardSync.ts and remote/rpcClient.ts shows only forward commits, with no removal of earlier phone code. Orch's status on 2026-11-04 (stable-update-status-2026-11-04, comment 27732ac3) lists what was not built: threads re-download on every change, the phone keeps no threads, each change read rebuilds the whole graph on the Mac, polling every 1 s with no push, and no fastest-address choice between LAN and Tailscale. Card remote-connection-speed-before-after-2026-10-31 has been Blocked since Nov 1. No before or after LAN/Tailscale numbers exist. The desktop side moved forward recently: 140b0c18a (PR #86, 159930066, 2026-11-11) adds a held board view refreshed by what changed. Orch reports a phone check after a write went from 462 ms to 5.8 ms (progress-2026-11-10, comment 0fd1adac). b61115f47 (PR #90, 2026-11-11) stops the phone writing the whole board copy to disk on every changed read. That cost had existed since 28ade6272.",
+            "evidence": [
+              "git blame -s origin/main on app/src/lib/boardReader.ts, app/src/mobile/boardCache.ts, app/src/lib/boardSync.ts and app/src/lib/remote/rpcClient.ts.",
+              "Board stable-update-status-2026-11-04, comment 27732ac3 (the 'Built / Not built' list). Developer comment 21c672fe: 'that was supposed to be fixed nearly a month ago, and we still don't have it'.",
+              "Board remote-board-slow-research-2026-10-30: b-oai2 and r-oai1 say no end-to-end LAN/Tailscale timings exist.",
+              "main crates/hylla-work/src/head.rs:1255-1287: board_head() refreshes the held board, or does a whole head_at plus first_versions on a cold start or store swap."
+            ],
+            "still_broken_on_main": "partly",
+            "confidence": "measured",
+            "bad_commit_or_merge": "None found",
+            "good_commit": "28ade6272 (partial design, still on main); 140b0c18a and b61115f47 (new, Nov 11)"
+          }
+        ],
+        "gaps": [
+          "I could not tell which build the developer's iPhone and iPad run today. Stables dda8b733a (TestFlight 1794436671) and later were built, but I found no confirmation that the devices installed them. Whether #86 and #90 are on his phone is not proven.",
+          "Nothing measures the phone's own transport or the native side (RPC timing, Tauri IPC, LAN vs Tailscale). The tauri 2.12.0 -> 2.12.5 bump (a3908aea4) between the Nov 4 and Nov 6 phone builds is an untested candidate.",
+          "I did not find the developer's queue_event and assignment row count. So the idea that the dispatch2 merge 653f57339 (board queue on by default) added load is not proven.",
+          "I did not run the board search for every stable install after Nov 9. 869ddd0bf, db683567e, dda8b733a and later installs are known only from PROGRESS comments.",
+          "I did not check whether the Nov 5-6 'purges' matched the fast window exactly by card counts. That inference rests on orch's statement 'about a third smaller'.",
+          "Allowlist check on main: client.ts names hylla_board_search_settings_get/set and hylla_board_sessions_get/set, but crates/hylla-settings/seed/phone_link_full_app.json does not declare them. I did not establish whether the phone ever calls them; the grep over app/src failed. This is a possible phone refusal and is not proven.",
+          "I did not read GitHub PR #31's closed or open state, because no network was allowed. That it was never merged comes from git ancestry only.",
+          "Kanban vs work naming: I found no evidence in git that a merge pointed the phone at an old endpoint. I did not repeat r-oai1's full route map.",
+          "I did not audit any evil-merge conflict resolutions in phone paths beyond the blame summary of four files."
+        ],
+        "inventory_or_notes": "I checked these two iOS claims at main f6d6ecd88, read-only.\n\nClaim 1, \"the phone kept opened threads locally and was fast, then the next stable reverted it\":\n- No merge reverted phone code at that stable boundary. I checked this with git diffs and blame.\n- From b12684fa2 to d61bca94e, nothing that runs changed.\n- From 46d9b42e2 to b12684fa2, the board-read path did not change.\n- b-an1's timings show the same 60,930 rows read per check on the Nov 4 build, the Nov 6 build and main.\n\nThe real regressions are of a different kind, and they fit the developer's broader point that the lane process loses good code:\n- (a) The phone narrow-read fix was built and promised for the next stable on Nov 5 (3bb947a01, 67108fe6a and e6242eb53, PR #31 phoneopen). It was left out of the Nov 6 stable, carried through about ten lanes by lane-into-lane merges, and dropped with W5 on Nov 10. It was replaced by a different design, PR #86 (140b0c18a), on Nov 11.\n- (b) The only thread cache ever written was WIP 7893f8adc. It lived only in W5 and was dropped with it.\n- (c) The disk keep the developer ruled for on Nov 5 was never built in any branch.\n- (d) ade33103b, merged via PR #66 on Nov 9, made a closed card's thread disappear from view at once. Before it, the thread stayed in the published board until the next publish, which probably explains \"threads stayed\".\n- (e) The fast window lines up with the Nov 5 board purges. This is an inference, not measured.\n\nClaim 2, \"LAN and Tailscale speed got worse again after being fixed\": no transport fix ever shipped, so there was nothing to revert.\n- Main today: phone checks and card opens now read only changed rows on the desktop (#86).\n- Still broken on main: the phone keeps no opened threads, in memory or on disk.\n- No real-device LAN or Tailscale numbers exist.\n\nKey files on main:\n- /Users/evanschultz/Developer/hylla/hylla/main/app/src/lib/boardReader.ts (hold/release around lines 267-282)\n- /Users/evanschultz/Developer/hylla/hylla/main/app/src/mobile/boardCache.ts (line 17)\n- /Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-work/src/head.rs (lines 1255-1287)\n- /Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-fe-api/src/work_board.rs (lines 1742-1760)\n\nKey cards:\n- rd-ios-fast-then-reverted-2026-11-10\n- 3dd789e3-37c1-4886-807a-4d1678bba093 (IOS speed issues)\n- ios-slow-answer-2026-11-07\n- phone-card-open-reloads-whole-board-2026-11-05\n- wave-w5-rcptmeta-2026-11-10\n- ios-slowness-measure-on-main-2026-11-10\n- stable-install-cli-with-app-2026-11-05\n- test-talk-to-orch-2026-11-05\n- stable-update-status-2026-11-04\n- remote-connection-speed-before-after-2026-10-31\n- order-land-wip-then-system-fixes-2026-11-08 (comment 621aa458, the pr49 audit)\n\nThe MVP standing order (DL-765) still applies: slow, unsafe or core-breaking findings block; rare edge cases become child cards of release card 7a432ca1; foundation tests stay on. I wrote nothing, edited nothing and made no board changes."
+      },
+      "refute": {
+        "verdicts": [
+          {
+            "title": "Phone 'card open reads only its own thread' fix (PR #31 phoneopen) was never merged and was dropped with W5",
+            "verdict": "confirmed",
+            "reason": "git merge-base --is-ancestor shows 3bb947a01, 67108fe6a and e6242eb53 are all NOT on origin/main f6d6ecd88. git branch -a --contains 3bb947a01 lists only lanes (phoneopen, pr49, boardreads2, rcptmeta, cardpatch2, embedwrite, ingest-s0, searchtime-w1, cardkinds, chanpreview, slowingest, boardsearch2 and others), never main. The 'stranded, not reverted' framing holds. One caveat on 'still broken': main has since replaced the design. Main kanban_card (work_board.rs:1985-1993) and read_now (1742-1758) now read work.board_head(), the held board moved forward by what changed (140b0c18a, PR #86, Nov 11). So the desktop-side whole-graph cost cited from db683567e (60,930 rows) predates #86 and no longer describes main. 'Partly' is fair only for the phone-side retention gap.",
+            "extra_evidence": [
+              "origin/main work_board.rs:1758-1759: BoardView::read calls work.board_head(), with the doc comment 'The graph's held board, moved forward to the latest write by what changed since.'",
+              "140b0c18a (2026-11-11) touches head.rs (+495/-117), work_board.rs and phone_check_measure.rs, and is ON main."
+            ]
+          },
+          {
+            "title": "On main an opened thread is dropped on close; only WIP 7893f8adc kept it in memory; the disk keep was never built",
+            "verdict": "confirmed",
+            "reason": "Main boardReader release deletes whole[id] and publishes the stripped board. 7893f8adc is NOT on main. At b12684fa2 the disk cache stored only the light list: boardCache.ts:4 says 'Only the light list is kept', and save(copy) writes COPY_KEY. So no shipped build ever kept threads on disk. One small error in the cited evidence: fbe63b5e9 is 'test(fe-api): drop an unused binding in board sync tests'. It is not the commit that holds the detail cache. The r-oai1 citation probably names the lane tip, so that sha is wrong as evidence.",
+            "extra_evidence": [
+              "git show -s fbe63b5e9: 'test(fe-api): drop an unused binding in board sync tests' (NOT on main)",
+              "git grep b12684fa2 app/src/mobile/boardCache.ts:4 'Only the light list is kept'"
+            ]
+          },
+          {
+            "title": "'Fast for half a day then reverted': no phone-path code changed; fast window matches a purge; ade33103b (PR #66) removed the 'thread stays shown' effect",
+            "verdict": "weakened",
+            "reason": "MEASURED and correct: git diff --stat b12684fa2 d61bca94e over app/src, crates and mobile shows only TerminalsList.test.tsx, so no runtime change. Over 46d9b42e2..b12684fa2 the reader paths did not change, but app/src/lib/hylla/client.ts (+39) and types.ts (+14) did, which the finding omits. The ade33103b inference fails on timing. The developer's report on card 3dd789e3 ('IOS speed issues') was sent 2026-11-07T20:23Z and describes threads staying on Nov 6. ade33103b is dated Nov 8 19:32 PST and reached main via a5e67d0ed on Nov 9. So it cannot explain the change he saw on Nov 7. The 'thread stayed' effect on b126 most likely came from two things. First, release deleted whole[id] without publishing. Second, the pass() fast path (mark === this.mark, df12f590f) skipped publish while the board was quiet. Both were still present on the Nov 7 build. The 'stops staying' then fits the board mark moving more often (more activity). That supports the data/activity inference, but it is not measured. The queue-churn candidate (653f57339) is still unmeasured.",
+            "extra_evidence": [
+              "Card 3dd789e3-37c1-4886-807a-4d1678bba093 sent_at 2026-11-07T20:23:27Z: 'Yesterday ... its thread was still loaded ... today, after the new updates, things are slower again'",
+              "git show ade33103b: Sun Nov 8 19:32:53 2026 -0800; the hunk adds this.publish({... board: this.shown(this.copy)}) in release",
+              "git diff --stat 46d9b42e2 b12684fa2 -- app/src/lib ...: client.ts +39, types.ts +14"
+            ]
+          },
+          {
+            "title": "W5 lane integration dropped main's unchanged-mark fast path; caught in lane by bb4a53aeb",
+            "verdict": "confirmed",
+            "reason": "git log -S'mark === this.mark' on bb4a53aeb^ shows WIP 7893f8adc (2026-11-08, 'wip(board): header feed, conditional detail...') removed the string. Before it, the string came from df12f590f (2026-10-04). git grep finds no 'this.mark' at bb4a53aeb^. bb4a53aeb (Nov 9) puts it back. Neither is on main. Main still has it at boardReader.ts:541. This is a measured case of a WIP checkpoint dropping good code inside a lane. Main is not broken by it.",
+            "extra_evidence": [
+              "git log -S'mark === this.mark' bb4a53aeb^ -- app/src/lib/boardReader.ts -> 7893f8adc, df12f590f",
+              "origin/main app/src/lib/boardReader.ts:541 'if (!force && matched && mark === this.mark) {'"
+            ]
+          },
+          {
+            "title": "LAN/Tailscale 'fixed then worse': no merge reverted shipped transport or phone-sync code",
+            "verdict": "confirmed",
+            "reason": "Spot checks agree. The Oct 26-31 phone link fixes (f80da52aa, 6e127d55e, 4644f9b88, b5ac73791) are all ancestors of origin/main. The main-into-lane merges that touched remote-link (5da914772, 0475fcffe, 6ddba7bdb) only bring those same fixes forward, adding lines (link_commands.rs +1991/-...). None shows a removal of earlier transport code. This check is bounded: I did not audit every main-landing merge's conflict resolution against its merge-base, so 'no evil merge' is not fully proven. The phone_link_full_app.json gap for hylla_board_sessions_get and hylla_board_search_settings_get is real in the bytes: client.ts:1970 and :2188 call them, and BoardSessionsSetting.tsx calls boardSessionsGet. Whether the phone renders those settings sections is not proven. It is a gap, not a regression.",
+            "extra_evidence": [
+              "git merge-base --is-ancestor: f80da52aa, 6e127d55e, 4644f9b88, b5ac73791 all ON main",
+              "origin/main app/src/lib/hylla/client.ts:2188 'hylla_board_sessions_get'; app/src/settings/sections/BoardSessionsSetting.tsx:52 calls client.boardSessionsGet()"
+            ]
+          }
+        ],
+        "missed": [
+          "WIP commit landed directly on main in the phone area: 723973fe8 'wip(app): quit flush and phone recovery store, saved before landing' (2026-11-09) is an ancestor of origin/main. It came in through the quitflush2 / boardcolours merges (a97f431cf, 6ddba7bdb, which add mobile/src-tauri/src/recovery.rs +213 and lib.rs +48). It is a concrete case of WIP being merged into main in the iOS path. It is not proven to regress anything; it should be audited.",
+          "The timing contradiction itself is a finding. The developer's 'threads stayed' (Nov 6, card 3dd789e3) was the lazy, accidental retention: release with no publish, plus the unchanged-mark skip. It was never a designed thread cache. So 'reverted by the next stable' is not supported by code: b12684fa2..d61bca94e changed only a test file under app/src, crates and mobile.",
+          "The Nov 9 lane-into-lane merge chain (5da914772 vitestrace->helperfe, 0475fcffe helperfe->boardcolours, 6ddba7bdb 869ddd0bf->quitflush2) carried about 2,650 lines of phone transport code (link_commands.rs +1991) through three lanes before landing. Nobody has checked its final landing merge's conflict resolution against the merge-base for dropped hunks. Not proven either way."
+        ]
+      }
+    },
+    {
+      "area": "board-delivery-receipts",
+      "found": {
+        "findings": [
+          {
+            "title": "Receipts as a field on the item (ruled twice) never reached main; the long-lived lane work/rcptmeta, merged again and again with main and other lanes, kept it from landing",
+            "what_was_good": "DL-439 item 5 (dev-ruled 2026-10-02, docs/MVP_DECISIONS_LOG.md ~line 15823 on origin/main): 'every comment and every other item on a card carries its own small record ... who sent it, when, to whom, and its receipt.' Developer again, 2026-11-06 02:29Z, on card receipts-notices-out-of-graph-2026-11-05: 'They are metadata on nodes ... receipts (and notices) become metadata, never nodes', first priority into stable. b-oai2 built it on work/rcptmeta: 7e5ca03b6 (2026-11-06 01:32 -0800, 'wip(board): receipts and notices as metadata, viewed receipts (not ready)', 50 files, new crates/hylla-storage-sqlite/src/work_metadata.rs 965 lines), 2064f7e9c, 8efb3e953. Card comments report a combined run of 2574/2574 passing at 2026-11-06 11:38Z, a real desktop run and a phone simulator screenshot, and 'rcptmeta ready to commit' at 12:54Z.",
+            "what_broke_it": "Merging into the lane, not a revert on main. At 12:55Z orch merged main b12684fa2 into rcptmeta (finished as d06f13e03, 78 files, +30567/-1435). That brought 4 conflicts and a new main consumer: queue_holes.rs fresh_signal, which reads receipt graph nodes. queue_holes.rs came to main through wip commit b498f7ed9 (2026-10-31) in the dispatch2 merge 653f57339, and the lane's base 29cbe6d4d did not have it. The merged lane then showed a 55 s whole-board read (comments 151-153), orch ruled it blocking, and the 08:30 'wipe' parked the lane as work/rcptmeta-mergewip 7c1aefb1a. After that the lane took about 9 more 'merge origin/main' commits and merges of work/embedwrite, work/wave1, work/detailsfold, work/boardreads2 and others (be8e95cf2, 4420d0b92, d5699fc6f ...). It is now 118 commits ahead of main. On 2026-11-10 10:25Z orch ruled 'W5 does not land' (card wave-w5-rcptmeta-2026-11-10). The work is parked on card w5-preserved-receipts-2026-11-10 (Backlog, head 6b4034926).",
+            "evidence": [
+              "git merge-base --is-ancestor work/rcptmeta origin/main -> false; rev-list origin/main..work/rcptmeta = 118 commits, origin/work/rcptmeta = 20, rcptmeta-mergewip = 9",
+              "git cat-file -e origin/main:crates/hylla-storage-sqlite/src/work_metadata.rs -> does not exist; the file exists only in 7e5ca03b6..60b9cfcf2 on lane branches",
+              "Main today: crates/hylla-work/src/lib.rs:7501 doc 'A receipt is its own node'; lines 7564-7609 build a WorkNodeKind::Receipt node plus a ReceiptOf edge through land_forward (a CAS graph write)",
+              "Main today: crates/hylla-storage-sqlite/src/reads.rs:4817 builds node ids '{root}/receipt/...'; crates/hylla-work/src/queue_holes.rs:350 iterates head.ids_of(WorkNodeKind::Receipt)",
+              "Board: receipts-notices-out-of-graph-2026-11-05 comment 0 (developer ruling), comments 128-157 (ready, then the main merge, conflicts, the queue_holes consumer, the 55 s read, the wipe); wave-w5-rcptmeta-2026-11-10 orch 10:25Z ruling; w5-preserved-receipts-2026-11-10 says the migration deletes old receipt history",
+              "git log --merges origin/main..work/rcptmeta lists the repeated merges of main and other lanes listed above"
+            ],
+            "still_broken_on_main": "yes",
+            "confidence": "measured",
+            "good_commit": "7e5ca03b6 / 8efb3e953 (work/rcptmeta, 2026-11-06), never on main",
+            "bad_commit_or_merge": "d06f13e03 (main b12684fa2 / PR #42 merged into rcptmeta 2026-11-06), then the lane-into-lane merges 4420d0b92, a1e794e75, ded7db069, be8e95cf2 (2026-11-09) and 11c84c222 (main db683567e, 2026-11-10)"
+          },
+          {
+            "title": "The fix that stops a revealed card being delivered twice (chandupe) sits in open PR #34 and on 14 lanes, but not on main",
+            "what_was_good": "42a7ef49c (2026-10-29 21:02 -0700, 'fix(work): an acknowledged reveal never redelivers its card') and 8c769d91d (2026-11-05, 'reveal read runs only for delivery candidates'). In crates/hylla-work/src/head.rs they add an incoming-'on' reveal read in support_head_with_receipts_at, so a received reveal suppresses the original card. Proof on lane-chandupe-2026-11-05: 67/67 pass, first poll 342.8 ms, a fault check by revert. PR #34 opened 2026-11-06 03:03Z.",
+            "what_broke_it": "Not merged. PR #34 (work/chandupe, head 8c769d91d) is still OPEN (gh pr view 34). The same code was carried into other lanes through lane merges (55facf23c on rcptmeta 2026-11-06, and work/slowingest) instead of landing once on main.",
+            "evidence": [
+              "git grep 'whole-card reveal suppresses' / 'Reveal provenance suppresses' on origin/main -> no match (rc=1); present at the tips of work/rcptmeta, work/embedwrite, work/chandupe, work/apiroute, work/atpickskip, work/cardkinds, work/commentcap, work/composescroll, work/editauth, work/gatemap, work/mentions, work/opencardseen, work/phoneopen, work/plainwords, work/rawcard, work/slowingest",
+              "git cherry origin/main work/chandupe -> all 3 commits '+' (no equivalent patch on main)",
+              "gh pr view 34 -> state OPEN, mergedAt null",
+              "Board: lane-chandupe-2026-11-05 (b-an1: 'The defect is still live on main'), card channel-revealed-card-twice-2026-10-29 still Running"
+            ],
+            "still_broken_on_main": "yes",
+            "confidence": "measured",
+            "good_commit": "42a7ef49c + 8c769d91d (work/chandupe)",
+            "bad_commit_or_merge": "none: never merged (PR #34 open)"
+          },
+          {
+            "title": "Items already sent get no Delivered receipt when the channel closes part-way through a batch; the fix lives only on lanes",
+            "what_was_good": "The fix (finish_delivery and BoardChannelError::SendAndReceipt, which record Delivered receipts for the prefix that was sent before the send error returns) first appears in chandupe wip 8d9bdadeb (2026-11-05), again in 55facf23c on rcptmeta (2026-11-06, 'sent items keep their receipt'), and in 18062c322 on work/slowingest (2026-11-10). Card channel-delivered-receipt-gap-2026-10-30 records the claim.",
+            "what_broke_it": "Never landed. Main still returns before writing receipts for the sent prefix.",
+            "evidence": [
+              "origin/main crates/hylla-mcp/src/board_channel.rs:1410-1423: `Err(ServiceError::TransportClosed) => return Ok(())` at :1415 comes before `self.delivered_batch(&handed).await?` at :1423",
+              "git grep SendAndReceipt / 'fn finish_delivery' on origin/main -> none; git log --all -S'SendAndReceipt' -> only 8d9bdadeb, 55facf23c, 18062c322 (lanes)"
+            ],
+            "still_broken_on_main": "yes",
+            "confidence": "measured",
+            "good_commit": "55facf23c (work/rcptmeta) / 8d9bdadeb (work/chandupe)",
+            "bad_commit_or_merge": "none: never merged"
+          },
+          {
+            "title": "Today's flood of about 80 old items after the restart follows the ruled contract; no merge was found that reverted an earlier flood fix",
+            "what_was_good": "DL-555 item 1 (dev-ruled 2026-10-07): 'An item is delivered again until its recipient records it as received.' It was built in 266c70f6a/879920690 (2026-10-07) and is tested by serve_board_channel.rs:1037 `waiting_items_arrive_on_the_first_poll_and_only_unacknowledged_ones_come_again`, unchanged since 879920690. The archived-card delivery skip d9dfccfdb (2026-11-04, from handoff-flood-debate-2026-11-04) IS on main: board_channel.rs:543, 564 and 707 call policy.skips(card.archived, ...).",
+            "what_broke_it": "Not proven to be a regression. Orch's own card board-catchup-floods-old-unacked-items-2026-11-12 measured that every ack it wrote returned written:true, so those items had no Received receipt; catch-up re-sent them by contract. The 'fix before' the developer remembers is most likely (inference) one or more of: (a) the 2026-11-06 one-time cleanup that deleted notices and delivered receipts; (b) the 2026-11-04 handoff-plugin fix plus the archived skip; (c) the ruled but unlanded receipts-as-metadata migration in finding 1. None of these stops items that were never acked and sit on unarchived cards. A separate card, board-delivered-not-seen-after-reconnect-2026-11-05 (Ready, no fix commit found), reported the opposite symptom on 11-05: delivered-but-unreceived items were NOT re-sent after /mcp.",
+            "evidence": [
+              "docs/MVP_DECISIONS_LOG.md DL-555 (origin/main, ~line 18126)",
+              "git log -L on serve_board_channel.rs:1025-1045 -> only 879920690",
+              "git log -S'skip_states' -> d9dfccfdb, a23b41681 (2026-11-04), 9c33e887a (2026-11-09), all on main",
+              "Bounded scan of main's first-parent merges since 2026-10-20 touching board_channel.rs / head.rs / work_receipts.rs. Removed lines naming receipt/again/replay appear only in 46d9b42e2 (PR #29), 876d31cdd (PR #52) and 653f57339, and they read as refactors with matching additions. No revert of a delivery fix was seen, but this scan is not exhaustive",
+              "git log --all --since=2026-11-05 --grep reconnect|died|'not seen' -> no commits"
+            ],
+            "still_broken_on_main": "partly",
+            "confidence": "inferred",
+            "good_commit": "d9dfccfdb (archived skip, on main)",
+            "bad_commit_or_merge": "not proven: no reverting merge found"
+          },
+          {
+            "title": "Board read-speed commits that removed receipts from the poll digest (boardreads2) never reached main",
+            "what_was_good": "work/boardreads2: 3bb947a01 'card open reads only its own thread' and 67108fe6a 'app poll and answer read only changed cards; wal size cap' (2026-11-05), plus 9ea398f2d 'receipts out of the poll digest'. Orch ruled 'drop' (receipts leave the card-touch digest) on receipts-notices-out-of-graph-2026-11-05, comments 8-10.",
+            "what_broke_it": "Never merged. The branch was folded into phoneopen, rcptmeta and searchtime as a lane base instead of landing.",
+            "evidence": [
+              "git merge-base --is-ancestor work/boardreads2 origin/main -> false (10 ahead); git cherry origin/main work/boardreads2 -> all 6 commits '+'",
+              "Not proven: main may have rewritten the same speed-ups in a different form, since a '+' from git cherry only means no identical patch. The board-speed team should check this"
+            ],
+            "still_broken_on_main": "unknown",
+            "confidence": "not-proven",
+            "good_commit": "67108fe6a, 3bb947a01, 9ea398f2d (work/boardreads2)",
+            "bad_commit_or_merge": "none: never merged"
+          },
+          {
+            "title": "A board read-cost guard test was deleted on main 'for the receipts wave' and never restored",
+            "what_was_good": "crates/hylla-fe-api/tests/board_columns_cost.rs, added in dbce40224 (2026-11-06, F3): it proves the delivery-policy columns read no work row and map no edge.",
+            "what_broke_it": "13063b6ef (2026-11-09 17:59, 'hold board column cost test for the receipts wave') deleted the whole file on work/wave1. It reached main through PR #74 (db683567e, 2026-11-10). It was restored only on rcptmeta (d3c960414), which never landed. It was deleted, not turned off as a declared skip with a card, which is what the MVP order requires.",
+            "evidence": [
+              "git cat-file -e origin/main:crates/hylla-fe-api/tests/board_columns_cost.rs -> missing",
+              "git log --full-history shows dbce40224 adding it and 13063b6ef deleting it, with merges through work/wave1 and boardcolours",
+              "The production code is still on main: crates/hylla-fe-api/src/board_delivery.rs:15 `pub async fn board_columns`. So the guard is gone, but no code regression is proven"
+            ],
+            "still_broken_on_main": "yes",
+            "confidence": "measured",
+            "good_commit": "dbce40224",
+            "bad_commit_or_merge": "13063b6ef via db683567e (PR #74, work/wave1)"
+          }
+        ],
+        "gaps": [
+          "I did not run git fetch, so origin/* may lag the hosted remote; main = origin/main f6d6ecd88 (2026-11-11 21:31).",
+          "I did not prove what the long-running serve held in memory before the restart, nor whether the ~80 flooded items sat on archived cards (that needs a read of the live data; not done).",
+          "The scan for 'a later merge reverted an earlier receipt fix on main' was bounded: first-parent merges since 2026-10-20, three files, line keyword filter. A revert in another file (fe-api work_board.rs, app recipients.ts, hylla-cli serve) is not excluded.",
+          "I did not check whether a stable build ever shipped rcptmeta or chandupe code (stable may be built from a lane). That could explain the developer's memory that it was 'fixed before'.",
+          "The cause of the 55 s whole-board read on merged rcptmeta was never attributed (card rcptmeta-first-board-load-55s-2026-11-06); whether rcptmeta or main caused it is not proven.",
+          "I did not read all 542 comments on investigate-orch-board-server-jam-2026-10-25 or all 150 on board-delivery-skip-declared-states-2026-11-04; an earlier flood fix could be recorded there.",
+          "For boardreads2, a '+' from git cherry does not prove the speed-ups are absent from main; they may have been rewritten."
+        ],
+        "inventory_or_notes": "MVP order (DL-765, card order-mvp-edge-cases-never-block-2026-11-04), as every handoff must carry it: slow, unsafe or core-breaking findings block; a rare edge case gets a card and a declared skip; merge small.\n\nPattern in this area (measured): the fixes were not undone by a merge on main. They never landed, because each sat on a lane that kept merging main and other lanes. rcptmeta: 118 commits ahead, about 11 merges of main and of other lanes. chandupe: PR #34 open since 2026-11-06. Its reveal fix was copied into 14 lanes. The delivered-prefix fix exists in 3 lanes. Main also holds 153 wip/chore(wip) commits, including the delivery-area wip commits a4b57bb2b (catch-up) and b498f7ed9 (dispatch, which added queue_holes.rs). That code reads receipt graph nodes, and it is what broke rcptmeta's clean merge on 2026-11-06.\n\nRuling trail: DL-439 item 5 (2026-10-02) put the receipt on the item. The 10-07 build (266c70f6a/879920690, merge 03112620d) made receipts separate nodes instead. Orch's 2026-11-05 card says no DL ruled they be nodes. The developer ruled 'metadata, never nodes' on 2026-11-06. Main still writes nodes (hylla-work/src/lib.rs:7501-7609).\n\nKey files on main: crates/hylla-mcp/src/board_channel.rs (:38 SENT_AGAIN, :652-738 unreceived_items, :1390-1425 run loop), crates/hylla-work/src/lib.rs:7508-7609, crates/hylla-storage-sqlite/src/work_receipts.rs, crates/hylla-work/src/queue_holes.rs:350.\n\nBoard cards: receipts-notices-out-of-graph-2026-11-05, wave-w5-rcptmeta-2026-11-10, w5-preserved-receipts-2026-11-10, handoff-b-oai2-...-53-w5, lane-chandupe-2026-11-05, channel-revealed-card-twice-2026-10-29, channel-delivered-receipt-gap-2026-10-30, board-delivered-not-seen-after-reconnect-2026-11-05, board-delivery-skip-declared-states-2026-11-04, handoff-flood-debate-2026-11-04, board-catchup-floods-old-unacked-items-2026-11-12."
+      },
+      "refute": {
+        "verdicts": [
+          {
+            "title": "Receipts as a field on the item (ruled twice) never reached main; the long-lived lane work/rcptmeta, merged again and again with main and other lanes, kept it from landing",
+            "verdict": "weakened",
+            "reason": "The measured core holds. work/rcptmeta is not an ancestor of origin/main f6d6ecd88 and sits 118 commits ahead. work_metadata.rs is absent on main. Main still writes receipt nodes: lib.rs:7501 says 'A receipt is its own node', and lines 7536-7566 add a WorkNodeKind::Receipt node with a ReceiptOf edge. So main is still not built as the developer ruled on 2026-11-06. Three parts are weaker than claimed. (1) 'Ruled twice' overstates DL-439 item 5. The log at line 15823 says 'saves that receipt on the card ... every item carries its own small record ... and its receipt'. A receipt node attached to the item could also meet that wording, so only the 2026-11-06 ruling clearly says metadata, never nodes. (2) 'Ready' overstates the lane. The owner's own card w5-preserved-receipts-2026-11-10 says 'implemented ... not accepted end to end' and lists proof still owed: migration, conservation and cost. It also says the migration deletes old receipt history. So W5 was held as unproven work, not lost to a merge. (3) This is a non-landing, not a regression on main. That the repeated merges are what kept it out is inference. The 55 s read after the main merge was never traced to a cause.",
+            "extra_evidence": [
+              "git rev-list --count origin/main..work/rcptmeta = 118; git merge-base --is-ancestor work/rcptmeta origin/main -> 1",
+              "git cat-file -e origin/main:crates/hylla-storage-sqlite/src/work_metadata.rs -> missing",
+              "origin/main docs/MVP_DECISIONS_LOG.md:15823-15825 DL-439 item 5 wording: 'saves that receipt on the card'",
+              "board card w5-preserved-receipts-2026-11-10 (b-oai2, Backlog): 'not accepted end to end', 'The migration deletes old receipt history'",
+              "The lane's own base 29cbe6d4d ('Merge branch work/phoneopen into work/boardreads2') is not on main either (merge-base --is-ancestor -> 1). So rcptmeta was stacked from the start on two other unlanded lanes, boardreads2 and phoneopen.",
+              "The receipt payload field on main (lib.rs:2680, from 266c70f6a 2026-10-07 wip) only checks the Receipt node's own payload. It is not a field on the item."
+            ]
+          },
+          {
+            "title": "The fix that stops a revealed card being delivered twice (chandupe) sits in open PR #34 and on 14 lanes, but not on main",
+            "verdict": "confirmed",
+            "reason": "gh pr view 34 shows state OPEN, mergedAt null and head 8c769d91d. git cherry origin/main work/chandupe marks all 3 commits '+'. git grep finds neither 'whole-card reveal suppresses' nor 'Reveal provenance suppresses' on origin/main. The text is present on origin/work/chandupe in head.rs. This is a fix that never landed, not a merge regression. One more detail: the local work/chandupe (bcd836b54) has taken main merges up to 2026-11-08 that the PR head does not have, so the PR is stale against its own lane.",
+            "extra_evidence": [
+              "refs/heads/work/chandupe bcd836b54 vs refs/remotes/origin/work/chandupe 8c769d91d; bcd836b54 = 'Merge remote-tracking branch origin/main into work/chandupe' 2026-11-08"
+            ]
+          },
+          {
+            "title": "Items already sent get no Delivered receipt when the channel closes part-way through a batch; the fix lives only on lanes",
+            "verdict": "confirmed",
+            "reason": "On main, board_channel.rs:1413-1423 returns Ok(()) on TransportClosed at :1415, before delivered_batch(&handed) at :1423. So the items sent earlier in the same batch get no Delivered receipt. SendAndReceipt and finish_delivery do not exist on main. This was never landed; it was not reverted. Its impact is small, and this is inference: only a Delivered receipt is missing, never a Received one. Re-delivery is keyed to the missing Received receipt (DL-555), so this gap mainly changes the 'sent again' label. It does not explain today's flood of about 80 items.",
+            "extra_evidence": [
+              "git grep -E 'SendAndReceipt|fn finish_delivery' origin/main -- crates -> no match"
+            ]
+          },
+          {
+            "title": "Today's flood of about 80 old items after the restart follows the ruled contract; no merge was found that reverted an earlier flood fix",
+            "verdict": "confirmed",
+            "reason": "Card board-catchup-floods-old-unacked-items-2026-11-12 (orch, Backlog) measured that every ack returned written:true, so these items never had a Received receipt. The catch-up code came in as one wip commit on main, a4b57bb2b (2026-10-31): rescan_ms 30000, recovery_page_items 256 in seed/board_catchup.json. Its only later change is 0568c69cb (a test repair). git log -G for catch-up and rescan in board_channel.rs shows only a4b57bb2b, so no later commit removed an age or seen-point bound. unreceived_items on main (board_channel.rs:673-738) has no age cutoff. It skips only archived cards and declared states, and it ages an item from when it was added. A commit-message search for catch-up, redeliver, flood and 'sent again' finds no earlier flood fix that a later merge removed. The search is bounded: commit messages and two files.",
+            "extra_evidence": [
+              "git log --format='%h %ad %s' origin/main -- crates/hylla-settings/src/board_catchup.rs crates/hylla-mcp/src/tools/board_catchup.rs -> a4b57bb2b (wip, 2026-10-31), 0568c69cb only",
+              "origin/main board_channel.rs:707 delivery.skips(due.card.archived, ...) is the archived skip from d9dfccfdb"
+            ]
+          },
+          {
+            "title": "Board read-speed commits that removed receipts from the poll digest (boardreads2) never reached main",
+            "verdict": "weakened",
+            "reason": "The 'never merged' part is stronger than stated. The functions these commits add, cards_thread_head_at, cards_touched_at, node_versions_at and runs_head_at, do not exist anywhere on origin/main (git grep rc=1). Their cost tests are absent from main too: board_read_cost.rs, board_search_offer_cost.rs, sight_at.rs and finish_decided_cost.rs. That makes 'main rewrote them under the same names' unlikely. A rewrite under other names is still not excluded, and it is not proven that main's board read is slow because of this. The whole-board read path on main was not checked, and nothing was measured. So 'still broken on main' stays unknown.",
+            "extra_evidence": [
+              "git grep -E 'fn (cards_thread_head_at|cards_touched_at|node_versions_at|runs_head_at)' origin/main -> no match",
+              "board_read_cost.rs appears only on lane commits: 3bb947a01, then lane merges into rcptmeta, slowingest, embedwrite and others; never on main"
+            ]
+          },
+          {
+            "title": "A board read-cost guard test was deleted on main 'for the receipts wave' and never restored",
+            "verdict": "weakened",
+            "reason": "The test was never on main, so main did not delete it. git log --full-history shows dbce40224 (F3, 2026-11-06) on work/f3cols. It then went through merges into helperfe and wave1, and 13063b6ef deleted it on work/wave1 before wave1 reached main through PR #74. None of main's first-parent commits since 2026-11-06 has the file in its tree (checked each one). F3's production code, board_delivery.rs:15 board_columns, did land on main without its guard, and the cost test was removed inside a lane with no card or declared skip. That is a process gap, not a code regression. Why it was held is not stated: the commit body is empty. The test's dependencies, big_board.rs with SPREAD_COLUMNS and settled_board plus reader_payload_row_count, all exist on main, so a compile break is not the obvious reason. That point is not proven.",
+            "extra_evidence": [
+              "for c in first-parent origin/main since 2026-11-06: git cat-file -e c:crates/hylla-fe-api/tests/board_columns_cost.rs -> none",
+              "git show -s 13063b6ef -> subject only, no body"
+            ]
+          }
+        ],
+        "missed": [
+          "Stacked lanes from the start (measured): rcptmeta's base 29cbe6d4d is a merge of work/phoneopen into work/boardreads2, and neither of those lanes is on main. The receipts-as-metadata work was built on two unlanded lanes, so it could not land as a small PR without first bringing them in. Their history then spread into rcptmeta, slowingest, embedwrite, cardkinds and other lanes through lane-into-lane merges (git log --all --full-history -- crates/hylla-fe-api/tests/board_read_cost.rs lists about 40 such merges).",
+          "Another board-speed fix that never reached main (measured): 3d04298a2 'perf(board): open a card without reading its whole column' (2026-11-08, work/searchtime-w1) is not an ancestor of origin/main.",
+          "The delivery and receipt core on main came in as wip commits, never reviewed as small pieces (measured): receipt nodes in 266c70f6a 'feat(board): recipients, receipts and delivery of addressed items (wip)' (2026-10-07), and catch-up in a4b57bb2b 'wip(board): anchor one host worker and catch-up work' (2026-10-31), which introduced the 30 s rescan and the 256-item pages that produced today's flood. The design that floods (re-send everything never Received, with no age or seen-point bound) arrived through a wip merge. It was not regressed later.",
+          "The opposite symptom is still open (from the board, no fix found): card board-delivered-not-seen-after-reconnect-2026-11-05 reports that delivered-but-unreceived items were NOT re-sent after /mcp. With today's flood, this means delivery after a reconnect behaves differently from one restart to the next. Whether this is one bug or two is not proven."
+        ]
+      }
+    },
+    {
+      "area": "git-merge-overwrites",
+      "found": {
+        "findings": [
+          {
+            "title": "PR #74 (work/wave1) put about 2,200 lines of stale Python tooling back on main two days after the nopython ruling removed it; PR #77 took it out again",
+            "what_was_good": "PR #63 work/nopython (merge 060213743, 2026-11-08 16:22) left main with zero files under .claude/tools. `git ls-tree` at 060213743 lists 0 files.",
+            "what_broke_it": "PR #74 work/wave1 (merge db683567e, 2026-11-10 00:11) was one batch of 245 commits, 142 of them merges. It added 6 Python files under .claude/tools: helper_probe_test.py, native_open_proxy.py, native_open_proxy_drive.py, native_open_proxy_drive_test.py, native_open_proxy_test.py and window_probe_drive.py (+2,196 lines in total). They were lane-only WIP from 2026-10-29 to 11-01 (61dff8607 'wip(terminal): ... native open proxy', 64d5f090c, a1fd01cd0, 345c36fe9), carried in the wave branch. In the same landing it also added .claude/hooks/pipe_head_tail_guard.py (+156) and changed subagent_gate.py (+80).",
+            "evidence": [
+              "MEASURED: .claude/tools file count on main: 0 at 060213743 (PR #63); 0 at db683567e^1 (PR #73); 6 at db683567e (PR #74); 6 at 41739a740 (PR #75); 0 at 472c3b40a (PR #77 work/nopy2, 2026-11-10 10:28); 0 at origin/main f6d6ecd88.",
+              "MEASURED: `git log --first-parent origin/main -- .claude/tools/helper_probe_test.py` (and the other two files checked) shows only 2 commits, #74 adding and #77 removing. So these files had never been on main before; the wave branch brought old WIP in after the ruling.",
+              "MEASURED: `git diff --stat db683567e^1 db683567e -- .claude` shows the 6 tool files added, plus pipe_head_tail_guard.py and its test (+297).",
+              "MEASURED: commits that added the files: `git log db683567e^1..db683567e^2 --diff-filter=A -- .claude/tools` gives 61dff8607 (10-29), 64d5f090c (10-31), a1fd01cd0 (10-31), 345c36fe9 (11-01).",
+              "BOARD: card nopy2-remove-python-tooling-2026-11-10 ('Remove all Python tooling from Hylla', column blocked) is the repair lane. Its thread has many hits for merge and regression. I did not read the thread in full."
+            ],
+            "still_broken_on_main": "no",
+            "confidence": "measured",
+            "bad_commit_or_merge": "db683567e (PR #74, work/wave1, 2026-11-10)",
+            "good_commit": "060213743 (PR #63, work/nopython, 2026-11-08)"
+          },
+          {
+            "title": "PR #52 (work/srcauth): the lane's merge of main resolved conflicts by dropping main's same-day privacy stopgap. Main now has a sight-checked replacement, so this looks superseded, not lost",
+            "what_was_good": "af4de0bca (2026-11-05 19:39) 'fix(board): agents read a question's current card words, never old'. It added Head::card_question_words_now in crates/hylla-work/src/head.rs (about lines 318-375 in b12684fa2) and used it in crates/hylla-mcp/src/board_channel.rs (about lines 850-877) and crates/hylla-mcp/src/tools/card.rs (about lines 4168-4171 and 4624-4626). It added the tests automatic_question_events_use_current_words_even_once_answered and card_get_shows_agents_current_automatic_question_words, citing card srcauth-merge-question-words-leak-2026-11-05.",
+            "what_broke_it": "5ce2a0b0c (2026-11-06 03:01) 'Merge remote-tracking branch origin/main into work/srcauth' had conflicts in board_channel.rs, card.rs and head.rs. Its resolution removed card_question_words_now and both tests. PR #52 (876d31cdd, 2026-11-07) landed it on main. My sweep counts 19 + 21 + 18 non-trivial lines that were on main before #52 and gone after it; none came back.",
+            "evidence": [
+              "MEASURED: in each file, `git log b12684fa2` shows af4de0bca as main's change since the merge base 27f08b515.",
+              "MEASURED: `git grep card_question_words_now origin/main` finds 0 hits.",
+              "MEASURED: main today has Head::card_question_words (crates/hylla-work/src/head.rs:390-424). It reads the historical (answer-time) version only after sight.sees_place, and returns current words to an agent when private_era_text_at (head.rs:448) is true. There is a test private_ask_and_answer_hide_replaced_words_on_card_entry_and_channel at crates/hylla-mcp/src/tools/card.rs:16809.",
+              "MEASURED: a stale comment is left on main at crates/hylla-mcp/src/board_channel.rs:3073-3074: 'Agents read current words until the sight check on answer-time words lands, so this also waits on card srcauth-merge-question-words-leak-2026-11-05'. The sight check has in fact landed.",
+              "INFERENCE: the lane replaced the stopgap with the fuller sight-checked design it was built for, so this is not a regression. I did not prove that the replacement test covers every case the two removed tests covered.",
+              "BOARD: card handoff-b-oai1-3e4fa92c-...-55-srcauth, 'HANDOFF child: srcauth privacy proofs and remaining seven regressions' (archived), names seven srcauth regressions. I did not read them."
+            ],
+            "still_broken_on_main": "unknown",
+            "confidence": "inferred",
+            "bad_commit_or_merge": "5ce2a0b0c (lane merge), landed by 876d31cdd (PR #52, work/srcauth, 2026-11-07)",
+            "good_commit": "af4de0bca (2026-11-05)"
+          },
+          {
+            "title": "Landings were giant batches of interleaved lane-into-lane merges, not small PRs. This is the conditions for regressions, not a proven loss",
+            "what_was_good": "The ruled 'MERGE SMALL' order: land one ready piece per PR.",
+            "what_broke_it": "Several PRs each carried hundreds of commits from many lanes merged into each other: #29 land/ab3454a4d2d9 (46d9b42e2, 11-04): 483 commits, 161 merges, +86,492/-3,824. #14 land/555fde48c860 (b98ffd656, 10-22): 341 commits, 129 merges, +72,197/-8,294. #74 work/wave1 (db683567e, 11-10): 245 commits, 142 merges, +40,291/-1,665. #22 land/cc454e59e266 (9bd5dce12, 10-28): 121 commits, 41 merges. #15 (e5467168e, 10-24): 98 commits, 44 merges. 653f57339 (11-05) is a direct merge on main, 'board queue and dispatch (dispatch2) with main's 24 commits': 37 commits.",
+            "evidence": [
+              "MEASURED: per first-parent landing, `git rev-list --count P1..P2` and `--merges --count`, plus `git diff --shortstat P1 M`.",
+              "MEASURED: lane histories hold chains like 'Merge branch work/embedwrite into work/rcptmeta', 'Merge branch work/wave1 into work/rcptmeta', 'Merge branch work/pr49 into work/embedwrite' and 'Merge branch work/helperfe into work/wave1' (`git log --merges origin/main..work/rcptmeta`).",
+              "MEASURED: 40 of 706 non-merge commits reachable from main since 2026-10-20 are titled wip(...), for example 723973fe8 'wip(app): quit flush and phone recovery store, saved before landing' and ebc9e9d82 'wip(work): anchor queue owed checks and sight rules' (-11,755 lines).",
+              "INFERENCE: with this structure, conflict resolutions happen inside lanes (like 5ce2a0b0c) and are never reviewed as main changes. That fits the developer's view, but it does not prove any single behaviour regression."
+            ],
+            "still_broken_on_main": "unknown",
+            "confidence": "measured"
+          },
+          {
+            "title": "The 'twicebase would remove ~3,345 lines of board_channel.rs' claim compares the wrong things: the lane's own change deletes nothing",
+            "what_was_good": "Main's current crates/hylla-mcp/src/board_channel.rs.",
+            "what_broke_it": "Nothing on main. origin/work/twicebase (97b70b208, 2026-10-30) is 1 commit, 'wip(board): question words measurement probes', on merge base c28bcccda (2026-10-25). A two-dot diff `git diff origin/main origin/work/twicebase` shows +211/-3,651 in board_channel.rs. That counts main's two weeks of newer code missing from the old branch tip. The branch's own change (three-dot, merge-base to tip) is +4/-0 in board_channel.rs and +164/-0 in total. A proper 3-way merge would not delete main's code. Only a bad conflict resolution, or copying files from the lane, would.",
+            "evidence": [
+              "MEASURED: `git diff --numstat origin/main...origin/work/twicebase` gives question_words_measure.rs +95 (fe-api), +62 (mcp), board_channel.rs +4/-0, work_board_scale.rs +3/-0.",
+              "MEASURED: `git diff --numstat origin/main origin/work/twicebase -- crates/hylla-mcp/src/board_channel.rs` gives 211 added and 3,651 deleted (the two-dot artifact).",
+              "INFERENCE: any tool or report that sizes a lane with a two-dot diff against main greatly overstates the lane, and also wrongly marks old lanes as dangerous. The real danger is the manual conflict resolution."
+            ],
+            "still_broken_on_main": "no",
+            "confidence": "measured",
+            "bad_commit_or_merge": "none (origin/work/twicebase 97b70b208, unmerged)"
+          },
+          {
+            "title": "Open lanes: no unmerged work/* branch's own change deletes large amounts of main code. Many are stacked mega-lanes that hold big unlanded work (for example the receipt-metadata design)",
+            "what_was_good": "n/a",
+            "what_broke_it": "Not a break. A risk inventory for the 'kill all WIP and lanes' decision. 61 work/* branches are ahead of origin/main. The largest own deletions in any one file are about -1,000 to -1,300 lines. Examples: work/cardpatch2, work/embedwrite and work/ingest-s0 rewrite crates/hylla-work/tests/head.rs (-1,004/+1,833); work/ingestwarm rewrites crates/hylla-ingest/src/pipeline.rs (-1,298/+1,252). About 13 lanes (apiroute, atpickskip, cardkinds, commentcap, composescroll, editauth, gatemap, mentions, opencardseen, phoneopen, plainwords, rawcard, and slowingest on a newer base) carry the same 140-283 commits on base aba43570e ('Merge branch work/wave1 into work/boardcolours', 11-09). Each repeats the same deletions: BoardFinder.tsx -163, board_channel.rs -160/+700, embed.rs -125. The embed.rs deletion is a deliberate redesign (search no longer saves vectors; a background worker does).",
+            "evidence": [
+              "MEASURED: for each refs/heads/work/* branch, ahead/behind counts and `git diff --numstat $(merge-base) branch` (the lane's own change). Full list in /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla-main/41ac9a8e-7cfb-453c-a01c-64446f33d611/scratchpad/lanes.txt.",
+              "MEASURED: work/rcptmeta (tip 6b4034926, 2026-11-10) is 118 commits ahead. It adds crates/hylla-storage-sqlite/src/work_metadata.rs (+1,608), work_board_header_graph.rs (+1,864) and work_board_headers.rs (+1,190), and its history holds c7f9a1cdc 'fix(w5): router arm, clippy and fmt for the receipt-metadata merge'. No receipt-metadata commit is reachable from origin/main (`merge-base --is-ancestor` says no).",
+              "MEASURED: on origin/main, read receipts are still their own nodes: WorkNodeKind::Receipt with edge ReceiptOf (crates/hylla-work/src/lib.rs:2680-2697, 7536-7566; head.rs:913, 1617). This design has stood since 266c70f6a (2026-10-07).",
+              "INFERENCE: so 'receipts became nodes instead of a field' is not a merge that undid the field design on main; I found no sign the field design ever reached main. It exists only in unmerged lanes (rcptmeta and those merged into it). Not proven: whether a stable build was ever installed from such a lane.",
+              "BOARD: card rcptmeta-first-board-load-55s-2026-11-06 ('Receipt cutover: attribute the 55-second first whole-board read', running) has comments about mergewip branches."
+            ],
+            "still_broken_on_main": "unknown",
+            "confidence": "measured"
+          },
+          {
+            "title": "Sweep result: across all 759 merge commits reachable from main since 2026-10-15, no merge silently deleted large blocks of newer main code. The few real losses are small",
+            "what_was_good": "n/a",
+            "what_broke_it": "n/a. A negative result inside my bounds. At the 66 first-parent landings, the three-way check (lines main added since the merge base, missing from the merge) found 0 losses except 1 line in PR #86. Inside lanes (lane merges of main and lane-into-lane merges), 35 candidates remained after a cross-file move check. Of these, only 4 merges had lines that were on main before their landing PR and gone after it: 5ce2a0b0c/#52 (finding 2), 2828d0484/#79 (the deliberate removal of the declared-skip comments for card-title-drag-select, with c40d48aff 'Revert test(real-app): declared skip for card title drag select'), bad5a5b8e/#42 (an 8-line refactor of due_items in board_channel.rs; due_items still exists at board_channel.rs:439) and ecd03fe8b/#29 (7 lines of e2e-open-root.ts sweep comments and filtering). Large-looking losses all had a benign explanation: moved to another file (queue_holes.rs pin_tests moved to queue_holes/pin_tests.rs in dcddd854c), deliberate tool removal (.claude/tools, nopython), or a lane dropping its own WIP (cf3154589 'merge: main into viteload; supervisor kept, icon half dropped' dropped lane-only per-icon imports that were never on main).",
+            "evidence": [
+              "MEASURED: scripts and outputs in /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla-main/41ac9a8e-7cfb-453c-a01c-64446f33d611/scratchpad/ (sweep.py, fp_sum.txt, all_out.jsonl, refined.jsonl, refined2.jsonl, verified.jsonl).",
+              "METHOD: a line counts as lost when it is in side S, not in the merge base B (S added it), and not in merge M. It must also be absent from M's whole tree (git grep -F), so moved code does not count. Then I check whether the line was in the tree of the main commit just before the landing PR, and gone right after.",
+              "INFERENCE: the developer's named regressions (board speed, iOS keeping threads locally, LAN/Tailscale speed, old messages delivered again) are not explained by text deleted in a merge. If merges caused them, the cause is more likely behaviour (a conflict resolution that keeps both sides' lines but changes logic, a default flipped, an endpoint repointed), a stable build installed from a lane, or the redesign never landing. My line-based method cannot see these."
+            ],
+            "still_broken_on_main": "no",
+            "confidence": "measured"
+          }
+        ],
+        "gaps": [
+          "The line-based method finds only removed or re-added text lines of 6 or more characters (25 or more after refinement). It cannot see behaviour changes made by edits that keep the same lines, logic reordered, flipped defaults or config values, renamed endpoints, or a merge that keeps both sides' code but wires the wrong one.",
+          "The resurrection sweep (lines a PR re-adds that main had deleted earlier) ran from PR #91 back to at least PR #52 (2026-11-07). I stopped it on a very large landing. So for PRs #57, #56, #55, #54, #44, #42, #45, 653f57339, #29, #24, #22, #16, #15 and #14, resurrection is not proven either way.",
+          "I did not read the board threads of nopy2-remove-python-tooling-2026-11-10, the srcauth 'seven regressions' handoff child, rd-ios-fast-then-reverted-2026-11-10 (11 comments) or rcptmeta-first-board-load-55s-2026-11-06. Other teams should cross-check their claims against these git findings.",
+          "I did not investigate the developer's specific symptoms (board speed, iOS keeping threads locally, LAN/Tailscale speed, old channel messages delivered again) beyond checking receipt storage on main. My area was the systematic git sweep.",
+          "I did not check which commit each stable or TestFlight install was built from. A regression the developer saw may come from installing from a lane rather than from main; not proven.",
+          "The lane inventory covers only refs/heads/work/* and land/* in the main checkout. It excludes refs/heads/wip/* (wip/ios-46d9, wip/ios-b126, wip/searchtime-f3-leftover), refs/backup/wip/*, and the origin/work/*-mergewip and -wipsave remotes (boardsearch2-mergewip, composescroll-mergewip, embedwrite-wipsave, rcptmeta-mergewip, searchtime-w1wip, webkitfirst-mergewip, gateghapi-wip).",
+          "No git fetch was allowed, so origin/main is the local ref f6d6ecd88 (2026-11-11 21:31). The commits before 2026-10-15 that 'git log --since' happened to include were not examined.",
+          "Lines that appear more than once are matched by count, so a hunk that moved within a file, or became duplicated, can hide a real loss.",
+          "I did not use `git merge-tree --write-tree` to simulate merges of open lanes, because it writes objects to the repository. Open-lane risk is judged from each lane's own change, not from a simulated merge result."
+        ],
+        "inventory_or_notes": "MVP standing order (order-mvp-edge-cases-never-block-2026-11-04, DL-765) noted: slow, unsafe or core-breaking findings block; a rare edge case becomes a card. This was a read-only pass. It made no edits, no board writes and no git mutation. Scratch files are under /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla-main/41ac9a8e-7cfb-453c-a01c-64446f33d611/scratchpad/ (sweep.py, refine.py, verify.py, resurrect.py, lanes.py and their outputs). Main conclusions: (1) One clear measured case of a lane landing re-adding removed code: PR #74 work/wave1 brought back Python tooling after PR #63 nopython; PR #77 fixed it. (2) Lane merges of main resolved conflicts against main code at least once (5ce2a0b0c in srcauth), but main later holds a replacement. A stale comment remains at crates/hylla-mcp/src/board_channel.rs:3073-3074. (3) PR batch sizes of 98-483 commits with 41-161 merges each are measured. (4) Two-dot lane diffs (twicebase -3,651) overstate risk; three-dot shows the lane adds only. (5) Receipt-as-field exists only in unmerged lanes (work/rcptmeta and those merged into it); main still has receipt nodes."
+      },
+      "refute": {
+        "verdicts": [
+          {
+            "title": "PR #74 (work/wave1) put about 2,200 lines of stale Python tooling back on main two days after the nopython ruling removed it; PR #77 took it out again",
+            "verdict": "confirmed",
+            "reason": "I re-measured this. The .claude/tools file count is 0 at 060213743 (PR #63, Nov 8), 0 at db683567e^1, 6 at db683567e (PR #74, Nov 10 00:11), 0 at 472c3b40a (PR #77, Nov 10 10:28), and 0 at origin/main. The 6 files come from lane commits 61dff8607 (Oct 29), 64d5f090c, a1fd01cd0 and 345c36fe9 (Nov 1). One correction: this is not a merge overwriting newer main code. The files were new to main, so a clean 3-way merge adds them anyway. It is lane WIP that the ruling never reached. Second correction: pipe_head_tail_guard.py is not stale. It is a deliberate hook from f8f63d2d4 (Nov 5), it is still on main, and it is live (it refused one of my commands during this pass). It should not be listed next to the stale tools.",
+            "extra_evidence": [
+              "git ls-tree at 060213743^1 lists about 68 tool files, so #63 really removed them, and #74 brought back 6 lane-only ones",
+              "#77 (work/nopy2) history: cbdfd3bad 'chore(ci): remove github actions and python pdf tools' plus merges 91bafaa8b (db683567e) and 7de78fcb2 (41739a740) into nopy2",
+              "origin/main still has .claude/hooks/pipe_head_tail_guard.py; git log on it shows only f8f63d2d4 2026-11-05"
+            ]
+          },
+          {
+            "title": "PR #52 (work/srcauth): the lane's merge of main resolved conflicts by dropping main's same-day privacy stopgap. Main now has a sight-checked replacement, so this looks superseded, not lost",
+            "verdict": "confirmed",
+            "reason": "Confirmed as superseded, not a regression. af4de0bca was an ancestor of main before #52. card_question_words_now and both of its tests have 0 hits on origin/main. Main's head.rs:390-424 card_question_words gives an agent answer-time words only after two checks: sight.sees_place, and the private-era check at head.rs:417 (DL-574 item 3). In every other case it returns the current words. That is the intended design, not the old stopgap. Not proven: that the remaining tests cover every case the two removed tests covered. The stale comment at board_channel.rs:3073-3074 is real. The earlier board report (rd-stale-merge-regressions-2026-11-10) reached the same verdict, 'do not restore'.",
+            "extra_evidence": [
+              "board_channel.rs:3073-3074 on origin/main still says the test waits on srcauth-merge-question-words-leak-2026-11-05, above an #[ignore] that names card cardtwice-channel-missing-answer-pin-2026-11-04",
+              "Comment 4d25dcac on card rd-stale-merge-regressions-2026-11-10: 'replaced on purpose by a sight-checked version. Do not restore... whether agents still see the right words is not proven'"
+            ]
+          },
+          {
+            "title": "Landings were giant batches of interleaved lane-into-lane merges, not small PRs. This is the conditions for regressions, not a proven loss",
+            "verdict": "confirmed",
+            "reason": "I reproduced the numbers exactly. #29 46d9b42e2: 483 commits, 161 merges, +86,492/-3,824. #14 b98ffd656: 341 commits, 129 merges, +72,197/-8,294. #74 db683567e: 245 commits, 142 merges, +40,291/-1,665. The investigator labels it correctly: these are conditions for regressions, not a proven loss. The earlier board report says the same ('lanes merging other lanes... never reviewed when they land').",
+            "extra_evidence": [
+              "skill-lanes-merge-main-only-draft and skill-lanes-waves-draft are the proposed rule cards from the earlier report (comment 170f0e29 on rd-stale-merge-regressions-2026-11-10)"
+            ]
+          },
+          {
+            "title": "The 'twicebase would remove ~3,345 lines of board_channel.rs' claim compares the wrong things: the lane's own change deletes nothing",
+            "verdict": "confirmed",
+            "reason": "Confirmed. origin/work/twicebase is 97b70b208, 1 commit. Three-dot diff: board_channel.rs +4/-0; total +164/-0. Two-dot diff: board_channel.rs +211/-3,651. The ~3,345 figure came from p-an1 (comment cb69cc7d on rd-stale-merge-regressions-2026-11-10) and was used to mark the lane 'delete'. Measured with a two-dot diff, it overstates the lane.",
+            "extra_evidence": [
+              "p-an1 comment cb69cc7d: 'twicebase: merging it would remove about 3,345 lines of main's board_channel.rs... marked delete'"
+            ]
+          },
+          {
+            "title": "Open lanes: no unmerged work/* branch's own change deletes large amounts of main code. Many are stacked mega-lanes that hold big unlanded work (for example the receipt-metadata design)",
+            "verdict": "weakened",
+            "reason": "The receipt facts hold: rcptmeta is 118 ahead, c7f9a1cdc is not on main, and main has 15 Receipt/ReceiptOf hits in hylla-work lib.rs. But the 'no harmful own change' framing misses a real behaviour loss in an open lane. work/composescroll's own change, counted from merge base aba43570e, removes the sideways-phone send warning state (useState warning, MutationObserver on data-phone-send-warning, the warning render branch) from Composer.tsx. That warning came from 88d961bd8 (Nov 2, on main). Main has 4 data-phone-send-warning refs in Composer.tsx and composescroll has 2. Also, origin/main and composescroll have 2 merge bases (criss-cross). So the three-dot numbers for these stacked lanes depend on which base git picks; they are not exact.",
+            "extra_evidence": [
+              "568a2b013 'Merge remote-tracking branch origin/main into work/composescroll' (Nov 9) is the merge the earlier report named for dropping 88d961bd8. It is contained in work/composescroll and work/slowingest. slowingest's tip has all 4 refs again; composescroll's has only 2.",
+              "git merge-base --all origin/main work/composescroll returns 2 commits"
+            ]
+          },
+          {
+            "title": "Sweep result: across all 759 merge commits reachable from main since 2026-10-15, no merge silently deleted large blocks of newer main code. The few real losses are small",
+            "verdict": "weakened",
+            "reason": "The result agrees with the earlier refuted board report (292 merges since Oct 25, 0 overwrites on main). But the investigator's own gaps limit it a lot. The resurrection sweep stopped at #52, leaving #14 through #57 unchecked. The method is line-based and cannot see behaviour changes. It also missed small known losses: 60d59242c (Oct 29, 'merge main into gateflakes', on main) dropped a KanbanCardDetail.tsx comment. 'No large deletion' holds as measured. 'Few real losses' is bounded, not complete.",
+            "extra_evidence": [
+              "Comment 4d25dcac on rd-stale-merge-regressions-2026-11-10 lists 60d59242c dropping a KanbanCardDetail.tsx comment; git merge-base --is-ancestor confirms 60d59242c is on main"
+            ]
+          }
+        ],
+        "missed": [
+          "Open-lane behaviour loss: work/composescroll (tip still off main) has 568a2b013 (Nov 9, a merge of main into the lane). Its own change removes the sideways-phone send warning from app/src/features/kanban/Composer.tsx. That warning came from fix 88d961bd8 (Nov 2, on main). data-phone-send-warning refs: main 4, composescroll 2. Landing composescroll as is would regress main. slowingest has it back.",
+          "Fix never landed while its card says Done: edf2326eb (Nov 4, 'fix(cli): a card edit reports its embedding outcome and warns on failure') is not an ancestor of origin/main. The earlier report on rd-stale-merge-regressions-2026-11-10 says its card is marked Done.",
+          "Fixes stranded on lanes, not overwritten. The earlier refuted report (comment 4d25dcac) found that the narrow-read board and phone speed work never reached main: phoneopen PR 31, boardreads2, searchtime and rcptmeta. On main every phone poll still reads the whole board, and main's phone_link_full_app.json and client.ts have no board_headers or card_detail calls. This fits the developer's board-speed and iOS-speed symptoms better than a merge overwrite. Cause not proven.",
+          "Unlanded in-progress merge snapshots exist as remote refs. None is an ancestor of main: origin/work/{boardsearch2,composescroll,webkitfirst,rcptmeta}-mergewip, embedwrite-wipsave, gateghapi-wip and searchtime-w1wip, all dated Nov 6, with commit messages such as 'in-progress main merge, worktree bytes as found'. A lane resumed from one of these would carry a half-resolved merge.",
+          "The earlier report already covered this question. It is on card rd-stale-merge-regressions-2026-11-10 (Done), with follow-up card q-stale-merge-decisions-2026-11-10 and rule draft skill-lanes-merge-main-only-draft. The new evidence file should cite it and reconcile with it, not repeat it.",
+          "Mid-merge lanes flagged by p-an1: threeaxes and perfmeasure have unmerged big_board.rs and reads.rs. The risk is losing main's bulk path from 42931af94 if a conflict is resolved toward the lane. This was not checked in this pass."
+        ]
+      }
+    },
+    {
+      "area": "board-vs-code-and-wip",
+      "found": {
+        "findings": [
+          {
+            "title": "Main itself: no merge since Oct 25 left main broken by putting old lane code over newer code (line-level check). Only 3 small leftovers.",
+            "what_was_good": "Main's own commits after each lane's merge base.",
+            "what_broke_it": "Nothing on main at line level. I wrote a read-only blame script and ran it over all 503 merges in origin/main's history since 2026-10-25. For each merge it finds lines that one parent added (commits the other parent does not have) and that the merge then deleted. It found the known bad case 568a2b013 correctly, so the check works. Every hit on main's history is one of four things: a deliberate removal (nopy2 91bafaa8b deleted the python tools, the viteload merge cf3154589 says 'icon half dropped'), a file split (dcddd854c moved queue_holes code to queue_holes/pin_tests.rs), a lane losing its own WIP when it merged main, or the 3 leftovers below.",
+            "evidence": [
+              "Scan output: /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla-main/41ac9a8e-7cfb-453c-a01c-64446f33d611/scratchpad/inv4_main_dropped.out; script: .../scratchpad/dropped.py",
+              "The first-parent PR merges #42..#91 (d18c1a460..f6d6ecd88) drop 0 main-only lines. Each lane had merged main first, so the danger sits in the lanes' own 'merge origin/main into work/x' commits. Those were scanned too.",
+              "Leftover 1, MEASURED: 60d59242c (2026-10-29, merge main into gateflakes, on main) dropped 2 comment lines from 0c703a372 in app/src/features/kanban/KanbanCardDetail.tsx ('A change that landed makes an earlier refusal stale...'). `git grep` on origin/main finds nothing, so it is still missing. Only a comment.",
+              "Leftover 2, MEASURED: 5ce2a0b0c (2026-11-06, merge origin/main into work/srcauth, landed in PR #52 876d31cdd) dropped 103 lines of main's af4de0bca 'agents read a question's current card words, never old' (40 in board_channel.rs, 35 in tools/card.rs, 25 in hylla-work/src/head.rs). Main now has the sight-checked head.rs:382-390 card_question_words instead. board_channel.rs:3073-3076 on origin/main still says 'Agents read current words until the sight check on answer-time words lands', and the test recipient_replay_keeps_automatic_question_words_before_an_unaddressed_answer is #[ignore] (card cardtwice-channel-missing-answer-pin-2026-11-04).",
+              "Leftover 3: 568a2b013 dropped the sideways-phone warning (88d961bd8) on lane composescroll/slowingest only. Today work/slowingest Composer.tsx has the warning state again (10 matches against main's 8), so it is restored on the lane.",
+              "Earlier study rd-stale-merge-regressions-2026-11-10 said '292 merges, 0 cases'. My wider scan agrees for main, with the 3 leftovers above."
+            ],
+            "still_broken_on_main": "partly",
+            "confidence": "measured",
+            "bad_commit_or_merge": "60d59242c (comment); 5ce2a0b0c via PR #52 (question words, deliberate swap, correctness not proven)",
+            "good_commit": "0c703a372; af4de0bca"
+          },
+          {
+            "title": "Board speed: the Nov 5 narrow-read fixes never reached main. Main got a different fix on Nov 11, and the lane then threw its own version away.",
+            "what_was_good": "3bb947a01 (2026-11-05, 'card open reads only its own thread, with read-cost tests') and 67108fe6a (2026-11-05, 'app poll and answer read only changed cards; wal size cap'), plus e6242eb53 (store id by one seek).",
+            "what_broke_it": "Not a merge onto main. PRs #30-#32 (phoneopen and others) never merged, so main never had these commits. They sit on 13 branches: work/boardreads2, boardsearch2, cardkinds, cardpatch2, chanpreview, embedwrite, ingest-s0, phoneopen, pr49, rcptmeta, searchtime-w1, slowingest, and wip/searchtime-f3-leftover-2026-11-08. Main later got a different fix, '1a' (one refreshed BoardView per WorkGraph), in PR #86 159930066 on 2026-11-11. Then the lane merge e8990bed4 (2026-11-11 16:44, 'chore(slowingest): merge main dda8b733a') settled the board_sync.rs and work_board.rs conflicts for main's side. That drop is in slowingest's own commits: 76+7+4 lines in work_board.rs and 54 in board_sync.rs.",
+            "evidence": [
+              "`git merge-base --is-ancestor` gives NOT on origin/main for 3bb947a01, 67108fe6a and e6242eb53. `git branch --contains 3bb947a01` lists the 13 branches above.",
+              "`git log --all --grep='pull request #3[0-9]'` shows only #33. PRs 30-32 never merged.",
+              "`git show --remerge-diff e8990bed4 -- crates/hylla-fe-api/src/board_sync.rs`: the ours side (BoardFacts::read_now, cards_touched_at) is dropped and theirs (BoardView::read_now, view.touched) is kept.",
+              "Lane scan: .../scratchpad/inv4_lane_dropped.out, the first block (261 own lines dropped at e8990bed4).",
+              "Board card ios-slowness-measure-on-main-2026-11-10 (b-an1 measurement): 46d9b42e2, b12684fa2 and db683567e all read 60,930 rows per changed-mark check and per card open. So the slowness was never a merge regression. The algorithm was always whole-graph until #86."
+            ],
+            "still_broken_on_main": "partly",
+            "confidence": "measured",
+            "bad_commit_or_merge": "none on main; stranded lanes (PRs 30-32 never merged); e8990bed4 on work/slowingest",
+            "good_commit": "3bb947a01, 67108fe6a (lanes only); 159930066 (main, PR #86)"
+          },
+          {
+            "title": "Read receipts are their own graph nodes on main and always have been. The 'receipts as metadata' rework never landed. Nothing was reverted.",
+            "what_was_good": "Lane rcptmeta: 7e5ca03b6 (2026-11-06, 'receipts and notices as metadata, viewed receipts (not ready)') and 7893f8adc (2026-11-08, header feed checkpoint). Board card receipts-notices-out-of-graph-2026-11-05 recommends a side table.",
+            "what_broke_it": "Never merged. work/rcptmeta is 170 behind and 118 ahead (73 unique patches): 245 files, +62,524/-4,571, and 72 files that main also changed. Card w5-preserved-receipts-2026-11-10 (Backlog) says its migration deletes old receipt history and it is not accepted end to end. Orch's card board-catchup-floods-old-unacked-items-2026-11-12 says the flood of about 80 old items was items that never had a receipt. Catch-up's contract was not reverted.",
+            "evidence": [
+              "origin/main crates/hylla-work/src/lib.rs:2680: `match (&payload.receipt, kind == WorkNodeKind::Receipt)`. A receipt is a WorkNodeKind::Receipt node with a ReceiptOf edge (head.rs:913, lib.rs:7536).",
+              "`git log --all -G 'CREATE TABLE ... receipt'`: only c46d9aaa3 is on main (2026-10-29: work_receipt_routes and projection-state tables, which index receipt nodes). The metadata tables exist only in 7e5ca03b6 and 7893f8adc, both off main.",
+              "`git log origin/main -- crates/hylla-storage-sqlite/src/work_receipts.rs` shows one commit, c46d9aaa3. There was never a metadata form on main to lose.",
+              "Flood cause (no receipts were ever written): orch's claim on the board card. I did not re-verify it."
+            ],
+            "still_broken_on_main": "yes",
+            "confidence": "measured",
+            "bad_commit_or_merge": "none (stranded lane work/rcptmeta)",
+            "good_commit": "7e5ca03b6 / 7893f8adc (lane only)"
+          },
+          {
+            "title": "PR #33 (boardcolours) merged a 19-day-old WIP lane full of lane-into-lane merges into main on Nov 11. This is the exact feared pattern, but I found no line-level damage.",
+            "what_was_good": "Main at 650395a67 (PR #88, 2026-11-11).",
+            "what_broke_it": "dda8b733a 'Merge pull request #33 from work/boardcolours' (2026-11-11): 97 files, +12,331/-571. The branch's first commit is f335c8539 (2026-10-23, 'chore(wip): save board colours work before the archive purge'). It holds about 50 commits, several 'chore(wip)' and 'wip(app)' saves, and lane-into-lane merges: colours701 (83853790d), helperfe (0475fcffe; helperfe itself merged 8 lanes: vitestrace, f3cols, landclean1, pastetest, openuidemo, timestamps, mathrender, graphcmp) and wave1 (aba43570e). The merge into main dropped 0 main-only lines. The conflict fixes I read in 0475fcffe and a97f431cf keep both sides (array sizes 9/8 become 10, the tool lists are unioned).",
+            "evidence": [
+              "`git log dda8b733a^1..dda8b733a^2` lists the commits from 2026-10-23 to 2026-11-11.",
+              "`git show --remerge-diff 0475fcffe a97f431cf`: both sides kept.",
+              "Inside the lane, 83853790d (colours701 into boardcolours, 2026-10-30) dropped 177 of boardcolours' own WIP lines (board-nesting.spec.ts, KanbanCardDetail.tsx, SubCardRow.tsx). That is lane-internal; whether any of it was still wanted is not proven.",
+              "Behaviour regressions (logic changed, no lines removed) cannot be seen by this method. Not proven either way."
+            ],
+            "still_broken_on_main": "unknown",
+            "confidence": "inferred",
+            "bad_commit_or_merge": "dda8b733a (PR #33)",
+            "good_commit": "650395a67"
+          },
+          {
+            "title": "Merge-small was not followed. Wave 1 (PR #74) folded 20+ lanes into one PR, and lane-into-lane merges are everywhere.",
+            "what_was_good": "The standing order 'MERGE SMALL: a PR holds what is ready, never a big batch'.",
+            "what_broke_it": "db683567e 'Merge pull request #74 from work/wave1' (2026-11-10): 246 files, +40,291/-1,665. Before landing, wave1 merged updsock, compactwarn, bigfixture, pendingtoken, memwatch, specnarrow, rules4, cardtext, pipeguard, shellguard, boardspecs (itself 8 lanes: atpickerdiag, warmfix, clipguard, exitpanic, quitctl, jamfaults, simroute, tabclose) and helperfe (8 lanes). origin/main's history since Oct 25 holds 82 'Merge branch work/X into work/Y' merges. The unlanded lanes hold 84 more (slowingest was merged into 12+ lanes on 2026-11-09).",
+            "evidence": [
+              "`git log --merges --since=2026-10-25 origin/main | grep \"Merge branch 'work/.*' into work/\"` gives 82 lines (listed in my run).",
+              "Same count on `--branches=work/* --branches=wip/* --not origin/main` gives 84.",
+              "`git diff --shortstat db683567e^1 db683567e`."
+            ],
+            "still_broken_on_main": "unknown",
+            "confidence": "measured",
+            "bad_commit_or_merge": "db683567e (PR #74)",
+            "good_commit": "1c28a18d2"
+          },
+          {
+            "title": "Danger: the wt-cardpatch worktree holds 1,211 lines of uncommitted, OLDER copies of the card-patch tool that main already has.",
+            "what_was_good": "Main's card patch tool from PR #83 e6cbb393d (cardpatch3, 2026-11-10).",
+            "what_broke_it": "Nothing yet. If anyone commits and merges this worktree, it overwrites newer main code. It sits on ecaa97802 (2026-11-07, 510 behind main) with 25 modified files (+1211/-138) and 6 untracked files that now exist on main with more content.",
+            "evidence": [
+              "`git -C lanes/wt-cardpatch status --short`: 25 M and 6 ?? files (card_units.rs, card_patch_tests.rs, board_settled.rs, board_settled.json, serve_card_patch.rs, board_link_guard.rs).",
+              "Line counts, main vs worktree: card_units.rs 415 vs 309; board_settled.rs 169 vs 150; card_patch_tests.rs 1519 vs 1306. diff card_units.rs shows 166 differing lines.",
+              "The worktree is 'locked' in `git worktree list`."
+            ],
+            "still_broken_on_main": "no",
+            "confidence": "measured",
+            "bad_commit_or_merge": "uncommitted state in /Users/evanschultz/Developer/hylla/hylla/lanes/wt-cardpatch",
+            "good_commit": "e6cbb393d"
+          },
+          {
+            "title": "Done-card check: the earlier 11 'Done but not on main' cards are now in Blocked, and their fixes are still off main (one is on main now).",
+            "what_was_good": "p-an1's sweep on stale-merge-followups-2026-11-10.",
+            "what_broke_it": "The fixes rode on lanes that never landed. The sweep's data file no longer exists, so I re-checked its commits by hand.",
+            "evidence": [
+              "Not on origin/main today: 1a3d363ac, 84168b9ec (composescroll, slowingest); bd1070144, 7742e8c78 (cardkinds, mentions, slowingest); b726073de (12+ slowingest children); 8d2bdb0ea (cardpatch2, ingest-s0, openedges); 63dd94cda, eb64ef278, 1a83be02f, 03373344d, edf2326eb (boardsearch2, cardpatch2, chanpreview, embedwrite, ingest-s0, rcptmeta, some updguard); ee382823c (retained only).",
+              "11d50fa02 IS on main now (Vitestrace card 288fa07f). That card's 8d2bdb0ea is still off main.",
+              "Checked cards, all in column blocked: compose-keyboard-loop-unbounded-2026-11-03, draft-answer-no-recipient-2026-11-06, embedwrite-generated-answer-question-outcomes-2026-11-04, retained-outside-dependency-missing-prose-2026-11-04.",
+              "Follow-ups on stale-merge-followups-2026-11-10 still not done on main: the stale board_channel.rs:3073 comment and the KanbanCardDetail comment."
+            ],
+            "still_broken_on_main": "yes",
+            "confidence": "measured",
+            "bad_commit_or_merge": "none (fixes stranded on unlanded lanes)",
+            "good_commit": "see evidence"
+          }
+        ],
+        "gaps": [
+          "The earlier sweep file /private/tmp/.../e026e312.../scratchpad/done_sweep.json does not exist any more. I re-checked its commit list by hand but did not redo the sweep of all 507+ Done cards. The 253 Done cards that cite no commit stay unchecked, and Done cards closed after 2026-11-10 07:25 were not swept.",
+          "My scan finds removed lines only. It cannot see behaviour reverts where lines stay but logic changes. It also counts code moved to another file as a drop (for example dcddd854c's queue_holes move).",
+          "Merges before 2026-10-25 were not scanned.",
+          "Nothing was built, run or timed. The iOS and board-speed figures come from b-an1's board measurements, not from me.",
+          "I did not compute what each dangerous lane would delete if merged now (`git merge-tree` writes objects, so I avoided it). The count of files both sides touched is only a proxy.",
+          "I did not read the full card receipts-notices-out-of-graph-2026-11-05 (157 comments). I read its body and last 4 comments.",
+          "I did not check LAN and Tailscale link speed. It belongs to another area; cards remote-board-slow-research-2026-10-30 and remote-connection-speed-before-after-2026-10-31 hold it."
+        ],
+        "inventory_or_notes": "WIP INVENTORY (origin/main = f6d6ecd88, 2026-11-11). 71 work/* branches, 3 wip/* branches, 21 worktrees. Figures are behind/ahead of main and unique patches (git cherry +). Merge commits are counted in 'ahead'.\n\nA. FULLY IN MAIN, SAFE TO DELETE AS BRANCHES (ancestor of main): work/cardpatch, exitpanic, f3cols, foldfix, gatedoc, landclean1, mathrender, phonerender, searchsetup, stableguard, warmfix. Also no unique patches, only merge commits ahead: devcopy2, launcher, notelink, updsock. Worktree warnings: wt-cardpatch has a dangerous uncommitted stale copy (finding 6). wt-stableguard has 5 uncommitted files (+33 lines: crates/hylla-sqlite/src/stable_guard.rs, build.rs, audit error edits) not on main; that is real unlanded work. wt-mathrender's build dir is protected by MACHINE.md. wt-stable0602 (060213743, PR #63), wt-stabledb68 (869ddd0bf, PR #79) and wt-stabledda8 (dda8b733a, PR #33) are detached, clean checkouts at past main commits, probably the stable builds.\n\nB. REAL UNLANDED WORK, SMALL, ON RECENT MAIN (clean worktrees). iosheadall: 2 behind, 15 files +311/-30 (the '1c' warmed held board, next speed step). synctail: 7 behind, +255. rustix: 7 behind, licence list. mountwarm: 2 behind, +4. phonesmoke: 2 behind, +89. feunitload: 89 behind, +63/-12. ingestwarm: 62 behind, 3 files +1320/-1355 (a rewrite, check it). cireds: 133 behind, +69/-24. iosmeasure: 170 behind, measurement harness, +337. wip/ios-46d9 and wip/ios-b126: the same harness on the Nov 4 and Nov 6 builds (measurement only).\n\nC. DANGEROUS TO MERGE: big, old base, lane-into-lane merges, WIP commits. Figures are own diff since base and files main also changed. cardpatch2: 177 behind, 418 files +89,108/-7,078, 109 overlap; carries all of ingest-s0. ingest-s0: 177 behind, +88,519/-7,018, 107 overlap. rcptmeta: 170 behind, +62,524/-4,571, 72 overlap; its receipt migration deletes receipt nodes. embedwrite: 177 behind, +61,375, 73 overlap. boardsearch2: 177 behind, 49 overlap. chanpreview: 177 behind, 74 ahead. slowingest: only 7 behind but 283 ahead and 101 unique patches, +34,707/-2,204, merged from many lanes; it already holds main's 1a and dropped its own Nov 5 speed fix. threeaxes: 416 behind, +24,700/-4,119, 47 overlap, WIP '829 of 978 library tests', 3 uncommitted files. retained: 477 behind, +8,926/-871, 9 overlap, top commit is wip. The 12 slowingest children (each about 142 behind, 140-231 ahead, built from 'Merge branch work/slowingest'): apiroute, atpickskip, cardkinds, commentcap, composescroll, editauth, gatemap, mentions, opencardseen, phoneopen (holds the Nov 5 speed fixes), plainwords, rawcard. The wave1 children (177 behind): contextfix, draftsave, focustrip, searchmodes. Old small lanes, 420-561 behind, 1-22 ahead: aliasedit, assignread, assignstdio, backfill, boardembed, boardreads2 (561 behind, 6 patches, narrow reads), chandupe, cmdstep, datalock, freshpair, linkmissing, lockdiag, pendingtest, pr49 (552 behind), searchtime-w1, seedspeed, sightclosed, toollinks, updguard (22 ahead), wfstatus, windowtools. Very old: openedges (950 behind, 2026-10-31, 7 patches incl. 8d2bdb0ea 'retain unchanged callers'); wip/searchtime-f3-leftover-2026-11-08 (561 behind, 15 ahead).\n\nFOR 'HOW FAR BACK WE GO', MEASURED DATE MARKERS: the oldest WIP that reached main is f335c8539 (2026-10-23), via PR #33 on 2026-11-11. Stable iOS builds: 46d9b42e2 (PR #29, Nov 4), b12684fa2 (PR #42, Nov 6), d61bca94e (PR #57, Nov 7); all three have the same whole-graph board read. The big batch is PR #74 (db683567e, Nov 10). The first board-speed fix on main is PR #86 (159930066, Nov 11). My scan found no point where main's code was overwritten in a way that is still broken, apart from finding 1's small leftovers. So rolling main back would not 'restore' a faster or better state: the good work (narrow reads, receipt metadata) was never on main, it is on the lanes in group C. My recommendation (inference): treat main as the base. Take ideas from group C as cards or fresh small PRs, never as branch merges. Land group B one at a time. Delete group A branches after a check that no worktree holds uncommitted work. The wt-cardpatch state must not be committed.\n\nScratch files (read-only analysis): /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla-main/41ac9a8e-7cfb-453c-a01c-64446f33d611/scratchpad/dropped.py, inv4_main_dropped.out, inv4_lane_dropped.out, main_merges.txt, lane_merges.txt.\n\nSTANDING ORDER (CLAUDE.md, MVP order, card order-mvp-edge-cases-never-block-2026-11-04): slow, unsafe or core-breaking findings block; a rare edge case becomes a card under 7a432ca1; merge small."
+      },
+      "refute": {
+        "verdicts": [
+          {
+            "title": "Main itself: no merge since Oct 25 left main broken by putting old lane code over newer code (line-level check). Only 3 small leftovers.",
+            "verdict": "weakened",
+            "reason": "The headline mostly holds: 60d59242c, 5ce2a0b0c and af4de0bca are all on origin/main, and the KanbanCardDetail comment is gone from main (git grep finds nothing). But leftover 2 is a deliberate swap, not a regression. In the remerge-diff of 5ce2a0b0c on head.rs, the dropped main code (card_question_words_now, from af4de0bca on 2026-11-05) calls itself a stopgap in its own doc comment: 'A sight check on the answer-time version ... is owed on card srcauth-merge-question-words-leak-2026-11-05.' The srcauth side that won the merge, 7ba4e2784 'agents never see words written while a card was private' (2026-11-06 00:29), is that owed fix. So the merge replaced a stopgap with its successor. What is still wrong on main is only a stale comment: board_channel.rs:3073-3074 still says 'Agents read current words until the sight check on answer-time words lands'. The #[ignore] on recipient_replay_keeps_automatic_question_words_before_an_unaddressed_answer names card cardtwice-channel-missing-answer-pin-2026-11-04, a different reason. I did not re-run the blame scan, so the '0 dropped lines across 503 merges' claim is not re-verified by me. The scan also cannot see behaviour reverts, so 'no regression on main' is not proven.",
+            "extra_evidence": [
+              "git show --remerge-diff 5ce2a0b0c -- crates/hylla-work/src/head.rs: the dropped b12684fa2 side has the doc line 'A sight check on the answer-time version ... is owed on card srcauth-merge-question-words-leak-2026-11-05'",
+              "git log -1 7ba4e2784: 2026-11-06 00:29 'fix(board): agents never see words written while a card was private' (the srcauth side that was kept)",
+              "origin/main crates/hylla-mcp/src/board_channel.rs:3073-3076: the stale comment, and an ignore that names cardtwice-channel-missing-answer-pin-2026-11-04"
+            ]
+          },
+          {
+            "title": "Board speed: the Nov 5 narrow-read fixes never reached main. Main got a different fix on Nov 11, and the lane then threw its own version away.",
+            "verdict": "weakened",
+            "reason": "The ancestry facts are confirmed: 3bb947a01, 67108fe6a and e6242eb53 are all NOT ancestors of origin/main. The overreach is the supporting claim that 'the algorithm was always whole-graph until #86' and that there was never a narrow read on main. Main did get narrow board reads before Nov 5. a03f5157d (2026-10-24) is 'merge: board speed PR A, narrow head reads and fts-driven search', and 4f2ad6a59 (2026-10-31) is 'read board heads narrowly with an open-place index' (+4116 lines: reads.rs, card_read_cost_tests.rs, index_write_cost.rs). Those files still exist on origin/main (open_place appears 5 times in reads.rs and 2 in schema.rs). So 'whole-graph' can only be true of the app's changed-mark and card-open path that b-an1 measured, not of board reads in general. Whether that app path once used the narrow head reads and later lost them is not proven either way. Nobody checked it.",
+            "extra_evidence": [
+              "git log origin/main --grep=narrow: a03f5157d 2026-10-24 'board speed PR A, narrow head reads'; 4f2ad6a59 2026-10-31 'read board heads narrowly with an open-place index'",
+              "git ls-tree origin/main shows that crates/hylla-mcp/src/tools/card_read_cost_tests.rs and crates/hylla-work/tests/index_write_cost.rs still exist"
+            ]
+          },
+          {
+            "title": "Read receipts are their own graph nodes on main and always have been. The 'receipts as metadata' rework never landed. Nothing was reverted.",
+            "verdict": "confirmed",
+            "reason": "The first main commit that adds Receipt to hylla-work/src/lib.rs is 266c70f6a (2026-10-07, 'recipients, receipts and delivery of addressed items (wip)'). Every commit message about receipts as metadata or a side table is off main: 7e5ca03b6 and 2064f7e9c on rcptmeta, c7f9a1cdc on embedwrite. 7e5ca03b6 is not an ancestor of origin/main. Node-based receipts were the only form main ever had, so the developer's 'regression' here is really stranded lane work. The flood cause is still orch's claim and is not verified.",
+            "extra_evidence": [
+              "git log origin/main --reverse -S Receipt -- crates/hylla-work/src/lib.rs: the first hit is 266c70f6a (2026-10-07)",
+              "git log --all --grep 'receipt.*(field|metadata|side table)': every hit (7e5ca03b6, 2064f7e9c, c7f9a1cdc) is on a lane only"
+            ]
+          },
+          {
+            "title": "PR #33 (boardcolours) merged a 19-day-old WIP lane full of lane-into-lane merges into main on Nov 11. This is the exact feared pattern, but I found no line-level damage.",
+            "verdict": "confirmed",
+            "reason": "dda8b733a is dated 2026-11-11 14:25 with parents 650395a67 and 8b0a275e7, and f335c8539 (2026-10-23) is now an ancestor of origin/main. WIP from the lane also reached main through it, for example 4fffe4599 'chore(wip): save notice read-sync and compact layout work in boardcolours' (2026-10-28), which touches the receipt code in hylla-work lib.rs. 'No line-level damage' is the investigator's own scan result. I did not re-run it, and behaviour damage is not proven either way."
+          },
+          {
+            "title": "Merge-small was not followed. Wave 1 (PR #74) folded 20+ lanes into one PR, and lane-into-lane merges are everywhere.",
+            "verdict": "confirmed",
+            "reason": "git diff --shortstat db683567e^1 db683567e gives 246 files, +40291/-1665, exactly as reported. This is a process finding, not a proven code regression. I did not re-count the 82 and 84 merges."
+          },
+          {
+            "title": "Danger: the wt-cardpatch worktree holds 1,211 lines of uncommitted, OLDER copies of the card-patch tool that main already has.",
+            "verdict": "confirmed",
+            "reason": "git -C lanes/wt-cardpatch status shows 25 modified and 6 untracked files. diff --shortstat gives 25 files, +1211/-138. HEAD is ecaa97802, 510 commits behind origin/main, and the worktree is locked. One nuance: the branch work/cardpatch itself is an ancestor of main (group A), so deleting the branch is safe, but removing the worktree throws this diff away. It should be compared against main first, in case any piece of it is not on main."
+          },
+          {
+            "title": "Done-card check: the earlier 11 'Done but not on main' cards are now in Blocked, and their fixes are still off main (one is on main now).",
+            "verdict": "weakened",
+            "reason": "The ancestry I sampled matches: 1a3d363ac, b726073de and 8d2bdb0ea are off main, and 11d50fa02 is on main. I did not read the board, so the claim that these cards now sit in Blocked is not verified by me. The original sweep file is gone, so the claim that the list is complete rests on a manual re-check of one older list only. The 253 Done cards that cite no commit, and every card closed after Nov 10, were never checked. Calling this 'the' set of Done-but-not-on-main cards is not proven."
+          }
+        ],
+        "missed": [
+          "The narrow board reads that DID land on main early (a03f5157d 2026-10-24 'board speed PR A, narrow head reads'; 4f2ad6a59 2026-10-31 'read board heads narrowly with an open-place index') were never compared with the app or iOS read path. If the app path used them and a later merge or rewrite moved it back to whole-graph BoardFacts reads (60,930 rows per check, as b-an1 measured on 46d9b42e2, b12684fa2 and db683567e), that is a real board-speed regression the investigator ruled out without checking. Next step: git log -L or -S on crates/hylla-fe-api/src/board_sync.rs and work_board.rs for the head-read calls between Oct 24 and Nov 4.",
+          "Stale-comment follow-up: origin/main board_channel.rs:3073-3074 still says the sight check on answer-time words has not landed. It did land in 7ba4e2784 via srcauth (PR #52), so the comment and the related test ignore should be re-checked against card srcauth-merge-question-words-leak-2026-11-05.",
+          "WIP commits reached main through PR #33 beyond f335c8539, for example 4fffe4599 'chore(wip): save notice read-sync and compact layout work' (2026-10-28), which touched the receipt and notice code. That makes it a candidate for the notice read-sync and old-message behaviour the developer saw. It was not checked at the behaviour level.",
+          "The iOS local-save and LAN/Tailscale speed regressions the developer named are not covered in this area, and no finding confirms or refutes them."
+        ]
+      }
+    }
+  ],
+  "workflowProgress": [
+    {
+      "type": "workflow_phase",
+      "index": 1,
+      "title": "Investigate"
+    },
+    {
+      "type": "workflow_phase",
+      "index": 2,
+      "title": "Refute"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 1,
+      "label": "investigate:board-speed",
+      "phaseIndex": 1,
+      "phaseTitle": "Investigate",
+      "agentId": "ab01376c5dcbd404a",
+      "model": "claude-opus-5-5",
+      "state": "done",
+      "startedAt": 1794465095926,
+      "queuedAt": 1794465095907,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "lastToolSummary": "Short answer: I found no board-speed fix that landed on mai…",
+      "promptPreview": "You are a READ-ONLY investigator for the Hylla repo. Main checkout: /Users/evanschultz/Developer/hylla/hylla/main (origin/main is the truth; run `git fetch` is NOT allowed, use what is there). Lanes (other worktrees, branches work/*) live under /Users/evanschultz/Developer/hylla/hylla/lanes/.\nHard limits: no edits, no writes, no git mutation (read-only git only: log, show, diff, merge-base, cherry…",
+      "promptFramed": true,
+      "lastProgressAt": 1794465539119,
+      "tokens": 236686,
+      "toolCalls": 74,
+      "durationMs": 443193,
+      "resultPreview": "{\"findings\":[{\"title\":\"PR #33 (board colours, an old WIP lane) merged per-card colour work into a board that already redrew every card on every read; the phone became very slow on stable dda8b733a\",\"what_was_good\":\"Before #33, the board had no per-card theme work. Main dda8b733a^1 (e1124ae4c's parent line) had no CardHeader, SubCardRow or CardChildren. The board was already not memoized and rebuil…"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 2,
+      "label": "investigate:ios-local-and-link",
+      "phaseIndex": 1,
+      "phaseTitle": "Investigate",
+      "agentId": "a11d883e4b091b2bd",
+      "model": "claude-opus-5-5",
+      "state": "done",
+      "startedAt": 1794465095958,
+      "queuedAt": 1794465095907,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "lastToolSummary": "I checked these two iOS claims at main f6d6ecd88, read-only…",
+      "promptPreview": "You are a READ-ONLY investigator for the Hylla repo. Main checkout: /Users/evanschultz/Developer/hylla/hylla/main (origin/main is the truth; run `git fetch` is NOT allowed, use what is there). Lanes (other worktrees, branches work/*) live under /Users/evanschultz/Developer/hylla/hylla/lanes/.\nHard limits: no edits, no writes, no git mutation (read-only git only: log, show, diff, merge-base, cherry…",
+      "promptFramed": true,
+      "lastProgressAt": 1794465472917,
+      "tokens": 234524,
+      "toolCalls": 62,
+      "durationMs": 376058,
+      "resultPreview": "{\"findings\":[{\"title\":\"The phone 'card open reads only its own thread' fix was built on Nov 5, promised for the Nov 6 stable, and never merged. It got stuck inside lane-into-lane merges and was dropped with W5.\",\"what_was_good\":\"Lane phoneopen (PR #31, builder b-oai3) held three fixes. 3bb947a01 (2026-11-05 13:43 PST) made card open read only the opened card: 29 payload rows instead of 71,682 in i…"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 3,
+      "label": "investigate:board-delivery-receipts",
+      "phaseIndex": 1,
+      "phaseTitle": "Investigate",
+      "agentId": "adc740f6685538a0f",
+      "model": "claude-opus-5-5",
+      "state": "done",
+      "startedAt": 1794465095958,
+      "queuedAt": 1794465095907,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "lastToolSummary": "MVP order (DL-765, card order-mvp-edge-cases-never-block-20…",
+      "promptPreview": "You are a READ-ONLY investigator for the Hylla repo. Main checkout: /Users/evanschultz/Developer/hylla/hylla/main (origin/main is the truth; run `git fetch` is NOT allowed, use what is there). Lanes (other worktrees, branches work/*) live under /Users/evanschultz/Developer/hylla/hylla/lanes/.\nHard limits: no edits, no writes, no git mutation (read-only git only: log, show, diff, merge-base, cherry…",
+      "promptFramed": true,
+      "lastProgressAt": 1794465495753,
+      "tokens": 161784,
+      "toolCalls": 80,
+      "durationMs": 398891,
+      "resultPreview": "{\"findings\":[{\"title\":\"Receipts as a field on the item (ruled twice) never reached main; the long-lived lane work/rcptmeta, merged again and again with main and other lanes, kept it from landing\",\"what_was_good\":\"DL-439 item 5 (dev-ruled 2026-10-02, docs/MVP_DECISIONS_LOG.md ~line 15823 on origin/main): 'every comment and every other item on a card carries its own small record ... who sent it, whe…"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 4,
+      "label": "investigate:git-merge-overwrites",
+      "phaseIndex": 1,
+      "phaseTitle": "Investigate",
+      "agentId": "a186367389672fc01",
+      "model": "claude-opus-5-5",
+      "state": "done",
+      "startedAt": 1794465095958,
+      "queuedAt": 1794465095907,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "lastToolSummary": "MVP standing order (order-mvp-edge-cases-never-block-2026-1…",
+      "promptPreview": "You are a READ-ONLY investigator for the Hylla repo. Main checkout: /Users/evanschultz/Developer/hylla/hylla/main (origin/main is the truth; run `git fetch` is NOT allowed, use what is there). Lanes (other worktrees, branches work/*) live under /Users/evanschultz/Developer/hylla/hylla/lanes/.\nHard limits: no edits, no writes, no git mutation (read-only git only: log, show, diff, merge-base, cherry…",
+      "promptFramed": true,
+      "lastProgressAt": 1794467669946,
+      "tokens": 166779,
+      "toolCalls": 83,
+      "durationMs": 2573083,
+      "resultPreview": "{\"findings\":[{\"title\":\"PR #74 (work/wave1) put about 2,200 lines of stale Python tooling back on main two days after the nopython ruling removed it; PR #77 took it out again\",\"what_was_good\":\"PR #63 work/nopython (merge 060213743, 2026-11-08 16:22) left main with zero files under .claude/tools. `git ls-tree` at 060213743 lists 0 files.\",\"what_broke_it\":\"PR #74 work/wave1 (merge db683567e, 2026-11-…"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 5,
+      "label": "investigate:board-vs-code-and-wip",
+      "phaseIndex": 1,
+      "phaseTitle": "Investigate",
+      "agentId": "a2d414497bfbb0f33",
+      "model": "claude-opus-5-5",
+      "state": "done",
+      "startedAt": 1794465095958,
+      "queuedAt": 1794465095907,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "lastToolSummary": "WIP INVENTORY (origin/main = f6d6ecd88, 2026-11-11). 71 wor…",
+      "promptPreview": "You are a READ-ONLY investigator for the Hylla repo. Main checkout: /Users/evanschultz/Developer/hylla/hylla/main (origin/main is the truth; run `git fetch` is NOT allowed, use what is there). Lanes (other worktrees, branches work/*) live under /Users/evanschultz/Developer/hylla/hylla/lanes/.\nHard limits: no edits, no writes, no git mutation (read-only git only: log, show, diff, merge-base, cherry…",
+      "promptFramed": true,
+      "lastProgressAt": 1794466331909,
+      "tokens": 220982,
+      "toolCalls": 101,
+      "durationMs": 1235045,
+      "resultPreview": "{\"findings\":[{\"title\":\"Main itself: no merge since Oct 25 left main broken by putting old lane code over newer code (line-level check). Only 3 small leftovers.\",\"what_was_good\":\"Main's own commits after each lane's merge base.\",\"what_broke_it\":\"Nothing on main at line level. I wrote a read-only blame script and ran it over all 503 merges in origin/main's history since 2026-10-25. For each merge it…"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 6,
+      "label": "refute:ios-local-and-link",
+      "phaseIndex": 2,
+      "phaseTitle": "Refute",
+      "agentId": "acb41fb1ca1824723",
+      "model": "claude-opus-5-5",
+      "state": "done",
+      "startedAt": 1794465472930,
+      "queuedAt": 1794465472920,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "promptPreview": "You are a READ-ONLY investigator for the Hylla repo. Main checkout: /Users/evanschultz/Developer/hylla/hylla/main (origin/main is the truth; run `git fetch` is NOT allowed, use what is there). Lanes (other worktrees, branches work/*) live under /Users/evanschultz/Developer/hylla/hylla/lanes/.\nHard limits: no edits, no writes, no git mutation (read-only git only: log, show, diff, merge-base, cherry…",
+      "promptFramed": true,
+      "lastProgressAt": 1794465594846,
+      "tokens": 59098,
+      "toolCalls": 18,
+      "durationMs": 121915,
+      "resultPreview": "{\"verdicts\":[{\"title\":\"Phone 'card open reads only its own thread' fix (PR #31 phoneopen) was never merged and was dropped with W5\",\"verdict\":\"confirmed\",\"reason\":\"git merge-base --is-ancestor shows 3bb947a01, 67108fe6a and e6242eb53 are all NOT on origin/main f6d6ecd88. git branch -a --contains 3bb947a01 lists only lanes (phoneopen, pr49, boardreads2, rcptmeta, cardpatch2, embedwrite, ingest-s0, …"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 7,
+      "label": "refute:board-delivery-receipts",
+      "phaseIndex": 2,
+      "phaseTitle": "Refute",
+      "agentId": "a29fa18cd3314677d",
+      "model": "claude-opus-5-5",
+      "state": "done",
+      "startedAt": 1794465495756,
+      "queuedAt": 1794465495755,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "promptPreview": "You are a READ-ONLY investigator for the Hylla repo. Main checkout: /Users/evanschultz/Developer/hylla/hylla/main (origin/main is the truth; run `git fetch` is NOT allowed, use what is there). Lanes (other worktrees, branches work/*) live under /Users/evanschultz/Developer/hylla/hylla/lanes/.\nHard limits: no edits, no writes, no git mutation (read-only git only: log, show, diff, merge-base, cherry…",
+      "promptFramed": true,
+      "lastProgressAt": 1794465685654,
+      "tokens": 72779,
+      "toolCalls": 34,
+      "durationMs": 189898,
+      "resultPreview": "{\"verdicts\":[{\"title\":\"Receipts as a field on the item (ruled twice) never reached main; the long-lived lane work/rcptmeta, merged again and again with main and other lanes, kept it from landing\",\"verdict\":\"weakened\",\"reason\":\"The measured core holds. work/rcptmeta is not an ancestor of origin/main f6d6ecd88 and sits 118 commits ahead. work_metadata.rs is absent on main. Main still writes receipt …"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 8,
+      "label": "refute:board-speed",
+      "phaseIndex": 2,
+      "phaseTitle": "Refute",
+      "agentId": "a7916fecd3d21e4b0",
+      "model": "claude-opus-5-5",
+      "state": "done",
+      "startedAt": 1794465539122,
+      "queuedAt": 1794465539120,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "promptPreview": "You are a READ-ONLY investigator for the Hylla repo. Main checkout: /Users/evanschultz/Developer/hylla/hylla/main (origin/main is the truth; run `git fetch` is NOT allowed, use what is there). Lanes (other worktrees, branches work/*) live under /Users/evanschultz/Developer/hylla/hylla/lanes/.\nHard limits: no edits, no writes, no git mutation (read-only git only: log, show, diff, merge-base, cherry…",
+      "promptFramed": true,
+      "lastProgressAt": 1794465666263,
+      "tokens": 80043,
+      "toolCalls": 23,
+      "durationMs": 127140,
+      "resultPreview": "{\"verdicts\":[{\"title\":\"PR #33 (board colours, an old WIP lane) merged per-card colour work into a board that already redrew every card on every read; the phone became very slow on stable dda8b733a\",\"verdict\":\"weakened\",\"reason\":\"The git facts hold. dda8b733a is PR #33, merged 2026-11-11 14:25 PST. CardHeader.tsx does not exist at dda8b733a^1. The only memo commits on the kanban path are aaea7d987 …"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 9,
+      "label": "refute:board-vs-code-and-wip",
+      "phaseIndex": 2,
+      "phaseTitle": "Refute",
+      "agentId": "a2c09ee22cd91da10",
+      "model": "claude-opus-5-5",
+      "state": "done",
+      "startedAt": 1794466331914,
+      "queuedAt": 1794466331911,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "promptPreview": "You are a READ-ONLY investigator for the Hylla repo. Main checkout: /Users/evanschultz/Developer/hylla/hylla/main (origin/main is the truth; run `git fetch` is NOT allowed, use what is there). Lanes (other worktrees, branches work/*) live under /Users/evanschultz/Developer/hylla/hylla/lanes/.\nHard limits: no edits, no writes, no git mutation (read-only git only: log, show, diff, merge-base, cherry…",
+      "promptFramed": true,
+      "lastProgressAt": 1794466416845,
+      "tokens": 51787,
+      "toolCalls": 11,
+      "durationMs": 84931,
+      "resultPreview": "{\"verdicts\":[{\"title\":\"Main itself: no merge since Oct 25 left main broken by putting old lane code over newer code (line-level check). Only 3 small leftovers.\",\"verdict\":\"weakened\",\"reason\":\"The headline mostly holds: 60d59242c, 5ce2a0b0c and af4de0bca are all on origin/main, and the KanbanCardDetail comment is gone from main (git grep finds nothing). But leftover 2 is a deliberate swap, not a re…"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 10,
+      "label": "refute:git-merge-overwrites",
+      "phaseIndex": 2,
+      "phaseTitle": "Refute",
+      "agentId": "a8ae72af738134a53",
+      "model": "claude-opus-5-5",
+      "state": "done",
+      "startedAt": 1794467669956,
+      "queuedAt": 1794467669951,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "promptPreview": "You are a READ-ONLY investigator for the Hylla repo. Main checkout: /Users/evanschultz/Developer/hylla/hylla/main (origin/main is the truth; run `git fetch` is NOT allowed, use what is there). Lanes (other worktrees, branches work/*) live under /Users/evanschultz/Developer/hylla/hylla/lanes/.\nHard limits: no edits, no writes, no git mutation (read-only git only: log, show, diff, merge-base, cherry…",
+      "promptFramed": true,
+      "lastProgressAt": 1794467817563,
+      "tokens": 72496,
+      "toolCalls": 24,
+      "durationMs": 147607,
+      "resultPreview": "{\"verdicts\":[{\"title\":\"PR #74 (work/wave1) put about 2,200 lines of stale Python tooling back on main two days after the nopython ruling removed it; PR #77 took it out again\",\"verdict\":\"confirmed\",\"reason\":\"I re-measured this. The .claude/tools file count is 0 at 060213743 (PR #63, Nov 8), 0 at db683567e^1, 6 at db683567e (PR #74, Nov 10 00:11), 0 at 472c3b40a (PR #77, Nov 10 10:28), and 0 at orig…"
+    }
+  ],
+  "totalTokens": 1356958,
+  "totalToolCalls": 510
+}

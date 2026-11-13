@@ -4,7 +4,7 @@
  * are the declaration's, in declared order, under their declared labels — this
  * component knows none of them. A card whose column is undeclared is refused in
  * a visible `[role="alert"]` naming that column by its id, which is what has to
- * be declared (HYLLA.md §9), never dropped and never given an improvised column.
+ * be declared, never dropped and never given an improvised column.
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";

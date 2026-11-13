@@ -221,7 +221,7 @@ export default function ArtifactPane({
                     the canvas renders (a reduction; live-confirmed the two
                     diverge, e.g. corpus raw 60664 vs rendered 20248). Labeling
                     both "nodes" would silently conflate two different metrics
-                    (HYLLA.md fail-loud posture) — "raw" flags the row as a
+                    (the fail-loud rule) — "raw" flags the row as a
                     storage-scope indicator, not a preview of render totals. */}
                   <span
                     className="text-muted-foreground"

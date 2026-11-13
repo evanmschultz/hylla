@@ -8,7 +8,7 @@
 //! Deliberately a *direct* SQLite client, NOT the corpus `Storage` trait:
 //! settings.db is single-implementation, has no versioned-graph / time-travel
 //! semantics, and shares none of the ChangeSet write model — reusing the port
-//! would be ceremony YAGNI forbids (HYLLA.md §3). The path is resolved by
+//! would be ceremony YAGNI forbids. The path is resolved by
 //! `hylla-config` (sole path authority); this crate is handed a concrete file
 //! path and owns only schema + typed CRUD over it.
 //!
@@ -25,7 +25,7 @@
 //!   name SHAPE. What persists is a variable NAME whose value is read from the
 //!   environment at spawn time. `argv` is the FOURTH case and carries no screen
 //!   at all: it is stored exactly as declared, so a literal typed there is
-//!   persisted in plaintext (HYLLA.md §12).
+//!   persisted in plaintext.
 
 mod apns_devices;
 mod archive_purge;

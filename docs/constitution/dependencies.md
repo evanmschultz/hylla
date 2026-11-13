@@ -1,6 +1,6 @@
 # Constitution detail — §2 stack and dependency policy
 
-> Detail tier of `HYLLA.md`, same authority. `HYLLA.md` §2 states each rule in brief and points here;
+> Detail tier of the constitution, same authority.
 > "this file" below means the constitution. Read this before adding, moving or pinning any
 > dependency, toolchain, action or FE package.
 

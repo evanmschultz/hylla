@@ -78,7 +78,7 @@ pub enum McpError {
 
     /// A bound spawn targeted an artifact outside its pinned
     /// `scope_binding.artifact_allow` — the read/write must never leak another
-    /// artifact's subtree (SPEC §3.1.3, HYLLA.md §14.1).
+    /// artifact's subtree.
     #[error(
         "artifact-out-of-scope: artifact `{artifact_id}` is not in the spawn's authority allow-list"
     )]

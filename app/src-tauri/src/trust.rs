@@ -12,8 +12,8 @@
 //! WHY strings on the wire: `TrustKind`/`TrustDecision` are plain enums with no
 //! serde, and the React trust popup speaks JSON. A lexical wire mapping keeps
 //! the enums serde-free AND fails loud on any unknown token — an unrecognized
-//! kind/decision is a typed IPC `Err`, NEVER a silent default-coerce (HYLLA.md
-//! §3 fail-loud). `decision = "unknown"` on a `set` is rejected too: `Unknown`
+//! kind/decision is a typed IPC `Err`, NEVER a silent default-coerce (the fail-loud rule).
+//! `decision = "unknown"` on a `set` is rejected too: `Unknown`
 //! is a lookup-only sentinel the crate refuses to store
 //! ([`hylla_settings::SettingsError::UnknownTrustDecision`]).
 //!

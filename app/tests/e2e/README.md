@@ -18,7 +18,7 @@ worktrees shift them (see "Many worktrees").
 The order is load-bearing. The devserver seeds through the real ingest path BEFORE it
 binds, so the fixture must already answer by then; and Vite waited on first turns a cold
 devserver build into a Vite timeout. A Vite bound to no backend serves an empty state
-that reads as a silent false-PASS (HYLLA.md §9).
+that reads as a silent false-PASS.
 
 ## The kanban board reads the work graph, so its runs must be projected
 
@@ -296,7 +296,7 @@ cargo run -p hylla-fe-api --features devserver --bin devserver -- \
 HYLLA_E2E_REUSE_SERVER=1 pnpm test:e2e
 ```
 
-`127.0.0.1:4952` is a pinned cross-language contract (`SPEC.md` DES-154) because the Rust
+`127.0.0.1:4952` is a pinned cross-language contract (DES-154) because the Rust
 bind default and the TypeScript client default are independently compiled constants with
 no shared source. Both that default and its override variable `HYLLA_FE_API_ADDR` are
 declared in `crates/hylla-fe-api/src/bin/devserver.rs`; the harness overrides neither.

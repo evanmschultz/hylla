@@ -5,8 +5,8 @@
 > S/Sk/Em/Hs/V/Q/G): what each unit must do. It carries no status; derive state from git and the
 > board before acting on any row.
 
-> Integrates `docs/PLATFORM_VISION.md` (what is out of MVP: its `## roadmap` heading). Method:
-> `HYLLA.md` (sole authority). Rulings live in `docs/MVP_DECISIONS_LOG.md`.
+> Integrates `docs/PLATFORM_VISION.md` (what is out of MVP: its `## roadmap` heading).
+> Rulings live in `docs/MVP_DECISIONS_LOG.md`.
 
 ## 1. Workflow definition format (RATIFIED)
 
@@ -108,7 +108,7 @@ Each unit is one surgical quality change:
 q_units[6]{id,unit,wave,detail}:
   Q1,"dead deps removal",0,"cargo remove: petgraph(hylla-search) rayon(hylla-ingest) uuid(hylla-model) camino(test-support); async-trait→[dev-dependencies](test-support); verify xtask ci"
   Q2,"[profile.release] tuning",0,"a [profile.release] with strip=symbols lto=thin codegen-units=1 panic=abort(release only); keep opt-level=3 (fast>small)"
-  Q3,"xtask size regression tripwire",1,"(DL-90; priority clarified DL-110/DL-111): build release and measure after nextest; a miss forces explicit review/rebaseline but never vetoes required capability or MVP acceptance; size goals are owned by HYLLA.md §3 (DL-314) and the comparator is xtask/src/size.rs, pdfium dylib external; honest bundled-SQLite+rustls floor, no vanity"
+  Q3,"xtask size regression tripwire",1,"(DL-90; priority clarified DL-110/DL-111): build release and measure after nextest; a miss forces explicit review/rebaseline but never vetoes required capability or MVP acceptance; size goals are owned by docs/constitution/quality.md (DL-314) and the comparator is xtask/src/size.rs, pdfium dylib external; honest bundled-SQLite+rustls floor, no vanity"
   Q4,"feature matrix",1,"features llm(reqwest/rustls/aws-lc) doc(image/pdfium-render) serve(rmcp) gdd; default=all; payoff = purpose-built slim Tauri sidecar (storage+fe-api), NOT the CLI; compile-time: reqwest ring provider or llm-gate kills aws-lc-sys cmake hog"
   Q5,"hylla-llm reqwest timeout",1,"every outbound client in hylla-llm (openai_compat) is built ONLY with a declared request timeout AND connect timeout — reqwest's default is none, and a hung provider would stall enrichment/concept forever; a fired timeout is a typed fail-loud error; pair w/ CancellationToken when the CLI serve seam lands"
   Q6,"single-impl trait triage",1,"NodeLocatorResolver/EnrichmentStore/ScopeProvider/EligibilityPolicy/GraphCheck all 1-impl-0-doubles; verify vs SPEC seam list; collapse non-seams (prime suspect: EnrichmentStore duplicating Storage); + why-comments mcp/view.rs:45-49 let _ writeln"
@@ -122,7 +122,7 @@ AF1-AF3.
 
 ```toon
 g_units[3]{id,unit,wave,detail}:
-  GV1,"HYLLA.md full inversion",0,"(DL-98/99, DL-355): HYLLA.md = the shared architecture/quality/safety constitution and owns runtime policy for every harness; CLAUDE.md only points to it"
+  GV1,"constitution full inversion",0,"(DL-98/99, DL-355): the shared architecture/quality/safety constitution owns runtime policy for every harness; CLAUDE.md only points to it"
   GV2,"community files",0,"CONTRIBUTING.md (alignment>volume, discuss-first, one-PR-one-change, invariant-locking test for core changes, AI-code-must-be-read, branch prefixes, heavy-dep justification) + SECURITY.md (contact-address-TBD placeholder, 3-field report, in/out-scope: workspace+src-tauri+MCP, honest can't-promise: agents-run-with-your-perms + providers-see-data) + CODE_OF_CONDUCT.md (short covenant + ladder). KEEP stricter divergences: 70% coverage floor, dense-docstring mandate"
   GV3,"CI hygiene",1,"cargo-machete advisory job (would've auto-caught Q1); keep terax .size-limit.json and Q3 Rust size values as measured goals/regression telemetry, not MVP, merge, or capability vetoes (DL-110/DL-111). Never claim hosted CI runs the nested app size workflow unless `.github/workflows/` shows it. win+mac platform matrix w/ nextest retries; dependabot + PR/issue templates + CODEOWNERS; SKIP coderabbit (own review machinery). Correctness/security/lint block; audit/dead-code advise"
 ```
