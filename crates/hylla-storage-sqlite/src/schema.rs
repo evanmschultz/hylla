@@ -1093,11 +1093,13 @@ fn ensure_work_receipt_projection(conn: &mut Connection) -> Result<(), SqliteErr
 }
 
 /// The board objects a Compact file holds beside the graph tables. The board
-/// read indexes serve both shapes. The Compact receipt table (P7a), the routes
-/// filled by trigger (P8) and the notices table (P9) are created here when
-/// they land; the Legacy projection tables and triggers never are.
+/// read indexes serve both shapes; the bell's notices table is a Compact
+/// file's alone. The Compact receipt table (P7a) and the routes filled by
+/// trigger (P8) are created here when they land; the Legacy projection tables
+/// and triggers never are.
 fn ensure_compact_work_schema(conn: &mut Connection) -> Result<(), SqliteError> {
-    ensure_work_board_read_indexes(conn)
+    ensure_work_board_read_indexes(conn)?;
+    crate::work_notices::ensure_schema(conn)
 }
 
 /// The keyword index the file's format keeps. A Legacy file gets today's

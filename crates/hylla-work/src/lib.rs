@@ -2109,6 +2109,16 @@ pub enum WorkError {
     /// A vector index needs a work.db file to open a second handle on.
     #[error("board vectors need a work.db file; this work graph has none")]
     VectorsNeedAFile,
+    /// `feature` on a Compact board file is kept in a table only the file's
+    /// own adapter reaches, and this graph was handed its storage whole.
+    /// Nothing was read or written.
+    #[error(
+        "{feature} on a Compact board need the work.db file this graph did not open; nothing was read or written"
+    )]
+    CompactNeedsTheBoardFile {
+        /// What the caller asked for.
+        feature: &'static str,
+    },
     /// A search leg returned a row from outside this board's artifact and
     /// branch; the search stops rather than pass on another board's content.
     #[error(

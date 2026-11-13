@@ -1114,6 +1114,16 @@ fn loopback_embedding_runtime() -> hylla_fe_api::ContentEmbeddingRuntime {
 /// state.
 #[cfg(test)]
 pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<SqliteStorage>) {
+    test_state_in(root, hylla_test_support::board_format::DEFAULT_BOARD_FORMAT).await
+}
+
+/// [`test_state`] over a board file in `format`, made before the board first
+/// opens it.
+#[cfg(test)]
+pub(crate) async fn test_state_in(
+    root: &std::path::Path,
+    format: hylla_test_support::board_format::BoardFormat,
+) -> (HyllaState, Arc<SqliteStorage>) {
     let storage = SqliteStorage::open_in_memory().await.expect("open");
     // Width BEFORE schema — `ensure_schema` renders the vector column, and the
     // runtime/storage width must match or an embed never reaches a row.
@@ -1141,6 +1151,12 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Sqlit
     let dirs = resolve_data_dirs(&cascade, None).expect("resolve");
     assert!(dirs.root.path.as_std_path().starts_with(root));
     std::fs::create_dir_all(dirs.root.path.as_std_path()).expect("root");
+    // A relaunch on the same root opens the board file already there.
+    let board = dirs.work_db().path;
+    if !board.as_std_path().exists() {
+        hylla_test_support::board_format::prepare_board_file(board.as_std_path(), format)
+            .expect("board file");
+    }
     // The board reads the same work.db the answer runner writes, as in the
     // app, so what an answer attaches is what a reader can reach; its writers
     // are known by id, as in the app.
