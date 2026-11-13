@@ -261,6 +261,11 @@ pub const RULES: &[Rule] = &[
         why: "governance prose",
     },
     Rule {
+        pat: Pat::File("AGENTS.md"),
+        effects: &[Prose],
+        why: "governance prose",
+    },
+    Rule {
         pat: Pat::File("CONTRIBUTING.md"),
         effects: &[Prose],
         why: "governance prose",
@@ -2568,6 +2573,7 @@ mod tests {
                 "docs/reference/benchmarks/graphify-h2h/key/queries.tsv",
                 "fixtures/keys/hylla-fixture-docs.md",
                 "CLAUDE.md",
+                "AGENTS.md",
                 "PLANNING.md",
                 "graphify-out/graph.json",
             ],

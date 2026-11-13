@@ -564,12 +564,13 @@ pub async fn hylla_board_search_settings_get(
 
 /// The Tauri leg of the devserver's `POST /board_search_settings`: declares
 /// how the board is searched. Turning embeddings on resolves the named model
-/// and makes the board's vector index first, so a refusal writes nothing. The
-/// answer is the row read back.
+/// and makes the board's vector index first, so a refusal writes nothing; an
+/// omitted `embed_comments` keeps the stored value. The answer is the row
+/// read back.
 #[tauri::command]
 pub async fn hylla_board_search_settings_set(
     state: State<'_, HyllaState>,
-    settings: hylla_settings::BoardSearchSettings,
+    settings: hylla_settings::BoardSearchChange,
 ) -> Result<hylla_settings::BoardSearchSettings, BoardSearchRefusalWire> {
     Ok(hylla_fe_api::board_search::board_search_settings_set(
         state.work(),

@@ -1,10 +1,11 @@
-import { onLinkStatus } from "@/lib/remote/linkStatus";
+import { linkRemoved, onLinkStatus } from "@/lib/remote/linkStatus";
 import { isLinkFailure } from "@/mobile/ipc/routes";
 import { SESSIONS_EVENT } from "@/modules/terminal/lib/terminalNames";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   type DesktopSessionInfo,
+  heldDesktopListing,
   listDesktopSessions,
 } from "./lib/desktopSession";
 
@@ -29,7 +30,15 @@ export function useDesktopSessions(
   enabled: boolean,
   changed: unknown,
 ): { listing: SessionListing; refresh: () => void } {
-  const [listing, setListing] = useState<SessionListing>({ kind: "loading" });
+  // Opens on the list the phone last read, so the rows show in the first
+  // frame; the read below brings them up to date. A removed device runs no
+  // terminal there, so it opens on none.
+  const [listing, setListing] = useState<SessionListing>(() => {
+    const held = enabled && !linkRemoved() ? heldDesktopListing() : null;
+    return held === null
+      ? { kind: "loading" }
+      : { kind: "ready", sessions: held };
+  });
 
   const asking = useRef(false);
   const again = useRef(false);
