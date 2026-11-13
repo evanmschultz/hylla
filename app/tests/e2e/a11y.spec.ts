@@ -22,7 +22,7 @@ import {
 } from "./tauri-shell-bridge";
 
 /**
- * Automated accessibility floor (RULE ZERO §2), run against the LIVE devserver
+ * Automated accessibility floor (Rule Zero), run against the LIVE devserver
  * on the app window at `/` and on the standalone graph route `/graph.html`,
  * which only the dev server serves.
  *
@@ -41,8 +41,8 @@ import {
  * markup, so they are driven by real key presses. `target-size` is WCAG 2.2
  * and is invisible to {@link WCAG_TAGS}, so it is named as a rule.
  *
- * STILL NOT COVERED, and not claimed: the dyslexia metrics RULE ZERO §1 is
- * actually about — line length, line height, weight, progressive disclosure —
+ * STILL NOT COVERED, and not claimed: the dyslexia metrics Rule Zero's plain
+ * text asks for — line length, line height, weight, progressive disclosure —
  * and the Cosmos canvas, which is ONE opaque node to axe. A green run here
  * means "no broken markup and a working keyboard path", never "usable
  * non-visually".
@@ -246,7 +246,7 @@ test.describe("accessibility floor", () => {
       .flatMap((v) => v.nodes.map((n: NodeResult) => n.target.join(" ")))
       .sort();
 
-    // RULE ZERO §3: a contrast verdict nobody looked at is a number, not a
+    // Rule Zero: a contrast verdict nobody looked at is a number, not a
     // judgement. Written to a real path rather than only attached, so it can
     // be opened without unpacking a trace.
     await page.screenshot({ path: testInfo.outputPath("main-window.png") });
@@ -334,7 +334,7 @@ test.describe("accessibility floor", () => {
 
   /**
    * VISIBLE FOCUS, asserted on the shipped component defaults rather than on
-   * this screen — RULE ZERO §2 puts the fix in the component so no screen
+   * this screen — Rule Zero puts the fix in the component so no screen
    * re-decides it, and `button.tsx`'s base carries `focus-visible:ring-3`.
    *
    * Focus arrives by TAB, never `.focus()`: `:focus-visible` is a heuristic on

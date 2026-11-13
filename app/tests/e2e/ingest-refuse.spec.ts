@@ -9,7 +9,7 @@ import { makeStandaloneRepo, type StandaloneRepo } from "./standalone-repo";
 
 /**
  * Parse-or-refuse through the product's own ingest form, against the LIVE
- * devserver (DL-383 item 3, SPEC INV-218). A repo holding a `.jl` file refuses
+ * devserver (DL-383 item 3). A repo holding a `.jl` file refuses
  * the whole ingest with an alert naming the file; the same call with `*.jl`
  * left out ingests. The type and prompt set start empty and required; the set
  * fills only from the user's saved choice for the chosen type. Every file the

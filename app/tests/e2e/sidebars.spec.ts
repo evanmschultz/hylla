@@ -215,7 +215,7 @@ test.describe("two sidebars", () => {
     await openShell(page);
     // Written to a path, not only attached: a passing test's attachment does
     // not reach disk under the list reporter, and an unread screenshot is not
-    // evidence (RULE ZERO §3).
+    // evidence (Rule Zero).
     await page.screenshot({
       path: testInfo.outputPath(`sidebars-${testInfo.project.name}.png`),
     });
