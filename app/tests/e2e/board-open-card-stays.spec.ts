@@ -147,6 +147,83 @@ test.describe("an open card stays open (live devserver)", () => {
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 
+  test("a card opened again unchanged reads no thread, and one changed while closed shows the new comment", async ({
+    page,
+  }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const card = mint(testInfo.project.name, "reopen");
+    // Every read of this card's whole thread the page sends.
+    const reads: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (
+        request.method() !== "OPTIONS" &&
+        url.pathname === "/kanban_card" &&
+        url.searchParams.get("id") === card.nodeId
+      )
+        reads.push(request.url());
+    });
+    await page.goto(KANBAN_URL);
+    const opener = page.locator(`[data-board-card-id="${card.nodeId}"]`);
+    const detail = page.getByTestId("kanban-card-detail");
+    const question = detail.getByRole("listitem", { name: HEADLINE });
+    const open = async () => {
+      await expect(opener).toBeVisible({ timeout: 30_000 });
+      await opener.click();
+      await expect(detail).toHaveAttribute("data-card-id", card.nodeId);
+      await expect(detail).toHaveAttribute("data-thread-loaded", "true", {
+        timeout: 15_000,
+      });
+    };
+    const back = async () => {
+      await detail.getByTestId("kanban-card-back").click();
+      await expect(detail).toHaveCount(0);
+    };
+    /** Resolves once a poll begun after this call has read the board's mark. */
+    const nextPoll = () =>
+      page.waitForRequest(
+        (r) => new URL(r.url()).pathname === "/kanban_board_mark",
+        { timeout: 15_000 },
+      );
+
+    await open();
+    await expect(question).toBeVisible();
+    expect(reads).toHaveLength(1);
+    await back();
+    await nextPoll();
+
+    // Unchanged while closed: the kept thread shows, and nothing is read.
+    await open();
+    await expect(question).toBeVisible();
+    await nextPoll();
+    await nextPoll();
+    expect(reads, reads.join("\n")).toHaveLength(1);
+    await back();
+
+    workWrites(
+      [
+        [
+          "hylla_card_comment",
+          {
+            card_id: card.key,
+            agent_id: "builder",
+            body: "Written while the card was closed.",
+          },
+        ],
+      ],
+      { cardKey: card.key, agentId: "builder" },
+    );
+    // Opened before or after the board's poll sees the comment, the card
+    // reads its thread again and shows it.
+    await open();
+    await expect(
+      detail.getByText("Written while the card was closed."),
+    ).toBeVisible({ timeout: 15_000 });
+    expect(reads.length).toBeGreaterThanOrEqual(2);
+    await expect(detail.getByTestId("kanban-thread-stale")).toHaveCount(0);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
   test("a second question someone else asks appears in place", async ({
     page,
   }, testInfo) => {

@@ -12,6 +12,11 @@
  *   mismatch is said at WARN.
  * - The list is light: threads' texts are read only for the cards a view
  *   holds open (`hold`), and read again when one of them changes.
+ * - A card closed keeps its thread in memory, for the
+ *   {@link KEPT_THREADS_MAX} cards opened last. Opened again while the
+ *   board's card reads as it did at the close, it shows at once with no read:
+ *   over the phone's link a whole read is slow. Otherwise the kept thread
+ *   shows marked as updating until a fresh read replaces it.
  * - Where a {@link BoardCopyStore} is given (the phone, as its owner
  *   declares), the last matched copy is saved, and shown on the next start
  *   marked `stale` until it matches the desktop again.
@@ -112,6 +117,51 @@ function stamp(c: WholeCard): string {
   return "version" in c ? `version ${c.version}` : `write ${c.updated_seq}`;
 }
 
+/** How many closed cards keep their threads in memory. */
+export const KEPT_THREADS_MAX = 30;
+
+/** A closed card's thread, kept for when it opens again. */
+type KeptThread = {
+  card: WholeCard;
+  /**
+   * The board's light card the thread was current to at the close; `null`
+   * when that was not known, so the thread is never shown as current.
+   */
+  asOf: WholeCard | null;
+};
+
+/**
+ * Whether a whole read is current to a light card: the same state, and the
+ * same touched number, which moves with every write to the card, its
+ * thread, its files and its receipts. A card without one is never current.
+ */
+function currentTo(whole: WholeCard, light: WholeCard): boolean {
+  return (
+    stamp(whole) === stamp(light) &&
+    whole.touched_seq !== undefined &&
+    whole.touched_seq === light.touched_seq
+  );
+}
+
+/** Every entry a card lists, by id. */
+function entryIds(c: WholeCard): string[] {
+  return [
+    ...c.comments.map((e) => e.id),
+    ...c.questions.flatMap((q) => [q.id, ...q.answers.map((a) => a.id)]),
+    ...c.outcomes.map((e) => e.id),
+  ];
+}
+
+/**
+ * Whether `kept` holds an entry the board's card no longer lists. An entry
+ * goes only with its card (`lostThread` in `KanbanCardDetail.tsx`), so the
+ * card is being deleted: shown, the kept thread would hold what is gone.
+ */
+function lostEntries(kept: WholeCard, now: WholeCard): boolean {
+  const listed = new Set(entryIds(now));
+  return entryIds(kept).some((id) => !listed.has(id));
+}
+
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -132,6 +182,19 @@ function readsDifferently(was: WholeCard, now: WholeCard): boolean {
     was.column !== now.column ||
     body(was) !== body(now) ||
     answers(was) !== answers(now)
+  );
+}
+
+/**
+ * Whether the board's light card still reads as it did when a thread was
+ * kept. A receipt moves the touched number too, so it costs a spare read,
+ * never a missed change.
+ */
+function unchangedSince(was: WholeCard, now: WholeCard): boolean {
+  return (
+    currentTo(was, now) &&
+    !readsDifferently(was, now) &&
+    entryIds(was).join("\n") === entryIds(now).join("\n")
   );
 }
 
@@ -195,6 +258,15 @@ export class BoardReader {
   private readonly wholeReceipts = new Map<string, number>();
   private nextThreadReceipt = 0;
   private readonly wholeFailed = new Set<string>();
+  /** Held cards whose last asked whole read has not settled. */
+  private readonly reading = new Set<string>();
+  /**
+   * Held cards showing a kept thread not known to be current: shown marked
+   * as updating until a fresh read lands.
+   */
+  private readonly unconfirmed = new Set<string>();
+  /** Closed cards' threads, the least recently opened first. */
+  private readonly kept = new Map<string, KeptThread>();
   private unlink: (() => void) | null = null;
   /** The newest matched copy not yet kept in the store. */
   private unkept: { copy: BoardCopy; savedAt: string } | null = null;
@@ -261,12 +333,14 @@ export class BoardReader {
   }
 
   /**
-   * Holds card `id` open: its whole thread is read now, and again whenever
-   * the card changes, until every holder lets go. Returns the way to let go.
+   * Holds card `id` open: its whole thread is read now, unless the thread
+   * kept from its last close is current, and again whenever the card
+   * changes, until every holder lets go. Returns the way to let go.
    */
   hold(id: string): () => void {
-    this.held.set(id, (this.held.get(id) ?? 0) + 1);
-    void this.readWhole(id);
+    const holders = this.held.get(id) ?? 0;
+    this.held.set(id, holders + 1);
+    if (holders > 0 || !this.reopen(id)) void this.readWhole(id);
     let let_go = false;
     return () => {
       if (let_go) return;
@@ -274,16 +348,76 @@ export class BoardReader {
       const n = (this.held.get(id) ?? 1) - 1;
       if (n > 0) this.held.set(id, n);
       else {
+        this.keep(id);
         this.held.delete(id);
         this.whole.delete(id);
         this.wholeReceipts.delete(id);
         this.wholeFailed.delete(id);
+        this.unconfirmed.delete(id);
         this.publish({
           ...this.state,
           board: this.copy === null ? null : this.shown(this.copy),
         });
       }
     };
+  }
+
+  /**
+   * Drops every kept thread: the link was signed out or the board is
+   * another one, so none of them may show again.
+   */
+  forgetKept(): void {
+    this.kept.clear();
+  }
+
+  /** Card `id` as the board's light list holds it now. */
+  private lightCard(id: string): WholeCard | undefined {
+    return this.copy?.free[id] ?? this.copy?.runCards[id];
+  }
+
+  /**
+   * Keeps card `id`'s thread as its last holder lets go. It is current to
+   * the board's card only when no read of it is due: none on its way, none
+   * failed, none waited on, and the board matched to the desktop.
+   */
+  private keep(id: string): void {
+    const card = this.whole.get(id);
+    const light = this.lightCard(id);
+    if (card === undefined || light === undefined) return;
+    const current =
+      !this.reading.has(id) &&
+      !this.wholeFailed.has(id) &&
+      !this.unconfirmed.has(id) &&
+      !this.state.stale &&
+      currentTo(card, light);
+    this.kept.delete(id);
+    this.kept.set(id, { card, asOf: current ? light : null });
+    for (const oldest of this.kept.keys()) {
+      if (this.kept.size <= KEPT_THREADS_MAX) break;
+      this.kept.delete(oldest);
+    }
+  }
+
+  /**
+   * Lays in the thread kept from card `id`'s last close. It shows as current
+   * only when the board is matched to the desktop and its card reads as it
+   * did at the close; otherwise it shows marked as updating. Returns whether
+   * it is current, so no read is needed.
+   */
+  private reopen(id: string): boolean {
+    const kept = this.kept.get(id);
+    if (kept === undefined) return false;
+    this.kept.delete(id);
+    const now = this.lightCard(id);
+    if (this.copy === null || now === undefined) return false;
+    const current =
+      kept.asOf !== null && !this.state.stale && unchangedSince(kept.asOf, now);
+    if (!current && lostEntries(kept.card, now)) return false;
+    this.whole.set(id, kept.card);
+    if (current) this.wholeReceipts.set(id, ++this.nextThreadReceipt);
+    else this.unconfirmed.add(id);
+    this.publish({ ...this.state, board: this.shown(this.copy) });
+    return current;
   }
 
   /**
@@ -366,6 +500,7 @@ export class BoardReader {
       const w = this.whole.get(c.id) as T | undefined;
       if (w === undefined) return c;
       if (
+        !this.unconfirmed.has(c.id) &&
         stamp(w) === stamp(c) &&
         !(
           w.touched_seq !== undefined &&
@@ -398,10 +533,16 @@ export class BoardReader {
     const asked = (this.wholeAsked.get(id) ?? 0) + 1;
     this.wholeAsked.set(id, asked);
     this.wholeFailed.delete(id);
+    this.reading.add(id);
+    const settled = () => {
+      if (this.wholeAsked.get(id) === asked) this.reading.delete(id);
+    };
     try {
       const read = await this.client.kanbanCard(id);
+      settled();
       const card = read.free_card ?? read.card;
       if (!this.held.has(id) || this.wholeAsked.get(id) !== asked) return;
+      this.unconfirmed.delete(id);
       if (card === null) {
         this.whole.delete(id);
         this.wholeReceipts.delete(id);
@@ -413,6 +554,7 @@ export class BoardReader {
         this.publish({ ...this.state, board: this.shown(this.copy) });
       }
     } catch (err) {
+      settled();
       if (!this.held.has(id) || this.wholeAsked.get(id) !== asked) return;
       this.wholeFailed.add(id);
       console.warn(
@@ -550,13 +692,20 @@ export class BoardReader {
       const next = await this.caughtUp(this.copy);
       this.copy = next;
       this.mark = mark;
+      // A kept thread goes with its card, and all go with another store.
+      if (before !== null && before.storeId !== next.storeId) this.kept.clear();
+      for (const id of this.kept.keys())
+        if (next.free[id] === undefined && next.runCards[id] === undefined)
+          this.kept.delete(id);
       // A held card that changed is read whole again; until it arrives the
       // thread shown is the one read before.
       for (const id of this.held.keys()) {
         const was = before?.free[id] ?? before?.runCards[id];
         const now = next.free[id] ?? next.runCards[id];
-        if (now === undefined) this.whole.delete(id);
-        else if (
+        if (now === undefined) {
+          this.whole.delete(id);
+          this.unconfirmed.delete(id);
+        } else if (
           was === undefined ||
           readsDifferently(was, now) ||
           !this.whole.has(id) ||
@@ -618,6 +767,8 @@ let sharedStore: BoardCopyStore | null = null;
 export function keepBoardCopiesIn(store: BoardCopyStore | null): void {
   if (store === sharedStore) return;
   sharedStore = store;
+  // A view may still hold the old reader: nothing it kept may show again.
+  shared?.forgetKept();
   shared = null;
 }
 
