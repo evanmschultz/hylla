@@ -782,6 +782,11 @@ fn an_assignee_is_addressed_as_a_recipient_is() {
 
     let after = ok(dir, "hylla_card_get", json!({"card_id": "work"}));
     assert_eq!(after["counts"], before["counts"], "a refusal wrote a line");
+    // A board-change line is history, not counted, but it moves `updated_seq`.
+    assert_eq!(
+        after["updated_seq"], before["updated_seq"],
+        "a refusal wrote a line"
+    );
     let free = ok_as(dir, "b-x", NEXT, json!({}));
     assert!(free.get("waiting").is_none(), "no row was written: {free}");
 

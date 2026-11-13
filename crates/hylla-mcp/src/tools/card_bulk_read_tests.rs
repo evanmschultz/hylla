@@ -3765,19 +3765,23 @@ async fn an_archived_card_moved_at_a_position_takes_no_place_in_the_column() {
         .run_card_move(move_to("parent", "ready", Some(0)))
         .await
         .expect("move");
+    // A move's line is the card's history, never its thread.
     let board = rig.whole_board().await;
-    assert!(
-        card_in(&board, "parent")
-            .to_string()
-            .contains("Put at place"),
-        "{board}"
-    );
-    assert!(
-        !card_in(&board, "other")
-            .to_string()
-            .contains("Put at place"),
-        "{board}"
-    );
+    assert!(!board.to_string().contains("Put at place"), "{board}");
+    let server = &rig.server;
+    let history = |key: &'static str| async move {
+        let read = server
+            .run_card_history(CardHistoryParams {
+                card_key: key.into(),
+            })
+            .await
+            .expect("history");
+        serde_json::to_string(&read.board_changes).expect("json")
+    };
+    let parent = history("parent").await;
+    assert!(parent.contains("Put at place"), "{parent}");
+    let other = history("other").await;
+    assert!(!other.contains("Put at place"), "{other}");
 }
 
 /// One comment on `key` for `to`, and a serve going by `to` that lists what is pending.

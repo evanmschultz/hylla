@@ -4624,4 +4624,215 @@ mod tests {
             "an answer with no files needs no folder: {plain:?}"
         );
     }
+
+    /// The fixed ids of the bell script, each later one greater, so the list's
+    /// order (newest first, then by id) is one order however the clock ticks.
+    fn bell_id(n: u8) -> String {
+        format!("00000000-0000-4000-8000-0000000000{n:02x}")
+    }
+
+    /// A UTC time as the bell writes it, `YYYY-MM-DDTHH:MM:SS[.fraction]Z`.
+    fn is_bell_time(at: &str) -> bool {
+        let b = at.as_bytes();
+        let digits = |range: std::ops::Range<usize>| {
+            b.get(range)
+                .is_some_and(|d| d.iter().all(u8::is_ascii_digit))
+        };
+        let fraction = at.get(19..at.len().saturating_sub(1)).unwrap_or("");
+        b.len() >= 20
+            && digits(0..4)
+            && digits(5..7)
+            && digits(8..10)
+            && digits(11..13)
+            && digits(14..16)
+            && digits(17..19)
+            && (b[4], b[7], b[10], b[13], b[16]) == (b'-', b'-', b'T', b':', b':')
+            && b.last() == Some(&b'Z')
+            && (fraction.is_empty()
+                || fraction
+                    .strip_prefix('.')
+                    .is_some_and(|f| !f.is_empty() && f.bytes().all(|d| d.is_ascii_digit())))
+    }
+
+    /// Every `at` in `answer` replaced by its rank, newest first, once each is
+    /// checked to be a bell time and the list is checked newest first.
+    fn without_times(label: &str, answer: Answer) -> Answer {
+        let mask = |v: &mut Value, rank: usize| {
+            let at = v["at"].as_str().expect("a notice has a time").to_owned();
+            assert!(is_bell_time(&at), "{label}: {at:?}");
+            v["at"] = json!(format!("rank {rank}"));
+            at
+        };
+        answer.map(|mut value| {
+            match &mut value {
+                Value::Array(list) => {
+                    let times: Vec<String> = list
+                        .iter_mut()
+                        .enumerate()
+                        .map(|(rank, v)| mask(v, rank))
+                        .collect();
+                    assert!(
+                        times.windows(2).all(|w| w[0] >= w[1]),
+                        "{label}: newest first {times:?}"
+                    );
+                }
+                Value::Object(_) => drop(mask(&mut value, 0)),
+                _ => {}
+            }
+            value
+        })
+    }
+
+    /// The phone's bell, over its own link, on a board file in `format`: one
+    /// fixed script, each answer as the phone receives it.
+    async fn bell_script_on(
+        format: hylla_test_support::board_format::BoardFormat,
+    ) -> Vec<(&'static str, Answer)> {
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state_in(root.path(), format).await;
+        assert_eq!(state.work().format(), format);
+        app.manage(state);
+        let handle = app.handle().clone();
+        let server = testing::serve(
+            &declaration("hylla_bell_list,hylla_bell_add,hylla_bell_read,hylla_bell_clear"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let waiting = json!({
+            "id": bell_id(1), "source": "terminal", "agent": "claude", "kind": "attention",
+            "tabId": 2, "leafId": 5, "session": 41, "title": null, "questionId": null,
+            "origin": "page-wire", "read": false,
+        });
+        let asked = json!({
+            "id": bell_id(2), "source": "terminal", "agent": "orchestrator", "kind": "question",
+            "tabId": 0, "leafId": 0, "session": null, "title": "Which lane?",
+            "questionId": "hylla.work@main/question/q1", "origin": "page-wire", "read": false,
+        });
+        let seen_already = json!({
+            "id": bell_id(3), "source": "local", "agent": "codex", "kind": "finished",
+            "tabId": 1, "leafId": 1, "session": null, "title": null, "questionId": null,
+            "origin": null, "read": true,
+        });
+        let mut said = Vec::new();
+        for (label, notice) in [
+            ("add a terminal's notice", &waiting),
+            ("add a question", &asked),
+            ("add one already seen", &seen_already),
+            ("add a key again", &waiting),
+        ] {
+            let got = p.call("hylla_bell_add", json!({ "notice": notice })).await;
+            said.push((label, without_times(label, got)));
+        }
+        said.push((
+            "list",
+            without_times("list", p.call("hylla_bell_list", json!({})).await),
+        ));
+        said.push((
+            "read",
+            p.call(
+                "hylla_bell_read",
+                json!({"ids": [bell_id(1), bell_id(3), bell_id(9)]}),
+            )
+            .await,
+        ));
+        said.push((
+            "clear",
+            p.call("hylla_bell_clear", json!({"ids": [bell_id(2), bell_id(9)]}))
+                .await,
+        ));
+        said.push((
+            "clear a bad id",
+            p.call("hylla_bell_clear", json!({"ids": ["n7"]})).await,
+        ));
+        said.push((
+            "read a bad id",
+            p.call("hylla_bell_read", json!({"ids": ["n8"]})).await,
+        ));
+        said.push((
+            "list after",
+            without_times("list after", p.call("hylla_bell_list", json!({})).await),
+        ));
+        said
+    }
+
+    /// What the phone gets from every bell call, its refusals' words included,
+    /// is the same on a Legacy and a Compact board file, apart from the clock.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_bell_wire_is_the_same_on_both_formats() {
+        let mut runs = Vec::new();
+        for format in hylla_test_support::board_format::BOARD_FORMATS {
+            let _fresh = testing::fresh();
+            runs.push(bell_script_on(format).await);
+        }
+        let (legacy, compact) = (&runs[0], &runs[1]);
+        assert!(
+            matches!(&legacy[3].1, Err(m) if m.contains("already exists")),
+            "a key again is refused: {:?}",
+            legacy[3]
+        );
+        assert!(
+            matches!(&legacy[4].1, Ok(Value::Array(list)) if list.len() == 3),
+            "{:?}",
+            legacy[4]
+        );
+        assert_eq!(legacy[5].1, Ok(json!(1)), "only the unread one is marked");
+        assert_eq!(legacy[6].1, Ok(json!(1)));
+        for (l, c) in legacy.iter().zip(compact) {
+            assert_eq!(l, c, "the phone hears the same on both formats");
+        }
+        assert_eq!(legacy.len(), compact.len());
+    }
+
+    /// The read-sync preference lives in settings.db, so a Compact board file
+    /// changes nothing about it: the phone reads, sets and reads it back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_read_sync_preference_round_trips_on_both_formats() {
+        for format in hylla_test_support::board_format::BOARD_FORMATS {
+            let _fresh = testing::fresh();
+            let root = tempfile::tempdir().expect("tempdir");
+            let app = tauri::test::mock_app();
+            let (state, _storage) = hylla::test_state_in(root.path(), format).await;
+            app.manage(state);
+            let handle = app.handle().clone();
+            let st = || handle.state::<HyllaState>();
+            let server = testing::serve(
+                &declaration("hylla_notice_read_sync_get,hylla_notice_read_sync_set"),
+                &handle,
+            )
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+            let mut p = Phone {
+                ws: phone(&server).await,
+                next_id: 0,
+            };
+            let first = p.call("hylla_notice_read_sync_get", json!({})).await;
+            assert_eq!(
+                first,
+                seen(crate::notices::hylla_notice_read_sync_get(st()).await),
+                "{format:?}"
+            );
+            for sync in [true, false] {
+                let set = p
+                    .call(
+                        "hylla_notice_read_sync_set",
+                        json!({"preference": {"sync": sync}}),
+                    )
+                    .await;
+                assert!(set.is_ok(), "{format:?}: {set:?}");
+                assert_eq!(
+                    p.call("hylla_notice_read_sync_get", json!({})).await,
+                    Ok(json!({"preference": {"sync": sync}})),
+                    "{format:?}"
+                );
+            }
+        }
+    }
 }
