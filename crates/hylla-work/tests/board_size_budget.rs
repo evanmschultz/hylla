@@ -1072,6 +1072,39 @@ async fn a_legacy_prefix_search_also_reads_a_row_whose_stored_uuid_begins_with_t
     );
 }
 
+/// A search that finds nothing still reads where every card sits. That read is
+/// driven by the live-card index on both board-file formats, so it never walks
+/// the comment and receipt rows: the same cards with ten times the comments
+/// cost the search no more VM steps. Card
+/// slow-compact-card-places-unindexed-read-2026-11-13.
+#[tokio::test]
+async fn a_search_that_finds_nothing_costs_the_same_whatever_the_threads_hold() {
+    for format in [BoardFormat::Legacy, BoardFormat::Compact] {
+        let mut steps = Vec::new();
+        for plain_comments in [2, 20] {
+            let shape = BoardShape {
+                plain_comments,
+                ..read_board(250)
+            };
+            let board = seed_in_bulk_as(&shape, format).await;
+            // Once first, so a connection opening is not counted.
+            keyword_cost(&board, "zebra").await;
+            let (keys, rows, cost) = keyword_cost(&board, "zebra").await;
+            assert!(keys.is_empty(), "{format}: {keys:?}");
+            assert_eq!(rows, 0, "{format}: nothing found, no row read");
+            println!(
+                "{format}, {plain_comments} comments a card: a search that finds nothing costs \
+                 {cost} VM steps"
+            );
+            steps.push(cost);
+        }
+        assert_eq!(
+            steps[0], steps[1],
+            "{format}: VM steps with 2 comments a card and with 20"
+        );
+    }
+}
+
 /// How much a short prefix search reads on each format at 3,500 cards. A
 /// measurement, not a budget: it prints its table and holds nothing.
 #[tokio::test]
