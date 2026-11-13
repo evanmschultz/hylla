@@ -28,6 +28,20 @@ loaded at the end, holds each rule in full.
   `git grep -nE 'SPEC\.md|HYLLA\.md|SPEC (INV|DES|REQ)|INV-[0-9]+|§' -- <path>`. The list
   by area is on card docs-second-pass-bare-spec-citations-2026-11-12.
 
+## Architecture: no new debt, and moves apart from improvements
+
+Developer's order, 2026-11-13. The crates are too coupled and the build is slow because of it.
+
+- Add no new debt. New core logic never goes into `hylla-cli`. Nothing new makes MCP call the
+  CLI or makes ingest depend on it. Leave a module you touch cleaner than you found it, inside
+  its own crate, with no behaviour change, in its own commit.
+- Do not split, merge or move a crate, or move code between crates, as a side effect of other
+  work. A move is its own small piece: agreed with orch first (orch knows which open branches
+  touch that crate), read by a verifier, no behaviour change, the unchanged tests prove it.
+- A move and an improvement are never in one commit. An improvement brings its own test or its
+  own measured time.
+- The target crate map is ruled by the developer. Until it is, bring a proposed move to orch.
+
 ## Talking
 
 - All communication goes through the board. Chat is three to five words plus a card's title and
