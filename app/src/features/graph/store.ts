@@ -33,7 +33,7 @@ export interface GraphState {
    * creates its typed-array projection. Historical root cause: the retired
    * react-sigma in-place refresh/kill path raced `sigma.refresh()` against
    * `Sigma.kill()` (emptying `nodePrograms`) and threw `no suitable program for
-   * node type "circle"` → GraphErrorBoundary → poller freeze (DL-29 FC3,
+   * node type "circle"` → the route's error boundary → poller freeze (DL-29 FC3,
    * live-proven). */
   revision: number;
   /** Current lifecycle phase — see {@link GraphStatus}. */

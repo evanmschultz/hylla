@@ -1,3 +1,4 @@
+import { boardTile } from "./board-tile";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import {
@@ -143,7 +144,7 @@ test.describe("phone: the [[ picker keeps its search field in sight (live devser
     const id = mint(info);
     await page.addInitScript(fakeKeyboard);
     await page.goto(KANBAN_URL);
-    const opener = page.locator(`[data-board-card-id="${id}"]`);
+    const opener = await boardTile(page, id, { firstRead: 60_000 });
     await expect(opener).toBeVisible({ timeout: 60_000 });
     await opener.click();
     await mountPhoneHandling(page);
@@ -247,7 +248,7 @@ test.describe("phone: the [[ picker keeps its search field in sight (live devser
       });
     await page.addInitScript(fakeKeyboard);
     await page.goto(KANBAN_URL);
-    const opener = page.locator(`[data-board-card-id="${id}"]`);
+    const opener = await boardTile(page, id, { firstRead: 60_000 });
     await expect(opener).toBeVisible({ timeout: 60_000 });
     await opener.click();
     await mountPhoneHandling(page);

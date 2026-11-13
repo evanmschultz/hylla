@@ -1,5 +1,6 @@
 import type { Locator, Page, TestInfo } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
+import { boardTile } from "./board-tile";
 import { collectBrowserErrors } from "./console-collectors";
 import { expect, test } from "./strict-page";
 import {
@@ -124,7 +125,7 @@ async function boardInMain(page: Page): Promise<Locator> {
 }
 
 async function open(board: Locator, id: string): Promise<Locator> {
-  const opener = board.locator(`[data-board-card-id="${id}"]`);
+  const opener = await boardTile(board, id, { firstRead: 60_000 });
   await expect(opener).toBeAttached({ timeout: 60_000 });
   await opener.scrollIntoViewIfNeeded();
   await opener.click();

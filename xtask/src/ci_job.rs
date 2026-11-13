@@ -1891,10 +1891,13 @@ fn run_jobs_reusing_with(
                 step["stamp"].as_str().unwrap_or("?")
             ));
         }
-        match run_steps_with(root, &uncovered, &mut *runner) {
-            Ok(()) => Verdict::Pass,
-            Err(e) => Verdict::Fail(format!("{e:#}")),
-        }
+        // Only the e2e job holds a mark beside the build folder, so only it looks one up.
+        let target = if j.name == E2E {
+            gate_checkout::target_dir(root, std::env::var_os("CARGO_TARGET_DIR").as_deref())
+        } else {
+            None
+        };
+        run_job_steps(root, j.name, target.as_deref(), &uncovered, &mut *runner)
     });
     for (j, why) in not_selected {
         results.push((j.name, Verdict::NotSelected(why.clone())));
@@ -1904,6 +1907,27 @@ fn run_jobs_reusing_with(
         .into_iter()
         .map(|(name, verdict)| (name.to_owned(), verdict))
         .collect())
+}
+
+/// Runs the steps of job `name` that this run executes. The e2e job holds the gate's e2e mark
+/// ([`gate_checkout::e2e_running`], beside build folder `target_dir`) for exactly that span, on
+/// pass and on failure alike, so other sessions start no heavy run while it runs.
+fn run_job_steps(
+    root: &Path,
+    name: &str,
+    target_dir: Option<&Path>,
+    steps: &[Step],
+    runner: &mut CommandRunner<'_>,
+) -> Verdict {
+    let _e2e_running = if name == E2E {
+        gate_checkout::e2e_running(root, target_dir)
+    } else {
+        None
+    };
+    match run_steps_with(root, steps, runner) {
+        Ok(()) => Verdict::Pass,
+        Err(e) => Verdict::Fail(format!("{e:#}")),
+    }
 }
 
 /// Each planned job's verdict, in plan order: a host skip is SKIP and `run` judges the rest.
@@ -3936,6 +3960,52 @@ pub(crate) mod tests {
                 }
                 assert!(runs > 0, "gate {gate} {shard:?}");
             }
+        }
+    }
+
+    /// In the gate's checkout the e2e job holds the gate's e2e mark while its steps run and
+    /// drops it on pass and on failure alike; no other job writes one.
+    #[test]
+    fn only_the_e2e_job_holds_the_gate_e2e_mark_while_its_steps_run() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+
+        fn red(_: &Path) -> Result<()> {
+            bail!("red")
+        }
+        let gate = gate_checkout::tests::checkout(true);
+        let volume = tempfile::tempdir().unwrap();
+        let build = volume.path().join("hylla-build-gate");
+        let mark = volume.path().join(gate_checkout::E2E_RUNNING_FILE);
+        for (name, fails) in [(E2E, false), (E2E, true), ("lint", false)] {
+            let mut steps = vec![cmd(gate.path(), "observe", &[])];
+            if fails {
+                steps.push(task("red", red));
+            }
+            let mut seen = Vec::new();
+            let mut status = |_: &mut Command| {
+                seen.push(mark.is_file());
+                Ok(std::process::ExitStatus::from_raw(0))
+            };
+            let mut output = |_: &mut Command| panic!("no output probe");
+            let verdict = run_job_steps(
+                gate.path(),
+                name,
+                Some(&build),
+                &steps,
+                &mut CommandRunner {
+                    status: &mut status,
+                    output: &mut output,
+                },
+            );
+            assert_eq!(seen, [name == E2E], "{name} fails {fails}");
+            assert_eq!(matches!(verdict, Verdict::Fail(_)), fails, "{name}");
+            assert!(
+                !mark.exists(),
+                "{name} fails {fails}: the mark outlived the job"
+            );
         }
     }
 
