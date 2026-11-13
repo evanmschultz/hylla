@@ -21,6 +21,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pickCardAction } from "./cardActions.test-support";
@@ -156,6 +157,67 @@ describe("KanbanPage with a windowed board", () => {
     expect(tilesIn("backlog")).toBeLessThanOrEqual(PAGE + BOUND);
   });
 });
+describe("the way back from a sub-card a link opened", () => {
+  /** Opens card `id` by a link to it, then closes it with Escape. */
+  async function openByLinkAndClose(board: KanbanBoard, id: string) {
+    render(
+      <KanbanPage
+        client={desktop({ hylla_kanban_board: () => board }).client}
+      />,
+    );
+    await screen.findByTestId("kanban-board");
+    act(() => requestQuestion(id));
+    await screen.findByTestId("kanban-card-detail");
+    fireEvent.keyDown(screen.getByTestId("kanban-card-detail"), {
+      key: "Escape",
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId("kanban-card-detail")).toBeNull(),
+    );
+  }
+
+  const under = (i: number, parent: string): KanbanFreeCard => ({
+    ...card(i),
+    parent,
+  });
+
+  it("focuses the tile of its nearest ancestor on the board", async () => {
+    const top = card(0);
+    const mid = under(1, top.id);
+    const sub = under(2, mid.id);
+    await openByLinkAndClose(
+      {
+        columns: [{ name: "backlog", position: 0 }],
+        runs: [],
+        cards: [],
+        free_cards: [top, mid, sub],
+        person: "developer",
+      },
+      sub.id,
+    );
+    expect(drawn(top.id)).toBeDefined();
+    expect(document.activeElement).toBe(drawn(top.id));
+  });
+
+  it("with no ancestor on the board, even in a stored loop, focuses the header's Columns button", async () => {
+    const a = under(1, card(2).id);
+    const b = under(2, a.id);
+    await openByLinkAndClose(
+      {
+        columns: [{ name: "backlog", position: 0 }],
+        runs: [],
+        cards: [],
+        free_cards: [card(0), a, b],
+        person: "developer",
+      },
+      a.id,
+    );
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Columns" }),
+    );
+  });
+});
+
 const LONG = { done: 800, backlog: 203 } as const;
 const LABELS: Record<string, string> = {
   todo: "To do",
@@ -246,39 +308,49 @@ const tilesIn = (column: string) =>
 describe("a move on a windowed board draws no more than focus needs", () => {
   for (const [column, n] of Object.entries(LONG)) {
     const label = LABELS[column];
-    it(`a state chip move to the end of a ${n}-card column keeps its window`, async () => {
+    // The board's face has no state chip (card "Board UI Fixes"): a card
+    // moves to a column's end from its opened card's state chip.
+    it(`an opened card's state chip move to the end of a ${n}-card column keeps its window`, async () => {
       const desk = movingDesk();
       render(<KanbanPage client={desk.client} />);
       await screen.findByTestId("kanban-board");
       await waitFor(() => expect(tilesIn(column)).toBe(PAGE));
 
+      fireEvent.click(
+        await screen.findByRole("button", { name: /^Open Card t0/ }),
+      );
+      const detail = await screen.findByTestId("kanban-card-detail");
       fireEvent.change(
-        screen.getByRole("combobox", { name: "State of Card t0" }),
-        {
-          target: { value: column },
-        },
+        within(detail).getByRole("combobox", { name: "State of Card t0" }),
+        { target: { value: column } },
       );
       await waitFor(() =>
-        expect(screen.getByTestId("kanban-notice").textContent).toBe(
-          `Moved “Card t0” to place ${n + 1} in ${label}.`,
+        expect(screen.getByTestId(`kanban-count-${column}`).textContent).toBe(
+          String(n + 1),
         ),
       );
-      // Sent to the column's end, as the chip asks.
-      expect(desk.calls("hylla_card_move")).toEqual([
-        {
-          request: {
-            card_id: ID("t0"),
-            card_version: "v0",
-            column,
-            position: n,
-          },
-        },
-      ]);
-      expect(screen.getByTestId(`kanban-count-${column}`).textContent).toBe(
-        String(n + 1),
+      // Sent with no place: the desktop puts it at the column's end.
+      expect(desk.calls("hylla_card_move")).toHaveLength(1);
+      expect(desk.calls("hylla_card_move")[0]).toMatchObject({
+        request: { card_id: ID("t0"), column },
+      });
+      fireEvent.keyDown(screen.getByTestId("kanban-card-detail"), {
+        key: "Escape",
+      });
+      await waitFor(() =>
+        expect(screen.queryByTestId("kanban-card-detail")).toBeNull(),
       );
+      // Too far down to draw: its column's heading takes focus instead.
       expect(tilesIn(column)).toBe(PAGE);
       expect(drawn(ID("t0"))).toBeUndefined();
+      expect(
+        document.activeElement?.closest("section")?.getAttribute("aria-label"),
+      ).toBe(label);
+      expect(
+        (document.activeElement as HTMLElement).hasAttribute(
+          "data-column-heading",
+        ),
+      ).toBe(true);
     });
   }
 

@@ -324,15 +324,17 @@ pub fn record_changed(
     scope: &serde_json::Value,
     jobs: &[&str],
 ) -> Result<PathBuf> {
-    record_changed_reusing(root, before, scope, jobs, &[])
+    record_changed_reusing(root, before, scope, jobs, &[], &[])
 }
 
+/// `passed_by` names, for each job, the run that passed it on this tree ([`JobLedger::passed_by`]).
 pub(crate) fn record_changed_reusing(
     root: &Path,
     before: &serde_json::Value,
     scope: &serde_json::Value,
     jobs: &[&str],
     reused: &[serde_json::Value],
+    passed_by: &[serde_json::Value],
 ) -> Result<PathBuf> {
     if completion_identity(root)? != *before {
         bail!("changed-job receipt: HEAD, tree or origin/main moved during the run");
@@ -351,11 +353,351 @@ pub(crate) fn record_changed_reusing(
         "schema": 1, "command": "ci-job changed", "head": head,
         "tree": before["tree"], "base": before["base"], "scope": scope,
         "jobs": jobs, "quiet_before": true, "quiet_after": true,
-        "reused": reused,
+        "reused": reused, "passed_by": passed_by,
     });
     std::fs::write(&tmp, serde_json::to_string_pretty(&doc)? + "\n")?;
     std::fs::rename(&tmp, &path)?;
     Ok(path)
+}
+
+/// The file-name ending of a per-job pass record, beside the tree stamps.
+pub const JOBS_SUFFIX: &str = ".jobs.json";
+
+/// Jobs a recorded pass never stands in for: `deps-security` reads an advisory database that
+/// moves on its own, while the tree stays the same.
+pub const NEVER_REUSED: &[&str] = &["deps-security"];
+
+/// Jobs whose verdict also depends on the UTC date, so their passes are keyed by the day the run
+/// started too: `lint` fails an advisory ignore whose `ignoreUntil` has come.
+pub const DATED: &[&str] = &["lint"];
+
+const DAY_SECS: u64 = 86_400;
+
+/// One job's PASS in one `ci-job changed` run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobPass {
+    pub job: String,
+    /// The run that passed it: its start in Unix seconds, its process id and a counter.
+    pub run: String,
+    /// The run's start, in Unix seconds.
+    pub at: u64,
+    pub head: String,
+}
+
+/// What a per-job pass is keyed by. HEAD's tree binds every tracked byte, the gate's own source
+/// under `xtask/` included. The fingerprint holds what the tree cannot: the tested selection and
+/// tier environment, and the actual toolchain versions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobKey {
+    pub tree: String,
+    pub base: String,
+    pub fingerprint: serde_json::Value,
+}
+
+/// Says why the checkout is no longer the one the run started on, so nothing is recorded.
+pub type Still = Box<dyn Fn() -> std::result::Result<(), String>>;
+
+/// Each `ci-job changed` job's PASS on one key, in `<stamp dir>/<tree>-<base>.jobs.json`. A later
+/// run on the same key credits those jobs instead of running them.
+pub struct JobLedger {
+    path: PathBuf,
+    key: JobKey,
+    head: String,
+    reuse: bool,
+    run: String,
+    at: u64,
+    recorded: Vec<(JobPass, serde_json::Value)>,
+    /// Every job this run counts as passed, and whether a recorded pass supplied it.
+    credited: Vec<(JobPass, bool)>,
+    still: Still,
+}
+
+impl JobLedger {
+    /// Opens the ledger for `key` in `dir`. `reuse` false runs every job but still records.
+    pub fn open(dir: &Path, key: JobKey, head: &str, reuse: bool, still: Still) -> Result<Self> {
+        if !is_tree_id(&key.tree) || !is_tree_id(&key.base) {
+            bail!(
+                "job-pass: `{}` or `{}` is not an object id",
+                key.tree,
+                key.base
+            );
+        }
+        let path = dir.join(format!("{}-{}{JOBS_SUFFIX}", key.tree, key.base));
+        let recorded = read_job_passes(&path, &key)?;
+        // Each ledger is one run, so two in one process in one second still differ.
+        static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .context("the system clock is before the epoch")?
+            .as_secs();
+        let n = OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(Self {
+            path,
+            key,
+            head: head.to_owned(),
+            reuse,
+            run: format!("{at}-{}-{n}", std::process::id()),
+            at,
+            recorded,
+            credited: Vec::new(),
+            still,
+        })
+    }
+
+    /// The latest recorded pass of `job` on this exact key, if reuse is on and the job may be
+    /// reused; it is credited to this run.
+    pub fn reuse(&mut self, job: &str) -> Option<JobPass> {
+        if !self.reuse || NEVER_REUSED.contains(&job) {
+            return None;
+        }
+        let fingerprint = self.fingerprint(job);
+        let pass = self
+            .recorded
+            .iter()
+            .rev()
+            .find(|(p, f)| p.job == job && *f == fingerprint)
+            .map(|(p, _)| p.clone())?;
+        self.credited.push((pass.clone(), true));
+        Some(pass)
+    }
+
+    /// The fingerprint `job`'s pass is keyed by: the key's, plus the run's start day for a
+    /// [`DATED`] job. A check that crosses midnight is only stricter than its start day's.
+    fn fingerprint(&self, job: &str) -> serde_json::Value {
+        if DATED.contains(&job) {
+            serde_json::json!({"key": self.key.fingerprint, "utc_day": self.at / DAY_SECS})
+        } else {
+            self.key.fingerprint.clone()
+        }
+    }
+
+    /// Moves this run's start by `secs`, as a run on a later day.
+    #[cfg(test)]
+    pub fn started_later(&mut self, secs: u64) {
+        self.at += secs;
+    }
+
+    /// Records this run's real PASS of `job`. Only the job loop holds a [`ci_job::RealPass`],
+    /// so nothing else can write one. A checkout that moved records nothing and says why.
+    pub(crate) fn record(
+        &mut self,
+        job: &str,
+        _proof: ci_job::RealPass,
+    ) -> Result<Option<PathBuf>> {
+        let pass = JobPass {
+            job: job.to_owned(),
+            run: self.run.clone(),
+            at: self.at,
+            head: self.head.clone(),
+        };
+        self.credited.push((pass.clone(), false));
+        if let Err(why) = (self.still)() {
+            println!("job-pass: {job} passed but is not recorded: {why}");
+            return Ok(None);
+        }
+        let fingerprint = self.fingerprint(job);
+        self.recorded.push((pass, fingerprint));
+        // Two runs on one key at once keep the last writer's list; the other's passes run again.
+        let doc = serde_json::json!({
+            "schema": 1, "tree": self.key.tree, "base": self.key.base,
+            "passes": self.recorded.iter().map(|(p, f)| serde_json::json!({
+                "job": p.job, "run": p.run, "at": p.at, "head": p.head, "fingerprint": f,
+            })).collect::<Vec<_>>(),
+        });
+        let parent = self.path.parent().expect("a ledger path has a directory");
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+        let tmp = parent.join(format!(
+            ".{}-{}.jobs.{}.tmp",
+            self.key.tree,
+            self.key.base,
+            std::process::id()
+        ));
+        std::fs::write(&tmp, serde_json::to_string_pretty(&doc)? + "\n")
+            .with_context(|| format!("writing {}", tmp.display()))?;
+        std::fs::rename(&tmp, &self.path)
+            .with_context(|| format!("renaming {} into place", tmp.display()))?;
+        Ok(Some(self.path.clone()))
+    }
+
+    /// Every job this run counts as passed, and whether a recorded pass supplied it.
+    #[cfg(test)]
+    pub fn credited(&self) -> &[(JobPass, bool)] {
+        &self.credited
+    }
+
+    /// For each of `jobs`, the run that passed it on this key. `stamped` lists the steps a tier
+    /// stamp covered; a job this ledger never credited, whose steps a tier stamp covered, names
+    /// that stamp's run. An error names a job no run passed.
+    pub fn passed_by(
+        &self,
+        jobs: &[&str],
+        stamped: &[serde_json::Value],
+    ) -> Result<Vec<serde_json::Value>> {
+        jobs.iter()
+            .map(|job| {
+                let credit = self.credited.iter().rev().find(|(p, _)| p.job == *job);
+                if credit.is_none()
+                    && let Some(step) = stamped.iter().rev().find(|s| s["job"] == *job)
+                {
+                    let source = &step["source_pass"];
+                    return Ok(serde_json::json!({
+                        "job": job, "tier_stamp": step["stamp"], "gate": source["gate"],
+                        "head": source["head"], "reused": true,
+                    }));
+                }
+                let (pass, reused) = credit.with_context(|| {
+                    format!(
+                        "ci-job changed: no run passed {job} on this tree; no completion receipt"
+                    )
+                })?;
+                Ok(serde_json::json!({
+                    "job": job, "run": pass.run, "at": pass.at, "head": pass.head,
+                    "reused": reused,
+                }))
+            })
+            .collect()
+    }
+}
+
+/// The recorded passes for `key`; none when the file is absent or of another schema. A file that
+/// cannot be read or does not parse holds no passes, so every job runs, and the next pass written
+/// replaces it; this is said on stderr. A file that names another tree or base is an error.
+fn read_job_passes(path: &Path, key: &JobKey) -> Result<Vec<(JobPass, serde_json::Value)>> {
+    let unusable = |why: String| {
+        eprintln!(
+            "\x1b[31mjob-pass: {} is unusable: {why}\x1b[0m\n  It holds no passes, so every job \
+             runs; the next pass recorded replaces it.",
+            path.display()
+        );
+        Vec::new()
+    };
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Ok(unusable(format!("reading it: {e}"))),
+    };
+    let doc: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(doc) => doc,
+        Err(e) => return Ok(unusable(format!("parsing it: {e}"))),
+    };
+    match (doc["tree"].as_str(), doc["base"].as_str()) {
+        (Some(tree), Some(base)) if tree == key.tree && base == key.base => {}
+        (Some(_), Some(_)) => bail!("{} names another tree or base", path.display()),
+        _ => return Ok(unusable("it names no tree and base".to_owned())),
+    }
+    if doc["schema"] != 1 {
+        return Ok(Vec::new());
+    }
+    Ok(job_passes(path, &doc).unwrap_or_else(|e| unusable(format!("{e:#}"))))
+}
+
+/// Each pass in a parsed record; an error names the first malformed one.
+fn job_passes(path: &Path, doc: &serde_json::Value) -> Result<Vec<(JobPass, serde_json::Value)>> {
+    let mut out = Vec::new();
+    for p in doc["passes"]
+        .as_array()
+        .with_context(|| format!("{} has no passes array", path.display()))?
+    {
+        let field = |k: &str| {
+            p[k].as_str()
+                .map(str::to_owned)
+                .with_context(|| format!("{}: a job pass without `{k}`", path.display()))
+        };
+        let pass = JobPass {
+            job: field("job")?,
+            run: field("run")?,
+            at: p["at"]
+                .as_u64()
+                .with_context(|| format!("{}: a job pass without `at`", path.display()))?,
+            head: field("head")?,
+        };
+        let fingerprint = p
+            .get("fingerprint")
+            .cloned()
+            .with_context(|| format!("{}: a job pass without `fingerprint`", path.display()))?;
+        out.push((pass, fingerprint));
+    }
+    Ok(out)
+}
+
+/// The heads a per-job record names, for `gate-run prune`; `None` when it is gone.
+pub fn job_pass_heads(path: &Path) -> Result<Option<Vec<String>>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    let doc: serde_json::Value =
+        serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    let Some(passes) = doc["passes"].as_array() else {
+        bail!("{} has no passes array", path.display());
+    };
+    Ok(Some(
+        passes
+            .iter()
+            .filter_map(|p| p["head"].as_str().map(str::to_owned))
+            .collect(),
+    ))
+}
+
+/// The fingerprint of a `ci-job changed` scope: the scope without its producer's identity, which
+/// names HEAD, plus the actual toolchain. A merge commit on the same tree keeps it.
+pub(crate) fn job_fingerprint(scope: &serde_json::Value) -> Result<serde_json::Value> {
+    let mut selection = scope.clone();
+    let producer = selection
+        .as_object_mut()
+        .and_then(|o| o.remove("recipe_producer"))
+        .context("job-pass: the scope names no recipe producer")?;
+    Ok(serde_json::json!({"scope": selection, "toolchain": producer["toolchain"]}))
+}
+
+/// The ledger for a `ci-job changed` run that starts on `before` with `scope`. It records only
+/// while the checkout is still exactly `before`: clean, the same HEAD, tree and base.
+pub(crate) fn job_ledger(
+    root: &Path,
+    before: &serde_json::Value,
+    scope: &serde_json::Value,
+    reuse: bool,
+) -> Result<JobLedger> {
+    let field = |k: &str| {
+        before[k]
+            .as_str()
+            .map(str::to_owned)
+            .with_context(|| format!("job-pass: the run's identity has no {k}"))
+    };
+    let key = JobKey {
+        tree: field("tree")?,
+        base: field("base")?,
+        fingerprint: job_fingerprint(scope)?,
+    };
+    let (owned_root, owned_before) = (root.to_path_buf(), before.clone());
+    let still: Still = Box::new(move || match completion_identity(&owned_root) {
+        Ok(now) if now == owned_before => Ok(()),
+        Ok(_) => Err("HEAD, tree or origin/main moved during the run".to_owned()),
+        Err(e) => Err(format!("{e:#}")),
+    });
+    JobLedger::open(&dir(root)?, key, &field("head")?, reuse, still)
+}
+
+/// `secs` since the Unix epoch as `YYYY-MM-DD HH:MM UTC`.
+pub fn utc(secs: u64) -> String {
+    let days = i64::try_from(secs / 86_400).unwrap_or(0);
+    let rem = secs % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02} UTC",
+        rem / 3600,
+        rem % 3600 / 60
+    )
 }
 
 #[cfg(test)]
@@ -600,6 +942,102 @@ mod tests {
         )
         .unwrap();
         assert!(load(root, &tree).unwrap().is_none());
+    }
+
+    /// The job fingerprint keeps the selection and the actual toolchain and drops the HEAD the
+    /// producer names, so a merge commit on the same tree keeps its passes.
+    #[test]
+    fn the_job_fingerprint_keeps_the_toolchain_and_drops_the_head() {
+        let scope = serde_json::json!({
+            "merge_base": "m",
+            "recipe_producer": {"identity": {"head": "h1"}, "toolchain": {"node": "v1"}},
+        });
+        let f = job_fingerprint(&scope).unwrap();
+        assert_eq!(
+            f,
+            serde_json::json!({"scope": {"merge_base": "m"}, "toolchain": {"node": "v1"}})
+        );
+        let mut other = scope.clone();
+        other["recipe_producer"]["identity"]["head"] = serde_json::json!("h2");
+        assert_eq!(job_fingerprint(&other).unwrap(), f);
+        other["recipe_producer"]["toolchain"]["node"] = serde_json::json!("v2");
+        assert_ne!(job_fingerprint(&other).unwrap(), f);
+        other["merge_base"] = serde_json::json!("m2");
+        assert_ne!(
+            job_fingerprint(&scope).unwrap(),
+            job_fingerprint(&other).unwrap()
+        );
+        assert!(job_fingerprint(&serde_json::json!({"merge_base": "m"})).is_err());
+    }
+
+    /// A job record that does not parse holds no passes and never stops the run, `--no-reuse`
+    /// too; one that names another tree or base is an error.
+    #[test]
+    fn a_job_record_that_does_not_parse_holds_no_passes_and_one_for_another_key_is_an_error() {
+        let d = tempfile::tempdir().unwrap();
+        let key = JobKey {
+            tree: "a".repeat(40),
+            base: "b".repeat(40),
+            fingerprint: serde_json::json!({}),
+        };
+        let open_with = |key: &JobKey, reuse: bool| {
+            let still: Still = Box::new(|| -> std::result::Result<(), String> { Ok(()) });
+            JobLedger::open(d.path(), key.clone(), &"c".repeat(40), reuse, still)
+        };
+        let open = |key: &JobKey| open_with(key, true);
+        assert!(open(&key).is_ok(), "no file is no pass");
+        let path = d
+            .path()
+            .join(format!("{}-{}{JOBS_SUFFIX}", key.tree, key.base));
+        let pass = serde_json::json!({
+            "job": "test", "run": "r", "at": 1, "head": "c".repeat(40), "fingerprint": {},
+        });
+        let record = |passes: serde_json::Value| {
+            serde_json::json!({"schema": 1, "tree": key.tree, "base": key.base, "passes": passes})
+                .to_string()
+        };
+        std::fs::write(&path, record(serde_json::json!([pass]))).unwrap();
+        assert!(
+            open(&key).unwrap().reuse("test").is_some(),
+            "the control record"
+        );
+        let mut broken = pass.clone();
+        broken.as_object_mut().unwrap().remove("run");
+        for text in [
+            "{not json".to_owned(),
+            "[]".to_owned(),
+            record(serde_json::json!("not a list")),
+            record(serde_json::json!([pass, broken])),
+        ] {
+            std::fs::write(&path, &text).unwrap();
+            let mut ledger = open(&key).unwrap_or_else(|e| panic!("{text}: {e:#}"));
+            assert!(ledger.reuse("test").is_none(), "{text}: a pass was read");
+            assert!(open_with(&key, false).is_ok(), "{text}: --no-reuse stopped");
+        }
+        std::fs::write(
+            &path,
+            serde_json::json!({"schema": 1, "tree": "d".repeat(40), "base": key.base, "passes": []})
+                .to_string(),
+        )
+        .unwrap();
+        assert!(open(&key).is_err());
+        assert!(job_pass_heads(&path).unwrap().unwrap().is_empty());
+        assert_eq!(
+            job_pass_heads(&d.path().join("gone.jobs.json")).unwrap(),
+            None
+        );
+        let bad = JobKey {
+            tree: "../x".to_owned(),
+            ..key
+        };
+        assert!(open(&bad).is_err());
+    }
+
+    #[test]
+    fn utc_names_the_calendar_minute() {
+        assert_eq!(utc(0), "1970-01-01 00:00 UTC");
+        assert_eq!(utc(1_709_164_800), "2024-02-29 00:00 UTC");
+        assert_eq!(utc(1_762_905_600 + 3_661), "2025-11-12 01:01 UTC");
     }
 
     #[test]

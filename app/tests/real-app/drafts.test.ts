@@ -475,10 +475,15 @@ describe.skipIf(!declared)("drafts on the real desktop app", () => {
     const key = id.split("/card/")[1] as string;
     const read = workWrite("hylla_card_get", { card_id: key }) as {
       title: string;
-      comments: { change?: { action: string }; to?: string[] }[];
     };
     expect(read.title).toBe(RENAMED);
-    const moved = read.comments.filter((c) => c.change?.action === "moved");
+    // A move's line is the card's history, not its thread.
+    const history = workWrite("hylla_card_history", { card_key: key }) as {
+      board_changes: { change?: { action: string }; to?: string[] }[];
+    };
+    const moved = history.board_changes.filter(
+      (c) => c.change?.action === "moved",
+    );
     expect(moved.at(-1)?.to).toEqual([ORCH]);
   }, 180_000);
 

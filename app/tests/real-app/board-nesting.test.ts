@@ -1,9 +1,8 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { workResults, workWrite } from "../e2e/work-writes";
-import { compactLayout, type Rect } from "./compact-layout";
+import type { Rect } from "./compact-layout";
 import { WebDriver } from "./webdriver";
 
 const DRIVER = process.env.HYLLA_REALAPP_WEBDRIVER;
@@ -11,31 +10,16 @@ const DATA = process.env.HYLLA_REALAPP_DATA_DIR;
 const CLI = process.env.HYLLA_REALAPP_CLI;
 const SHOTS =
   process.env.HYLLA_REALAPP_SHOT_DIR ?? process.env.HYLLA_REALAPP_SHOTS;
-/**
- * The open button's least width in a compact row, in CSS px: about fourteen
- * characters, as many as the mockup's one-line rows show before the cut.
- * Wider would push the state chip off the title's line at the board's
- * column width.
+/** A board card's tile, found by its open button's card id. */
+const tileOf = (id: string) =>
+  `[data-board-card-tile]:has([data-board-card-id="${id}"])`;
+
+/*
+ * Sub-cards on the real desktop board (developer, card "Board UI Fixes",
+ * 2026-11-12): never on the board's columns; a card's details say how many
+ * sub-cards sit directly under it; the opened card lists its direct sub-cards
+ * only, and a sub-card's own show only inside that sub-card, opened.
  */
-const READABLE_TITLE = 112;
-/** AppKit's virtual key for Space. */
-const KVK_SPACE = 49;
-/** Where the app writes AppKit's report on a native key. */
-const NATIVE_REPORT = path.join(
-  tmpdir(),
-  `hylla-nesting-native-${process.pid}.json`,
-);
-/** The expand button's touch target and the gap after it, in CSS px. */
-const EXPAND_BUTTON = 48;
-/**
- * A compact row's width on a 320 px screen. From there up, a shipped kind,
- * a question mark and a draft mark fit beside the state in two lines (the
- * browser spec proves it). A narrower pane wraps the state onto a third
- * line, whole, rather than cutting it or pushing the column off the pane.
- */
-const TWO_LINE_ROW = 244;
-const linesFor = (row: Rect, shipped = true) =>
-  shipped && row.right - row.left >= TWO_LINE_ROW ? 2 : 3;
 
 describe.skipIf(!DRIVER || !DATA || !CLI)(
   "nested cards on the real desktop",
@@ -56,7 +40,7 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
           : null,
       );
       for (const [key, parent, column] of [
-        ["parent", null, "running"],
+        ["parent", null, "ready"],
         ["child", "parent", "ready"],
         ["grandchild", "child", "blocked"],
       ] as const) {
@@ -82,59 +66,57 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
         if (made === undefined) throw new Error(JSON.stringify(result));
         ids[key] = made.node_id;
       }
+      // The parent, the one card of the three on the board, asks a question
+      // and carries a kind.
       workWrite("hylla_question_ask", {
-        card_id: `nested-child-${stamp}`,
+        card_id: `nested-parent-${stamp}`,
         author: "realapp-orchestrator",
         title: "Which build?",
-        body: "Keep this question visible when its parent folds.",
+        body: "Keep this question visible on the parent's face.",
       });
       const board = await wd.invoke("hylla_kanban_board");
       expect("ok" in board, JSON.stringify(board)).toBe(true);
       if (!("ok" in board)) throw new Error(JSON.stringify(board));
-      const child = (
+      const parent = (
         board.ok as { free_cards: { id: string; version: string }[] }
-      ).free_cards.find((card) => card.id === ids.child);
-      if (child === undefined) throw new Error(JSON.stringify(board.ok));
+      ).free_cards.find((card) => card.id === ids.parent);
+      if (parent === undefined) throw new Error(JSON.stringify(board.ok));
       const styled = await wd.invoke("hylla_card_style", {
         request: {
-          card_id: ids.child,
-          card_version: child.version,
+          card_id: ids.parent,
+          card_version: parent.version,
           kind: "note",
         },
       });
       expect("ok" in styled, JSON.stringify(styled)).toBe(true);
       await wd.setSize(800, 900);
       await wd.click(await wd.hyllaTab("Board"));
-      await wd.until("the parent tile", () =>
-        wd.find(`[data-board-tile="${ids.parent}"]`),
+      await wd.until("the parent card", () =>
+        wd.find(`[data-board-card-id="${ids.parent}"]`),
       );
-      await wd.until("the child's saved kind reaches the board", () =>
-        wd.find(`[data-sub-card-row="${ids.child}"] [data-card-kind-colour]`),
+      await wd.until("the parent's saved kind reaches the board", () =>
+        wd.find(`${tileOf(ids.parent)} [data-card-kind-colour]`),
       );
       const narrow = await wd.run<{
         title: number;
         titleRight: number;
-        state: number;
-        line: number;
-        rowRight: number;
+        tile: number;
+        tileRight: number;
       }>(
-        `const row = document.querySelector(arguments[0]);
-        const open = row.querySelector('[data-sub-card-id]').getBoundingClientRect();
-        const line = row.querySelector('[data-card-header] > div').getBoundingClientRect();
+        `const tile = document.querySelector(arguments[0]);
+        const open = tile.querySelector('[data-board-card-id]').getBoundingClientRect();
+        const box = tile.getBoundingClientRect();
         return { title: open.width, titleRight: open.right,
-          state: row.querySelector('select').getBoundingClientRect().width,
-          line: line.width, rowRight: row.getBoundingClientRect().right };`,
-        `[data-sub-card-row="${ids.child}"]`,
+          tile: box.width, tileRight: box.right };`,
+        tileOf(ids.parent),
       );
-      // In a pane too narrow for the usual floor, the title takes its whole
-      // line beside the expand button, and never reaches past its row.
+      // The title takes the tile's whole width, and never reaches past it.
       expect(narrow.title, JSON.stringify(narrow)).toBeGreaterThanOrEqual(
-        Math.min(READABLE_TITLE, narrow.line - EXPAND_BUTTON),
+        narrow.tile - 16,
       );
       expect(narrow.titleRight, JSON.stringify(narrow)).toBeLessThanOrEqual(
-        narrow.rowRight,
+        narrow.tileRight,
       );
-      expect(narrow.state, JSON.stringify(narrow)).toBeGreaterThanOrEqual(72);
       await wd.setSize(1280, 900);
     }, 120_000);
 
@@ -142,13 +124,42 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
       if (wd) await wd.close();
     });
 
-    it("retains immediate children, question attention and declared colours in both themes", async () => {
-      const tile = `[data-board-tile="${ids.parent}"]`;
-      const row = `[data-sub-card-row="${ids.child}"]`;
-      expect(await wd.find(`${tile} ${row}`)).not.toBeNull();
+    it("draws no sub-card on the board; the parent's details count its direct one, with its question and declared colours in both themes", async () => {
+      const row = tileOf(ids.parent);
+      expect(await wd.find(row)).not.toBeNull();
+      // No sub-card, at any level, is drawn on the board's columns.
+      for (const id of [ids.child, ids.grandchild])
+        expect(
+          await wd.find(`[data-column-strip] [data-board-card-id="${id}"]`),
+        ).toBeNull();
       expect(
-        await wd.find(`[data-sub-card-row="${ids.grandchild}"]`),
+        await wd.find("[data-column-strip] [data-sub-card-row]"),
       ).toBeNull();
+      expect(
+        await wd.find(`${tileOf(ids.parent)} [data-sub-card-counts]`),
+      ).toBeNull();
+      const label = await wd.run<string>(
+        "return document.querySelector(arguments[0]).getAttribute('aria-label')",
+        `[data-board-card-id="${ids.parent}"]`,
+      );
+      expect(label).toContain(`Nested parent ${stamp}, 1 open question`);
+      expect(label).not.toMatch(/sub-card/);
+      // Its details, closed until asked for, say its column in words and
+      // how many sub-cards sit directly under it: the child, not the
+      // grandchild.
+      expect(await wd.find(`${row} [data-card-data]`)).toBeNull();
+      await wd.click(
+        (await wd.find(`${row} [data-card-data-toggle]`)) as string,
+      );
+      await wd.until("the parent's details", () =>
+        wd.find(`${row} [data-card-data-column]`),
+      );
+      expect(
+        await wd.run<string | null>(
+          "return document.querySelector(arguments[0])?.textContent ?? null",
+          `${row} [data-card-data-sub-cards]`,
+        ),
+      ).toBe("1");
       for (const mode of ["light", "dark"] as const) {
         const sent = await wd.invoke("plugin:event|emit", {
           event: "hylla://prefs-changed",
@@ -175,7 +186,7 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
          const declared = getComputedStyle(probe).color; probe.remove();
          return { actual: getComputedStyle(row).borderLeftColor, declared,
            token: getComputedStyle(document.documentElement).getPropertyValue('--board-colour-blue').trim(),
-           state: row.querySelector('select').selectedOptions[0].textContent };`,
+           state: row.querySelector('[data-card-data-column]').textContent };`,
           row,
         );
         expect(
@@ -192,7 +203,7 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
           row,
         );
         await wd.until(
-          "the child settles inside the visible board",
+          "the parent settles inside the visible board",
           async () =>
             (await wd.run<boolean>(
               `const r = document.querySelector(arguments[0]).getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight;`,
@@ -222,19 +233,6 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
             framed.bottom <= framed.height,
           JSON.stringify(framed),
         ).toBe(true);
-        const widths = await wd.run<{
-          title: number;
-          state: number;
-          height: number;
-          line: number;
-        }>(
-          `const row = document.querySelector(arguments[0]);
-         return { title: row.querySelector('[data-sub-card-id]').getBoundingClientRect().width,
-           state: row.querySelector('select').getBoundingClientRect().width,
-           height: row.getBoundingClientRect().height,
-           line: row.querySelector('[data-card-header] > div').getBoundingClientRect().width };`,
-          row,
-        );
         if (SHOTS) {
           mkdirSync(SHOTS, { recursive: true });
           writeFileSync(
@@ -242,141 +240,54 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
             await wd.screenshot(),
           );
         }
-        expect(widths.title, JSON.stringify(widths)).toBeGreaterThanOrEqual(
-          Math.min(READABLE_TITLE, widths.line - EXPAND_BUTTON),
-        );
-        expect(widths.state, JSON.stringify(widths)).toBeGreaterThanOrEqual(72);
-        const contained = await wd.run<boolean>(
-          `const row = document.querySelector(arguments[0]);
-           const bounds = row.getBoundingClientRect();
-           return Array.from(row.querySelectorAll('[data-sub-card-id], select, [data-card-kind-colour]')).every(control => {
-             const r = control.getBoundingClientRect();
-             return r.left >= bounds.left && r.right <= bounds.right && r.top >= bounds.top && r.bottom <= bounds.bottom;
-           });`,
+        // Every part of the tile, its details open, stays inside the tile.
+        const contained = await wd.run<{ ok: boolean; out: string[] }>(
+          `const tile = document.querySelector(arguments[0]);
+           const bounds = tile.getBoundingClientRect();
+           const out = Array.from(tile.querySelectorAll('[data-board-card-id], [data-card-data-toggle], [data-card-kind-colour], [data-card-data] dd'))
+             .filter(control => {
+               const r = control.getBoundingClientRect();
+               return !(r.left >= bounds.left && r.right <= bounds.right && r.top >= bounds.top && r.bottom <= bounds.bottom);
+             }).map(e => e.outerHTML.slice(0, 120));
+           return { ok: out.length === 0, out };`,
           row,
         );
-        expect(contained, JSON.stringify(widths)).toBe(true);
-        // Wrapping preserves readable identity and touch targets; two rows keep compact cards bounded.
-        const geometry = await wd.run<{
-          bounds: Rect;
-          controls: Rect[];
-          rowHeight: number;
-          gap: number;
-          padding: number;
-        }>(
-          `const row = document.querySelector(arguments[0]);
-           const box = element => { const r = element.getBoundingClientRect();
-             return {left:r.left, right:r.right, top:r.top, bottom:r.bottom}; };
-           const header = row.querySelector('[data-card-header] > div');
-           const styles = getComputedStyle(row);
-           const probe = document.createElement('span');
-           probe.style.cssText = 'position:absolute;height:var(--touch-target);width:0';
-           row.append(probe);
-           const rowHeight = probe.getBoundingClientRect().height + 2 * parseFloat(getComputedStyle(header.querySelector('select').parentElement.parentElement).borderTopWidth);
-           probe.remove();
-           return { bounds:box(row),
-             controls:Array.from(header.querySelectorAll('button, select, [data-card-kind-colour], [data-sub-card-attention]')).map(box),
-             rowHeight,
-             gap:parseFloat(getComputedStyle(header).rowGap),
-             padding:parseFloat(styles.paddingTop)+parseFloat(styles.paddingBottom)+parseFloat(styles.borderTopWidth)+parseFloat(styles.borderBottomWidth) };`,
-          row,
-        );
-        const lines = linesFor(geometry.bounds);
-        const compact = compactLayout(
-          geometry.bounds,
-          geometry.controls,
-          geometry.rowHeight,
-          geometry.gap,
-          geometry.padding,
-          lines,
-        );
-        console.info(
-          `Compact nested row (${mode}): ${JSON.stringify({ geometry, compact, lines })}`,
-        );
-        expect(geometry.controls.length).toBeGreaterThanOrEqual(5);
-        expect(compact.rows, JSON.stringify(geometry)).toBeLessThanOrEqual(
-          lines,
-        );
-        expect(compact.overlap, JSON.stringify(geometry)).toBe(false);
-        expect(compact.contained, JSON.stringify(geometry)).toBe(true);
-        expect(compact.bounded, JSON.stringify(geometry)).toBe(true);
+        expect(contained.ok, JSON.stringify(contained)).toBe(true);
       }
-      const fold = await wd.find(`${tile} > button[aria-expanded]`);
-      expect(fold).not.toBeNull();
-      await wd.click(fold as string);
-      expect(
-        await wd.find(`${tile} ${row} [data-sub-card-attention]`),
-      ).not.toBeNull();
-      // The screen reader's words, not only the short visible mark.
-      expect(
-        await wd.run<string>(
-          "return document.querySelector(arguments[0]).textContent",
-          `${row} [data-sub-card-attention] .sr-only`,
-        ),
-      ).toBe("1 open question");
-      const separate = await wd.find(
-        '[data-testid="kanban-sub-cards-separate"]',
-      );
-      expect(separate).not.toBeNull();
-      await wd.run(
-        "document.querySelector(arguments[0]).focus()",
-        '[data-testid="kanban-sub-cards-separate"]',
+      // The opened parent lists its direct sub-card only.
+      const openParent = await wd.find(`[data-board-card-id="${ids.parent}"]`);
+      expect(openParent).not.toBeNull();
+      await wd.click(openParent as string);
+      const tree = '[data-testid="kanban-card-sub-cards"]';
+      await wd.until("the parent's direct sub-card", () =>
+        wd.find(`${tree} [data-sub-card-id="${ids.child}"]`),
       );
       expect(
-        await wd.run<boolean>(
-          "return document.activeElement === document.querySelector(arguments[0])",
-          '[data-testid="kanban-sub-cards-separate"]',
-        ),
-      ).toBe(true);
-      // A real Space, through AppKit: the driver's own keys are page events,
-      // and a page event never presses a focused button.
-      const space = () =>
-        wd.nativeInput(NATIVE_REPORT, {
-          kind: "key",
-          chars: " ",
-          key_code: KVK_SPACE,
-          window: "main",
-        });
-      await space();
-      const switchState = () =>
-        wd.run<unknown>(
-          `const box = document.querySelector(arguments[0]);
-          return { state: box?.getAttribute('data-state'), checked: box?.getAttribute('aria-checked'),
-            disabled: box?.hasAttribute('disabled'), active: document.activeElement?.outerHTML.slice(0, 120),
-            alerts: Array.from(document.querySelectorAll('[role="alert"]')).map(a => a.textContent) };`,
-          '[data-testid="kanban-sub-cards-separate"]',
+        await wd.find(`${tree} [data-sub-card-row="${ids.grandchild}"]`),
+      ).toBeNull();
+      if (SHOTS)
+        writeFileSync(
+          path.join(SHOTS, "nested-parent-opened.png"),
+          await wd.screenshot(),
         );
-      try {
-        await wd.until("the additive child tile", () =>
-          wd.find(`[data-board-card-id="${ids.child}"]`),
-        );
-      } catch (error) {
-        throw new Error(
-          `${error}; switch: ${JSON.stringify(await switchState())}`,
-        );
-      }
-      expect(await wd.find(`${tile} ${row}`)).not.toBeNull();
-      expect(
-        await wd.run<boolean>(
-          "return document.activeElement === document.querySelector(arguments[0])",
-          '[data-testid="kanban-sub-cards-separate"]',
-        ),
-      ).toBe(true);
-      await space();
-      await wd.until("the child tile removed but its row retained", async () =>
-        (await wd.find(`[data-board-card-id="${ids.child}"]`)) === null &&
-        (await wd.find(`${tile} ${row}`)) !== null
-          ? true
-          : null,
+      // Opened from that list, the child lists its own sub-card.
+      await wd.click(
+        (await wd.find(`${tree} [data-sub-card-id="${ids.child}"]`)) as string,
       );
-      const openChild = await wd.find(
-        `${tile} [data-sub-card-id="${ids.child}"]`,
-      );
-      expect(openChild).not.toBeNull();
-      await wd.click(openChild as string);
       await wd.until("the child's immediate child", () =>
-        wd.find(`[data-sub-card-row="${ids.grandchild}"]`),
+        wd.find(`${tree} [data-sub-card-row="${ids.grandchild}"]`),
       );
+      expect(
+        await wd.run<number>(
+          "return document.querySelectorAll(arguments[0]).length",
+          `${tree} [data-sub-card-row]`,
+        ),
+      ).toBe(1);
+      if (SHOTS)
+        writeFileSync(
+          path.join(SHOTS, "nested-child-opened.png"),
+          await wd.screenshot(),
+        );
       expect(await wd.find('nav[aria-label="Card breadcrumb"]')).not.toBeNull();
       expect(
         await wd.run<string>(
@@ -386,93 +297,6 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
       // Dozens of WebDriver round trips over two themes, as board.test.ts
       // budgets its own.
     }, 120_000);
-
-    it("bounds compact headers across representative row widths", async () => {
-      await wd.setSize(1280, 900);
-      const back = await wd.find('[data-testid="kanban-card-back"]');
-      if (back) await wd.click(back);
-      await wd.until("the compact child for the width probe", () =>
-        wd.find(`[data-sub-card-row="${ids.child}"]`),
-      );
-      const row = `[data-sub-card-row="${ids.child}"]`;
-      for (const width of [290, 336, 480, 960]) {
-        for (const title of [
-          "Child",
-          "A long nested card title with enough words to require a readable route",
-        ]) {
-          for (const kind of ["Note", "Needs detailed review"]) {
-            const geometry = await wd.run<{
-              bounds: Rect;
-              controls: Rect[];
-              rowHeight: number;
-              gap: number;
-              padding: number;
-              attentionFits: boolean;
-              kindFits: boolean;
-            }>(
-              `const source = document.querySelector(arguments[0]);
-              if (!source) throw new Error('Missing real nested row');
-              const copy = source.cloneNode(true);
-              copy.style.cssText += ';position:fixed;left:0;top:0;width:'+arguments[1]+'px;z-index:9999';
-              copy.querySelector('[data-sub-card-id]').textContent=arguments[2];
-              copy.querySelector('[data-card-kind-colour]').textContent=arguments[3];
-              const select=copy.querySelector('select');
-              const longState=Array.from(select.options).find(option => option.textContent === 'Waiting on you');
-              if (!longState) throw new Error('Missing declared long state');
-              select.value=longState.value;
-              select.previousElementSibling.textContent='Waiting on you';
-              const attention=copy.querySelector('[data-sub-card-attention]');
-              attention.textContent='1 open · Draft';
-              document.body.append(copy);
-              try {
-                const box = e => { const r=e.getBoundingClientRect(); return {left:r.left,right:r.right,top:r.top,bottom:r.bottom}; };
-                const header=copy.querySelector('[data-card-header] > div');
-                const styles=getComputedStyle(copy);
-                const probe=document.createElement('span');
-                probe.style.cssText='position:absolute;height:var(--touch-target);width:0';
-                copy.append(probe);
-                return {bounds:box(copy), controls:Array.from(header.querySelectorAll('button, select, [data-card-kind-colour], [data-sub-card-attention]')).map(box),
-                  attentionFits:attention.scrollWidth <= attention.clientWidth,
-                  kindFits:copy.querySelector('[data-card-kind-colour]').scrollWidth <= copy.querySelector('[data-card-kind-colour]').clientWidth,
-                  rowHeight:probe.getBoundingClientRect().height + 2 * parseFloat(getComputedStyle(select.parentElement.parentElement).borderTopWidth),gap:parseFloat(getComputedStyle(header).rowGap),
-                  padding:parseFloat(styles.paddingTop)+parseFloat(styles.paddingBottom)+parseFloat(styles.borderTopWidth)+parseFloat(styles.borderBottomWidth)};
-              } finally {copy.remove();}`,
-              row,
-              width,
-              title,
-              kind,
-            );
-            // A kind a person declares may be long; only the shipped one is
-            // held to two lines.
-            const lines = linesFor(geometry.bounds, kind === "Note");
-            const layout = compactLayout(
-              geometry.bounds,
-              geometry.controls,
-              geometry.rowHeight,
-              geometry.gap,
-              geometry.padding,
-              lines,
-            );
-            const detail = JSON.stringify({
-              width,
-              title,
-              kind,
-              geometry,
-              layout,
-              lines,
-            });
-            expect(geometry.controls.length, detail).toBeGreaterThanOrEqual(5);
-            expect(layout.rows, detail).toBeLessThanOrEqual(lines);
-            if (width === 960) expect(layout.rows, detail).toBe(1);
-            expect(layout.contained, detail).toBe(true);
-            expect(layout.overlap, detail).toBe(false);
-            expect(layout.bounded, detail).toBe(true);
-            expect(geometry.attentionFits, detail).toBe(true);
-            expect(geometry.kindFits, detail).toBe(true);
-          }
-        }
-      }
-    }, 60_000);
 
     it("keeps the state in the one card bar, narrow and wide, and moves through actions", async ({
       onTestFailed,
@@ -490,10 +314,15 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
         }
       });
       await wd.setSize(800, 900);
+      // The child is reached only through its parent's opened card.
       if (!(await wd.find('nav[aria-label="Card breadcrumb"]'))) {
-        const child = await wd.find(`[data-sub-card-id="${ids.child}"]`);
-        expect(child).not.toBeNull();
-        await wd.click(child as string);
+        const parent = await wd.find(`[data-board-card-id="${ids.parent}"]`);
+        expect(parent).not.toBeNull();
+        await wd.click(parent as string);
+        const child = await wd.until("the parent's direct sub-card", () =>
+          wd.find(`[data-sub-card-id="${ids.child}"]`),
+        );
+        await wd.click(child);
         await wd.until("the opened child breadcrumb", () =>
           wd.find('nav[aria-label="Card breadcrumb"]'),
         );
@@ -755,8 +584,26 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
       const back = await wd.find('[data-testid="kanban-card-back"]');
       expect(back).not.toBeNull();
       await wd.click(back as string);
-      const row = `[data-sub-card-row="${ids.child}"]`;
-      await wd.until("the compact child returns", async () =>
+      // Back to the parent's opened card, whose list says the column the
+      // child moved to.
+      await wd.until(
+        "the parent's list names the child's new column",
+        async () =>
+          (await wd.run<boolean>(
+            `const open = document.querySelector(arguments[0]);
+           return !!open && /, in Waiting on you/.test(open.getAttribute('aria-label') ?? '');`,
+            `[data-testid="kanban-card-sub-cards"] [data-sub-card-id="${ids.child}"]`,
+          ))
+            ? true
+            : null,
+      );
+      await wd.click(
+        (await wd.find('[data-testid="kanban-card-back"]')) as string,
+      );
+      // Back on the board: the parent's tile, its title the tile's whole
+      // width, and still no sub-card drawn.
+      const row = tileOf(ids.parent);
+      await wd.until("the parent's card returns", async () =>
         (await wd.run<boolean>(
           "return document.querySelector(arguments[0])?.getBoundingClientRect().width > 0",
           row,
@@ -764,32 +611,83 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
           ? true
           : null,
       );
-      const compact = await wd.run<{
-        available: number;
-        required: number;
+      const at = await wd.run<{
+        tile: number;
         title: number;
-        line: number;
+        select: boolean;
+        subCards: number;
       }>(
-        `const row = document.querySelector(arguments[0]);
-       const line = row.querySelector('[data-card-header] > div').getBoundingClientRect().width;
-       const select = row.querySelector('select');
-       const text = document.createElement('span');
-       text.style.font = getComputedStyle(select).font;
-       text.style.whiteSpace = 'pre';
-       text.textContent = select.selectedOptions[0].textContent;
-       document.body.append(text);
-       const required = text.getBoundingClientRect().width + 32;
-       text.remove();
-       return { available: select.getBoundingClientRect().width, required, line,
-         title: row.querySelector('[data-sub-card-id]').getBoundingClientRect().width };`,
+        `const tile = document.querySelector(arguments[0]);
+         return { tile: tile.getBoundingClientRect().width,
+           title: tile.querySelector('[data-board-card-id]').getBoundingClientRect().width,
+           select: tile.querySelector('select') !== null,
+           subCards: document.querySelectorAll(arguments[1]).length };`,
         row,
+        `[data-column-strip] [data-board-card-id="${ids.child}"], [data-column-strip] [data-board-card-id="${ids.grandchild}"]`,
       );
-      expect(compact.available, JSON.stringify(compact)).toBeGreaterThanOrEqual(
-        compact.required,
+      expect(at.subCards, JSON.stringify(at)).toBe(0);
+      expect(at.select, JSON.stringify(at)).toBe(false);
+      expect(at.title, JSON.stringify(at)).toBeGreaterThanOrEqual(at.tile - 16);
+    }, 60_000);
+
+    it("shows the grandchild on the board while the search finds it, saying the card it sits under, and none once the words go", async () => {
+      await wd.setSize(1280, 900);
+      await wd.until("the parent on the board", () =>
+        wd.find(tileOf(ids.parent)),
       );
-      expect(compact.title, JSON.stringify(compact)).toBeGreaterThanOrEqual(
-        Math.min(READABLE_TITLE, compact.line - EXPAND_BUTTON),
+      if (!(await wd.find('[data-testid="kanban-search"]')))
+        await wd.click(
+          await wd.until("the search's magnifier", () =>
+            wd.find('[data-testid="kanban-search-open"]'),
+          ),
+        );
+      const box = await wd.until("the search box", () =>
+        wd.find('[data-testid="kanban-search"]'),
       );
+      await wd.type(box, `Nested grandchild ${stamp} `);
+      const grand = `[data-column-strip] ${tileOf(ids.grandchild)}`;
+      await wd.until("the grandchild as a result", () => wd.find(grand));
+      const seen = await wd.run<{
+        within: string | null;
+        label: string | null;
+        column: string | null;
+        child: boolean;
+        count: string | null;
+        tile: number;
+        title: number;
+      }>(
+        `const tile = document.querySelector(arguments[0]);
+         const open = tile.querySelector('[data-board-card-id]');
+         return { within: tile.querySelector('[data-within]')?.textContent ?? null,
+           label: open.getAttribute('aria-label'),
+           column: tile.closest('[data-column]')?.getAttribute('data-column') ?? null,
+           child: document.querySelector(arguments[1]) !== null,
+           count: document.querySelector('[data-testid="kanban-shown"]')?.textContent ?? null,
+           tile: tile.getBoundingClientRect().width,
+           title: open.getBoundingClientRect().width };`,
+        grand,
+        `[data-column-strip] [data-board-card-id="${ids.child}"]`,
+      );
+      const said = JSON.stringify(seen);
+      expect(seen.within, said).toBe(`in: Nested child ${stamp}`);
+      expect(seen.label, said).toContain(`, in: Nested child ${stamp}`);
+      expect(seen.column, said).toBe("blocked");
+      expect(seen.child, said).toBe(false);
+      expect(seen.count, said).toMatch(/^1 of \d+ cards$/);
+      expect(seen.title, said).toBeGreaterThanOrEqual(seen.tile - 16);
+      if (SHOTS) {
+        mkdirSync(SHOTS, { recursive: true });
+        writeFileSync(
+          path.join(SHOTS, "nested-search-result.png"),
+          await wd.screenshot(),
+        );
+      }
+      await wd.clear(box);
+      await wd.until("no sub-card once the words go", async () =>
+        (await wd.find(grand)) === null ? true : null,
+      );
+      expect(await wd.find(tileOf(ids.parent))).not.toBeNull();
+      expect(await wd.find("[data-column-strip] [data-within]")).toBeNull();
     }, 60_000);
   },
 );

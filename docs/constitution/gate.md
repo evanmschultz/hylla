@@ -15,26 +15,27 @@
 cargo xtask ci      # the local aggregate gate. Its steps and their order are `ci_steps()` in
                     #   xtask/src/main.rs — read them there, never from a list here.
                     #   The last step is the size REPORT, which never fails (DL-401).
+                    #   The push gate does not run it.
                     #   Coverage floor (70%) is NOT hard — degrades to a REPORTED SKIP when
                     #   cargo-llvm-cov is absent (`coverage()` in xtask/src/main.rs).
                     #   This is the before-a-release run: the §2.1 push recipe never runs
                     #   coverage (DL-591). Scheduled coverage is owed, not running.
-# EVERY cargo build lands under the declared scratch root. `.claude/hooks/cargo_target_guard.py`
-# REFUSES a Bash call that INVOKES cargo or a `cargo-<sub>` binary unless a target-dir override
-# (CARGO_TARGET_DIR, `--target-dir`, `--config build.target-dir`) or the cargo config cargo reads
-# puts it inside the root, and every other artefact dir it names lands there too; the refusal names
-# the root. A command that only MENTIONS cargo (`rg cargo`, a commit message) passes. Assigning
-# CARGO_HOME, unsetting the target var, and `env -i` are refused. Known-open spellings are listed in
-# the hook's docstring. WHY: a target dir outside the root fills a disk no cleanup is aimed at.
+cargo xtask size    # the size report alone: hylla-cli built in release mode with LTO, its size
+                    #   and the biggest growth by crate. It never fails. `cargo xtask ci` runs
+                    #   it last; run it by itself when a stable or a release is built.
+# EVERY cargo build lands in its checkout's own build folder under the declared scratch root, with
+# no prefix. `.cargo/config.toml` includes the checkout's untracked `.hylla/cargo-build.toml`
+# (`[build] target-dir = "<folder>"`), which the worktrunk pre-start hook (`.config/wt.toml`) writes
+# from `hylla-build claim`. A checkout without that file builds in `target/`: check with
+# `cargo metadata --no-deps --format-version 1` (`target_directory`). CARGO_TARGET_DIR and
+# `--target-dir` still win over the file; the recipe below sets its own dirs that way.
+# WHY: a target dir outside the root fills a disk no cleanup is aimed at.
 # The root is CASCADE_SCRATCH_ROOT: an absolute dir holding a `.hylla-scratch-root` marker that
 # names the dir's real path (`xtask/src/scratch.rs`).
-export CARGO_TARGET_DIR="$CASCADE_SCRATCH_ROOT/hylla-gate-lane-<lane>"
 cargo check --locked -q          # quick sanity
 cargo nextest run -p <crate>     # focused tests
 ```
-`cargo fmt`, `cargo-fmt`, `cargo --version`, `--help`, `--list` and `cargo locate-project` need no
-target dir — they write no artefacts, and the guard lets them through. Machine-specific paths live in `.hylla/MACHINE.md`
-(untracked), never here.
+Machine-specific paths live in `.hylla/MACHINE.md` (untracked), never here.
 
 ## Remaining hooks and local tooling
 
@@ -352,7 +353,8 @@ committed tree against `origin/main`: this recipe until `GATE_RESULT: PASS`, the
   completion receipt. Both are required.
 - Both must name the exact HEAD and tree. Both must cover the current resolved `origin/main` base
   and the selected scope, on a still, clean tree.
-- The changed-job receipt also names every selected job and a clean tree before and after.
+- The changed-job receipt also names every selected job, the run that passed each one on this
+  tree, and a clean tree before and after.
 - A selected SKIP, any set shard variable (even empty), or a package environment override is no
   merge proof. A tier-cache stamp never stands in for changed-job completion.
 - These are cooperative records for a trusted local user, not anti-forgery attestations.
@@ -393,8 +395,9 @@ session's priority, and no hook changes it.
 **BOOT ONE SIMULATOR AT A TIME on this host.**
 
 **`GATE_TARGET` must be exported ONCE and carried by EVERY Cargo-invoking step, including `xtask`** —
-`target_dir` in `xtask/src/size.rs` falls back to `<workspace>/target` when `CARGO_TARGET_DIR` is unset, so an
-unexported step silently measures the HK8-saturated default. Prefix `PATH` so rustc/llvm-cov/
+later steps run what earlier ones built there: `$GATE_XTASK` is the xtask the plan built, and the
+e2e setup builds its binaries into it. A step without it builds again, cold, in the checkout's own
+build folder. Prefix `PATH` so rustc/llvm-cov/
 llvm-profdata come from ONE matched rustup toolchain (§11). **`GATE_TARGET` is ONE STANDING PATH,
 REUSED — never `mktemp -d` (DL-167, §11).** Reclaim the coverage dir explicitly with
 `cargo llvm-cov clean --workspace`; cargo-llvm-cov cleans only pre-run and never reclaims after itself.
@@ -416,8 +419,8 @@ trap '[ "$GATE_DONE" = 1 ] || { echo "GATE_RESULT: FAIL (the recipe ended before
 gate_fail() { printf 'GATE_RESULT: FAIL (%s)\n' "$1"; exit 1; }
 # Parallelism is each tool's own default: the recipe sets no thread or job count.
 export PATH="$HOME/.cargo/bin:$PATH"
-# The declared scratch root (DL-350 item 1), by the rule `xtask/src/scratch.rs` and the cargo
-# target guard apply: an absolute, existing dir other than `/`, holding a regular file (not a
+# The declared scratch root (DL-350 item 1), by the rule `xtask/src/scratch.rs` applies: an
+# absolute, existing dir other than `/`, holding a regular file (not a
 # link) `.hylla-scratch-root` that names the dir's real path. A moved or copied marker marks
 # nothing, so a build never lands on a disk no one declared.
 GATE_ROOT="${CASCADE_SCRATCH_ROOT:-}"
@@ -523,7 +526,8 @@ if runs doctests; then
 fi
 # The plan always skips coverage (DL-591): `cargo xtask ci` runs it; the schedule is owed.
 runs coverage && step coverage env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask coverage
-runs size && step size env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask size
+# No size step: the release-mode LTO build of hylla-cli only reports its size and never fails.
+# It runs at release time, by itself or last in `cargo xtask ci` (§2 check commands).
 runs feature-checks && step feature-checks env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask feature-checks
 # The partitions above skip crates/hylla-foundation (nextest default-filter): it is red BY DESIGN
 # until the founding behaviours exist (DL-348 item 10). This step is its gate — a listed test that
@@ -809,15 +813,37 @@ Local properties that need care:
 - Dependency authorization has no hosted implementation now. A local maintainer verdict does
   not prove independent authorization of a pull request.
 **Local entry points:** `cargo xtask ci-job <job>` · `all` (every registered per-push job) ·
-`changed [--base <rev>]` (only the jobs the gate map selects) · `list`. The verdict is the
+`changed [--base <rev>] [--keep-going] [--no-reuse]` (only the jobs the gate map selects) · `list`. The verdict is the
 `CI_JOB_RESULT` token; missing prerequisites refuse before anything runs, and a macOS job on another
 host is a NAMED SKIP.
+- Jobs run one at a time, `deps-security` first, then the order of `JOBS` in
+  `xtask/src/ci_job.rs`. The scan is cheap, and a new advisory can fail it on an unchanged tree.
+- `all`, `changed` and `release-check` stop at the first failed job. The summary names each later
+  job NOT RUN, never PASS or SKIP, and the run fails with no receipt. `--keep-going` runs every job
+  and reports every red.
+- **`changed` keeps each job's PASS, so a fix run does not repeat the jobs that passed.**
+  - The job loop records each job's real PASS as it happens, in
+    `<git common dir>/hylla-gate-stamps/<tree>-<base>.jobs.json` (`JobLedger` in
+    `xtask/src/gate_stamp.rs`).
+  - The key is HEAD's tree, the resolved `origin/main` base, the job, and a fingerprint: the tested
+    selection, the tier environment and the actual toolchain versions. The tree binds `xtask/` too,
+    so any change to the gate's own code voids every record.
+  - A later run on the same key names each recorded job REUSED, with the id and time of the run
+    that passed it, and runs the rest. `--no-reuse` runs every job, and still records.
+  - `deps-security` always runs: its advisory database moves while the tree stays the same.
+  - A `lint` pass holds only on the UTC day its run started: lint checks each advisory ignore's
+    expiry against today.
+  - A failed, skipped or NOT RUN job records nothing. A checkout that moves during the run records
+    nothing. `changed` refuses a dirty tree before any job runs.
+  - The receipt is written only when every selected job PASSED or was REUSED on this exact key.
+    Its `passed_by` list names, for each job, the run that passed it.
 **THE CONTAINER RUN IN THE PRE-PUSH HOOK IS RETIRED (DL-440 item 3).** So the orchestrator pushes
 the batch branch with `--no-verify` after both local checkpoints pass (DL-436 item 2); main is
 reached only by merging that pull request. Whether the hook is still
 in the tree is state: read `.githooks/` and `xtask/src/`.
 Process records live on the board, not in the tree; do not add a records tier.
-**Local proof must cover doctests, `owned-pins`, size and the real-app tier when selected.**
+**Local proof must cover doctests, `owned-pins` and the real-app tier when selected.** The size
+report is not push proof: `cargo xtask size` runs it at release time.
 No hosted result covers them. Coverage remains in `cargo xtask ci`, outside the push recipe.
 **PDFIUM MUST BE REQUIRED WHERE REAL-PDFIUM TESTS SUPPLY PROOF.** The recipe exports
 `PDFIUM_TEST_LIB_DIR` and `PDFIUM_TEST_REQUIRED`; missing setup must not become a green skip.

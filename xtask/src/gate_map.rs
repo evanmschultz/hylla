@@ -36,7 +36,6 @@ pub enum Tier {
     GateTests,
     Doctests,
     Coverage,
-    Size,
     FeatureChecks,
     Foundation,
     FrontendStatic,
@@ -52,7 +51,7 @@ pub enum Tier {
 }
 
 impl Tier {
-    pub const ALL: [Tier; 21] = [
+    pub const ALL: [Tier; 20] = [
         Tier::OwnedPins,
         Tier::Lint,
         Tier::Clippy,
@@ -61,7 +60,6 @@ impl Tier {
         Tier::GateTests,
         Tier::Doctests,
         Tier::Coverage,
-        Tier::Size,
         Tier::FeatureChecks,
         Tier::Foundation,
         Tier::FrontendStatic,
@@ -86,7 +84,6 @@ impl Tier {
             Tier::GateTests => "gate-tests",
             Tier::Doctests => "doctests",
             Tier::Coverage => "coverage",
-            Tier::Size => "size",
             Tier::FeatureChecks => "feature-checks",
             Tier::Foundation => "foundation",
             Tier::FrontendStatic => "frontend-static",
@@ -115,7 +112,6 @@ impl Tier {
             }
             Tier::GateTests => "only prose or front end changed",
             Tier::Doctests => "no changed path reaches a workspace package with a library",
-            Tier::Size => "no changed path reaches hylla-cli",
             Tier::FeatureChecks => "no changed path reaches hylla-fe-api",
             Tier::Foundation => "no changed path reaches hylla-foundation",
             Tier::FrontendStatic => "no changed path is front-end source, config or lockfile",
@@ -284,6 +280,47 @@ pub const RULES: &[Rule] = &[
         effects: &[Prose],
         why: "project prose; READS routes the tests that read it",
     },
+    Rule {
+        pat: Pat::File("SECURITY.md"),
+        effects: &[Prose],
+        why: "governance prose",
+    },
+    Rule {
+        pat: Pat::File("CONNECTIONS_PARADOX_KICKOFF.md"),
+        effects: &[Prose],
+        why: "planning prose",
+    },
+    Rule {
+        pat: Pat::File("REGRESSION_EVIDENCE.md"),
+        effects: &[Prose],
+        why: "a regression audit's evidence, which no test reads",
+    },
+    Rule {
+        pat: Pat::File("REGRESSION_EVIDENCE.index.txt"),
+        effects: &[Prose],
+        why: "a regression audit's evidence, which no test reads",
+    },
+    Rule {
+        pat: Pat::File("REGRESSION_EVIDENCE.raw.json"),
+        effects: &[Prose],
+        why: "a regression audit's evidence, which no test reads",
+    },
+    // A test that depends on ignore rules writes its own `.gitignore` into a temp repository.
+    Rule {
+        pat: Pat::File(".gitignore"),
+        effects: &[Prose],
+        why: "the checkout's ignore rules; no build or test reads the root file",
+    },
+    Rule {
+        pat: Pat::File(".worktreeinclude"),
+        effects: &[Prose],
+        why: "which ignored files a new worktree copies; no build or test reads it",
+    },
+    Rule {
+        pat: Pat::File("rustfmt.toml"),
+        effects: &[T(Tier::Lint)],
+        why: "rustfmt's configuration, which lint's format checks read",
+    },
     // The root lock and manifest reach what their resolve or inheritance reaches; what cannot be
     // compared reaches everything. `rust-toolchain.toml` has no rule, so it reaches everything.
     Rule {
@@ -326,6 +363,22 @@ pub const RULES: &[Rule] = &[
         pat: Pat::Under(".claude/"),
         effects: &[T(Tier::Lint), T(Tier::GateTests)],
         why: "contributor configuration reaches the native gate's checks",
+    },
+    // The contributor tools are workspace members: a change reaches the tool and its dependents.
+    Rule {
+        pat: Pat::Under(".hylla/launcher/"),
+        effects: &[Owner],
+        why: "the agent launcher, a workspace package",
+    },
+    Rule {
+        pat: Pat::Under(".hylla/build-clean/"),
+        effects: &[Owner],
+        why: "the build-folder cleaner, a workspace package",
+    },
+    Rule {
+        pat: Pat::File(".config/wt.toml"),
+        effects: &[PackageAt(".hylla/build-clean/")],
+        why: "worktrunk's hooks, which run the build-folder cleaner",
     },
     // `licence lists current` (frontend-static) reads both Tauri graphs through cargo metadata.
     Rule {
@@ -933,7 +986,6 @@ pub const COVERAGE_OFF_PUSH: &str = "weekly on GitHub and before a release (`car
      the push gate runs the Rust tests once (DL-591)";
 
 const FOUNDATION: &str = "hylla-foundation";
-const CLI: &str = "hylla-cli";
 const FE_API: &str = "hylla-fe-api";
 const XTASK: &str = "xtask";
 
@@ -1041,7 +1093,6 @@ pub const LOCAL_ONLY: &[(Tier, &str)] = &[
         Tier::Coverage,
         "the nightly coverage workflow, not a pull request",
     ),
-    (Tier::Size, "a report that never fails"),
     (
         Tier::FeatureChecks,
         "one crate's feature gates, which no shipped build narrows to",
@@ -1606,7 +1657,6 @@ pub fn plan_with(
                 Tier::Clippy | Tier::Discovery => ws_why.clone(),
                 Tier::Tests => (!tested.is_empty()).then(|| format!("reaches {}", list(&tested))),
                 Tier::Doctests => (!libs.is_empty()).then(|| format!("reaches {}", list(&libs))),
-                Tier::Size => has(CLI).then(|| format!("reaches {CLI}")),
                 Tier::FeatureChecks => has(FE_API).then(|| format!("reaches {FE_API}")),
                 Tier::Foundation => has(FOUNDATION).then(|| format!("reaches {FOUNDATION}")),
                 Tier::TauriClippy | Tier::TauriTest => {
@@ -2225,6 +2275,16 @@ fn match_scope(stamp: &mut Option<gate_stamp::Stamp>, scope: &serde_json::Value)
 
 /// Uses the recipe's own argument builder so scope and execution cannot disagree.
 pub(crate) fn stamp_scope(pkgs: &Packages, p: &Plan, merge_base: &str) -> serde_json::Value {
+    stamp_scope_with(pkgs, p, merge_base, &|key| std::env::var(key).ok())
+}
+
+/// [`stamp_scope`] reading each environment variable through `var`.
+pub(crate) fn stamp_scope_with(
+    pkgs: &Packages,
+    p: &Plan,
+    merge_base: &str,
+    var: &dyn Fn(&str) -> Option<String>,
+) -> serde_json::Value {
     let args: Vec<String> = shell(Path::new("/"), pkgs, p, &[], &Err(String::new()))
         .into_iter()
         .filter(|line| {
@@ -2247,9 +2307,15 @@ pub(crate) fn stamp_scope(pkgs: &Packages, p: &Plan, merge_base: &str) -> serde_
         "XTASK_CI_TEST_SHARD",
         "XTASK_CI_FRONTEND_UNIT_SHARD",
         "XTASK_CI_TEST_PACKAGES",
+        // A required real Pdfium turns a skipped PDF test into a run, so a pass without it
+        // proves less.
+        "PDFIUM_TEST_LIB_DIR",
+        "PDFIUM_TEST_REQUIRED",
+        "NEXTEST_RETRIES",
+        "RUSTDOCFLAGS",
     ]
     .into_iter()
-    .map(|key| (key, std::env::var(key).ok()))
+    .map(|key| (key, var(key)))
     .collect();
     serde_json::json!({
         "merge_base": merge_base,
@@ -2462,6 +2528,24 @@ mod tests {
         );
     }
 
+    /// The release-mode, LTO build of hylla-cli only reports its size and never fails, so the
+    /// push gate does not pay for it: no tier is named for it, and the recipe never runs it.
+    /// `cargo xtask size` and `cargo xtask ci` run it at release time.
+    #[test]
+    fn the_push_gate_leaves_the_size_report_to_release() {
+        assert!(
+            Tier::ALL.iter().all(|t| t.name() != "size"),
+            "a push gate tier builds the release CLI"
+        );
+        let recipe = recipe();
+        assert!(
+            !recipe.contains("cargo xtask size"),
+            "the recipe builds the release CLI"
+        );
+        let main = std::fs::read_to_string(root().join("xtask/src/main.rs")).unwrap();
+        assert!(main.contains("Some(\"size\") => size::size(&workspace_root()?)"));
+    }
+
     #[test]
     fn a_docs_only_change_selects_no_tier() {
         let pkgs = real();
@@ -2484,6 +2568,99 @@ mod tests {
         assert!(p.reached.is_empty());
         let skipped = p.decisions.iter().filter(|(_, r)| r.is_err()).count();
         assert_eq!(skipped, Tier::ALL.len(), "every tier is named as skipped");
+    }
+
+    /// Root files no build compiles and no test reads select nothing, each on its own.
+    #[test]
+    fn root_prose_and_checkout_files_select_no_tier() {
+        let pkgs = real();
+        for f in [
+            "SECURITY.md",
+            "CONNECTIONS_PARADOX_KICKOFF.md",
+            "REGRESSION_EVIDENCE.md",
+            "REGRESSION_EVIDENCE.index.txt",
+            "REGRESSION_EVIDENCE.raw.json",
+            ".gitignore",
+            ".worktreeinclude",
+        ] {
+            assert!(is_prose(rule_for(f).unwrap()), "{f}");
+            let p = of(&pkgs, &[f]);
+            assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
+            assert_eq!(run_set(&p), BTreeSet::new(), "{f}");
+            assert!(p.reached.is_empty(), "{f}");
+            assert_eq!(outputs(&pkgs, &p)["deps_security"], "false", "{f}");
+        }
+    }
+
+    /// The contributor tools are workspace packages: a change to one, or to the worktrunk hooks
+    /// that run the cleaner, reaches that package and its dependents, never every tier.
+    #[test]
+    fn contributor_tool_paths_select_their_own_package() {
+        let pkgs = real();
+        for (f, owner) in [
+            (".hylla/launcher/src/main.rs", "hylla-agent-launch"),
+            (".hylla/launcher/profiles.json", "hylla-agent-launch"),
+            (
+                ".hylla/launcher/roles/builder.settings.json",
+                "hylla-agent-launch",
+            ),
+            (".hylla/launcher/tests/roles.rs", "hylla-agent-launch"),
+            (".hylla/build-clean/src/lib.rs", "hylla-build-clean"),
+            (".hylla/build-clean/wt.toml.example", "hylla-build-clean"),
+            (".config/wt.toml", "hylla-build-clean"),
+        ] {
+            let p = of(&pkgs, &[f]);
+            assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
+            let got = ws_names(&pkgs, &p);
+            let want: BTreeSet<String> = dependents_by_toml(&pkgs, owner)
+                .into_iter()
+                .filter(|n| {
+                    pkgs.0
+                        .iter()
+                        .any(|x| &x.name == n && x.graph == Graph::Workspace)
+                })
+                .collect();
+            assert_eq!(got, want, "{f}");
+            let runs = run_set(&p);
+            assert!(runs.contains("tests"), "{f}: {runs:?}");
+            for t in ["vitest-app", "tauri-test", "real-app", "e2e"] {
+                assert!(!runs.contains(t), "{f} selects {t}: {runs:?}");
+            }
+        }
+    }
+
+    /// rustfmt's configuration changes only what the format checks judge, so it runs lint.
+    #[test]
+    fn the_rustfmt_configuration_runs_lint_not_every_tier() {
+        let pkgs = real();
+        let p = of(&pkgs, &["rustfmt.toml"]);
+        assert!(p.everything.is_none(), "{:?}", p.everything);
+        let runs = run_set(&p);
+        assert!(runs.contains("lint"), "{runs:?}");
+        for t in [
+            "tests",
+            "foundation",
+            "vitest-app",
+            "tauri-test",
+            "real-app",
+            "e2e",
+        ] {
+            assert!(!runs.contains(t), "rustfmt.toml selects {t}: {runs:?}");
+        }
+        assert_eq!(outputs(&pkgs, &p)["deps_security"], "false");
+    }
+
+    /// A root file the map has not been taught, and the configuration it leaves unmapped, still
+    /// select every tier.
+    #[test]
+    fn an_unknown_root_file_still_selects_every_tier() {
+        let pkgs = real();
+        for f in ["NEW_ROOT_FILE.md", "new-tool.toml", ".config/nextest.toml"] {
+            assert!(rule_for(f).is_none(), "{f} has a rule");
+            let p = of(&pkgs, &[f]);
+            assert!(p.everything.is_some(), "{f}");
+            assert_eq!(run_set(&p).len(), Tier::ALL.len() - 2, "{f}");
+        }
     }
 
     #[test]
@@ -2527,7 +2704,6 @@ mod tests {
             "tests",
             "doctests",
             "coverage",
-            "size",
             "feature-checks",
             "foundation",
             "mobile-test",
@@ -2575,7 +2751,7 @@ mod tests {
         let pkgs = real();
         let p = of(&pkgs, &["crates/hylla-storage/src/lib.rs"]);
         let runs = run_set(&p);
-        for t in ["e2e", "tauri-test", "size", "tests"] {
+        for t in ["e2e", "tauri-test", "tests"] {
             assert!(runs.contains(t), "{t}: {runs:?}");
         }
         assert!(ws_names(&pkgs, &p).contains("hylla-fe-api"));
@@ -2597,7 +2773,7 @@ mod tests {
     fn contributor_configuration_runs_lint_and_native_gate_tests() {
         let pkgs = real();
         for f in [
-            ".claude/hooks/cargo_target_guard.py",
+            ".claude/hooks/tcc_guard.py",
             ".claude/settings.json",
             ".githooks/pre-commit",
         ] {
@@ -3650,6 +3826,11 @@ GATE_FAILURES=''
             "a path shape inside a temp repository the test builds",
         ),
         (
+            "crates/hylla-ingest/src/surfaces/lockfile.rs",
+            ".gitignore",
+            "a file the tests write into a temp repository",
+        ),
+        (
             "crates/hylla-ingest/src/pipeline.rs",
             "README.md",
             "a file the tests write into a temp repository",
@@ -3973,7 +4154,7 @@ GATE_FAILURES=''
             "crates/hylla-model/src/lib.rs",
             "app/src/App.tsx",
             "app/tests/e2e/graph.spec.ts",
-            ".claude/hooks/cargo_target_guard.py",
+            ".claude/hooks/tcc_guard.py",
         ] {
             assert_eq!(sel(&[f]), "false", "{f}");
         }
@@ -4017,7 +4198,7 @@ GATE_FAILURES=''
         assert_eq!(sel("app/src/App.tsx"), "true");
         assert_eq!(sel("crates/hylla-storage/src/lib.rs"), "true");
         assert_eq!(sel("docs/notes.md"), "false");
-        assert_eq!(sel(".claude/hooks/cargo_target_guard.py"), "false");
+        assert_eq!(sel(".claude/hooks/tcc_guard.py"), "false");
         assert_eq!(hosted_job(Tier::E2e), Some("e2e"));
     }
 
@@ -4299,7 +4480,7 @@ GATE_FAILURES=''
             "a tier the stamp lacks runs"
         );
         // A stamp never turns a skipped tier into a run.
-        assert_eq!(of_tier(&d, Tier::Size), of_tier(&none, Tier::Size));
+        assert_eq!(of_tier(&d, Tier::Coverage), of_tier(&none, Tier::Coverage));
         let ran: Vec<&str> = none
             .iter()
             .filter(|(t, r)| r.is_ok() && SUITES.contains(t))

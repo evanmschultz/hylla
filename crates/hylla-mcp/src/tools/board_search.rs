@@ -10,7 +10,7 @@
 use hylla_settings::{BOARD_SEARCH_KEY, BoardSearchSettings};
 use hylla_work::{
     BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, CardKind, CardState, MatchField,
-    MatchVia, SearchMode, WorkError,
+    MatchReason, MatchVia, SearchMode, WorkError,
 };
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
@@ -124,6 +124,10 @@ pub struct BoardSearchParams {
     pub limit: Option<u32>,
     /// The `next_cursor` of the page before. A board changed since refuses it.
     pub cursor: Option<String>,
+    /// `true`: each card carries every reason it matched. Omitted or `false`:
+    /// each card carries its 3 best-scoring reasons, and `more_reasons` counts
+    /// the rest. The cards, their scores and the paging are the same either way.
+    pub all_reasons: Option<bool>,
 }
 
 /// Why one card matched.
@@ -159,8 +163,12 @@ pub struct BoardSearchCardDto {
     pub states: Vec<CardStateWire>,
     /// Rank score: bm25, similarity, or fused; absent without a query.
     pub score: Option<f64>,
-    /// Why it matched, best first.
+    /// Why it matched, highest score first. Without `all_reasons`, at most the
+    /// 3 best-scoring.
     pub reasons: Vec<MatchReasonDto>,
+    /// How many reasons the cap left out of `reasons`. Absent when none are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub more_reasons: Option<usize>,
 }
 
 /// What the search left out, and why. A keyword hit only on a row's stored
@@ -460,39 +468,60 @@ fn field_name(field: MatchField) -> &'static str {
     }
 }
 
-fn output(page: BoardSearchAnswer) -> BoardSearchOutput {
+/// How many reasons a card carries when the caller does not ask for all.
+const REASONS_KEPT: usize = 3;
+
+/// `reasons` cut to the [`REASONS_KEPT`] highest-scoring, highest first, ties in
+/// the order `reasons` has them, with how many were left out; `all` keeps
+/// every one. Only the reply is cut: the card's rank and score are made from
+/// every reason before this runs.
+fn best_reasons(mut reasons: Vec<MatchReason>, all: bool) -> (Vec<MatchReason>, Option<usize>) {
+    if all || reasons.len() <= REASONS_KEPT {
+        return (reasons, None);
+    }
+    // A stable sort, so equal scores keep the order the search gave them.
+    reasons.sort_by(|a, b| b.score.total_cmp(&a.score));
+    let left_out = reasons.len() - REASONS_KEPT;
+    reasons.truncate(REASONS_KEPT);
+    (reasons, Some(left_out))
+}
+
+fn output(page: BoardSearchAnswer, all_reasons: bool) -> BoardSearchOutput {
     BoardSearchOutput {
         at_seq: page.at_seq,
         cards: page
             .cards
             .into_iter()
-            .map(|card| BoardSearchCardDto {
-                card_id: card.key,
-                node_id: card.id.to_string(),
-                kind: match card.kind {
-                    CardKind::Board => "board",
-                    CardKind::RunStep => "run_step",
+            .map(|card| {
+                let (reasons, more_reasons) = best_reasons(card.reasons, all_reasons);
+                BoardSearchCardDto {
+                    card_id: card.key,
+                    node_id: card.id.to_string(),
+                    kind: match card.kind {
+                        CardKind::Board => "board",
+                        CardKind::RunStep => "run_step",
+                    }
+                    .to_owned(),
+                    title: card.title,
+                    column: card.column,
+                    states: card.states.into_iter().map(CardStateWire::of).collect(),
+                    score: card.score,
+                    reasons: reasons
+                        .into_iter()
+                        .map(|r| MatchReasonDto {
+                            via: match r.via {
+                                MatchVia::Keyword => "keyword",
+                                MatchVia::Vector => "vector",
+                            }
+                            .to_owned(),
+                            field: field_name(r.field).to_owned(),
+                            node_id: r.node.to_string(),
+                            score: r.score,
+                            terms: r.terms,
+                        })
+                        .collect(),
+                    more_reasons,
                 }
-                .to_owned(),
-                title: card.title,
-                column: card.column,
-                states: card.states.into_iter().map(CardStateWire::of).collect(),
-                score: card.score,
-                reasons: card
-                    .reasons
-                    .into_iter()
-                    .map(|r| MatchReasonDto {
-                        via: match r.via {
-                            MatchVia::Keyword => "keyword",
-                            MatchVia::Vector => "vector",
-                        }
-                        .to_owned(),
-                        field: field_name(r.field).to_owned(),
-                        node_id: r.node.to_string(),
-                        score: r.score,
-                        terms: r.terms,
-                    })
-                    .collect(),
             })
             .collect(),
         matched: page.matched,
@@ -528,7 +557,7 @@ impl HyllaServer {
     /// One search over the board (orch-only).
     #[tool(
         name = "hylla_board_search",
-        description = "Orch-only: searches the board in one call. Filters keep cards in any of the given columns and any of the given states (active, archived, waiting); omit both for every card. A query matches by keyword (any word in a card's title, text, comments, questions, answers, outcomes or file names, ranked by relevance; the last word, with nothing after it, also matches words it begins), vector (nearest meaning, only cards at or above the model's declared similarity threshold) or mixed (both, fused by the declared keyword and vector weights). Each card says why it matched. Every match is returned unless limit pages them; filtered counts what was left out, except a keyword hit only on a row's stored metadata (such as its author, recipients or ids), which is neither returned nor counted."
+        description = "Orch-only: searches the board in one call. Filters keep cards in any of the given columns and any of the given states (active, archived, waiting); omit both for every card. A query matches by keyword (any word in a card's title, text, comments, questions, answers, outcomes or file names, never in the lines of its history such as a move, ranked by relevance; the last word, with nothing after it, also matches words it begins), vector (nearest meaning, only cards at or above the model's declared similarity threshold) or mixed (both, fused by the declared keyword and vector weights). Each card says why it matched: its 3 best-scoring reasons, with more_reasons counting the rest; all_reasons true returns every reason. Every match is returned unless limit pages them; filtered counts what was left out, except a keyword hit only on a row's stored metadata (such as its author, recipients or ids), which is neither returned nor counted."
     )]
     async fn hylla_board_search_tool(
         &self,
@@ -607,6 +636,7 @@ impl HyllaServer {
             .work_graph()
             .ok_or(BoardSearchToolError::WorkNotConfigured)?;
         self.refuse_pinned_board_search()?;
+        let all_reasons = params.all_reasons.unwrap_or(false);
         let request = BoardSearchRequest {
             query: params.query,
             mode: params.mode.map(BoardSearchMode::mode),
@@ -671,7 +701,7 @@ impl HyllaServer {
                 "a board search was slow"
             );
         }
-        Ok(output(page))
+        Ok(output(page, all_reasons))
     }
 
     /// An index not made yet, on a serve whose own try to make it failed, is
@@ -809,7 +839,9 @@ fn narrow_modes(tool: &mut rmcp::model::Tool, modes: &[BoardSearchMode]) {
 mod tests {
     use camino::Utf8PathBuf;
     use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
-    use hylla_work::{Author, DeclaredColumns, NewCard, WorkGraph};
+    use hylla_work::{
+        Author, DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNodeKind,
+    };
 
     use super::*;
     use crate::ScopeBinding;
@@ -1014,6 +1046,268 @@ mod tests {
         assert_eq!(out.cards[0].reasons[0].via, "keyword");
         assert_eq!(out.cards[0].reasons[0].field, "body");
         assert_eq!(out.modes, vec![BoardSearchMode::Keyword]);
+    }
+
+    /// Adds card `key`, whose title and text do not say `word`, with
+    /// `comments` comments that each say it once. The comment at index `i` of
+    /// the returned node ids pads `word` with `i` other words, so a lower
+    /// index scores higher. They are written longest first, so the order they
+    /// were written is not the order they score in.
+    async fn card_with_comments(
+        server: &HyllaServer,
+        key: &str,
+        word: &str,
+        comments: usize,
+    ) -> Vec<String> {
+        let work = server.work_graph().expect("work");
+        let columns = DeclaredColumns::new(["backlog", "done"]).expect("columns");
+        let card = work
+            .create_card(
+                NewCard {
+                    key: key.to_owned(),
+                    author: Author::new("orchestrator").expect("author"),
+                    title: format!("card {key}"),
+                    column: "backlog".to_owned(),
+                    body: "a long thread".to_owned(),
+                    to: Vec::new(),
+                },
+                &columns,
+            )
+            .await
+            .expect("card");
+        let mut ids = vec![String::new(); comments];
+        for padding in (0..comments).rev() {
+            let comment = work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Comment,
+                        key: format!("{key}-c{padding}"),
+                        author: Author::new("orchestrator").expect("author"),
+                        body: format!("{word}{}", " filler".repeat(padding)),
+                        to: Vec::new(),
+                    },
+                    &[(WorkEdgeKind::On, card.id.clone())],
+                )
+                .await
+                .expect("comment");
+            ids[padding] = comment.id.to_string();
+        }
+        ids
+    }
+
+    async fn search_for(
+        server: &HyllaServer,
+        word: &str,
+        all_reasons: Option<bool>,
+    ) -> BoardSearchOutput {
+        server
+            .run_board_search(BoardSearchParams {
+                query: Some(word.to_owned()),
+                all_reasons,
+                ..BoardSearchParams::default()
+            })
+            .await
+            .expect("search")
+    }
+
+    fn card<'a>(out: &'a BoardSearchOutput, key: &str) -> &'a BoardSearchCardDto {
+        out.cards
+            .iter()
+            .find(|c| c.card_id == key)
+            .unwrap_or_else(|| panic!("no card {key}: {out:?}"))
+    }
+
+    fn nodes(card: &BoardSearchCardDto) -> Vec<&str> {
+        card.reasons.iter().map(|r| r.node_id.as_str()).collect()
+    }
+
+    /// A card with 50 matching comments carries its 3 best-scoring reasons
+    /// and says 47 were left out; `all_reasons` returns all 50 with no count.
+    /// Neither changes which cards come back, their order, scores or count.
+    #[tokio::test]
+    async fn a_card_with_many_matching_comments_carries_its_three_best_reasons() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let server = server(&dir, Some(seeded().await)).await;
+        let many = card_with_comments(&server, "many", "osprey", 50).await;
+        card_with_comments(&server, "few", "osprey", 2).await;
+
+        let capped = search_for(&server, "osprey", None).await;
+        let all = search_for(&server, "osprey", Some(true)).await;
+
+        let kept = card(&capped, "many");
+        assert_eq!(
+            nodes(kept),
+            vec![many[0].as_str(), many[1].as_str(), many[2].as_str()],
+            "the three shortest comments score best: {kept:?}"
+        );
+        assert_eq!(kept.more_reasons, Some(47), "{kept:?}");
+        let every = card(&all, "many");
+        assert_eq!(every.reasons.len(), 50, "{every:?}");
+        assert_eq!(every.more_reasons, None);
+        let mut best: Vec<f64> = every.reasons.iter().map(|r| r.score).collect();
+        best.sort_by(|a, b| b.total_cmp(a));
+        let kept_scores: Vec<f64> = kept.reasons.iter().map(|r| r.score).collect();
+        assert_eq!(kept_scores, best[..3], "the highest scores, highest first");
+
+        let few = card(&capped, "few");
+        assert_eq!(few.reasons.len(), 2);
+        assert_eq!(few.more_reasons, None);
+
+        let rank = |out: &BoardSearchOutput| -> Vec<(String, Option<f64>)> {
+            out.cards
+                .iter()
+                .map(|c| (c.card_id.clone(), c.score))
+                .collect()
+        };
+        assert_eq!(rank(&capped), rank(&all));
+        assert_eq!(rank(&capped).len(), 2);
+        assert_eq!(capped.matched, all.matched);
+        assert_eq!(capped.truncated, all.truncated);
+        assert_eq!(capped.next_cursor, all.next_cursor);
+        assert_eq!(
+            serde_json::to_value(&capped.filtered).expect("json"),
+            serde_json::to_value(&all.filtered).expect("json")
+        );
+
+        let wire = serde_json::to_value(&capped).expect("json");
+        let wired = |out: &serde_json::Value, key: &str| {
+            out["cards"]
+                .as_array()
+                .expect("cards")
+                .iter()
+                .find(|c| c["card_id"] == key)
+                .cloned()
+                .expect("card")
+        };
+        assert_eq!(wired(&wire, "many")["more_reasons"], 47);
+        assert!(wired(&wire, "few").get("more_reasons").is_none(), "{wire}");
+        let wire_all = serde_json::to_value(&all).expect("json");
+        assert!(
+            wired(&wire_all, "many").get("more_reasons").is_none(),
+            "{wire_all}"
+        );
+    }
+
+    /// A card with no more reasons than the cap reads exactly as it does with
+    /// `all_reasons`.
+    #[tokio::test]
+    async fn a_card_with_two_reasons_is_unchanged() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let server = server(&dir, Some(seeded().await)).await;
+        card_with_comments(&server, "pair", "osprey", 2).await;
+        let capped = search_for(&server, "osprey", None).await;
+        let all = search_for(&server, "osprey", Some(false)).await;
+        let every = search_for(&server, "osprey", Some(true)).await;
+        assert_eq!(card(&capped, "pair").reasons.len(), 2);
+        let capped = serde_json::to_value(&capped).expect("json");
+        assert_eq!(capped, serde_json::to_value(&all).expect("json"));
+        assert_eq!(capped, serde_json::to_value(&every).expect("json"));
+        assert!(capped["cards"][0].get("more_reasons").is_none(), "{capped}");
+    }
+
+    /// Paging walks the same cards, scores and cursors with or without
+    /// `all_reasons`; only the reasons each card carries differ.
+    #[tokio::test]
+    async fn a_paged_search_gives_the_same_pages_either_way() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let server = server(&dir, Some(seeded().await)).await;
+        for key in ["p1", "p2", "p3"] {
+            card_with_comments(&server, key, "osprey", 5).await;
+        }
+        let walk = async |all_reasons: Option<bool>| {
+            let mut pages = Vec::new();
+            let mut cursor = None;
+            loop {
+                let page = server
+                    .run_board_search(BoardSearchParams {
+                        query: Some("osprey".to_owned()),
+                        limit: Some(1),
+                        cursor: cursor.take(),
+                        all_reasons,
+                        ..BoardSearchParams::default()
+                    })
+                    .await
+                    .expect("page");
+                cursor = page.next_cursor.clone();
+                pages.push(page);
+                if cursor.is_none() {
+                    return pages;
+                }
+            }
+        };
+        let capped = walk(None).await;
+        let all = walk(Some(true)).await;
+        assert_eq!(capped.len(), 3);
+        assert_eq!(capped.len(), all.len());
+        for (c, a) in capped.iter().zip(&all) {
+            let shape = |p: &BoardSearchOutput| {
+                (
+                    p.cards
+                        .iter()
+                        .map(|c| (c.card_id.clone(), c.score))
+                        .collect::<Vec<_>>(),
+                    p.matched,
+                    p.truncated,
+                    p.next_cursor.clone(),
+                    serde_json::to_value(&p.filtered).expect("json"),
+                )
+            };
+            assert_eq!(shape(c), shape(a));
+            assert_eq!(c.cards[0].reasons.len(), 3);
+            assert_eq!(c.cards[0].more_reasons, Some(2));
+            assert_eq!(a.cards[0].reasons.len(), 5);
+            assert_eq!(a.cards[0].more_reasons, None);
+        }
+    }
+
+    /// The reply for a card with 170 matching comments, in JSON bytes, with
+    /// the cap and with every reason.
+    #[tokio::test]
+    async fn a_reply_for_a_card_with_many_comments_stays_small() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let server = server(&dir, Some(seeded().await)).await;
+        card_with_comments(&server, "busy", "osprey", 170).await;
+        let bytes = async |all_reasons: Option<bool>| {
+            let out = search_for(&server, "osprey", all_reasons).await;
+            assert_eq!(out.cards.len(), 1);
+            serde_json::to_vec(&out).expect("json").len()
+        };
+        let capped = bytes(None).await;
+        let all = bytes(Some(true)).await;
+        eprintln!("reply bytes for one 170-comment card: capped {capped}, all {all}");
+        assert!(capped * 10 < all, "capped {capped}, all {all}");
+    }
+
+    fn reason(node: &str, score: f64) -> MatchReason {
+        serde_json::from_value(serde_json::json!({
+            "via": "keyword", "field": "comment", "node": node, "score": score, "terms": ["x"]
+        }))
+        .expect("reason")
+    }
+
+    /// Equal scores keep the order the search gave them; a list at the cap is
+    /// returned whole.
+    #[test]
+    fn the_cut_keeps_the_highest_scores_and_breaks_ties_by_the_given_order() {
+        let given = vec![
+            reason("n0", 1.0),
+            reason("n1", 3.0),
+            reason("n2", 2.0),
+            reason("n3", 3.0),
+            reason("n4", 0.5),
+        ];
+        let names = |kept: &[MatchReason]| -> Vec<String> {
+            kept.iter().map(|r| r.node.to_string()).collect()
+        };
+        let (kept, more) = best_reasons(given.clone(), false);
+        assert_eq!(names(&kept), ["n1", "n3", "n2"]);
+        assert_eq!(more, Some(2));
+        let (kept, more) = best_reasons(given.clone(), true);
+        assert_eq!(kept, given);
+        assert_eq!(more, None);
+        let (kept, more) = best_reasons(given[..3].to_vec(), false);
+        assert_eq!(kept, given[..3]);
+        assert_eq!(more, None);
     }
 
     /// With embeddings off, vector and mixed are refused naming the setting,

@@ -11,6 +11,7 @@ import "@/mobile/phoneSelect.css";
 import { ensureMonoFontsLoaded, resolveFontFamily } from "@/lib/fonts";
 import { installDomCharMeasure } from "@/modules/terminal/lib/charMeasure";
 import {
+  copyOnPhoneKey,
   holdWordAt,
   selectionHandleNear,
   TextLayerAddon,
@@ -79,6 +80,8 @@ export async function mountTerminalSelect(lines: string[]): Promise<void> {
     window.__renderer = "dom";
   }
   term.loadAddon(new TextLayerAddon());
+  // A hardware Cmd+C, as the renderer pool's key handler takes it on the phone.
+  term.attachCustomKeyEventHandler((e) => !copyOnPhoneKey(term, e));
   trackTouchScroll(surface, {
     term: () => term,
     rowHeight: () => rowHeight(term),

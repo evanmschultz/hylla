@@ -2074,6 +2074,7 @@ mod tests {
             StorageError::WorkReceiptProjectionUnsupported => {
                 "validated work receipt projection is not supported"
             }
+            StorageError::CompactReceiptsUnsupported { .. } => "compact-receipts-unsupported",
             _ => "some other variant",
         }
     }
@@ -2296,6 +2297,25 @@ mod tests {
             "apply_work_addressed_forward",
             Inherited::Refuses("validated work receipt projection is not supported"),
         ),
+        // The Compact receipt table is live board state with no window: a
+        // write lands above everything recorded, and a read cannot be held to
+        // a corpus pin.
+        (
+            "stamp_work_receipts",
+            Inherited::Refuses("compact-receipts-unsupported"),
+        ),
+        (
+            "work_receipts_of_items",
+            Inherited::Refuses("compact-receipts-unsupported"),
+        ),
+        (
+            "work_receipts_of_recipients",
+            Inherited::Refuses("compact-receipts-unsupported"),
+        ),
+        (
+            "work_receipts_changed_since",
+            Inherited::Refuses("compact-receipts-unsupported"),
+        ),
         // A row's dated window names the snapshot that CLOSED it, which may lie
         // above the pin, and a uuid or node lookup is not narrowed to the
         // pin's artifact: answering would show history the pin excludes.
@@ -2398,6 +2418,27 @@ mod tests {
                 band,
             ))
             .await;
+        let stamp = hylla_storage::WorkReceiptStamp {
+            item: probe.core.id.clone(),
+            recipient: "reader".into(),
+            stage: hylla_storage::WorkReceiptStage::Received,
+            at: "2026-11-12T10:00:00.000000Z".into(),
+        };
+        let stamped = view
+            .stamp_work_receipts(&scope, std::slice::from_ref(&stamp))
+            .await;
+        let receipts_of_items: Result<Vec<_>, _> = futures::TryStreamExt::try_collect(
+            view.work_receipts_of_items(&scope, std::slice::from_ref(&probe.core.id)),
+        )
+        .await;
+        let receipts_of_recipients: Result<Vec<_>, _> = futures::TryStreamExt::try_collect(
+            view.work_receipts_of_recipients(&scope, &["reader".into()]),
+        )
+        .await;
+        let receipts_since: Result<Vec<_>, _> = futures::TryStreamExt::try_collect(
+            view.work_receipts_changed_since(&scope, Snapshot::new(0)),
+        )
+        .await;
         let work = SqliteStorage::open_in_memory().await.expect("work store");
         work.configure_embedding_dim(std::num::NonZeroU32::new(3).unwrap())
             .expect("declared width");
@@ -2633,6 +2674,22 @@ mod tests {
             (
                 door("work_receipt_edges_at", receipt_edges),
                 "work-board-read-unsupported",
+            ),
+            (
+                door("stamp_work_receipts", stamped),
+                "compact-receipts-unsupported",
+            ),
+            (
+                door("work_receipts_of_items", receipts_of_items),
+                "compact-receipts-unsupported",
+            ),
+            (
+                door("work_receipts_of_recipients", receipts_of_recipients),
+                "compact-receipts-unsupported",
+            ),
+            (
+                door("work_receipts_changed_since", receipts_since),
+                "compact-receipts-unsupported",
             ),
             (
                 door("work_validation_nodes_at", validation_nodes),

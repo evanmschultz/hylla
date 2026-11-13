@@ -81,6 +81,7 @@ import { BoardFinder } from "./BoardFinder";
 import {
   columnLabel,
   isBoardCard,
+  onBoardFace,
   type RunStatus,
   type RunSummary,
 } from "./board";
@@ -108,7 +109,6 @@ import { BOARD_DOWN, FEED_DOWN, LoadError } from "./LoadError";
 import { UnsentMarkup } from "./markup/PhoneMarkupViews";
 import { NewCardPanel } from "./NewCard";
 import { sentTo } from "./recipients";
-import { SubCardsSwitch } from "./SubCardsSwitch";
 import {
   countCommentsOnce,
   forgetClosed,
@@ -192,6 +192,35 @@ function farHeading(root: HTMLElement, cardId: string): HTMLElement | null {
   )) {
     if (section.dataset.farCards?.split(" ").includes(cardId))
       return section.querySelector<HTMLElement>("[data-column-heading]");
+  }
+  return null;
+}
+
+/**
+ * The tile, or the far column heading, of the nearest card above sub-card
+ * `cardId` on the board: a sub-card has no tile of its own. `undefined` when
+ * the card is not a sub-card; `null` when no card above it is on the board.
+ * A stored loop of parents ends the walk.
+ */
+function ancestorOnBoard(
+  root: HTMLElement,
+  board: KanbanBoard | null,
+  cardId: string,
+): HTMLElement | null | undefined {
+  if (board === null) return undefined;
+  const parentOf = new Map(
+    [...board.free_cards, ...(board.archived_cards ?? [])].map((c) => [
+      c.id,
+      c.parent,
+    ]),
+  );
+  let at = parentOf.get(cardId);
+  if (at === undefined) return undefined;
+  const walked = new Set([cardId]);
+  for (; at !== undefined && !walked.has(at); at = parentOf.get(at)) {
+    walked.add(at);
+    const el = cardOnBoard(root, at) ?? farHeading(root, at);
+    if (el !== null) return el;
   }
   return null;
 }
@@ -447,6 +476,9 @@ export default function KanbanPage({
   >(null);
   // The card on screen as of the last paint; null while the board is.
   const lastShown = useRef<string | null>(null);
+  // Read by the way back, which walks a sub-card's parents.
+  const boardNow = useRef(board);
+  boardNow.current = board;
   // The cards open before this one, newest last: back goes to the one before
   // (history back), and from the first, to the board. Emptied whenever the
   // board itself is shown.
@@ -511,11 +543,20 @@ export default function KanbanPage({
       return;
     }
     // Opened by a link, or from a list it has since left: the card itself,
-    // or its column's heading where the card is too far down to draw.
-    const back = opener.current?.isConnected
+    // or its column's heading where the card is too far down to draw. A
+    // sub-card has no tile of its own, so the nearest card above it on the
+    // board takes focus, else the header's Columns button.
+    const root = rootRef.current;
+    let back: HTMLElement | null = opener.current?.isConnected
       ? opener.current
-      : (onBoard ??
-        (rootRef.current === null ? null : farHeading(rootRef.current, left)));
+      : null;
+    if (back === null && root !== null) {
+      back = onBoard ?? farHeading(root, left);
+      if (back === null) {
+        const above = ancestorOnBoard(root, boardNow.current, left);
+        if (above !== undefined) back = above ?? columnsButtonRef.current;
+      }
+    }
     back?.focus({ preventScroll: true });
   }, [shownId]);
 
@@ -563,7 +604,11 @@ export default function KanbanPage({
       new Set([...board.cards, ...board.free_cards].flatMap(openOn)),
     );
   }, [board]);
-  const boardCards = board?.free_cards.length ?? 0;
+  // The cards the columns can show: a sub-card shows only in its opened parent.
+  const boardCards = useMemo(
+    () => board?.free_cards.filter(onBoardFace).length ?? 0,
+    [board],
+  );
   // A shown Archived lane holding cards is the only way back to them.
   const archivedCount = board?.archived_count ?? 0;
   const archivedShown =
@@ -787,8 +832,8 @@ export default function KanbanPage({
     [board, shownRunId, shownSort, filter, search.answer],
   );
   const authors = useMemo(
-    () => (board === null ? [] : cardAuthors(board, shownRunId)),
-    [board, shownRunId],
+    () => (board === null ? [] : cardAuthors(board, shownRunId, filter.text)),
+    [board, shownRunId, filter.text],
   );
 
   // A board read before the tap may lack the question, so that one is refreshed
@@ -937,35 +982,25 @@ export default function KanbanPage({
         }}
       >
         <HugeiconsIcon icon={Add01Icon} aria-hidden="true" />
-        New card
+        {/* The header is one line on every width: on the narrowest board
+            the button keeps its name and shows only its icon. */}
+        <span className="sr-only @min-[20rem]:not-sr-only">New card</span>
       </Button>
     ) : null;
+  // Which columns are hidden is said in the Columns list itself, so the
+  // button carries no count that would widen the header past one line.
   const columnsButton =
     board !== null && !away ? (
       <Button
         variant="ghost"
         size={isPhoneBuild() ? "touch" : "sm"}
         data-testid="kanban-columns-open"
-        // In a narrow panel the words wrap inside the button, never run past
-        // the panel's edge where "hidden" would be cut off.
-        className={`h-auto max-w-full shrink whitespace-normal py-1 text-start ${
-          isPhoneBuild() ? "min-h-(--touch-target)" : "min-h-8"
-        }`}
-        aria-label={
-          hiddenColumns.length > 0
-            ? `Columns, ${hiddenColumns.length} hidden`
-            : "Columns"
-        }
+        aria-label="Columns"
         ref={columnsButtonRef}
         onClick={(e) => openColumns(e.currentTarget)}
       >
         <HugeiconsIcon icon={LayoutTwoColumnIcon} aria-hidden="true" />
-        Columns
-        {hiddenColumns.length > 0 && (
-          <span aria-hidden className="whitespace-nowrap text-muted-foreground">
-            · {hiddenColumns.length} hidden
-          </span>
-        )}
+        <span className="sr-only @min-[24rem]:not-sr-only">Columns</span>
       </Button>
     ) : null;
   return (
@@ -1010,9 +1045,12 @@ export default function KanbanPage({
             data-sticky={headerSticks ? "" : undefined}
             className={`${headerSticks ? "sticky top-0 z-10" : ""} -mx-4 -mt-4 border-b bg-background px-4 py-2 @min-[48rem]:-mx-6 @min-[48rem]:-mt-6 @min-[48rem]:px-6`}
           >
-            {/* Wraps rather than squeezes: in a narrow place the view's actions
-            drop below, and the board's name is never squeezed away. */}
-            <div className="flex min-h-11 flex-wrap items-start gap-x-2 gap-y-1">
+            {/* One line on every width (developer, card "Board UI Fixes"):
+            the buttons keep their size and the board's name gives way. */}
+            <div
+              data-board-header-row=""
+              className="flex min-h-11 min-w-0 flex-nowrap items-center gap-x-2"
+            >
               {creating ? (
                 <BackArrow
                   data-testid="kanban-card-back"
@@ -1059,53 +1097,37 @@ export default function KanbanPage({
                   />
                 </div>
               ) : (
-                <div className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                <div className="flex min-h-11 min-w-0 flex-nowrap items-center gap-x-2">
                   {/* The panel's title, the size of every panel's (DL-598 item 2). */}
-                  <h1 data-panel-title="" className="text-panel tracking-tight">
+                  <h1
+                    data-panel-title=""
+                    className="min-w-0 truncate text-panel tracking-tight"
+                  >
                     {VIEW_NAME.kanban}
                   </h1>
                   {newCard}
                 </div>
               )}
-              {/* Wraps inside itself where even its own line is too narrow, as
-              a board in a narrow main area is: no button runs past the
-              view's edge, under whatever stands beside it. Columns sits with
-              the search, so a narrow board's header takes two lines, not
-              three. */}
-              <div className="ml-auto flex min-h-11 min-w-0 flex-wrap items-center justify-end gap-1">
-                {searching ? null : columnsButton}
-                {canSearch && !searching ? (
-                  <Button
-                    ref={searchButton}
-                    variant="ghost"
-                    size="icon-touch"
-                    aria-label="Search cards"
-                    aria-expanded={false}
-                    data-testid="kanban-search-open"
-                    onClick={() => setSearchOpen(true)}
-                  >
-                    <HugeiconsIcon icon={Search01Icon} aria-hidden="true" />
-                  </Button>
-                ) : null}
-                {actions}
-              </div>
-              {/* A view choice, under Columns at the row's end: on a line of
-                its own, cut to one line, so it never splits the header's
-                buttons over more lines (DL-701). */}
-              {!searching && board !== null && !away && (
-                <div className="flex w-full min-w-0 justify-end">
-                  <SubCardsSwitch
-                    client={seam}
-                    separate={board.sub_cards_separate === true}
-                    writesOff={writesOff}
-                    onChanged={async () => {
-                      if (!(await refresh())) {
-                        throw new Error(
-                          "View saved, but the board could not refresh. Try again.",
-                        );
-                      }
-                    }}
-                  />
+              {/* Drawn only when it holds a button: an empty one would still
+                take the row's gap from the open search, and the narrowest
+                finder needs every pixel of the one line. */}
+              {(!searching || actions != null) && (
+                <div className="ml-auto flex min-h-11 shrink-0 flex-nowrap items-center justify-end gap-1">
+                  {searching ? null : columnsButton}
+                  {canSearch && !searching ? (
+                    <Button
+                      ref={searchButton}
+                      variant="ghost"
+                      size="icon-touch"
+                      aria-label="Search cards"
+                      aria-expanded={false}
+                      data-testid="kanban-search-open"
+                      onClick={() => setSearchOpen(true)}
+                    >
+                      <HugeiconsIcon icon={Search01Icon} aria-hidden="true" />
+                    </Button>
+                  ) : null}
+                  {actions}
                 </div>
               )}
             </div>
@@ -1380,6 +1402,7 @@ export default function KanbanPage({
                 board={board}
                 shown={view?.board}
                 marks={view?.marks}
+                within={view?.within}
                 onlyColumn={filter.column}
                 runId={shownRunId}
                 reveal={reveal}

@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
+import { ArrowDown01Icon, ArrowUp01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
   act,
   cleanup,
@@ -9,6 +11,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { layoutBoard } from "./board";
 import { NO_FILTER, viewBoard } from "./boardView";
@@ -184,23 +187,166 @@ describe("BoardCard", () => {
     expect(onOpenCard).toHaveBeenCalledWith("k1", button);
   });
 
-  // Item 3 of card 2b257405: who made a card is on its face, seen and heard.
-  it("says on its face who made it, and a screen reader hears it after the name", () => {
+  // Item 3 of card 2b257405: who made a card is heard after its name; seen in
+  // its details (card "Board UI Fixes").
+  it("says who made it in its details, and a screen reader hears it after the name", () => {
     const b = board(["triage"]);
     b.free_cards = [{ ...freeCard("k1", "triage"), author: "planner" }];
     render(<KanbanBoardView board={b} runId={null} />);
     const button = screen.getByRole("button", {
       name: "Open Title k1, 1 open question",
     });
-    expect(button.querySelector("[data-card-author]")?.textContent).toBe(
-      "by planner",
-    );
     expect(
       screen.getByRole("button", {
         name: "Open Title k1, 1 open question",
         description: "by planner",
       }),
     ).toBe(button);
+    expect(document.querySelector("[data-card-author]")).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Show card data of Title k1" }),
+    );
+    expect(document.querySelector("[data-card-author]")?.textContent).toBe(
+      "planner",
+    );
+  });
+
+  describe('its details (card "Board UI Fixes")', () => {
+    function shown(): HTMLElement {
+      const b = board(["triage"]);
+      b.columns = [
+        {
+          name: "triage",
+          label: "Waiting on you",
+          position: 0,
+          colour: "purple",
+        },
+      ];
+      b.free_cards = [
+        {
+          ...freeCard("k1", "triage"),
+          sent_at: "2026-10-24T13:55:00Z",
+          kind: "note",
+        },
+      ];
+      b.card_kinds = [{ name: "note", label: "Note", colour: "grey" }];
+      render(
+        <KanbanBoardView
+          board={b}
+          runId={null}
+          seen={new Set()}
+          onMoveCard={vi.fn()}
+        />,
+      );
+      return document.querySelector("[data-board-card-tile]") as HTMLElement;
+    }
+    const toggle = () =>
+      screen.getByRole("button", { name: /card data of Title k1$/ });
+    /** The arrow's own drawing, to tell up from down by what is drawn. */
+    const drawn = (icon: typeof ArrowUp01Icon) =>
+      renderToStaticMarkup(<HugeiconsIcon icon={icon} />).match(
+        / d="[^"]+"/,
+      )?.[0] as string;
+
+    it("point down while closed, as the data opens below, and up while open", () => {
+      shown();
+      expect(drawn(ArrowDown01Icon)).not.toBe(drawn(ArrowUp01Icon));
+      const arrow = () =>
+        toggle().querySelector("[data-fold-arrow]")?.outerHTML ?? "";
+      expect(arrow()).toContain(drawn(ArrowDown01Icon));
+      fireEvent.click(toggle());
+      expect(arrow()).toContain(drawn(ArrowUp01Icon));
+    });
+
+    it("are closed by default, behind a named down arrow button at the card's foot", () => {
+      const tile = shown();
+      const button = toggle();
+      expect(button.tagName).toBe("BUTTON");
+      expect(button.getAttribute("aria-label")).toBe(
+        "Show card data of Title k1",
+      );
+      expect(button.getAttribute("title")).toBe("Show card data");
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+      expect(button.querySelector("[data-fold-arrow]")).not.toBeNull();
+      // The touch size every board button keeps.
+      expect(button.getAttribute("data-size")).toBe("icon-touch");
+      // Drawn small so the foot row stays low; its pseudo-element keeps the
+      // 44 px target, which the end-to-end board test measures.
+      const classes = button.className.split(" ");
+      expect(classes).toContain("size-7");
+      expect(classes).not.toContain("size-(--touch-target)");
+      expect(classes).toContain("after:-inset-2");
+      expect(tile.lastElementChild?.contains(button)).toBe(true);
+      expect(tile.querySelector("[data-card-data]")).toBeNull();
+      expect(within(tile).queryByText("Waiting on you")).toBeNull();
+    });
+
+    it("open on the button and close on it again, named for what it does", () => {
+      const tile = shown();
+      fireEvent.click(toggle());
+      const button = toggle();
+      expect(button.getAttribute("aria-expanded")).toBe("true");
+      expect(button.getAttribute("aria-label")).toBe(
+        "Hide card data of Title k1",
+      );
+      const data = tile.querySelector("[data-card-data]") as HTMLElement;
+      expect(button.getAttribute("aria-controls")).toBe(data.id);
+      const facts = [...data.querySelectorAll("dt")].map((d) => d.textContent);
+      expect(facts).toEqual(["Column", "By", "Written"]);
+      expect(within(data).getByText("orch")).toBeTruthy();
+      expect(data.querySelector("time")?.getAttribute("dateTime")).toBe(
+        "2026-10-24T13:55:00Z",
+      );
+      fireEvent.click(button);
+      expect(toggle().getAttribute("aria-expanded")).toBe("false");
+      expect(tile.querySelector("[data-card-data]")).toBeNull();
+    });
+
+    it("say the column in words beside its colour, never as a select or a menu", () => {
+      const tile = shown();
+      fireEvent.click(toggle());
+      const column = tile.querySelector(
+        "[data-card-data-column]",
+      ) as HTMLElement;
+      expect(column.textContent).toBe("Waiting on you");
+      expect(
+        (column.querySelector("[data-card-data-colour]") as HTMLElement).style
+          .backgroundColor,
+      ).toContain("purple");
+      expect(tile.querySelector("select")).toBeNull();
+      expect(within(tile).queryByRole("combobox")).toBeNull();
+      expect(within(tile).queryByRole("listbox")).toBeNull();
+      expect(within(tile).queryByRole("menu")).toBeNull();
+      expect(tile.querySelector("[aria-haspopup]")).toBeNull();
+    });
+
+    it("leave the card's face to its title, with its bubble at the tile's corner", () => {
+      const tile = shown();
+      // No state chip shares the title's line.
+      expect(tile.querySelector("[data-state-chip]")).toBeNull();
+      expect(tile.querySelector("[data-card-header]")).toBeNull();
+      const title = screen.getByRole("button", { name: /^Open Title k1/ });
+      expect(title.className).toContain("w-full");
+      // The bubble sits on the tile itself, not inside the title.
+      const bubble = tile.querySelector("[data-unseen]") as HTMLElement;
+      expect(bubble.parentElement).toBe(tile);
+      expect(bubble.className).toContain("-top-1");
+      expect(bubble.className).toContain("-right-1");
+      expect(tile.className).toContain("relative");
+      // The kind keeps its colour on the face; the open question asks there.
+      expect(
+        tile.querySelector('[data-card-kind-colour="grey"]'),
+      ).not.toBeNull();
+      expect(tile.querySelector("[data-open-questions]")).not.toBeNull();
+    });
+
+    it("are closed again on every new draw, never remembered per card", () => {
+      shown();
+      fireEvent.click(toggle());
+      cleanup();
+      shown();
+      expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    });
   });
 
   // jsdom lays nothing out, so this holds the class contract only; the real
