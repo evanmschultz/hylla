@@ -26,7 +26,8 @@ cargo xtask size    # the size report alone: hylla-cli built in release mode wit
 # EVERY cargo build lands in its checkout's own build folder under the declared scratch root, with
 # no prefix. `.cargo/config.toml` includes the checkout's untracked `.hylla/cargo-build.toml`
 # (`[build] target-dir = "<folder>"`), which the worktrunk pre-start hook (`.config/wt.toml`) writes
-# from `hylla-build claim`. A checkout without that file builds in `target/`: check with
+# from `hylla-build claim`, with `jobs` as half the cores outside the gate's checkout (§2.1). A
+# checkout without that file builds in `target/`: check with
 # `cargo metadata --no-deps --format-version 1` (`target_directory`). CARGO_TARGET_DIR and
 # `--target-dir` still win over the file; the recipe below sets its own dirs that way.
 # WHY: a target dir outside the root fills a disk no cleanup is aimed at.
@@ -185,8 +186,35 @@ cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-
   check runs this recipe, so when the lane reaches main with the same tree, the gate on main skips
   what the lane already passed. `GATE_NO_STAMPS=1` runs everything the map selects.
 
-**EACH TOOL PICKS ITS OWN PARALLELISM.** The recipe sets no thread or job count: cargo, nextest,
-vitest and Playwright each run with their own default. A caller sets none either.
+**THE GATE TAKES THE WHOLE MACHINE; A RUN BESIDE IT IS CAPPED BY CONFIG (DL-771).** No caller
+passes a thread or job count, and the recipe sets none.
+- **The gate's checkout is marked by hand:** an untracked, empty file `.hylla/gate-checkout` in
+  `lanes/wt-batch3`. xtask reads it (`xtask/src/gate_checkout.rs`) for every nextest and vitest
+  run it starts or plans. Without it, a run keeps its config's cap, so a builder who runs this
+  recipe in its own worktree stays capped.
+- cargo: the worktrunk pre-start hook (`.config/wt.toml`) writes `[build] jobs` as half the cores
+  into each new worktree's `.hylla/cargo-build.toml`. The gate's fixed checkout (folder `wt-batch3`)
+  and the main checkout carry no cap. The hook matches the folder name: the marker cannot exist
+  before the worktree does.
+- vitest: each project's config takes `HYLLA_VITEST_WORKERS`, default 4. In the marked checkout the
+  gate's own vitest runs (`ci-job frontend-unit`, `gate-flakes vitest-*`) set
+  `HYLLA_VITEST_WORKERS=100%` in their environment. Never `--maxWorkers`: vitest ranks a project's
+  own config above it. A project whose files must not run together sets `fileParallelism: false`.
+- nextest: each config xtask runs (`.config/nextest.toml`, and each Tauri crate's own) caps
+  `default` at 6 tests, half of the 12-core reference machine; nextest takes no share of the cores.
+  Its `gate` profile inherits `default` and runs on every core. In the marked checkout the plan
+  sets `GATE_NEXTEST_PROFILE` to `--profile gate`, and the recipe's nextest runs take it, as do
+  `ci-job test`, `ci-job tauri-suites`, `cargo xtask foundation`, `cargo xtask test` and coverage
+  (by `NEXTEST_PROFILE`). The real-app tier keeps its `gate-flakes` profile, capped: its painting
+  tests run one at a time, so the cap never binds. Its weights hold in every run:
+  - The `timing` test group runs its members one at a time: tests that judge wall-clock time, or
+    come near the 90 s kill under load. `.config/nextest.toml` names each with its reason; the
+    Tauri crate's config has its own group.
+  - A test that starts a language server or a compile takes two slots (`threads-required = 2`);
+    a foundation test takes four.
+  - `xtask/tests/nextest_groups.rs` fails when a name these weights carry leaves the tree, and
+    when a config's `default` is not capped or its `gate` does not take every core.
+- Playwright keeps its own default.
 
 **A LOAD FLAKE IS RE-RUN, NEVER HIDDEN (DL-600 items 2-3, DL-602 items 1-2).**
 
@@ -417,7 +445,10 @@ set -o pipefail
 GATE_DONE=0
 trap '[ "$GATE_DONE" = 1 ] || { echo "GATE_RESULT: FAIL (the recipe ended before its verdict)"; exit 1; }' EXIT
 gate_fail() { printf 'GATE_RESULT: FAIL (%s)\n' "$1"; exit 1; }
-# Parallelism is each tool's own default: the recipe sets no thread or job count.
+# The recipe sets no thread or job count. The checkout's cargo config decides cargo's: no cap in the
+# gate's checkout, half the cores in a lane. Where `.hylla/gate-checkout` exists, the plan's
+# GATE_NEXTEST_PROFILE names nextest's whole-machine `gate` profile and xtask's vitest steps pass
+# every core; anywhere else both keep their config's cap (DL-771).
 export PATH="$HOME/.cargo/bin:$PATH"
 # The declared scratch root (DL-350 item 1), by the rule `xtask/src/scratch.rs` applies: an
 # absolute, existing dir other than `/`, holding a regular file (not a
@@ -505,13 +536,13 @@ runs discovery && step discovery env CARGO_TARGET_DIR="$GATE_TARGET" cargo nexte
 if runs tests; then
   for N in $(seq 1 "$GATE_PARTITIONS"); do
     step "partition $N/$GATE_PARTITIONS" env CARGO_TARGET_DIR="$GATE_TARGET" cargo nextest run \
-      "${GATE_TEST_SCOPE[@]}" --all-features --partition "count:$N/$GATE_PARTITIONS" \
+      "${GATE_TEST_SCOPE[@]}" --all-features "${GATE_NEXTEST_PROFILE[@]}" --partition "count:$N/$GATE_PARTITIONS" \
       --no-fail-fast
   done
 fi
 # xtask's suite holds the gate's own configuration to every package's source; `tests` runs it with
 # the workspace when every tier runs.
-runs gate-tests && step gate-tests env CARGO_TARGET_DIR="$GATE_TARGET" cargo nextest run -p xtask --no-fail-fast
+runs gate-tests && step gate-tests env CARGO_TARGET_DIR="$GATE_TARGET" cargo nextest run "${GATE_NEXTEST_PROFILE[@]}" -p xtask --no-fail-fast
 
 # NEXTEST DOES NOT RUN DOCTESTS, so a `compile_fail` seal proving an API cannot be
 # misused from outside the crate never executes in the partitions above. Doctests
@@ -553,7 +584,7 @@ if runs tauri-clippy; then
   step tauri-rustdoc env CARGO_TARGET_DIR="$GATE_TAURI" RUSTDOCFLAGS="-D warnings --document-private-items -A rustdoc::private_intra_doc_links" cargo doc --locked --manifest-path app/src-tauri/Cargo.toml --no-deps
 fi
 runs tauri-test && step tauri-test env CARGO_TARGET_DIR="$GATE_TAURI" cargo nextest run \
-  --manifest-path app/src-tauri/Cargo.toml --no-fail-fast
+  "${GATE_NEXTEST_PROFILE[@]}" --manifest-path app/src-tauri/Cargo.toml --no-fail-fast
 if runs mobile-clippy; then
   step mobile-fmt env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask fmt-manifest mobile/src-tauri/Cargo.toml
   step mobile-clippy env CARGO_TARGET_DIR="$GATE_MOBILE" cargo clippy --locked \
@@ -561,7 +592,7 @@ if runs mobile-clippy; then
   step mobile-rustdoc env CARGO_TARGET_DIR="$GATE_MOBILE" RUSTDOCFLAGS="-D warnings --document-private-items -A rustdoc::private_intra_doc_links" cargo doc --locked --manifest-path mobile/src-tauri/Cargo.toml --no-deps
 fi
 runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo nextest run --locked \
-  --manifest-path mobile/src-tauri/Cargo.toml --no-fail-fast
+  "${GATE_NEXTEST_PROFILE[@]}" --manifest-path mobile/src-tauri/Cargo.toml --no-fail-fast
 # THE REAL-APP FILES TIER (DL-435 item 4): the front end's boundary fakes (`FakeDisk`,
 # `FakeAttachments`) checked call for call against the real desktop, and a real AppKit mouse
 # drag. `real_app_files` starts the app IN THE BACKGROUND on a throwaway home and data dir and
@@ -648,7 +679,7 @@ if runs real-app; then
     --run-ignored only --no-fail-fast
   step real-app-policy env CARGO_TARGET_DIR="$GATE_TARGET" \
     HYLLA_POLICY_APP_BIN="$GATE_TAURI/debug/hylla-app" cargo nextest run --locked \
-    -p hylla-cli --test policy_mint_board --run-ignored only \
+    "${GATE_NEXTEST_PROFILE[@]}" -p hylla-cli --test policy_mint_board --run-ignored only \
     -E 'test(=the_app_host_serves_the_board_gate_and_channel)' --no-fail-fast
 fi
 # `test:e2e` type-checks only the e2e project; the src project is `frontend-static`'s, above. Its

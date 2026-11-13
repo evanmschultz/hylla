@@ -244,8 +244,9 @@ fn spec(bridge: &str) -> (bool, String) {
             "--project",
             "phone-markup",
             "--allowOnly=false",
+            // No worker count: the project runs its files one at a time by its
+            // own `fileParallelism: false`; a `--maxWorkers` loses to its config.
             "--pool=forks",
-            "--maxWorkers=1",
         ])
         .current_dir(&app)
         .env("HYLLA_PHONE_MARKUP_BRIDGE", bridge)

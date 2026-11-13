@@ -26,7 +26,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
 
-use crate::ci_job;
+use crate::{ci_job, gate_checkout};
 
 /// The ledger of confirmed flakes inside a run dir: suite, id, kept evidence and load,
 /// tab-separated.
@@ -1730,7 +1730,8 @@ fn status_ok(c: &mut Command, label: &str) -> Result<bool> {
 }
 
 /// One vitest run with its JSON report at `out` and the gate's own beside it: the exit and both
-/// reports read together.
+/// reports read together. The gate's checkout takes every core; any other keeps the config's cap
+/// ([`gate_checkout::vitest_workers_env`]).
 fn run_vitest(p: &Place, args: &[String], out: &Path) -> Result<(bool, Result<Report>)> {
     let dir = p.root.join(p.suite.dir());
     let bin = dir.join("node_modules/.bin/vitest");
@@ -1743,6 +1744,9 @@ fn run_vitest(p: &Place, args: &[String], out: &Path) -> Result<(bool, Result<Re
         .args(vitest_report_args(out, &reporter))
         .env(VITEST_REPORT_VAR, &extra)
         .current_dir(&dir);
+    if let Some((key, value)) = gate_checkout::vitest_workers_env(&p.root) {
+        c.env(key, value);
+    }
     let ok = status_ok(&mut c, &format!("{} {}", bin.display(), args.join(" ")))?;
     let report = read_json(out).and_then(|d| {
         let x = read_json(&extra).context("the gate's second vitest report")?;
@@ -3874,6 +3878,7 @@ root=$(cd "$(dirname "$0")/../../.." && pwd)
 tool=$(basename "$0")
 printf '%s\n' "$tool $*" >> "$root/calls.log"
 printf '%s\n' "$tool ${E2E_PROTOCOL_CAPTURE-unset}" >> "$root/capture.log"
+printf '%s\n' "$tool ${HYLLA_VITEST_WORKERS-unset}" >> "$root/workers.log"
 k=$(grep -c "^$tool " "$root/calls.log")
 plan="$root/plan/$tool-$k"
 if ! test -f "$plan"; then
@@ -3950,6 +3955,15 @@ exit "$CODE"
 
         fn calls(&self) -> Vec<String> {
             std::fs::read_to_string(self.root().join("calls.log"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+
+        /// Each call's `tool` and the `HYLLA_VITEST_WORKERS` it saw, `unset` when none.
+        fn workers(&self) -> Vec<String> {
+            std::fs::read_to_string(self.root().join("workers.log"))
                 .unwrap_or_default()
                 .lines()
                 .map(str::to_owned)
@@ -4090,6 +4104,23 @@ exit "$CODE"
         assert_eq!(passed, Vec::<&str>::new(), "these steps passed");
     }
 
+    /// In the gate's marked checkout the first run and each re-run take every core, past the
+    /// config's cap, through the environment: a `--maxWorkers` would lose to each project's own
+    /// config (DL-771).
+    #[test]
+    fn the_gate_checkouts_vitest_runs_take_every_core() {
+        let fake = Fake::new(E2E_ONE);
+        std::fs::create_dir_all(fake.root().join(".hylla")).unwrap();
+        std::fs::write(fake.root().join(gate_checkout::MARKER), "").unwrap();
+        vitest_probe(&fake, "vitest", "timeout-once");
+        fake.step(Suite::VitestApp, &["run"]).unwrap();
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert!(!calls.iter().any(|c| c.contains("maxWorkers")), "{calls:?}");
+        let every_core = format!("vitest {}", gate_checkout::VITEST_EVERY_CORE);
+        assert_eq!(fake.workers(), vec![every_core; 3]);
+    }
+
     /// The timeout-once probe through the whole step: it is re-run alone twice, both pass, and
     /// the ledger, the evidence and the log name it with the load it ran under.
     #[test]
@@ -4100,6 +4131,12 @@ exit "$CODE"
         let calls = fake.calls();
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(calls[0].starts_with("vitest run --reporter=default --reporter=json"));
+        // Outside the gate's marked checkout no run sets a worker count: each sees only what its
+        // caller had, so the config's cap holds (DL-771).
+        assert!(!calls.iter().any(|c| c.contains("maxWorkers")), "{calls:?}");
+        let inherited =
+            std::env::var(gate_checkout::VITEST_WORKERS_ENV).unwrap_or_else(|_| "unset".to_owned());
+        assert_eq!(fake.workers(), vec![format!("vitest {inherited}"); 3]);
         for c in &calls[1..] {
             assert!(
                 c.starts_with(

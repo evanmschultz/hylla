@@ -196,6 +196,15 @@ export default defineConfig(
     },
     test: {
       exclude: SPEC_EXCLUDE,
+      // A run outside the gate takes 4 workers, so it leaves the gate the
+      // rest of the machine (DL-771). HYLLA_VITEST_WORKERS is the one knob: a
+      // count or a share ("100%" in the gate). Each project inherits this, and
+      // vitest ranks a project's own value above `--maxWorkers`, so the flag
+      // never reaches a project. Each Stryker runner takes one worker, as its
+      // own `maxWorkers: 1` would, since Stryker runs several runners at once.
+      maxWorkers:
+        process.env.HYLLA_VITEST_WORKERS ??
+        (process.env.STRYKER_MUTATOR_WORKER ? 1 : 4),
       projects: [
         {
           extends: true,
@@ -245,6 +254,9 @@ export default defineConfig(
                 test: {
                   name: "desktop-link",
                   include: DESKTOP_LINK_SPECS,
+                  // Its specs pair as one phone with one real desktop, which
+                  // holds one session per device: run together, one is refused.
+                  fileParallelism: false,
                   server: { deps: { inline: [/[\\/]@tauri-apps[\\/]/] } },
                 },
               } satisfies TestProjectInlineConfiguration,
@@ -257,6 +269,9 @@ export default defineConfig(
                 test: {
                   name: "phone-markup",
                   include: PHONE_MARKUP_SPECS,
+                  // Its Rust test serves one real bridge and drives it one
+                  // spec at a time, as desktop-link does.
+                  fileParallelism: false,
                 },
               } satisfies TestProjectInlineConfiguration,
             ]

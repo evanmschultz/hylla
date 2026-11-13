@@ -1780,7 +1780,8 @@ pub const REAL_APP_EMBEDDED: &[(&str, &str)] = &[(
 )];
 
 /// The plan as bash assignments for the gate recipe to `eval`, with `decisions` (the local ones,
-/// [`local_decisions`]) deciding each tier. `GATE_TREE` is the clean tree the run starts on, empty
+/// [`local_decisions`]) deciding each tier. `GATE_NEXTEST_PROFILE` is `root`'s nextest profile
+/// ([`crate::gate_checkout::nextest_profile`]). `GATE_TREE` is the clean tree the run starts on, empty
 /// when the checkout has changes, for the stamp a passing run records. `GATE_PLAN_DONE=1` is the
 /// last line, so a truncated plan is told apart from a complete one.
 /// `GATE_REALAPP_EMBEDDED` names checks the shared HTTP origin cannot prove.
@@ -1811,6 +1812,14 @@ pub fn shell(
     let mut ws = p.workspace(pkgs);
     ws.sort_by(|a, b| a.name.cmp(&b.name));
     out.push(sh_array("GATE_TEST_SCOPE", &test_scope(p, &ws)));
+    // The recipe's nextest runs take the whole machine only in the gate's marked checkout; any
+    // other keeps each config's capped `default` (DL-771). Threads change no verdict, so the
+    // stamp's scope leaves this out.
+    let profile: Vec<String> = crate::gate_checkout::nextest_profile(root)
+        .iter()
+        .map(|a| (*a).to_owned())
+        .collect();
+    out.push(sh_array("GATE_NEXTEST_PROFILE", &profile));
     // rustdoc builds every doctest afresh on each run, so a workspace doctest run would compile
     // every crate's doctests for one change; the reached libraries alone stay `-p`.
     let docs: Vec<String> = if p.everything.is_some() {
@@ -2997,8 +3006,133 @@ mod tests {
         );
     }
 
-    /// Each tool picks its own thread and job count: the recipe declares none, and the
-    /// partitions run with no budget variable in the environment.
+    /// The plan names the gate's whole-machine nextest profile only in the gate's marked
+    /// checkout; any other gets none, so its runs keep the capped `default` (DL-771).
+    #[test]
+    fn the_plan_names_the_gate_profile_only_in_the_marked_checkout() {
+        let pkgs = real();
+        let p = of(&pkgs, &["crates/mapeq/src/lib.rs"]);
+        for (gate, want) in [
+            (true, "GATE_NEXTEST_PROFILE=('--profile' 'gate')"),
+            (false, "GATE_NEXTEST_PROFILE=()"),
+        ] {
+            let checkout = crate::gate_checkout::tests::checkout(gate);
+            let sh = shell(
+                checkout.path(),
+                &pkgs,
+                &p,
+                &p.decisions,
+                &Err("a test".to_owned()),
+            );
+            let lines: Vec<&String> = sh
+                .iter()
+                .filter(|l| l.starts_with("GATE_NEXTEST_PROFILE="))
+                .collect();
+            assert_eq!(lines, [want], "gate {gate}");
+        }
+        // Threads change no verdict: a lane's stamp serves the gate's checkout and back.
+        let scope = stamp_scope(&pkgs, &p, "base");
+        assert!(
+            !scope.to_string().contains("GATE_NEXTEST_PROFILE"),
+            "{scope}"
+        );
+    }
+
+    /// Every recipe step that runs nextest tests takes the plan's profile, so the gate's checkout
+    /// runs them on the whole machine. A `--no-run` build needs none, and the real-app tier's
+    /// command takes `gate-flakes`'s own `--profile` from xtask, so a second would clash. A new
+    /// step that forgets the profile fails here.
+    #[test]
+    fn every_recipe_nextest_run_takes_the_plans_profile() {
+        let recipe = recipe().replace("\\\n", " ");
+        let profile = "\"${GATE_NEXTEST_PROFILE[@]}\"";
+        let mut runs = 0;
+        for line in recipe.lines().filter(|l| !l.trim_start().starts_with('#')) {
+            if !line.contains("nextest run") {
+                continue;
+            }
+            if line.contains("--no-run") {
+                assert!(!line.contains(profile), "a build takes no profile: {line}");
+            } else if line.contains("gate-flakes real-app") {
+                assert!(
+                    !line.contains(profile),
+                    "the real-app tier runs `gate-flakes`'s profile alone: {line}"
+                );
+            } else {
+                runs += 1;
+                let run = line.find("nextest run").unwrap();
+                assert!(
+                    line[run..].contains(profile),
+                    "a recipe nextest run without the plan's profile: {line}"
+                );
+            }
+        }
+        // The partitions, gate-tests, tauri-test, mobile-test and real-app-policy.
+        assert_eq!(runs, 5, "{recipe}");
+    }
+
+    /// The recipe's partitions, run under bash with the plan of a marked and an unmarked
+    /// checkout: nextest gets `--profile gate` in the first and no profile in the second.
+    #[test]
+    fn the_partitions_run_the_profile_the_plan_names() {
+        let pkgs = real();
+        let p = of(&pkgs, &["crates/mapeq/src/lib.rs"]);
+        let recipe = recipe();
+        let partitions = recipe
+            .split_once("if runs tests; then\n")
+            .unwrap()
+            .1
+            .split_once("\nfi\n")
+            .unwrap()
+            .0;
+        let tools = tempfile::tempdir().unwrap();
+        let cargo = tools.path().join("cargo");
+        std::fs::write(&cargo, "#!/bin/sh\nprintf '<%s>\\n' \"$@\"\n").unwrap();
+        let mut permissions = std::fs::metadata(&cargo).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+        std::fs::set_permissions(&cargo, permissions).unwrap();
+        let path = format!(
+            "{}:{}",
+            tools.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        for gate in [true, false] {
+            let checkout = crate::gate_checkout::tests::checkout(gate);
+            let plan = shell(
+                checkout.path(),
+                &pkgs,
+                &p,
+                &p.decisions,
+                &Err("a test".to_owned()),
+            )
+            .join("\n");
+            let script =
+                format!("{plan}\nstep() {{ shift; \"$@\"; }}\nGATE_TARGET=/unused\n{partitions}\n");
+            let output = Command::new("bash")
+                .args(["-c", &script])
+                .env("PATH", &path)
+                .env_remove("BASH_ENV")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(output.status.success(), "{stdout}{stderr}");
+            assert!(stdout.contains("<nextest>\n<run>"), "{stdout}");
+            assert_eq!(
+                stdout.contains("<--profile>\n<gate>\n"),
+                gate,
+                "gate {gate}: {stdout}"
+            );
+            assert_eq!(
+                stdout.contains("<--profile>"),
+                gate,
+                "gate {gate}: {stdout}"
+            );
+        }
+    }
+
+    /// The recipe declares no thread or job count, and the partitions run with no budget variable
+    /// in the environment: the checkout's config sets any cap (DL-771).
     #[test]
     fn the_recipe_leaves_parallelism_to_each_tool() {
         let recipe = recipe();
@@ -3300,6 +3434,7 @@ GATE_XTASK=unused
 GATE_ROOT=unused
 GATE_NAME=unused
 GATE_FLAKES=/nonexistent-gate-flakes
+GATE_NEXTEST_PROFILE=()
 GATE_FAILURES=''
 {assignment}
 {block}
@@ -3356,7 +3491,7 @@ GATE_FAILURES=''
             .next()
             .unwrap();
         let script = format!(
-            "set -eu\nstep() {{ printf '%s\\n' \"$1\"; }}\nGATE_TARGET=/owned/workspace\nGATE_TAURI=/owned/tauri\nGATE_XTASK=/owned/xtask\nGATE_FLAKES=/owned/flakes\nGATE_ROOT=/owned\nGATE_NAME=hylla-gate\nGATE_REALAPP_FILTER=fixture\nGATE_FAILURES=''\nif true; then\n{tier}\nfi\n"
+            "set -eu\nstep() {{ printf '%s\\n' \"$1\"; }}\nGATE_TARGET=/owned/workspace\nGATE_TAURI=/owned/tauri\nGATE_XTASK=/owned/xtask\nGATE_FLAKES=/owned/flakes\nGATE_ROOT=/owned\nGATE_NAME=hylla-gate\nGATE_REALAPP_FILTER=fixture\nGATE_NEXTEST_PROFILE=()\nGATE_FAILURES=''\nif true; then\n{tier}\nfi\n"
         );
         let output = Command::new("bash")
             .args(["-c", &script])

@@ -1,0 +1,15 @@
+# nextest config for this workspace (mobile/ is excluded from the root one, so
+# the root's .config/nextest.toml never reaches it).
+
+# A run outside the gate leaves the gate the rest of the machine (DL-771):
+# `default` runs 6 tests at once, half of this project's 12-core reference
+# machine, as the root config does; nextest takes no share of the cores. The
+# gate's checkout runs `--profile gate`, which inherits `default` and differs
+# only in its thread count; xtask passes it only where `.hylla/gate-checkout`
+# exists (`xtask/src/gate_checkout.rs`). nextest refuses a profile its config
+# does not declare, so this file is what lets the gate's mobile-test run.
+[profile.default]
+test-threads = 6
+
+[profile.gate]
+test-threads = "num-cpus"
