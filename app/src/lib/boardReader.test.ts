@@ -5,6 +5,7 @@ import type {
   KanbanBoardChanges,
   KanbanBoardSinceRequest,
   KanbanFreeCard,
+  KanbanQuestion,
 } from "@/lib/hylla";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import { clearMocks } from "@tauri-apps/api/mocks";
@@ -13,9 +14,12 @@ import {
   type BoardCopyStore,
   BoardReader,
   type BoardReadState,
+  KEPT_THREADS_MAX,
+  keepBoardCopiesIn,
+  sharedBoardReader,
 } from "./boardReader";
 import { applyChanges, type BoardCopy, boardDigest } from "./boardSync";
-import { setLinkStatus } from "./remote/linkStatus";
+import { endPairing, setLinkStatus } from "./remote/linkStatus";
 
 const POLL = 1000;
 const ID = (key: string) => `hylla.work@main/card/${key}`;
@@ -55,6 +59,8 @@ function backend() {
     cards: new Map<string, KanbanFreeCard>([[ID("k"), light("k", "First", 1)]]),
     /** Card id → the write that deleted it. */
     gone: new Map<string, number>(),
+    /** Card id → the write that put it in the Archived lane. */
+    shelved: new Map<string, number>(),
     mark: "1",
     poll: POLL,
   };
@@ -80,7 +86,9 @@ function backend() {
       removed: whole
         ? []
         : [...world.gone].filter(([, at]) => at > since).map(([id]) => id),
-      archived: [],
+      archived: whole
+        ? []
+        : [...world.shelved].filter(([, at]) => at > since).map(([id]) => id),
       archived_count: 0,
       columns: whole ? [{ name: "todo", position: 0 }] : null,
       orders: {},
@@ -109,24 +117,62 @@ function backend() {
       archived_page_bytes: 262144,
       comment_timeout_ms: 60_000,
     })),
-    hylla_kanban_card: once("hylla_kanban_card", (args) => {
-      const card = world.cards.get(String(args.cardId));
-      return {
-        card: null,
-        free_card:
-          card === undefined
-            ? null
-            : {
-                ...card,
-                thread_held: true,
-                comments: card.comments.map((c) => ({
-                  ...c,
-                  body: `the words of ${card.title}`,
-                })),
-              },
-      };
-    }),
+    hylla_kanban_card: once("hylla_kanban_card", (args) =>
+      wholeRead(String(args.cardId)),
+    ),
   });
+  /** The desktop's whole read of card `id`, threads and all. */
+  function wholeRead(id: string) {
+    const card = world.cards.get(id);
+    return {
+      card: null,
+      free_card:
+        card === undefined
+          ? null
+          : {
+              ...card,
+              thread_held: true,
+              comments: card.comments.map((c) => ({
+                ...c,
+                body: `the words of ${card.title}`,
+              })),
+            },
+    };
+  }
+  /**
+   * A whole read the test lands by hand, answered as the desktop stands when
+   * it lands.
+   */
+  const slowRead = (): (() => void) => {
+    let land = () => {};
+    nextAnswer(
+      "hylla_kanban_card",
+      (args) =>
+        new Promise((resolve) => {
+          land = () => resolve(wholeRead(String(args.cardId)));
+        }),
+    );
+    return () => land();
+  };
+  /** One write to card `key`: `patch` laid over it at the next write number. */
+  const change = (key: string, patch: Partial<KanbanFreeCard>) => {
+    const was = world.cards.get(ID(key));
+    if (was === undefined) throw new Error(`no card ${key}`);
+    world.at += 1;
+    world.cards.set(ID(key), {
+      ...was,
+      updated_seq: world.at,
+      touched_seq: world.at,
+      ...patch,
+    });
+    world.mark = String(world.at);
+  };
+  const archive = (key: string) => {
+    world.at += 1;
+    world.cards.delete(ID(key));
+    world.shelved.set(ID(key), world.at);
+    world.mark = String(world.at);
+  };
   const write = (key: string, title: string) => {
     world.at += 1;
     world.cards.set(ID(key), light(key, title, world.at));
@@ -153,6 +199,10 @@ function backend() {
     world,
     write,
     remove,
+    change,
+    archive,
+    slowRead,
+    wholeRead,
     marks: () => d.calls("hylla_kanban_board_mark").length,
     asks: () =>
       d
@@ -481,7 +531,7 @@ describe("BoardReader", () => {
     w.stop();
   });
 
-  it("a completed hold must read again after close and reopen", async () => {
+  it("a completed hold must read again after its card changed while closed", async () => {
     const b = backend();
     const reader = new BoardReader(b.client);
     const w = watching(reader, POLL);
@@ -492,6 +542,8 @@ describe("BoardReader", () => {
     expect(before).toBeGreaterThan(0);
     first();
     expect(w.last().threadReads.has(ID("k"))).toBe(false);
+    b.change("k", { title: "Changed while closed" });
+    await vi.advanceTimersByTimeAsync(POLL);
     let land = () => {};
     b.nextAnswer(
       "hylla_kanban_card",
@@ -1196,6 +1248,526 @@ describe("BoardReader", () => {
     b.world.mark = "other";
     await vi.advanceTimersByTimeAsync(POLL);
     expect(titles(w.last())).toEqual(["Elsewhere"]);
+    w.stop();
+  });
+});
+
+describe("BoardReader keeps closed threads", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    clearMocks();
+  });
+
+  const QUESTION: KanbanQuestion = {
+    id: `${ID("k")}/q`,
+    author: "orchestrator",
+    title: "Ship it?",
+    body: "",
+    caused_by: null,
+    answers: [],
+  };
+
+  /** A reader that read card k whole once, and closed it again. */
+  async function closedOnce(setUp?: (b: ReturnType<typeof backend>) => void) {
+    const b = backend();
+    setUp?.(b);
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const first = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    first();
+    const shown = () =>
+      w.last().board?.free_cards.find((c) => c.id === ID("k"));
+    expect(shown()?.thread_held).toBe(false);
+    return { b, reader, w, shown };
+  }
+
+  /** The board answers with every card, for a change made with no write. */
+  const sendsAll = (b: ReturnType<typeof backend>) =>
+    b.nextAnswer("hylla_kanban_board_since", (args) => ({
+      ...b.answer(args.request as KanbanBoardSinceRequest),
+      free_cards: [...b.world.cards.values()],
+    }));
+
+  it("a card opened again with nothing changed shows its thread at once, with no second read", async () => {
+    const { b, reader, w, shown } = await closedOnce();
+    await vi.advanceTimersByTimeAsync(POLL);
+    const after = w.last().threadReadSequence;
+
+    const again = reader.hold(ID("k"));
+
+    expect(shown()).toMatchObject({
+      thread_held: true,
+      comments: [{ body: "the words of First" }],
+    });
+    expect(shown()?.thread_stale).not.toBe(true);
+    expect(w.last().threadReads.get(ID("k"))).toBeGreaterThan(after);
+    await vi.advanceTimersByTimeAsync(POLL * 3);
+    expect(b.cardReads()).toBe(1);
+    again();
+    w.stop();
+  });
+
+  const cur = (b: ReturnType<typeof backend>) => {
+    const c = b.world.cards.get(ID("k"));
+    if (c === undefined) throw new Error("no card k");
+    return c;
+  };
+  it.each<[string, (b: ReturnType<typeof backend>) => Partial<KanbanFreeCard>]>(
+    [
+      [
+        "a new comment",
+        (b) => ({
+          comments: [
+            ...cur(b).comments,
+            { id: `${ID("k")}/c2`, author: "developer", body: "" },
+          ],
+        }),
+      ],
+      [
+        "an answer",
+        () => ({
+          questions: [
+            {
+              ...QUESTION,
+              answers: [{ id: `${ID("k")}/a`, author: "developer", body: "" }],
+            },
+          ],
+        }),
+      ],
+      [
+        "an edit",
+        () => ({ title: "Edited", body: "New words", version: "v9" }),
+      ],
+      ["a move", () => ({ column: "done", version: "v9" })],
+      // A receipt changes nothing in the words, yet bumps the card's touched
+      // number: a spare read, never a missed change.
+      [
+        "a receipt",
+        (b) => ({
+          comments: cur(b).comments.map((c) => ({
+            ...c,
+            receipts: [
+              {
+                to: "orch",
+                stage: "received" as const,
+                at: "2026-11-12T08:00:00Z",
+              },
+            ],
+          })),
+        }),
+      ],
+    ],
+  )("a card changed while closed by %s is read again on open, its kept thread shown as updating until then", async (_, patch) => {
+    const { b, reader, w, shown } = await closedOnce((b) =>
+      b.world.cards.set(ID("k"), { ...cur(b), questions: [QUESTION] }),
+    );
+    b.change("k", patch(b));
+    await vi.advanceTimersByTimeAsync(POLL);
+    const land = b.slowRead();
+
+    const again = reader.hold(ID("k"));
+
+    expect(shown()).toMatchObject({
+      thread_held: true,
+      thread_stale: true,
+      comments: [{ body: "the words of First" }],
+    });
+    expect(w.last().threadReads.has(ID("k"))).toBe(false);
+    expect(b.cardReads()).toBe(2);
+    land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown()).toEqual({
+      ...b.wholeRead(ID("k")).free_card,
+      position: null,
+    });
+    expect(w.last().threadReads.get(ID("k"))).toBeGreaterThan(0);
+    again();
+    w.stop();
+  });
+
+  it("a card that reads differently at the same touched number is read again on open", async () => {
+    const { b, reader, w, shown } = await closedOnce();
+    b.world.cards.set(ID("k"), {
+      ...cur(b),
+      column: "done",
+      body: "Approved.",
+    });
+    b.world.mark = `${b.world.at}:decided`;
+    sendsAll(b);
+    await vi.advanceTimersByTimeAsync(POLL);
+
+    const again = reader.hold(ID("k"));
+
+    expect(shown()?.thread_stale).toBe(true);
+    expect(b.cardReads()).toBe(2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown()).toEqual({
+      ...b.wholeRead(ID("k")).free_card,
+      position: null,
+    });
+    again();
+    w.stop();
+  });
+
+  // The board lists fewer entries than the kept thread only while the card
+  // is being deleted: the kept thread would show what is gone.
+  it("a kept thread with an entry the board no longer lists is not shown", async () => {
+    const { b, reader, w, shown } = await closedOnce();
+    b.change("k", { comments: [] });
+    await vi.advanceTimersByTimeAsync(POLL);
+
+    const again = reader.hold(ID("k"));
+
+    expect(shown()?.thread_held).toBe(false);
+    expect(b.cardReads()).toBe(2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown()).toMatchObject({ thread_held: true, comments: [] });
+    again();
+    w.stop();
+  });
+
+  it("a change the board has not polled yet is read on the next poll while open", async () => {
+    const { b, reader, w, shown } = await closedOnce();
+    b.change("k", { title: "Not polled yet" });
+    const again = reader.hold(ID("k"));
+    expect(b.cardReads()).toBe(1);
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(b.cardReads()).toBe(2);
+    expect(shown()?.comments[0].body).toBe("the words of Not polled yet");
+    again();
+    w.stop();
+  });
+
+  it("a thread closed while its re-read is on its way is never kept as final", async () => {
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const first = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    const shown = () =>
+      w.last().board?.free_cards.find((c) => c.id === ID("k"));
+    // A decision at the same seq: read again, while the card shows the
+    // thread read before.
+    const land = b.slowRead();
+    b.world.cards.set(ID("k"), { ...cur(b), column: "done" });
+    b.world.mark = `${b.world.at}:decided`;
+    sendsAll(b);
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(b.cardReads()).toBe(2);
+    first();
+    land();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const again = reader.hold(ID("k"));
+
+    expect(shown()?.thread_stale).toBe(true);
+    expect(b.cardReads()).toBe(3);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown()?.column).toBe("done");
+    expect(shown()?.thread_stale).not.toBe(true);
+    again();
+    w.stop();
+  });
+
+  it.each([
+    "deleted",
+    "archived",
+  ] as const)("a %s card's kept thread is dropped", async (how) => {
+    const { b, reader, w, shown } = await closedOnce();
+    const card = cur(b);
+    if (how === "deleted") b.remove("k");
+    else b.archive("k");
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(shown()).toBeUndefined();
+    // Back on the board just as it was: only a fresh read shows its thread.
+    b.world.cards.set(ID("k"), card);
+    b.world.gone.clear();
+    b.world.shelved.clear();
+    b.world.at += 1;
+    b.world.mark = String(b.world.at);
+    sendsAll(b);
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(shown()?.thread_held).toBe(false);
+
+    const again = reader.hold(ID("k"));
+
+    expect(shown()?.thread_held).toBe(false);
+    expect(b.cardReads()).toBe(2);
+    again();
+    w.stop();
+  });
+
+  it("a failed re-read keeps the kept thread shown as updating, and reads again on the next poll", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { b, reader, w, shown } = await closedOnce();
+    b.change("k", { title: "Changed while closed" });
+    await vi.advanceTimersByTimeAsync(POLL);
+    b.failOnce("hylla_kanban_card", "transport unavailable");
+
+    const again = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(shown()).toMatchObject({
+      title: "Changed while closed",
+      thread_held: true,
+      thread_stale: true,
+      comments: [{ body: "the words of First" }],
+    });
+    expect(w.last().threadReads.has(ID("k"))).toBe(false);
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(b.cardReads()).toBe(3);
+    expect(shown()?.comments[0].body).toBe("the words of Changed while closed");
+    expect(shown()?.thread_stale).not.toBe(true);
+    again();
+    w.stop();
+  });
+
+  it("a board shown stale, with the link lost, never shows a kept thread as final", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    setLinkStatus("live");
+    const { b, reader, w, shown } = await closedOnce();
+    setLinkStatus("lost");
+    expect(w.last().stale).toBe(true);
+    b.failOnce("hylla_kanban_card", new RemoteNotConnected("x"));
+
+    const again = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(shown()).toMatchObject({ thread_held: true, thread_stale: true });
+    expect(w.last().threadReads.has(ID("k"))).toBe(false);
+    setLinkStatus("live");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown()?.thread_stale).not.toBe(true);
+    expect(w.last().threadReads.get(ID("k"))).toBeGreaterThan(0);
+    setLinkStatus("connecting");
+    again();
+    w.stop();
+  });
+
+  it("a board from another store clears what is kept", async () => {
+    const { b, reader, w, shown } = await closedOnce();
+    b.world.store = "store-2";
+    b.world.mark = "other";
+    await vi.advanceTimersByTimeAsync(POLL);
+
+    const again = reader.hold(ID("k"));
+
+    expect(shown()?.thread_held).toBe(false);
+    expect(b.cardReads()).toBe(2);
+    again();
+    w.stop();
+  });
+
+  it("forgetting what is kept, as a sign-out does, reads the thread again on open", async () => {
+    const { b, reader, w, shown } = await closedOnce();
+    reader.forgetKept();
+
+    const again = reader.hold(ID("k"));
+
+    expect(shown()?.thread_held).toBe(false);
+    expect(b.cardReads()).toBe(2);
+    again();
+    w.stop();
+  });
+
+  it("pointing the app's reader at another store forgets what the old one kept", () => {
+    const old = sharedBoardReader();
+    const forget = vi.spyOn(old, "forgetKept");
+    keepBoardCopiesIn({ load: async () => null, save: async () => {} });
+    expect(forget).toHaveBeenCalledTimes(1);
+    keepBoardCopiesIn(null);
+  });
+
+  /** No app reader left from an earlier test, and no store set. */
+  function freshAppReader() {
+    keepBoardCopiesIn({ load: async () => null, save: async () => {} });
+    keepBoardCopiesIn(null);
+  }
+
+  /** A store in memory, counting its saves. */
+  function memoryStore() {
+    let saved: { copy: BoardCopy; savedAt: string } | null = null;
+    const store = {
+      saves: 0,
+      load: async () => saved,
+      save: async (copy: BoardCopy, savedAt: string) => {
+        store.saves += 1;
+        saved = { copy, savedAt };
+      },
+    };
+    return store;
+  }
+
+  /**
+   * The app's reader with card k closed (its thread kept) and card j held
+   * open (its thread laid in), as a phone signed in to a computer has.
+   */
+  async function signedIn() {
+    const b = backend();
+    b.world.cards.set(ID("j"), light("j", "Second", 1));
+    const reader = sharedBoardReader();
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const first = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    first();
+    const held = reader.hold(ID("j"));
+    await vi.advanceTimersByTimeAsync(0);
+    const card = (s: BoardReadState, key: string) =>
+      s.board?.free_cards.find((c) => c.id === ID(key));
+    expect(card(reader.current, "j")?.thread_held).toBe(true);
+    expect(b.cardReads()).toBe(2);
+    return { b, reader, w, held, card };
+  }
+
+  describe.each<[string, () => ReturnType<typeof memoryStore> | null]>([
+    ["with no store set", () => null],
+    ["with a store set", memoryStore],
+  ])("a pairing's end, %s", (_, storeOf) => {
+    beforeEach(freshAppReader);
+    afterEach(() => {
+      keepBoardCopiesIn(null);
+    });
+
+    it("leaves the old reader holding no board, no held thread and no kept thread", async () => {
+      const store = storeOf();
+      keepBoardCopiesIn(store);
+      const { b, reader, w, held, card } = await signedIn();
+      const savesBefore = store?.saves ?? 0;
+
+      endPairing();
+
+      expect(reader.current.board).toBeNull();
+      expect(w.last().board).toBeNull();
+      // Nothing the old reader does after shows its board again or reads it.
+      held();
+      const again = reader.hold(ID("k"));
+      await vi.advanceTimersByTimeAsync(POLL * 3);
+      expect(w.last().board).toBeNull();
+      expect(reader.current.board).toBeNull();
+      expect(card(reader.current, "k")).toBeUndefined();
+      expect(b.cardReads()).toBe(2);
+      again();
+      w.stop();
+      // Nor is the signed-out computer's board saved again on this phone.
+      expect(store?.saves ?? 0).toBe(savesBefore);
+    });
+
+    it("lets a new pairing start as a first start, reading the thread again", async () => {
+      const store = storeOf();
+      keepBoardCopiesIn(store);
+      const { b, reader, w, held } = await signedIn();
+      held();
+      w.stop();
+
+      endPairing();
+      // The same computer paired again: the same card at the same change.
+      const fresh = sharedBoardReader();
+      expect(fresh).not.toBe(reader);
+      const w2 = watching(fresh, POLL);
+      expect(w2.last().board).toBeNull();
+      await vi.advanceTimersByTimeAsync(0);
+      const shown = () =>
+        w2.last().board?.free_cards.find((c) => c.id === ID("k"));
+      expect(shown()?.thread_held).toBe(false);
+
+      const again = fresh.hold(ID("k"));
+
+      expect(shown()?.thread_held).toBe(false);
+      expect(b.cardReads()).toBe(3);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown()).toMatchObject({
+        thread_held: true,
+        comments: [{ body: "the words of First" }],
+      });
+      again();
+      w2.stop();
+    });
+
+    it("drops a read on its way, so it never lands in the old reader", async () => {
+      keepBoardCopiesIn(storeOf());
+      const { b, reader, w, held } = await signedIn();
+      b.write("m", "Third");
+      await vi.advanceTimersByTimeAsync(POLL);
+      const land = b.slowRead();
+      const open = reader.hold(ID("m"));
+      expect(b.cardReads()).toBe(3);
+      b.change("j", { title: "Changed" });
+      let answer = (_: unknown) => {};
+      b.nextAnswer(
+        "hylla_kanban_board_since",
+        (args) =>
+          new Promise((resolve) => {
+            answer = () =>
+              resolve(b.answer(args.request as KanbanBoardSinceRequest));
+          }),
+      );
+      await vi.advanceTimersByTimeAsync(POLL);
+
+      endPairing();
+      land();
+      answer(null);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(reader.current.board).toBeNull();
+      expect(w.last().board).toBeNull();
+      open();
+      held();
+      w.stop();
+    });
+  });
+
+  it("a pairing's end with nothing held is harmless", async () => {
+    freshAppReader();
+    endPairing();
+    const untouched = sharedBoardReader();
+    endPairing();
+    expect(untouched.current.board).toBeNull();
+
+    const b = backend();
+    const reader = sharedBoardReader();
+    expect(reader).not.toBe(untouched);
+    const read = reader.read();
+    await vi.advanceTimersByTimeAsync(0);
+    const board = await read;
+    expect(board.free_cards.map((c) => c.title)).toEqual(["First"]);
+    expect(b.cardReads()).toBe(0);
+  });
+
+  it(`keeps at most ${KEPT_THREADS_MAX} closed threads, dropping the least recently opened`, async () => {
+    const b = backend();
+    const keys = Array.from({ length: KEPT_THREADS_MAX }, (_, i) => `k${i}`);
+    for (const key of keys)
+      b.world.cards.set(ID(key), light(key, `Card ${key}`, 1));
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const openAndClose = async (key: string) => {
+      const letGo = reader.hold(ID(key));
+      await vi.advanceTimersByTimeAsync(0);
+      letGo();
+    };
+    // k, then all but the last of the others: a full keep.
+    for (const key of ["k", ...keys.slice(0, -1)]) await openAndClose(key);
+    expect(b.cardReads()).toBe(KEPT_THREADS_MAX);
+    // Opening k again makes k0 the least recently opened.
+    await openAndClose("k");
+    expect(b.cardReads()).toBe(KEPT_THREADS_MAX);
+    await openAndClose(keys[KEPT_THREADS_MAX - 1]);
+    expect(b.cardReads()).toBe(KEPT_THREADS_MAX + 1);
+
+    await openAndClose("k");
+    await openAndClose(keys[1]);
+    expect(b.cardReads()).toBe(KEPT_THREADS_MAX + 1);
+    await openAndClose(keys[0]);
+    expect(b.cardReads()).toBe(KEPT_THREADS_MAX + 2);
     w.stop();
   });
 });

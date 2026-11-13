@@ -12,6 +12,7 @@
  */
 
 import type { KanbanBoard, KanbanCard, KanbanFreeCard } from "@/lib/hylla";
+import { onPairingEnd } from "@/lib/remote/linkStatus";
 import { DEVELOPER_AUTHOR } from "@/modules/notices/text";
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
@@ -27,6 +28,7 @@ const KEY = "hylla:board-seen";
 const COMMENTS_COUNTED_KEY = "hylla:board-seen-comments-counted";
 const NOT_KEPT_ID = "board-seen-not-kept";
 const NOT_READ_ID = "board-seen-not-read";
+const NOT_FORGOTTEN_ID = "board-seen-not-forgotten";
 
 const NONE: ReadonlySet<string> = new Set();
 
@@ -169,6 +171,31 @@ function counted(): boolean {
     return false;
   }
 }
+
+/**
+ * The ids seen were the paired computer's board's, so they go with that
+ * pairing: the next one reads its board as on a first start. Only the phone
+ * ends a pairing.
+ */
+function forgetAllSeen(): void {
+  last = null;
+  held = null;
+  countedHere = false;
+  try {
+    const store = storage();
+    store?.removeItem(KEY);
+    store?.removeItem(COMMENTS_COUNTED_KEY);
+  } catch (e) {
+    // Hidden for this session; the old ids stay on the device.
+    held = NONE;
+    toast.error("Hylla could not forget which cards you opened", {
+      id: NOT_FORGOTTEN_ID,
+      description: `They stay on this device. ${why(e)}`,
+    });
+  }
+  for (const l of listeners) l();
+}
+onPairingEnd(forgetAllSeen);
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);

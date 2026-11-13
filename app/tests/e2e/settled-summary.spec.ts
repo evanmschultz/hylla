@@ -306,6 +306,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "mount/terminalKeys.tsx": "not-readiness",
   "mount/terminalOwner.tsx": "not-readiness",
   "mount/terminalSelect.tsx": "not-readiness",
+  "mount/terminalTouchSelect.tsx": "not-readiness",
   "palette-focus.spec.ts": "not-readiness",
   "palette.ts": "not-readiness",
   "panel-sizes.spec.ts": "not-readiness",
@@ -325,6 +326,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "phone-markup-pdf.spec.ts": "not-readiness",
   "owned-long-card.ts": "not-readiness",
   "owned-long-card.spec.ts": "not-readiness",
+  // Its `ready` is `document.fonts.ready`, never the graph renderer.
+  "own-phone-terminal-select.spec.ts": "not-readiness",
   "phone-nav.spec.ts": "not-readiness",
   "phone-select-copy.spec.ts": "not-readiness",
   "phone-status-strip.spec.ts": "not-readiness",
