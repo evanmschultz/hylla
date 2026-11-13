@@ -403,13 +403,25 @@ fn write_in_bulk(path: &Utf8Path, shape: &BoardShape, t: &Templates) -> Vec<Node
         // A card write closes its column's open version and opens the next.
         let column_key = format!("column-{column}");
         let column_id = id(WorkNodeKind::Column, &column_key);
+        // The scope columns lead the primary key, so naming them makes this one
+        // probe; without them each close scans every row written so far.
         if let Some(opened) = column_opened.insert(column, s) {
-            tx.prepare_cached(
-                "UPDATE nodes SET version_end = ?1 WHERE node_id = ?2 AND version_start = ?3",
-            )
-            .expect("close statement")
-            .execute(rusqlite::params![s, column_id.as_str(), opened])
-            .expect("close the column version");
+            let closed = tx
+                .prepare_cached(
+                    "UPDATE nodes SET version_end = ?1 WHERE scope_kind = ?2 AND artifact_id = ?3 \
+                     AND branch = ?4 AND node_id = ?5 AND version_start = ?6",
+                )
+                .expect("close statement")
+                .execute(rusqlite::params![
+                    s,
+                    t.column.get("scope_kind"),
+                    t.column.get("artifact_id"),
+                    t.column.get("branch"),
+                    column_id.as_str(),
+                    opened
+                ])
+                .expect("close the column version");
+            assert_eq!(closed, 1, "one open column version to close");
         }
         let mut column_row = t
             .column
