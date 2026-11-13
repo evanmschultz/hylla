@@ -465,8 +465,11 @@ test.describe("sub-cards (live devserver)", () => {
           const count = Number(
             await page.getByTestId(`kanban-count-${column}`).textContent(),
           );
+          // A run's step cards are tiles too, and the count names them.
           const tiles = await page
-            .locator(`[data-column="${column}"] [data-board-card-id]`)
+            .locator(
+              `[data-column="${column}"] :is([data-board-card-id], [data-step-key])`,
+            )
             .count();
           return count - tiles;
         })
