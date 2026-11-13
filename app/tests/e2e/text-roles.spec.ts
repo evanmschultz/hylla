@@ -141,6 +141,8 @@ async function read(page: Page, ids: { quiet: string; asking: string }) {
     const seen: Record<string, string> = {};
     const drawn: { el: Element; words: string; weight: number }[] = [];
     for (const el of board.querySelectorAll("*")) {
+      // The system draws a native menu's options, at its own weight.
+      if (el.closest("select") !== null) continue;
       const words = [...el.childNodes]
         .filter((n) => n.nodeType === Node.TEXT_NODE)
         .map((n) => n.textContent?.trim() ?? "")

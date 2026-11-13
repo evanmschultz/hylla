@@ -81,6 +81,7 @@ import { BoardFinder } from "./BoardFinder";
 import {
   columnLabel,
   isBoardCard,
+  onBoardFace,
   type RunStatus,
   type RunSummary,
 } from "./board";
@@ -191,6 +192,35 @@ function farHeading(root: HTMLElement, cardId: string): HTMLElement | null {
   )) {
     if (section.dataset.farCards?.split(" ").includes(cardId))
       return section.querySelector<HTMLElement>("[data-column-heading]");
+  }
+  return null;
+}
+
+/**
+ * The tile, or the far column heading, of the nearest card above sub-card
+ * `cardId` on the board: a sub-card has no tile of its own. `undefined` when
+ * the card is not a sub-card; `null` when no card above it is on the board.
+ * A stored loop of parents ends the walk.
+ */
+function ancestorOnBoard(
+  root: HTMLElement,
+  board: KanbanBoard | null,
+  cardId: string,
+): HTMLElement | null | undefined {
+  if (board === null) return undefined;
+  const parentOf = new Map(
+    [...board.free_cards, ...(board.archived_cards ?? [])].map((c) => [
+      c.id,
+      c.parent,
+    ]),
+  );
+  let at = parentOf.get(cardId);
+  if (at === undefined) return undefined;
+  const walked = new Set([cardId]);
+  for (; at !== undefined && !walked.has(at); at = parentOf.get(at)) {
+    walked.add(at);
+    const el = cardOnBoard(root, at) ?? farHeading(root, at);
+    if (el !== null) return el;
   }
   return null;
 }
@@ -446,6 +476,9 @@ export default function KanbanPage({
   >(null);
   // The card on screen as of the last paint; null while the board is.
   const lastShown = useRef<string | null>(null);
+  // Read by the way back, which walks a sub-card's parents.
+  const boardNow = useRef(board);
+  boardNow.current = board;
   // The cards open before this one, newest last: back goes to the one before
   // (history back), and from the first, to the board. Emptied whenever the
   // board itself is shown.
@@ -510,11 +543,20 @@ export default function KanbanPage({
       return;
     }
     // Opened by a link, or from a list it has since left: the card itself,
-    // or its column's heading where the card is too far down to draw.
-    const back = opener.current?.isConnected
+    // or its column's heading where the card is too far down to draw. A
+    // sub-card has no tile of its own, so the nearest card above it on the
+    // board takes focus, else the header's Columns button.
+    const root = rootRef.current;
+    let back: HTMLElement | null = opener.current?.isConnected
       ? opener.current
-      : (onBoard ??
-        (rootRef.current === null ? null : farHeading(rootRef.current, left)));
+      : null;
+    if (back === null && root !== null) {
+      back = onBoard ?? farHeading(root, left);
+      if (back === null) {
+        const above = ancestorOnBoard(root, boardNow.current, left);
+        if (above !== undefined) back = above ?? columnsButtonRef.current;
+      }
+    }
     // A card someone else took off the board has no tile left to return to.
     (back ?? columnsButtonRef.current)?.focus({ preventScroll: true });
   }, [shownId]);
@@ -563,7 +605,11 @@ export default function KanbanPage({
       new Set([...board.cards, ...board.free_cards].flatMap(openOn)),
     );
   }, [board]);
-  const boardCards = board?.free_cards.length ?? 0;
+  // The cards the columns can show: a sub-card shows only in its opened parent.
+  const boardCards = useMemo(
+    () => board?.free_cards.filter(onBoardFace).length ?? 0,
+    [board],
+  );
   // A shown Archived lane holding cards is the only way back to them.
   const archivedCount = board?.archived_count ?? 0;
   const archivedShown =
@@ -787,8 +833,8 @@ export default function KanbanPage({
     [board, shownRunId, shownSort, filter, search.answer],
   );
   const authors = useMemo(
-    () => (board === null ? [] : cardAuthors(board, shownRunId)),
-    [board, shownRunId],
+    () => (board === null ? [] : cardAuthors(board, shownRunId, filter.text)),
+    [board, shownRunId, filter.text],
   );
 
   // A board read before the tap may lack the question, so that one is refreshed

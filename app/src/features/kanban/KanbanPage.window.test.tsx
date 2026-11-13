@@ -157,6 +157,67 @@ describe("KanbanPage with a windowed board", () => {
     expect(tilesIn("backlog")).toBeLessThanOrEqual(PAGE + BOUND);
   });
 });
+describe("the way back from a sub-card a link opened", () => {
+  /** Opens card `id` by a link to it, then closes it with Escape. */
+  async function openByLinkAndClose(board: KanbanBoard, id: string) {
+    render(
+      <KanbanPage
+        client={desktop({ hylla_kanban_board: () => board }).client}
+      />,
+    );
+    await screen.findByTestId("kanban-board");
+    act(() => requestQuestion(id));
+    await screen.findByTestId("kanban-card-detail");
+    fireEvent.keyDown(screen.getByTestId("kanban-card-detail"), {
+      key: "Escape",
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId("kanban-card-detail")).toBeNull(),
+    );
+  }
+
+  const under = (i: number, parent: string): KanbanFreeCard => ({
+    ...card(i),
+    parent,
+  });
+
+  it("focuses the tile of its nearest ancestor on the board", async () => {
+    const top = card(0);
+    const mid = under(1, top.id);
+    const sub = under(2, mid.id);
+    await openByLinkAndClose(
+      {
+        columns: [{ name: "backlog", position: 0 }],
+        runs: [],
+        cards: [],
+        free_cards: [top, mid, sub],
+        person: "developer",
+      },
+      sub.id,
+    );
+    expect(drawn(top.id)).toBeDefined();
+    expect(document.activeElement).toBe(drawn(top.id));
+  });
+
+  it("with no ancestor on the board, even in a stored loop, focuses the header's Columns button", async () => {
+    const a = under(1, card(2).id);
+    const b = under(2, a.id);
+    await openByLinkAndClose(
+      {
+        columns: [{ name: "backlog", position: 0 }],
+        runs: [],
+        cards: [],
+        free_cards: [card(0), a, b],
+        person: "developer",
+      },
+      a.id,
+    );
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Columns" }),
+    );
+  });
+});
+
 const LONG = { done: 800, backlog: 203 } as const;
 const LABELS: Record<string, string> = {
   todo: "To do",
