@@ -190,10 +190,9 @@ test.describe("board card linked files (live devserver)", () => {
     );
 
     const { button, detail } = await openPanel(page, card);
-    // The board says the card carries files before it is opened.
-    await expect(button.getByTestId("kanban-card-files")).toHaveText(
-      "3 linked files",
-    );
+    // The board says the card carries files before it is opened: in its name,
+    // and in its details once they are shown.
+    await expect(button).toHaveAttribute("aria-label", /, 3 linked files/);
 
     const files = detail.getByRole("region", { name: "Linked files (3)" });
     await expect(files).toContainText("The board keeps no copy.");

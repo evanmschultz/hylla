@@ -302,7 +302,10 @@ describe.skipIf(!declared)(
     ): Promise<void> {
       const asks = form === "kanban-answer-form";
       await showBoard();
-      const card = `[data-board-card-id="${id}"]${asks ? ":has([data-open-questions])" : ""}`;
+      // The open-question mark sits on the card's tile, beside its button.
+      const card = asks
+        ? `[data-board-card-tile]:has([data-open-questions]) [data-board-card-id="${id}"]`
+        : `[data-board-card-id="${id}"]`;
       const opener = await wd.until(
         asks
           ? "the card and its question on the board"

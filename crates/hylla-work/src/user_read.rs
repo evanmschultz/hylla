@@ -79,6 +79,11 @@ impl WorkGraph {
                 reason: "only the person can record a user read".to_owned(),
             });
         }
+        if self.is_compact_notice(target) {
+            return Err(WorkError::BadUserRead {
+                reason: "a notice on a Compact board keeps its read mark on its row".to_owned(),
+            });
+        }
         let kind = self.read_node(target).await?.kind;
         if !WorkEdgeKind::ReadOf.admits(WorkNodeKind::UserRead, kind) {
             return Err(WorkError::IllegalEdge {

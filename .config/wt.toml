@@ -1,9 +1,12 @@
 # worktrunk project hooks: each worktree gets its own scratch build folder, and the folder goes
 # when the worktree does. `hylla-build` is installed outside every worktree (see
 # .hylla/build-clean/wt.toml.example); worktrunk shell-escapes each variable itself.
+#
+# pre-start also writes the folder into the worktree's `.hylla/cargo-build.toml`, which the tracked
+# `.cargo/config.toml` includes, so a plain `cargo ...` in the worktree builds there.
 
 [pre-start]
-hylla-build = "hylla-build claim {{ worktree_path }}"
+hylla-build = '''dir="$(hylla-build claim {{ worktree_path }})" && dir="${dir#CARGO_TARGET_DIR=}" && mkdir -p {{ worktree_path }}/.hylla && printf '[build]\ntarget-dir = "%s"\n' "$dir" > {{ worktree_path }}/.hylla/cargo-build.toml && echo "CARGO_TARGET_DIR=$dir"'''
 
 [post-remove]
 hylla-build = "hylla-build release {{ worktree_path }} --repo {{ repo_path }}"

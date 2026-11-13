@@ -1,12 +1,13 @@
 /**
- * Which cards sit inside their parent, and a parent's sub-cards counted by
- * column (DL-665 items 1-2): pure, so every edge is tried here, loops and
- * deep chains included.
+ * Which cards stand on the board's columns, how many sub-cards each card has
+ * directly under it, and a parent's sub-cards counted by column (DL-665
+ * items 1-2; developer, card "Board UI Fixes", 2026-11-12): pure, so every
+ * edge is tried here, loops and deep chains included.
  */
 
 import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla/types";
 import { describe, expect, it } from "vitest";
-import { childCounts, nestBoard } from "./board";
+import { childCounts, onBoardFace, subCardCounts } from "./board";
 
 const card = (
   id: string,
@@ -50,82 +51,50 @@ function board(
   };
 }
 
-/** Nests over every card drawn, in every column. */
-function nest(b: KanbanBoard, separate = false, drawn?: string[]) {
-  const ids = new Set(drawn ?? b.free_cards.map((c) => c.id));
-  return nestBoard(
-    b,
-    b.free_cards.filter((c) => ids.has(c.id)),
-    ids,
-    new Set(COLUMNS.map((c) => c.name)),
-    separate,
-  );
-}
-
-describe("nestBoard", () => {
-  it("puts a sub-card inside its parent, whatever column each is in", () => {
-    const b = board([card("p", "ready"), card("c", "done", "p")]);
-    const n = nest(b);
-    expect([...n.nested]).toEqual(["c"]);
-    expect(n.inside.get("p")?.map((c) => c.id)).toEqual(["c"]);
-    expect(n.parents.get("c")?.id).toBe("p");
+describe("onBoardFace", () => {
+  it("stands only a card under no other on the board", () => {
+    expect(onBoardFace(card("p", "ready"))).toBe(true);
+    expect(onBoardFace(card("c", "done", "p"))).toBe(false);
   });
 
-  it("also shows a sub-card as its own tile without removing its parent's row", () => {
-    const b = board([card("p", "ready"), card("c", "done", "p")]);
-    const n = nest(b, true);
-    expect(n.nested.size).toBe(0);
-    expect(n.inside.get("p")?.map((c) => c.id)).toEqual(["c"]);
-    expect(n.parents.get("c")?.id).toBe("p");
-    expect(n.children.get("p")?.map((c) => c.id)).toEqual(["c"]);
+  it("keeps a sub-card off the board whatever its parent is: archived, missing or in a loop", () => {
+    expect(onBoardFace(card("c", "done", "archived-parent"))).toBe(false);
+    expect(onBoardFace(card("c", "done", "gone"))).toBe(false);
+    const loop = [card("a", "ready", "b"), card("b", "done", "a")];
+    expect(loop.filter(onBoardFace)).toEqual([]);
+  });
+});
+
+describe("subCardCounts", () => {
+  it("counts only the sub-cards directly under each card", () => {
+    const b = board([
+      card("p", "ready"),
+      card("c1", "done", "p"),
+      card("c2", "later", "p"),
+      card("g", "ready", "c1"),
+    ]);
+    const n = subCardCounts(b);
+    expect(n.get("p")).toBe(2);
+    expect(n.get("c1")).toBe(1);
+    expect(n.has("c2")).toBe(false);
+    expect(n.has("g")).toBe(false);
   });
 
-  it("stands a sub-card on its own while its parent is filtered out or archived", () => {
-    const filtered = board([card("p", "ready"), card("c", "done", "p")]);
-    expect(nest(filtered, false, ["c"]).nested.size).toBe(0);
-    const archived = board(
-      [card("c", "done", "p")],
-      [card("p", "ready", undefined, { archived: true })],
+  it("does not count an archived sub-card", () => {
+    const b = board(
+      [card("p", "ready"), card("c", "done", "p")],
+      [card("old", "done", "p", { archived: true })],
     );
-    const n = nest(archived);
-    expect(n.nested.size).toBe(0);
-    expect(n.parents.get("c")?.title).toBe("Card p");
+    expect(subCardCounts(b).get("p")).toBe(1);
   });
 
-  it("stands a sub-card on its own when its parent's column is not drawn", () => {
-    const b = board([card("p", "later"), card("c", "ready", "p")]);
-    const ids = new Set(["p", "c"]);
-    const n = nestBoard(b, b.free_cards, ids, new Set(["ready"]), false);
-    expect(n.nested.size).toBe(0);
-  });
-
-  it("nests a deep chain level by level, under the one tile at its top", () => {
+  it("counts a deep chain one level at a time", () => {
     const chain = [card("c0", "ready")];
     for (let i = 1; i < 40; i++) chain.push(card(`c${i}`, "done", `c${i - 1}`));
-    const n = nest(board(chain));
-    expect(n.nested.size).toBe(39);
-    expect(n.nested.has("c0")).toBe(false);
-    expect(n.inside.get("c38")?.map((c) => c.id)).toEqual(["c39"]);
-  });
-
-  it("draws every card of a stored loop once: one stands as the tile, never all are lost", () => {
-    const b = board([card("a", "ready", "b"), card("b", "done", "a")]);
-    const n = nest(b);
-    expect(n.nested.size).toBe(1);
-    const tile = ["a", "b"].find((id) => !n.nested.has(id));
-    expect(tile).toBeDefined();
-    const three = board([
-      card("x", "ready", "z"),
-      card("y", "ready", "x"),
-      card("z", "ready", "y"),
-    ]);
-    expect(nest(three).nested.size).toBe(2);
-  });
-
-  it("names a parent missing from the board as no parent, and nests nothing under it", () => {
-    const n = nest(board([card("c", "ready", "gone")]));
-    expect(n.parents.has("c")).toBe(false);
-    expect(n.nested.size).toBe(0);
+    const n = subCardCounts(board(chain));
+    expect(n.get("c0")).toBe(1);
+    expect(n.get("c38")).toBe(1);
+    expect(n.has("c39")).toBe(false);
   });
 });
 

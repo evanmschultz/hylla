@@ -22,7 +22,8 @@
 //! because build and dev dependencies never reach a shipped binary, and every target, so the file
 //! is the same whichever host generates it. The npm list is `pnpm licenses list
 //! --prod`, plus every package the app's CSS imports: the bundler inlines that CSS whatever the
-//! manifest calls the package. Our own crates (path deps, and git deps from our organisation) are
+//! manifest calls the package, and every package whose code the app keeps a copy of
+//! ([`VENDORED_NPM`]). Our own crates (path deps, and git deps from our organisation) are
 //! credited by hand on the page and left out here.
 //!
 //! Every licence a package's SPDX expression names is shown, whether it is joined by `AND` or
@@ -785,6 +786,8 @@ fn render_from_tools(root: &Path) -> Result<[(&'static str, String); 2]> {
         &mut texts,
     )?;
     stale_undeclared(&npm)?;
+    let vendored = vendored_entries(&VENDORED_NPM, root, &standard, &mut texts)?;
+    let npm = with_vendored(npm, vendored)?;
     let hylla = HYLLA_FILES
         .iter()
         .map(|f| own_text(root, f, f, &mut texts))
@@ -1089,6 +1092,105 @@ fn stale_undeclared(npm: &[Entry]) -> Result<()> {
         ),
         None => Ok(()),
     }
+}
+
+/// npm code the app keeps a copy of instead of installing it. Neither pnpm nor a bare CSS import
+/// names such a package, and the copy still ships, so its licence entry comes from here.
+struct Vendored {
+    name: &'static str,
+    version: &'static str,
+    /// The SPDX licence the package's manifest names.
+    license: &'static str,
+    /// The package's homepage, as pnpm reported it while the package was installed.
+    url: &'static str,
+    /// The copied code, from the workspace root.
+    code: &'static str,
+    /// The package's licence file, kept verbatim beside the copy, from the workspace root.
+    licence: &'static str,
+    /// That licence file's name in the package.
+    licence_file: &'static str,
+}
+
+/// Every npm package the app vendors. `app/VENDORED_FROM.md` says where each copy came from.
+const VENDORED_NPM: [Vendored; 1] = [Vendored {
+    name: "shadcn",
+    version: "4.11.0",
+    license: "MIT",
+    url: "https://github.com/shadcn-ui/ui#readme",
+    code: "app/src/styles/shadcn-tailwind.css",
+    licence: "app/src/styles/shadcn-tailwind.LICENSE.md",
+    licence_file: "LICENSE.md",
+}];
+
+/// The entry each vendored package owes the page, its licence file as its one text. A row whose
+/// copy is gone fails, so it cannot outlive the code it covers; so does a missing licence file,
+/// and one that does not hold every licence the row names.
+fn vendored_entries(
+    vendored: &[Vendored],
+    root: &Path,
+    standard: &Standard,
+    texts: &mut Texts,
+) -> Result<Vec<Entry>> {
+    let mut out = Vec::new();
+    for v in vendored {
+        let who = format!("VENDORED_NPM's {} {}", v.name, v.version);
+        let code = root.join(v.code);
+        if !code.is_file() {
+            bail!(
+                "{who} covers {}, which is missing; remove the row if the copy is gone",
+                code.display()
+            );
+        }
+        let path = root.join(v.licence);
+        let body = read_text(&path)
+            .with_context(|| format!("{who}: its licence file {}", path.display()))?;
+        let runs = word_runs(&body);
+        for spdx in spdx_choices(v.license)
+            .with_context(|| who.clone())?
+            .into_iter()
+            .flatten()
+        {
+            let want = standard.runs.get(&spdx).with_context(|| {
+                format!(
+                    "{who} names {spdx}, which has no standard text to check {} against",
+                    path.display()
+                )
+            })?;
+            if !holds(&runs, want) {
+                bail!(
+                    "{who}: {} does not hold the {spdx} licence the row names",
+                    path.display()
+                );
+            }
+        }
+        out.push(Entry {
+            name: v.name.to_owned(),
+            version: v.version.to_owned(),
+            license: v.license.to_owned(),
+            url: Some(v.url.to_owned()),
+            texts: vec![TextRef::own(v.licence_file.to_owned(), texts.add(&body)?)],
+            authors: Vec::new(),
+        });
+    }
+    Ok(out)
+}
+
+/// The npm list with the vendored entries, sorted as [`npm_entries`] sorts. A vendored package the
+/// app also installs fails: one of the two is a leftover, and the page would name it twice.
+fn with_vendored(npm: Vec<Entry>, vendored: Vec<Entry>) -> Result<Vec<Entry>> {
+    if let Some(v) = vendored
+        .iter()
+        .find(|v| npm.iter().any(|e| e.name == v.name))
+    {
+        bail!(
+            "VENDORED_NPM records {}, which the app also installs; drop the copy and its row, or \
+             the dependency",
+            v.name
+        );
+    }
+    let mut all: Vec<Entry> = npm.into_iter().chain(vendored).collect();
+    all.sort();
+    Ok(all)
 }
 
 /// One entry for an installed package at `path`, whose own `package.json` gives its version.
@@ -2426,6 +2528,134 @@ mod tests {
         stale_undeclared(&[entry("2.1.0")]).unwrap();
         let err = stale_undeclared(&[entry("2.2.0")]).unwrap_err().to_string();
         assert!(err.contains("khroma 2.1.0"), "{err}");
+    }
+
+    /// The real vendored shadcn row, read from the repository, renders the line the committed
+    /// page list holds, so dropping the package from the install does not drop its licence.
+    #[test]
+    fn the_vendored_shadcn_entry_is_the_one_the_page_lists() {
+        let root = Path::new(crate::test_package_dir()).parent().unwrap();
+        let mut texts = Texts::default();
+        let standard = Standard::load(&root.join(STANDARD_DIR), &mut texts).unwrap();
+        let got = vendored_entries(&VENDORED_NPM, root, &standard, &mut texts).unwrap();
+        assert_eq!(got.len(), 1);
+        let e = &got[0];
+        assert_eq!(
+            (e.name.as_str(), e.version.as_str(), e.license.as_str()),
+            ("shadcn", "4.11.0", "MIT")
+        );
+        assert_eq!(
+            e.url.as_deref(),
+            Some("https://github.com/shadcn-ui/ui#readme")
+        );
+        assert_eq!(files_of(&e.texts), [("LICENSE.md", false)]);
+        assert!(e.authors.is_empty());
+
+        let rendered = render(&[], &got);
+        let line = rendered.lines().find(|l| l.contains("\"shadcn\"")).unwrap();
+        let committed = std::fs::read_to_string(root.join(OUTPUT)).unwrap();
+        assert!(
+            committed.lines().any(|l| l.trim_end_matches(',') == line),
+            "{OUTPUT} does not hold {line}"
+        );
+    }
+
+    /// A vendored row for a temporary root, its copy and licence file at the given paths.
+    fn vendored(code: &'static str, licence: &'static str) -> Vendored {
+        Vendored {
+            name: "copied",
+            version: "1.0.0",
+            license: "MIT",
+            url: "https://copied.test",
+            code,
+            licence,
+            licence_file: "LICENSE",
+        }
+    }
+
+    #[test]
+    fn a_vendored_row_with_no_licence_file_or_no_copy_fails_naming_the_file() {
+        let (_d, standard, mut texts) = standard();
+        let root = package(&[("copied.css", "a {}\n"), ("COPIED-LICENSE", MIT_BODY)]);
+        let ok = vendored_entries(
+            &[vendored("copied.css", "COPIED-LICENSE")],
+            root.path(),
+            &standard,
+            &mut texts,
+        )
+        .unwrap();
+        assert_eq!(files_of(&ok[0].texts), [("LICENSE", false)]);
+
+        let err = vendored_entries(
+            &[vendored("copied.css", "GONE-LICENSE")],
+            root.path(),
+            &standard,
+            &mut texts,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("GONE-LICENSE") && err.contains("VENDORED_NPM") && err.contains("copied"),
+            "{err}"
+        );
+
+        let err = vendored_entries(
+            &[vendored("gone.css", "COPIED-LICENSE")],
+            root.path(),
+            &standard,
+            &mut texts,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("gone.css"), "{err}");
+    }
+
+    #[test]
+    fn a_vendored_licence_file_that_does_not_hold_its_licence_fails() {
+        let (_d, standard, mut texts) = standard();
+        let root = package(&[("copied.css", "a {}\n"), ("COPIED-LICENSE", APACHE_BODY)]);
+        let err = vendored_entries(
+            &[vendored("copied.css", "COPIED-LICENSE")],
+            root.path(),
+            &standard,
+            &mut texts,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("COPIED-LICENSE") && err.contains("MIT"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_vendored_package_the_app_also_installs_is_refused() {
+        let entry = |name: &str, version: &str| Entry {
+            name: name.to_owned(),
+            version: version.to_owned(),
+            license: "MIT".to_owned(),
+            url: None,
+            texts: vec![],
+            authors: vec![],
+        };
+        let merged = with_vendored(
+            vec![entry("react", "19.0.0"), entry("tailwindcss", "4.1.0")],
+            vec![entry("shadcn", "4.11.0")],
+        )
+        .unwrap();
+        let names: Vec<&str> = merged.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["react", "shadcn", "tailwindcss"]);
+
+        let err = with_vendored(
+            vec![entry("shadcn", "4.12.0")],
+            vec![entry("shadcn", "4.11.0")],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("shadcn") && err.contains("VENDORED_NPM"),
+            "{err}"
+        );
     }
 
     #[test]

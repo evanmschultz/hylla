@@ -3,11 +3,19 @@
 //!
 //! Clearing a notice closes its device actions with it, so no open read edge
 //! can point at a retired notice.
+//!
+//! On a Compact board file a notice is no node: it is one row of the file's
+//! notice table, deleted when cleared, and its read mark is a column of that
+//! row. Each public call below takes that path first and returns; the node
+//! path after it is the Legacy file's.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use hylla_model::{ChangeSet, Edge, Node, NodeId};
-use hylla_storage::{CasDriftCause, CasExpectation, CasIntent, RetireAnchor, StorageError};
+use hylla_storage::{
+    BoardFormat, CasDriftCause, CasExpectation, CasIntent, RetireAnchor, StorageError,
+};
+use hylla_storage_sqlite::{SqliteError, SqliteStorage, WorkNoticeRow};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -15,6 +23,78 @@ use crate::{
     Author, DEVELOPER, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind, WriteRetry,
     decode, now_rfc3339,
 };
+
+/// What a Compact board's refusal names when its graph cannot reach the file.
+const BELL_NOTICES: &str = "bell notices";
+
+impl NoticeSource {
+    /// The code a Compact board's row stores.
+    fn code(self) -> i64 {
+        match self {
+            Self::Terminal => 0,
+            Self::Local => 1,
+        }
+    }
+
+    fn of_code(code: i64) -> Option<Self> {
+        match code {
+            0 => Some(Self::Terminal),
+            1 => Some(Self::Local),
+            _ => None,
+        }
+    }
+}
+
+impl NoticeKind {
+    /// The code a Compact board's row stores.
+    fn code(self) -> i64 {
+        match self {
+            Self::Attention => 0,
+            Self::Finished => 1,
+            Self::Error => 2,
+            Self::Command => 3,
+            Self::Question => 4,
+            Self::Comment => 5,
+        }
+    }
+
+    fn of_code(code: i64) -> Option<Self> {
+        match code {
+            0 => Some(Self::Attention),
+            1 => Some(Self::Finished),
+            2 => Some(Self::Error),
+            3 => Some(Self::Command),
+            4 => Some(Self::Question),
+            5 => Some(Self::Comment),
+            _ => None,
+        }
+    }
+}
+
+/// The bell's own order: newest first, then by key, as the Legacy list sorts.
+/// RFC 3339 in UTC from one clock sorts as text.
+fn newest_first(a: &Notice, b: &Notice) -> std::cmp::Ordering {
+    b.record.at.cmp(&a.record.at).then(b.key.cmp(&a.key))
+}
+
+fn row_of(key: Uuid, uuid: Uuid, record: &NoticeRecord) -> WorkNoticeRow {
+    WorkNoticeRow {
+        key: key.into_bytes(),
+        uuid: uuid.to_string(),
+        at: record.at.clone(),
+        source: record.source.code(),
+        kind: record.kind.code(),
+        agent: record.agent.clone(),
+        tab_id: record.tab_id.into(),
+        leaf_id: record.leaf_id.into(),
+        session: record.session.map(i64::from),
+        shell_pid: record.shell_pid.map(i64::from),
+        title: record.title.clone(),
+        question_id: record.question_id.clone(),
+        origin: record.origin.clone(),
+        read: record.read,
+    }
+}
 
 /// Where a notice came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,6 +274,93 @@ impl WorkGraph {
         self.id_for(WorkNodeKind::Notice, &key.to_string())
     }
 
+    /// The file a Compact board keeps its notices in, `None` on a Legacy one.
+    fn compact_notices(&self) -> Result<Option<&SqliteStorage>, WorkError> {
+        match self.format {
+            BoardFormat::Legacy => Ok(None),
+            BoardFormat::Compact => {
+                self.file
+                    .as_deref()
+                    .map(Some)
+                    .ok_or(WorkError::CompactNeedsTheBoardFile {
+                        feature: BELL_NOTICES,
+                    })
+            }
+        }
+    }
+
+    /// Whether `id` names a notice, which on a Compact board is a row and no
+    /// node, so nothing can point at it.
+    pub(crate) fn is_compact_notice(&self, id: &NodeId) -> bool {
+        self.format == BoardFormat::Compact
+            && id.as_str().starts_with(&format!(
+                "{}/{}/",
+                self.artifact,
+                WorkNodeKind::Notice.segment()
+            ))
+    }
+
+    fn notice_of_row(&self, row: WorkNoticeRow) -> Result<Notice, WorkError> {
+        let key = Uuid::from_bytes(row.key);
+        let id = self.notice_id(key)?;
+        let corrupt = |reason: String| WorkError::Corrupt {
+            id: id.clone(),
+            reason,
+        };
+        let uuid = Uuid::parse_str(&row.uuid)
+            .map_err(|_| corrupt(format!("its version {:?} is not a uuid", row.uuid)))?;
+        let fits = |field: &str, value: i64| {
+            u32::try_from(value).map_err(|_| corrupt(format!("its {field} {value} does not fit")))
+        };
+        let record = NoticeRecord {
+            source: NoticeSource::of_code(row.source)
+                .ok_or_else(|| corrupt(format!("no source has the code {}", row.source)))?,
+            kind: NoticeKind::of_code(row.kind)
+                .ok_or_else(|| corrupt(format!("no kind has the code {}", row.kind)))?,
+            agent: row.agent,
+            tab_id: fits("tab", row.tab_id)?,
+            leaf_id: fits("pane", row.leaf_id)?,
+            session: row.session.map(|v| fits("terminal", v)).transpose()?,
+            shell_pid: row.shell_pid.map(|v| fits("shell", v)).transpose()?,
+            title: row.title,
+            question_id: row.question_id,
+            origin: row.origin,
+            at: row.at,
+            read: row.read,
+        };
+        record.check().map_err(|e| corrupt(e.to_string()))?;
+        Ok(Notice {
+            id,
+            key,
+            uuid,
+            record,
+        })
+    }
+
+    /// Keeps a notice as its row. A cleared key's row is deleted, so a key is
+    /// free again once cleared; the phone's saved add, sent again after the
+    /// app was killed, is the one caller that can send a cleared key, card
+    /// edge-phone-saved-bell-add-replays-cleared-notice-2026-11-12.
+    async fn notice_add_compact(
+        &self,
+        file: &SqliteStorage,
+        key: Uuid,
+        record: NoticeRecord,
+    ) -> Result<Notice, WorkError> {
+        let id = self.notice_id(key)?;
+        let uuid = Uuid::new_v4();
+        match file.work_notice_insert(&row_of(key, uuid, &record)).await {
+            Ok(()) => Ok(Notice {
+                id,
+                key,
+                uuid,
+                record,
+            }),
+            Err(SqliteError::WorkNoticeExists) => Err(WorkError::AlreadyExists { id }),
+            Err(other) => Err(StorageError::from(other).into()),
+        }
+    }
+
     /// The notice `key` as it stands, or `None` once cleared.
     async fn notice_row(&self, key: Uuid) -> Result<Option<(Node, WorkNode)>, WorkError> {
         let id = self.notice_id(key)?;
@@ -235,6 +402,9 @@ impl WorkGraph {
             read: new.read,
         };
         record.check()?;
+        if let Some(file) = self.compact_notices()? {
+            return self.notice_add_compact(file, new.key, record).await;
+        }
         let key = new.key.to_string();
         let mut fresh = WorkNode::fresh(
             self.notice_id(new.key)?,
@@ -251,6 +421,17 @@ impl WorkGraph {
     /// # Errors
     /// A malformed row or storage failure.
     pub async fn notices(&self) -> Result<Vec<Notice>, WorkError> {
+        if let Some(file) = self.compact_notices()? {
+            let mut all = file
+                .work_notices_all()
+                .await
+                .map_err(StorageError::from)?
+                .into_iter()
+                .map(|row| self.notice_of_row(row))
+                .collect::<Result<Vec<_>, _>>()?;
+            all.sort_by(newest_first);
+            return Ok(all);
+        }
         let mut all = self
             .nodes_of(WorkNodeKind::Notice)
             .await?
@@ -268,6 +449,18 @@ impl WorkGraph {
     /// # Errors
     /// A malformed row, sustained contention, or storage failure.
     pub async fn notices_read(&self, keys: &[Uuid]) -> Result<usize, WorkError> {
+        if let Some(file) = self.compact_notices()? {
+            let marks: Vec<([u8; 16], String)> = keys
+                .iter()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .map(|key| (key.into_bytes(), Uuid::new_v4().to_string()))
+                .collect();
+            return Ok(file
+                .work_notices_mark_read(&marks)
+                .await
+                .map_err(StorageError::from)?);
+        }
         let keys: BTreeSet<Uuid> = keys.iter().copied().collect();
         let retry = WriteRetry::new(self.lock);
         loop {
@@ -309,6 +502,20 @@ impl WorkGraph {
     /// # Errors
     /// A malformed row, sustained contention, or storage failure.
     pub async fn notices_clear(&self, keys: &[Uuid]) -> Result<usize, WorkError> {
+        // A clear deletes the row, which frees its key for an add again; card
+        // edge-phone-saved-bell-add-replays-cleared-notice-2026-11-12.
+        if let Some(file) = self.compact_notices()? {
+            let keys: Vec<[u8; 16]> = keys
+                .iter()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .map(|key| key.into_bytes())
+                .collect();
+            return Ok(file
+                .work_notices_delete(&keys)
+                .await
+                .map_err(StorageError::from)?);
+        }
         let keys: BTreeSet<Uuid> = keys.iter().copied().collect();
         let retry = WriteRetry::new(self.lock);
         loop {
@@ -399,6 +606,59 @@ impl WorkGraph {
                 }) if retry.again() => {}
                 Err(other) => return Err(other.into()),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SOURCES: [NoticeSource; 2] = [NoticeSource::Terminal, NoticeSource::Local];
+    const KINDS: [NoticeKind; 6] = [
+        NoticeKind::Attention,
+        NoticeKind::Finished,
+        NoticeKind::Error,
+        NoticeKind::Command,
+        NoticeKind::Question,
+        NoticeKind::Comment,
+    ];
+
+    /// A variant added without a place in the lists above fails to compile here.
+    #[allow(dead_code)]
+    fn listed(source: NoticeSource, kind: NoticeKind) {
+        match source {
+            NoticeSource::Terminal | NoticeSource::Local => {}
+        }
+        match kind {
+            NoticeKind::Attention
+            | NoticeKind::Finished
+            | NoticeKind::Error
+            | NoticeKind::Command
+            | NoticeKind::Question
+            | NoticeKind::Comment => {}
+        }
+    }
+
+    /// Every source and kind has its own code, inside the range the Compact
+    /// table's CHECK admits, and reads back as itself; no other code reads.
+    #[test]
+    fn every_source_and_kind_round_trips_through_its_code() {
+        let sources: Vec<i64> = SOURCES.iter().map(|s| s.code()).collect();
+        assert_eq!(sources, vec![0, 1]);
+        for source in SOURCES {
+            assert_eq!(NoticeSource::of_code(source.code()), Some(source));
+        }
+        let kinds: Vec<i64> = KINDS.iter().map(|k| k.code()).collect();
+        assert_eq!(kinds, vec![0, 1, 2, 3, 4, 5]);
+        for kind in KINDS {
+            assert_eq!(NoticeKind::of_code(kind.code()), Some(kind));
+        }
+        for code in [-1, 2, i64::MAX] {
+            assert_eq!(NoticeSource::of_code(code), None, "{code}");
+        }
+        for code in [-1, 6, i64::MIN] {
+            assert_eq!(NoticeKind::of_code(code), None, "{code}");
         }
     }
 }

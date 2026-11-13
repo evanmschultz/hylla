@@ -39,6 +39,8 @@ mod work_embedding_jobs;
 pub use board_embedding_settings::{BoardEmbeddingPublicationError, BoardEmbeddingSettings};
 pub use board_text::BOARD_TEXT_KINDS;
 pub use work_embedding_jobs::BoardEmbeddingPublication;
+mod work_notices;
+pub use work_notices::WorkNoticeRow;
 mod work_receipts;
 #[cfg(test)]
 mod write_cost_tests;
@@ -683,6 +685,36 @@ pub enum SqliteError {
     )]
     KeywordHistoryUnsupported,
 
+    /// `feature` exists only on a Compact board file, and this file is Legacy
+    /// or a corpus. Nothing was read or written. Mirrors
+    /// [`hylla_storage::StorageError::CompactOnly`].
+    #[error("{feature} exists only on a Compact board file; nothing was read or written")]
+    CompactOnly {
+        /// What the caller asked for.
+        feature: &'static str,
+    },
+
+    /// A choice between the board formats was asked of a store whose schema
+    /// open has not read the stamp. Nothing was read or written. Maps to
+    /// [`hylla_storage::StorageError::BoardFormatUnreported`].
+    #[error("the board format is not read yet; open the schema first")]
+    BoardFormatUnread,
+
+    /// A board receipt was asked for in the corpus scope. Mirrors
+    /// [`hylla_storage::StorageError::WorkReceiptsNeedArtifactScope`].
+    #[error("board receipts live in the board's artifact scope, never the corpus scope")]
+    WorkReceiptsNeedArtifactScope,
+
+    /// The stamp at `index` has an empty `field`. Nothing was written.
+    /// Mirrors [`hylla_storage::StorageError::WorkReceiptStampInvalid`].
+    #[error("receipt stamp {index} has an empty {field}; nothing was written")]
+    WorkReceiptStampInvalid {
+        /// Position of the stamp in the caller's batch.
+        index: usize,
+        /// `"recipient"` or `"at"`.
+        field: &'static str,
+    },
+
     /// A time that has no stored form, or stored text that is not that form.
     #[error(transparent)]
     Time(#[from] hylla_sqlite::utc::TimeError),
@@ -1141,6 +1173,19 @@ pub enum SqliteError {
         /// The language facet the caller requested.
         language: String,
     },
+
+    /// A bell notice's key already holds a row on this Compact board file.
+    /// The row there is left as it was.
+    #[error("a notice with this key is already kept; nothing was written")]
+    WorkNoticeExists,
+
+    /// The bell's notice table lives only on a Compact board file, and this
+    /// file is Legacy, or its format was never read. Nothing was read or
+    /// written.
+    #[error(
+        "the bell's notice table is kept only on a Compact board file; nothing was read or written"
+    )]
+    WorkNoticesNeedCompact,
 }
 
 impl From<SqliteError> for hylla_storage::StorageError {
@@ -1205,6 +1250,16 @@ impl From<SqliteError> for hylla_storage::StorageError {
             }
             SqliteError::KeywordHistoryUnsupported => {
                 hylla_storage::StorageError::KeywordHistoryUnsupported
+            }
+            SqliteError::CompactOnly { feature } => {
+                hylla_storage::StorageError::CompactOnly { feature }
+            }
+            SqliteError::BoardFormatUnread => hylla_storage::StorageError::BoardFormatUnreported,
+            SqliteError::WorkReceiptsNeedArtifactScope => {
+                hylla_storage::StorageError::WorkReceiptsNeedArtifactScope
+            }
+            SqliteError::WorkReceiptStampInvalid { index, field } => {
+                hylla_storage::StorageError::WorkReceiptStampInvalid { index, field }
             }
             SqliteError::IngestCheckpointCorrupt { artifact, detail } => {
                 hylla_storage::StorageError::IngestCheckpointCorrupt { artifact, detail }
@@ -2299,6 +2354,49 @@ impl Storage for SqliteStorage {
     ) -> BoxStream<'_, Result<Edge, StorageError>> {
         Box::pin(futures::StreamExt::map(
             SqliteStorage::work_receipt_edges_at(self, scope, ids, recipients, at),
+            |row| row.map_err(StorageError::from),
+        ))
+    }
+
+    async fn stamp_work_receipts(
+        &self,
+        scope: &Scope,
+        stamps: &[hylla_storage::WorkReceiptStamp],
+    ) -> Result<hylla_storage::WorkReceiptStamped, StorageError> {
+        SqliteStorage::stamp_work_receipts(self, scope, stamps)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    fn work_receipts_of_items(
+        &self,
+        scope: &Scope,
+        items: &[NodeId],
+    ) -> BoxStream<'_, Result<hylla_storage::WorkReceiptRow, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::work_receipts_of_items(self, scope, items),
+            |row| row.map_err(StorageError::from),
+        ))
+    }
+
+    fn work_receipts_of_recipients(
+        &self,
+        scope: &Scope,
+        recipients: &[String],
+    ) -> BoxStream<'_, Result<hylla_storage::WorkReceiptRow, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::work_receipts_of_recipients(self, scope, recipients),
+            |row| row.map_err(StorageError::from),
+        ))
+    }
+
+    fn work_receipts_changed_since(
+        &self,
+        scope: &Scope,
+        since: Snapshot,
+    ) -> BoxStream<'_, Result<hylla_storage::WorkReceiptRow, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::work_receipts_changed_since(self, scope, since),
             |row| row.map_err(StorageError::from),
         ))
     }

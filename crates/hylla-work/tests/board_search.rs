@@ -1032,6 +1032,101 @@ async fn a_change_line_is_never_embedded_and_keyword_still_finds_it() {
     );
 }
 
+/// The two declared entry points: the person's search reads a board-change
+/// line, which the app shows in the thread; an agent's never does.
+#[tokio::test]
+async fn the_persons_declared_search_finds_a_change_line_and_an_agents_does_not() {
+    use hylla_work::{BoardSearchRequest, search_board_as_declared, search_board_withholding};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let moving = card(&work, "m", "backlog", "moving card", "otters").await;
+    let line = move_with_line(&work, &moving, "Moved from Backlog to Done.").await;
+    let ask = || BoardSearchRequest {
+        query: Some("moved".to_owned()),
+        ..BoardSearchRequest::default()
+    };
+    let person = search_board_as_declared(&work, None, None, ask())
+        .await
+        .expect("the person's search");
+    assert!(
+        person
+            .cards
+            .iter()
+            .flat_map(|card| &card.reasons)
+            .any(|reason| reason.node == line),
+        "{:?}",
+        person.cards
+    );
+    let agent = search_board_withholding(&work, None, None, ask(), BTreeSet::new())
+        .await
+        .expect("an agent's search");
+    assert!(agent.cards.is_empty(), "{:?}", agent.cards);
+    assert_eq!(agent.matched, 0);
+}
+
+/// An agent's search leaves board-change lines out: the narrow keyword read,
+/// the whole board read and a mixed search neither return a card for a word
+/// only its line holds, whole or begun, nor name the line as a reason beside a
+/// real match. The same requests with the lines read are the control.
+#[tokio::test]
+async fn a_search_leaving_out_change_lines_never_matches_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let moving = card(&work, "m", "backlog", "moving card", "otters").await;
+    note(&work, WorkNodeKind::Comment, "m-c", &moving, "a remark").await;
+    let line = move_with_line(&work, &moving, "Moved from Backlog to Done.").await;
+    let vectors = vectors(&work, fixture(), 8192).await;
+    let agent = |query| BoardSearch {
+        leave_out_board_changes: true,
+        ..search(query)
+    };
+    let names_line = |page: &BoardSearchPage| {
+        page.cards
+            .iter()
+            .flat_map(|card| &card.reasons)
+            .any(|reason| reason.node == line)
+    };
+
+    // "backl" begins only the line's "Backlog": the card's own words hold no such word.
+    for text in ["moved", "backl"] {
+        let control = work
+            .search_board(&search(keyword(text)), None)
+            .await
+            .expect("the person's search");
+        assert!(names_line(&control), "control {text}: {:?}", control.cards);
+        let narrow = work
+            .search_board(&agent(keyword(text)), None)
+            .await
+            .expect("narrow read");
+        let whole = work
+            .search_board_whole_read(&agent(keyword(text)), None)
+            .await
+            .expect("whole read");
+        for page in [&narrow, &whole] {
+            assert!(keys(page).is_empty(), "{text}: {:?}", page.cards);
+            assert_eq!(page.matched, 0, "{text}");
+        }
+    }
+
+    let mixed = |text: &str| {
+        Some(BoardQuery::Mixed {
+            text: text.to_owned(),
+            weights: mixed_weights(1.0, 1.0),
+        })
+    };
+    let control = work
+        .search_board(&search(mixed("moved otters")), Some(&vectors))
+        .await
+        .expect("the person's mixed search");
+    assert!(names_line(&control), "control: {:?}", control.cards);
+    let found = work
+        .search_board(&agent(mixed("moved otters")), Some(&vectors))
+        .await
+        .expect("an agent's mixed search");
+    assert_eq!(keys(&found), vec!["m"], "the card by its own words");
+    assert!(!names_line(&found), "{:?}", found.cards);
+}
+
 /// A board written before change lines stopped being embedded may hold their
 /// vectors; such a vector never makes its card a meaning match, while a real
 /// comment's vector still does.

@@ -947,6 +947,37 @@ pub enum StorageError {
     #[error("the storage reports no board format; a wrapper must forward board_format")]
     BoardFormatUnreported,
 
+    /// `feature` exists only on a Compact board file, and this store is a
+    /// Legacy board file or a corpus. Nothing was read or written.
+    #[error("{feature} exists only on a Compact board file; nothing was read or written")]
+    CompactOnly {
+        /// What the caller asked for.
+        feature: &'static str,
+    },
+
+    /// The trait default of a Compact receipt method: a wrapper that does not
+    /// forward `method`. Distinct from [`StorageError::CompactOnly`], which is
+    /// the store's own answer about its file.
+    #[error("{method} is not supported by this storage adapter; a wrapper must forward it")]
+    CompactReceiptsUnsupported {
+        /// Stable name of the refused [`crate::traits::Storage`] method.
+        method: &'static str,
+    },
+
+    /// A board receipt was asked for in the corpus scope. A Compact board file
+    /// is one board, which is an artifact scope. Nothing was read or written.
+    #[error("board receipts live in the board's artifact scope, never the corpus scope")]
+    WorkReceiptsNeedArtifactScope,
+
+    /// The stamp at `index` has an empty `field`. Nothing was written.
+    #[error("receipt stamp {index} has an empty {field}; nothing was written")]
+    WorkReceiptStampInvalid {
+        /// Position of the stamp in the caller's batch.
+        index: usize,
+        /// `"recipient"` or `"at"`.
+        field: &'static str,
+    },
+
     /// A read-only [`crate::traits::Storage`] VIEW refused `method`: the view
     /// answers content only AT ITS PIN, so a write, or a read it cannot pin,
     /// has no honest answer to give.
