@@ -1,5 +1,4 @@
-//! The file-first, two-phase GDD edit leg (CLAUDE.md "GDD edit leg ships IN
-//! SLICE ONE"): `hylla_graph_edit` +
+//! The file-first, two-phase GDD edit leg: `hylla_graph_edit` +
 //! `hylla_graph_edit_{add_node,add_edge,update_metadata,remove_edge}`,
 //! promoted/discarded/adopted through `hylla_gdd_{commit,abandon,resume}` —
 //! `hylla_gdd_commit` being the sole commit surface. `hylla_gdd_read` is the

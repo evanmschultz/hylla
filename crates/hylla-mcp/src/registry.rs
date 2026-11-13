@@ -1577,7 +1577,7 @@ mod tests {
 
     #[test]
     fn no_legacy_debrief_aliases() {
-        // Project CLAUDE.md: the debrief→skill rename is atomic —
+        // The debrief→skill rename is atomic:
         // the dropped `hylla_debrief_*` coinage never appears on the wire.
         for tool in REGISTRY {
             assert!(

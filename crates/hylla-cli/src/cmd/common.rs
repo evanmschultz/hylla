@@ -539,7 +539,7 @@ pub async fn open_trust_gate(env: &HostEnv) -> anyhow::Result<TrustGate> {
 
 /// Resolves the full [`DataDirs`] set (corpus db, settings db, blob root)
 /// through every declaration, feeding NO Tauri base (`None`) — the CLI is the
-/// non-Tauri edge, so the root is `HYLLA_DATA_DIR` or the platform default
+/// non-Tauri edge, so the root is `HYLLA_DATA_DIR` or the platform
 /// default, and the corpus moves only by a `storage` row. The corpus-opening
 /// callers use [`resolve_dirs_and_embedding_dim`], which resolves the SAME
 /// `resolve_data_dirs` off one cascade alongside the vector width — so the

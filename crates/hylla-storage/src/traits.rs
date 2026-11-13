@@ -264,8 +264,8 @@ pub struct DoiBinding {
 }
 
 /// One row of the NON-VERSIONED activation side-table: a node's cumulative
-/// usage signal — the THIRD distinct weight axis, kept apart from `veracity` (durable external fact,
-/// versioned via `apply()`) and `confidence` (provenance trust, on the edge).
+/// usage signal — the THIRD distinct weight axis, kept apart from `veracity` (durable external
+/// fact, versioned via `apply()`) and `confidence` (provenance trust, on the edge).
 ///
 /// Activation is the ONLY weight that is NOT time-travelled: it answers "how
 /// often / how recently was this node ACTUALLY served to an agent", a live
