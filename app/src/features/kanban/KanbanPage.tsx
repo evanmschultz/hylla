@@ -1062,23 +1062,28 @@ export default function KanbanPage({
                   {newCard}
                 </div>
               )}
-              <div className="ml-auto flex min-h-11 shrink-0 flex-nowrap items-center justify-end gap-1">
-                {searching ? null : columnsButton}
-                {canSearch && !searching ? (
-                  <Button
-                    ref={searchButton}
-                    variant="ghost"
-                    size="icon-touch"
-                    aria-label="Search cards"
-                    aria-expanded={false}
-                    data-testid="kanban-search-open"
-                    onClick={() => setSearchOpen(true)}
-                  >
-                    <HugeiconsIcon icon={Search01Icon} aria-hidden="true" />
-                  </Button>
-                ) : null}
-                {actions}
-              </div>
+              {/* Drawn only when it holds a button: an empty one would still
+                take the row's gap from the open search, and the narrowest
+                finder needs every pixel of the one line. */}
+              {(!searching || actions != null) && (
+                <div className="ml-auto flex min-h-11 shrink-0 flex-nowrap items-center justify-end gap-1">
+                  {searching ? null : columnsButton}
+                  {canSearch && !searching ? (
+                    <Button
+                      ref={searchButton}
+                      variant="ghost"
+                      size="icon-touch"
+                      aria-label="Search cards"
+                      aria-expanded={false}
+                      data-testid="kanban-search-open"
+                      onClick={() => setSearchOpen(true)}
+                    >
+                      <HugeiconsIcon icon={Search01Icon} aria-hidden="true" />
+                    </Button>
+                  ) : null}
+                  {actions}
+                </div>
+              )}
             </div>
           </header>
         )}

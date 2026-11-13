@@ -681,13 +681,13 @@ describe("KanbanBoardView draws a window of each column", () => {
       kept.flatMap((id) => [
         column("intake").querySelector(`[data-board-card-id="${id}"]`),
         column("intake").querySelector(
-          `button[aria-controls][aria-label$="details of Title ${id}"]`,
+          `button[aria-controls][aria-label$="card data of Title ${id}"]`,
         ),
       ]);
     // Details a person opened stay open while the board reads again.
     fireEvent.click(
       column("intake").querySelector(
-        `button[aria-label="Show details of Title ${kept[0]}"]`,
+        `button[aria-label="Show card data of Title ${kept[0]}"]`,
       ) as HTMLElement,
     );
     const before = nodes();

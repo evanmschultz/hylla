@@ -201,7 +201,7 @@ describe("BoardCard", () => {
     ).toBe(button);
     expect(document.querySelector("[data-card-author]")).toBeNull();
     fireEvent.click(
-      screen.getByRole("button", { name: "Show details of Title k1" }),
+      screen.getByRole("button", { name: "Show card data of Title k1" }),
     );
     expect(document.querySelector("[data-card-author]")?.textContent).toBe(
       "planner",
@@ -238,15 +238,16 @@ describe("BoardCard", () => {
       return document.querySelector("[data-board-card-tile]") as HTMLElement;
     }
     const toggle = () =>
-      screen.getByRole("button", { name: /details of Title k1$/ });
+      screen.getByRole("button", { name: /card data of Title k1$/ });
 
     it("are closed by default, behind a named down arrow button at the card's foot", () => {
       const tile = shown();
       const button = toggle();
       expect(button.tagName).toBe("BUTTON");
       expect(button.getAttribute("aria-label")).toBe(
-        "Show details of Title k1",
+        "Show card data of Title k1",
       );
+      expect(button.getAttribute("title")).toBe("Show card data");
       expect(button.getAttribute("aria-expanded")).toBe("false");
       expect(button.querySelector("[data-fold-arrow]")).not.toBeNull();
       // The touch size every board button keeps.
@@ -262,7 +263,7 @@ describe("BoardCard", () => {
       const button = toggle();
       expect(button.getAttribute("aria-expanded")).toBe("true");
       expect(button.getAttribute("aria-label")).toBe(
-        "Hide details of Title k1",
+        "Hide card data of Title k1",
       );
       const data = tile.querySelector("[data-card-data]") as HTMLElement;
       expect(button.getAttribute("aria-controls")).toBe(data.id);

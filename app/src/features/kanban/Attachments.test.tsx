@@ -489,7 +489,7 @@ describe("board attachments", () => {
     // Not on the card's face: in its details, closed until asked for.
     expect(screen.queryByTestId("kanban-card-files")).toBeNull();
     fireEvent.click(
-      screen.getByRole("button", { name: "Show details of Screenshots" }),
+      screen.getByRole("button", { name: "Show card data of Screenshots" }),
     );
     const badge = screen.getByTestId("kanban-card-files");
     expect(badge.textContent).toBe("5 linked files");

@@ -76,7 +76,7 @@ const drawnIds = (): string[] =>
 /** The "Sub-cards" value in a card's opened details. */
 function subCardsIn(title: string): string | null | undefined {
   fireEvent.click(
-    screen.getByRole("button", { name: `Show details of ${title}` }),
+    screen.getByRole("button", { name: `Show card data of ${title}` }),
   );
   return document.querySelector("[data-card-data] [data-card-data-sub-cards]")
     ?.textContent;
@@ -170,7 +170,7 @@ describe("sub-cards on the board's main view", () => {
     );
     await judge(container);
     fireEvent.click(
-      screen.getByRole("button", { name: "Show details of Card p" }),
+      screen.getByRole("button", { name: "Show card data of Card p" }),
     );
     await judge(container);
   });

@@ -330,8 +330,10 @@ function CardData({
           data-card-data-toggle=""
           aria-expanded={open}
           aria-controls={regionId}
-          aria-label={`${open ? "Hide" : "Show"} details of ${card.title}`}
-          title={open ? "Hide details" : "Show details"}
+          // "Card data", never "details": the search's Details button and the
+          // opened card's Details fold keep their names to themselves.
+          aria-label={`${open ? "Hide" : "Show"} card data of ${card.title}`}
+          title={open ? "Hide card data" : "Show card data"}
           className="ml-auto aria-expanded:bg-transparent"
           onClick={() => setOpen(!open)}
         >
