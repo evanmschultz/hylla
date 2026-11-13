@@ -1,5 +1,5 @@
 //! Fresh-install end-to-end proof: a fresh install writes only under
-//! `app_data_dir`, because `hylla-config` is INV-010's sole path authority.
+//! `app_data_dir`, because `hylla-config` is the sole path authority.
 //!
 //! Drives the REAL `hylla` binary twice — `config show` and `ingest` — with
 //! an isolated `HOME` + explicit `HYLLA_DATA_DIR` (both tempdirs), a `cwd`

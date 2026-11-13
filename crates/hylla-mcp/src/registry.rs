@@ -1,7 +1,7 @@
 //! The central tool REGISTRY — the single source of truth for both the
-//! generated tool docs (SPEC §1.1.26) and the `tools/list` visibility view.
+//! generated tool docs and the `tools/list` visibility view.
 //!
-//! Every `hylla_*` wire name the product commits to (SPEC digest §2) is
+//! Every `hylla_*` wire name the product commits to is
 //! declared here, once, before its `#[tool]`-tagged implementation exists.
 //! Declaring the full surface up front (rather than growing the registry
 //! reactively per implementing unit) is what lets [`crate::view`] generate
@@ -9,7 +9,7 @@
 //! need to wire up — the registry is the contract those units implement
 //! against, not a mirror of whatever happens to already be wired.
 //!
-//! Wire-name discipline (SPEC §1.1.20, project CLAUDE.md): the Hylla-side
+//! Wire-name discipline (project CLAUDE.md): the Hylla-side
 //! primitive is always a **skill** (`hylla_skill_*`); the old hylla_debrief_*
 //! coinage is dropped and MUST NOT appear anywhere in this registry — enforced
 //! by the `no_legacy_debrief_aliases` test below (a `#[cfg(test)]` item, so it
@@ -130,16 +130,16 @@ pub struct ToolSpec {
     /// hold fixed. This unit adds the CLASSIFICATION only; no tool behavior
     /// changes on it yet.
     pub authority: AuthorityClass,
-    /// SPEC-committed surface (§1.1.3) whose `#[tool]` implementation is not
+    /// Committed surface whose `#[tool]` implementation is not
     /// yet wired: documented as part of the committed surface but NEVER
-    /// routed/callable. The §1.1.26 bidirectional-parity contract keys on
+    /// routed/callable. The generated-docs bidirectional-parity contract keys on
     /// this — a `planned` entry MUST have no routed impl, a live (`!planned`)
     /// entry MUST have one. Flip to `false` in the same change that lands the
     /// routed `#[tool]` method.
     pub planned: bool,
 }
 
-/// The full committed `hylla_*` tool surface (SPEC digest §2), grouped by
+/// The full committed `hylla_*` tool surface, grouped by
 /// category. Order matches [`ToolCategory`] declaration order so the
 /// generated docs read in a stable, reviewable sequence.
 pub const REGISTRY: &[ToolSpec] = &[
@@ -241,7 +241,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::RProjection,
         planned: false,
     },
-    // audit.db read surface (SPEC §1.1.31 / §14.5): read-only projections over
+    // audit.db read surface: read-only projections over
     // the promoted tool-call stream. Grouped under `Read` (a doc-only grouping,
     // no gating semantics) because they are pure reads — no dedicated category
     // is warranted for three tools sharing the Read heading. Authority = `O`:
@@ -1188,7 +1188,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::C,
         planned: false,
     },
-    // E6 concept EXTRACT phase (SPEC §4.11.1 phase 1). `_ready` is a bounded
+    // E6 concept EXTRACT phase (phase 1). `_ready` is a bounded
     // READ (per-artifact frontier gate, funnels `resolve_authority` like every
     // R tool). `_mark_done` mints the durable per-artifact extract-done marker —
     // a corpus metadata write, so `Wm` like its sibling `hylla_submit_concepts`.
@@ -1293,7 +1293,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::WgS,
         planned: false,
     },
-    // The four §1.1.3-LOCKED Mode-2 `hylla_graph_edit_*` metadata legs are LIVE
+    // The four LOCKED Mode-2 `hylla_graph_edit_*` metadata legs are LIVE
     // (D3): each routes a `#[tool]` handler over the D3s working-band substrate.
     ToolSpec {
         wire_name: "hylla_graph_edit_add_node",
@@ -1577,7 +1577,7 @@ mod tests {
 
     #[test]
     fn no_legacy_debrief_aliases() {
-        // SPEC §1.1.20 / project CLAUDE.md: the debrief→skill rename is atomic —
+        // Project CLAUDE.md: the debrief→skill rename is atomic —
         // the dropped `hylla_debrief_*` coinage never appears on the wire.
         for tool in REGISTRY {
             assert!(
@@ -1760,7 +1760,7 @@ mod tests {
     /// caller-chosen band) `enforce_write_band_ceiling` before any `apply()`.
     /// Derived FROM the registry class then pinned against the expected set: a NEW
     /// Wm write tool added without wiring the funnel fails this LOUD (name/count
-    /// mismatch), closing the bare-`ArtifactRef::new` bypass class (§1.1.30).
+    /// mismatch), closing the bare-`ArtifactRef::new` bypass class.
     #[test]
     fn wm_family_is_exactly_the_authority_funneled_submit_set() {
         let wm: std::collections::BTreeSet<&str> = REGISTRY
@@ -2473,7 +2473,7 @@ mod tests {
         }
     }
 
-    /// GENERATED TOOL DOCS (INV-141): the description an agent's `tools/list`
+    /// GENERATED TOOL DOCS: the description an agent's `tools/list`
     /// receives is the registry summary the generated docs are built from,
     /// byte for byte. Ranges over the whole routed surface, so a tool is
     /// checked the moment it is routed, and every drift is named at once.

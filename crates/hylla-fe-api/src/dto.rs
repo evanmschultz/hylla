@@ -308,8 +308,8 @@ pub enum FeError {
         refusal: VectorRefusal,
     },
     /// A declared bound was zero. A neighbour count is the caller's explicit
-    /// bound, and a defaulted or clamped one is the silent cap SPEC §1.1.22
-    /// forbids.
+    /// bound, and a defaulted or clamped one is a silent cap, which is
+    /// forbidden.
     #[error("{field} must be greater than zero")]
     ZeroBound {
         /// The wire path of the zero bound.
@@ -363,8 +363,8 @@ macro_rules! vector_refusals {
         ///
         /// `VectorIndex::top_k_in` takes an embedding, a `k` and a scope and
         /// nothing else, so any of these could only be DROPPED while the caller
-        /// believes it was honoured — the input-was-ignored half of SPEC
-        /// §1.1.22. One variant per wire param, and every refusal this leg
+        /// believes it was honoured — the input-was-ignored half of NO SILENT
+        /// CAPS. One variant per wire param, and every refusal this leg
         /// raises lives HERE rather than bespoke at its return site: the
         /// inventory is what makes the advertised and the raised set provably
         /// the same.
@@ -477,8 +477,8 @@ pub struct GraphViewQuery {
 /// How many neighbours a declared vector search retrieves.
 ///
 /// `k` is a REQUIRED plain `u32` with no serde default: a neighbour count is
-/// the caller's explicit bound, and a defaulted one is the silent cap SPEC
-/// §1.1.22 forbids. Positivity is enforced at the call against
+/// the caller's explicit bound, and a defaulted one is a forbidden silent
+/// cap. Positivity is enforced at the call against
 /// [`FeError::ZeroBound`], so the wire type stays a plain integer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -508,7 +508,7 @@ pub struct SearchRequest {
     /// adapter's default field set.
     #[serde(default)]
     pub fields: Vec<String>,
-    /// Import-site facet filter (SPEC §5.9): a dedicated reverse lookup when
+    /// Import-site facet filter: a dedicated reverse lookup when
     /// set, never free text.
     #[serde(default)]
     pub imports: Option<String>,

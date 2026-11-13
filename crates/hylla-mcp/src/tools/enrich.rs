@@ -1,5 +1,5 @@
 //! `hylla_enrichment_context` / `hylla_submit_summary` / `hylla_enrichment_ready`
-//! — the agent-driven enrichment tool trio (SPEC §1.1.21/§6.3).
+//! — the agent-driven enrichment tool trio.
 //!
 //! Every wire method here is a thin translation layer over `hylla-enrich`'s
 //! already-tested store-backed handlers
@@ -8,7 +8,7 @@
 //! wire-shape conversion, the [`StorageAdapter`](crate::tools::enrich::StorageAdapter) that lets those handlers run
 //! against this crate's `Arc<dyn hylla_storage::Storage>` (they're generic
 //! over [`hylla_enrich::EnrichmentStore`], not `dyn Storage`, so they stay
-//! decoupled from the storage crate's full surface), and the SPEC §1.1.16
+//! decoupled from the storage crate's full surface), and the
 //! write-side scope gate `hylla_submit_summary` applies BEFORE handing a
 //! submission to the containment gate — a write targeting a `kind` this
 //! server's [`crate::ScopeBinding`] denies is rejected as
@@ -57,7 +57,7 @@ pub(crate) enum EnrichToolError {
     #[error(transparent)]
     InvalidArtifactRef(#[from] hylla_model::ModelError),
     /// The target node exists but is not visible under the caller's scope
-    /// binding — SPEC §1.1.16 requires this to look like "not found".
+    /// binding — the scope gate requires this to look like "not found".
     #[error("node `{id}` is not visible under the current scope binding")]
     NodeNotVisible {
         /// The id that was looked up.
@@ -260,7 +260,7 @@ impl hylla_enrich::handlers::submit::EnrichmentSubmitStore for StorageAdapter<'_
 }
 
 /// The FIXED refusal text for a submission whose target has a containment
-/// child this binding hides (SPEC §1.1.16).
+/// child this binding hides.
 ///
 /// Deliberately content-free: no child id, kind, name, status, or summary —
 /// otherwise refusing the write would itself become the leak the scope gate
@@ -334,14 +334,14 @@ fn ineligible_reason_str(reason: hylla_enrich::IneligibleReason) -> &'static str
 /// Wire params for `hylla_enrichment_context`.
 ///
 /// `deny_unknown_fields`: a misspelled/extra param is a loud deserialization
-/// error, never a silently-dropped no-op (SPEC §1.1.22 NO SILENT CAPS).
+/// error, never a silently-dropped no-op (NO SILENT CAPS).
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EnrichmentContextParams {
     /// The node being asked about (typically a candidate for
     /// `hylla_submit_summary`).
     pub node_id: String,
-    /// The node's artifact — MANDATORY authority (SPEC §3.1.3/§14.1); the read
+    /// The node's artifact — MANDATORY authority; the read
     /// is artifact/branch/snapshot-pinned before storage.
     pub artifact_id: String,
     /// The artifact's branch — MANDATORY; branch is an identity key.
@@ -623,12 +623,12 @@ pub struct SubmitSummaryOutput {
 /// Wire params for `hylla_enrichment_ready`.
 ///
 /// `deny_unknown_fields`: a misspelled/extra param is a loud deserialization
-/// error, never a silently-dropped no-op (SPEC §1.1.22 NO SILENT CAPS).
+/// error, never a silently-dropped no-op (NO SILENT CAPS).
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EnrichmentReadyParams {
-    /// The artifact whose ready frontier to compute — MANDATORY authority
-    /// (SPEC §3.1.3/§14.1); the frontier is artifact/branch/snapshot-pinned.
+    /// The artifact whose ready frontier to compute — MANDATORY authority;
+    /// the frontier is artifact/branch/snapshot-pinned.
     pub artifact_id: String,
     /// The artifact's branch — MANDATORY; branch is an identity key.
     pub branch: String,
@@ -720,7 +720,7 @@ fn frontier_totals(eligible: usize, done: usize, ready: usize) -> FrontierTotals
 #[tool_router(router = enrich_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
     /// Returns a node's CONTAINMENT children and its direct dependencies, each
-    /// with their resolved eligibility/enrichment state (SPEC §1.1.21).
+    /// with their resolved eligibility/enrichment state.
     #[tool(
         name = "hylla_enrichment_context",
         description = "Returns a node's immediate CONTAINMENT children AND its direct dependencies, with their summaries, as grounding."
@@ -738,7 +738,7 @@ impl HyllaServer {
 
     /// The ONE gated write path: stamps `enrichment_*` predicates onto each
     /// batch item independently, rejecting any whose containment children
-    /// are not all summarized (SPEC §1.1.21).
+    /// are not all summarized.
     #[tool(
         name = "hylla_submit_summary",
         description = "Writes a grounded summary; rejected if any CONTAINMENT child is unsummarized, or if another caller_id holds the node's claim; an accepted write releases the claim."
@@ -754,7 +754,7 @@ impl HyllaServer {
             .map_err(rmcp::ErrorData::from)
     }
 
-    /// Ready-NOW frontier (SPEC §7.1): per-node dependency predicate over
+    /// Ready-NOW frontier: per-node dependency predicate over
     /// containment + imports, never a level batch.
     #[tool(
         name = "hylla_enrichment_ready",
@@ -805,7 +805,7 @@ impl HyllaServer {
         let adapter = StorageAdapter(self.storage());
         let policy = self.eligibility()?;
 
-        // SPEC §1.1.16 precedes DL-124: the scope-visibility verdict is taken on
+        // The scope gate precedes DL-124: the scope-visibility verdict is taken on
         // the SAME pinned row `enrichment_context` would read, BEFORE that call.
         // A hidden node must look like "not visible" whatever it is — running
         // the handler first let a hidden `registry.SlotAnchor` leak its
@@ -839,7 +839,7 @@ impl HyllaServer {
             Err(_) => return Err(EnrichToolError::ContextUnavailable),
         };
 
-        // SPEC §1.1.16 applies to EVERY row a tool returns, children and
+        // The scope gate applies to EVERY row a tool returns, children and
         // dependencies alike: the target's own visibility verdict says nothing
         // about another node's kind, so an unfiltered projection published a
         // hidden row's id/name/kind/status/summary to a binding that may not
@@ -1013,7 +1013,7 @@ impl HyllaServer {
         // as-is. `hylla_submit_summary` has no `version_pin` param (summaries mint
         // in place on committed nodes), so `@LATEST` supplies the authority ceiling
         // only. The per-item `check_write(kind)` below stays the symmetric kind
-        // half (SPEC §1.1.16), independent of this identity gate.
+        // half, independent of this identity gate.
         //
         // Before both: a summary always carries a vector, so a server that
         // cannot embed refuses every item before it reads one.
@@ -1021,7 +1021,7 @@ impl HyllaServer {
         let bounded = self
             .resolve_authority(params.artifact_id, params.branch, Some("@LATEST"), None)
             .await?;
-        // DL-92 (§1.1.30): capture the resolved authority ceiling (Copy) BEFORE the
+        // DL-92: capture the resolved authority ceiling (Copy) BEFORE the
         // artifact_ref move, so the per-item write-band gate below can hold every
         // summary's target band at/under it.
         let ceiling = bounded.at;
@@ -1086,7 +1086,7 @@ impl HyllaServer {
                     continue;
                 }
             };
-            // DL-92 (§1.1.30 — lagom bounds gate WRITES too): a summary stamps at
+            // DL-92 (lagom bounds gate WRITES too): a summary stamps at
             // the target node's OWN committed band, so
             // route the SHARED write-band ceiling gate here too. Keeps the whole
             // `Wm` write-band class closed at one funnel: a band past the pin is a
@@ -2655,7 +2655,7 @@ mod tests {
         );
     }
 
-    /// SPEC §1.1.16 binds the DEPENDENCY rows exactly as it binds the
+    /// The scope gate binds the DEPENDENCY rows exactly as it binds the
     /// containment rows: the importer's own visibility verdict says nothing
     /// about the kind of a node it depends on. The hidden dependency is
     /// genuinely present in the handler's input — the visible one beside it
@@ -3006,7 +3006,7 @@ mod tests {
     #[tokio::test]
     async fn submit_summary_bound_spawn_at_ceiling_band_is_accepted() {
         use crate::authority::{AuthorityBinding, VersionPin};
-        // DL-92 (§1.1.30): the shared write-band ceiling gate is wired into
+        // DL-92: the shared write-band ceiling gate is wired into
         // submit_summary too (Wm-class uniformity), so a future per-item version arg
         // cannot reopen the write-band class. A spawn bound at Snapshot(1) stamping a
         // summary on a committed band-1 leaf (== its ceiling) is ACCEPTED — the bound
@@ -3184,8 +3184,8 @@ mod tests {
     }
 
     /// Visibility PRECEDES the DL-124 target verdict: a `registry.SlotAnchor`
-    /// whose kind the binding denies is `NodeNotVisible` (SPEC §1.1.16 "looks
-    /// like not found"), never the kind-revealing `target-ineligible` refusal —
+    /// whose kind the binding denies is `NodeNotVisible` (it looks like not
+    /// found), never the kind-revealing `target-ineligible` refusal —
     /// a hidden row must leak neither its existence-shape nor its reason.
     #[tokio::test]
     async fn hidden_bookkeeping_target_is_not_visible_not_target_ineligible() {
@@ -3830,7 +3830,7 @@ mod tests {
         );
     }
 
-    /// SPEC §1.1.16 on BOTH enrichment child paths, over a real SQLite store:
+    /// The scope gate on BOTH enrichment child paths, over a real SQLite store:
     /// a visible parent whose containment child's kind the binding denies must
     /// (a) publish NO field of that child through `hylla_enrichment_context`
     /// and (b) refuse the parent's submission with a fixed generic message

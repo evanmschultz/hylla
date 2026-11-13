@@ -1,6 +1,6 @@
 //! The Storage port: the one trait the embedded adapter
 //! (`hylla-storage-sqlite`) implements. Kept a trait, not a concrete type, so
-//! the SPEC-planned storage seam stays a real dependency-inversion boundary.
+//! the planned storage seam stays a real dependency-inversion boundary.
 //!
 //! This crate exists to collapse the Go MVP's five uncoordinated write methods
 //! into one atomic [`Storage::apply`], replace its silent `first:100` reads

@@ -2419,7 +2419,7 @@ struct TrustDecisionResp {
 }
 
 /// `POST /trust_check`: resolves the effective decision for a path; a miss is
-/// reported `unknown`, never coerced (SPEC trust-gate invariant).
+/// reported `unknown`, never coerced (trust-gate invariant).
 async fn trust_check(
     State(state): State<RouterState>,
     WireJson(req): WireJson<TrustCheckReq>,

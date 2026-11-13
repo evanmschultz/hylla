@@ -1,5 +1,5 @@
 //! `tools/list` visibility + GENERATED tool docs from the registry
-//! (SPEC §1.1.26 / project CLAUDE.md's "GENERATED TOOL DOCS" invariant).
+//! (the "GENERATED TOOL DOCS" invariant).
 //!
 //! Two things live here because they share one input ([`crate::registry`])
 //! and must never drift apart: which tools a given [`ScopeBinding`]
@@ -15,8 +15,8 @@ use std::fmt::Write as _;
 use crate::registry::{REGISTRY, ToolCategory};
 use crate::scope::ScopeBinding;
 
-/// The `hylla_*` tools visible under `scope`, per SPEC §1.1.7 ("disallowed
-/// tools never appear in `tools/list`"). Order matches [`REGISTRY`]
+/// The `hylla_*` tools visible under `scope`: disallowed tools never appear
+/// in `tools/list`. Order matches [`REGISTRY`]
 /// declaration order.
 pub fn visible_tools(scope: &ScopeBinding) -> Vec<&'static crate::registry::ToolSpec> {
     REGISTRY
@@ -48,8 +48,8 @@ pub fn generate_docs() -> String {
         let _ = writeln!(out, "| wire name | status | mutating | summary |");
         let _ = writeln!(out, "|---|---|---|---|");
         for tool in entries {
-            // `planned` = SPEC-committed surface with no routed impl yet
-            // (§1.1.26): documented here, but flagged so a reader never
+            // `planned` = committed surface with no routed impl yet:
+            // documented here, but flagged so a reader never
             // mistakes it for a callable tool.
             let status = if tool.planned { "planned" } else { "live" };
             let asks = if crate::tools::settings_request::needs_approval(tool.wire_name) {

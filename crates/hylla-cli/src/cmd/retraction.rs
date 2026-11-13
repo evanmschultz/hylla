@@ -1,5 +1,5 @@
 //! `hylla ingest retractions` — reconciles retraction-source facts into paper
-//! `veracity` (INV-118).
+//! `veracity`.
 //!
 //! The WRITE-side CLI driver over the Wt2c1 clients/parsers + Wt2c2a apply
 //! pipeline, consumed AS-IS from `hylla-ingest`'s public API (this crate adds no
@@ -9,7 +9,7 @@
 //!   — always available, never touches the network, so the parser/apply/report
 //!   path is exercisable from a fixture alone.
 //! - `--query-doi <doi>` (repeatable) + `--live`: per-DOI Crossref + OpenAlex
-//!   REST lookups. OPT-IN only (SPEC posture: live source calls never fire on a
+//!   REST lookups. OPT-IN only (live source calls never fire on a
 //!   default run) — `--query-doi` WITHOUT `--live` is a fail-loud error, never a
 //!   silent skip.
 //!
@@ -26,7 +26,7 @@
 //! [`RetractionReport::skipped_out_of_scope`] (NO SILENT CAPS), never rewritten
 //! at this run's band.
 //!
-//! # Conflicts / fallbacks (NO SILENT CAPS, SPEC §1.1.22)
+//! # Conflicts / fallbacks (NO SILENT CAPS)
 //! The apply pipeline resolves same-DOI disagreements deterministically and
 //! reports them; unmatched DOIs (no `--doi` binding) are counted, never
 //! dropped. Both surface verbatim on [`RetractionReport`] (human + `--json`).

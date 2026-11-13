@@ -9,7 +9,7 @@
 //! extra dependency. Rather than hand-writing a second insert call inside
 //! [`crate::apply`] (out of this unit's file scope, and a second write path
 //! for the same data is exactly the kind of write-primitive duplication the
-//! SPEC's "ONE atomic `apply`" ruling exists to avoid), `nodes_fts` is kept
+//! "ONE atomic `apply`" ruling exists to avoid), `nodes_fts` is kept
 //! in sync by `AFTER INSERT`/`AFTER UPDATE`/`AFTER DELETE` triggers on
 //! `nodes` declared here: every row `crate::apply` ever writes to `nodes`
 //! (today or in any future unit) is mirrored automatically, with zero
@@ -45,7 +45,7 @@
 //! reason, this adapter cannot honor it, and rather than silently returning
 //! every-language hits when a caller asked to narrow by language,
 //! [`SqliteStorage::search`] rejects the request loudly with
-//! [`SqliteError::UnsupportedLanguageFilter`] (SPEC §1.1.22 NO SILENT CAPS —
+//! [`SqliteError::UnsupportedLanguageFilter`] (NO SILENT CAPS —
 //! a filter parameter that silently does nothing is exactly the failure
 //! class that invariant forbids).
 //!
@@ -55,7 +55,7 @@
 //! the previous page stopped; a cursor this adapter did not itself produce
 //! (wrong prefix, non-numeric tail) is rejected loudly via
 //! [`SqliteError::CorruptRow`] rather than silently resumed from offset zero
-//! (SPEC §1.1.22 NO SILENT CAPS).
+//! (NO SILENT CAPS).
 //!
 //! **Multi-word queries:** free text is split into whitespace tokens and
 //! sent as an FTS5 boolean-OR of individually-quoted phrases (each token
@@ -161,8 +161,8 @@ fn classify_fts(ddl: Option<&str>) -> FtsShape {
 /// Single-page result cap for `search()`. `Storage::search`'s signature
 /// (already landed by an earlier unit) takes no `limit`/`after` — this is
 /// the adapter's own documented default bound, and [`hylla_model::Page::truncated`]
-/// still reports honestly when more than this many rows matched (SPEC
-/// §1.1.22 NO SILENT CAPS: the cap itself is not silent, it is named and
+/// still reports honestly when more than this many rows matched (NO
+/// SILENT CAPS: the cap itself is not silent, it is named and
 /// surfaced).
 const DEFAULT_SEARCH_LIMIT: u32 = 20;
 
@@ -449,8 +449,8 @@ fn search_sql(
     (sql, params)
 }
 
-/// Shared HEAD-vs-typed-[`SnapshotPredicate`] filter for the FTS join (SPEC
-/// §3.1.2 typed temporal predicates). `None` selects the open (HEAD) window
+/// Shared HEAD-vs-typed-[`SnapshotPredicate`] filter for the FTS join (typed
+/// temporal predicates). `None` selects the open (HEAD) window
 /// (`n.version_end IS NULL`); a `Some(pred)` maps each comparator to
 /// bound-parameterized SQL against the `nodes` alias `n`:
 ///

@@ -1,5 +1,5 @@
 //! The `BlobStore` port — content-addressed storage for bytes that must
-//! never live in the graph itself (SPEC §6.6.6; see [`hylla_model::BlobRef`]
+//! never live in the graph itself (see [`hylla_model::BlobRef`]
 //! for the reference shape this trait produces/consumes).
 //!
 //! Original doc bytes and rendered page images are large and opaque to the

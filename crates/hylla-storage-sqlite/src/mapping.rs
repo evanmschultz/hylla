@@ -1,9 +1,8 @@
-//! Snapshot↔version mapping — the `snapshot_versions` table (SPEC §3.1.2.2,
-//! F4 ruling).
+//! Snapshot↔version mapping — the `snapshot_versions` table (F4 ruling).
 //!
 //! Persists the durable link from a committed [`Snapshot`] to the release
 //! identity it corresponds to: an optional release `version` (packed release
-//! `i64`, `NULL` when the artifact has no release notion — §3.1.2.1), an
+//! `i64`, `NULL` when the artifact has no release notion), an
 //! optional display `label`, and the optional source `git_hash`. Written
 //! first-owner-wins atomically with ingest finalization and by
 //! `hylla_gdd_commit` (V3); read back by the MCP temporal-range resolver (V4)
@@ -14,7 +13,7 @@
 //! an existing `(artifact_id, branch, snapshot)` key fails loud with typed
 //! [`SqliteError::SnapshotVersionConflict`] and zero writes — a wrong
 //! version/hash silently replacing the mapping would poison the time-travel
-//! deps-context query §3.1.2 names as its consumer.
+//! deps-context query that consumes it.
 
 use std::str::FromStr;
 
@@ -407,7 +406,7 @@ mod tests {
             .await
             .expect("record git-ordinal row");
 
-        // A version-NULL row (artifact with no release notion, §3.1.2.1) at a
+        // A version-NULL row (artifact with no release notion) at a
         // later snapshot — proves NULL round-trips as None, never Some(0), and
         // its scheme column stays NULL (pairing).
         let null_version = SnapshotVersion {

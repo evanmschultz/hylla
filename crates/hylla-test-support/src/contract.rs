@@ -2,7 +2,7 @@
 //! adapter (`hylla-storage-sqlite`) must pass.
 //!
 //! Written once here rather than inline in the adapter crate so the port
-//! abstraction (SPEC: `Storage` trait) is provable by construction: any
+//! abstraction (the `Storage` trait) is provable by construction: any
 //! backend that passes this exact function is interchangeable from a caller's
 //! point of view (the suite is the port's behavioral spec, ready for a second
 //! adapter if one is ever added). Each check below asks for a FRESH store
@@ -3592,7 +3592,7 @@ where
     }
 }
 
-/// Weighted-graph port invariant (§14.4 external-fact path, Wt2c2c): the
+/// Weighted-graph port invariant (external-fact path, Wt2c2c): the
 /// retraction pipeline CAS-writes a paper root's `veracity` through
 /// [`Storage::apply_cas`] under [`CasIntent::VeracityWrite`] — a locator-less
 /// node no `Structural` CAS could anchor. Locked in the PORT suite so ANY adapter
@@ -3688,7 +3688,7 @@ where
     );
 }
 
-/// Weighted-graph port invariant (§14.4 external-fact path, DL-43 MAJOR-3/4):
+/// Weighted-graph port invariant (external-fact path, DL-43 MAJOR-3/4):
 /// a multi-paper `VeracityWrite` batch must preserve the caller's `veracity` for
 /// EVERY id in its per-node `anchors` map (the gated root AND every authoritative
 /// sibling) — none silently grafted away — while an UNNAMED node grafts the open
@@ -6449,7 +6449,7 @@ where
     );
 }
 
-/// SPEC §1.1.22 NO SILENT CAPS: an unlimited stream over a >100-row fixture
+/// NO SILENT CAPS: an unlimited stream over a >100-row fixture
 /// must return every row, and only an explicit `limit` may truncate a read —
 /// with `truncated` reported, never silently.
 async fn no_silent_cap_cursor_drain<S, F, Fut>(mk: &F)
@@ -6528,7 +6528,7 @@ where
 }
 
 /// Re-applying an earlier version for the same identity (same scope + node
-/// id) must be rejected — forward-only ingest (SPEC §3.1.13/§3.7).
+/// id) must be rejected — forward-only ingest.
 async fn forward_only_version_reject<S, F, Fut>(mk: &F)
 where
     S: Storage,
@@ -6944,13 +6944,13 @@ where
     );
 }
 
-/// Snapshot↔version mapping (SPEC §3.1.2.2, F4 ruling): a recorded
+/// Snapshot↔version mapping (F4 ruling): a recorded
 /// `(snapshot, version, label, git_hash)` row reads back exactly (incl. a
-/// legal `version: None` row for an artifact with no release notion,
-/// §3.1.2.1); re-recording the SAME `(artifact, branch, snapshot)` key is a
+/// legal `version: None` row for an artifact with no release notion);
+/// re-recording the SAME `(artifact, branch, snapshot)` key is a
 /// typed [`StorageError::SnapshotVersionConflict`] with zero overwrite, never
 /// a silent replace (a wrong version/hash would poison the time-travel
-/// deps-context query §3.1.2 depends on).
+/// deps-context query that depends on it).
 async fn snapshot_version_mapping_roundtrip_and_conflict<S, F, Fut>(mk: &F)
 where
     S: Storage,
@@ -6987,7 +6987,7 @@ where
         .await
         .expect("record GitOrdinal mapping row");
 
-    // A version-NULL row is legal (§3.1.2.1) — proves NULL round-trips as
+    // A version-NULL row is legal — proves NULL round-trips as
     // None, not Some(0), and its scheme column stays NULL (pairing).
     let null_version = SnapshotVersion {
         snapshot: Snapshot::committed(4).expect("committed(4)"),

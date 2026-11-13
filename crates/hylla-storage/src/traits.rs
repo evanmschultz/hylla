@@ -1,13 +1,13 @@
 //! The `Storage` port — the single trait the embedded backend adapter
 //! (`hylla-storage-sqlite`) implements. It stays a trait, not a concrete type,
-//! so the SPEC-planned storage seam remains a real dependency-inversion port.
+//! so the planned storage seam remains a real dependency-inversion port.
 //!
 //! This collapses the Go MVP's five uncoordinated write methods into one atomic
 //! [`Storage::apply`], and replaces its silent `first:100`-shaped reads with
 //! cursor-drained streams (`nodes`/`edges`) as the default plus an explicit,
 //! `NonZeroU32`-limited, `truncated`-reporting paged form
-//! (`nodes_page`/`edges_page`) for callers that want bounded results (SPEC
-//! §1.1.22 NO SILENT CAPS). `#[async_trait]` is required to keep this trait
+//! (`nodes_page`/`edges_page`) for callers that want bounded results (NO
+//! SILENT CAPS). `#[async_trait]` is required to keep this trait
 //! object-safe with `async fn`s — every consumer (`GraphCheck::run(&self,
 //! store: &dyn Storage, ...)`, the FE API, the MCP tool handlers) needs
 //! `&dyn Storage`, not a generic parameter.
@@ -111,10 +111,10 @@ pub struct ArtifactMeta {
     pub structural_only: bool,
 }
 
-/// One persisted snapshot↔version mapping row (SPEC §3.1.2.2, F4 ruling).
+/// One persisted snapshot↔version mapping row (F4 ruling).
 ///
 /// Links a committed [`Snapshot`] to the release identity it corresponds to,
-/// so a later time-travel deps-context query (§3.1.2 named consumer) can turn
+/// so a later time-travel deps-context query (its named consumer) can turn
 /// a release-version or git-hash range into snapshot bounds. Written write-once
 /// at ingest (V6) and `hylla_gdd_commit` (V3); read back by the MCP range
 /// resolver (V4). This unit lands the surface + contract lock only.
@@ -123,7 +123,7 @@ pub struct ArtifactMeta {
 /// [`ReleaseStamp`] is carried opaquely — the storage layer never interprets
 /// it, only its paired [`hylla_model::VersionScheme`] (persisted as the
 /// `scheme` TEXT column, DL-25) so V4 orders per-scheme. Every release-side
-/// field is `Option`: an artifact with no release notion (§3.1.2.1) records a
+/// field is `Option`: an artifact with no release notion records a
 /// `version: None` row (⇒ both `version` and `scheme` columns `NULL`), and a
 /// non-git ingest records `git_hash: None`. Pairing `scheme` INSIDE the stamp
 /// makes a value-without-scheme row unrepresentable at the type boundary (DL-25
@@ -133,7 +133,7 @@ pub struct SnapshotVersion {
     /// The committed snapshot this mapping is keyed at (packed `i64`).
     pub snapshot: Snapshot,
     /// The release identity + its [`hylla_model::VersionScheme`], or `None`
-    /// when the artifact has no release notion (§3.1.2.1) — both the `version`
+    /// when the artifact has no release notion — both the `version`
     /// and `scheme` columns store `NULL`, never coerced to `0`/`""`.
     pub version: Option<ReleaseStamp>,
     /// The display/prerelease label carried alongside the packed release
@@ -188,7 +188,7 @@ pub struct RowWindowTimes {
     pub end: Option<SnapshotTime>,
 }
 
-/// One append-only external-fact provenance row (INV-117): the durable,
+/// One append-only external-fact provenance row: the durable,
 /// DOI-keyed evidence a node's `veracity` is derived FROM — never the veracity
 /// number itself.
 ///
@@ -251,9 +251,8 @@ pub struct DoiBinding {
     pub node_id: NodeId,
 }
 
-/// One row of the NON-VERSIONED activation side-table (INV-118 weight
-/// separation): a node's cumulative usage signal — the THIRD
-/// distinct weight axis, kept apart from `veracity` (durable external fact,
+/// One row of the NON-VERSIONED activation side-table: a node's cumulative
+/// usage signal — the THIRD distinct weight axis, kept apart from `veracity` (durable external fact,
 /// versioned via `apply()`) and `confidence` (provenance trust, on the edge).
 ///
 /// Activation is the ONLY weight that is NOT time-travelled: it answers "how
@@ -262,7 +261,7 @@ pub struct DoiBinding {
 /// in its own side-table, UPSERTed IN PLACE (no history rows, no window
 /// closing), and NEVER flows through [`Storage::apply`]/`ChangeSet` (the sole
 /// `nodes`/`edges` write unit) — a reinforce must mint no graph snapshot and
-/// must not perturb a temporal read (the §14.4 acceptance: an `as_of` read is
+/// must not perturb a temporal read (the acceptance: an `as_of` read is
 /// byte-identical before/after any activation write). Storage persists only
 /// the two raw counters; the decay + rerank-blend SEMANTICS are owned by
 /// `hylla-search` (`activation::decayed`), never here.
@@ -281,7 +280,7 @@ pub struct Activation {
 /// What KIND of write an [`Storage::apply_cas`] call performs — selects the CAS
 /// gate anchor + veracity-graft semantics for the ONE shared entrypoint (no
 /// fourth write primitive: `apply` + `apply_cas` + `promote_working` stay THE
-/// write entrypoints, SPEC storage ruling).
+/// write entrypoints).
 ///
 /// Four writers share `apply_cas`; the structural/veracity pair need OPPOSITE
 /// handling of two things:
@@ -289,7 +288,7 @@ pub struct Activation {
 ///   external-fact weight, so [`Storage::apply_cas`] grafts the open row's
 ///   `veracity` forward — a structural batch built from a stale read never
 ///   NULLs a durable weight (lost update). `VeracityWrite` IS the veracity
-///   authority (§14.4 retraction pipeline), so the caller's supplied `veracity`
+///   authority (the retraction pipeline), so the caller's supplied `veracity`
 ///   is KEPT for EVERY id named in its `anchors` map — a multi-paper batch
 ///   preserves every authoritative root's caller veracity, not just the gated
 ///   one (DL-43 MAJOR-3). An unnamed node in the batch grafts forward like a
@@ -438,12 +437,12 @@ pub enum CasIntent {
     /// against).
     Structural {
         /// The `region_hash` the gated node's open-row locator must still carry —
-        /// a concurrent in-place edit to THIS node changes it (§6.7.6.1). Moved
+        /// a concurrent in-place edit to THIS node changes it. Moved
         /// INTO the variant (DL-46.2) so it is UNREPRESENTABLE for the veracity
         /// path that has no region to anchor.
         expected_region_hash: HashHex,
     },
-    /// External-fact veracity write (§14.4): KEEP the caller's `veracity` for
+    /// External-fact veracity write: KEEP the caller's `veracity` for
     /// every id in `anchors`; gate each anchored node on `version_start` +
     /// `content_hash` in one transaction (paper roots are locator-less, so no
     /// region anchor exists).
@@ -647,7 +646,7 @@ pub enum InitializeContentExpected {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VeracityAnchor {
     /// The `version_start` this node's open row must still carry (monotonic
-    /// lineage, §3.1.2). The batch's row for this node must ADVANCE strictly
+    /// lineage). The batch's row for this node must ADVANCE strictly
     /// PAST it (DL-46.3), so competing same-version writers collide here.
     pub expected_version_start: Snapshot,
     /// The [`hylla_model::content_fingerprint`] this node's open row must still
@@ -656,8 +655,7 @@ pub struct VeracityAnchor {
     pub expected_content_hash: HashHex,
 }
 
-/// The graph-leg compare-and-set expectation for one GDD edit (SPEC
-/// §6.7.6.2).
+/// The graph-leg compare-and-set expectation for one GDD edit.
 ///
 /// A GDD file edit lands file-first; the graph leg then re-ingests the edited
 /// node in a SEPARATE short transaction ([`Storage::apply_cas`]). Between the
@@ -669,7 +667,7 @@ pub struct VeracityAnchor {
 /// the already-landed file edit from its graph projection.
 ///
 /// - `expected_version_start` — the node's monotonic snapshot lineage
-///   (§3.1.2, forward-only §3.1.13). `Structural` uses it with `region_hash` to
+///   (forward-only). `Structural` uses it with `region_hash` to
 ///   close ABA; `InitializeContent { expected: Blank }` uses it to ensure the
 ///   caller heals the exact blank lineage it observed. Enrichment submits write
 ///   in place at the SAME `version_start`; their intent therefore additionally
@@ -726,7 +724,7 @@ pub struct WorkingAdvance {
     /// pass: `committed(N)` on a session's FIRST edit, `working(N, seq)` on
     /// every subsequent in-place advance.
     pub expected_snapshot: Snapshot,
-    /// The content anchor the open row's CAS gates on (§6.7.6.1); a concurrent
+    /// The content anchor the open row's CAS gates on; a concurrent
     /// edit changes it. DUAL-ROLE (DL-66 1b): for a LOCATED node it is the
     /// `region_hash` the open row's locator must still anchor; for a LOCATOR-LESS
     /// node (a paper root / metadata node with no byte span) it is the
@@ -758,7 +756,7 @@ pub struct WorkingClose {
     /// when closing an already-working row (DL-11 close-of-committed and
     /// close-of-working both legal).
     pub expected_snapshot: Snapshot,
-    /// The content anchor the open row's CAS gates on (§6.7.6.1); a concurrent
+    /// The content anchor the open row's CAS gates on; a concurrent
     /// edit changes it. DUAL-ROLE (DL-66 1b), exactly as
     /// [`WorkingAdvance::expected_region_hash`]: the `region_hash` for a LOCATED
     /// node, the [`hylla_model::content_fingerprint`] for a LOCATOR-LESS one — the
@@ -1221,7 +1219,7 @@ pub struct PromoteWorking {
     pub band: i64,
     /// The release identity + its [`hylla_model::VersionScheme`] recorded in
     /// the write-once `snapshot_versions` mapping at `committed(N+1)`, or `None`
-    /// for an artifact with no release notion (§3.1.2.1). Storage stays
+    /// for an artifact with no release notion. Storage stays
     /// int-domain (F12) — the release `value` is carried opaquely, only its
     /// paired scheme is persisted for per-scheme ordering (DL-25).
     pub version: Option<ReleaseStamp>,
@@ -1247,8 +1245,8 @@ pub struct PromoteReport {
     /// `committed(N+1)` (the edits/creates that become the new committed state).
     pub rows_promoted: u64,
     /// Count of CLOSED working residue rows DELETED (mid-session
-    /// create-then-delete / edit-then-delete states that never commit — SPEC:
-    /// "uncommitted GDD-only states do not persist"). A closed COMMITTED-band
+    /// create-then-delete / edit-then-delete states that never commit:
+    /// uncommitted GDD-only states do not persist). A closed COMMITTED-band
     /// row (a pre-session committed row closed by a first-edit) is NOT residue
     /// and is never counted here — instead its working-band `version_end` is
     /// RE-STAMPED forward to `committed(N+1)` (see [`Storage::promote_working`])
@@ -1267,7 +1265,7 @@ pub struct PromoteReport {
     /// INTO the band closes at the committed boundary, not mid-band, so the
     /// reconcile/abandon reopen predicate can no longer resurrect the pre-edit
     /// original. Surfaced (DL-71 ruling 3) so that load-bearing re-stamp is
-    /// AUDITABLE, never silent (SPEC §1.1.22 NO SILENT CAPS). `0` for a clean
+    /// AUDITABLE, never silent (NO SILENT CAPS). `0` for a clean
     /// session with no first-edits (nothing closed into the band); edges are
     /// mint-only today (D3s-1a), so this counts node re-stamps until edge
     /// first-edit closes land.
@@ -1280,10 +1278,10 @@ pub struct PromoteReport {
 /// boundary) are a GDD edit session's rows. The sweep RESTORES committed HEAD
 /// (re-opens any committed row a first-edit closed into the working band) and
 /// DELETES every working row — reporting the EXACT counts so nothing is
-/// silently discarded (SPEC §1.1.22 NO SILENT CAPS).
+/// silently discarded (NO SILENT CAPS).
 ///
 /// An ingest report carries one too, and it is always empty there: ingest
-/// refuses on working rows and never sweeps them (SPEC INV-077).
+/// refuses on working rows and never sweeps them (DL-234).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ReconcileReport {
     /// Working rows DELETED — open working edits AND closed mid-session residue
@@ -1313,7 +1311,7 @@ pub struct ReconcileReport {
     /// close would RESURRECT superseded / committed-deleted state (the executed P8
     /// shape: a committed deletion at c3 revived by a stranded close), so the
     /// candidate is LEFT CLOSED and surfaced here — a fail-loud anomaly the caller
-    /// investigates, NEVER a silent repair (SPEC §1.1.22 NO SILENT CAPS). Empty in
+    /// investigates, NEVER a silent repair (NO SILENT CAPS). Empty in
     /// every clean crash/abandon path; deduped.
     #[serde(default)]
     pub reopen_anomalies: Vec<String>,
@@ -1912,7 +1910,7 @@ pub trait Storage: Send + Sync {
     /// A first application checks for GDD working rows inside its transaction,
     /// before any other check, and refuses with
     /// [`StorageError::IngestWorkingStateDrift`] when any exist, writing
-    /// nothing and leaving the rows as found (SPEC INV-077). The caller's
+    /// nothing and leaving the rows as found (DL-234). The caller's
     /// earlier check holds no lock, so this is the one that cannot race.
     ///
     /// The default performs no writes and fails loudly.
@@ -2054,8 +2052,8 @@ pub trait Storage: Send + Sync {
         Err(StorageError::ArtifactAdvanceUnsupported)
     }
 
-    /// Records the first-owner-wins snapshot↔version mapping row for `r` (SPEC
-    /// §3.1.2.2, F4 ruling). Written at ingest (V6) and `hylla_gdd_commit`
+    /// Records the first-owner-wins snapshot↔version mapping row for `r` (F4
+    /// ruling). Written at ingest (V6) and `hylla_gdd_commit`
     /// (V3).
     ///
     /// An exact replay of every typed/byte field at the same
@@ -2063,8 +2061,8 @@ pub trait Storage: Send + Sync {
     /// write and no mutation-epoch advance. Any differing replay fails LOUD
     /// with [`StorageError::SnapshotVersionConflict`] and zero writes — never a
     /// silent overwrite, since a wrong version/hash silently replacing the
-    /// durable mapping would poison the time-travel deps-context query §3.1.2
-    /// names as its consumer.
+    /// durable mapping would poison the time-travel deps-context query that
+    /// consumes it.
     async fn record_snapshot_version(
         &self,
         r: &ArtifactRef,
@@ -2122,7 +2120,7 @@ pub trait Storage: Send + Sync {
         Err(StorageError::SnapshotTimesUnsupported)
     }
 
-    /// Appends external-fact provenance rows (INV-117) — the DOI-keyed
+    /// Appends external-fact provenance rows — the DOI-keyed
     /// evidence `veracity` is derived FROM (the poisoning defense), NOT the
     /// score itself.
     ///
@@ -2151,7 +2149,7 @@ pub trait Storage: Send + Sync {
     /// Reads every [`ExternalFact`] recorded for `doi`, cursor-drained by the
     /// adapter internally — every matching row, ascending by `retrieved_at`
     /// (the append/observation order the veracity-matching pass replays), with
-    /// NO implicit page cap (SPEC §1.1.22 NO SILENT CAPS). Insertion order
+    /// NO implicit page cap (NO SILENT CAPS). Insertion order
     /// breaks `retrieved_at` ties so a same-instant batch stays stable.
     ///
     /// # Errors
@@ -2188,7 +2186,7 @@ pub trait Storage: Send + Sync {
     }
 
     /// Reads every [`DoiBinding`] recorded for `doi`, cursor-drained (every
-    /// matching row, NO implicit cap — SPEC §1.1.22). A DOI may bind multiple
+    /// matching row, NO implicit cap). A DOI may bind multiple
     /// nodes; each is returned once (idempotent-dedup by the write side).
     ///
     /// # Errors
@@ -2203,7 +2201,7 @@ pub trait Storage: Send + Sync {
     }
 
     /// Reinforces each node in `ids` at `snapshot` — the NON-VERSIONED usage
-    /// write (INV-118). Per id an in-place UPSERT:
+    /// write. Per id an in-place UPSERT:
     /// `usage_count += 1`, `last_used_snapshot = max(existing, snapshot)`. NO
     /// version window opens/closes and NO history row is minted — activation
     /// is a live statistic, not time-travelled state — so this NEVER goes
@@ -2239,8 +2237,8 @@ pub trait Storage: Send + Sync {
     /// an unrecorded id is ABSENT from the map, never fabricated as a zero
     /// row (a "never served" node and a hypothetical "served then fully
     /// decayed" node are distinct, and the blend must tell them apart).
-    /// Order-independent; EVERY id in `ids` is read with NO implicit cap (SPEC
-    /// §1.1.22) — the adapter drains all matches (batching internally as needed
+    /// Order-independent; EVERY id in `ids` is read with NO implicit cap
+    /// — the adapter drains all matches (batching internally as needed
     /// to stay under any statement limit), never silently truncating the slice.
     ///
     /// # Errors
@@ -2309,7 +2307,7 @@ pub trait Storage: Send + Sync {
     /// backward window.
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError>;
 
-    /// The compare-and-set variant of [`Storage::apply`] (SPEC §6.7.6.2),
+    /// The compare-and-set variant of [`Storage::apply`],
     /// serving seven writers selected by [`CasExpectation::intent`]:
     ///
     /// - [`CasIntent::CreateGroup`] — the `Missing` create below, for every node
@@ -2347,7 +2345,7 @@ pub trait Storage: Send + Sync {
     ///   no external-fact weight, so a stale-read batch never NULLs a durable
     ///   value). Working-band snapshots in `cs` are EXEMPT (the legitimate GDD
     ///   edit path).
-    /// - [`CasIntent::VeracityWrite`] — the §14.4 external-fact path. Gates a
+    /// - [`CasIntent::VeracityWrite`] — the external-fact path. Gates a
     ///   PER-NODE anchor map (DL-46.1): EVERY entry `{id → {version_start,
     ///   content_hash}}` — the gated root AND every authoritative sibling — must
     ///   match its open row IN THE SAME transaction; any drifted OR absent
@@ -2411,7 +2409,7 @@ pub trait Storage: Send + Sync {
     ///
     /// The gate and the batch write run in ONE `BEGIN IMMEDIATE` transaction so
     /// no concurrent commit can slip between check and write (single-writer
-    /// TOCTOU closure, §6.7.6.2). Any drift fails LOUD with
+    /// TOCTOU closure). Any drift fails LOUD with
     /// [`StorageError::CasDrift`] and writes nothing — never a silent no-op that
     /// would orphan an already-landed file edit. Adapters retry a bounded number
     /// of times on transient lock contention, each on a fresh transaction.
@@ -2768,7 +2766,7 @@ pub trait Storage: Send + Sync {
     /// - DELETE the band's CLOSED working residue
     ///   (`version_start` in the band, `version_end IS NOT NULL`) — a
     ///   create-then-delete / edit-then-delete node that never reached commit
-    ///   does NOT persist (SPEC).
+    ///   does NOT persist.
     /// - RE-STAMP FORWARD every PRE-SESSION close (DL-70 ruling 1; DL-72 ruling 1
     ///   band-0 extension): a committed row a first-edit closed INTO the band —
     ///   `version_start` on a committed boundary (`committed(≤N)`) OR a legacy
@@ -2841,7 +2839,7 @@ pub trait Storage: Send + Sync {
     /// a first-edit closed into the working band, deletes every working row,
     /// and REPORTS the exact counts (see [`ReconcileReport`] — NO SILENT CAP).
     ///
-    /// **Ingest never calls this (SPEC INV-077).** No row records whether its
+    /// **Ingest never calls this (DL-234).** No row records whether its
     /// session is alive, so a sweep cannot tell a crashed session from an
     /// agent mid-edit; ingest refuses on working rows instead, up front and
     /// again inside [`Self::apply_ingest_candidate`]'s transaction. Discarding
@@ -3338,8 +3336,8 @@ pub trait Storage: Send + Sync {
     }
 
     /// Streams every node matching `q`, cursor-drained by the adapter
-    /// internally — this is the DEFAULT read shape (SPEC §1.1.22 NO SILENT
-    /// CAPS): a caller iterating this stream to completion sees every
+    /// internally — this is the DEFAULT read shape (NO SILENT CAPS): a caller
+    /// iterating this stream to completion sees every
     /// matching row, full stop, with no implicit page-size cap.
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>>;
 
@@ -3414,8 +3412,7 @@ pub trait Storage: Send + Sync {
     ) -> Result<Page<Edge>, StorageError>;
 
     /// Reports dependency drift (out-of-date/vulnerable/yanked) for `r`'s
-    /// current manifest/lockfile surface (SPEC §6.12 vuln cross-surface
-    /// JOIN).
+    /// current manifest/lockfile surface (a vuln cross-surface JOIN).
     async fn dep_drift(&self, r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError>;
 
     /// Cheap O(1) [`GraphHead`] live-head marker for `scope` (or the whole
@@ -4341,7 +4338,7 @@ mod tests {
         use hylla_model::Snapshot;
         use pretty_assertions::assert_eq;
 
-        // A version-NULL row (§3.1.2.1) must round-trip its `None`s as JSON
+        // A version-NULL row must round-trip its `None`s as JSON
         // `null`, never coercing to Some(0)/"".
         let rec = SnapshotVersion {
             snapshot: Snapshot::committed(3).unwrap(),
