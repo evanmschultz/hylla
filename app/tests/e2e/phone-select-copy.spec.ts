@@ -1,5 +1,6 @@
 import type { Page, TestInfo } from "@playwright/test";
 import { BACKEND_ADDR } from "./backend";
+import { boardTile } from "./board-tile";
 import { ownedLongCard } from "./owned-long-card";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
@@ -212,7 +213,7 @@ test.describe("phone: text selects and copies (live devserver)", () => {
     const errors = collectBrowserErrors(page);
     const card = await longCard(page, testInfo);
     await page.goto(KANBAN_URL);
-    const opener = page.locator(`[data-board-card-id="${card.id}"]`);
+    const opener = await boardTile(page, card.id);
     await expect(opener).toBeVisible({ timeout: 30_000 });
     await opener.click();
     const detail = page.getByTestId("kanban-card-detail");

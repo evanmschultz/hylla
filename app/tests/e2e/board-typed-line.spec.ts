@@ -1,5 +1,6 @@
 import type { Locator, Page, TestInfo } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
+import { boardTile } from "./board-tile";
 import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { foldBarFaults } from "./fold-bars";
@@ -110,7 +111,7 @@ async function openFromSidebar(
     .getByRole("button", { name: "Board" })
     .click();
   const side = page.locator('aside [data-feature-surface="kanban"]');
-  const opener = side.locator(`[data-board-card-id="${id}"]`);
+  const opener = await boardTile(side, id, { firstRead: 60_000 });
   await expect(opener).toBeAttached({ timeout: 60_000 });
   await opener.scrollIntoViewIfNeeded();
   await opener.click();

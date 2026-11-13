@@ -1,5 +1,6 @@
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
+import { boardTile } from "./board-tile";
 import { collectBrowserErrors } from "./console-collectors";
 import { expect, type Page, test } from "./protocol-capture";
 import { expectInsideScroller } from "./steady";
@@ -96,9 +97,7 @@ async function backendFacts(
 
 async function openPanel(page: Page, card: FreeCard) {
   await page.goto(KANBAN_URL);
-  const button = page.locator(
-    `[data-column="${card.column}"] [data-board-card-id="${card.id}"]`,
-  );
+  const button = await boardTile(page, card.id, { column: card.column });
   await expect(button).toBeVisible({ timeout: 30_000 });
   await button.click();
   const detail = page.getByTestId("kanban-card-detail");

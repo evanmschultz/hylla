@@ -2,6 +2,7 @@ import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import path from "node:path";
 import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
+import { boardTile } from "./board-tile";
 import { openPinnedBox } from "./card-box";
 import { entryHeadClashes } from "./entry-head";
 import {
@@ -190,7 +191,7 @@ test.describe("the composer on a phone (live devserver)", () => {
     const nodeId = mint(info);
     await page.addInitScript(fakeKeyboard);
     await page.goto(`/kanban.html?dir=${encodeURIComponent(work)}`);
-    const opener = page.locator(`[data-board-card-id="${nodeId}"]`);
+    const opener = await boardTile(page, nodeId);
     await expect(opener).toBeVisible({ timeout: 30_000 });
     await opener.click();
     await mountPhoneHandling(page);
@@ -235,7 +236,7 @@ test.describe("the composer on a phone (live devserver)", () => {
     await page.setViewportSize({ width: 402, height: 874 });
     await page.addInitScript(fakeKeyboard);
     await page.goto(`/kanban.html?dir=${encodeURIComponent(work)}`);
-    const opener = page.locator(`[data-board-card-id="${nodeId}"]`);
+    const opener = await boardTile(page, nodeId);
     await expect(opener).toBeVisible({ timeout: 30_000 });
     await opener.click();
     await mountPhoneHandling(page);
@@ -307,7 +308,7 @@ test.describe("the composer on a phone (live devserver)", () => {
       body: "Asked under a long name.",
     });
     await page.goto("/kanban.html");
-    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    const opener = await boardTile(page, card.node_id);
     await expect(opener).toBeVisible({ timeout: 30_000 });
     await opener.click();
     const detail = page.getByTestId("kanban-card-detail");
@@ -350,7 +351,7 @@ test.describe("the composer on a phone (live devserver)", () => {
     phoneOnly(info);
     const nodeId = mint(info);
     await page.goto("/kanban.html");
-    const opener = page.locator(`[data-board-card-id="${nodeId}"]`);
+    const opener = await boardTile(page, nodeId);
     await expect(opener).toBeVisible({ timeout: 30_000 });
     await opener.click();
     const detail = page.getByTestId("kanban-card-detail");
@@ -427,7 +428,7 @@ test.describe("the composer on a phone (live devserver)", () => {
     phoneOnly(info);
     const nodeId = mint(info);
     await page.goto("/kanban.html");
-    const opener = page.locator(`[data-board-card-id="${nodeId}"]`);
+    const opener = await boardTile(page, nodeId);
     await expect(opener).toBeVisible({ timeout: 30_000 });
     await opener.click();
     const detail = page.getByTestId("kanban-card-detail");

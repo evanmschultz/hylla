@@ -1,6 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
+import { boardTile } from "./board-tile";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import {
@@ -48,7 +49,7 @@ test("uncertain send safety scrolls by keyboard without hiding its title", async
   // content width, rather than giving the fixture the entire desktop width.
   await page.setViewportSize({ width: 220, height: 480 });
   await page.goto(KANBAN_URL);
-  await page.locator(`[data-board-card-id="${card.node_id}"]`).click();
+  await (await boardTile(page, card.node_id)).click();
   const detail = page.getByTestId("kanban-card-detail");
   await openPinnedBox(detail);
   const form = detail.getByTestId("kanban-comment-form");
@@ -268,7 +269,7 @@ for (const keyboard of [false, true]) {
     await page.setViewportSize({ width: 874, height: 402 });
     await page.addInitScript(fakeKeyboard);
     await page.goto(KANBAN_URL);
-    await page.locator(`[data-board-card-id="${card.node_id}"]`).click();
+    await (await boardTile(page, card.node_id)).click();
     await mountPhoneHandling(page);
     await page.addScriptTag({
       type: "module",
@@ -526,7 +527,7 @@ async function openCard(
 ): Promise<{ detail: Locator; box: Locator }> {
   if (phone) await page.addInitScript(fakeKeyboard);
   await page.goto(KANBAN_URL);
-  const opener = page.locator(`[data-board-card-id="${card.nodeId}"]`);
+  const opener = await boardTile(page, card.nodeId);
   await expect(opener).toBeVisible({ timeout: 30_000 });
   await opener.click();
   const detail = page.getByTestId("kanban-card-detail");

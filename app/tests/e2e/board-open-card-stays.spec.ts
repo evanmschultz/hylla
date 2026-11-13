@@ -1,4 +1,5 @@
 import { BACKEND_URL } from "./backend";
+import { boardTile } from "./board-tile";
 import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { expect, type Locator, type Page, test } from "./protocol-capture";
@@ -51,7 +52,7 @@ async function openAndType(
   card: Minted,
 ): Promise<{ detail: Locator; box: Locator }> {
   await page.goto(KANBAN_URL);
-  const opener = page.locator(`[data-board-card-id="${card.nodeId}"]`);
+  const opener = await boardTile(page, card.nodeId);
   await expect(opener).toBeVisible({ timeout: 30_000 });
   await opener.click();
   const detail = page.getByTestId("kanban-card-detail");
@@ -164,7 +165,7 @@ test.describe("an open card stays open (live devserver)", () => {
         reads.push(request.url());
     });
     await page.goto(KANBAN_URL);
-    const opener = page.locator(`[data-board-card-id="${card.nodeId}"]`);
+    const opener = await boardTile(page, card.nodeId);
     const detail = page.getByTestId("kanban-card-detail");
     const question = detail.getByRole("listitem", { name: HEADLINE });
     const open = async () => {

@@ -1,3 +1,4 @@
+import { boardTile } from "./board-tile";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import {
@@ -115,7 +116,7 @@ async function longCard(page: Page, testInfo: TestInfo): Promise<FreeCard> {
 async function openLongQuestion(page: Page, card: FreeCard) {
   // longCard already opened this page to measure its actual line height.
   // A second navigation cancels that page's pending lazy module imports.
-  const opener = page.locator(`[data-board-card-id="${card.id}"]`);
+  const opener = await boardTile(page, card.id);
   await expect(opener).toBeAttached({ timeout: 30_000 });
   await opener.scrollIntoViewIfNeeded();
   await opener.click();
