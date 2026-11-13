@@ -484,18 +484,13 @@ fn frontend_unit_shard_refused(_: &Path) -> Result<()> {
 /// is `!process.env.CI`: unset locally, a stray `.only` narrows the suite to itself and the local
 /// verdict disagrees with the hosted one. Independent, so a red project cannot hide another's
 /// verdict. vitest refuses a shard count above the file count, so a shard can never run nothing.
-/// The gate's checkout takes every core; any other keeps the project config's cap
-/// ([`gate_checkout::vitest_workers`]).
+/// The gate's checkout takes every core; any other keeps the config's cap
+/// ([`gate_checkout::vitest_workers_env`]).
 fn frontend_unit_steps(root: &Path, shard: Option<(u32, u32)>) -> Vec<Step> {
     let first = shard.is_none_or(|(i, _)| i == 1);
     let vitest = VITEST_PROJECTS.iter().filter_map(|p| {
         let split = *p == FRONTEND_UNIT_SPLIT_PROJECT;
         let mut args = vec!["run".to_owned(), "--allowOnly=false".to_owned()];
-        args.extend(
-            gate_checkout::vitest_workers(root)
-                .iter()
-                .map(|a| (*a).to_owned()),
-        );
         match shard {
             Some((i, n)) if split => args.push(format!("--shard={i}/{n}")),
             Some(_) if !first => return None,
@@ -503,10 +498,11 @@ fn frontend_unit_steps(root: &Path, shard: Option<(u32, u32)>) -> Vec<Step> {
         }
         let dir = root.join(p);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        Some(in_dir(
-            cmd(root, dir.join("node_modules/.bin/vitest"), &args),
-            dir,
-        ))
+        let mut step = cmd(root, dir.join("node_modules/.bin/vitest"), &args);
+        if let Some((key, value)) = gate_checkout::vitest_workers_env(root) {
+            step = with_env(step, key, value);
+        }
+        Some(in_dir(step, dir))
     });
     std::iter::once(task("vitest projects", vitest_projects_check))
         .chain(vitest)
@@ -3899,28 +3895,46 @@ pub(crate) mod tests {
         }
     }
 
-    /// The gate's checkout runs every vitest project on every core; any other keeps the project
-    /// config's cap, whatever the shard (DL-771).
+    /// The gate's checkout runs every vitest project on every core through the environment;
+    /// any other keeps the config's cap, whatever the shard. No run passes `--maxWorkers`: a
+    /// project's own config outranks it (DL-771).
     #[test]
     fn frontend_unit_takes_every_core_only_in_the_gate_checkout() {
         for gate in [true, false] {
             let checkout = gate_checkout::tests::checkout(gate);
             for shard in [None, Some((1, 2)), Some((2, 2))] {
-                let runs: Vec<String> = frontend_unit_steps(checkout.path(), shard)
-                    .into_iter()
-                    .map(|s| s.label)
-                    .filter(|l| l.contains("/vitest "))
-                    .collect();
-                assert!(!runs.is_empty(), "gate {gate} {shard:?}");
-                for r in &runs {
+                let mut runs = 0;
+                for s in frontend_unit_steps(checkout.path(), shard) {
+                    let Action::Cmd {
+                        program, args, env, ..
+                    } = &s.action
+                    else {
+                        continue;
+                    };
+                    if !program.ends_with("node_modules/.bin/vitest") {
+                        continue;
+                    }
+                    runs += 1;
+                    let workers = env
+                        .iter()
+                        .find(|(k, _)| *k == gate_checkout::VITEST_WORKERS_ENV)
+                        .copied();
                     assert_eq!(
-                        r.contains(gate_checkout::VITEST_EVERY_CORE),
-                        gate,
-                        "gate {gate} {shard:?}: {r}"
+                        workers,
+                        gate.then_some((
+                            gate_checkout::VITEST_WORKERS_ENV,
+                            gate_checkout::VITEST_EVERY_CORE
+                        )),
+                        "gate {gate} {shard:?}: {}",
+                        s.label
                     );
-                    // No other worker count either: the config's cap is the only one.
-                    assert_eq!(r.contains("maxWorkers"), gate, "gate {gate} {shard:?}: {r}");
+                    assert!(
+                        !args.iter().any(|a| a.contains("maxWorkers")),
+                        "gate {gate} {shard:?}: {}",
+                        s.label
+                    );
                 }
+                assert!(runs > 0, "gate {gate} {shard:?}");
             }
         }
     }
@@ -4925,21 +4939,14 @@ pub(crate) mod tests {
         }
     }
 
-    /// `vitest run --allowOnly=false` and this checkout's worker arguments (DL-771).
+    /// Every vitest run's words; the gate's worker count is in its environment (DL-771).
     fn vitest_run_words() -> String {
-        ["vitest", "run", "--allowOnly=false"]
-            .iter()
-            .chain(gate_checkout::vitest_workers(&root()))
-            .copied()
-            .collect::<Vec<_>>()
-            .join(" ")
+        "vitest run --allowOnly=false".to_owned()
     }
 
-    /// Watch mode never exits, and a project missing from the list is a suite no gate runs. The
-    /// gate's checkout takes every core, past the project config's cap for other runs (DL-771).
+    /// Watch mode never exits, and a project missing from the list is a suite no gate runs.
     #[test]
     fn frontend_unit_runs_every_vitest_project_once_and_exits() {
-        assert_eq!(gate_checkout::VITEST_EVERY_CORE, "--maxWorkers=100%");
         let l = labels("frontend-unit");
         let words = vitest_run_words();
         for p in ["app", "mobile"] {
@@ -4956,21 +4963,53 @@ pub(crate) mod tests {
         assert!(runs.iter().all(|s| s.contains(&words)), "{l:?}");
     }
 
-    /// Every vitest project caps a run outside the gate from its own config, so no caller has to
-    /// remember a flag (DL-771); `gate_checkout::VITEST_EVERY_CORE` is the gate's way past it.
+    /// Each vitest project's one config, its whitespace collapsed so a reformat changes nothing.
+    fn vitest_config(project: &str) -> String {
+        let configs: Vec<String> = ["vitest.config.ts", "vite.config.ts"]
+            .iter()
+            .filter_map(|f| std::fs::read_to_string(root().join(project).join(f)).ok())
+            .filter(|text| text.contains("vitest/config"))
+            .collect();
+        assert_eq!(configs.len(), 1, "{project}/ has one vitest config");
+        configs[0].split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// Every vitest project caps a run outside the gate from its own config, and takes its count
+    /// from `gate_checkout::VITEST_WORKERS_ENV`, the gate's one way past the cap (DL-771).
     #[test]
     fn every_vitest_project_caps_its_workers_outside_the_gate() {
-        let cap = "maxWorkers: process.env.HYLLA_VITEST_WORKERS ?? 4,";
+        let cap = format!(
+            "maxWorkers: process.env.{} ??",
+            gate_checkout::VITEST_WORKERS_ENV
+        );
         for p in VITEST_PROJECTS {
-            let configs: Vec<String> = ["vitest.config.ts", "vite.config.ts"]
-                .iter()
-                .filter_map(|f| std::fs::read_to_string(root().join(p).join(f)).ok())
-                .filter(|text| text.contains("vitest/config"))
-                .collect();
-            assert_eq!(configs.len(), 1, "{p}/ has one vitest config");
+            let text = vitest_config(p);
+            let Some((_, rest)) = text.split_once(&cap) else {
+                panic!("{p}/'s vitest config lacks `{cap}`");
+            };
+            // The fallback, up to the property's end: 4 for every run but Stryker's.
+            let fallback = rest.split(',').next().unwrap_or_default();
             assert!(
-                configs[0].contains(cap),
-                "{p}/'s vitest config lacks `{cap}`"
+                fallback.trim_end_matches(')').ends_with('4'),
+                "{p}'s fallback is not 4: {fallback}"
+            );
+        }
+    }
+
+    /// The projects that pair with one real peer run their files one at a time by their own rule:
+    /// a worker count cannot do it, since each one changes with the gate's environment (DL-771).
+    #[test]
+    fn the_real_peer_vitest_projects_run_their_files_one_at_a_time() {
+        let text = vitest_config("app");
+        for name in ["desktop-link", "phone-markup"] {
+            let at = format!("name: \"{name}\",");
+            let Some((_, rest)) = text.split_once(&at) else {
+                panic!("app's vitest config has no `{name}` project");
+            };
+            let project = rest.split('}').next().unwrap_or_default();
+            assert!(
+                project.contains("fileParallelism: false,"),
+                "`{name}` lacks `fileParallelism: false`: {project}"
             );
         }
     }

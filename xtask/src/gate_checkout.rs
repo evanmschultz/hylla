@@ -15,12 +15,15 @@ pub const MARKER: &str = ".hylla/gate-checkout";
 /// it (`.config/nextest.toml`, and the Tauri crates' own); `default` there is capped.
 pub const NEXTEST_PROFILE: &str = "gate";
 
-/// The vitest argument that takes every core, past each project config's cap
-/// (`HYLLA_VITEST_WORKERS`, default 4). The command line outranks the config.
-pub const VITEST_EVERY_CORE: &str = "--maxWorkers=100%";
+/// The environment variable every vitest config reads for its worker cap (default 4). It is the
+/// one knob: vitest gives each project its own config's `maxWorkers` ahead of a `--maxWorkers`
+/// flag, so a flag reaches only the root and never a project.
+pub const VITEST_WORKERS_ENV: &str = "HYLLA_VITEST_WORKERS";
+
+/// The [`VITEST_WORKERS_ENV`] value that takes every core; vitest reads a share as a count.
+pub const VITEST_EVERY_CORE: &str = "100%";
 
 const NEXTEST_GATE_ARGS: [&str; 2] = ["--profile", NEXTEST_PROFILE];
-const VITEST_GATE_ARGS: [&str; 1] = [VITEST_EVERY_CORE];
 
 /// Whether `root` is the gate's checkout: the marker is a file there.
 pub fn is_gate(root: &Path) -> bool {
@@ -43,14 +46,10 @@ pub fn nextest_profile_env(root: &Path) -> Option<(&'static str, &'static str)> 
     is_gate(root).then_some(("NEXTEST_PROFILE", NEXTEST_PROFILE))
 }
 
-/// The arguments a vitest run in `root` takes for its workers: every core in the gate's
-/// checkout, none elsewhere (the project config's cap).
-pub fn vitest_workers(root: &Path) -> &'static [&'static str] {
-    if is_gate(root) {
-        &VITEST_GATE_ARGS
-    } else {
-        &[]
-    }
+/// The environment pair a vitest run in `root` takes for its workers: every core in the gate's
+/// checkout, none elsewhere (the config's cap, or the caller's own [`VITEST_WORKERS_ENV`]).
+pub fn vitest_workers_env(root: &Path) -> Option<(&'static str, &'static str)> {
+    is_gate(root).then_some((VITEST_WORKERS_ENV, VITEST_EVERY_CORE))
 }
 
 #[cfg(test)]
@@ -76,7 +75,10 @@ pub(crate) mod tests {
             nextest_profile_env(gate.path()),
             Some(("NEXTEST_PROFILE", "gate"))
         );
-        assert_eq!(vitest_workers(gate.path()), ["--maxWorkers=100%"]);
+        assert_eq!(
+            vitest_workers_env(gate.path()),
+            Some(("HYLLA_VITEST_WORKERS", "100%"))
+        );
     }
 
     #[test]
@@ -85,7 +87,7 @@ pub(crate) mod tests {
         assert!(!is_gate(lane.path()));
         assert!(nextest_profile(lane.path()).is_empty());
         assert_eq!(nextest_profile_env(lane.path()), None);
-        assert!(vitest_workers(lane.path()).is_empty());
+        assert_eq!(vitest_workers_env(lane.path()), None);
     }
 
     /// Only a file marks the checkout: a folder of that name, or a marker in a parent, is no mark.

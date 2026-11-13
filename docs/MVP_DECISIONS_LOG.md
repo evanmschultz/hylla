@@ -21778,8 +21778,10 @@ remain open.
    checkout carry no cargo cap. The gate's checkout is marked by an untracked file,
    `.hylla/gate-checkout`, made by hand; one xtask helper reads it for every nextest and vitest run.
    With the marker, nextest runs the `gate` profile (`default` on every core) and the gate's vitest
-   runs pass `--maxWorkers=100%`. Without it, every run keeps its cap, so the gate recipe run in a
-   builder's worktree stays capped. The worktrunk hook matches the folder name, since it runs
+   runs set `HYLLA_VITEST_WORKERS=100%` in their environment; never `--maxWorkers`, since vitest
+   ranks a project's own config above that flag. Without it, every run keeps its cap, so the gate
+   recipe run in a builder's worktree stays capped. A vitest project whose files must not run
+   together says so itself (`fileParallelism: false`), never through a worker count. The worktrunk hook matches the folder name, since it runs
    before the marker can exist.
 3. **Timing tests run one at a time:** one nextest test group, `max-threads = 1`, for tests that
    judge wall-clock time or come near the 90 s kill under load. Each is named by an exact filter
