@@ -209,6 +209,8 @@ function backend() {
         .calls("hylla_kanban_board_since")
         .map((a) => (a.request as KanbanBoardSinceRequest).since),
     cardReads: () => d.calls("hylla_kanban_card").length,
+    /** Reads of the whole board by its old command, which no reader needs. */
+    boardReads: () => d.calls("hylla_kanban_board").length,
     failOnce: (cmd: string, why: unknown) => nextAnswer(cmd, failing(why)),
     nextAnswer,
     answer,
@@ -1248,6 +1250,183 @@ describe("BoardReader", () => {
     b.world.mark = "other";
     await vi.advanceTimersByTimeAsync(POLL);
     expect(titles(w.last())).toEqual(["Elsewhere"]);
+    w.stop();
+  });
+});
+
+// A board change on a copy that matches the desktop costs one ask for what
+// changed since that copy, never a whole read. Every card the change left
+// alone stays the same object, so its tile does not draw again.
+describe("BoardReader on one ordinary change", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    clearMocks();
+  });
+
+  type Backend = ReturnType<typeof backend>;
+
+  /** One more write to card `key` as `patch` says, at the next write number. */
+  const rewrite = (b: Backend, key: string, patch: Partial<KanbanFreeCard>) => {
+    const was = b.world.cards.get(ID(key));
+    if (was === undefined) throw new Error(`no card ${key}`);
+    b.world.at += 1;
+    b.world.cards.set(ID(key), { ...was, ...patch });
+    b.world.mark = String(b.world.at);
+  };
+
+  /**
+   * A matched reader of three cards, then `change` on the desktop and one
+   * poll. Says what the reader asked for, and the board before and after.
+   */
+  async function afterOne(
+    change: (b: Backend) => void,
+    setUp?: (b: Backend) => void,
+  ) {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const b = backend();
+    b.write("m", "Second");
+    b.write("n", "Third");
+    setUp?.(b);
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().stale).toBe(false);
+    const board = w.last().board;
+    if (board === null) throw new Error("no board read");
+    const before = new Map(board.free_cards.map((c) => [c.id, c]));
+    const asked = b.asks().length;
+    const copyAt = b.world.at;
+    change(b);
+    await vi.advanceTimersByTimeAsync(POLL);
+    const now = w.last().board;
+    if (now === null) throw new Error("no board after the change");
+    const after = new Map(now.free_cards.map((c) => [c.id, c]));
+    w.stop();
+    return {
+      b,
+      before,
+      after,
+      asks: b.asks().slice(asked),
+      copyAt,
+      mismatch: warn.mock.calls.some((c) =>
+        String(c[0]).includes("does not match the desktop's board"),
+      ),
+    };
+  }
+
+  /** The bound: one ask since the copy, no whole read, the rest untouched. */
+  function expectOnlyChanged(
+    got: Awaited<ReturnType<typeof afterOne>>,
+    changed: string[],
+  ) {
+    expect(got.mismatch).toBe(false);
+    expect(got.asks).toEqual([got.copyAt]);
+    expect(got.copyAt).toBeGreaterThan(0);
+    expect(got.b.boardReads()).toBe(0);
+    for (const [id, card] of got.before) {
+      if (changed.includes(id)) continue;
+      expect(got.after.get(id), `${id} was drawn again`).toBe(card);
+    }
+  }
+
+  it("an edit asks only for what changed and keeps every other card", async () => {
+    const got = await afterOne((b) => b.change("k", { title: "First, again" }));
+    expectOnlyChanged(got, [ID("k")]);
+    expect(got.after.get(ID("k"))?.title).toBe("First, again");
+  });
+
+  it("a comment asks only for what changed and keeps every other card", async () => {
+    const got = await afterOne((b) => {
+      const was = b.world.cards.get(ID("k"));
+      b.change("k", {
+        comments: [
+          ...(was?.comments ?? []),
+          { id: `${ID("k")}/c2`, author: "developer", body: "" },
+        ],
+      });
+    });
+    expectOnlyChanged(got, [ID("k")]);
+    expect(got.after.get(ID("k"))?.comments).toHaveLength(2);
+  });
+
+  it("a receipt, which moves only the touched number, keeps every other card", async () => {
+    const got = await afterOne((b) =>
+      rewrite(b, "k", { touched_seq: b.world.at + 1 }),
+    );
+    expectOnlyChanged(got, [ID("k")]);
+  });
+
+  it("a move to another column keeps every other card", async () => {
+    const got = await afterOne((b) => b.change("m", { column: "done" }));
+    expectOnlyChanged(got, [ID("m")]);
+    expect(got.after.get(ID("m"))?.column).toBe("done");
+  });
+
+  it("a sub-card added keeps its parent and every other card", async () => {
+    const got = await afterOne((b) => {
+      b.world.at += 1;
+      b.world.cards.set(ID("c"), {
+        ...light("c", "Child", b.world.at),
+        parent: ID("k"),
+      });
+      b.world.mark = String(b.world.at);
+    });
+    expectOnlyChanged(got, []);
+    expect(got.after.get(ID("c"))?.parent).toBe(ID("k"));
+  });
+
+  it("an archive takes that card off and keeps every other card", async () => {
+    const got = await afterOne((b) => b.archive("m"));
+    expectOnlyChanged(got, [ID("m")]);
+    expect(got.after.has(ID("m"))).toBe(false);
+  });
+
+  it("a restore brings that card back and keeps every other card", async () => {
+    const got = await afterOne(
+      (b) => {
+        b.world.shelved.delete(ID("p"));
+        b.world.at += 1;
+        b.world.cards.set(ID("p"), light("p", "Back", b.world.at));
+        b.world.mark = String(b.world.at);
+      },
+      (b) => {
+        b.write("p", "Shelved");
+        b.archive("p");
+      },
+    );
+    expectOnlyChanged(got, []);
+    expect(got.after.get(ID("p"))?.title).toBe("Back");
+  });
+
+  it("a delete takes that card off and keeps every other card", async () => {
+    const got = await afterOne((b) => b.remove("n"));
+    expectOnlyChanged(got, [ID("n")]);
+    expect(got.after.has(ID("n"))).toBe(false);
+  });
+
+  it("a card held open that the change left alone is not read again, and stays the same object", async () => {
+    const b = backend();
+    b.write("m", "Second");
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const release = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    const open = () => w.last().board?.free_cards.find((c) => c.id === ID("k"));
+    expect(open()?.thread_held).toBe(true);
+    const held = open();
+    const reads = b.cardReads();
+
+    b.change("m", { title: "Second, again" });
+    await vi.advanceTimersByTimeAsync(POLL);
+
+    expect(b.cardReads()).toBe(reads);
+    expect(open(), "the open card was drawn again").toBe(held);
+    release();
     w.stop();
   });
 });

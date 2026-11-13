@@ -90,6 +90,12 @@ export class FakeDesktop {
    */
   holdName = false;
   private heldName: (() => void) | null = null;
+  /**
+   * The board's reads, when a spec is about them: the answer to a command,
+   * or `undefined` for one this does not answer. Null refuses them all.
+   */
+  board: ((cmd: string, args: Record<string, unknown>) => unknown) | null =
+    null;
 
   /** Answers the `desktop_name` held by {@link holdName}. */
   sayName(): void {
@@ -344,6 +350,10 @@ export class FakeDesktop {
           ? { kind: "OK_JSON", id, value: null }
           : { kind: "ERR", id, message: refused };
       }
+    }
+    if (this.board !== null && call.kind === "CALL") {
+      const value = this.board(call.cmd, call.args);
+      if (value !== undefined) return { kind: "OK_JSON", id, value };
     }
     // The refusal of a command the phone may not start, as the desktop words it.
     return {

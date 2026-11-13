@@ -265,6 +265,11 @@ export class BoardReader {
    * as updating until a fresh read lands.
    */
   private readonly unconfirmed = new Set<string>();
+  /** Each held card as last shown, with the reads it was made from. */
+  private readonly laid = new Map<
+    string,
+    { whole: WholeCard; light: WholeCard; stale: boolean; shown: WholeCard }
+  >();
   /** Closed cards' threads, the least recently opened first. */
   private readonly kept = new Map<string, KeptThread>();
   private unlink: (() => void) | null = null;
@@ -361,6 +366,7 @@ export class BoardReader {
         this.wholeReceipts.delete(id);
         this.wholeFailed.delete(id);
         this.unconfirmed.delete(id);
+        this.laid.delete(id);
         this.publish({
           ...this.state,
           board: this.copy === null ? null : this.shown(this.copy),
@@ -396,6 +402,7 @@ export class BoardReader {
     this.wholeFailed.clear();
     this.reading.clear();
     this.unconfirmed.clear();
+    this.laid.clear();
     if (this.timer !== null) clearInterval(this.timer);
     this.timer = null;
     this.timerMs = null;
@@ -547,28 +554,41 @@ export class BoardReader {
     const lay = <T extends WholeCard>(c: T): T => {
       const w = this.whole.get(c.id) as T | undefined;
       if (w === undefined) return c;
-      if (
-        !this.unconfirmed.has(c.id) &&
-        stamp(w) === stamp(c) &&
-        !(
-          w.touched_seq !== undefined &&
-          c.touched_seq !== undefined &&
-          w.touched_seq !== c.touched_seq
-        )
-      )
-        return { ...w, position: c.position };
-      return {
-        ...c,
-        questions: w.questions,
-        comments: w.comments,
-        thread_held: w.thread_held,
-        thread_stale: true,
-      };
+      // The same whole read over the same card, marked the same, is the
+      // card shown before, so a change elsewhere does not draw it again.
+      const stale = this.unconfirmed.has(c.id);
+      const was = this.laid.get(c.id);
+      if (was?.whole === w && was.light === c && was.stale === stale)
+        return was.shown as T;
+      const shown = this.laidOver(w, c);
+      this.laid.set(c.id, { whole: w, light: c, stale, shown });
+      return shown;
     };
     return {
       ...board,
       free_cards: board.free_cards.map(lay),
       cards: board.cards.map(lay),
+    };
+  }
+
+  /** Card `c` from the light list with its whole read `w` laid in. */
+  private laidOver<T extends WholeCard>(w: T, c: T): T {
+    if (
+      !this.unconfirmed.has(c.id) &&
+      stamp(w) === stamp(c) &&
+      !(
+        w.touched_seq !== undefined &&
+        c.touched_seq !== undefined &&
+        w.touched_seq !== c.touched_seq
+      )
+    )
+      return { ...w, position: c.position };
+    return {
+      ...c,
+      questions: w.questions,
+      comments: w.comments,
+      thread_held: w.thread_held,
+      thread_stale: true,
     };
   }
 
