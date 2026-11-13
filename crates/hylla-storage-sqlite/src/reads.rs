@@ -5504,6 +5504,7 @@ mod tests {
             receipts_on_card: 2,
             closed_on_edges: 2,
             moved_away: 20,
+            closed_per_item: 0,
         };
         storage
             .conn
@@ -5528,6 +5529,8 @@ mod tests {
         receipts_on_card: u32,
         closed_on_edges: u32,
         moved_away: u32,
+        /// Closed versions of each comment, question and answer, all before its open one.
+        closed_per_item: u32,
     }
 
     /// 100 open cards in `todo`, each with 10 comments and a question with an answer, at
@@ -5540,6 +5543,7 @@ mod tests {
             receipts_on_card,
             closed_on_edges,
             moved_away,
+            closed_per_item,
         } = *scene;
         let scoped = {
             let artifact = artifact();
@@ -5569,6 +5573,8 @@ mod tests {
         let card_receipt_id = format!("'{root}/receipt/card-'||c||'-'||cr");
         let todo = r#"'{"column":"todo"}'"#;
         let closed_start = "1000000*(v+1)";
+        let closed_end = "1000000*(v+2)";
+        let item_open = format!("1000000*({closed_per_item}+1)");
         [
             format!(
                 "CREATE TEMP TABLE cards(c INTEGER PRIMARY KEY);
@@ -5579,6 +5585,8 @@ mod tests {
                  CREATE TEMP TABLE moved(m INTEGER PRIMARY KEY);
                  CREATE TEMP TABLE card_receipts(cr INTEGER PRIMARY KEY);
                  CREATE TEMP TABLE closed_edges(ce INTEGER PRIMARY KEY);
+                 CREATE TEMP TABLE closed_items(v INTEGER PRIMARY KEY);
+                 WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n+1<{closed_per_item}) INSERT INTO closed_items SELECT n FROM seq WHERE {closed_per_item}>0;
                  WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n+1<{receipts_on_card}) INSERT INTO card_receipts SELECT n FROM seq WHERE {receipts_on_card}>0;
                  WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n+1<{closed_on_edges}) INSERT INTO closed_edges SELECT n FROM seq WHERE {closed_on_edges}>0;
                  WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n<99) INSERT INTO cards SELECT n FROM seq;
@@ -5590,11 +5598,14 @@ mod tests {
             ),
             node(&card_id, "work.card", &format!("1000000*({closed_per_card}+1)"), "NULL", todo, "cards"),
             node(&card_id, "work.card", closed_start, "1000000*(v+2)", todo, "cards, closed"),
-            node(&comment_id, "work.comment", "1000000", "NULL", "'{}'", "cards, items"),
+            node(&comment_id, "work.comment", &item_open, "NULL", "'{}'", "cards, items"),
+            node(&comment_id, "work.comment", closed_start, closed_end, "'{}'", "cards, items, closed_items"),
             edge(&comment_id, &card_id, "on", "cards, items"),
-            node(&question_id, "work.question", "1000000", "NULL", "'{}'", "cards"),
+            node(&question_id, "work.question", &item_open, "NULL", "'{}'", "cards"),
+            node(&question_id, "work.question", closed_start, closed_end, "'{}'", "cards, closed_items"),
             edge(&question_id, &card_id, "on", "cards"),
-            node(&answer_id, "work.answer", "1000000", "NULL", "'{}'", "cards"),
+            node(&answer_id, "work.answer", &item_open, "NULL", "'{}'", "cards"),
+            node(&answer_id, "work.answer", closed_start, closed_end, "'{}'", "cards, closed_items"),
             edge(&answer_id, &question_id, "answers", "cards"),
             node(&item_id, "work.receipt", "1000000", "NULL", "'{}'", "cards, items, receipts"),
             edge(&item_id, &comment_id, "receipt_of", "cards, items, receipts"),
@@ -5629,7 +5640,8 @@ mod tests {
                 "moved",
             ),
             "DROP TABLE cards; DROP TABLE items; DROP TABLE closed; DROP TABLE receipts;
-             DROP TABLE archived; DROP TABLE moved; DROP TABLE card_receipts; DROP TABLE closed_edges;"
+             DROP TABLE archived; DROP TABLE moved; DROP TABLE card_receipts; DROP TABLE closed_edges;
+             DROP TABLE closed_items;"
                 .to_owned(),
         ]
         .join("\n")
@@ -5866,10 +5878,12 @@ mod tests {
 
     /// A column's order read costs the same steps whatever the board holds outside the
     /// column, whatever receipts hang on its cards and comments, and whatever closed
-    /// history its cards and edges hold. Without stats every plan is fixed by its hints,
-    /// so the steps are equal. That holds only while no seek reads a row past the one it
-    /// wants: a walk that checks the next row of an index would pay one step more when
-    /// a receipt sorts after the board's last item. Stats alone move a statement, as in
+    /// history its cards, edges and thread items hold. A thread item's seek starts at
+    /// its latest version, so its closed versions are never read. Without stats every
+    /// plan is fixed by its hints, so the steps are equal. That holds only while no seek
+    /// reads a row past the one it wants: a walk that checks the next row of an index
+    /// would pay one step more when a receipt sorts after the board's last item. Stats
+    /// alone move a statement, as in
     /// `a_column_reads_cost_does_not_grow_with_history`.
     #[tokio::test]
     async fn a_column_orders_read_costs_its_column_alone() {
@@ -5937,6 +5951,13 @@ mod tests {
                 "100 closed comment edges into each card",
                 FactsScene {
                     closed_on_edges: 100,
+                    ..FactsScene::default()
+                },
+            ),
+            (
+                "20 closed versions of each comment, question and answer",
+                FactsScene {
+                    closed_per_item: 20,
                     ..FactsScene::default()
                 },
             ),
@@ -6877,6 +6898,134 @@ mod tests {
                 [hylla_storage::WorkCardOrder::from(&whole[0])],
                 "pin {pin}"
             );
+        }
+    }
+
+    /// A card's activity takes each counted row at the version the pin sees: an edited
+    /// comment, question or answer gives its edit, an edit after the pin is not seen,
+    /// and the card's own edit counts when it is later than its thread. The order read
+    /// gives what the facts read gives, and both give the values written here.
+    #[tokio::test]
+    async fn an_order_reads_activity_is_each_rows_version_at_the_pin() {
+        use hylla_storage::WorkCardSelection::Columns;
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = |n: i64| Snapshot::committed(n).expect("pin");
+        let todo = r#"{"column":"todo"}"#;
+        let retitled = fact_card(&artifact, "retitled", at(1).value(), todo);
+        let mut opened = make_changeset(
+            scope.clone(),
+            vec![
+                fact_card(&artifact, "chat", at(1).value(), todo),
+                fact_card(&artifact, "asked", at(1).value(), todo),
+                fact_card(&artifact, "replied", at(1).value(), todo),
+                retitled.clone(),
+                thread_row(&artifact, "chat-note", "work.comment", at(1).value()),
+                thread_row(&artifact, "asked-question", "work.question", at(1).value()),
+                thread_row(
+                    &artifact,
+                    "replied-question",
+                    "work.question",
+                    at(1).value(),
+                ),
+                thread_row(&artifact, "replied-answer", "work.answer", at(1).value()),
+            ],
+        );
+        opened.edges.extend([
+            relation(&artifact, "chat-note", "chat", "on", at(1).value()),
+            relation(&artifact, "asked-question", "asked", "on", at(1).value()),
+            relation(
+                &artifact,
+                "replied-question",
+                "replied",
+                "on",
+                at(1).value(),
+            ),
+            relation(
+                &artifact,
+                "replied-answer",
+                "replied-question",
+                "answers",
+                at(1).value(),
+            ),
+        ]);
+        apply(&storage, opened).await;
+        let edits = |pin: i64| {
+            [
+                ("chat-note", "work.comment"),
+                ("asked-question", "work.question"),
+                ("replied-answer", "work.answer"),
+            ]
+            .into_iter()
+            .map(|(name, kind)| {
+                let mut row = thread_row(&artifact, name, kind, at(pin).value());
+                row.core.content = Some(format!(r#"{{"body":"edit {pin}"}}"#));
+                row
+            })
+            .collect::<Vec<_>>()
+        };
+        let mut second = make_changeset(scope.clone(), edits(2));
+        second.nodes.push(thread_row(
+            &artifact,
+            "retitled-note",
+            "work.comment",
+            at(2).value(),
+        ));
+        second.edges.push(relation(
+            &artifact,
+            "retitled-note",
+            "retitled",
+            "on",
+            at(2).value(),
+        ));
+        apply(&storage, second).await;
+        let mut card_edit = retitled;
+        card_edit.version = SnapshotWindow::open(at(3));
+        card_edit.core.content = Some(r#"{"column":"todo","body":"retitled"}"#.to_owned());
+        apply(&storage, make_changeset(scope.clone(), vec![card_edit])).await;
+        apply(&storage, make_changeset(scope.clone(), edits(4))).await;
+        // Each card's activity at pins 1 to 4.
+        let active = [
+            ("asked", [1, 2, 2, 4]),
+            ("chat", [1, 2, 2, 4]),
+            ("replied", [1, 2, 2, 4]),
+            ("retitled", [1, 2, 3, 3]),
+        ];
+        let column = ["todo".to_owned()];
+        for (index, pin) in (1..=4).enumerate() {
+            let facts = storage
+                .work_card_facts_of(&scope, &Columns(column.to_vec()), at(pin))
+                .await
+                .expect("the facts read");
+            let orders = storage
+                .work_card_orders_in(&scope, &column, at(pin))
+                .await
+                .expect("the order read");
+            let from_facts: Vec<_> = facts
+                .iter()
+                .map(hylla_storage::WorkCardOrder::from)
+                .collect();
+            assert_eq!(orders, from_facts, "pin {pin}");
+            let mut expected: Vec<_> = active
+                .iter()
+                .map(|(name, by_pin)| {
+                    (
+                        NodeIdBuilder::new(&artifact).segment(*name).build(),
+                        at(by_pin[index]),
+                    )
+                })
+                .collect();
+            expected.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+            let found: Vec<_> = orders
+                .iter()
+                .map(|order| (order.id.clone(), order.active))
+                .collect();
+            assert_eq!(found, expected, "pin {pin}");
         }
     }
 
