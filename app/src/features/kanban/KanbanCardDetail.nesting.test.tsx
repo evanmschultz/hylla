@@ -320,6 +320,27 @@ describe("the card's immediate sub-cards", () => {
     expect(pendingQuestion()).toMatchObject({ id: x.id, what: "card" });
   });
 
+  it("an opened sub-card lists its own direct sub-cards, and so on down", () => {
+    const p = card("p", "ready");
+    const x = card("x", "done", "p");
+    const g = card("g", "ready", "x");
+    const gg = card("gg", "done", "g");
+    const all = [p, x, g, gg];
+    const names = (title: string) =>
+      within(screen.getByRole("list", { name: `Sub-cards of ${title}` }))
+        .getAllByRole("button", { name: /^Open / })
+        .map((b) => b.getAttribute("aria-label"));
+    open(x, all);
+    expect(names("Card x")).toEqual(["Open Card g, in Ready"]);
+    expect(screen.queryByRole("button", { name: /^Open Card gg/ })).toBeNull();
+    cleanup();
+    open(g, all);
+    expect(names("Card g")).toEqual(["Open Card gg, in Done"]);
+    cleanup();
+    open(gg, all);
+    expect(screen.queryByTestId("kanban-card-sub-cards")).toBeNull();
+  });
+
   it("says each child's open questions, and moves a child from its own chip", async () => {
     const p = card("p", "ready");
     const one = {
