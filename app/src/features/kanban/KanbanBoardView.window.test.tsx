@@ -411,9 +411,12 @@ describe("KanbanBoardView draws a window of each column", () => {
           "[data-board-card-id]",
         ),
       ].map((el) => el.dataset.boardCardId);
-    // The whole column, as an engine that cannot window draws it.
+    // The whole column, as an engine that cannot window draws it. Shown
+    // alone: the other 2,900 tiles would cost jsdom most of the test.
     vi.stubGlobal("IntersectionObserver", undefined);
-    const whole = render(<KanbanBoardView board={bigBoard()} runId={null} />);
+    const whole = render(
+      <KanbanBoardView board={bigBoard()} runId={null} onlyColumn="ready" />,
+    );
     const order = idsIn();
     expect(order.length).toBe(600);
     whole.unmount();
@@ -430,10 +433,15 @@ describe("KanbanBoardView draws a window of each column", () => {
     );
   });
 
-  /** The backlog's cards in the order the board shows them, all drawn. */
+  /**
+   * The backlog's cards in the order the board shows them, all drawn. Shown
+   * alone: the other columns' tiles would cost jsdom most of the test.
+   */
   function backlogOrder(board: KanbanBoard): string[] {
     vi.stubGlobal("IntersectionObserver", undefined);
-    const whole = render(<KanbanBoardView board={board} runId={null} />);
+    const whole = render(
+      <KanbanBoardView board={board} runId={null} onlyColumn="backlog" />,
+    );
     const order = idsOf("backlog");
     whole.unmount();
     vi.stubGlobal("IntersectionObserver", Watch);
@@ -816,7 +824,13 @@ function mostInAColumn(): number {
  * Presses Alt with `key` `n` times on card `id`, each within one burst, and
  * lets the keys rest. `windowed` false is the control: every card drawn.
  * `scrolled` names the card's column, which the reader scrolls down to it
- * first.
+ * first. `counted` keeps {@link mostDrawn} for the windowed run.
+ *
+ * A selector query over the whole board costs jsdom milliseconds, more than
+ * the board's own work for a press, so the tile is found once and the drawn
+ * tiles are counted only where a test reads the count. The tile stays the
+ * same element through the burst; were it drawn anew, the presses would reach
+ * a detached node and no move would be sent.
  */
 function pressRun(
   board: KanbanBoard,
@@ -825,6 +839,7 @@ function pressRun(
   key: string,
   n: number,
   scrolled: string | null = null,
+  counted = false,
 ): KeyRun {
   vi.stubGlobal("IntersectionObserver", windowed ? Watch : undefined);
   const onMoveCard = vi.fn();
@@ -836,15 +851,15 @@ function pressRun(
   }
   // Counted on the windowed run only: the control draws every card.
   const count = () => {
-    if (windowed) mostDrawn = Math.max(mostDrawn, mostInAColumn());
+    if (windowed && counted) mostDrawn = Math.max(mostDrawn, mostInAColumn());
   };
   mostDrawn = 0;
   count();
+  const tile = tileOf(id);
   for (let i = 0; i < n; i++) {
-    fireEvent.keyDown(tileOf(id), { key, altKey: true });
+    fireEvent.keyDown(tile, { key, altKey: true });
     count();
     act(() => vi.advanceTimersByTime(100));
-    count();
   }
   const drop = document.querySelector("[data-drop-line]");
   const line =
@@ -854,6 +869,8 @@ function pressRun(
           ?.querySelector("[data-board-card-id]")
           ?.getAttribute("data-board-card-id") ?? "end");
   act(() => vi.advanceTimersByTime(1000));
+  // The move, once sent, draws where it lands: counted too.
+  count();
   const moves = onMoveCard.mock.calls.map((c) => c[1]);
   view.unmount();
   return { moves, line };
@@ -902,7 +919,7 @@ describe("a key move at a cut column goes where it goes with every card drawn", 
     const board = cutBoard(121);
     const id = wholeOrder(board)[25];
     const control = pressRun(board, false, id, "ArrowDown", 96);
-    const windowed = pressRun(board, true, id, "ArrowDown", 96);
+    const windowed = pressRun(board, true, id, "ArrowDown", 96, null, true);
     expect(control.moves).toEqual([{ column: "intake", before: null }]);
     expect(windowed.moves).toEqual(control.moves);
     expect(mostDrawn).toBeLessThanOrEqual(PAGE + BOUND);
@@ -912,7 +929,7 @@ describe("a key move at a cut column goes where it goes with every card drawn", 
     it(`a pinned card moved by Alt+${key} into a long column sends the same move and draws at most a bound more`, () => {
       const board = pinnedBeside(key === "ArrowLeft" ? "after" : "before");
       const control = pressRun(board, false, "p0", key, 1);
-      const windowed = pressRun(board, true, "p0", key, 1);
+      const windowed = pressRun(board, true, "p0", key, 1, null, true);
       expect(control.moves).toEqual([{ column: "intake", before: null }]);
       expect(windowed.moves).toEqual(control.moves);
       expect(mostDrawn).toBeLessThanOrEqual(PAGE + BOUND);
