@@ -15,8 +15,10 @@
 //! no card pins it, which act only as that author.
 //!
 //! Every change to a card's place, pin, archive, parent, text or look goes through
-//! [`Board`](hylla_work::Board), so it writes the line in the card's thread that every surface
-//! writes. A column whose cards are the person's alone is not an agent's: its
+//! [`Board`](hylla_work::Board), so it writes the line every surface writes. That line is the
+//! card's history: an agent reads it with `hylla_card_history`, never in a thread or a search
+//! ([`is_board_change`](hylla_work::WorkNode::is_board_change)). A column whose cards are the
+//! person's alone is not an agent's: its
 //! cards read as absent, and no agent puts a card there (DL-574 item 3).
 //!
 //! No tool here writes as the person: they write in the app, on the phone or
@@ -2833,7 +2835,7 @@ pub struct CardMoveOutput {
     pub state: CardStateOutput,
     /// Who requested this move, including a no-op.
     pub actor: String,
-    /// Whether the move wrote a column change or an order and thread line.
+    /// Whether the move wrote a column change or an order and history line.
     pub changed: bool,
 }
 
@@ -2948,6 +2950,14 @@ pub struct CardHistoryOutput {
     /// read left out: 0 does not mean nothing private was ever written. A
     /// shown version keeps its own `written_seq` and `replaced_seq`.
     pub withheld: usize,
+    /// The lines the board wrote for each change to the card (a move, pin,
+    /// style, archive or restore, edit, re-parent or recipients change),
+    /// oldest first, each of kind `board_change` with its `change`. No card or
+    /// board read carries them in the thread; this is where they are read.
+    /// Each reads as `hylla_board_entry_get` reads it, so what the card's
+    /// private era hid stays hidden. Empty while the card reads as in a column
+    /// private to the person.
+    pub board_changes: Vec<WorkEntryDto>,
 }
 
 /// The question that makes a card answerable once it enters a column declared
@@ -3785,7 +3795,8 @@ pub struct WorkEntryDto {
     /// Node id.
     pub node_id: String,
     /// What it is: `comment`, `escalation`, `board_change`, `outcome` or
-    /// `answer`.
+    /// `answer`. A `board_change` line is read in a card's history or by its
+    /// id, never in a card's thread.
     pub kind: String,
     /// Its declared label, if it carries one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4135,7 +4146,7 @@ fn attachments_on(head: &WorkHead, id: &NodeId) -> Result<Vec<AttachmentDto>, Wo
 /// What a thread entry is, as the wire names it (DL-582 item 1).
 fn entry_kind(node: &WorkNode) -> &'static str {
     match node.kind {
-        WorkNodeKind::Comment if node.change.is_some() => "board_change",
+        WorkNodeKind::Comment if node.is_board_change() => "board_change",
         WorkNodeKind::Comment if node.escalated => "escalation",
         WorkNodeKind::Comment => "comment",
         WorkNodeKind::Outcome => "outcome",
@@ -4465,6 +4476,9 @@ async fn card_view(
         let read = head.version(&id)?;
         let node = read.node;
         match node.kind {
+            // A board-change line is the card's history, read through
+            // `hylla_card_history`, never part of the thread or its count.
+            WorkNodeKind::Comment if node.is_board_change() => {}
             WorkNodeKind::Comment => {
                 if node.escalated {
                     topped = topped.max(read.window.version_start);
@@ -7868,6 +7882,7 @@ impl HyllaServer {
         Fut: std::future::Future<Output = ()>,
     {
         const TOOL: &str = "hylla_card_history";
+        let work_err = |source| CardToolError::work(TOOL, source);
         self.refuse_pinned(TOOL)?;
         let work = self.work_for(TOOL)?;
         let card_key = self.reached(TOOL, Some(&params.card_key))?.to_owned();
@@ -7876,10 +7891,13 @@ impl HyllaServer {
         self.settings_db()
             .map_err(|_| CardToolError::SettingsNotConfigured { tool: TOOL })?;
         let card = self.existing_card(work, TOOL, &card_key).await?;
-        let rows = work
-            .history(&card.id)
+        let rows = work.history(&card.id).await.map_err(work_err)?;
+        // The card and its thread at one write, as `hylla_card_get` reads them.
+        let at = work.high_water().await.map_err(work_err)?;
+        let thread = work
+            .card_thread_head_at(&card.id, at)
             .await
-            .map_err(|source| CardToolError::work(TOOL, source))?;
+            .map_err(work_err)?;
         between().await;
         // Read after the rows, so no row is judged by a policy older than it.
         let sight = self.sight(TOOL).await?;
@@ -7908,11 +7926,51 @@ impl HyllaServer {
                 replaced_seq: v.window.version_end.map(write_number),
             })
             .collect();
+        let board_changes = self
+            .board_change_lines(TOOL, work, &thread, &card.id, &sight)
+            .await?;
         Ok(CardHistoryOutput {
             card_id: card_key,
             withheld: stored - versions.len(),
             versions,
+            board_changes,
         })
+    }
+
+    /// The board-change lines on card `id` in `thread`, oldest first, each as
+    /// `hylla_board_entry_get` reads it, so a line keeps out what the card's
+    /// private era hid. None while the card reads as in a column private to
+    /// the person, as `hylla_card_get` then reads no card at all.
+    async fn board_change_lines(
+        &self,
+        tool: &'static str,
+        work: &WorkGraph,
+        thread: &WorkHead,
+        id: &NodeId,
+        sight: &Sight,
+    ) -> Result<Vec<WorkEntryDto>, CardToolError> {
+        let work_err = |source| CardToolError::work(tool, source);
+        let ahead = self.decisions_ahead(tool, work, thread).await?;
+        let card = thread.node(id).map_err(work_err)?;
+        if !sight.sees_place(Place::Card {
+            column: ahead.column_of(id, card.column.as_deref()),
+        }) {
+            return Ok(Vec::new());
+        }
+        let names = self.names_for_links(tool).await?;
+        let shows = shows_in(thread, &ahead, sight);
+        let mut lines = Vec::new();
+        for on in thread.sources_into(id, WorkEdgeKind::On) {
+            let read = thread.version(&on).map_err(work_err)?;
+            if read.node.is_board_change() {
+                // A line is written once, so the write that opened it is when.
+                let written = read.window.version_start;
+                let line = entry(thread, names.as_ref(), read.node, &shows).map_err(work_err)?;
+                lines.push((written, line));
+            }
+        }
+        lines.sort_by(|(a, la), (b, lb)| a.cmp(b).then_with(|| la.node_id.cmp(&lb.node_id)));
+        Ok(lines.into_iter().map(|(_, line)| line).collect())
     }
 
     pub(crate) async fn run_board_columns(&self) -> Result<BoardColumnsOutput, CardToolError> {
@@ -10140,7 +10198,7 @@ impl HyllaServer {
     /// Reads one card with its comments, questions and outcomes.
     #[tool(
         name = "hylla_card_get",
-        description = "Reads one kanban card with its comments, questions (and answers) and outcomes. A card-pinned agent reads only its pinned card: the reply's card_id is your own card's key, the one a link to your card names. The orchestrator reads any card, by its whole key or the start of exactly one key; a start several keys share is refused naming them. include_threads false leaves the comments, questions and outcomes out, keeping their counts, the card's own text and parent_card_id, and threads_omitted says so."
+        description = "Reads one kanban card with its comments, questions (and answers) and outcomes. The lines recording a move, pin, style, archive, edit, re-parent or recipients change are its history, not its thread: the orchestrator reads them with hylla_card_history. A card-pinned agent reads only its pinned card: the reply's card_id is your own card's key, the one a link to your card names. The orchestrator reads any card, by its whole key or the start of exactly one key; a start several keys share is refused naming them. include_threads false leaves the comments, questions and outcomes out, keeping their counts, the card's own text and parent_card_id, and threads_omitted says so."
     )]
     async fn hylla_card_get_tool(
         &self,
@@ -10155,7 +10213,7 @@ impl HyllaServer {
     /// Reads one thread entry and the card it is on.
     #[tool(
         name = "hylla_board_entry_get",
-        description = "Reads one comment, question, answer or outcome: give its id as entry_id (the node_id a board search reason or a card read names, or a channel event's item_id). Returns its kind, author, text, when it was sent, and the key of the card it is on. Related entries (a question's answers, an answer's question, follow-ups) come as node ids only, never their text. An entry on a card you cannot read is refused exactly as an id that names nothing; a card-pinned agent reads only entries on its own card."
+        description = "Reads one comment, question, answer, outcome or board-change line: give its id as entry_id (the node_id a board search reason, a card read or a card's history names, or a channel event's item_id). Returns its kind, author, text, when it was sent, and the key of the card it is on. Related entries (a question's answers, an answer's question, follow-ups) come as node ids only, never their text. An entry on a card you cannot read is refused exactly as an id that names nothing; a card-pinned agent reads only entries on its own card."
     )]
     async fn hylla_board_entry_get_tool(
         &self,
@@ -10273,7 +10331,7 @@ impl HyllaServer {
     /// Lists the cards on the board with their comments and questions.
     #[tool(
         name = "hylla_board_get",
-        description = "Orch-only: lists kanban cards with their comments, questions and outcomes. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out; under card_ids it holds no on_board or archived count, because no other card is read, and naming an archived card without include_archived refuses the read."
+        description = "Orch-only: lists kanban cards with their comments, questions and outcomes; the lines recording each card's moves and other changes are in hylla_card_history. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out; under card_ids it holds no on_board or archived count, because no other card is read, and naming an archived card without include_archived refuses the read."
     )]
     async fn hylla_board_get_tool(
         &self,
@@ -10303,7 +10361,7 @@ impl HyllaServer {
     /// Moves a board card to a declared column, at a place in its order.
     #[tool(
         name = "hylla_card_move",
-        description = "Orch-only: moves a board card to a declared column, or to another place in its own column with position (0 is the top of the column's order). Without position a card entering a column arrives on top. Refuses an undeclared column and a column private to the person. Writes a line in the card's thread saying who moved it. Entering a column declared needs_human makes the card ask the developer, once while that question is open."
+        description = "Orch-only: moves a board card to a declared column, or to another place in its own column with position (0 is the top of the column's order). Without position a card entering a column arrives on top. Refuses an undeclared column and a column private to the person. Records who moved it in the card's history (hylla_card_history), never in its thread. Entering a column declared needs_human makes the card ask the developer, once while that question is open."
     )]
     async fn hylla_card_move_tool(
         &self,
@@ -10348,7 +10406,7 @@ impl HyllaServer {
     /// Pins a board card to the top of its column, or unpins it.
     #[tool(
         name = "hylla_card_pin",
-        description = "Orch-only: pins a board card to the top of its column, or unpins it. Pinned cards stay on top in every sort. Writes a line in the card's thread saying who did it."
+        description = "Orch-only: pins a board card to the top of its column, or unpins it. Pinned cards stay on top in every sort. Records who did it in the card's history (hylla_card_history)."
     )]
     async fn hylla_card_pin_tool(
         &self,
@@ -10363,7 +10421,7 @@ impl HyllaServer {
     /// Changes a board card's title or text.
     #[tool(
         name = "hylla_card_edit",
-        description = "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. Only the card's author, or an editor the card names, changes its title and text; anyone else is refused as not-the-author and adds a comment instead, and nobody but the person changes the person's own cards. editors, on its own, sets who besides the author may edit, by name, [] for no one: only the author names editors, and an editor cannot name more. The earlier text stays in the card's history, and a line in its thread says who changed what. to, on its own, changes who the card goes to: each name added is told once, by the card, and each name removed hears nothing more. A version from the caller's last read refuses a card changed since as drift. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns. links that leave out a link to a card whose work is still open, neither archived nor in a column board.settled declares, are refused as link-drop-open naming it: drop such a link by its key with hylla_card_patch links_remove. To change one part of a long text, or one link, use hylla_card_outline and hylla_card_patch."
+        description = "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. Only the card's author, or an editor the card names, changes its title and text; anyone else is refused as not-the-author and adds a comment instead, and nobody but the person changes the person's own cards. editors, on its own, sets who besides the author may edit, by name, [] for no one: only the author names editors, and an editor cannot name more. The earlier text stays in the card's history, beside a line saying who changed what (hylla_card_history). to, on its own, changes who the card goes to: each name added is told once, by the card, and each name removed hears nothing more. A version from the caller's last read refuses a card changed since as drift. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns. links that leave out a link to a card whose work is still open, neither archived nor in a column board.settled declares, are refused as link-drop-open naming it: drop such a link by its key with hylla_card_patch links_remove. To change one part of a long text, or one link, use hylla_card_outline and hylla_card_patch."
     )]
     async fn hylla_card_edit_tool(
         &self,
@@ -10408,7 +10466,7 @@ impl HyllaServer {
     /// Sets a board card's kind or colour.
     #[tool(
         name = "hylla_card_style",
-        description = "Orch-only: sets a board card's kind or colour, each one the board declares; an empty string clears it. Writes a line in the card's thread."
+        description = "Orch-only: sets a board card's kind or colour, each one the board declares; an empty string clears it. Records the change in the card's history (hylla_card_history)."
     )]
     async fn hylla_card_style_tool(
         &self,
@@ -10423,7 +10481,7 @@ impl HyllaServer {
     /// Puts a board card under another card, or takes it out.
     #[tool(
         name = "hylla_card_reparent",
-        description = "Orch-only: puts a board card under another card, or takes it out from under its parent with parent_card_key \"\". Only the parent link changes: the card keeps its id, text, thread, column and sub-cards, and moving a parent never moves its sub-cards. A card under itself, or under one of its own sub-cards, is refused. A version from the caller's last read refuses a card changed since as drift. Writes a line in the card's thread."
+        description = "Orch-only: puts a board card under another card, or takes it out from under its parent with parent_card_key \"\". Only the parent link changes: the card keeps its id, text, thread, column and sub-cards, and moving a parent never moves its sub-cards. A card under itself, or under one of its own sub-cards, is refused. A version from the caller's last read refuses a card changed since as drift. Records the change in the card's history (hylla_card_history)."
     )]
     async fn hylla_card_reparent_tool(
         &self,
@@ -10438,7 +10496,7 @@ impl HyllaServer {
     /// A board card's stored versions an agent may read.
     #[tool(
         name = "hylla_card_history",
-        description = "Orch-only: a board card's stored versions, oldest first, with who wrote each and the write it was made at. A version whose column is private is left out whole, and withheld counts what this read left out. Privacy is the column's flag read now: a column made public later shows its old versions, and withheld 0 does not mean nothing private was ever written."
+        description = "Orch-only: a board card's stored versions, oldest first, with who wrote each and the write it was made at; and board_changes, the lines recording each move, pin, style, archive or restore, edit, re-parent and recipients change, oldest first, with who made it, its words and its change, which no card or board read carries in the thread. A version whose column is private is left out whole, and withheld counts what this read left out. Privacy is the column's flag read now: a column made public later shows its old versions, and withheld 0 does not mean nothing private was ever written. A line reads as hylla_board_entry_get reads it, so what a private column hid stays hidden."
     )]
     async fn hylla_card_history_tool(
         &self,
@@ -14481,7 +14539,7 @@ mod tests {
     }
 
     /// An agent changes who a card goes to with `hylla_card_edit`'s `to`
-    /// (DL-681 item 6): each name checked as a pick is, a thread line naming
+    /// (DL-681 item 6): each name checked as a pick is, a history line naming
     /// who changed what (DL-688 item 3), and `to` on its own, never beside a
     /// title, text or links. A card never goes to its maker.
     #[tokio::test]
@@ -14531,7 +14589,18 @@ mod tests {
         };
         let card = read().await;
         assert_eq!(card.to, named(&["developer", "builder"]));
-        let line = card.comments.last().expect("a line");
+        assert!(
+            card.comments.iter().all(|c| c.kind != "board_change"),
+            "the line is history, not thread: {:?}",
+            card.comments
+        );
+        let history = orch
+            .run_card_history(CardHistoryParams {
+                card_key: "plan".into(),
+            })
+            .await
+            .expect("history");
+        let line = history.board_changes.last().expect("a line");
         assert_eq!(
             (line.kind.as_str(), line.author.as_str(), line.body.as_str()),
             ("board_change", "orchestrator", "Added builder.")

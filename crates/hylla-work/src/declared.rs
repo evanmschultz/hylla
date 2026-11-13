@@ -20,7 +20,7 @@ use crate::embed::{BoardEmbedder, BoardVectors};
 use crate::search::{
     BoardQuery, BoardSearch, BoardSearchReport, CardHit, CardState, MixedWeights, SearchMode,
 };
-use crate::{WorkError, WorkGraph};
+use crate::{Reader, WorkError, WorkGraph};
 
 /// One board search as a caller asks it. Every part is optional; together
 /// they keep only cards that pass all of them.
@@ -342,12 +342,21 @@ pub async fn search_board_as_declared(
     cascade: Option<&Cascade>,
     req: BoardSearchRequest,
 ) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
-    search_board_withholding(work, settings, cascade, req, BTreeSet::new()).await
+    search_board_reading(
+        work,
+        settings,
+        cascade,
+        req,
+        (Reader::Person, BTreeSet::new()),
+        DeclarationRead::Current,
+    )
+    .await
 }
 
-/// [`search_board_as_declared`] reading none of the cards in `withheld`'s
-/// columns: what an agent searches, since the person's own columns are not
-/// theirs to see (DL-574 item 3).
+/// [`search_board_as_declared`] as an agent searches: it reads none of the
+/// cards in `withheld`'s columns, since the person's own columns are not
+/// theirs to see (DL-574 item 3), and no board-change line, since an agent's
+/// thread holds none.
 ///
 /// # Errors
 /// As [`search_board_as_declared`].
@@ -363,7 +372,7 @@ pub async fn search_board_withholding(
         settings,
         cascade,
         req,
-        withheld,
+        (Reader::Agent, withheld),
         DeclarationRead::Current,
     )
     .await
@@ -381,7 +390,7 @@ async fn search_board_reading(
     settings: Option<&SettingsDb>,
     cascade: Option<&Cascade>,
     req: BoardSearchRequest,
-    withheld: BTreeSet<String>,
+    (reader, withheld): (Reader, BTreeSet<String>),
     declaration_read: DeclarationRead,
 ) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
     let started = std::time::Instant::now();
@@ -459,6 +468,7 @@ async fn search_board_reading(
             limit,
             after: req.cursor,
             withheld,
+            leave_out_board_changes: reader == Reader::Agent,
         };
         Ok::<_, BoardSearchRefusal>((search, vectors, modes))
     };
@@ -860,7 +870,7 @@ mod cascade_search_cost {
                                 mode: Some(mode),
                                 ..BoardSearchRequest::default()
                             },
-                            BTreeSet::new(),
+                            (Reader::Person, BTreeSet::new()),
                             if refresh {
                                 DeclarationRead::Current
                             } else {

@@ -175,6 +175,10 @@ pub struct BoardSearch {
     /// agent searches (DL-574 item 3). Their cards are neither returned nor
     /// counted.
     pub withheld: BTreeSet<String>,
+    /// Reads no board-change line ([`crate::WorkNode::is_board_change`]):
+    /// an agent's thread holds none, so its search neither returns a card for
+    /// one nor names one as a reason.
+    pub leave_out_board_changes: bool,
 }
 
 /// Which piece of a card's text matched.
@@ -771,10 +775,10 @@ impl Board {
                     waiting |= answers.is_empty() && ahead.on_question(&from).is_none();
                     for answer in answers {
                         let node = head.node(&answer)?;
-                        thread.push((answer, text_piece(idx, MatchField::Answer, &node)));
+                        thread.push((answer, text_piece(req, idx, MatchField::Answer, &node)));
                     }
                 }
-                thread.push((from, text_piece(idx, field, &on)));
+                thread.push((from, text_piece(req, idx, field, &on)));
             }
             let holders: Vec<NodeId> = thread.iter().map(|(id, _)| id.clone()).collect();
             for holder in holders {
@@ -819,12 +823,25 @@ impl Board {
 }
 
 /// A board-change line ("Moved from Ready to Running") is the board's own
-/// record, not anyone's words, so it is found by keyword but never embedded.
-fn text_piece(card: usize, field: MatchField, node: &WorkNode) -> Piece {
+/// record, not anyone's words, so it is never embedded. The person's search
+/// finds it by keyword; a search that leaves such lines out
+/// ([`BoardSearch::leave_out_board_changes`]) reads it as holding no text, so
+/// it matches nothing and lends no word to a prefix.
+fn text_piece(req: &BoardSearch, card: usize, field: MatchField, node: &WorkNode) -> Piece {
+    let change = node.is_board_change();
+    if change && req.leave_out_board_changes {
+        return Piece {
+            card,
+            fields: Vec::new(),
+            embed: None,
+            vector_field: field,
+            hides_names: false,
+        };
+    }
     let text = joined(node.title.as_deref(), &node.body);
     Piece {
         card,
-        embed: node.change.is_none().then(|| text.clone()),
+        embed: (!change).then(|| text.clone()),
         fields: vec![(field, text)],
         vector_field: field,
         hides_names: (node.body == crate::PRIVATE_RECIPIENTS_WORDS

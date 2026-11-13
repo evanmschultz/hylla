@@ -347,9 +347,9 @@ impl WorkGraph {
                             });
                         }
                     };
-                    text_piece(card, field, &node)
+                    text_piece(narrow.req, card, field, &node)
                 }
-                Role::Answer => text_piece(card, MatchField::Answer, &node),
+                Role::Answer => text_piece(narrow.req, card, MatchField::Answer, &node),
                 Role::File => Piece {
                     card,
                     fields: vec![(MatchField::Attachment, node.body.clone())],

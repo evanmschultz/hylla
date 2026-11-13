@@ -823,6 +823,15 @@ impl WorkNode {
         }
     }
 
+    /// Whether this entry is a line the board wrote to record a change to its
+    /// card (a move, pin, style, archive, edit, re-parent or recipients
+    /// change), not words anyone wrote in the thread. An agent reads such a
+    /// line in the card's history, never in its thread or its search.
+    #[must_use]
+    pub fn is_board_change(&self) -> bool {
+        self.kind == WorkNodeKind::Comment && self.change.is_some()
+    }
+
     /// What this entry says to the one reading it now. A re-parent line names
     /// each parent by `name`, asked at read time: the reader's surface knows
     /// whether that reader may see the parent, and its title then
