@@ -433,6 +433,31 @@ describe("a card open while somebody else changes the board", () => {
     expect(screen.getByRole("region", { name: "Release name" })).toBe(panel);
   }, 15_000);
 
+  it("a card that left the board while open gives focus to the Columns button on the way back", async () => {
+    const world = { cards: [freeCard()] };
+    const { client, wrote } = replyDesktop(vi.fn<AnswerDesk>(), vi.fn(), {
+      hylla_kanban_board: () => boardOf(world.cards),
+    });
+    render(<KanbanPage client={client} />);
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Open Release name, 1 open question, new",
+      }),
+    );
+    const panel = await screen.findByRole("region", { name: "Release name" });
+    // Someone else archives or deletes it: its tile leaves the board.
+    world.cards = [];
+    wrote();
+    await within(panel).findByTestId("kanban-card-gone", undefined, NEXT_READ);
+    fireEvent.click(within(panel).getByTestId("kanban-card-back"));
+    await waitFor(() =>
+      expect(screen.queryByTestId("kanban-card-detail")).toBeNull(),
+    );
+    expect(document.activeElement).toBe(
+      screen.getByTestId("kanban-columns-open"),
+    );
+  }, 15_000);
+
   it("names kept text by its question's words, a link by its label", async () => {
     const { change } = await openAndType();
     change((c) => ({

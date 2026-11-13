@@ -24,8 +24,8 @@ async function scrollColumn(
   sought: string,
   firstRead?: number,
 ): Promise<void> {
-  const section = page.locator(`section[data-column="${column}"]`);
-  const tiles = section.locator("[data-board-card-id]");
+  const tileSelector = `section[data-column="${column}"] [data-board-card-id]`;
+  const tiles = page.locator(tileSelector);
   if (await found()) return;
   await expect(tiles.first(), `column ${column} drew no card`).toBeAttached(
     firstRead === undefined ? {} : { timeout: firstRead },
@@ -36,7 +36,16 @@ async function scrollColumn(
       throw new Error(
         `${sought} not in column ${column} after ${scroll} scrolls; it drew ${drawn} tiles`,
       );
-    await tiles.last().scrollIntoViewIfNeeded();
+    // Other tests write the shared board, which can redraw a tile at any
+    // time. Finding the last tile and scrolling to it in one page task means
+    // no redraw can come between the two.
+    await page.evaluate((selector) => {
+      const drawnTiles = document.querySelectorAll(selector);
+      drawnTiles[drawnTiles.length - 1]?.scrollIntoView({
+        block: "end",
+        inline: "nearest",
+      });
+    }, tileSelector);
     await expect
       .poll(async () => (await found()) || (await tiles.count()) > drawn, {
         message: `${sought} not in column ${column}: scrolled to its end, it stayed at ${drawn} tiles`,
