@@ -4416,9 +4416,13 @@ export function KanbanCardDetail({
           const body = cardBody.getBoundingClientRect();
           const question = heading.getBoundingClientRect();
           // Keep the question, not the end of its long thread, under the eye.
+          // A thread shorter than the question shows its top, never past it.
           if (question.bottom > body.bottom)
             scrollInCard(cardBody, () => {
-              cardBody.scrollTop += question.bottom - body.bottom;
+              cardBody.scrollTop += Math.min(
+                question.bottom - body.bottom,
+                Math.max(0, question.top - body.top),
+              );
             });
           else if (question.top < body.top)
             scrollInCard(cardBody, () => {
