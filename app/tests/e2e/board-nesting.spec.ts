@@ -6,6 +6,7 @@ import { ownStamp } from "./board-own-column";
 import { wholeColumnDrawn } from "./board-tile";
 import { openCardHeader, pickCardAction } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
+import { picture } from "./picture";
 import {
   expect,
   type Page,
@@ -464,8 +465,11 @@ test.describe("sub-cards (live devserver)", () => {
           const count = Number(
             await page.getByTestId(`kanban-count-${column}`).textContent(),
           );
+          // A run's step cards are tiles too, and the count names them.
           const tiles = await page
-            .locator(`[data-column="${column}"] [data-board-card-id]`)
+            .locator(
+              `[data-column="${column}"] :is([data-board-card-id], [data-step-key])`,
+            )
             .count();
           return count - tiles;
         })
@@ -726,6 +730,115 @@ test.describe("sub-cards (live devserver)", () => {
     await loneTile.scrollIntoViewIfNeeded();
     const none = await detailsOf(loneTile);
     await expect(none).not.toContainText("Sub-cards");
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("a sub-card row's state chip opens the list's one Move to window: a choice moves only that sub-card, Escape moves nothing, and focus goes back to the chip", async ({
+    page,
+  }, info) => {
+    const errors = collectBrowserErrors(page);
+    const parent = ownCard(info, "row-move-parent", {
+      column: "backlog",
+      title: "Row move parent",
+      body: "A parent made by board-nesting.spec.ts.",
+    });
+    const stamp = ownStamp(info);
+    const kids = ["First row sub-card", "Second row sub-card"].map(
+      (words, i) => {
+        const key = `e2e-row-move-kid${i}-${stamp}`.toLowerCase();
+        const title = `${words} ${stamp}`;
+        const made = workWrite("hylla_card_create", {
+          card_id: key,
+          author: "orchestrator",
+          column: "ready",
+          title,
+          body: "A sub-card made by board-nesting.spec.ts.",
+          parent_card_id: parent.key,
+        }) as { node_id: string };
+        return { key, id: made.node_id, title };
+      },
+    );
+    /** The column a card is in, as the board itself holds it. */
+    const columnOf = (key: string) =>
+      (workWrite("hylla_card_get", { card_id: key }) as { column?: string })
+        .column;
+    const literal = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    await page.goto(KANBAN_URL);
+    await page.locator(`[data-board-card-id="${parent.id}"]`).click({
+      timeout: 30_000,
+    });
+    const detail = page.getByTestId("kanban-card-detail");
+    await expect(detail).toBeVisible();
+    const rowOf = (id: string) => detail.locator(`[data-sub-card-row="${id}"]`);
+    const chipOf = (kid: { id: string; title: string }, label?: string) =>
+      rowOf(kid.id).getByRole(
+        "button",
+        label === undefined
+          ? {
+              name: new RegExp(
+                `^State of ${literal(kid.title)}: .+\\. Change$`,
+              ),
+            }
+          : { name: `State of ${kid.title}: ${label}. Change`, exact: true },
+      );
+    const moveTo = page.getByTestId("kanban-sub-card-move-to");
+    const choice = (column: string) =>
+      moveTo.locator(`[data-move-column="${column}"]`);
+    await expect(rowOf(kids[0].id)).toBeVisible();
+    await expect(rowOf(kids[1].id)).toBeVisible();
+    // Closed, the opened card draws its own select and no other: the rows
+    // share one window that exists only while it is open.
+    await expect(moveTo).toHaveCount(0);
+    await expect(detail.locator("select")).toHaveCount(1);
+
+    // Pressed, the first row's chip opens the window for that sub-card, its
+    // own column ticked and not offered.
+    const first = chipOf(kids[0]);
+    await first.click();
+    await expect(moveTo).toBeVisible();
+    await expect(moveTo).toHaveAccessibleName(`Move “${kids[0].title}” to`);
+    await expect(choice("ready")).toBeDisabled();
+    await expect(choice("ready")).toHaveAttribute("aria-current", "true");
+    await expect(choice("done")).toBeEnabled();
+    const ready = (await choice("ready").innerText()).trim();
+    const done = (await choice("done").innerText()).trim();
+    // Read by its attribute: an open window hides what is behind it from
+    // role queries.
+    await expect(
+      rowOf(kids[0].id).locator("[data-state-chip]"),
+    ).toHaveAttribute(
+      "aria-label",
+      `State of ${kids[0].title}: ${ready}. Change`,
+    );
+    await expect(moveTo).toContainText(`It is in ${ready} now.`);
+    await picture(page, info, "sub-row-move-to");
+
+    // A choice closes it, moves that sub-card alone, and puts focus back on
+    // its chip, which names the new column.
+    await choice("done").click();
+    await expect(moveTo).toBeHidden();
+    const moved = chipOf(kids[0], done);
+    await expect(moved).toBeVisible({ timeout: 30_000 });
+    await expect(moved).toBeFocused();
+    await expect.poll(() => columnOf(kids[0].key)).toBe("done");
+    expect(columnOf(kids[1].key)).toBe("ready");
+    await expect(chipOf(kids[1], ready)).toBeVisible();
+    await expect(detail.locator("select")).toHaveCount(1);
+
+    // By keyboard: Enter on the second row's chip opens the window for it;
+    // Escape closes it, nothing moves, and focus is back on that chip.
+    const second = chipOf(kids[1], ready);
+    await second.focus();
+    await page.keyboard.press("Enter");
+    await expect(moveTo).toBeVisible();
+    await expect(moveTo).toHaveAccessibleName(`Move “${kids[1].title}” to`);
+    await expect(choice("ready")).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(moveTo).toBeHidden();
+    await expect(second).toBeFocused();
+    expect(columnOf(kids[1].key)).toBe("ready");
+    expect(columnOf(kids[0].key)).toBe("done");
+    await expect(detail.locator("select")).toHaveCount(1);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 });
