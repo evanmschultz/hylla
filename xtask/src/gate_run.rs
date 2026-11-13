@@ -882,6 +882,12 @@ fn stamp_heads(root: &Path, dir: &Path, name: &str) -> Option<Result<Vec<String>
     if !dir.join(name).exists() {
         return None;
     }
+    if name.ends_with(gate_stamp::JOBS_SUFFIX) {
+        return match gate_stamp::job_pass_heads(&dir.join(name)) {
+            Ok(heads) => heads.map(Ok),
+            Err(e) => Some(Err(format!("{e:#}"))),
+        };
+    }
     if let Some(head) = name.strip_suffix(".changed.json") {
         let receipt = || -> Result<Option<Vec<String>>> {
             let Some(bytes) = read_present(&dir.join(name))? else {
@@ -1230,7 +1236,6 @@ fn parts_of(t: Tier) -> Vec<String> {
         | Tier::GateTests
         | Tier::Doctests
         | Tier::Coverage
-        | Tier::Size
         | Tier::FeatureChecks
         | Tier::Foundation
         | Tier::TauriClippy
@@ -3201,6 +3206,39 @@ mod tests {
         for head in invalid {
             assert!(path(&head).exists(), "must keep malformed receipt {head}");
         }
+    }
+
+    /// A per-job pass record lives while a live commit is one of its heads; one no live commit
+    /// names is removed, and one that cannot be read is kept.
+    #[test]
+    fn prune_keeps_a_job_pass_record_a_live_commit_names() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "main"]);
+        let main = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "dead"]);
+        let dead = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["reset", "-q", "--hard", &main]);
+        let stamps = gate_stamp::dir(&root).unwrap();
+        std::fs::create_dir_all(&stamps).unwrap();
+        let path = |tree: char| {
+            stamps.join(format!(
+                "{}-{}{}",
+                tree.to_string().repeat(40),
+                "c".repeat(40),
+                gate_stamp::JOBS_SUFFIX
+            ))
+        };
+        let record = |head: &str| serde_json::json!({"schema": 1, "passes": [{"head": head}]});
+        std::fs::write(path('a'), record(&main).to_string()).unwrap();
+        std::fs::write(path('b'), record(&dead).to_string()).unwrap();
+        std::fs::write(path('d'), "{").unwrap();
+        prune(&root, false).unwrap();
+        assert!(path('a').exists(), "a live head's record was pruned");
+        assert!(!path('b').exists(), "a dead head's record was kept");
+        assert!(path('d').exists(), "an unreadable record was pruned");
     }
 
     #[test]
