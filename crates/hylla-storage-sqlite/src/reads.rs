@@ -133,7 +133,7 @@ pub(crate) fn structural_only_from(stored: i64) -> Result<bool, SqliteError> {
 /// assert the select list rather than pattern-match a literal.
 const NODE_ID_COLUMN: &str = "node_id";
 
-fn count_payload(counter: &AtomicU64) {
+pub(crate) fn count_payload(counter: &AtomicU64) {
     let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
         Some(value.saturating_add(1))
     });
@@ -443,6 +443,14 @@ impl SqliteStorage {
     pub(crate) fn high_water_format(&self) -> BoardFormat {
         self.board_format().unwrap_or(BoardFormat::Legacy)
     }
+
+    /// Whether a board read may name the board read indexes: the work schema
+    /// step made them, on either format. Without the names the planner walks
+    /// every thread row of the scope.
+    pub(crate) fn work_board_read_indexes(&self) -> bool {
+        self.work_board_read_indexes
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
 }
 
 /// Runs the `SELECT COUNT(*), COALESCE(MAX(version_start), 0)` open-window
@@ -495,12 +503,7 @@ impl SqliteStorage {
     ) -> BoxStream<'static, Result<NodeId, SqliteError>> {
         Box::pin(row_stream(
             self.conn.clone(),
-            Self::work_pending_request_read(
-                scope,
-                at,
-                self.work_projection_schema
-                    .load(std::sync::atomic::Ordering::Acquire),
-            ),
+            Self::work_pending_request_read(scope, at, self.work_board_read_indexes()),
             row_to_node_id,
             STREAM_CHUNK_ROWS,
         ))
@@ -508,8 +511,9 @@ impl SqliteStorage {
 
     /// The read walks settings requests alone, so it costs what they hold and no
     /// ordinary question, however many a board has answered. Both clauses are literal:
-    /// a bound kind does not imply the partial index's predicate.
-    fn work_pending_request_read(scope: Scope, at: Snapshot, metadata: bool) -> KeysetRead {
+    /// a bound kind does not imply the partial index's predicate. Without the hint
+    /// the planner walks every open row of the scope by `version_start`.
+    fn work_pending_request_read(scope: Scope, at: Snapshot, indexed: bool) -> KeysetRead {
         let mut read = node_keyset_read(
             &NodeQuery {
                 scope: Some(scope.clone()),
@@ -518,7 +522,7 @@ impl SqliteStorage {
             },
             NODE_ID_COLUMN,
         );
-        if metadata {
+        if indexed {
             read.table = "nodes INDEXED BY idx_work_requests";
         }
         read.clauses.push("kind = 'work.question'".into());
@@ -725,11 +729,12 @@ impl SqliteStorage {
     /// Backs [`hylla_storage::Storage::work_card_places`]: one statement over
     /// the open card rows at the pin, in the live-card index's id order, so it
     /// sorts nothing. It maps each card's compact row, which holds no body, and
-    /// seeks its `step_of` edge; it walks no thread and no closed version.
+    /// seeks its `step_of` edge; it walks no thread and no closed version. The
+    /// title rides in that row, so a picker that names cards reads nothing more.
     ///
     /// # Errors
-    /// A card row whose compact row is not JSON, or whose column or archived
-    /// flag has the wrong type; storage failure.
+    /// A card row whose compact row is not JSON, or whose column, title or
+    /// archived flag has the wrong type; storage failure.
     pub async fn work_card_places(
         &self,
         scope: &Scope,
@@ -738,7 +743,8 @@ impl SqliteStorage {
         let metadata = self
             .work_projection_schema
             .load(std::sync::atomic::Ordering::Acquire);
-        let (sql, params) = Self::work_card_places_query(scope, at, metadata);
+        let (sql, params) =
+            Self::work_card_places_query(scope, at, metadata, self.work_board_read_indexes());
         let steps = self.conn.read_steps();
         self.conn
             .with_read(move |conn| {
@@ -756,7 +762,7 @@ impl SqliteStorage {
                         .ok_or_else(|| corrupt("card name is NULL".into()))?;
                     let content = crate::text::blob_text(row, 2, "content")?
                         .ok_or_else(|| corrupt("no compact row".into()))?;
-                    let content: serde_json::Value = serde_json::from_str(&content)
+                    let mut content: serde_json::Value = serde_json::from_str(&content)
                         .map_err(|_| corrupt("content is not valid JSON".into()))?;
                     let text = |field: &str| -> Result<Option<String>, SqliteError> {
                         match content.get(field) {
@@ -779,12 +785,19 @@ impl SqliteStorage {
                             return Err(corrupt(format!("invalid board flag type {other}")));
                         }
                     };
+                    // Moved out of the parsed row, so carrying it copies nothing.
+                    let title = match content.get_mut("title").map(serde_json::Value::take) {
+                        None | Some(serde_json::Value::Null) => None,
+                        Some(serde_json::Value::String(title)) => Some(title),
+                        Some(_) => return Err(corrupt("board title is not text".into())),
+                    };
                     places.push(hylla_storage::WorkCardPlace {
                         id,
                         key,
                         column,
                         step_column,
                         archived,
+                        title,
                     });
                 }
                 drop(rows);
@@ -794,7 +807,77 @@ impl SqliteStorage {
             .await
     }
 
-    fn work_card_places_query(scope: &Scope, at: Snapshot, metadata: bool) -> (String, Vec<Value>) {
+    /// The `(to, from)` ends of the `kind` edges into `ids` open at `at`, in no
+    /// order. Each window of identities is one statement that maps these two
+    /// columns and sorts nothing, so an edge costs its index entry and its own
+    /// row's window check. [`edges_by_ids_at`](Self::edges_by_ids_at) maps
+    /// every column and sorts each target's edges to page them, which costs
+    /// several times as much per edge.
+    ///
+    /// # Errors
+    /// An end that is not a node id; storage failure.
+    pub async fn edge_ends_into_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        kind: &str,
+        at: Snapshot,
+    ) -> Result<Vec<(NodeId, NodeId)>, SqliteError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (mut clauses, params) = edge_predicates(&EdgeQuery {
+            scope: Some(scope.clone()),
+            kinds: vec![kind.into()],
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..Default::default()
+        });
+        // A window, never the whole list: SQLite holds the list in a temporary
+        // B-tree, which spills to a file once it outgrows the temp cache.
+        clauses.push("to_id IN (SELECT value FROM json_each(?))".to_owned());
+        let sql = format!(
+            "SELECT from_id, to_id FROM edges INDEXED BY idx_edges_into {}",
+            where_clause(&clauses)
+        );
+        let mut keys: Vec<&str> = ids.iter().map(|id| id.as_str()).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let width = usize::try_from(STREAM_CHUNK_ROWS.get()).unwrap_or(usize::MAX);
+        let windows = keys
+            .chunks(width)
+            .map(|window| serde_json::to_string(window).map(Value::Text))
+            .collect::<Result<Vec<Value>, _>>()?;
+        let steps = self.conn.read_steps();
+        self.conn
+            .with_read(move |conn| {
+                let mut ends = Vec::new();
+                for window in &windows {
+                    let mut statement = conn.prepare(&sql)?;
+                    let mut bound = params.clone();
+                    bound.push(window.clone());
+                    let mut rows = statement.query(rusqlite::params_from_iter(bound.iter()))?;
+                    while let Some(row) = rows.next()? {
+                        let from = parse_node_id(&row.get::<_, String>(0)?)?;
+                        let to = parse_node_id(&row.get::<_, String>(1)?)?;
+                        ends.push((to, from));
+                    }
+                    drop(rows);
+                    steps.add(&statement);
+                }
+                Ok(ends)
+            })
+            .await
+    }
+
+    /// `metadata`: the compact card rows exist to read from. `indexed`: the
+    /// board read indexes exist, so the read is driven by the live-card index;
+    /// without the hint the planner walks every thread row of the scope.
+    fn work_card_places_query(
+        scope: &Scope,
+        at: Snapshot,
+        metadata: bool,
+        indexed: bool,
+    ) -> (String, Vec<Value>) {
         let (node_clauses, node_params) = node_predicates(&NodeQuery {
             scope: Some(scope.clone()),
             snapshot: Some(SnapshotPredicate::At(at)),
@@ -817,10 +900,15 @@ impl SqliteStorage {
                 }
             })
             .collect();
-        let (content, driven_by) = if metadata {
-            (COMPACT_CARD_CONTENT, "INDEXED BY idx_work_card_live")
+        let content = if metadata {
+            COMPACT_CARD_CONTENT
         } else {
-            ("nodes.content", "")
+            "nodes.content"
+        };
+        let driven_by = if indexed {
+            "INDEXED BY idx_work_card_live"
+        } else {
+            ""
         };
         let sql = format!(
             "SELECT nodes.node_id, CAST(nodes.name AS BLOB), CAST(({content}) AS BLOB),
@@ -2314,7 +2402,7 @@ fn work_receipt_read(keys: Vec<&'static str>) -> KeysetRead {
 
 /// One receipt row. A row the table's checks should have refused (a number
 /// off a committed band, no stage time, an empty text) is a corrupt row.
-fn row_to_work_receipt(row: &Row<'_>) -> Result<WorkReceiptRow, SqliteError> {
+pub(crate) fn row_to_work_receipt(row: &Row<'_>) -> Result<WorkReceiptRow, SqliteError> {
     let item: String = row.get(0)?;
     let recipient: String = row.get(1)?;
     let stage = |index: usize| -> Result<Option<String>, SqliteError> {

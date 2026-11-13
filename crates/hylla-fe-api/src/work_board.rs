@@ -1042,9 +1042,12 @@ pub async fn link_read(
     let id = attachment_node_id(attachment_id)?;
     // A link opens only what its reader may see, asked of the one access
     // check before the file is read (DL-691 item 3); one it may not is
-    // said as no attachment at all.
-    let head = work.head().await?;
-    if !Sight::person().sees(&head, None, Subject::Attachment(&id))? {
+    // said as no attachment at all. Only the rows that place this file on
+    // its card are read for it, so a read costs the same on any board.
+    let view = work
+        .sight_head_at(&[Subject::Attachment(&id)], work.high_water().await?)
+        .await?;
+    if !Sight::person().sees_in(&view, None, Subject::Attachment(&id))? {
         return Err(KanbanBoardError::Work(WorkError::UnknownAttachment {
             id: attachment_id.to_owned(),
         }));

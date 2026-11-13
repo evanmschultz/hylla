@@ -102,6 +102,7 @@ mod exact_pins;
 mod feature_checks;
 mod fmt_gate;
 mod foundation;
+mod gate_checkout;
 mod gate_flakes;
 mod gate_map;
 mod gate_run;
@@ -307,19 +308,14 @@ fn lint() -> Result<()> {
 }
 
 /// Run the test suite. Prefers `cargo-nextest`; degrades to `cargo test` with a loud SKIP
-/// notice so a missing runner is never mistaken for a green coverage tier.
+/// notice so a missing runner is never mistaken for a green coverage tier. nextest runs this
+/// checkout's profile ([`gate_checkout::nextest_profile`]).
 fn test() -> Result<bool> {
     if have_cargo_subcommand("nextest") {
-        run(
-            "cargo",
-            &[
-                "nextest",
-                "run",
-                "--workspace",
-                "--all-features",
-                "--no-fail-fast",
-            ],
-        )?;
+        let mut args = vec!["nextest", "run"];
+        args.extend_from_slice(gate_checkout::nextest_profile(&workspace_root()?));
+        args.extend_from_slice(&["--workspace", "--all-features", "--no-fail-fast"]);
+        run("cargo", &args)?;
         Ok(true)
     } else {
         eprintln!(
@@ -367,19 +363,28 @@ fn coverage() -> Result<()> {
     };
     // Collect coverage across the workspace, then enforce the floor on line coverage.
     // Foundation is excluded for both runners: `cargo test` ignores nextest's
-    // default-filter, and its designed reds would fail this step either way.
-    run(
-        "cargo",
-        &[
-            "llvm-cov",
-            "--no-report",
-            "--workspace",
-            "--exclude",
-            foundation::PACKAGE,
-            "--all-features",
-            runner,
-        ],
-    )?;
+    // default-filter, and its designed reds would fail this step either way. nextest takes this
+    // checkout's profile by its environment variable: llvm-cov reads `--profile` as cargo's.
+    let args = [
+        "llvm-cov",
+        "--no-report",
+        "--workspace",
+        "--exclude",
+        foundation::PACKAGE,
+        "--all-features",
+        runner,
+    ];
+    let mut collect = Command::new("cargo");
+    collect.args(args);
+    if let Some((key, value)) = gate_checkout::nextest_profile_env(&workspace_root()?) {
+        collect.env(key, value);
+    }
+    let status = collect
+        .status()
+        .with_context(|| format!("failed to spawn `cargo {}`", args.join(" ")))?;
+    if !status.success() {
+        bail!("`cargo {}` exited with {status}", args.join(" "));
+    }
     let args = ["llvm-cov", "report", "--json", "--summary-only"];
     let out = Command::new("cargo")
         .args(args)

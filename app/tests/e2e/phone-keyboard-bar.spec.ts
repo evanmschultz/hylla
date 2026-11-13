@@ -10,13 +10,13 @@ import type {
 import { BACKEND, SETTINGS_ROUTES, transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { boardCardInReach } from "./board-tile";
-import { ownedLongCard } from "./owned-long-card";
 import { openPinnedBox, recipientWordsSight } from "./card-box";
 import {
   fakeKeyboard,
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
+import { ownedLongCard } from "./owned-long-card";
 import { expect, test } from "./strict-page";
 import { installTauriShellBridge, KANBAN_ROUTES } from "./tauri-shell-bridge";
 import { workWrite, workWrites } from "./work-writes";
@@ -777,7 +777,6 @@ test("card: a press outside the list of who gets it only shuts it, and the box k
  */
 test("card, sideways 874x402, keyboard down: the folded To and the delivery line read whole", async ({
   page,
-  browserName,
 }, info) => {
   phoneAndTabletOnly(info);
   const key = `e2e-bar-names-${info.project.name}-${Date.now().toString(36)}`;
@@ -943,13 +942,8 @@ test("card, sideways 874x402, keyboard down: the folded To and the delivery line
   if (shape.whole <= shape.room - 1)
     expect(shape.lefts.length, JSON.stringify(shape)).toBe(1);
   expect(new Set(shape.lefts).size, JSON.stringify(shape)).toBe(1);
-  // Nothing settled a frame late on the way. Chromium reports a loop while
-  // the recipients are ticked; WebKit, the phone's engine, reports none.
-  // Turn back on and fix once the feature is built; card edge-e2e-other-projects-two-rare-edges-2026-11-13.
-  const loops = (await loopsSeen(page)).filter(
-    (loop) => browserName !== "chromium" || !loop.startsWith("picking ## "),
-  );
-  expect(loops, "ResizeObserver loops, by step").toEqual([]);
+  // Nothing settled a frame late on the way.
+  expect(await loopsSeen(page), "ResizeObserver loops, by step").toEqual([]);
 });
 
 /**

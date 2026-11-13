@@ -5499,35 +5499,74 @@ impl HyllaServer {
                 pinned: pin.card_id().to_owned(),
             });
         }
-        let work_err = |source| CardToolError::work(TOOL, source);
         if let Some(card_ids) = &params.card_ids {
             return self.board_get_named(work, card_ids, &params).await;
         }
-        // The whole board is read at one write: a card deleted, or a thread
-        // written, while this runs is either all there or not there.
-        let mut head = work.head().await.map_err(work_err)?;
-        // Read after the view, so every card in it has its first version here.
-        let created = work
-            .first_versions(WorkNodeKind::Card)
+        self.board_get_all(work, &params, Route::BySize).await
+    }
+
+    /// The card-scoped read alone, whatever the reply would hold: what the
+    /// tests hold equal to the whole-graph read.
+    #[cfg(test)]
+    pub(crate) async fn run_board_get_scoped(
+        &self,
+        params: BoardGetParams,
+    ) -> Result<BoardOutput, CardToolError> {
+        let work = self.work_for("hylla_board_get")?;
+        self.board_get_all(work, &params, Route::Scoped).await
+    }
+
+    /// [`run_board_get`](Self::run_board_get) for every card the caller sees, at
+    /// one write: a card deleted, or a thread written, while this runs is either
+    /// all there or not there. It reads where every card sits, to count and
+    /// filter them; under `changed_since`, each kept card's latest write; the
+    /// order facts of the columns the returned cards sit in, to place them; and
+    /// the threads of the returned cards alone. No other card's thread is read,
+    /// so a page costs its own cards, not the board.
+    ///
+    /// A reply that holds much of the board is read from the whole graph
+    /// instead ([`Route::BySize`]): that read costs less for it.
+    async fn board_get_all(
+        &self,
+        work: &WorkGraph,
+        params: &BoardGetParams,
+        route: Route,
+    ) -> Result<BoardOutput, CardToolError> {
+        const TOOL: &str = "hylla_board_get";
+        let work_err = |source| CardToolError::work(TOOL, source);
+        // No limit, or `changed_since`: the reply may hold the whole board, and
+        // under `changed_since` the scoped read would read every shown card's
+        // latest write, one statement a card. The session's "what is new" is
+        // card speed-4-session-cursor-2026-11-12.
+        if matches!(route, Route::BySize)
+            && (params.limit.is_none() || params.changed_since.is_some())
+        {
+            return self.board_get_whole(work, params).await;
+        }
+        let at = work.high_water().await.map_err(work_err)?;
+        // Reading the decisions asks only the pin.
+        let pin = work
+            .recipient_items_head_at(Vec::new(), at)
             .await
             .map_err(work_err)?;
-        let ahead = self.decisions_ahead(TOOL, work, &head).await?;
-        let mut order = head.board_order(&created).map_err(work_err)?;
-        ahead.reorder(&head, &mut order).map_err(work_err)?;
+        let ahead = self.decisions_ahead(TOOL, work, &pin).await?;
+        let sight = self.sight(TOOL).await?;
+        let places = work.board_card_places_at(at).await.map_err(work_err)?;
         // The person's own columns are not an agent's to see: their cards are
         // neither listed nor counted.
-        let sight = self.sight(TOOL).await?;
-        let mut visible = Vec::new();
-        for id in head.ids_of(WorkNodeKind::Card) {
-            if !sight
-                .sees(&head, Some(&ahead), Subject::Card(&id))
-                .map_err(work_err)?
-            {
-                continue;
+        let mut visible = Vec::with_capacity(places.len());
+        for place in &places {
+            let column = ahead
+                .column_of(
+                    &place.id,
+                    place.column.as_deref().or(place.step_column.as_deref()),
+                )
+                .map(str::to_owned);
+            if sight.sees_place(Place::Card {
+                column: column.as_deref(),
+            }) {
+                visible.push((place, column));
             }
-            let card = head.node(&id).map_err(work_err)?;
-            let key = head.key(&id).map_err(work_err)?.to_owned();
-            visible.push((key, card));
         }
         let mut filtered = BoardFilterReport {
             on_board: Some(visible.len()),
@@ -5536,83 +5575,97 @@ impl HyllaServer {
         };
         let mut archived = 0;
         let mut shown = Vec::with_capacity(visible.len());
-        for (key, card) in visible {
-            if card.archived && !params.include_archived {
+        for (place, column) in visible {
+            if place.archived && !params.include_archived {
                 archived += 1;
             } else if let Some(columns) = &params.columns
-                && !ahead
-                    .column_of(
-                        &card.id,
-                        head.column_of(&card.id).map_err(work_err)?.as_deref(),
-                    )
-                    .is_some_and(|column| columns.iter().any(|c| c == column))
+                && !column
+                    .as_ref()
+                    .is_some_and(|column| columns.contains(column))
             {
                 filtered.not_in_columns += 1;
             } else {
-                shown.push((key, card));
+                shown.push(place.id.clone());
             }
         }
         filtered.archived = Some(archived);
-        let names = self.names_for_links(TOOL).await?;
         // The cap applies to what passed the filters, so a card left out never
-        // spends it.
+        // spends it. Which cards the reply holds is settled before any thread is
+        // read: a card's latest write is a fact of its row and its thread's edges.
         let limit = params.limit.map(|l| l as usize);
-        let reached: Vec<_> = shown
-            .iter()
-            .take(
+        if matches!(route, Route::BySize) {
+            // A page of more than a quarter of the cards shown is cheaper from
+            // the whole graph.
+            let small = limit.is_some_and(|limit| {
                 limit
-                    .filter(|_| params.changed_since.is_none())
-                    .unwrap_or(usize::MAX),
-            )
-            .map(|(_, card)| card.id.clone())
-            .collect();
-        head.prepare_card_question_words(&sight, &reached)
-            .await
-            .map_err(work_err)?;
-        let mut cards = Vec::with_capacity(shown.len());
-        let shows = shows_in(&head, &ahead, &sight);
-        for (key, card) in shown {
-            let full = limit.is_some_and(|limit| cards.len() >= limit);
-            if full && params.changed_since.is_none() {
-                filtered.cut_by_limit += 1;
-                continue;
+                    .min(shown.len())
+                    .saturating_mul(WHOLE_READ_CARDS_PER_SCOPED_CARD)
+                    <= shown.len()
+            });
+            if !small {
+                return self.board_get_whole(work, params).await;
             }
-            let first = created.get(&card.id).ok_or_else(|| {
-                work_err(WorkError::Corrupt {
-                    id: card.id.clone(),
-                    reason: "card at HEAD has no first version".to_owned(),
-                })
-            })?;
-            let position = card
-                .column
-                .as_deref()
-                .and_then(|column| order.position(column, &card.id));
-            let mut view = card_view(
-                &head,
-                &key,
-                &card.id,
-                first.window.version_start,
-                position,
-                CardViewOptions {
-                    names: names.as_ref(),
-                    sight: &sight,
-                    shows: &shows,
-                },
-            )
-            .await
-            .map_err(work_err)?;
-            // A decision ahead of the card's row changed what it reads, though
-            // its seq has not moved yet.
-            let decided = lay_decisions(&mut view, &card.id, &ahead, &order);
-            if params
-                .changed_since
-                .is_some_and(|since| view.updated_seq <= since)
-                && !decided
-            {
-                filtered.unchanged += 1;
-            } else if full {
-                filtered.cut_by_limit += 1;
-            } else {
+        }
+        let returned = match params.changed_since {
+            None => {
+                let take = limit.unwrap_or(usize::MAX).min(shown.len());
+                filtered.cut_by_limit = shown.len() - take;
+                shown.truncate(take);
+                self.facts_in_order(work, &shown, at).await?
+            }
+            Some(since) => {
+                let mut returned = Vec::new();
+                for fact in self.facts_in_order(work, &shown, at).await? {
+                    // A decision ahead of the card's row changed what it reads,
+                    // though its seq has not moved yet.
+                    let decided = ahead.on_card(&fact.id).is_some();
+                    if write_number(fact.thread_latest) <= since && !decided {
+                        filtered.unchanged += 1;
+                    } else if limit.is_some_and(|limit| returned.len() >= limit) {
+                        filtered.cut_by_limit += 1;
+                    } else {
+                        returned.push(fact);
+                    }
+                }
+                returned
+            }
+        };
+        let mut cards = Vec::with_capacity(returned.len());
+        if !returned.is_empty() {
+            let order = match work.board_order_around_at(&returned, &ahead, at).await {
+                Ok(order) => order,
+                Err(error) => return Err(work_err(thread_fault_named(work, error, at).await)),
+            };
+            let ids: Vec<NodeId> = returned.iter().map(|fact| fact.id.clone()).collect();
+            let mut head = work
+                .card_threads_batch_head_at(&ids, at)
+                .await
+                .map_err(work_err)?;
+            head.prepare_card_question_words(&sight, &ids)
+                .await
+                .map_err(work_err)?;
+            let names = self.names_for_links(TOOL).await?;
+            let shows = shows_in(&head, &ahead, &sight);
+            for fact in &returned {
+                let position = fact
+                    .column
+                    .as_deref()
+                    .and_then(|column| order.position(column, &fact.id));
+                let mut view = card_view(
+                    &head,
+                    &fact.key,
+                    &fact.id,
+                    fact.first_start,
+                    position,
+                    CardViewOptions {
+                        names: names.as_ref(),
+                        sight: &sight,
+                        shows: &shows,
+                    },
+                )
+                .await
+                .map_err(work_err)?;
+                lay_decisions(&mut view, &fact.id, &ahead, &order);
                 if filtered.threads_omitted {
                     view.omit_threads();
                 }
@@ -5624,6 +5677,37 @@ impl HyllaServer {
             truncated: filtered.cut_by_limit > 0,
             filtered,
         })
+    }
+
+    /// The facts of the cards `ids` names at the pin, in the order `ids` gives.
+    /// Each was read where it sits at that pin, so one with no facts there is
+    /// damage, not a card gone.
+    async fn facts_in_order(
+        &self,
+        work: &WorkGraph,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardFacts>, CardToolError> {
+        const TOOL: &str = "hylla_board_get";
+        let work_err = |source| CardToolError::work(TOOL, source);
+        let read = match work.card_facts_of_at(ids, at).await {
+            Ok(read) => read,
+            Err(error) => return Err(work_err(thread_fault_named(work, error, at).await)),
+        };
+        let mut facts: HashMap<NodeId, hylla_storage::WorkCardFacts> = read
+            .into_iter()
+            .map(|fact| (fact.id.clone(), fact))
+            .collect();
+        ids.iter()
+            .map(|id| {
+                facts.remove(id).ok_or_else(|| {
+                    work_err(WorkError::Corrupt {
+                        id: id.clone(),
+                        reason: "card placed at the pin has no facts there".to_owned(),
+                    })
+                })
+            })
+            .collect()
     }
 
     /// [`run_board_get`](Self::run_board_get) for cards named by key: the same
@@ -10746,6 +10830,46 @@ mod big_board;
 #[cfg(test)]
 #[path = "card_source_authority_probe.rs"]
 mod source_authority_probe;
+
+/// A card's facts refuse a thread edge left open over no row, but name only the
+/// card. A read of that card's thread names the row that is gone, as the read of
+/// the whole graph does, and the server log is the one place that id is kept.
+/// Every other failure stands as it is. This runs only on a failed read.
+async fn thread_fault_named(work: &WorkGraph, error: WorkError, at: Snapshot) -> WorkError {
+    let card = match &error {
+        WorkError::Corrupt { id, .. } if WorkNodeKind::of_id(id) == Some(WorkNodeKind::Card) => {
+            id.clone()
+        }
+        _ => return error,
+    };
+    match work.card_thread_head_at(&card, at).await {
+        Err(gone @ WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => gone,
+        _ => error,
+    }
+}
+
+/// How [`HyllaServer::run_board_get`] reads a board with no card named.
+#[derive(Clone, Copy)]
+enum Route {
+    /// The card-scoped read for a small page, the whole-graph read otherwise.
+    BySize,
+    /// The card-scoped read, whatever the reply holds.
+    #[cfg(test)]
+    Scoped,
+}
+
+/// Measured at 3,500 cards on both board-file formats: one returned card
+/// costs the card-scoped read about what four board cards cost the
+/// whole-graph read. So the scoped read serves a page of at most a quarter of
+/// the cards shown.
+const WHOLE_READ_CARDS_PER_SCOPED_CARD: usize = 4;
+
+#[path = "card_board_get_whole.rs"]
+mod board_get_whole;
+
+#[cfg(test)]
+#[path = "card_board_get_scoped_tests.rs"]
+mod board_get_scoped_tests;
 
 #[cfg(test)]
 #[path = "card_read_cost_tests.rs"]

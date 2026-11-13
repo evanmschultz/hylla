@@ -1,5 +1,6 @@
 import { IS_WINDOWS } from "@/lib/platform";
 import type { IMarker, Terminal } from "@xterm/xterm";
+import { writeTerminalClipboard } from "./terminalClipboard";
 
 const MAX_OSC52_CLIPBOARD_BYTES = 1024 * 1024;
 
@@ -113,11 +114,16 @@ function exitStatus(data: string): CommandMark {
   return /^-?\d+$/.test(raw) ? { exitCode: Number(raw) } : {};
 }
 
-export type ClipboardWriter = (text: string) => void | Promise<void>;
+export type ClipboardWriter = (text: string) => unknown;
 
+/**
+ * A program's own copy (OSC 52), written as the terminal's Copy writes: the
+ * clipboard module's path, which shows a refused write. iOS refuses one made
+ * outside a person's press, and a copy that silently did not land is lost.
+ */
 export function registerOsc52ClipboardHandler(
   term: Terminal,
-  writeClipboard: ClipboardWriter = writeSystemClipboard,
+  writeClipboard: ClipboardWriter = writeTerminalClipboard,
   // True while the grid parses old output: a copy made then is not the user's.
   skip: () => boolean = () => false,
 ): () => void {
@@ -173,8 +179,4 @@ function parseOsc52Clipboard(data: string): string | null {
   } catch {
     return null;
   }
-}
-
-async function writeSystemClipboard(text: string): Promise<void> {
-  await navigator.clipboard.writeText(text);
 }

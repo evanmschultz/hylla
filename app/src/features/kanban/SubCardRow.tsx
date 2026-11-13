@@ -14,10 +14,12 @@ export function SubCardRow({
   title,
   children,
   onOpen,
-  onMove,
   openLabel,
   attention,
   unseen,
+  onChangeState,
+  moving = false,
+  moveFailure = null,
 }: {
   attention?: ReactNode;
   openLabel?: string;
@@ -28,7 +30,11 @@ export function SubCardRow({
   title: ReactNode;
   children?: ReactNode;
   onOpen: (button: HTMLButtonElement) => void;
-  onMove?: (column: string) => Promise<boolean>;
+  /** Opens the list's one column picker for this card, from its state chip. */
+  onChangeState?: (chip: HTMLButtonElement) => void;
+  moving?: boolean;
+  /** Why this card's last move did not happen. */
+  moveFailure?: string | null;
 }) {
   const key = `hylla:sub-card-expanded:${encodeURIComponent(card.id)}`;
   const [expanded, setExpanded] = useState(() => {
@@ -72,8 +78,9 @@ export function SubCardRow({
         card={card}
         columns={columns}
         kinds={kinds}
-        onMove={onMove}
         compact={!expanded}
+        onChangeState={onChangeState}
+        busy={moving}
         attention={
           said !== "" && (
             <span
@@ -147,6 +154,15 @@ export function SubCardRow({
         {failure && (
           <p role="alert" data-tone="error">
             {failure}
+          </p>
+        )}
+        {moveFailure && (
+          <p
+            role="alert"
+            data-tone="error"
+            className="text-small text-destructive"
+          >
+            {moveFailure}
           </p>
         )}
       </CardHeader>

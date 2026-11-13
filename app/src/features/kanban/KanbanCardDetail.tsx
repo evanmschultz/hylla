@@ -125,6 +125,7 @@ import {
   type RefObject,
   useEffect,
   useId,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -2755,7 +2756,10 @@ function Family({
 
 /**
  * Immediate children only: each row opens the next level without squeezing
- * a deep chain into one view.
+ * a deep chain into one view. With `onMove` a row's state chip opens the
+ * list's ONE column picker for that row: a parent with hundreds of sub-cards
+ * draws no select or column list per row, and the picker exists only while
+ * it is open.
  */
 function SubCardTree({
   card,
@@ -2768,9 +2772,38 @@ function SubCardTree({
   boardCards: readonly DetailCard[];
   columns: readonly KanbanColumn[];
   kinds: readonly KanbanTag[];
+  /** Moves a sub-card; `false` when the desktop left it where it was. */
   onMove?: (card: KanbanFreeCard, column: string) => Promise<boolean>;
 }): ReactElement | null {
+  const picker = useRef<SubCardPickerHandle | null>(null);
+  const [moving, setMoving] = useState<ReadonlySet<string>>(() => new Set());
+  const [failures, setFailures] = useState<ReadonlyMap<string, string>>(
+    () => new Map(),
+  );
   const board = boardCards.filter(isBoardCard);
+  const move = async (child: KanbanFreeCard, column: string): Promise<void> => {
+    if (onMove === undefined) return;
+    const id = child.id;
+    setMoving((s) => new Set(s).add(id));
+    setFailures((f) => {
+      const next = new Map(f);
+      next.delete(id);
+      return next;
+    });
+    const fail = (why: string) => setFailures((f) => new Map(f).set(id, why));
+    try {
+      if (!(await onMove(child, column)))
+        fail("Card not moved. Its state has not changed.");
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error));
+    } finally {
+      setMoving((s) => {
+        const next = new Set(s);
+        next.delete(id);
+        return next;
+      });
+    }
+  };
   const under = new Map<string, KanbanFreeCard[]>();
   for (const c of board) {
     if (c.parent === undefined) continue;
@@ -2796,8 +2829,12 @@ function SubCardTree({
                 card={c}
                 columns={columns}
                 kinds={kinds}
-                onMove={onMove ? (column) => onMove(c, column) : undefined}
                 onOpen={() => requestQuestion(c.id, "card")}
+                onChangeState={
+                  onMove && ((pressed) => picker.current?.open(c, pressed))
+                }
+                moving={moving.has(c.id)}
+                moveFailure={failures.get(c.id) ?? null}
                 title={c.title}
               >
                 <div
@@ -2825,13 +2862,146 @@ function SubCardTree({
     >
       <h3 className="text-section">Sub-cards</h3>
       {tree}
+      {onMove && (
+        <SubCardPicker
+          ref={picker}
+          board={board}
+          columns={columns}
+          onPick={(child, column) => void move(child, column)}
+        />
+      )}
     </section>
+  );
+}
+
+interface SubCardPickerHandle {
+  open: (card: KanbanFreeCard, chip: HTMLButtonElement) => void;
+}
+
+/**
+ * The sub-card list's one column picker. It keeps its own state, so opening
+ * and closing it draws none of the list's rows again.
+ */
+function SubCardPicker({
+  ref,
+  board,
+  columns,
+  onPick,
+}: {
+  ref: Ref<SubCardPickerHandle>;
+  board: readonly KanbanFreeCard[];
+  columns: readonly KanbanColumn[];
+  onPick: (card: KanbanFreeCard, column: string) => void;
+}): ReactElement | null {
+  // The card picked stays while the picker closes, so it still names it.
+  const [picked, setPicked] = useState<KanbanFreeCard | null>(null);
+  const [picking, setPicking] = useState(false);
+  const chip = useRef<HTMLButtonElement | null>(null);
+  useImperativeHandle(ref, () => ({
+    open: (card, pressed) => {
+      chip.current = pressed;
+      setPicked(card);
+      setPicking(true);
+    },
+  }));
+  if (picked === null) return null;
+  // The version the board holds now, should it have changed while the
+  // picker was open: that is the card the person sees.
+  const shown = board.find((c) => c.id === picked.id) ?? picked;
+  return (
+    <MoveToDialog
+      open={picking}
+      onOpenChange={setPicking}
+      card={shown}
+      columns={columns}
+      back={chip}
+      testId="kanban-sub-card-move-to"
+      onPick={(column) => onPick(shown, column)}
+    />
   );
 }
 
 /** The declared columns in declared order. */
 function ordered(columns: readonly KanbanColumn[]): KanbanColumn[] {
   return [...columns].sort((a, b) => a.position - b.position);
+}
+
+/**
+ * Every declared column in a window of its own, the card's own column ticked
+ * and not offered: listed in a menu or beside it, they run off a phone's
+ * screen. Closing it, by a choice or by Escape, puts focus back on `back`.
+ */
+function MoveToDialog({
+  open,
+  onOpenChange,
+  card,
+  columns,
+  back,
+  testId,
+  onPick,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  card: Pick<KanbanFreeCard, "column" | "title">;
+  columns: readonly KanbanColumn[];
+  back: { readonly current: HTMLElement | null };
+  testId: string;
+  onPick: (column: string) => void;
+}): ReactElement {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        data-testid={testId}
+        // Only the list scrolls, and it can take focus to scroll.
+        className="flex max-h-[92vh] flex-col overflow-hidden max-sm:max-w-[calc(100%-1rem)] max-sm:px-3"
+        onCloseAutoFocus={(e) => {
+          if (back.current?.isConnected) {
+            e.preventDefault();
+            back.current.focus();
+          }
+        }}
+      >
+        <DialogHeader className="shrink-0 pr-10">
+          <DialogTitle className="break-words">
+            Move “{card.title}” to
+          </DialogTitle>
+          <DialogDescription>
+            It is in {columnLabel(columns, card.column)} now.
+          </DialogDescription>
+        </DialogHeader>
+        <ul
+          aria-label="Columns"
+          className="flex min-h-0 flex-col gap-1 overflow-y-auto"
+        >
+          {ordered(columns).map((c) => {
+            const here = c.name === card.column;
+            return (
+              <li key={c.name}>
+                <Button
+                  type="button"
+                  variant={here ? "secondary" : "ghost"}
+                  size="touch"
+                  disabled={here}
+                  aria-current={here ? "true" : undefined}
+                  data-move-column={c.name}
+                  className="w-full justify-start"
+                  onClick={() => {
+                    onOpenChange(false);
+                    onPick(c.name);
+                  }}
+                >
+                  {here && (
+                    <HugeiconsIcon icon={Tick02Icon} aria-hidden="true" />
+                  )}
+                  {columnLabel(columns, c.name)}
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 /**
@@ -3126,58 +3296,15 @@ function CardActions({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      <Dialog open={picking} onOpenChange={setPicking}>
-        <DialogContent
-          data-testid="kanban-card-move-to"
-          // Only the list scrolls, and it can take focus to scroll.
-          className="flex max-h-[92vh] flex-col overflow-hidden max-sm:max-w-[calc(100%-1rem)] max-sm:px-3"
-          onCloseAutoFocus={(e) => {
-            if (trigger.current?.isConnected) {
-              e.preventDefault();
-              trigger.current.focus();
-            }
-          }}
-        >
-          <DialogHeader className="shrink-0 pr-10">
-            <DialogTitle className="break-words">
-              Move “{card.title}” to
-            </DialogTitle>
-            <DialogDescription>
-              It is in {columnLabel(columns, card.column)} now.
-            </DialogDescription>
-          </DialogHeader>
-          <ul
-            aria-label="Columns"
-            className="flex min-h-0 flex-col gap-1 overflow-y-auto"
-          >
-            {declared.map((c) => {
-              const here = c.name === card.column;
-              return (
-                <li key={c.name}>
-                  <Button
-                    type="button"
-                    variant={here ? "secondary" : "ghost"}
-                    size="touch"
-                    disabled={here}
-                    aria-current={here ? "true" : undefined}
-                    data-move-column={c.name}
-                    className="w-full justify-start"
-                    onClick={() => {
-                      setPicking(false);
-                      move(c.name);
-                    }}
-                  >
-                    {here && (
-                      <HugeiconsIcon icon={Tick02Icon} aria-hidden="true" />
-                    )}
-                    {label(c)}
-                  </Button>
-                </li>
-              );
-            })}
-          </ul>
-        </DialogContent>
-      </Dialog>
+      <MoveToDialog
+        open={picking}
+        onOpenChange={setPicking}
+        card={card}
+        columns={columns}
+        back={trigger}
+        testId="kanban-card-move-to"
+        onPick={move}
+      />
       <Dialog open={choosing} onOpenChange={setChoosing}>
         <DialogContent
           data-testid="kanban-card-parent-pick"
@@ -4913,13 +5040,13 @@ export function KanbanCardDetail({
                 onMove={
                   writesOff === null
                     ? async (child, column) => {
-                        await client.kanbanCardMove(
+                        const outcome = await client.kanbanCardMove(
                           child.id,
                           child.version,
                           column,
                         );
                         onMoved();
-                        return true;
+                        return outcome.column === column;
                       }
                     : undefined
                 }

@@ -196,6 +196,77 @@ export function visibleBand(term: Terminal, grid: Grid): Box {
   };
 }
 
+/** Where a finger or a pointer that moves a selection's end is now. */
+export type Follower = {
+  /** The pointer is at (x, y) now: taken at the next frame. */
+  to(x: number, y: number): void;
+  /** Takes the last place now, before the drag ends. */
+  flush(): void;
+  /** The drag ended: no frame, no scroll is left behind. */
+  stop(): void;
+};
+
+/**
+ * Moves a selection's end after a finger or a pointer, one update a frame:
+ * `place` is told where it is on the grid as drawn then. At the top or bottom
+ * edge of the visible grid the history scrolls under it, one row a step.
+ */
+export function followPointer(
+  sel: TouchSelection,
+  place: (grid: Grid, x: number, y: number) => void,
+): Follower {
+  let at: { x: number; y: number } | null = null;
+  let frame = 0;
+  let edge: ReturnType<typeof setInterval> | null = null;
+  let edgeDir: -1 | 0 | 1 = 0;
+
+  const stopEdge = () => {
+    if (edge !== null) clearInterval(edge);
+    edge = null;
+    edgeDir = 0;
+  };
+  const cancelFrame = () => {
+    if (frame !== 0) cancelAnimationFrame(frame);
+    frame = 0;
+  };
+
+  const follow = () => {
+    frame = 0;
+    const grid = gridOf(sel.term);
+    if (!at || !grid) return;
+    place(grid, at.x, at.y);
+    const band = visibleBand(sel.term, grid);
+    const rowH = (grid.box.bottom - grid.box.top) / grid.rows;
+    // The other screen has no history to scroll.
+    const dir =
+      sel.term.buffer.active.type === "normal" ? edgeStep(at.y, band, rowH) : 0;
+    if (dir === edgeDir) return;
+    stopEdge();
+    if (dir === 0) return;
+    edgeDir = dir;
+    edge = setInterval(() => {
+      sel.term.scrollLines(edgeDir);
+      if (frame === 0) frame = requestAnimationFrame(follow);
+    }, EDGE_STEP_MS);
+  };
+
+  return {
+    to(x, y) {
+      at = { x, y };
+      if (frame === 0) frame = requestAnimationFrame(follow);
+    },
+    flush() {
+      cancelFrame();
+      if (at) follow();
+    },
+    stop() {
+      cancelFrame();
+      stopEdge();
+      at = null;
+    },
+  };
+}
+
 /**
  * A line of the active buffer, kept as the history moves. In the normal
  * buffer a marker, which xterm moves as lines are trimmed and disposes once
@@ -266,10 +337,13 @@ export function endTouchSelectionOnEscape(
   return true;
 }
 
+/** What moves a selection's end: a finger on a handle, or a mouse's drag. */
+export type DragBy = "handle" | "pointer";
+
 /**
  * One terminal's touch selection. Its two ends are anchored in the buffer;
- * the person moves them, and xterm only draws them. Shaped so a pointer drag
- * can drive the same ends later (`set`, `move`).
+ * the person moves them, and xterm only draws them. A finger on a handle and
+ * a mouse's drag (`pointerSelection.ts`) drive the same ends (`set`, `move`).
  */
 export class TouchSelection {
   readonly id = nextId++;
@@ -278,7 +352,7 @@ export class TouchSelection {
   /** xterm is being told the selection now: its echo is not news. */
   private applying = false;
   private repairQueued = false;
-  private dragging = false;
+  private dragging: DragBy | null = null;
   private dragListeners = new Set<() => void>();
 
   constructor(readonly term: Terminal) {}
@@ -287,14 +361,20 @@ export class TouchSelection {
     return this.held !== null;
   }
 
-  /** A handle is being dragged now: the view must hold still under it. */
+  /** A handle or a mouse is choosing cells now: the view must hold still under it. */
   get handleDragging(): boolean {
-    return this.dragging;
+    return this.dragging !== null;
   }
 
-  setDragging(on: boolean): void {
-    if (this.dragging === on) return;
-    this.dragging = on;
+  /** A mouse is choosing cells now: the handles and the bar would sit under it. */
+  get pointerDragging(): boolean {
+    return this.dragging === "pointer";
+  }
+
+  setDragging(on: boolean, by: DragBy = "handle"): void {
+    const next = on ? by : null;
+    if (this.dragging === next) return;
+    this.dragging = next;
     for (const fn of this.dragListeners) fn();
   }
 
