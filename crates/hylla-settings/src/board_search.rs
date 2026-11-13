@@ -6,7 +6,7 @@
 //! to them, never Hylla's. With them off only keyword search is offered.
 //! Shipped as seeded, editable data (`seed/board_search.json`).
 
-pub use hylla_config::{BOARD_SEARCH_KEY, BoardSearchSettings};
+pub use hylla_config::{BOARD_SEARCH_KEY, BoardSearchChange, BoardSearchSettings};
 
 impl From<hylla_config::BoardSearchError> for SettingsError {
     fn from(error: hylla_config::BoardSearchError) -> Self {
@@ -75,6 +75,28 @@ impl SettingsDb {
             serde_json::from_value(entry.value).map_err(|e| unreadable(e.to_string()))?;
         parsed.validate().map_err(|e| unreadable(e.to_string()))?;
         Ok(Some(parsed))
+    }
+
+    /// The declaration `change` writes over what is stored now: an omitted
+    /// `embed_comments` keeps the stored value, off when no row says it is
+    /// on. The raw row is read, so a stored row that no longer validates still
+    /// keeps the person's choice through the write that replaces it.
+    ///
+    /// # Errors
+    /// Driver failures reading the stored row.
+    pub async fn board_search_over_stored(
+        &self,
+        change: BoardSearchChange,
+    ) -> Result<BoardSearchSettings, SettingsError> {
+        let stored = match change.embed_comments {
+            Some(_) => false,
+            None => self
+                .setting_get(BOARD_SEARCH_KEY)
+                .await?
+                .and_then(|row| row.value.get("embed_comments")?.as_bool())
+                .unwrap_or(false),
+        };
+        Ok(change.over(stored))
     }
 
     /// Declares how the board is searched, replacing any earlier declaration.
@@ -231,6 +253,42 @@ mod tests {
         declared.embed_comments = false;
         db.board_search_set(&declared).await.expect("write off");
         assert_eq!(db.board_search().await.expect("read"), Some(declared));
+    }
+
+    /// An omitted `embed_comments` keeps the stored value, even from a row
+    /// that no longer validates; an explicit one wins; no row is off.
+    #[tokio::test]
+    async fn a_change_keeps_the_stored_embed_comments_unless_it_names_one() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let change = |flag: Option<bool>| {
+            let mut change = BoardSearchChange::from(on("embed_board"));
+            change.embed_comments = flag;
+            change
+        };
+        let kept = |db: &SettingsDb| {
+            let db = db.clone();
+            async move {
+                db.board_search_over_stored(change(None))
+                    .await
+                    .expect("resolve")
+                    .embed_comments
+            }
+        };
+        assert!(!kept(&db).await, "no row is off");
+        db.setting_set(
+            BOARD_SEARCH_KEY,
+            &serde_json::json!({"embeddings": true, "embed_comments": true}),
+        )
+        .await
+        .expect("a row that does not validate");
+        assert!(kept(&db).await, "kept from the raw row");
+        for flag in [false, true] {
+            let resolved = db
+                .board_search_over_stored(change(Some(flag)))
+                .await
+                .expect("resolve");
+            assert_eq!(resolved.embed_comments, flag);
+        }
     }
 
     #[tokio::test]

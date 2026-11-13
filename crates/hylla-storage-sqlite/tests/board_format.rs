@@ -102,22 +102,28 @@ async fn a_compact_board_file_opens_compact_keeps_its_stamp_and_gets_no_legacy_o
         Storage::work_addressed_projection_state(&store, &scope()).await,
         Err(StorageError::WorkReceiptProjectionUnsupported)
     ));
-    // Keyword search has no Compact index yet, and says so.
-    assert!(matches!(
-        store
-            .search(SearchQuery {
-                query: "anything".into(),
-                ..SearchQuery::default()
-            })
-            .await,
-        Err(SqliteError::NotBuiltForCompact { .. })
-    ));
-    assert!(matches!(
+    // Keyword search answers from the Compact file's own index.
+    assert!(
+        master(&path)
+            .iter()
+            .any(|(_, name, _)| name == "board_text"),
+        "the Compact keyword index is made"
+    );
+    let empty = store
+        .search(SearchQuery {
+            query: "anything".into(),
+            ..SearchQuery::default()
+        })
+        .await
+        .expect("keyword search on Compact");
+    assert!(empty.items.is_empty());
+    assert_eq!(
         store
             .keyword_prefix_ids(&scope(), "any", Snapshot::new(0))
-            .await,
-        Err(SqliteError::NotBuiltForCompact { .. })
-    ));
+            .await
+            .expect("prefix search on Compact"),
+        Vec::new()
+    );
     drop(store);
 
     // A second open changes nothing.

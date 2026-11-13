@@ -260,6 +260,11 @@ export default async function controlsSetup(): Promise<void> {
             "fresh contexts at the same origin isolate localStorage and cookies",
           );
         } else {
+          // The helper prints its own FAILED line for this warm-up; a reader
+          // of a passing log must see that the control asked for it.
+          console.info(
+            `[vite-warm-entry controls] expected failure follows: ${control}`,
+          );
           await assert.rejects(
             owner.warm(origin, "desktop", signal),
             (error: unknown) => {

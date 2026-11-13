@@ -28,6 +28,60 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// A write of the whole [`BoardSearchSettings`] row as a caller asks for it.
+/// Every field means what it does on the row, except that an omitted
+/// `embed_comments` keeps what the stored row holds: sending comment text to
+/// the model is the person's choice, and a write that changes another field
+/// must not turn it off unasked.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoardSearchChange {
+    pub embeddings: bool,
+    #[serde(default)]
+    pub embedding_model: Option<String>,
+    #[serde(default)]
+    pub similarity_threshold: Option<f64>,
+    pub keyword_weight: f64,
+    pub vector_weight: f64,
+    #[serde(default)]
+    pub search_deadline_ms: Option<u64>,
+    /// `None` keeps the stored value.
+    #[serde(default)]
+    pub embed_comments: Option<bool>,
+}
+
+impl BoardSearchChange {
+    /// The row this change writes over a stored row whose `embed_comments`
+    /// is `stored_embed_comments` (off when nothing is stored).
+    #[must_use]
+    pub fn over(self, stored_embed_comments: bool) -> BoardSearchSettings {
+        BoardSearchSettings {
+            embeddings: self.embeddings,
+            embedding_model: self.embedding_model,
+            similarity_threshold: self.similarity_threshold,
+            keyword_weight: self.keyword_weight,
+            vector_weight: self.vector_weight,
+            search_deadline_ms: self.search_deadline_ms,
+            embed_comments: self.embed_comments.unwrap_or(stored_embed_comments),
+        }
+    }
+}
+
+/// A whole row asks for every field, `embed_comments` included.
+impl From<BoardSearchSettings> for BoardSearchChange {
+    fn from(row: BoardSearchSettings) -> Self {
+        Self {
+            embeddings: row.embeddings,
+            embedding_model: row.embedding_model,
+            similarity_threshold: row.similarity_threshold,
+            keyword_weight: row.keyword_weight,
+            vector_weight: row.vector_weight,
+            search_deadline_ms: row.search_deadline_ms,
+            embed_comments: Some(row.embed_comments),
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("board search setting refused: {reason}")]
 pub struct BoardSearchError {

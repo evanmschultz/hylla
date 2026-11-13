@@ -223,7 +223,12 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   // A settings request decided on the board; it reads no renderer state.
   "board-settings-request.spec.ts": "not-readiness",
   "board-sort-filter.spec.ts": "not-readiness",
+  "board-sync-seed.ts": "not-readiness",
+  "board-tile.ts": "not-readiness",
   "board-touch-drag.spec.ts": "not-readiness",
+  "graph-inspection-comparison.spec.ts": "not-readiness",
+  "recovery-session.ts": "not-readiness",
+  "recovery-store.ts": "not-readiness",
   // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
   "board-typed-line.spec.ts": "not-readiness",
   // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
