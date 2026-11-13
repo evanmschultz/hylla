@@ -2,7 +2,7 @@ import { type APIRequestContext, expect, test } from "./protocol-capture";
 
 /**
  * The devserver CORS gate, at REQUEST level against the LIVE backend on
- * 127.0.0.1:4952 (HYLLA.md §9 — never a binding-less build).
+ * 127.0.0.1:4952 (never a binding-less build).
  *
  * `127.0.0.1:4952` is reachable from any page open in the developer's own
  * browser, and `/trust_set` on that router is the gate deciding what an editing

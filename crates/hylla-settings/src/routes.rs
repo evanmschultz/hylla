@@ -7,8 +7,8 @@
 //! `settings.db` boundary this crate owns — schema plus typed CRUD, nothing
 //! that resolves policy.
 //!
-//! Secrets: [`AgentRouteRow::upstream_env_names`] holds variable NAMES
-//! (HYLLA.md §12). Values are read from the environment at spawn time.
+//! Secrets: [`AgentRouteRow::upstream_env_names`] holds variable NAMES.
+//! Values are read from the environment at spawn time.
 
 use hylla_config::EnvVarName;
 use serde_json::Value as Json;
@@ -58,7 +58,7 @@ struct SeedRoute {
 ///
 /// EXACTLY the eleven persisted columns. A field of `hylla_harness::AgentRoute`
 /// absent here is absent because it is not per-route state — adding a column to
-/// hold one would mint the compiled-in policy HYLLA.md §1 forbids, or a second
+/// hold one would mint the compiled-in policy the hardcode-nothing rule forbids, or a second
 /// source of truth for something `harness_profiles` or the sealed policy
 /// already owns.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,7 +66,7 @@ pub struct AgentRouteRow {
     /// The declaration key a caller resolves a spawn by.
     pub agent_type: String,
     /// Harness kind label, kept verbatim: no compiled vocabulary decides which
-    /// kinds exist (HYLLA.md §1), and it is NOT derivable from the profile —
+    /// kinds exist, and it is NOT derivable from the profile —
     /// `harness_profiles` stores no kind.
     pub kind: String,
     /// `harness_profiles.name` this route spawns through.
@@ -81,7 +81,7 @@ pub struct AgentRouteRow {
     pub upstream_command: String,
     /// Upstream arguments, stored as declared and never content-screened: an
     /// argv element has no other home, so a screen here would discard a working
-    /// declaration on a guess (HYLLA.md §12, same boundary as
+    /// declaration on a guess (same boundary as
     /// `harness_profiles.argv`).
     pub upstream_args: Vec<String>,
     /// NAMES of the environment variables the upstream command needs — never
@@ -340,7 +340,7 @@ impl SettingsDb {
 ///
 /// RULE: refused when it is empty or is not identical to its [`str::trim`]ed
 /// form. Nothing narrower is enforced — the interior of the key is the user's
-/// DECLARATION and a compiled vocabulary is what HYLLA.md §1 forbids — and
+/// DECLARATION and a compiled vocabulary is what the hardcode-nothing rule forbids — and
 /// `routes_set_refuses_a_blank_or_padded_agent_type` is the lock on both halves.
 fn check_route_key(agent_type: &str) -> Result<(), SettingsError> {
     if agent_type.is_empty() {
@@ -355,7 +355,7 @@ fn check_route_key(agent_type: &str) -> Result<(), SettingsError> {
 }
 
 /// Refuses a declared effort that is empty or holds whitespace. Nothing narrower: which levels
-/// exist is the harness's vocabulary, never a compiled list (HYLLA.md §1).
+/// exist is the harness's vocabulary, never a compiled list.
 fn check_route_effort(effort: Option<&str>) -> Result<(), SettingsError> {
     match effort {
         Some("") => Err(SettingsError::InvalidRouteEffort { reason: "empty" }),

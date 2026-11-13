@@ -447,7 +447,7 @@ pub fn passes_decl_level_filter(kind: &str, allow: &[String]) -> bool {
 /// `#[serde(default)]` and gets HTTP 200 with concept groups silently
 /// OMITTED — measured against a live devserver, not theorised. Silent for a
 /// requested `false`, silently WRONG for a requested `true`: a confident,
-/// successful, incorrect answer is worse than an error. HYLLA.md §1 forbids
+/// successful, incorrect answer is worse than an error. The hardcode-nothing rule forbids
 /// exactly this (no silent default-coercion; enforce the declaration and
 /// hard-fail surfacing the real error), so an unknown key is now a typed
 /// deserialization rejection naming the offending FIELD (never its value —

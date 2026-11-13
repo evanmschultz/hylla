@@ -1,5 +1,5 @@
 //! [`CancelToken`] — the dependency-free cooperative cancellation handle the
-//! ingest pipeline threads through its parallel workers (HYLLA.md §8: "every
+//! ingest pipeline threads through its parallel workers ("every
 //! task cancellable via passed token/ctx").
 //!
 //! A one-way latch over an [`AtomicBool`] behind an [`Arc`] so a caller can

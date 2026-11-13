@@ -19,7 +19,7 @@ import { noticesUndeclared } from "./tauri-shell-bridge";
  * The settings window is a Tauri webview, so the IPC mock bridges the
  * commands these rows call to the devserver's routes, failing the way each
  * command fails. The Tauri commands themselves are proven in `src-tauri`'s
- * own suite (HYLLA.md §9).
+ * own suite.
  *
  * ISOLATION: settings.db is shared across parallel specs and this row has one
  * value, so only one project writes, and only values the desktop refuses.

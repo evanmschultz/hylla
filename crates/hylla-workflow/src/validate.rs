@@ -56,8 +56,7 @@ pub enum ValidationCode {
     /// accepted — a path, not only a direct edge, suffices. With no such path the
     /// steps run concurrently, so the input is a run-time timing race that
     /// surfaces (nondeterministically) as an infra `SelectorUnresolved` inside
-    /// [`crate::engine::Engine::run`]. Rejected statically instead (HYLLA.md §3
-    /// fail-loud): a validator-accepted def carries no selector-ordering race
+    /// [`crate::engine::Engine::run`]. Rejected statically instead (fail-loud): a validator-accepted def carries no selector-ordering race
     /// (see [`validate`] for the two staged classes that still fail LOUD at run
     /// time, both typed — never silent).
     SelectorMissingEdge,

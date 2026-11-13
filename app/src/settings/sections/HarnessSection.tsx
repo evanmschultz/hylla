@@ -6,7 +6,7 @@
  * inline `[role="alert"]`, ZERO request fired) so a bad tuple never reaches the
  * write route; the backend re-guards (zero timeout / unknown enum) regardless.
  *
- * SECURITY (HYLLA.md §12): the secret field is an env-var NAME input only — the
+ * SECURITY: the secret field is an env-var NAME input only — the
  * key VALUE stays in the environment/keychain and never crosses this seam.
  */
 
@@ -207,7 +207,7 @@ export function HarnessSection() {
       setProfiles(await client.harnessList());
       setLoadError(null);
     } catch (e) {
-      // Surface via a DOM alert, never console-only (HYLLA.md §9).
+      // Surface via a DOM alert, never console-only.
       setLoadError(e instanceof HyllaClientError ? e.message : String(e));
     }
   }

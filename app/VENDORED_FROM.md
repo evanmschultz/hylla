@@ -23,4 +23,4 @@
     Not taken: `4cfc202d` (app-layer `editor.save`). Our CodeMirror `Mod-s` binding already
     saves, and no native menu item claims Cmd+S.
 - Upstream instruction files (`TERAX.md`, `AGENTS.md`, `CLAUDE.md`) and contributor guides are not
-  carried; Hylla's constitution is `../HYLLA.md`.
+  carried; Hylla's constitution is `../docs/constitution/`.

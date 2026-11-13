@@ -6,7 +6,7 @@ import { workWrite } from "./work-writes";
 /**
  * A CARD OPENS IN THE BOARD'S OWN AREA, NEVER OVER IT (DL-460), and a card
  * asking something unopened wears a bubble until it is opened. Against the
- * LIVE devserver (HYLLA.md §9); every viewport project runs it, since the
+ * LIVE devserver; every viewport project runs it, since the
  * phone renders this same screen.
  *
  * Each case mints its OWN cards, keyed by project and time, so no other spec

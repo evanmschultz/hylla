@@ -132,7 +132,7 @@ pub struct HyllaState {
     api: Arc<dyn FeApi>,
     /// The migrated `settings.db` handle, held open for the app's lifetime so
     /// the persistent seam (harness tuples / prompt templates / workflow defs,
-    /// HYLLA.md §1 persistence split) stays live. Read by the trust authority
+    /// the persistence split) stays live. Read by the trust authority
     /// surface ([`crate::trust`]) via [`HyllaState::settings`]; more consumers
     /// (harness/workflow crates) land later.
     settings: SettingsDb,
@@ -522,7 +522,7 @@ pub fn launch_cascade() -> Result<Cascade, StartupError> {
     tauri::async_runtime::block_on(build_cascade_with_settings(None)).map_err(StartupError)
 }
 
-/// PERSISTENT-SEAM entry point (INV-010 / HYLLA.md §1 persistence split):
+/// PERSISTENT-SEAM entry point (INV-010; the persistence split):
 /// builds the real, on-disk-backed [`HyllaState`] from an optional fed
 /// `app_data_dir` base.
 ///

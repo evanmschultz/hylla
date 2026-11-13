@@ -308,7 +308,7 @@ impl ForEach {
 /// A COMPOSITE (`judge`, `fusion`, anything a user names) is NOT a variant here:
 /// it is a [`CompositeDef`] resolved away by [`CompositeLibrary::resolve`] before
 /// the engine sees the graph, so a new composite needs an edit, never a recompile
-/// (HYLLA.md §1; DL-196).
+/// (DL-196).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Node {
@@ -535,7 +535,7 @@ pub struct CompositeDef {
 }
 
 /// Fail-loud resolution failures. Typed per class so callers branch on the
-/// variant, never a message substring (HYLLA.md §8).
+/// variant, never a message substring.
 #[derive(Debug, thiserror::Error)]
 pub enum CompositeError {
     /// The declaration references a composite no library entry declares. Carries
@@ -1127,7 +1127,7 @@ fn collect_ids(g: &Graph, out: &mut BTreeSet<String>) {
 /// Rewrites one lowered node's parameter selectors to the reference site's
 /// bindings. Substitution is WHOLE-selector: a parameter selector may not also
 /// narrow a field, because merging the two sides would be exactly the silent
-/// precedence HYLLA.md §3 forbids — narrow at the reference site instead.
+/// precedence the fail-loud rule forbids — narrow at the reference site instead.
 fn bind_node(
     n: &mut Node,
     locals: &BTreeSet<String>,

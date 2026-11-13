@@ -1386,7 +1386,7 @@ impl AbandonReport {
 /// A snapshot of an artifact's LIVE GDD working band — what a freshly-booted
 /// server reads to tell a crashed session's stranded band apart from a genuinely
 /// fresh one ([`Storage::working_band_state`]). The crash-recovery SESSION half
-/// (HYLLA.md universal crash-recovery): the WAL/`recover_gdd` converges edit
+/// (the universal crash-recovery rule): the WAL/`recover_gdd` converges edit
 /// INTENT, but the working GRAPH rows survive a crash untouched, and nothing at
 /// the graph layer inspects them at boot — a restarted process would otherwise
 /// SILENTLY continue the dead session's band. The MCP first-write gate reads this
@@ -2701,7 +2701,7 @@ pub trait Storage: Send + Sync {
     ///   band — has its `version_end` re-stamped to `committed(N+1)`. It stays
     ///   durable history (an `as_of committed(N)` read still resolves the
     ///   pre-session node) but now closes at the committed boundary, NOT mid-band
-    ///   — the HYLLA.md §1 "pre-session rows close at (N+1)*SCALE" mandate,
+    ///   — the "pre-session rows close at (N+1)*SCALE" mandate,
     ///   without which reconcile/abandon's reopen predicate would RESURRECT the
     ///   pre-edit row.
     /// - RECORD the write-once `snapshot_versions` mapping at `committed(N+1)`
@@ -2829,7 +2829,7 @@ pub trait Storage: Send + Sync {
     /// Reads `r`'s LIVE GDD working-band state ([`WorkingBandState`]) — the cheap
     /// SELECT the MCP first-write gate consults to distinguish a crashed session's
     /// STRANDED band from a genuinely fresh one (the crash-recovery SESSION half,
-    /// HYLLA.md universal crash-recovery). `Ok(None)` = no working rows exist for
+    /// the universal crash-recovery rule). `Ok(None)` = no working rows exist for
     /// `(artifact, branch)` (a fresh band, or a cleanly committed/abandoned one).
     ///
     /// A pure READ, so — like [`Self::reconcile_working_band`] — the DEFAULT is

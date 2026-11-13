@@ -6,7 +6,7 @@
 //! It lives HERE because `hylla-harness` bans a `hylla-settings` dep by layering ruling (crate
 //! docs); this crate is the caller sitting above both (DL-183).
 //!
-//! TRANSLATION ONLY (HYLLA.md §1): every value comes from the user's declaration. No provider,
+//! TRANSLATION ONLY: every value comes from the user's declaration. No provider,
 //! model, URL, timeout, or output mode is synthesized here; a shape Hylla cannot express is a
 //! typed [`RuntimeError`], never a default.
 
@@ -48,7 +48,7 @@ use crate::RuntimeError;
 ///   `AdapterError::MissingMcpSeed`. Deliberate: fabricating a seed here would be compiled-in
 ///   isolation policy.
 ///
-/// `env` is copied (always empty on a read row — values are refused at persist, HYLLA.md §12);
+/// `env` is copied (always empty on a read row — values are refused at persist);
 /// the caller re-injects resolved values at spawn. `name` is the settings primary key and has no
 /// harness counterpart — routing keeps it.
 ///
@@ -204,7 +204,7 @@ pub struct SpawnInputs {
     /// Bind a fixed GDD write identity on the upstream.
     pub bind_gdd_identity: bool,
     /// Spawn-time auth. NEVER persisted: a credential has a home in the environment and none on
-    /// disk (HYLLA.md §12).
+    /// disk.
     pub credentials: SpawnCredentials,
     /// Extra opaque files seeded into the run tree before spawn (rendered usage skills).
     pub extra_seed_files: Vec<ExtraSeedFile>,
@@ -508,7 +508,7 @@ pub struct RouteDriver {
 /// `inputs` supplies the per-SPAWN half for each key. It is caller-owned rather than sourced here
 /// for the reason `agent_routes` omits those six columns: `task_text`, identity, live tool schemas
 /// and credentials are not per-route state, and a value invented here would be exactly the
-/// compiled-in policy HYLLA.md §1 forbids. Extra keys in `inputs` naming no persisted route are
+/// compiled-in policy the hardcode-nothing rule forbids. Extra keys in `inputs` naming no persisted route are
 /// IGNORED — the declaration on disk is what decides which routes exist.
 ///
 /// **EVERY row is checked for its caller half BEFORE any route is lowered**, so a missing entry
@@ -731,7 +731,7 @@ mod tests {
 
     /// PART 3.4: absent `mcp_seed` lowers to JSON `Null`, which the adapters hard-fail as
     /// `AdapterError::MissingMcpSeed`. Fabricating a seed here would be compiled-in isolation
-    /// policy (HYLLA.md §1) — the null is the DECLARED absence, surfaced.
+    /// policy — the null is the DECLARED absence, surfaced.
     #[test]
     fn absent_mcp_seed_lowers_to_json_null() {
         let profile = to_harness_profile(&declared()).expect("row lowers");

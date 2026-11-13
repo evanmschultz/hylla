@@ -9,8 +9,8 @@ import { expect, type Page, test } from "./protocol-capture";
 
 /**
  * FE2 — search pane (SEARCH-FIRST, SPEC §1.1.23) vs the LIVE devserver's exact
- * 65,275-declaration hylla@main view (never a fixture/binding-less build;
- * HYLLA.md §9). Drives the real `/graph.html` Cosmos canvas + the mounted
+ * 65,275-declaration hylla@main view (never a fixture/binding-less build).
+ * Drives the real `/graph.html` Cosmos canvas + the mounted
  * {@link SearchPane} against http://127.0.0.1:4952.
  *
  * Scope is deep-linked to the canonical `hylla@main` artifact, whose tracked

@@ -478,7 +478,7 @@ KEYWORDS_BEFORE_COMMAND = frozenset({
 # A NAME, then a COMPOUND COMMAND. The name is not a command word; yielding it
 # as one would CLOSE command position, and nothing reopens it, since a keyword
 # is a keyword only in reserved-word position and `{` is not punctuation. So
-# `function f { tee HYLLA.md; }` would walk past its own body.
+# `function f { tee README.md; }` would walk past its own body.
 KEYWORDS_NAME_THEN_COMMAND = frozenset({"coproc", "function"})
 # A NAME or a WORD LIST, never a command — a loop variable and a case pattern
 # stand here, so treating one as a command position invents a command word out
@@ -491,7 +491,7 @@ SHELL_KEYWORDS = (KEYWORDS_BEFORE_COMMAND | KEYWORDS_NAME_THEN_COMMAND
                   | KEYWORDS_BEFORE_WORDS | KEYWORDS_AFTER_COMMAND)
 # What a NAME_THEN_COMMAND head's body opens with. `coproc`'s name is OPTIONAL,
 # so the body decides whether a name stands there at all: without this test
-# `coproc tee HYLLA.md` would have its command word swallowed as a name.
+# `coproc tee README.md` would have its command word swallowed as a name.
 COMPOUND_OPENERS = frozenset({"(", "{"})
 # Metacharacters, so they break a word wherever they stand and open a command
 # position even mid-token: `f()` is three tokens to the shell and one to shlex.

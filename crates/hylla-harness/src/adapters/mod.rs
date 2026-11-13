@@ -684,7 +684,7 @@ pub trait HarnessAdapter {
     /// `deny` is the route's DECLARED builtin-tool deny set (DL-304 item 1),
     /// stamped into the generated config VERBATIM. No adapter may substitute,
     /// widen or narrow it: a compiled deny value a user cannot override is the
-    /// HYLLA.md §1 violation this argument exists to remove. An adapter with no
+    /// hardcode-nothing violation this argument exists to remove. An adapter with no
     /// per-tool deny surface refuses a non-empty set
     /// ([`AdapterError::DenySetUnsupported`]) rather than drop it silently, and
     /// one that cannot honour the floor's other fields refuses them

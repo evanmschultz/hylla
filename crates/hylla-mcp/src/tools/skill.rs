@@ -2118,7 +2118,7 @@ mod tests {
             Inherited::Refuses("external-facts-unsupported"),
         ),
         // Activation is a NON-VERSIONED side table that never goes through
-        // `apply()` (HYLLA.md §1 weighted graph), so it carries no window for a
+        // `apply()` (the weighted graph), so it carries no window for a
         // snapshot pin to select. Reinforcement through a read-only view would
         // also let a pinned agent move live ranking for every other caller —
         // an effect that escapes the pin by construction.
@@ -2165,7 +2165,7 @@ mod tests {
         // one transaction — by definition wider than the single artifact the
         // view is pinned to, so honouring it would write outside the pin and
         // narrowing it to the pin would be the partial per-scope lowering the
-        // concept substrate forbids (HYLLA.md §1 concept mapping).
+        // concept substrate forbids (the concept mapping rule).
         (
             "apply_concept_refine",
             Inherited::Refuses("concept-refine-unsupported"),
