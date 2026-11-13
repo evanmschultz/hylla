@@ -32,7 +32,10 @@
   The copy keeps the dev-only shadcn CLI, and the packages it pulls in, out of the install.
 - **License:** MIT, copyright (c) 2023 shadcn. The package's `LICENSE.md` is retained verbatim as
   `src/styles/shadcn-tailwind.LICENSE.md`, and the copy's header comment carries the same notice.
+  The About page's licence entry comes from `VENDORED_NPM` in `xtask/src/licences.rs`, which reads
+  that file.
 - **Changes from upstream:** none. The bytes below the header comment are the upstream file. To
-  update, copy the file from the new version and change the version here and in the header.
+  update, copy the file from the new version and change the version here, in the header and in
+  `VENDORED_NPM`.
 - shadcn UI components are still added with `pnpm dlx shadcn add <name>`, which reads
   `components.json`; nothing installs the CLI.
