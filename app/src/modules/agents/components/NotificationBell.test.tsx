@@ -585,6 +585,27 @@ describe("a bell row", () => {
     }
   });
 
+  it("says an add of the developer to a card in its own words, never as a comment, and opens the card", async () => {
+    const CARD_ID = "hylla.work@main/card/release";
+    useAgentStore.getState().pushNotification({
+      source: "terminal",
+      agent: "orchestrator",
+      kind: "comment",
+      tabId: 0,
+      leafId: 0,
+      title: "Release name",
+      questionId: CARD_ID,
+    });
+    const onActivate = openBell();
+    const row = await screen.findByRole("button", {
+      name: /^You were added to a card · Release name/,
+    });
+    expect(row.textContent).not.toContain("Comment");
+    fireEvent.click(row);
+    expect(pendingQuestion()).toMatchObject({ id: CARD_ID, what: "card" });
+    expect(onActivate).not.toHaveBeenCalled();
+  });
+
   it("leaves the list once it is opened, and the others stay", async () => {
     const push = (title: string, questionId?: string) =>
       useAgentStore.getState().pushNotification({

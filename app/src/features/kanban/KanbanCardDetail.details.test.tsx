@@ -76,6 +76,8 @@ function boardCard(): KanbanFreeCard {
         to: ["orch"],
         sent_at: AT,
       },
+    ],
+    history: [
       {
         id: "c-move",
         kind: "board_change",
@@ -142,6 +144,8 @@ describe("an open card", () => {
       }),
     ).toBeNull();
     unfold("question by orch", card);
+    // A move is in the card's history, folded until opened.
+    unfold("history, 1 change", card);
     for (const name of [
       "Details of card by planner: Ship the board",
       "Details of comment by builder: Built it.",

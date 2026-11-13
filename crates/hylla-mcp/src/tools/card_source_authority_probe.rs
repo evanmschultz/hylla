@@ -1456,11 +1456,11 @@ async fn search_hits(server: &HyllaServer, key: &str, word: &str) -> Vec<(String
         .collect()
 }
 
-/// The nodes on `key` the person's own search for `word` matched, with the field
-/// each matched in. The person's search reads board-change lines; an agent's never.
-async fn person_hits(rig: &Rig, key: &str, word: &str) -> Vec<(String, String)> {
-    let page = rig
-        .witness
+/// The person's own keyword search for `word`: it withholds no column, and
+/// like an agent's it reads no board-change line, since a line is the card's
+/// history and not its thread.
+async fn person_search(rig: &Rig, word: &str) -> hylla_work::BoardSearchPage {
+    rig.witness
         .search_board(
             &hylla_work::BoardSearch {
                 query: Some(hylla_work::BoardQuery::Keyword(word.into())),
@@ -1469,8 +1469,15 @@ async fn person_hits(rig: &Rig, key: &str, word: &str) -> Vec<(String, String)> 
             None,
         )
         .await
-        .expect("the person's search");
-    page.cards
+        .expect("the person's search")
+}
+
+/// The nodes on `key` the person's own search for `word` matched, with the field
+/// each matched in.
+async fn person_hits(rig: &Rig, key: &str, word: &str) -> Vec<(String, String)> {
+    person_search(rig, word)
+        .await
+        .cards
         .into_iter()
         .filter(|card| card.key == key)
         .flat_map(|card| card.reasons)
@@ -1486,23 +1493,35 @@ async fn person_hits(rig: &Rig, key: &str, word: &str) -> Vec<(String, String)> 
 
 /// The score the person's own search for `word` gives `node`, which it must reach.
 async fn person_score(rig: &Rig, word: &str, node: &NodeId) -> f64 {
-    let page = rig
-        .witness
-        .search_board(
-            &hylla_work::BoardSearch {
-                query: Some(hylla_work::BoardQuery::Keyword(word.into())),
-                ..Default::default()
-            },
-            None,
-        )
+    person_search(rig, word)
         .await
-        .expect("the person's search");
-    page.cards
+        .cards
         .iter()
         .flat_map(|card| &card.reasons)
         .find(|reason| &reason.node == node)
         .unwrap_or_else(|| panic!("the person's search did not reach {node}"))
         .score
+}
+
+/// Whether the person's own search for `word` names `node` as a reason.
+async fn person_reaches(rig: &Rig, word: &str, node: &NodeId) -> bool {
+    person_search(rig, word)
+        .await
+        .cards
+        .iter()
+        .flat_map(|card| &card.reasons)
+        .any(|reason| &reason.node == node)
+}
+
+/// The words `line` is stored with, lower-cased: what a search would match
+/// were a board-change line searchable.
+async fn stored_words(rig: &Rig, line: &NodeId) -> String {
+    rig.witness
+        .node(line)
+        .await
+        .expect("the line")
+        .body
+        .to_lowercase()
 }
 
 /// Whether `reply` names `node` as a reason anywhere.
@@ -1734,11 +1753,12 @@ async fn private_era_search_finds_no_replaced_title() {
     assert!(old.is_empty(), "{old:?}");
 }
 
-/// The control: a public rename line names the old title, and the person's
-/// search finds it there. An agent's search reads no board-change line, so it
-/// finds nothing.
+/// The control: a public rename line names the old title, yet no search finds
+/// it there, the person's or an agent's, since a line is the card's history. A
+/// real comment naming the old title is found by both, on the comment alone, so
+/// the word is searchable and only the line is left out.
 #[tokio::test]
-async fn private_era_control_public_search_finds_the_replaced_title_on_its_line() {
+async fn private_era_control_public_rename_line_names_the_replaced_title_and_no_search_finds_it() {
     let mut rig = Rig::new().await;
     let server = rig.server(None).await;
     let person = Person::of(&rig);
@@ -1750,12 +1770,26 @@ async fn private_era_control_public_search_finds_the_replaced_title_on_its_line(
     let [line] = lines.as_slice() else {
         panic!("one rename line: {lines:?}");
     };
-    assert_eq!(
-        person_hits(&rig, "open", OLD_TITLE).await,
-        [(line.to_string(), "comment".to_owned())]
+    assert!(
+        stored_words(&rig, line)
+            .await
+            .contains(&OLD_TITLE.to_lowercase()),
+        "the fixture: the line says the old title"
     );
-    let agent = search_hits(&server, "open", OLD_TITLE).await;
-    assert!(agent.is_empty(), "{agent:?}");
+    let plain = person
+        .comment(
+            "open",
+            "oldtitlenote",
+            &format!("{OLD_TITLE} note"),
+            &[KEPT],
+        )
+        .await;
+    let only_the_comment = [(plain.to_string(), "comment".to_owned())];
+    assert_eq!(person_hits(&rig, "open", OLD_TITLE).await, only_the_comment);
+    assert_eq!(
+        search_hits(&server, "open", OLD_TITLE).await,
+        only_the_comment
+    );
 }
 
 /// Who was picked and dropped in Drafts was never sent. The line's recorded
@@ -2056,7 +2090,7 @@ async fn private_era_search_person_report_counts_a_marked_line_and_an_agents_rep
 
 /// Only a recipients line is a mark. A plain comment in the same words hides no name,
 /// so it keeps a real score and its index row counts on the person's report. The marked
-/// line beside it shows the two are told apart on one board, by score.
+/// line beside it is the card's history, so no search reaches it at all.
 #[tokio::test]
 async fn private_era_search_control_plain_comment_in_the_fixed_words_keeps_score_and_count() {
     const ADDRESSEE: &str = "plainaddresseeheron";
@@ -2096,7 +2130,10 @@ async fn private_era_search_control_plain_comment_in_the_fixed_words_keeps_score
         "an agent's search reads no board-change line: {reply:?}"
     );
     assert!(person_score(&rig, "changed", &plain).await > 0.0);
-    assert_eq!(person_score(&rig, "changed", line).await, 0.0);
+    assert!(
+        !person_reaches(&rig, "changed", line).await,
+        "the person's search reads no board-change line"
+    );
 
     // The name is in the comment's stored `to` and not in its words.
     let counted = search(&server, ADDRESSEE).await;
@@ -2155,8 +2192,12 @@ async fn private_era_search_limit_score_on_a_visible_hit_moves_with_a_hidden_row
     );
 }
 
+/// The control: a public recipients line says the name it dropped, yet no search
+/// reaches it, the person's or an agent's, since a line is the card's history. A
+/// real comment naming the same name is found by both with a real score, on the
+/// comment alone, so the name is searchable and only the line is left out.
 #[tokio::test]
-async fn private_era_control_public_search_finds_the_dropped_recipient_on_its_line() {
+async fn private_era_control_public_recipient_line_names_the_dropped_name_and_no_search_finds_it() {
     let mut rig = Rig::new().await;
     let server = rig.server(None).await;
     let person = Person::of(&rig);
@@ -2168,12 +2209,24 @@ async fn private_era_control_public_search_finds_the_dropped_recipient_on_its_li
     let [line] = lines.as_slice() else {
         panic!("one recipients line: {lines:?}");
     };
-    assert_eq!(
-        person_hits(&rig, "open", DROPPED).await,
-        [(line.to_string(), "comment".to_owned())]
+    assert!(
+        stored_words(&rig, line).await.contains(DROPPED),
+        "the fixture: the line says the dropped name"
     );
-    let agent = search_hits(&server, "open", DROPPED).await;
-    assert!(agent.is_empty(), "{agent:?}");
+    let plain = person
+        .comment("open", "droppednote", &format!("{DROPPED} note"), &[KEPT])
+        .await;
+    let only_the_comment = [(plain.to_string(), "comment".to_owned())];
+    assert_eq!(person_hits(&rig, "open", DROPPED).await, only_the_comment);
+    assert_eq!(
+        search_hits(&server, "open", DROPPED).await,
+        only_the_comment
+    );
+    assert!(person_score(&rig, DROPPED, &plain).await > 0.0);
+    let reply = search(&server, DROPPED).await;
+    assert!(score_of(&reply, &plain) > 0.0, "{reply:?}");
+    assert!(!person_reaches(&rig, DROPPED, line).await);
+    assert!(!reaches(&reply, line), "{reply:?}");
 }
 
 /// The lines a file's link and its cut write.
@@ -4342,11 +4395,12 @@ async fn write_route_control_public_moves_keep_their_words() {
     assert_eq!(reordered.get("position"), Some(&serde_json::json!(1)));
 }
 
-/// A marked move line's stored row can hold a word its reply leaves out, so its
-/// score says nothing, for any word. A plain comment in the same words hides nothing
-/// and keeps its score, which tells the two apart on one board.
+/// A marked move line's stored row can hold a word its reply leaves out, and the line
+/// is the card's history, so no search reaches it, for any word. A plain comment in
+/// the same words hides nothing and keeps its score, which tells the two apart on one
+/// board.
 #[tokio::test]
-async fn write_route_private_move_line_scores_zero_beside_a_plain_comment_in_its_words() {
+async fn write_route_private_move_line_is_never_reached_beside_a_plain_comment_in_its_words() {
     let rig = Rig::new().await;
     let orch = rig.rival().await;
     assert_drafts_private(&rig).await;
@@ -4390,7 +4444,10 @@ async fn write_route_private_move_line_scores_zero_beside_a_plain_comment_in_its
         "an agent's search reads no board-change line: {reply:?}"
     );
     assert!(person_score(&rig, "while", &plain).await > 0.0);
-    assert_eq!(person_score(&rig, "while", line).await, 0.0);
+    assert!(
+        !person_reaches(&rig, "while", line).await,
+        "the person's search reads no board-change line"
+    );
 }
 
 /// The one line recording `key`'s move to the column a decision sends it to.
@@ -4474,8 +4531,25 @@ async fn write_route_settle_line_from_a_private_column_hides_its_source() {
         let hits = search_hits(&orch, "settled", word).await;
         assert!(hits.is_empty(), "search matched {word}: {hits:?}");
     }
-    assert!(!reaches(&search(&orch, "decided").await, &line));
-    assert_eq!(person_score(&rig, "decided", &line).await, 0.0);
+    // The words above say "Decided", and a plain comment saying the same is found
+    // with a real score; no search reaches the line by them, since it is the card's
+    // history.
+    person
+        .made("settledplain", "Plain", "ready", "text", &[KEPT])
+        .await;
+    let plain = person
+        .comment(
+            "settledplain",
+            "settledplainnote",
+            hylla_work::PRIVATE_SETTLE_WORDS,
+            &[KEPT],
+        )
+        .await;
+    let reply = search(&orch, "decided").await;
+    assert!(score_of(&reply, &plain) > 0.0, "{reply:?}");
+    assert!(!reaches(&reply, &line), "{reply:?}");
+    assert!(person_score(&rig, "decided", &plain).await > 0.0);
+    assert!(!person_reaches(&rig, "decided", &line).await);
 }
 
 /// A decision on a card agents can see keeps every word and field, so the test above
@@ -5873,31 +5947,6 @@ async fn private_era_swapping_back_to_a_file_the_card_still_holds_says_files_cha
     );
 }
 
-/// A public recipients line says its names, so nothing in its row is hidden and its
-/// score is a real one, where a marked line's says nothing.
-#[tokio::test]
-async fn private_era_control_public_recipient_line_keeps_a_real_score() {
-    let mut rig = Rig::new().await;
-    let server = rig.server(None).await;
-    let person = Person::of(&rig);
-    person
-        .made("scoredopen", "Open", "ready", "text", &[DROPPED, KEPT])
-        .await;
-    person.send_to("scoredopen", &[KEPT]).await;
-    let lines = lines_of(&rig, "scoredopen", recipients_edit).await;
-    let [line] = lines.as_slice() else {
-        panic!("one recipients line: {lines:?}");
-    };
-    assert!(
-        person_score(&rig, DROPPED, line).await > 0.0,
-        "a public recipients line keeps a real score in the person's search"
-    );
-    assert!(
-        !reaches(&search(&server, DROPPED).await, line),
-        "an agent's search reads no board-change line"
-    );
-}
-
 /// A name added back is no longer off, though the line that took it off stays in the
 /// thread. The decision ahead reads the compact removals, so a card that never added
 /// it back shows the removal still counts.
@@ -6505,10 +6554,11 @@ async fn write_route_prefix_leaves_out_a_card_a_recorded_decision_takes_private(
 }
 
 /// A sending line's stored row holds a column its reply leaves out, and a going-in line's
-/// a place, so neither score says anything. A plain comment in the same words hides
-/// nothing, and neither does a going-in line with no place, so both keep theirs.
+/// a place; a going-in line with no place hides nothing. All three are the card's
+/// history, so no search reaches any of them, while a plain comment in the same words
+/// keeps its score.
 #[tokio::test]
-async fn write_route_sending_and_going_in_lines_score_zero_beside_what_hides_nothing() {
+async fn write_route_sending_and_going_in_lines_are_never_reached_beside_a_plain_comment() {
     let rig = Rig::new().await;
     let orch = rig.rival().await;
     assert_drafts_private(&rig).await;
@@ -6572,25 +6622,20 @@ async fn write_route_sending_and_going_in_lines_score_zero_beside_what_hides_not
         .comment("plainsent", "plainsentnote", "Moved to Ready.", &[KEPT])
         .await;
 
-    // An agent's search reads no board-change line; the scores hold on the
-    // person's own search, which does.
+    // Each line says "moved", and the plain comment saying it is found with a real
+    // score; no search reaches a line, the person's or an agent's, since each is
+    // the card's history, whatever its row hides.
     let reply = search(&orch, "moved").await;
     assert!(score_of(&reply, &plain) > 0.0, "{reply:?}");
-    for line in [bare, sent, going] {
-        assert!(!reaches(&reply, line), "{line}: {reply:?}");
-    }
     assert!(person_score(&rig, "moved", &plain).await > 0.0);
-    assert!(person_score(&rig, "moved", bare).await > 0.0);
-    assert_eq!(
-        person_score(&rig, "moved", sent).await,
-        0.0,
-        "the sending line's score says nothing"
-    );
-    assert_eq!(
-        person_score(&rig, "moved", going).await,
-        0.0,
-        "the going-in line's score says nothing"
-    );
+    for line in [bare, sent, going] {
+        assert!(
+            stored_words(&rig, line).await.contains("moved"),
+            "the fixture: {line} says moved"
+        );
+        assert!(!reaches(&reply, line), "{line}: {reply:?}");
+        assert!(!person_reaches(&rig, "moved", line).await, "{line}");
+    }
 }
 
 /// A move losing a race to the person's own move into their private column is told the one

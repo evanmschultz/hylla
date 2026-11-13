@@ -109,39 +109,53 @@ function onceEach(
   return out;
 }
 
-/** The id of the newest recipients change on `card`, or `null` for none. */
+/**
+ * Whether `card`'s history is here to read. A card listed without its thread
+ * carries none, which says nothing about what changed on it.
+ */
+export function historyHeld(card: AnyCard): boolean {
+  return card.thread_held !== false;
+}
+
+/**
+ * The id of the newest recipients change on `card`, or `null` for none or
+ * for a card whose history is not here yet.
+ */
 export function lastRecipientsChange(
   card: AnyCard | null | undefined,
 ): string | null {
   if (card === null || card === undefined) return null;
   let last: string | null = null;
-  for (const entry of card.comments) {
+  for (const entry of card.history ?? []) {
     if (entry.change?.action === "recipients") last = entry.id;
   }
   return last;
 }
 
 /**
- * The defaults taken off `card`, by current name: each a recipients change on
- * it removed and that it does not go to now. The card's own list wins for it
- * (DL-694 item 1), so its later items start without them. With `after`, only
- * changes later than that entry count; one the card no longer holds counts
- * them all.
+ * The defaults taken off `card`, by current name: each a recipients change in
+ * its history removed and that it does not go to now. The card's own list
+ * wins for it (DL-694 item 1), so its later items start without them. With
+ * `after`, only changes later than that entry count; one the card no longer
+ * holds counts them all. `null` while the card's history is not here: no one
+ * can be said to be on or off it yet.
  */
 function takenOff(
   card: AnyCard | null | undefined,
   aliases: Aliases,
   after: string | null = null,
-): Set<string> {
+): Set<string> | null {
   const off = new Set<string>();
   if (card === null || card === undefined) return off;
+  if (!historyHeld(card)) return null;
   // A run's step card is sent to no one, so has no list of its own.
   const own = "to" in card ? (card.to ?? []) : [];
   const now = new Set(onceEach(own, null, aliases));
+  const history = card.history ?? [];
   // No `after`, or one the card no longer holds, finds no entry: from the
   // first.
-  const from = card.comments.findIndex((e) => e.id === after) + 1;
-  for (const entry of card.comments.slice(from)) {
+  const from = history.findIndex((e) => e.id === after) + 1;
+  for (const entry of history.slice(from)) {
     if (entry.change?.action !== "recipients") continue;
     const removed: unknown = entry.change.removed;
     if (!Array.isArray(removed)) continue;
@@ -154,26 +168,41 @@ function takenOff(
   return off;
 }
 
-/** `names.defaults`, less any taken off `card`. */
+/**
+ * `names.defaults`, less any taken off `card`; `null` while its history is
+ * not here.
+ */
 function defaultsFor(
   names: BoardNames,
   card: AnyCard | null | undefined,
-): string[] {
+): string[] | null {
   const off = takenOff(card, names.aliases);
+  if (off === null) return null;
   return names.defaults.filter((name) => !off.has(currentName(name, names)));
 }
 
 /**
  * Who a new card or comment goes to when the person picks no one else: the
  * declared default recipients, less any taken off `card`, the card it is
- * written on. Every other card still has them (DL-694 item 2).
+ * written on. Every other card still has them (DL-694 item 2). `null` for a
+ * card whose history is not here yet: who is off it is not known.
  */
 export function defaultRecipients(
   names: BoardNames,
   person: string | null,
+): string[];
+export function defaultRecipients(
+  names: BoardNames,
+  person: string | null,
+  card: AnyCard | null | undefined,
+): string[] | null;
+export function defaultRecipients(
+  names: BoardNames,
+  person: string | null,
   card?: AnyCard | null,
-): string[] {
-  return onceEach(defaultsFor(names, card), person, names.aliases);
+): string[] | null {
+  const defaults = defaultsFor(names, card);
+  return defaults === null ? null : onceEach(defaults, person, names.aliases);
 }
 
 /**
@@ -197,13 +226,15 @@ export function cardRecipients(
  * A pick kept on `card`'s box, by current names, once each, less any name a
  * recipients change the person had not seen took off the card (DL-694 item
  * 1). A name they ticked back after the change stays: that tick is theirs.
+ * `null` while the card's history is not here.
  */
 export function keptOnCard(
   kept: { names: readonly string[]; seen: string | null },
   names: { aliases: Aliases },
   card: AnyCard | null | undefined,
-): string[] {
+): string[] | null {
   const off = takenOff(card, names.aliases, kept.seen);
+  if (off === null) return null;
   return onceEach(kept.names, null, names.aliases).filter((n) => !off.has(n));
 }
 
@@ -230,15 +261,29 @@ export function nextAfterSend(
 /**
  * Who a reply goes to when the person picks no one else: whoever asked, then
  * the declared default recipients, who receive everything (DL-554 item 1)
- * but a card that took them off (DL-694).
+ * but a card that took them off (DL-694). `null` while the card's history is
+ * not here.
  */
 export function replyRecipients(
   asker: string,
   names: BoardNames,
   person: string | null,
+): string[];
+export function replyRecipients(
+  asker: string,
+  names: BoardNames,
+  person: string | null,
+  card: AnyCard | null | undefined,
+): string[] | null;
+export function replyRecipients(
+  asker: string,
+  names: BoardNames,
+  person: string | null,
   card?: AnyCard | null,
-): string[] {
-  return onceEach([asker, ...defaultsFor(names, card)], person, names.aliases);
+): string[] | null {
+  const defaults = defaultsFor(names, card);
+  if (defaults === null) return null;
+  return onceEach([asker, ...defaults], person, names.aliases);
 }
 
 /**
