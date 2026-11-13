@@ -974,6 +974,126 @@ async fn a_compact_keyword_search_reads_its_one_card_at_any_board_size() {
     );
 }
 
+/// The card keys a keyword search for `text` returns on `board`, with the
+/// payload rows and SQLite VM steps it reads, as [`measure_reads`] runs it.
+async fn keyword_cost(board: &SeededBoard, text: &str) -> (Vec<String>, u64, u64) {
+    let work = &board.work;
+    let search = BoardSearch {
+        query: Some(BoardQuery::Keyword(text.to_owned())),
+        every_word: true,
+        limit: NonZeroUsize::new(20),
+        ..BoardSearch::default()
+    };
+    let steps = work.reader_vm_step_count().expect("real adapter");
+    let (page, rows) = rows_read(
+        work,
+        work.search_board_deciding(&search, None, Some(&board.settings)),
+    )
+    .await;
+    let steps = work.reader_vm_step_count().expect("real adapter") - steps;
+    let keys = page
+        .expect("search")
+        .cards
+        .into_iter()
+        .map(|c| c.key)
+        .collect();
+    (keys, rows, steps)
+}
+
+/// A version uuid whose first word begins with the digits the keyword search
+/// of [`measure_reads`] types, `00042`, as one random v4 uuid in about a
+/// million does.
+const PLANTED_UUID: &str = "00042fab-7e57-4a1a-9b1b-cafe12345678";
+
+/// The 500-card read board with [`PLANTED_UUID`] as the stored version uuid
+/// of one comment on card 7, as a real write that drew it would store it.
+async fn board_with_planted_uuid(format: BoardFormat) -> SeededBoard {
+    let board = seed_in_bulk_as(&read_board(500), format).await;
+    let comment = board
+        .work
+        .id_for(WorkNodeKind::Comment, &seeded_board::plain_key(7, 0))
+        .expect("comment id");
+    seeded_board::edited(board, |conn| {
+        let content: String = conn
+            .query_row(
+                "SELECT content FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+                [comment.as_str()],
+                |r| r.get(0),
+            )
+            .expect("the comment's row");
+        let mut content: serde_json::Value = serde_json::from_str(&content).expect("json");
+        content["uuid"] = serde_json::json!(PLANTED_UUID);
+        // The `nodes` update triggers index the new content as a write would.
+        let changed = conn
+            .execute(
+                "UPDATE nodes SET content = ?1 WHERE node_id = ?2 AND version_end IS NULL",
+                rusqlite::params![content.to_string(), comment.as_str()],
+            )
+            .expect("plant the uuid");
+        assert_eq!(changed, 1, "one open version of the comment");
+    })
+    .await
+}
+
+// A person types as they search, so the last word of a keyword query matches
+// every indexed word it begins. The Legacy index holds each row's whole JSON
+// content, the version uuid with it, and splits a uuid into words at its
+// dashes, so a prefix search reads the full row of any card or comment whose
+// uuid has a word beginning with the typed characters: one row more, the same
+// cards found. The Compact index holds plain text alone. The Legacy cost is
+// tracked on card slow-legacy-prefix-search-reads-envelope-matches-2026-11-13.
+#[tokio::test]
+async fn a_legacy_prefix_search_also_reads_a_row_whose_stored_uuid_begins_with_the_typed_characters()
+ {
+    let expected = vec![seeded_board::card_key(42)];
+    let legacy = seed_in_bulk_as(&read_board(500), BoardFormat::Legacy).await;
+    let (keys, unplanted, _) = keyword_cost(&legacy, "00042").await;
+    assert_eq!(keys, expected);
+    assert_eq!(unplanted, READS_AT_500.keyword_search);
+    drop(legacy);
+
+    let planted = board_with_planted_uuid(BoardFormat::Legacy).await;
+    let retries = planted.work.lock_retry_snapshot();
+    let (keys, rows, _) = keyword_cost(&planted, "00042").await;
+    println!(
+        "Legacy, planted uuid: {rows} rows read, retries {retries:?} then {:?}",
+        planted.work.lock_retry_snapshot()
+    );
+    assert_eq!(keys, expected, "the same card found");
+    assert_eq!(rows, READS_AT_500.keyword_search + 1, "the planted row too");
+
+    let planted = board_with_planted_uuid(BoardFormat::Compact).await;
+    let (keys, rows, _) = keyword_cost(&planted, "00042").await;
+    println!("Compact, planted uuid: {rows} rows read");
+    assert_eq!(keys, expected, "the same card found");
+    assert_eq!(
+        rows, KEYWORD_READS_AT_500_COMPACT,
+        "the planted uuid is not indexed"
+    );
+}
+
+/// How much a short prefix search reads on each format at 3,500 cards. A
+/// measurement, not a budget: it prints its table and holds nothing.
+#[tokio::test]
+#[ignore = "a measurement run by hand: prints rows and VM steps of short prefix searches"]
+async fn short_prefix_search_cost_on_each_format() {
+    let queries = ["a", "a3", "2026", "seed", "zebra"];
+    let mut table = Vec::new();
+    for format in [BoardFormat::Legacy, BoardFormat::Compact] {
+        let board = seed_in_bulk_as(&read_board(3_500), format).await;
+        for query in queries {
+            let started = Instant::now();
+            let (keys, rows, steps) = keyword_cost(&board, query).await;
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            table.push(format!(
+                "{format:<8} {query:<6} {rows:>7} rows {steps:>11} VM steps {ms:>8.1} ms {:>3} cards",
+                keys.len()
+            ));
+        }
+    }
+    println!("\n{}", table.join("\n"));
+}
+
 /// Payload bytes a merged Compact index holds per row it indexes, on the
 /// 500-card read board: a ratchet, as the write budgets are.
 const COMPACT_INDEX_BYTES_PER_ROW: i64 = 58;
