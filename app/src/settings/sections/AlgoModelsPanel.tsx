@@ -1,5 +1,5 @@
 /**
- * EM4E — per-algo model-routing panel (SPEC §7.7/§5.4). Lists / adds / edits /
+ * EM4E — per-algo model-routing panel (DL-41). Lists / adds / edits /
  * deletes the `models.<algo_id>` settings rows over the {@link HyllaClient} seam
  * (devserver HTTP in the browser, Tauri `invoke` in the shell — ONE surface,
  * Em4d client). Mounted inside {@link ModelsSection}.
@@ -200,7 +200,7 @@ export function AlgoModelsPanel() {
 
   async function save(): Promise<void> {
     if (!draft) return;
-    // Minimal client guard — backend owns the full domain (§1.1.22).
+    // Minimal client guard — backend owns the full domain.
     if (!draft.algo_id.trim()) return setFormError("Job is required.");
     if (!draft.model.trim()) return setFormError("Model is required.");
     // Read RAW: only an EMPTY field is the operator clearing one, and anything

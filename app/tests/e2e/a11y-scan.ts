@@ -47,8 +47,9 @@ export const TARGET_SIZE_RULE = "target-size";
 
 /**
  * Every rule that decides whether a control ANNOUNCES itself — the half of
- * RULE ZERO §2 a screen reader depends on, and the half an icon-only button
- * silently fails.
+ * Rule Zero a screen reader depends on, and the half an icon-only button
+ * silently fails. Rule Zero lives in the shared contributor rule "make every
+ * surface accessible and seen".
  */
 export const NAME_AND_ROLE_RULES = [
   "button-name",
@@ -300,7 +301,7 @@ export async function scanSideways(
 
 /**
  * THE whole-surface verdict the settings, pairing and phone specs share: every
- * node on screen, a screenshot of exactly what was judged (RULE ZERO §3 — it
+ * node on screen, a screenshot of exactly what was judged (Rule Zero — it
  * is read, not only kept), zero violations, and zero contrast left unjudged.
  */
 export async function judgePage(

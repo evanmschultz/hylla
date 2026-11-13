@@ -29,7 +29,7 @@ import { installTauriShellBridge } from "./tauri-shell-bridge";
 import { installTauriStub } from "./tauri-stub";
 
 /**
- * Automated accessibility floor (RULE ZERO §2) for the PHONE's own screens:
+ * Automated accessibility floor (Rule Zero) for the PHONE's own screens:
  * pairing, the lock, a lost link, and a pairing the phone cannot read.
  *
  * SERVED AS THE PHONE BUILD. The spec starts its own Vite in `--mode mobile`,

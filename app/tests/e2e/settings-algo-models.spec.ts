@@ -19,7 +19,7 @@ import {
  * hand-written and the wire is JSON.
  *
  * Runs against the LIVE devserver at 127.0.0.1:4952 (playwright.config.ts
- * `webServer`), never a binding-less Vite (§9), at all three viewport projects.
+ * `webServer`), never a binding-less Vite, at all three viewport projects.
  *
  * ORACLE: a fully populated setting seeded through the backend survives an
  * edit-and-save with its whole field SET intact — whole-object equality over a
