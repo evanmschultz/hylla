@@ -838,6 +838,16 @@ impl SqliteStorage {
         Ok(())
     }
 
+    /// Refuses `feature` unless this file is Compact. A store whose format no
+    /// schema open has read is refused too, never taken as either format.
+    pub(crate) fn require_compact(&self, feature: &'static str) -> Result<(), SqliteError> {
+        match self.board_format() {
+            Some(BoardFormat::Compact) => Ok(()),
+            Some(BoardFormat::Legacy) => Err(SqliteError::CompactOnly { feature }),
+            None => Err(SqliteError::BoardFormatUnread),
+        }
+    }
+
     /// Refuses a Legacy projection read or write on a Compact file, as a store
     /// without the projection answers.
     pub(crate) fn refuse_projection_on_compact(&self) -> Result<(), SqliteError> {
@@ -1093,11 +1103,78 @@ fn ensure_work_receipt_projection(conn: &mut Connection) -> Result<(), SqliteErr
 }
 
 /// The board objects a Compact file holds beside the graph tables. The board
-/// read indexes serve both shapes. The Compact receipt table (P7a), the routes
-/// filled by trigger (P8) and the notices table (P9) are created here when
-/// they land; the Legacy projection tables and triggers never are.
+/// read indexes serve both shapes. The routes filled by trigger and the
+/// notices table are created here when they land; the Legacy projection
+/// tables and triggers never are.
 fn ensure_compact_work_schema(conn: &mut Connection) -> Result<(), SqliteError> {
-    ensure_work_board_read_indexes(conn)
+    ensure_work_board_read_indexes(conn)?;
+    conn.execute_batch(&compact_receipt_schema_sql())?;
+    Ok(())
+}
+
+/// The Compact receipt table and the change floor, every statement
+/// `IF NOT EXISTS` so a second open changes nothing.
+///
+/// `work_receipts` holds one row per (item, recipient): the first time of each
+/// stage and `seq`, the change number of the row's latest stage. `seq` is a
+/// committed band in the one rising sequence node and edge writes take, so a
+/// receipt write moves the high-water mark. Keyed without a rowid because the
+/// rows are small and the read by item seeks the leading key column; the
+/// recipient index serves the read by recipient, and the `seq` index serves
+/// the read of changes since a number and the `MAX(seq)` of the high-water
+/// mark, each in one seek. A Compact file is one board, so there is no scope
+/// column. `uuid` follows DL-321, with no UNIQUE index, as on
+/// `work_receipt_routes`.
+///
+/// `work_receipts_first_wins` keeps a recorded stage time, the key and a
+/// number that never falls, for every write path. Equal numbers pass, because
+/// one batch writes two stages of one row at one number.
+///
+/// `work_change_floor` is the highest number ever handed out to a row that is
+/// gone, so the mark never falls when rows are removed and no number is used
+/// twice. The delete trigger raises it for every removal path; the floor
+/// trigger forbids lowering it.
+///
+/// No name here may match a Legacy receipt object: `work_receipt_*`,
+/// `idx_work_receipt_recipient`.
+fn compact_receipt_schema_sql() -> String {
+    let scale = hylla_model::Snapshot::SCALE;
+    let uuid = hylla_sqlite::uuid_v4_default!();
+    format!(
+        "CREATE TABLE IF NOT EXISTS work_receipts (
+            item TEXT NOT NULL,
+            recipient TEXT NOT NULL CHECK (length(recipient) > 0),
+            delivered_at TEXT CHECK (delivered_at IS NULL OR length(delivered_at) > 0),
+            received_at TEXT CHECK (received_at IS NULL OR length(received_at) > 0),
+            pushed_at TEXT CHECK (pushed_at IS NULL OR length(pushed_at) > 0),
+            seq INTEGER NOT NULL CHECK (seq > 0 AND seq % {scale} = 0),
+            uuid TEXT NOT NULL {uuid},
+            CHECK (delivered_at IS NOT NULL OR received_at IS NOT NULL OR pushed_at IS NOT NULL),
+            PRIMARY KEY (item, recipient)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS idx_work_receipts_recipient ON work_receipts (recipient);
+        CREATE INDEX IF NOT EXISTS idx_work_receipts_seq ON work_receipts (seq);
+        CREATE TRIGGER IF NOT EXISTS work_receipts_first_wins BEFORE UPDATE ON work_receipts
+        WHEN (OLD.delivered_at IS NOT NULL AND NEW.delivered_at IS NOT OLD.delivered_at)
+          OR (OLD.received_at IS NOT NULL AND NEW.received_at IS NOT OLD.received_at)
+          OR (OLD.pushed_at IS NOT NULL AND NEW.pushed_at IS NOT OLD.pushed_at)
+          OR NEW.seq < OLD.seq OR NEW.item IS NOT OLD.item OR NEW.recipient IS NOT OLD.recipient
+        BEGIN SELECT RAISE(ABORT, 'a receipt stage keeps its first time'); END;
+        CREATE TABLE IF NOT EXISTS work_change_floor (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            floor INTEGER NOT NULL CHECK (floor >= 0),
+            uuid TEXT NOT NULL {uuid}
+        );
+        CREATE TRIGGER IF NOT EXISTS work_change_floor_never_falls BEFORE UPDATE ON work_change_floor
+        WHEN NEW.floor < OLD.floor
+        BEGIN SELECT RAISE(ABORT, 'the change floor never falls'); END;
+        CREATE TRIGGER IF NOT EXISTS work_receipts_removed_raise_floor AFTER DELETE ON work_receipts
+        BEGIN
+            INSERT INTO work_change_floor (id, floor) VALUES (1, OLD.seq)
+            ON CONFLICT (id) DO UPDATE SET floor = excluded.floor
+            WHERE excluded.floor > work_change_floor.floor;
+        END;"
+    )
 }
 
 /// The keyword index the file's format keeps. A Legacy file gets today's
@@ -1818,7 +1895,14 @@ mod tests {
             .conn
             .with_read(|conn| {
                 assert_eq!(
-                    crate::reads::scope_high_water(conn, "artifact", "history", "main", None)?,
+                    crate::reads::scope_high_water(
+                        conn,
+                        "artifact",
+                        "history",
+                        "main",
+                        hylla_storage::BoardFormat::Legacy,
+                        None
+                    )?,
                     hylla_model::Snapshot::new(7)
                 );
                 Ok(())

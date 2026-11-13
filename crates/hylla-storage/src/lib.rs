@@ -40,7 +40,8 @@ pub use traits::{
     PromoteWorking, ReconcileReport, RetainedSummaryInvalidation, RetireAnchor, RowWindowTimes,
     SnapshotTime, SnapshotVersion, Storage, VectorIndex, VeracityAnchor, VersionedRowKind,
     WorkAddressedRoute, WorkCardFacts, WorkCardPlace, WorkCardSelection,
-    WorkReceiptProjectionState, WorkReceiptRoute, WorkingAdvance, WorkingAdvanceReport,
-    WorkingBandState, WorkingClose, WorkingEdgeClose, WorkingEdgeOpen, WorkingOpen, WorkingSetOp,
+    WorkReceiptProjectionState, WorkReceiptRoute, WorkReceiptRow, WorkReceiptStage,
+    WorkReceiptStamp, WorkReceiptStamped, WorkingAdvance, WorkingAdvanceReport, WorkingBandState,
+    WorkingClose, WorkingEdgeClose, WorkingEdgeOpen, WorkingOpen, WorkingSetOp,
     WorkingSetOpIdentity, edge_content_fingerprint,
 };

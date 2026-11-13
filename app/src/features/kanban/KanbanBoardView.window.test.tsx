@@ -7,8 +7,15 @@
  */
 
 import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NO_FILTER, viewBoard } from "./boardView";
 import { KanbanBoardView } from "./KanbanBoardView";
 
 /** Cards per column, uneven, one column of 800: 3,500 in all. */
@@ -263,6 +270,87 @@ describe("KanbanBoardView draws a window of each column", () => {
         );
       else expect(room).toBeNull();
     }
+  });
+
+  it("pages only the cards a column shows: sub-cards first in its order never leave it empty", () => {
+    // 45 cards under no other, then 60 sub-cards, newer, which lead the
+    // column's order.
+    const cards: KanbanFreeCard[] = [{ ...card(0, "triage"), id: "top" }];
+    for (let i = 1; i <= 45; i++) cards.push(card(i, "intake"));
+    for (let i = 46; i <= 105; i++)
+      cards.push({ ...card(i, "intake"), parent: "top" });
+    const b: KanbanBoard = {
+      columns: ["intake", "triage"].map((name, position) => ({
+        name,
+        position,
+        order: cards.filter((c) => c.column === name).map((c) => c.id),
+      })),
+      runs: [],
+      cards: [],
+      free_cards: cards,
+    };
+    // Unfiltered, the column's first page would be sub-cards alone.
+    const newest = cards
+      .filter((c) => c.column === "intake")
+      .sort((x, y) => y.topped_seq - x.topped_seq);
+    expect(newest.slice(0, 2 * PAGE).every((c) => c.parent === "top")).toBe(
+      true,
+    );
+    render(<KanbanBoardView board={b} runId={null} />);
+    // Newest first: the column's own cards, k45 down to k1.
+    const shown = cards
+      .slice(1, 46)
+      .map((c) => c.id)
+      .reverse();
+    expect(screen.getByTestId("kanban-count-intake").textContent).toBe("45");
+    expect(idsOf("intake")).toEqual(shown.slice(0, PAGE));
+    nearEnd(column("intake"));
+    expect(idsOf("intake")).toEqual(shown);
+    // Drawn whole: nothing more is asked for.
+    expect(column("intake").querySelector("[data-window-more]")).toBeNull();
+    expect(idsOf("triage")).toEqual(["top"]);
+  });
+
+  it("pages a search's results after they are found, sub-cards among them", () => {
+    // 45 cards under no other and 60 sub-cards, all in Intake. The words
+    // match every third card of each kind: 15 and 20.
+    const cards: KanbanFreeCard[] = [{ ...card(0, "triage"), id: "top" }];
+    for (let i = 1; i <= 45; i++) cards.push(card(i, "intake"));
+    for (let i = 46; i <= 105; i++)
+      cards.push({ ...card(i, "intake"), parent: "top" });
+    for (const c of cards)
+      if (Number(c.id.slice(1)) % 3 === 0) c.title = `Heron ${c.id}`;
+    const b: KanbanBoard = {
+      columns: ["intake", "triage"].map((name, position) => ({
+        name,
+        position,
+        order: cards.filter((c) => c.column === name).map((c) => c.id),
+      })),
+      runs: [],
+      cards: [],
+      free_cards: cards,
+    };
+    const view = viewBoard(b, null, "newest", { ...NO_FILTER, text: "heron" });
+    const found = view.board.free_cards.map((c) => c.id);
+    expect(found).toHaveLength(35);
+    expect(view.shown).toBe(35);
+    expect(view.total).toBe(106);
+    render(
+      <KanbanBoardView
+        board={b}
+        shown={view.board}
+        within={view.within}
+        marks={view.marks}
+        runId={null}
+      />,
+    );
+    expect(screen.getByTestId("kanban-count-intake").textContent).toBe("35");
+    // The first page is of the results, newest first: sub-cards lead.
+    expect(idsOf("intake")).toEqual(found.slice(0, PAGE));
+    nearEnd(column("intake"));
+    expect(idsOf("intake")).toEqual(found);
+    expect(column("intake").querySelector("[data-window-more]")).toBeNull();
+    expect(idsOf("triage")).toEqual([]);
   });
 
   it("draws nothing while neither part is in view, and asks once for each drawn end", () => {
@@ -566,7 +654,7 @@ describe("KanbanBoardView draws a window of each column", () => {
     expect(tiles(column("deferred"))).toBe(200);
   });
 
-  it("keeps each drawn tile and its state select through growth, a new read and a reveal", () => {
+  it("keeps each drawn tile and its details button through growth, a new read and a reveal", () => {
     // A control a person is using is never torn away and drawn again.
     const props = {
       runId: null,
@@ -593,13 +681,20 @@ describe("KanbanBoardView draws a window of each column", () => {
       kept.flatMap((id) => [
         column("intake").querySelector(`[data-board-card-id="${id}"]`),
         column("intake").querySelector(
-          `select[aria-label="State of Title ${id}"]`,
+          `button[aria-controls][aria-label$="card data of Title ${id}"]`,
         ),
       ]);
+    // Details a person opened stay open while the board reads again.
+    fireEvent.click(
+      column("intake").querySelector(
+        `button[aria-label="Show card data of Title ${kept[0]}"]`,
+      ) as HTMLElement,
+    );
     const before = nodes();
     expect(before.every((n) => n !== null)).toBe(true);
     const same = () => {
       for (const [i, n] of nodes().entries()) expect(n).toBe(before[i]);
+      expect(before[1]?.getAttribute("aria-expanded")).toBe("true");
     };
 
     nearEnd(column("intake"));

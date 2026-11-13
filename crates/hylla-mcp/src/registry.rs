@@ -845,7 +845,9 @@ pub const REGISTRY: &[ToolSpec] = &[
                   relevance; the last word, with nothing after it, also matches words it \
                   begins), vector (nearest meaning, only cards at or above the model's declared \
                   similarity threshold) or mixed (both, fused by the declared keyword and vector \
-                  weights). Each card says why it matched. Every match is returned unless limit \
+                  weights). Each card says why it matched: its 3 best-scoring reasons, with \
+                  more_reasons counting the rest; all_reasons true returns every reason. Every \
+                  match is returned unless limit \
                   pages them; filtered counts what was left out, except a keyword hit only on a \
                   row's stored metadata (such as its author, recipients or ids), which is neither returned nor \
                   counted.",

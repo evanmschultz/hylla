@@ -188,10 +188,21 @@ fn board_search_schema_preserves_state_and_mode_constraints() {
         json!({}),
         json!({"mode": null, "states": null}),
         json!({"states": []}),
+        json!({"all_reasons": true}),
+        json!({"all_reasons": null}),
     ] {
         serde_json::from_value::<BoardSearchParams>(valid).expect("optional filters");
     }
+    let all_reasons = &non_null(&schema, &schema["properties"]["all_reasons"])["type"];
+    assert!(
+        all_reasons == "boolean"
+            || all_reasons
+                .as_array()
+                .is_some_and(|types| types.contains(&json!("boolean"))),
+        "{schema}"
+    );
     for invalid in [
+        json!({"all_reasons": "yes"}),
         json!({"mode": "semantic"}),
         json!({"states": ["done"]}),
         json!({"states": ["active", "bogus"]}),
