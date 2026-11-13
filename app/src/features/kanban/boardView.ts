@@ -333,12 +333,18 @@ export interface BoardView {
   /** Cards that match. */
   shown: number;
   /**
-   * Cards there are to see: every board card under no other, and the shown
-   * run's steps.
+   * Cards there are to see: the shown run's steps, and every board card under
+   * no other; while words are in the search box, every sub-card too, since
+   * the search reaches them.
    */
   total: number;
   /** Each shown card the board search added, by id, with where it matched. */
   marks: ReadonlyMap<string, MatchMark>;
+  /**
+   * Each sub-card the search shows, by id, with the title of the card it sits
+   * directly under; `null` when this read does not hold that card.
+   */
+  within: ReadonlyMap<string, string | null>;
 }
 
 /**
@@ -359,15 +365,33 @@ export function viewBoard(
   const passes = (c: AnyCard) => cardMatches(c, filter, answer, asked);
   const steps = board.cards.filter((c) => c.run_id === runId);
   const cards = steps.filter(passes).sort(order);
-  // A sub-card is never on the board's face ({@link onBoardFace}), so it is
-  // neither shown nor counted among the cards there are to see.
-  const faced = board.free_cards.filter(onBoardFace);
+  // A sub-card is not on the board's face ({@link onBoardFace}) until words
+  // are in the search box: then one that matches shows in its column at any
+  // depth, under every other filter the same way (developer, card "Board UI
+  // Fixes", 2026-11-12). Counted only while the search can show it.
+  const searched = !asksNothing(asked);
+  const faced = searched
+    ? board.free_cards
+    : board.free_cards.filter(onBoardFace);
   const free_cards = faced.filter(passes).sort(order);
   const marks = new Map<string, MatchMark>();
-  if (answer !== null && !asksNothing(asked)) {
+  if (answer !== null && searched) {
     for (const c of [...cards, ...free_cards]) {
       const mark = matchMark(c, asked, answer.reasons.get(c.id));
       if (mark !== null) marks.set(c.id, mark);
+    }
+  }
+  const within = new Map<string, string | null>();
+  const subs = free_cards.filter((c) => !onBoardFace(c));
+  if (subs.length > 0) {
+    const titles = new Map(
+      [...board.free_cards, ...(board.archived_cards ?? [])].map((c) => [
+        c.id,
+        c.title,
+      ]),
+    );
+    for (const c of subs) {
+      within.set(c.id, titles.get(c.parent as string) ?? null);
     }
   }
   return {
@@ -375,6 +399,7 @@ export function viewBoard(
     shown: cards.length + free_cards.length,
     total: steps.length + faced.length,
     marks,
+    within,
   };
 }
 

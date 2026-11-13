@@ -187,6 +187,11 @@ interface CardMarks {
   pinned: boolean;
   /** Where the search found it outside its own text. */
   mark?: MatchMark;
+  /**
+   * For a sub-card the search shows, the card it sits directly under;
+   * `undefined` for a card under no other.
+   */
+  within?: ParentName;
   /** Its open questions. */
   open: number;
   /** Its files, its thread's included. */
@@ -197,10 +202,19 @@ interface CardMarks {
   colour: string | null;
 }
 
+/** The card a sub-card sits under, by title; `null` when the read lacks it. */
+type ParentName = string | null;
+
+/** The words a sub-card's place is said and shown in. */
+function withinWords(within: ParentName): string {
+  return `in: ${within ?? "another card"}`;
+}
+
 function cardMarks(
   card: KanbanFreeCard,
   mark: MatchMark | undefined,
   kinds: readonly KanbanTag[],
+  within: ParentName | undefined,
 ): CardMarks {
   const kind =
     card.kind === undefined || card.kind === null
@@ -209,6 +223,7 @@ function cardMarks(
   return {
     pinned: card.pinned === true,
     mark,
+    within,
     open: card.questions.filter((q) => q.answers.length === 0).length,
     files: attachmentCount(card),
     kind,
@@ -221,7 +236,7 @@ const filesWords = (files: number): string =>
 
 /** What a card's name adds for its marks after "pinned", which leads. */
 function restWords(m: CardMarks): string {
-  return `${markWords(m.mark)}${m.open > 0 ? `, ${m.open} open question${m.open === 1 ? "" : "s"}` : ""}${m.files > 0 ? `, ${filesWords(m.files)}` : ""}${m.kind === null ? "" : `, kind ${m.kind}`}${m.colour === null ? "" : `, colour ${m.colour}`}`;
+  return `${m.within === undefined ? "" : `, ${withinWords(m.within)}`}${markWords(m.mark)}${m.open > 0 ? `, ${m.open} open question${m.open === 1 ? "" : "s"}` : ""}${m.files > 0 ? `, ${filesWords(m.files)}` : ""}${m.kind === null ? "" : `, kind ${m.kind}`}${m.colour === null ? "" : `, colour ${m.colour}`}`;
 }
 
 /**
@@ -238,6 +253,17 @@ function FaceMarks({
 }): ReactElement {
   return (
     <span aria-hidden className="flex min-w-0 flex-1 flex-wrap gap-1">
+      {m.within !== undefined && (
+        // Cut to the tile's width; the whole title is in the card's name.
+        <Badge
+          variant="outline"
+          data-within=""
+          title={withinWords(m.within)}
+          className="max-w-full shrink justify-start"
+        >
+          <span className="min-w-0 truncate">{withinWords(m.within)}</span>
+        </Badge>
+      )}
       {m.mark !== undefined && <FoundMark mark={m.mark} />}
       {m.open > 0 && (
         <Badge variant="secondary" data-open-questions="">
@@ -400,12 +426,15 @@ function BoardCard({
   mover,
   dragged = false,
   subCards = 0,
+  within,
   columns,
 }: {
   columns: readonly KanbanColumn[];
   card: KanbanFreeCard;
   unseen: boolean;
   mark?: MatchMark;
+  /** For a sub-card the search shows, the card it sits directly under. */
+  within?: ParentName;
   /** The board's declared card kinds, which name a card's kind. */
   kinds?: readonly KanbanTag[];
   onOpenCard?: OpenCard;
@@ -415,7 +444,7 @@ function BoardCard({
   /** How many sub-cards sit directly under it. */
   subCards?: number;
 }): ReactElement {
-  const marks = cardMarks(card, mark, kinds);
+  const marks = cardMarks(card, mark, kinds, within);
   const kind = kinds.find((k) => k.name === card.kind);
   const authorId = useId();
   const hintId = useId();
@@ -808,6 +837,7 @@ export function KanbanBoardView({
   board,
   shown,
   marks,
+  within,
   onlyColumn = null,
   runId,
   seen,
@@ -844,6 +874,11 @@ export function KanbanBoardView({
   shown?: KanbanBoard;
   /** Where the search found each card it added, by id ({@link viewBoard}). */
   marks?: ReadonlyMap<string, MatchMark>;
+  /**
+   * The sub-cards the search shows, by id, each with the title of the card
+   * it sits directly under ({@link viewBoard}). Absent, none is drawn.
+   */
+  within?: ReadonlyMap<string, string | null>;
   /** Show this one declared column; `null` shows them all. */
   onlyColumn?: string | null;
   /** The run whose steps show; `null` shows board cards only. */
@@ -857,12 +892,14 @@ export function KanbanBoardView({
   const drawnColumns = shownColumns.filter(
     (c) => onlyColumn === null || c.name === onlyColumn,
   );
-  // A sub-card is never drawn on a column, whatever `shown` holds: it shows
-  // only in its parent's opened card ({@link onBoardFace}). The filter runs
-  // before the window is cut, so the count and every page are of the cards
-  // the column shows.
+  // A sub-card is drawn on a column only as a search result named in
+  // `within`, whatever `shown` holds; otherwise it shows only in its parent's
+  // opened card ({@link onBoardFace}). The filter runs before the window is
+  // cut, so the count and every page are of the cards the column shows.
   const columns = drawnColumns.map((c) => {
-    const boardCards = c.boardCards.filter(onBoardFace);
+    const boardCards = c.boardCards.filter(
+      (card) => onBoardFace(card) || within?.has(card.id) === true,
+    );
     return { ...c, count: c.cards.length + boardCards.length, boardCards };
   });
   const subCards = useMemo(() => subCardCounts(board), [board]);
@@ -1122,6 +1159,7 @@ export function KanbanBoardView({
                       mover={mover}
                       dragged={dragging?.card.id === card.id}
                       subCards={subCards.get(card.id) ?? 0}
+                      within={within?.get(card.id)}
                     />
                   </Fragment>
                 ))}

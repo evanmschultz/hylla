@@ -15,6 +15,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NO_FILTER, viewBoard } from "./boardView";
 import { KanbanBoardView } from "./KanbanBoardView";
 
 /** Cards per column, uneven, one column of 800: 3,500 in all. */
@@ -308,6 +309,48 @@ describe("KanbanBoardView draws a window of each column", () => {
     // Drawn whole: nothing more is asked for.
     expect(column("intake").querySelector("[data-window-more]")).toBeNull();
     expect(idsOf("triage")).toEqual(["top"]);
+  });
+
+  it("pages a search's results after they are found, sub-cards among them", () => {
+    // 45 cards under no other and 60 sub-cards, all in Intake. The words
+    // match every third card of each kind: 15 and 20.
+    const cards: KanbanFreeCard[] = [{ ...card(0, "triage"), id: "top" }];
+    for (let i = 1; i <= 45; i++) cards.push(card(i, "intake"));
+    for (let i = 46; i <= 105; i++)
+      cards.push({ ...card(i, "intake"), parent: "top" });
+    for (const c of cards)
+      if (Number(c.id.slice(1)) % 3 === 0) c.title = `Heron ${c.id}`;
+    const b: KanbanBoard = {
+      columns: ["intake", "triage"].map((name, position) => ({
+        name,
+        position,
+        order: cards.filter((c) => c.column === name).map((c) => c.id),
+      })),
+      runs: [],
+      cards: [],
+      free_cards: cards,
+    };
+    const view = viewBoard(b, null, "newest", { ...NO_FILTER, text: "heron" });
+    const found = view.board.free_cards.map((c) => c.id);
+    expect(found).toHaveLength(35);
+    expect(view.shown).toBe(35);
+    expect(view.total).toBe(106);
+    render(
+      <KanbanBoardView
+        board={b}
+        shown={view.board}
+        within={view.within}
+        marks={view.marks}
+        runId={null}
+      />,
+    );
+    expect(screen.getByTestId("kanban-count-intake").textContent).toBe("35");
+    // The first page is of the results, newest first: sub-cards lead.
+    expect(idsOf("intake")).toEqual(found.slice(0, PAGE));
+    nearEnd(column("intake"));
+    expect(idsOf("intake")).toEqual(found);
+    expect(column("intake").querySelector("[data-window-more]")).toBeNull();
+    expect(idsOf("triage")).toEqual([]);
   });
 
   it("draws nothing while neither part is in view, and asks once for each drawn end", () => {

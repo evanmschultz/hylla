@@ -135,10 +135,11 @@ export function layoutBoard(
 }
 
 /**
- * Whether a card stands on the board's columns. A sub-card never does, at any
- * width and under any filter or search: it shows only in its parent's opened
- * card, and each level only in the opened card above it (developer, card
- * "Board UI Fixes", 2026-11-12). The stored `sub_cards_separate` stays
+ * Whether a card stands on the board's columns. A sub-card does not, at any
+ * width and under any filter: it shows in its parent's opened card, and each
+ * level only in the opened card above it (developer, card "Board UI Fixes",
+ * 2026-11-12). Only a search shows one on a column, as a result
+ * ({@link viewBoard}'s `within`). The stored `sub_cards_separate` stays
  * readable and is not read here.
  */
 export function onBoardFace(card: KanbanFreeCard): boolean {

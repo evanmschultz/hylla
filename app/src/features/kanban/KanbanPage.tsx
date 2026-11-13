@@ -1351,6 +1351,7 @@ export default function KanbanPage({
                 board={board}
                 shown={view?.board}
                 marks={view?.marks}
+                within={view?.within}
                 onlyColumn={filter.column}
                 runId={shownRunId}
                 reveal={reveal}

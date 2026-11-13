@@ -629,5 +629,65 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
       expect(at.select, JSON.stringify(at)).toBe(false);
       expect(at.title, JSON.stringify(at)).toBeGreaterThanOrEqual(at.tile - 16);
     }, 60_000);
+
+    it("shows the grandchild on the board while the search finds it, saying the card it sits under, and none once the words go", async () => {
+      await wd.setSize(1280, 900);
+      await wd.until("the parent on the board", () =>
+        wd.find(tileOf(ids.parent)),
+      );
+      if (!(await wd.find('[data-testid="kanban-search"]')))
+        await wd.click(
+          await wd.until("the search's magnifier", () =>
+            wd.find('[data-testid="kanban-search-open"]'),
+          ),
+        );
+      const box = await wd.until("the search box", () =>
+        wd.find('[data-testid="kanban-search"]'),
+      );
+      await wd.type(box, `Nested grandchild ${stamp} `);
+      const grand = `[data-column-strip] ${tileOf(ids.grandchild)}`;
+      await wd.until("the grandchild as a result", () => wd.find(grand));
+      const seen = await wd.run<{
+        within: string | null;
+        label: string | null;
+        column: string | null;
+        child: boolean;
+        count: string | null;
+        tile: number;
+        title: number;
+      }>(
+        `const tile = document.querySelector(arguments[0]);
+         const open = tile.querySelector('[data-board-card-id]');
+         return { within: tile.querySelector('[data-within]')?.textContent ?? null,
+           label: open.getAttribute('aria-label'),
+           column: tile.closest('[data-column]')?.getAttribute('data-column') ?? null,
+           child: document.querySelector(arguments[1]) !== null,
+           count: document.querySelector('[data-testid="kanban-shown"]')?.textContent ?? null,
+           tile: tile.getBoundingClientRect().width,
+           title: open.getBoundingClientRect().width };`,
+        grand,
+        `[data-column-strip] [data-board-card-id="${ids.child}"]`,
+      );
+      const said = JSON.stringify(seen);
+      expect(seen.within, said).toBe(`in: Nested child ${stamp}`);
+      expect(seen.label, said).toContain(`, in: Nested child ${stamp}`);
+      expect(seen.column, said).toBe("blocked");
+      expect(seen.child, said).toBe(false);
+      expect(seen.count, said).toMatch(/^1 of \d+ cards$/);
+      expect(seen.title, said).toBeGreaterThanOrEqual(seen.tile - 16);
+      if (SHOTS) {
+        mkdirSync(SHOTS, { recursive: true });
+        writeFileSync(
+          path.join(SHOTS, "nested-search-result.png"),
+          await wd.screenshot(),
+        );
+      }
+      await wd.clear(box);
+      await wd.until("no sub-card once the words go", async () =>
+        (await wd.find(grand)) === null ? true : null,
+      );
+      expect(await wd.find(tileOf(ids.parent))).not.toBeNull();
+      expect(await wd.find("[data-column-strip] [data-within]")).toBeNull();
+    }, 60_000);
   },
 );

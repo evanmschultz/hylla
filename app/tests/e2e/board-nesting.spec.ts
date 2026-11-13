@@ -17,7 +17,8 @@ import { workWrite } from "./work-writes";
 
 /**
  * Sub-cards against the LIVE devserver (developer, card "Board UI Fixes",
- * 2026-11-12): never on the board's columns at any width; a card's details
+ * 2026-11-12): never on the board's columns at any width, except as a search's
+ * result, at any depth, saying the card it sits under; a card's details
  * say how many sub-cards sit directly under it; the opened card lists its
  * direct sub-cards only, and a sub-card's own sub-cards show only inside that
  * sub-card, opened; and a card is put under another and taken out again from
@@ -473,6 +474,90 @@ test.describe("sub-cards (live devserver)", () => {
     await page.getByTestId("kanban-card-back").click();
     await expect(tile).toBeVisible();
     await noSubCardsOnBoard(page, [...kids, grandchild]);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("the search shows a sub-card at any depth, by its title or a comment, with the card it sits under, and none once the words go", async ({
+    page,
+  }, info) => {
+    const errors = collectBrowserErrors(page);
+    const { parent, kids, kidKeys, kidTitles, grandchild, grandTitle } =
+      family(info);
+    // A word no title holds, in a comment on a direct sub-card.
+    const word = `kingfisher${Date.now().toString(36)}`;
+    workWrite("hylla_card_comment", {
+      card_key: kidKeys[2],
+      author: "orchestrator",
+      body: `Seen a ${word} by the river.`,
+    });
+    await page.goto(KANBAN_URL);
+    await expect(tileOf(page, parent.id)).toBeVisible({ timeout: 30_000 });
+    await page.getByTestId("kanban-search-open").click();
+    const search = page.getByRole("searchbox", { name: "Search cards" });
+    const shown = page.getByTestId("kanban-shown");
+
+    // Two deep, by its own title: in its column, saying the card above it.
+    await search.fill(`${grandTitle} `);
+    await expect(shown).toHaveAttribute("aria-busy", "false");
+    const grand = tileOf(page, grandchild);
+    await expect(onBoard(page, grandchild)).toBeVisible();
+    await expect(
+      page.locator(
+        `[data-column="ready"] [data-board-card-id="${grandchild}"]`,
+      ),
+    ).toHaveCount(1);
+    await expect(grand.locator("[data-within]")).toHaveText(
+      `in: ${kidTitles[1]}`,
+    );
+    await expect(onBoard(page, grandchild)).toHaveAccessibleName(
+      new RegExp(
+        `, in: ${kidTitles[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`,
+      ),
+    );
+    // The title keeps the tile's whole width; the place sits with the marks.
+    const widths = await grand.evaluate((t) => ({
+      tile: t.getBoundingClientRect().width,
+      title: (
+        t.querySelector("[data-board-card-id]") as HTMLElement
+      ).getBoundingClientRect().width,
+    }));
+    expect(widths.title, JSON.stringify(widths)).toBeGreaterThan(
+      widths.tile - 16,
+    );
+    await noSideScroll(page);
+    await shot(page, info, "e2e-search-sub-card");
+
+    // Found only in a comment, by the board search: both marks.
+    await search.fill(word);
+    await expect(shown).toHaveAttribute("aria-busy", "false");
+    const kid = tileOf(page, kids[2]);
+    await expect(kid.locator('[data-match-mark="comment"]')).toHaveText(
+      "In a comment",
+    );
+    await expect(kid.locator("[data-within]")).toHaveText(
+      `in: ${parent.title}`,
+    );
+    await expect(shown).toHaveText(/^1 of \d+ cards$/);
+    const scan = await new AxeBuilder({ page })
+      .include("[data-column-strip]")
+      .analyze();
+    expect(scan.violations).toEqual([]);
+
+    // Tapped, it opens.
+    await onBoard(page, kids[2]).click();
+    const detail = page.getByTestId("kanban-card-detail");
+    await expect(detail.locator('[data-slot="card-title"]')).toContainText(
+      kidTitles[2],
+    );
+    await page.getByTestId("kanban-card-back").click();
+
+    // No words: no sub-card on the board.
+    await search.fill("");
+    await expect(tileOf(page, parent.id)).toBeVisible();
+    await noSubCardsOnBoard(page, [...kids, grandchild]);
+    await expect(page.locator("[data-column-strip] [data-within]")).toHaveCount(
+      0,
+    );
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 
