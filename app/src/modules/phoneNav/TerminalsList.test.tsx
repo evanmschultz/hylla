@@ -10,6 +10,7 @@ import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import {
   forgetDesktopListing,
+  heldDesktopListing,
   listDesktopSessions,
 } from "@/modules/sidebar/lib/desktopSession";
 import { forgetDesktopName } from "@/modules/terminal/lib/desktopName";
@@ -525,6 +526,51 @@ describe("the phone's terminal list", () => {
       render(list);
       expect(screen.queryByTestId("terminal-rows")).toBeNull();
       expect(screen.getByText("Loading...")).toBeTruthy();
+    } finally {
+      invoke.mockImplementation(real);
+    }
+  });
+
+  // A read still crossing the link when the pairing ends answers for the
+  // computer that is gone: its terminals are never held for the next list.
+  it("never holds a list that lands after the pairing ended, and holds the next pairing's", async () => {
+    const real = invoke.getMockImplementation();
+    if (!real) throw new Error("the computer's answers are not set");
+    let answer: (v: Session[]) => void = () => {};
+    const late = new Promise<Session[]>((resolve) => (answer = resolve));
+    const never = new Promise<Session[]>(() => {});
+    try {
+      invoke.mockImplementation((cmd, args) =>
+        cmd === "remote_sessions" ? late : real(cmd, args),
+      );
+      const read = listDesktopSessions();
+      endPairing();
+      answer([session(61, 610), session(62, 620)]);
+      await read;
+      expect(heldDesktopListing()).toBeNull();
+
+      invoke.mockImplementation((cmd, args) =>
+        cmd === "remote_sessions" ? never : real(cmd, args),
+      );
+      render(
+        <TerminalsList
+          terminals={[]}
+          activeId={0}
+          onPick={vi.fn()}
+          onNew={vi.fn()}
+          desktop={DESKTOP}
+          shells={SHELLS}
+        />,
+      );
+      expect(screen.queryByTestId("terminal-rows")).toBeNull();
+      expect(screen.getByText("Loading...")).toBeTruthy();
+      cleanup();
+
+      // Control: the new pairing's first read is held as before.
+      invoke.mockImplementation(real);
+      computer.sessions = [session(63, 630)];
+      await listDesktopSessions();
+      expect(heldDesktopListing()).toEqual([session(63, 630)]);
     } finally {
       invoke.mockImplementation(real);
     }
