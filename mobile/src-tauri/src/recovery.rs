@@ -144,8 +144,14 @@ pub async fn hylla_recovery_delete(
 }
 
 /// Removes every record that cannot be read, and every unfinished write, so
-/// signing the phone out leaves none of their words on it. The page deletes
-/// the readable records itself, each by the generation it was given.
+/// signing the phone out leaves none of their words on it. For a sign-out
+/// only: a record this build cannot read may still hold words a later build
+/// could, and anywhere else it is left where it is.
+///
+/// The page calls it last: it stops its writes, loads, deletes each readable
+/// record by the generation it was given, loads and deletes again while a
+/// delete answers that a newer one was written, and then calls this, which
+/// also takes a record that stopped being readable meanwhile.
 #[tauri::command]
 pub async fn hylla_recovery_remove_unreadable(
     state: State<'_, RecoveryState>,

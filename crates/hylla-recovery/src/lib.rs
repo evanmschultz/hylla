@@ -338,10 +338,12 @@ impl Store {
         for entry in entries {
             let entry = entry.map_err(failed("list", &self.dir))?;
             let file = entry.file_name().to_string_lossy().into_owned();
-            if file == EPOCH_FILE {
+            let temp = file.strip_suffix(TEMP_SUFFIX);
+            // The store's own counter, whole or half written, holds a number
+            // and no words: it is neither removed nor listed.
+            if temp.unwrap_or(file.as_str()) == EPOCH_FILE {
                 continue;
             }
-            let temp = file.strip_suffix(TEMP_SUFFIX);
             if !is_record_name(temp.unwrap_or(file.as_str())) {
                 left.push(unreadable(
                     &file,
