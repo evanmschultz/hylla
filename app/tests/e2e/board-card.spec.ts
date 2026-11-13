@@ -1,5 +1,6 @@
 import { BACKEND_URL, backendRoute } from "./backend";
 import { ORCH, ownCard } from "./board-own-card";
+import { boardTile } from "./board-tile";
 import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { expect, type Page, type TestInfo, test } from "./protocol-capture";
@@ -93,9 +94,7 @@ test.describe("board card (live devserver)", () => {
     expect(first.answers, "a fresh question holds no answer").toEqual([]);
 
     await page.goto(KANBAN_URL);
-    const button = page.locator(
-      `[data-column="${card.column}"] [data-board-card-id="${card.id}"]`,
-    );
+    const button = await boardTile(page, card.id, { column: card.column });
     await expect(button).toBeVisible({ timeout: 30_000 });
     // Never opened in this browser, so it is new.
     await expect(button).toHaveAccessibleName(
@@ -230,7 +229,7 @@ test.describe("board card (live devserver)", () => {
   }, testInfo) => {
     const card = await readCard(page, await mint(page, testInfo));
     await page.goto(KANBAN_URL);
-    const button = page.locator(`[data-board-card-id="${card.id}"]`);
+    const button = await boardTile(page, card.id, { column: card.column });
     await expect(button).toBeVisible({ timeout: 30_000 });
     await button.click();
 

@@ -1,4 +1,5 @@
 import { transitionsDone } from "./a11y-ipc";
+import { boardTile } from "./board-tile";
 import { entryHeadClashes } from "./entry-head";
 import { foldBarFaults } from "./fold-bars";
 import { pressOn } from "./press-on";
@@ -33,7 +34,7 @@ async function openCard(page: Page, info: TestInfo) {
     body: WORDS,
   }) as { node_id: string };
   await page.goto("/kanban.html");
-  const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+  const opener = await boardTile(page, card.node_id);
   await expect(opener).toBeVisible({ timeout: 30_000 });
   await opener.click();
   return page.getByTestId("kanban-card-detail");
@@ -214,7 +215,7 @@ test.describe("a fold bar on the desktop (live devserver)", () => {
       );
     }
     await page.goto("/kanban.html");
-    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    const opener = await boardTile(page, card.node_id);
     await expect(opener).toBeVisible({ timeout: 30_000 });
     await opener.click();
     const detail = page.getByTestId("kanban-card-detail");

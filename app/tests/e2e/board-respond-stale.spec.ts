@@ -1,4 +1,5 @@
 import { BACKEND_URL, backendRoute } from "./backend";
+import { boardTile } from "./board-tile";
 import { openPinnedBox } from "./card-box";
 import { expect, test } from "./protocol-capture";
 import { workWrite } from "./work-writes";
@@ -30,7 +31,7 @@ for (const width of [1280, 800]) {
       body: "Built it.",
     });
     await page.goto("/kanban.html");
-    await page.locator(`[data-board-card-id="${card.node_id}"]`).click();
+    await (await boardTile(page, card.node_id)).click();
     const detail = page.getByTestId("kanban-card-detail");
     const one = detail.getByRole("button", {
       name: "Respond to builder",
