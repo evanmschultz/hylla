@@ -87,15 +87,16 @@ async function place(page: Page, cardId: string) {
 }
 
 /**
- * A click listener on the window, put there before the app's own scripts run.
- * The board opens a pressed card from a click listener on the window too, and
- * listeners on one target run in the order they were added: one added after
- * the board mounted would read the board already hidden behind the card.
+ * A pointerup listener on the window in the capture phase, put there before
+ * the app's own scripts run. The board opens a pressed card as it is let go,
+ * from a pointerup listener on the window past the capture phase, so this
+ * one reads the board as the press left it. By the click the card is open
+ * and the board hidden behind it.
  */
 async function listenAheadOfTheApp(page: Page): Promise<void> {
   await page.addInitScript(() => {
     window.addEventListener(
-      "click",
+      "pointerup",
       (e) => {
         (window as unknown as { __press?: (e: Event) => void }).__press?.(e);
       },

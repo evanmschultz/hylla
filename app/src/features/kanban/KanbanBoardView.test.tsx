@@ -753,7 +753,8 @@ describe("moving a card", () => {
     fireEvent.pointerDown(card, { ...at, clientX: 50, clientY: 150 });
     fireEvent.pointerMove(window, { ...at, clientX: 52, clientY: 151 });
     fireEvent.pointerUp(window, { ...at, clientX: 52, clientY: 151 });
-    fireEvent.click(card);
+    fireEvent.click(card, { detail: 1 });
+    expect(onOpenCard).toHaveBeenCalledTimes(1);
     expect(onOpenCard).toHaveBeenCalledWith("c", card);
     expect(onMoveCard).not.toHaveBeenCalled();
   });
@@ -764,7 +765,7 @@ describe("moving a card", () => {
     /** A pointer's click: a browser counts it, where a key's click is 0. */
     const pointerClick = { detail: 1 };
 
-    function setUp(onOpenCard = vi.fn()) {
+    function setUp(onOpenCard = vi.fn(), pressed = "c") {
       const b = twoColumns();
       const view = render(
         <KanbanBoardView
@@ -775,11 +776,182 @@ describe("moving a card", () => {
         />,
       );
       layOut();
-      const card = screen.getByRole("button", { name: /^Open Title c/ });
+      const card = screen.getByRole("button", {
+        name: new RegExp(`^Open Title ${pressed}`),
+      });
       const list = card.closest("[data-board-card-tile]")?.parentElement;
       if (list == null) throw new Error("no column list");
       return { b, view, card, list, onOpenCard };
     }
+
+    /** The board read again with card c changed and topped, drawn first. */
+    function cToTop(b: KanbanBoard): KanbanBoard {
+      return {
+        ...b,
+        free_cards: b.free_cards.map((c) =>
+          c.id === "c"
+            ? { ...c, topped_seq: 4, updated_seq: 4, position: 0 }
+            : { ...c, position: (c.position ?? 0) + 1 },
+        ),
+      };
+    }
+
+    /**
+     * A card view drawn where the board was, as the phone draws it, with a
+     * Back button and a reply box: what a stray click must not reach.
+     */
+    function drawOpenCard() {
+      const back = vi.fn();
+      const reply = vi.fn();
+      const view = document.createElement("div");
+      const backButton = document.createElement("button");
+      backButton.textContent = "Back";
+      backButton.addEventListener("click", back);
+      const box = document.createElement("textarea");
+      box.setAttribute("aria-label", "Reply");
+      box.addEventListener("mousedown", reply);
+      box.addEventListener("click", reply);
+      view.append(backButton, box);
+      document.body.append(view);
+      return { backButton, box, back, reply, remove: () => view.remove() };
+    }
+
+    // Gate run, WebKit: a board read during the press topped a card above
+    // the pressed one; React moved the pressed tile's node to redraw the
+    // order, and WebKit sent no click for that press, so nothing opened.
+    it("a tile the board moves during the press opens on release, though no click comes", () => {
+      const { b, view, card, list, onOpenCard } = setUp(vi.fn(), "a");
+      const tile = card.closest("[data-board-card-tile]");
+      const watch = new MutationObserver(() => {});
+      watch.observe(list, { childList: true });
+      fireEvent.pointerDown(card, { ...mouse, ...at });
+      view.rerender(
+        <KanbanBoardView
+          board={cToTop(b)}
+          runId={null}
+          onMoveCard={vi.fn()}
+          onOpenCard={onOpenCard}
+        />,
+      );
+      // The same node, taken out and put back above its old place.
+      const removed = watch.takeRecords().flatMap((r) => [...r.removedNodes]);
+      watch.disconnect();
+      expect(removed).toContain(tile);
+      expect(screen.getByRole("button", { name: /^Open Title a/ })).toBe(card);
+      const tiles = [...list.querySelectorAll("[data-board-card-id]")];
+      expect(tiles.map((t) => t.getAttribute("data-board-card-id"))).toEqual([
+        "c",
+        "a",
+        "b",
+      ]);
+      fireEvent.pointerUp(list, { ...mouse, ...at });
+      expect(onOpenCard).toHaveBeenCalledTimes(1);
+      expect(onOpenCard).toHaveBeenCalledWith("a", card);
+      // A late click opens nothing more and reaches nothing else.
+      const reached = vi.fn();
+      document.addEventListener("click", reached);
+      try {
+        fireEvent.click(list, pointerClick);
+        expect(onOpenCard).toHaveBeenCalledTimes(1);
+        expect(reached).not.toHaveBeenCalled();
+      } finally {
+        document.removeEventListener("click", reached);
+      }
+    });
+
+    it("the click a release opens with reaches nothing drawn where the tile was", () => {
+      const opened = drawOpenCard();
+      const onOpenCard = vi.fn();
+      const reached = vi.fn();
+      try {
+        const { card } = setUp(onOpenCard);
+        fireEvent.pointerDown(card, { ...mouse, ...at });
+        fireEvent.pointerUp(card, { ...mouse, ...at });
+        expect(onOpenCard).toHaveBeenCalledTimes(1);
+        document.addEventListener("click", reached);
+        // The card view now sits under the pointer and takes the click.
+        expect(fireEvent.click(opened.backButton, pointerClick)).toBe(false);
+        expect(opened.back).not.toHaveBeenCalled();
+        expect(reached).not.toHaveBeenCalled();
+        expect(onOpenCard).toHaveBeenCalledTimes(1);
+        // One click only: the next is the person's own.
+        fireEvent.click(opened.backButton, pointerClick);
+        expect(opened.back).toHaveBeenCalledTimes(1);
+      } finally {
+        document.removeEventListener("click", reached);
+        opened.remove();
+      }
+    });
+
+    it("a finger's tap opens on release, and its late click reaches neither Back nor the reply box", () => {
+      vi.useFakeTimers();
+      const opened = drawOpenCard();
+      try {
+        const { card, onOpenCard } = setUp();
+        const touch = { pointerId: 2, pointerType: "touch", button: 0 };
+        fireEvent.pointerDown(card, { ...touch, ...at });
+        fireEvent.pointerUp(card, { ...touch, ...at });
+        expect(onOpenCard).toHaveBeenCalledTimes(1);
+        expect(onOpenCard).toHaveBeenCalledWith("c", card);
+        // WebKit sends a tap's mouse events and click a while after the lift.
+        act(() => vi.advanceTimersByTime(300));
+        expect(fireEvent.mouseDown(opened.box, pointerClick)).toBe(false);
+        fireEvent.mouseUp(opened.box, pointerClick);
+        fireEvent.click(opened.box, pointerClick);
+        expect(opened.reply).not.toHaveBeenCalled();
+        expect(onOpenCard).toHaveBeenCalledTimes(1);
+        // The same on Back, for a tap whose click lands there.
+        fireEvent.pointerDown(card, { ...touch, ...at });
+        fireEvent.pointerUp(card, { ...touch, ...at });
+        act(() => vi.advanceTimersByTime(300));
+        fireEvent.click(opened.backButton, pointerClick);
+        expect(opened.back).not.toHaveBeenCalled();
+        expect(onOpenCard).toHaveBeenCalledTimes(2);
+      } finally {
+        opened.remove();
+        vi.useRealTimers();
+      }
+    });
+
+    it("a finger that scrolls, is cancelled, or long-presses into a drag opens nothing", () => {
+      vi.useFakeTimers();
+      try {
+        const { card, list, onOpenCard } = setUp();
+        const touch = { pointerId: 2, pointerType: "touch", button: 0 };
+        // Scrolled past the slop, then lifted.
+        fireEvent.pointerDown(card, { ...touch, ...at });
+        fireEvent.pointerMove(window, { ...touch, clientX: 50, clientY: 120 });
+        fireEvent.pointerUp(list, { ...touch, clientX: 50, clientY: 120 });
+        // Cancelled by the browser's own scroll, before any move it reports.
+        fireEvent.pointerDown(card, { ...touch, ...at });
+        fireEvent.pointerCancel(window, { ...touch, ...at });
+        fireEvent.click(list, pointerClick);
+        // Held into a drag, then let go where it began.
+        fireEvent.pointerDown(card, { ...touch, ...at });
+        act(() => vi.advanceTimersByTime(600));
+        expect(document.querySelector("[data-drag-ghost]")).not.toBeNull();
+        fireEvent.pointerUp(window, { ...touch, ...at });
+        act(() => vi.advanceTimersByTime(200));
+        fireEvent.click(card, pointerClick);
+        expect(onOpenCard).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a new press ends the last release's swallow: its own click opens as usual", () => {
+      const { card, onOpenCard } = setUp();
+      const other = screen.getByRole("button", { name: /^Open Title a/ });
+      fireEvent.pointerDown(card, { ...mouse, ...at });
+      fireEvent.pointerUp(card, { ...mouse, ...at });
+      expect(onOpenCard).toHaveBeenCalledTimes(1);
+      // No click came for that press; the next press is a new one.
+      fireEvent.pointerDown(other, { ...mouse, ...at });
+      fireEvent.pointerUp(other, { ...mouse, ...at });
+      fireEvent.click(other, pointerClick);
+      expect(onOpenCard).toHaveBeenCalledTimes(2);
+      expect(onOpenCard).toHaveBeenLastCalledWith("a", other);
+    });
 
     // Gate run: two cards from other writers came in above the pressed tile
     // during the press, the pointer came up over another tile, and the
@@ -810,9 +982,8 @@ describe("moving a card", () => {
         "c",
       ]);
       fireEvent.pointerUp(list, { ...mouse, ...at });
-      // Opened by the click, never by the release: a view drawn on the
-      // release would take the click meant for the tile.
-      expect(onOpenCard).not.toHaveBeenCalled();
+      // Opened by the release; its click, on the column, opens nothing more.
+      expect(onOpenCard).toHaveBeenCalledTimes(1);
       fireEvent.click(list, pointerClick);
       expect(onOpenCard).toHaveBeenCalledTimes(1);
       expect(onOpenCard).toHaveBeenCalledWith("c", card);
@@ -853,11 +1024,13 @@ describe("moving a card", () => {
       // A key's click on a button, and VoiceOver's, come with no press.
       fireEvent.click(card, { detail: 0 });
       expect(onOpenCard).toHaveBeenCalledTimes(1);
-      // A key's click right after a press whose click never came still opens.
+      // A key's click right after a press, whose click never came, still
+      // opens: only a pointer's click is the press's own.
       fireEvent.pointerDown(card, { ...mouse, ...at });
       fireEvent.pointerUp(card, { ...mouse, ...at });
-      fireEvent.click(card, { detail: 0 });
       expect(onOpenCard).toHaveBeenCalledTimes(2);
+      fireEvent.click(card, { detail: 0 });
+      expect(onOpenCard).toHaveBeenCalledTimes(3);
       expect(onOpenCard).toHaveBeenLastCalledWith("c", card);
     });
 
@@ -874,11 +1047,11 @@ describe("moving a card", () => {
       expect(onOpenCard).not.toHaveBeenCalled();
     });
 
-    // The press's click opens the card from a listener on the window, so a
-    // window listener added after the board mounted sees the card already
-    // open; one added before sees the board as the press left it. The
-    // in-place spec reads the board at the press, so it listens from before.
-    it("a window click listener added before the board sees the press first", () => {
+    // The release opens the card from a pointerup listener on the window,
+    // past the capture phase, so any window pointerup listener in the
+    // capture phase sees the board as the press left it, whenever it was
+    // added. The in-place spec reads the board at the press that way.
+    it("a window pointerup listener in the capture phase sees the press before the card opens", () => {
       const opened = vi.fn();
       const seen: { early?: number; late?: number } = {};
       const early = () => {
@@ -887,18 +1060,18 @@ describe("moving a card", () => {
       const late = () => {
         seen.late = opened.mock.calls.length;
       };
-      window.addEventListener("click", early, true);
+      window.addEventListener("pointerup", early, true);
       try {
         const { card } = setUp(opened);
-        window.addEventListener("click", late, true);
+        window.addEventListener("pointerup", late, true);
         fireEvent.pointerDown(card, { ...mouse, ...at });
         fireEvent.pointerUp(card, { ...mouse, ...at });
         fireEvent.click(card, pointerClick);
         expect(opened).toHaveBeenCalledTimes(1);
-        expect(seen).toEqual({ early: 0, late: 1 });
+        expect(seen).toEqual({ early: 0, late: 0 });
       } finally {
-        window.removeEventListener("click", early, true);
-        window.removeEventListener("click", late, true);
+        window.removeEventListener("pointerup", early, true);
+        window.removeEventListener("pointerup", late, true);
       }
     });
 
@@ -995,7 +1168,8 @@ describe("moving a card", () => {
       act(() => vi.advanceTimersByTime(50));
       fireEvent.pointerDown(card, { ...at, clientX: 50, clientY: 150 });
       fireEvent.pointerUp(window, { ...at, clientX: 50, clientY: 150 });
-      fireEvent.click(card);
+      fireEvent.click(card, { detail: 1 });
+      expect(onOpenCard).toHaveBeenCalledTimes(1);
       expect(onOpenCard).toHaveBeenCalledWith("c", card);
     } finally {
       vi.useRealTimers();

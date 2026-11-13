@@ -176,7 +176,7 @@ const MOVE_HINT = "Alt and the arrow keys move it.";
 
 /** What a board card hands the board for moving it, by pointer or by key. */
 interface CardMover {
-  /** Also opens the card a press with no drag began on, on its click. */
+  /** Also opens the card a press with no drag began on, as it is let go. */
   onPointerDown: (
     card: KanbanFreeCard,
     e: ReactPointerEvent<HTMLButtonElement>,
@@ -478,9 +478,10 @@ function BoardCard({
         data-dragging={dragged ? "" : undefined}
         aria-label={`Open ${card.title}${pinned ? ", pinned" : ""}${restWords(marks)}${unseen ? NEW_WORDS : ""}`}
         aria-describedby={mover ? `${authorId} ${hintId}` : authorId}
-        // A pointer's click on a movable tile is opened by its mover, for
-        // the card the press began on; a key's or a screen reader's click,
-        // which comes with no press, opens here.
+        // A pointer's press on a movable tile is opened by its mover when
+        // it is let go, for the card the press began on, and its click
+        // reaches nothing; a key's or a screen reader's click, which comes
+        // with no press, opens here.
         onClick={(e) => {
           if (mover?.takeClick()) return;
           onOpenCard?.(card.id, e.currentTarget);

@@ -49,13 +49,14 @@ const EDGE_TICK_MS = 30;
 const CLICK_AFTER_DRAG_MS = 700;
 
 /**
- * A press let go with no drag, until its click comes. The board may draw
- * other cards in during the press, so the click can land on another tile or
- * on the column; the card the press began on is the one it opens.
+ * A press let go with no drag, until its click comes or the time runs out.
+ * The board may redraw during the press, so that click can land on another
+ * tile, on the column, or on the card drawn open; it is the press's own and
+ * reaches nothing.
  */
 interface Tap {
-  card: KanbanFreeCard;
-  opener: HTMLButtonElement;
+  /** Opens the card the press began on, on the click; null once open. */
+  open: (() => void) | null;
   until: number;
 }
 
@@ -71,6 +72,8 @@ interface Press {
   card: KanbanFreeCard;
   /** The tile's button the press began on. */
   opener: HTMLButtonElement;
+  /** Ctrl or Cmd held as it began. */
+  modified: boolean;
   pointerId: number;
   touch: boolean;
   x0: number;
@@ -193,9 +196,9 @@ function pressCount(queue: readonly Burst[]): number {
  * @param onSay told what a key press did when no move says it, in words to say
  * @param cards the board's cards as read now: presses made after a move are
  *   worked out from the card as it is after that move
- * @param onTap told, on the click a press with no drag ends with, the card
- *   the press began on and its tile's button; absent, the tile's own click
- *   opens it
+ * @param onTap told, when a press with no drag is let go, the card the press
+ *   began on and its tile's button (with Ctrl or Cmd held, on its click);
+ *   absent, the tile's own click opens it
  */
 export function useCardMover(
   strip: RefObject<HTMLElement | null>,
@@ -374,14 +377,22 @@ export function useCardMover(
       if (p === null || e.pointerId !== p.pointerId) return;
       if (!p.active) {
         end(false);
-        // Opened on the click, not here: a card drawn open now would sit
-        // under the pointer and take that click.
-        if (tapRef.current !== undefined)
-          tap.current = {
-            card: p.card,
-            opener: p.opener,
-            until: performance.now() + CLICK_AFTER_DRAG_MS,
-          };
+        const onOpen = tapRef.current;
+        if (onOpen === undefined) return;
+        const open = () => onOpen(p.card, p.opener);
+        const until = performance.now() + CLICK_AFTER_DRAG_MS;
+        // With Ctrl or Cmd held it waits for its click, as a click opens
+        // it: Ctrl on a Mac makes a context menu and no click.
+        if (p.modified || e.ctrlKey || e.metaKey) {
+          tap.current = { open, until };
+          return;
+        }
+        // Opened now, not on the click: a board read that reorders the
+        // column moves the pressed tile's node, and WebKit then sends no
+        // click. The click, if one comes, would land on the card drawn
+        // open, so it is swallowed.
+        tap.current = { open: null, until };
+        open();
         return;
       }
       p.x = e.clientX;
@@ -399,6 +410,9 @@ export function useCardMover(
       }
       send(p.card, landing);
     };
+    // A cancelled press opens nothing, even with the pointer still: the
+    // browser cancels a finger's press when it starts to scroll, often
+    // before any move it reports, so a cancel cannot tell a tap from a scroll.
     const cancel = (e: PointerEvent): void => {
       const p = press.current;
       if (p === null || e.pointerId !== p.pointerId) return;
@@ -417,9 +431,9 @@ export function useCardMover(
     const anyDown = (): void => {
       tap.current = null;
     };
-    // A tap's click, wherever it lands, opens the card the press began on
-    // and nothing else. A click with no count is a key's or a screen
-    // reader's: the tile it reaches opens itself.
+    // A tap's click, wherever it lands, reaches nothing; for a press still
+    // waiting for it, it opens the card the press began on. A click with no
+    // count is a key's or a screen reader's: the tile it reaches opens itself.
     const click = (e: MouseEvent): void => {
       const t = tap.current;
       if (t === null || e.detail === 0) return;
@@ -427,7 +441,16 @@ export function useCardMover(
       if (performance.now() >= t.until) return;
       e.stopPropagation();
       e.preventDefault();
-      tapRef.current?.(t.card, t.opener);
+      t.open?.();
+    };
+    // On the phone WebKit sends a tap's mouse presses with its click, after
+    // the lift: once the card is open they would focus its reply box.
+    const tapMouse = (e: MouseEvent): void => {
+      const t = tap.current;
+      if (t === null || t.open !== null || e.detail === 0) return;
+      if (performance.now() >= t.until) return;
+      e.stopPropagation();
+      e.preventDefault();
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
@@ -436,6 +459,8 @@ export function useCardMover(
     window.addEventListener("touchmove", touchMove, { passive: false });
     window.addEventListener("pointerdown", anyDown, true);
     window.addEventListener("click", click, true);
+    window.addEventListener("mousedown", tapMouse, true);
+    window.addEventListener("mouseup", tapMouse, true);
     return () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
@@ -444,6 +469,8 @@ export function useCardMover(
       window.removeEventListener("touchmove", touchMove);
       window.removeEventListener("pointerdown", anyDown, true);
       window.removeEventListener("click", click, true);
+      window.removeEventListener("mousedown", tapMouse, true);
+      window.removeEventListener("mouseup", tapMouse, true);
       const p = press.current;
       if (p?.timer) clearTimeout(p.timer);
     };
@@ -475,6 +502,7 @@ export function useCardMover(
       const p: Press = {
         card,
         opener: e.currentTarget,
+        modified: e.ctrlKey || e.metaKey,
         pointerId: e.pointerId,
         touch,
         x0: e.clientX,
