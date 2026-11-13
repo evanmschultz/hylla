@@ -7,6 +7,7 @@ import type {
   Terminal,
 } from "@xterm/xterm";
 import { drawnCell, glyphSize } from "./cellSize";
+import { writeTerminalClipboard } from "./terminalClipboard";
 
 /**
  * The phone selects text the way iOS does everywhere else: a long-press, two
@@ -103,6 +104,37 @@ const layers = new WeakMap<Terminal, TextLayerAddon>();
  */
 export function selectedText(term: Terminal): string {
   return layers.get(term)?.selectedText() ?? term.getSelection();
+}
+
+/**
+ * A hardware keyboard's Cmd+C on the phone, as the keys sheet's Cmd C copies:
+ * with Shift, Ctrl or Option it is another key.
+ */
+function isPhoneCopyKey(e: KeyboardEvent): boolean {
+  return (
+    e.type === "keydown" &&
+    e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    !e.shiftKey &&
+    (e.code === "KeyC" || e.key === "c" || e.key === "C")
+  );
+}
+
+/**
+ * For a phone terminal's key handler: copies `term`'s selection on a hardware
+ * Cmd+C typed into it; true when it did, and the key is then spent. iPadOS
+ * fires no copy event while the terminal's textarea holds only a caret, so
+ * the text is written inside the key, as the keys sheet writes it. With
+ * nothing selected the key stays WebKit's.
+ */
+export function copyOnPhoneKey(term: Terminal, e: KeyboardEvent): boolean {
+  if (!isPhoneCopyKey(e)) return false;
+  const text = selectedText(term);
+  if (!text) return false;
+  void writeTerminalClipboard(text);
+  e.preventDefault();
+  return true;
 }
 
 function layerOf(node: Node | null): Element | null {
@@ -369,8 +401,10 @@ export class TextLayerAddon implements ITerminalAddon {
 
     const onSelection = () => this.followSelection();
     const onCopy = (e: ClipboardEvent) => this.copy(e);
+    const onKey = (e: KeyboardEvent) => this.copyKey(e);
     doc.addEventListener("selectionchange", onSelection);
     doc.addEventListener("copy", onCopy);
+    doc.addEventListener("keydown", onKey);
     this.subs = [
       // Every change to what the grid shows ends in a render: output, a
       // scroll, a resize, a font, the other screen.
@@ -379,6 +413,7 @@ export class TextLayerAddon implements ITerminalAddon {
         dispose: () => {
           doc.removeEventListener("selectionchange", onSelection);
           doc.removeEventListener("copy", onCopy);
+          doc.removeEventListener("keydown", onKey);
         },
       },
     ];
@@ -849,6 +884,21 @@ export class TextLayerAddon implements ITerminalAddon {
     const text = this.selectedText();
     if (text === null || !e.clipboardData) return;
     e.clipboardData.setData("text/plain", text);
+    e.preventDefault();
+  }
+
+  /**
+   * A hardware Cmd+C with this layer's text selected. iPadOS fires no copy
+   * event for it when nothing editable has focus, so the text is written
+   * here, inside the key. A key typed into this terminal is its key
+   * handler's (`copyOnPhoneKey`), and one another handler took is left alone.
+   */
+  private copyKey(e: KeyboardEvent): void {
+    if (e.defaultPrevented || !isPhoneCopyKey(e)) return;
+    if (this.term && e.target === this.term.textarea) return;
+    const text = this.selectedText();
+    if (!text) return;
+    void writeTerminalClipboard(text);
     e.preventDefault();
   }
 }
