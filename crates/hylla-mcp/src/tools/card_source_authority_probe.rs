@@ -41,6 +41,9 @@ use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
 use hylla_settings::SettingsDb;
 use hylla_storage_sqlite::SqliteStorage;
+use hylla_test_support::board_format::{
+    BOARD_FORMATS, BoardFormat, DEFAULT_BOARD_FORMAT, prepare_board_file,
+};
 use hylla_work::{Author, NewCard, WorkEdgeKind, WorkGraph, WorkNodeKind};
 
 use super::*;
@@ -88,12 +91,22 @@ impl Rig {
     /// Only a card's maker may edit it, and the person's name is refused to an
     /// MCP editor, so the rival-edit control needs a card an agent made.
     async fn with_maker(maker: &str) -> Self {
+        Self::with_maker_as(maker, DEFAULT_BOARD_FORMAT).await
+    }
+
+    /// [`Self::new`] on a board file of `format`.
+    async fn new_as(format: BoardFormat) -> Self {
+        Self::with_maker_as("developer", format).await
+    }
+
+    async fn with_maker_as(maker: &str, format: BoardFormat) -> Self {
         let dir = tempfile::tempdir().expect("fixture");
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
         let db_path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
         let settings_path =
             Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        prepare_board_file(db_path.as_std_path(), format).expect("board file");
         let real = Arc::new(
             hylla_work::open_sqlite_at(&db_path, &cascade)
                 .await
@@ -7155,6 +7168,267 @@ async fn write_route_every_refusal_holding_a_drift_says_the_fixed_sentence() {
         CardToolError::refused_or_work("hylla_card_move", named()).to_string(),
         format!("`hylla_card_move` refused: {}", named())
     );
+}
+
+/// Every filter `hylla_board_get` takes with no card named, read card by card
+/// and from the whole graph: the two replies, or the two refusals, as text.
+/// Returns the latest `updated_seq` the unfiltered read holds.
+async fn board_reads_agree(server: &HyllaServer, since: &[Option<i64>]) -> i64 {
+    let mut compared = 0;
+    for limit in [None, Some(0), Some(1), Some(2), Some(3), Some(100)] {
+        for include_archived in [false, true] {
+            for columns in [
+                None,
+                Some(Vec::new()),
+                Some(vec!["backlog".to_owned()]),
+                Some(vec!["secret".to_owned()]),
+            ] {
+                for include_threads in [None, Some(false)] {
+                    for changed_since in since {
+                        let params = || BoardGetParams {
+                            limit,
+                            include_archived,
+                            columns: columns.clone(),
+                            card_ids: None,
+                            changed_since: *changed_since,
+                            include_threads,
+                        };
+                        let text = |read: Result<BoardOutput, CardToolError>| {
+                            read.map(|out| serde_json::to_string(&out).expect("json"))
+                                .map_err(|error| error.to_string())
+                        };
+                        // The scoped read is forced: this board is small, so the
+                        // served read would take the whole-graph read for most pages.
+                        let scoped = text(server.run_board_get_scoped(params()).await);
+                        let whole = text(server.run_board_get_whole(params()).await);
+                        assert_eq!(
+                            text(server.run_board_get(params()).await),
+                            whole,
+                            "the served read: limit {limit:?}, archived {include_archived}, \
+                             columns {columns:?}, threads {include_threads:?}, changed since \
+                             {changed_since:?}"
+                        );
+                        assert_eq!(
+                            scoped, whole,
+                            "limit {limit:?}, archived {include_archived}, columns {columns:?}, \
+                             threads {include_threads:?}, changed since {changed_since:?}"
+                        );
+                        compared += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(compared, 6 * 2 * 4 * 2 * since.len());
+    let every = server
+        .run_board_get(BoardGetParams {
+            include_archived: true,
+            ..BoardGetParams::default()
+        })
+        .await
+        .expect("the whole board");
+    every
+        .cards
+        .iter()
+        .map(|card| card.updated_seq)
+        .max()
+        .expect("cards")
+}
+
+/// `hylla_board_get` with no card named reads only the rows of the cards it
+/// returns, and says byte for byte what the whole-graph read says: on a board with
+/// a private column, a card renamed there before it left, archived cards in a
+/// public and a private column, sub-cards under a public and a private parent, an
+/// answered and an open question, a linked file, a link to a private card and a
+/// pinned card, a card with a settings decision ahead of its row, and a run's step
+/// card in a public and in a private column, under every filter, before and after a
+/// write between two calls, on both board-file formats.
+/// Card speed-3-card-scoped-reads-2026-11-12.
+#[tokio::test]
+async fn board_get_reads_as_the_whole_graph_read_on_a_varied_board() {
+    for format in BOARD_FORMATS {
+        board_get_reads_as_the_whole_graph_read_on_a_varied_board_as(format).await;
+    }
+}
+
+async fn board_get_reads_as_the_whole_graph_read_on_a_varied_board_as(format: BoardFormat) {
+    let mut rig = Rig::new_as(format).await;
+    assert_eq!(rig.witness.format(), format, "the board's format");
+    let server = rig.server(None).await;
+    let person = Person::of(&rig);
+    rig.make_private("secret", true).await;
+    person.born_in("hidden", "secret", "hidden body").await;
+    person
+        .comment("hidden", "hidden-note", "hidden words", &["orch"])
+        .await;
+    person.born_in("was-secret", "secret", "first text").await;
+    person
+        .rename_with_text("was-secret", "Renamed while private", "private-era text")
+        .await;
+    person.move_to("was-secret", "backlog").await;
+    person.born_in("parent", "backlog", "parent body").await;
+    person.born_in("child", "backlog", "child body").await;
+    let parent = person.card("parent").await.id;
+    person.put_under("child", &parent).await;
+    let hidden = person.card("hidden").await.id;
+    person
+        .born_in("under-hidden", "backlog", "under a private card")
+        .await;
+    person.put_under("under-hidden", &hidden).await;
+    person.born_in("old", "backlog", "old body").await;
+    person
+        .comment("old", "old-note", "a note on an old card", &[])
+        .await;
+    person.archive("old").await;
+    person
+        .born_in("old-hidden", "secret", "old and private")
+        .await;
+    person.archive("old-hidden").await;
+    let asked = |key: &str, title: &str| hylla_work::NewQuestion {
+        key: key.to_owned(),
+        author: Author::new("orch").expect("author"),
+        title: title.to_owned(),
+        body: "a question".to_owned(),
+        refs: Vec::new(),
+        to: Vec::new(),
+        terminal: None,
+    };
+    let target = person.card(KEY).await;
+    let answered = person
+        .work
+        .ask(
+            &target.id,
+            asked("answered", "Ship it?"),
+            &person.limits,
+            &[],
+        )
+        .await
+        .expect("question");
+    person
+        .work
+        .answer(&answered, Person::me(), "yes")
+        .await
+        .expect("answer");
+    person
+        .work
+        .ask(&parent, asked("open", "Which one?"), &person.limits, &[])
+        .await
+        .expect("open question");
+    let _project = person.link_a_file(&rig, "parent").await;
+    person.link_a_card(&rig, KEY, &hidden).await;
+    person.pin("child").await;
+    // Decided in `settings.db` alone: the card's row and number do not move.
+    person.born_in("decided", "backlog", "decided body").await;
+    let request = asked_on(&rig, "decided").await;
+    hylla_work::settings_request::record(
+        &rig.witness,
+        &rig.witness_settings,
+        &request.id,
+        &Person::me(),
+        hylla_settings::SettingsDecision::Deny { comment: None },
+        None,
+    )
+    .await
+    .expect("recorded ahead of the board");
+    // A run's step cards hold their column in their body.
+    let orch = Author::new("orch").expect("author");
+    let run = person
+        .work
+        .create(
+            hylla_work::NewWorkNode {
+                kind: WorkNodeKind::Run,
+                key: "run1".into(),
+                author: orch.clone(),
+                body: "wf".into(),
+                to: Vec::new(),
+            },
+            &[],
+        )
+        .await
+        .expect("run");
+    for (key, column) in [
+        ("run1:open-step", "backlog"),
+        ("run1:hidden-step", "secret"),
+    ] {
+        person
+            .work
+            .create(
+                hylla_work::NewWorkNode {
+                    kind: WorkNodeKind::Card,
+                    key: key.into(),
+                    author: orch.clone(),
+                    body: column.into(),
+                    to: Vec::new(),
+                },
+                &[(WorkEdgeKind::StepOf, run.id.clone())],
+            )
+            .await
+            .expect("step card");
+    }
+
+    let latest = board_reads_agree(&server, &[None, Some(0)]).await;
+    // The fixture holds what the replies are compared on.
+    let every = server
+        .run_board_get_whole(BoardGetParams {
+            include_archived: true,
+            ..BoardGetParams::default()
+        })
+        .await
+        .expect("the whole board");
+    let keys: Vec<&str> = every.cards.iter().map(|c| c.card_id.as_str()).collect();
+    for key in [
+        KEY,
+        "was-secret",
+        "parent",
+        "child",
+        "under-hidden",
+        "old",
+        "decided",
+        "run1:open-step",
+    ] {
+        assert!(keys.contains(&key), "{key} in {keys:?}");
+    }
+    for key in ["hidden", "old-hidden", "run1:hidden-step"] {
+        assert!(!keys.contains(&key), "{key} is private: {keys:?}");
+    }
+    let card = |key: &str| {
+        every
+            .cards
+            .iter()
+            .find(|c| c.card_id == key)
+            .expect("on the board")
+    };
+    assert_eq!(card("child").parent_card_id.as_deref(), Some("parent"));
+    assert_eq!(card("under-hidden").parent_card_id, None);
+    assert!(card("old").archived);
+    assert!(card("child").pinned);
+    assert!(!card("parent").attachments.is_empty(), "the linked file");
+    assert_eq!(card(KEY).questions.len(), 1);
+    assert!(!card(KEY).questions[0].answers.is_empty(), "answered");
+    assert!(card("parent").questions[0].open, "open");
+    let decided = card("decided").column.as_deref();
+    assert!(
+        decided.is_some() && decided != Some("backlog"),
+        "the decision ahead shows the card where it goes: {decided:?}"
+    );
+
+    // A write between two calls: only what changed since is returned, and the
+    // card whose decision is ahead of its unchanged row.
+    person
+        .comment("child", "later-note", "a later note", &[])
+        .await;
+    let later = board_reads_agree(&server, &[None, Some(0), Some(latest)]).await;
+    assert!(later > latest, "the write moved the board on");
+    let changed = server
+        .run_board_get(BoardGetParams {
+            changed_since: Some(latest),
+            ..BoardGetParams::default()
+        })
+        .await
+        .expect("changed since");
+    let mut changed: Vec<&str> = changed.cards.iter().map(|c| c.card_id.as_str()).collect();
+    changed.sort_unstable();
+    assert_eq!(changed, vec!["child", "decided"]);
 }
 
 #[path = "card_board_change_tests.rs"]
