@@ -20,6 +20,7 @@ import {
   lostThread,
   threadSummary,
 } from "./KanbanCardDetail";
+import { defaultRecipients, lastRecipientsChange } from "./recipients";
 import { openOn, othersCommentsOn } from "./seen";
 
 // The card and Hylla's own client run for real; only the desktop answers,
@@ -271,5 +272,154 @@ describe("a card's history counts for nothing", () => {
     const held = boardCard([MOVED, PINNED]);
     const listed = { ...boardCard(), thread_held: false };
     expect(lostThread(held, listed)).toBe(false);
+  });
+});
+
+const EDITED: KanbanEntry = {
+  id: "h-edit",
+  kind: "board_change",
+  change: { action: "edited", title: true, body: true },
+  author: "planner",
+  body: "Renamed from “Ship it” to “Ship the board” and edited the text.",
+  sent_at: AT,
+};
+const REPARENTED: KanbanEntry = {
+  id: "h-parent",
+  kind: "board_change",
+  change: { action: "reparented", to: "hylla.work@main/card/parent" },
+  author: "orch",
+  body: "Put under “The release”.",
+  sent_at: AT,
+};
+const STYLED: KanbanEntry = {
+  id: "h-kind",
+  kind: "board_change",
+  change: { action: "styled", kind: "note" },
+  author: "orch",
+  body: "Made a note.",
+  sent_at: AT,
+};
+const RECIPIENTS: KanbanEntry = {
+  id: "h-to",
+  kind: "board_change",
+  change: { action: "recipients", added: ["valv"], removed: ["planner"] },
+  author: "orch",
+  body: "Now goes to valv, no longer to planner.",
+  sent_at: LATER,
+};
+
+describe("every kind of change is history, never thread", () => {
+  it.each([
+    ["an edit", EDITED],
+    ["a re-parent", REPARENTED],
+    ["a kind change", STYLED],
+    ["a recipients change", RECIPIENTS],
+  ])("%s is in the fold, not in the thread nor its count", (_, line) => {
+    const card = panel(boardCard([line]));
+    expect(
+      within(card).getByRole("heading", { name: "Comments (1)" }),
+    ).toBeTruthy();
+    const thread = within(card).getByTestId("kanban-thread");
+    expect(thread.textContent).not.toContain(line.body);
+    expect(thread.querySelector(`[data-entry-id="${line.id}"]`)).toBeNull();
+    fireEvent.click(
+      within(card).getByRole("button", { name: "Show history, 1 change" }),
+    );
+    const shown = within(card)
+      .getByTestId("kanban-history")
+      .querySelector(`[data-history-id="${line.id}"]`);
+    expect(shown?.textContent).toContain(line.body);
+  });
+});
+
+describe("a desktop older than this app, which sends its history as comments", () => {
+  async function fromOlderDesktop(): Promise<KanbanFreeCard> {
+    const older: KanbanFreeCard = {
+      ...boardCard(),
+      comments: [...boardCard().comments, MOVED, RECIPIENTS],
+    };
+    const d = replyDesktop(vi.fn(), undefined, {
+      hylla_kanban_card: () => ({ card: null, free_card: older }),
+    });
+    const read = await d.client.kanbanCard(CARD);
+    if (read.free_card === null) throw new Error("no card read");
+    return read.free_card;
+  }
+
+  it("has the card's thread show neither line, and its fold show both", async () => {
+    const read = await fromOlderDesktop();
+    expect(read.comments.map((c) => c.id)).toEqual(["c-builder"]);
+    expect(read.history?.map((c) => c.id)).toEqual(["h-move", "h-to"]);
+    const card = panel(read);
+    expect(
+      within(card).getByRole("heading", { name: "Comments (1)" }),
+    ).toBeTruthy();
+    const thread = within(card).getByTestId("kanban-thread");
+    expect(thread.textContent).not.toContain(MOVED.body);
+    expect(thread.textContent).not.toContain(RECIPIENTS.body);
+    expect(
+      within(card).getByRole("button", { name: "Show history, 2 changes" }),
+    ).toBeTruthy();
+  });
+
+  it("still reads who the recipients change took off the card", async () => {
+    const read = await fromOlderDesktop();
+    expect(lastRecipientsChange(read)).toBe("h-to");
+    const names = {
+      defaults: ["orch", "planner"],
+      participants: ["orch", "planner", "valv"],
+      aliases: {},
+    };
+    expect(defaultRecipients(names, "developer", read)).toEqual(["orch"]);
+  });
+});
+
+describe("a change made while the card is open", () => {
+  function open(card: KanbanFreeCard) {
+    const d = replyDesktop(vi.fn());
+    const props = {
+      person: "developer",
+      recipientsDefault: ["orch"],
+      client: d.client,
+      onAnswered: vi.fn(),
+      onClose: vi.fn(),
+      onDeleted: vi.fn(),
+      onArchived: vi.fn(),
+      onMoved: vi.fn(),
+    };
+    const view = render(<KanbanCardDetail card={card} {...props} />);
+    return {
+      again: (next: KanbanFreeCard) =>
+        view.rerender(<KanbanCardDetail card={next} {...props} />),
+    };
+  }
+  const said = () => screen.getByTestId("kanban-answer-status").textContent;
+  const marked = () => document.querySelectorAll("[data-entry-new]");
+
+  it.each([
+    ["a move", MOVED],
+    ["an edit", EDITED],
+  ])("says nothing and marks nothing new for %s", (_, line) => {
+    const card = boardCard([PINNED]);
+    const panelNow = open(card);
+    panelNow.again({ ...card, updated_seq: 6, history: [PINNED, line] });
+    expect(said()).not.toContain("New comment");
+    expect(marked()).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "New comment" })).toBeNull();
+  });
+
+  it("says a comment someone else wrote, as the control", () => {
+    const card = boardCard([PINNED]);
+    const panelNow = open(card);
+    panelNow.again({
+      ...card,
+      updated_seq: 6,
+      comments: [
+        ...card.comments,
+        { id: "c-valv", kind: "comment", author: "valv", body: "Shipped." },
+      ],
+    });
+    expect(said()).toBe("New comment from valv.");
+    expect(marked()).toHaveLength(1);
   });
 });

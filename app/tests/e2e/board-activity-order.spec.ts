@@ -25,33 +25,26 @@ async function shown(page: Page, column: string): Promise<string[]> {
 
 /**
  * The lines card `id`'s history holds for a move within its column, and how
- * many of its thread's entries are such a line (none: a move is history).
+ * many of its thread's entries are such a line (none: a move is history), as
+ * the desktop sends them: read off the wire, not through the app's client,
+ * which would move such a line out of the thread itself.
  */
 async function movedLines(
   page: Page,
   id: string,
 ): Promise<{ history: string[]; inThread: number }> {
-  return page.evaluate(
-    async ({ backend, id }) => {
-      const clientModule = "/src/lib/hylla/client.ts";
-      const mod = await import(clientModule);
-      const client = mod.createHyllaClient({
-        transport: { kind: "http", baseUrl: backend },
-      });
-      type Line = { body: string; change?: { action: string } | null };
-      type Card = { id: string; comments: Line[]; history?: Line[] };
-      const card = ((await client.kanbanBoard()).free_cards as Card[]).find(
-        (c) => c.id === id,
-      );
-      const reordered = (lines: Line[]) =>
-        lines.filter((c) => c.change?.action === "reordered");
-      return {
-        history: reordered(card?.history ?? []).map((c) => c.body),
-        inThread: reordered(card?.comments ?? []).length,
-      };
-    },
-    { backend: BACKEND_URL, id },
-  );
+  const read = await page.request.get(`${BACKEND_URL}/kanban_board`);
+  expect(read.ok(), `board read: ${read.status()}`).toBe(true);
+  type Line = { body: string; change?: { action: string } | null };
+  type Card = { id: string; comments: Line[]; history?: Line[] };
+  const board = (await read.json()) as { free_cards: Card[] };
+  const card = board.free_cards.find((c) => c.id === id);
+  const reordered = (lines: Line[]) =>
+    lines.filter((c) => c.change?.action === "reordered");
+  return {
+    history: reordered(card?.history ?? []).map((c) => c.body),
+    inThread: reordered(card?.comments ?? []).length,
+  };
 }
 
 type Step =
@@ -219,6 +212,33 @@ test.describe("board order follows activity", () => {
           ],
           inThread: 0,
         });
+
+      // Opened, c shows no entry for its moves in its thread; they wait in
+      // its closed History fold, one line each.
+      await cardC.press("Enter");
+      const detail = page.getByTestId("kanban-card-detail");
+      await expect(detail).toBeVisible();
+      const fold = detail.getByRole("button", {
+        name: "Show history, 2 changes",
+        exact: true,
+      });
+      await expect(fold).toBeVisible();
+      await expect(
+        detail.getByTestId("kanban-thread").locator("[data-entry-id]"),
+      ).toHaveCount(0);
+      await expect(
+        detail.getByTestId("kanban-thread").getByText(/Moved to place/),
+      ).toHaveCount(0);
+      await fold.click();
+      const lines = detail
+        .getByTestId("kanban-history")
+        .locator("[data-history-id]");
+      await expect(lines).toHaveCount(2);
+      await expect(
+        lines.filter({ hasText: `Moved to place 3 in ${home}.` }),
+      ).toBeVisible();
+      await page.getByTestId("kanban-card-back").click();
+      await expect(detail).toBeHidden();
 
       // A comment on c brings it back on top; b and a keep their places.
       await run(page, {

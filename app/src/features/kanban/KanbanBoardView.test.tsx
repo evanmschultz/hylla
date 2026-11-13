@@ -1194,6 +1194,53 @@ describe("moving a card", () => {
   });
 });
 
+describe("a card's history on the board", () => {
+  const MOVE = {
+    id: "h-move",
+    kind: "board_change" as const,
+    change: { action: "moved", from: "intake", to: "triage" },
+    author: "orch",
+    body: "Moved from intake to triage.",
+  };
+  const EDIT = {
+    id: "h-edit",
+    kind: "board_change" as const,
+    change: { action: "edited" },
+    author: "orch",
+    body: "Renamed from Old to Title k1 and edited the text.",
+  };
+  function tile(card: KanbanFreeCard): HTMLElement {
+    const b = board([]);
+    b.free_cards = [card];
+    render(<KanbanBoardView board={b} runId={null} seen={new Set()} />);
+    return document.querySelector("[data-board-card-tile]") as HTMLElement;
+  }
+  const quiet = (): KanbanFreeCard => ({
+    ...freeCard("k1", "triage"),
+    questions: [],
+  });
+
+  it.each([
+    ["a move", MOVE],
+    ["an edit", EDIT],
+  ])("marks nothing new for %s someone else made", (_, line) => {
+    const shown = tile({ ...quiet(), history: [line] });
+    expect(document.querySelector("[data-attention]")).toBeNull();
+    const open = within(shown).getByRole("button", { name: /^Open Title k1/ });
+    expect(open.getAttribute("aria-label")).not.toContain(", new");
+    expect(within(shown).queryByLabelText(/comments?$/)).toBeNull();
+  });
+
+  it("marks a comment someone else wrote new, as the control", () => {
+    tile({
+      ...quiet(),
+      comments: [{ id: "c1", author: "orch", body: "Built it." }],
+      history: [MOVE],
+    });
+    expect(document.querySelector("[data-attention]")).not.toBeNull();
+  });
+});
+
 describe("layoutBoard", () => {
   it("groups by declared column and separates undeclared ones", () => {
     const b = board(["shipped", "limbo", "limbo"]);

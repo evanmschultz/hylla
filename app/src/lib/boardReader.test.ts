@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 
 import { type Answer, desktop } from "@/features/kanban/desktop.test-support";
+import { lostThread } from "@/features/kanban/KanbanCardDetail";
+import { openOn } from "@/features/kanban/seen";
 import type {
   KanbanBoardChanges,
   KanbanBoardSinceRequest,
+  KanbanEntry,
   KanbanFreeCard,
   KanbanQuestion,
 } from "@/lib/hylla";
@@ -1806,5 +1809,132 @@ describe("BoardReader keeps closed threads", () => {
     await openAndClose(keys[0]);
     expect(b.cardReads()).toBe(KEPT_THREADS_MAX + 2);
     w.stop();
+  });
+});
+
+/**
+ * A card's history is apart from its thread whatever the age of the copy
+ * saved on the device or of the desktop that sent it: only the thread counts.
+ */
+describe("BoardReader keeps a card's history apart", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    clearMocks();
+  });
+
+  const COMMENT = `${ID("k")}/c`;
+  const MOVE = `${ID("k")}/moved`;
+  const moveLine = (body: string): KanbanEntry => ({
+    id: MOVE,
+    kind: "board_change",
+    change: { action: "moved", from: "todo", to: "doing" },
+    author: "orchestrator",
+    body,
+  });
+  /** Card k as a desktop that keeps the history apart reads it whole. */
+  const wholeK = (b: ReturnType<typeof backend>) => ({
+    card: null,
+    free_card: {
+      ...b.wholeRead(ID("k")).free_card,
+      history: [moveLine("Moved from todo to doing.")],
+    },
+  });
+  const cardK = (s: BoardReadState) =>
+    s.board?.free_cards.find((c) => c.id === ID("k"));
+
+  it("a copy saved with a move among a card's comments shows the move in its history, counted nowhere, and the card opens", async () => {
+    const b = backend();
+    // Saved before the history was kept apart; the card has not changed
+    // since, so the desktop sends it again in none of its answers.
+    const saved: BoardCopy = applyChanges(null, {
+      ...b.answer({ since: 0 }),
+      free_cards: [
+        {
+          ...light("k", "First", 1),
+          comments: [
+            { id: COMMENT, author: "orchestrator", body: "" },
+            moveLine(""),
+          ],
+        },
+      ],
+    });
+    const store: BoardCopyStore = {
+      load: async () => ({ copy: saved, savedAt: "2026-10-12T08:00:00Z" }),
+      save: async () => {},
+    };
+    b.nextAnswer("hylla_kanban_card", () => wholeK(b));
+    const reader = new BoardReader(b.client, store);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().stale).toBe(false);
+    const listed = cardK(w.last());
+    if (listed === undefined) throw new Error("card k is not shown");
+    expect(listed.comments.map((c) => c.id)).toEqual([COMMENT]);
+    expect(listed.history?.map((c) => c.id)).toEqual([MOVE]);
+    expect(openOn(listed)).toEqual([COMMENT]);
+
+    const letGo = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    const opened = cardK(w.last());
+    if (opened === undefined) throw new Error("card k is not shown");
+    expect(opened.thread_held).toBe(true);
+    // The page keeps the card it showed when a read holds less of its
+    // thread; the whole read holds all of it, so the card leaves "loading".
+    expect(lostThread(listed, opened)).toBe(false);
+    expect(opened.history?.map((c) => c.body)).toEqual([
+      "Moved from todo to doing.",
+    ]);
+    letGo();
+    w.stop();
+  });
+
+  it("a card closed and opened again keeps its history apart, and so does a reader started from the saved copy", async () => {
+    const b = backend();
+    b.nextAnswer("hylla_kanban_card", () => wholeK(b));
+    let kept: BoardCopy | null = null;
+    const store: BoardCopyStore = {
+      load: async () =>
+        kept === null ? null : { copy: kept, savedAt: "2026-10-12T08:00:00Z" },
+      save: async (copy) => {
+        kept = copy;
+      },
+    };
+    const reader = new BoardReader(b.client, store);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const first = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    first();
+    await vi.advanceTimersByTimeAsync(POLL);
+
+    const again = reader.hold(ID("k"));
+    expect(b.cardReads()).toBe(1);
+    expect(cardK(w.last())).toMatchObject({
+      thread_held: true,
+      comments: [{ id: COMMENT }],
+      history: [{ id: MOVE, body: "Moved from todo to doing." }],
+    });
+    again();
+    w.stop();
+    expect(kept).not.toBeNull();
+
+    // The next start shows the saved copy, then reads the card whole again.
+    b.nextAnswer("hylla_kanban_card", () => wholeK(b));
+    const next = new BoardReader(b.client, store);
+    const w2 = watching(next, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const opened = next.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cardK(w2.last())).toMatchObject({
+      thread_held: true,
+      comments: [{ id: COMMENT }],
+      history: [{ id: MOVE, body: "Moved from todo to doing." }],
+    });
+    opened();
+    w2.stop();
   });
 });

@@ -17,6 +17,12 @@ import type {
   WriteAnswer,
 } from "../deviceDrafts";
 import {
+  archivedApart,
+  boardApart,
+  cardReadApart,
+  changesApart,
+} from "./history";
+import {
   DEFAULT_FE_API_URL,
   HyllaClientError,
   httpBytes,
@@ -1847,11 +1853,15 @@ class HyllaTransportClient implements HyllaClient {
     );
   }
 
+  // Every card read comes through `history.ts`: a desktop older than this app
+  // still sends its board-change lines among the comments.
   async kanbanBoard(): Promise<KanbanBoard> {
     const t = this.transport;
-    return t.kind === "tauri"
-      ? tauriInvoke("hylla_kanban_board")
-      : httpRequest(t.baseUrl, "/kanban_board");
+    return boardApart(
+      await (t.kind === "tauri"
+        ? tauriInvoke<KanbanBoard>("hylla_kanban_board")
+        : httpRequest<KanbanBoard>(t.baseUrl, "/kanban_board")),
+    );
   }
 
   async kanbanBoardMark(): Promise<KanbanBoardMark> {
@@ -1863,26 +1873,40 @@ class HyllaTransportClient implements HyllaClient {
 
   async kanbanCard(cardId: string): Promise<KanbanCardRead> {
     const t = this.transport;
-    return t.kind === "tauri"
-      ? tauriInvoke("hylla_kanban_card", { cardId })
-      : httpRequest(t.baseUrl, "/kanban_card", { query: { id: cardId } });
+    return cardReadApart(
+      await (t.kind === "tauri"
+        ? tauriInvoke<KanbanCardRead>("hylla_kanban_card", { cardId })
+        : httpRequest<KanbanCardRead>(t.baseUrl, "/kanban_card", {
+            query: { id: cardId },
+          })),
+    );
   }
 
   async kanbanBoardSince(
     request: KanbanBoardSinceRequest,
   ): Promise<KanbanBoardChanges> {
     const t = this.transport;
-    return t.kind === "tauri"
-      ? tauriInvoke("hylla_kanban_board_since", { request })
-      : httpRequest(t.baseUrl, "/kanban_board_since", { body: request });
+    return changesApart(
+      await (t.kind === "tauri"
+        ? tauriInvoke<KanbanBoardChanges>("hylla_kanban_board_since", {
+            request,
+          })
+        : httpRequest<KanbanBoardChanges>(t.baseUrl, "/kanban_board_since", {
+            body: request,
+          })),
+    );
   }
 
   async kanbanArchived(cursor: string | null): Promise<KanbanArchivedPage> {
     const t = this.transport;
     const request = { cursor };
-    return t.kind === "tauri"
-      ? tauriInvoke("hylla_kanban_archived", { request })
-      : httpRequest(t.baseUrl, "/kanban_archived", { body: request });
+    return archivedApart(
+      await (t.kind === "tauri"
+        ? tauriInvoke<KanbanArchivedPage>("hylla_kanban_archived", { request })
+        : httpRequest<KanbanArchivedPage>(t.baseUrl, "/kanban_archived", {
+            body: request,
+          })),
+    );
   }
 
   async boardSyncSettings(): Promise<BoardSyncDecl> {
