@@ -24,3 +24,15 @@
     saves, and no native menu item claims Cmd+S.
 - Upstream instruction files (`TERAX.md`, `AGENTS.md`, `CLAUDE.md`) and contributor guides are not
   carried; Hylla's constitution is `../docs/constitution/`.
+
+# Vendored: shadcn 4.11.0 Tailwind layer
+
+- **Upstream:** the npm package `shadcn` 4.11.0, file `dist/tailwind.css`
+  (https://github.com/shadcn-ui/ui), vendored 2026-11-12 as `src/styles/shadcn-tailwind.css`.
+  The copy keeps the dev-only shadcn CLI, and the packages it pulls in, out of the install.
+- **License:** MIT, copyright (c) 2023 shadcn. The package's `LICENSE.md` is retained verbatim as
+  `src/styles/shadcn-tailwind.LICENSE.md`, and the copy's header comment carries the same notice.
+- **Changes from upstream:** none. The bytes below the header comment are the upstream file. To
+  update, copy the file from the new version and change the version here and in the header.
+- shadcn UI components are still added with `pnpm dlx shadcn add <name>`, which reads
+  `components.json`; nothing installs the CLI.
