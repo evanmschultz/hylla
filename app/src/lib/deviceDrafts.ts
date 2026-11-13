@@ -505,7 +505,7 @@ export class DeviceDrafts {
           why:
             answer.kind === "unreadable"
               ? answer.why
-              : "newer words were kept for it as it was deleted",
+              : "text typed while it was being deleted was kept",
         });
       } catch (e) {
         problems.push({ key: r.key, why: message(e) });
