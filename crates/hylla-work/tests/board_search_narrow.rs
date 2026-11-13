@@ -360,6 +360,7 @@ fn typed_searches() -> Vec<(&'static str, BoardSearch)> {
         ("one letter that begins most words", q("a")),
         ("two letters typed", q("an")),
         ("a beginning no word has", q("seed")),
+        ("a word only a card's key holds", q("w ")),
         (
             "every word, the last begun",
             BoardSearch {

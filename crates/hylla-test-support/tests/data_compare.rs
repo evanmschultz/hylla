@@ -561,6 +561,25 @@ fn a_changed_pragma_is_named() {
     );
 }
 
+/// A word list (`fts5vocab`) stores nothing and reads its FTS5 table, which
+/// is compared under its own name: two sides holding the same list are equal,
+/// and the list is never asked a search.
+#[test]
+fn a_word_list_of_an_fts5_table_is_no_difference() {
+    let old = data_dir();
+    let new = data_dir();
+    for side in [old.path(), new.path()] {
+        execute_batch(
+            &side.join("work.db"),
+            "CREATE VIRTUAL TABLE words USING fts5(body);
+             INSERT INTO words(rowid, body) VALUES (1, 'heron egret');
+             CREATE VIRTUAL TABLE words_vocab USING fts5vocab(words, instance);",
+        );
+    }
+    let comparison = compare_data_dirs(old.path(), new.path()).expect("compare");
+    assert_eq!(differences(&comparison), vec![], "{comparison}");
+}
+
 /// A virtual table that is not FTS5 cannot be read for what it answers, so
 /// it is named even when both sides hold the same one — never skipped. Its
 /// shadow tables are ordinary tables and are compared row by row.
