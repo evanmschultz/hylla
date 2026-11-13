@@ -58,7 +58,7 @@ function headMoved(next: GraphHead, prev: GraphHead | null): boolean {
 /**
  * Parsed `?artifact_id=&branch=` deep-link. THREE outcomes, all fail-loud —
  * NEVER silently coerce a malformed/unknown deep-link into a default pick or a
- * lying "ingest first" empty state (SPEC §1.1.22 no-silent, never-false-empty):
+ * lying "ingest first" empty state (no silent coercion, never a false empty):
  *  - `none`: neither param present → use the default largest-artifact pick.
  *  - `partial`: exactly one present → malformed deep-link (`branch` is a
  *    mandatory non-empty part of `ArtifactRef`) → surface an error, don't guess.

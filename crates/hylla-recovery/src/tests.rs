@@ -356,6 +356,44 @@ fn a_purge_never_touches_a_readable_record() {
     );
 }
 
+/// A record whose bytes cannot be read at all, as a locked phone's protected
+/// file cannot, is left and named: nothing says it is damaged. The store's own
+/// half-written counter is neither removed nor reported as words left.
+#[cfg(unix)]
+#[test]
+fn a_record_that_cannot_be_opened_is_left_and_named_and_the_counter_is_no_finding() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(dir.path());
+    let e = s.load().unwrap().epoch;
+    s.write(&record("comment/locked", e, 1, "kept words"))
+        .unwrap();
+    let path = record_file(dir.path(), "comment/locked");
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let counter = dir.path().join(format!("{EPOCH_FILE}{TEMP_SUFFIX}"));
+    std::fs::write(&counter, b"7").unwrap();
+
+    let purged = s.remove_unreadable().unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    assert_eq!(purged.removed, 0);
+    assert_eq!(purged.left.len(), 1, "{:?}", purged.left);
+    assert_eq!(purged.left[0].file, name);
+    assert!(
+        purged.left[0].why.starts_with("read: "),
+        "{}",
+        purged.left[0].why
+    );
+    assert!(counter.exists(), "the counter's half write is not removed");
+    assert_eq!(
+        store(dir.path()).load().unwrap().records,
+        vec![record("comment/locked", e, 1, "kept words")],
+        "the record is whole once it can be read again"
+    );
+}
+
 #[test]
 fn a_record_that_became_readable_since_the_load_is_not_removed() {
     let dir = tempfile::tempdir().unwrap();
