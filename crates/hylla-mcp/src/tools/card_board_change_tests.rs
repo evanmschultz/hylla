@@ -226,46 +226,69 @@ async fn board_change_lines_are_in_the_cards_history_oldest_first() {
     }
 }
 
-/// A word only a board-change line holds finds no card for an agent, in whole
-/// or as the start of a word; the person's own search still finds the line, so
-/// the word is in the index. A card a real comment matches lists only that
-/// comment as its reason.
+/// A word only a board-change line holds finds no card, for an agent or for
+/// the person, in whole or as the start of a word, though the stored lines say
+/// each word. A card a real comment matches lists only that comment as its
+/// reason, on both searches.
 #[tokio::test]
 async fn board_change_lines_are_never_a_search_match_for_an_agent() {
     let mut rig = Rig::new().await;
     let server = rig.server(None).await;
     let comment = walk_every_change(&server).await;
     let lines = stored_lines(&rig, KEY, 6).await;
+    let mut said = String::new();
+    for line in &lines {
+        said.push_str(
+            &rig.witness
+                .node(line)
+                .await
+                .expect("line")
+                .body
+                .to_lowercase(),
+        );
+        said.push('\n');
+    }
 
-    let person = rig
-        .witness
-        .search_board(
-            &hylla_work::BoardSearch {
-                query: Some(hylla_work::BoardQuery::Keyword("teal".into())),
-                ..Default::default()
-            },
-            None,
-        )
-        .await
-        .expect("the person's search");
-    assert!(
-        person
-            .cards
-            .iter()
-            .flat_map(|card| &card.reasons)
-            .any(|reason| lines.contains(&reason.node)),
-        "control: the person's search finds the style line: {:?}",
-        person.cards
-    );
-
+    let person = |word: &str| {
+        let query = hylla_work::BoardSearch {
+            query: Some(hylla_work::BoardQuery::Keyword(word.into())),
+            ..Default::default()
+        };
+        let witness = &rig.witness;
+        async move {
+            witness
+                .search_board(&query, None)
+                .await
+                .expect("the person's search")
+        }
+    };
     for word in ["teal", "blocked", "Blocke", "pinned"] {
+        assert!(
+            said.contains(&word.to_lowercase()),
+            "control: a stored line says {word}: {said}"
+        );
         let found = search(&server, word).await;
         assert!(found.cards.is_empty(), "{word}: {:?}", found.cards);
         assert_eq!(found.matched, 0, "{word}");
+        let theirs = person(word).await;
+        assert!(theirs.cards.is_empty(), "person {word}: {:?}", theirs.cards);
+        assert_eq!(theirs.matched, 0, "person {word}");
     }
 
     let found = search_hits(&server, KEY, "pelican teal blocked").await;
-    assert_eq!(found, [(comment, "comment".to_owned())]);
+    assert_eq!(found, [(comment.clone(), "comment".to_owned())]);
+    let theirs: Vec<String> = person("pelican teal blocked")
+        .await
+        .cards
+        .iter()
+        .flat_map(|card| &card.reasons)
+        .map(|reason| reason.node.to_string())
+        .collect();
+    assert_eq!(
+        theirs,
+        [comment],
+        "the person's search finds the comment alone"
+    );
 }
 
 /// What the card's private era hid from its thread stays hidden in its history:

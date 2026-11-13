@@ -26,12 +26,14 @@ function contentSeq(card: unknown): number {
 /**
  * A card as the desktop lists it (`withhold_free`/`withhold_run` in
  * `board_sync.rs`): every entry keeps its id, author, files and receipts, and
- * its text waits for `hylla_kanban_card`.
+ * its text waits for `hylla_kanban_card`, as does the card's whole history.
  */
 function withheld<T extends KanbanFreeCard | KanbanCard>(card: T): T {
   const entry = (e: KanbanEntry): KanbanEntry => ({ ...e, body: "" });
+  const listed: T = { ...card };
+  delete listed.history;
   return {
-    ...card,
+    ...listed,
     comments: card.comments.map(entry),
     outcomes: card.outcomes.map(entry),
     questions: card.questions.map((q) => ({
