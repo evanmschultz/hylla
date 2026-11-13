@@ -75,6 +75,9 @@ pub enum UpstreamProbeFault {
     /// `result.tools` was present but is not a list of tool definitions.
     #[error("the upstream's advertised tools did not decode as tool definitions")]
     Decode(#[source] serde_json::Error),
+    /// The blocking task that ran the probe panicked or was cancelled, so no answer exists.
+    #[error("the probe stopped before it finished")]
+    Stopped(#[source] tokio::task::JoinError),
 }
 
 /// Mints the RunDir a server Hylla starts for itself runs in, under `run_root`: its workspace is

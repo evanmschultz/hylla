@@ -7,6 +7,7 @@ import {
 } from "@/lib/boardSync.test-support";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
+import { endPairing } from "@/lib/remote/linkStatus";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -142,6 +143,24 @@ describe("going to the board clears the count, and only the count", () => {
 
     const { result } = renderHook(() => useBoardNews(true, false));
     await waitFor(() => expect(result.current).toBe(1));
+  });
+
+  it("a pairing's end forgets what the count was cleared of", async () => {
+    const first = renderHook(({ onBoard }) => useBoardNews(true, onBoard), {
+      initialProps: { onBoard: true },
+    });
+    await waitFor(() =>
+      expect(sharedBoardReader().current.board).not.toBeNull(),
+    );
+    first.rerender({ onBoard: false });
+    expect(first.result.current).toBe(0);
+    first.unmount();
+
+    endPairing();
+
+    // The ids cleared were the old computer's; the next board counts afresh.
+    const next = renderHook(() => useBoardNews(true, false));
+    await waitFor(() => expect(next.result.current).toBe(1));
   });
 
   it("reads nothing while not enabled, as on the desktop", async () => {
