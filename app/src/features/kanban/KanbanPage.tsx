@@ -81,6 +81,7 @@ import { BoardFinder } from "./BoardFinder";
 import {
   columnLabel,
   isBoardCard,
+  newestRunFirst,
   onBoardFace,
   type RunStatus,
   type RunSummary,
@@ -264,10 +265,11 @@ function selectorRuns(
         workflow: r.workflow === "" ? null : r.workflow,
         status: null,
         lastTsMs: 0,
+        lastSeq: -1,
         startedTsMs: 0,
       },
   );
-  return merged.sort((a, b) => b.lastTsMs - a.lastTsMs);
+  return merged.sort(newestRunFirst);
 }
 
 /**
@@ -803,8 +805,8 @@ export default function KanbanPage({
     board.columns.length > 0 &&
     hiddenColumns.length === board.columns.length;
 
-  // Newest-first (recency = `lastTsMs`) — the selector lists the freshest run at
-  // the top and drives the default selection.
+  // Newest-first (`newestRunFirst`): the selector lists the freshest run at the
+  // top and drives the default selection.
   const sortedRuns = useMemo(
     () => (board === null ? [] : selectorRuns(board.runs, runs)),
     [board, runs],
