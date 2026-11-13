@@ -182,6 +182,29 @@ function copied(page: Page): Promise<string | null> {
 }
 
 /**
+ * Has the page's web clipboard keep what it is given, in `written`, in place
+ * of the machine's clipboard: a hardware Cmd+C writes there inside the key.
+ */
+async function keepClipboardWrites(page: Page) {
+  await page.evaluate(() => {
+    const kept: string[] = [];
+    (window as unknown as { __written: string[] }).__written = kept;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          kept.push(text);
+        },
+      },
+    });
+  });
+  return () =>
+    page.evaluate(
+      () => (window as unknown as { __written: string[] }).__written,
+    );
+}
+
+/**
  * What the page has selected, and whether the grid draws a selection of its
  * own: it must not, or two highlights would stand on the screen.
  */
@@ -466,6 +489,45 @@ test.describe("selecting text in the phone terminal", () => {
     await expect(
       page.locator(".hylla-term-text [data-term-row]").first(),
     ).toHaveText(LINES[0]);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("a hardware Cmd+C copies text selected over the grid, nothing focused", async ({
+    page,
+  }, info) => {
+    phoneOnly(info);
+    const errors = collectBrowserErrors(page);
+    await mount(page);
+    const written = await keepClipboardWrites(page);
+    await selectLaid(page, 1, "WORD");
+    await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+
+    await page.keyboard.press("Meta+c");
+    await expect.poll(written).toEqual(["WORD"]);
+    // The selection stays on its word, as the keys sheet's copy leaves it.
+    expect((await selected(page)).page).toBe("WORD");
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("a hardware Cmd+C copies what a pointer drag selected", async ({
+    page,
+  }, info) => {
+    phoneOnly(info);
+    const errors = collectBrowserErrors(page);
+    await mount(page);
+    const written = await keepClipboardWrites(page);
+    // A trackpad drag across "WORD" on the grid, as an iPad's pointer makes.
+    const word = await gridCells(page, 1, 11, 4);
+    const y = word.top + word.height / 2;
+    await page.mouse.move(word.left + 1, y);
+    await page.mouse.down();
+    await page.mouse.move(word.left + word.width - 1, y, { steps: 5 });
+    await page.mouse.up();
+
+    await page.keyboard.press("Meta+c");
+    // Whichever selection the drag made, the page's or the grid's own, the
+    // key copies it once.
+    await expect.poll(written).toEqual(["WORD"]);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 

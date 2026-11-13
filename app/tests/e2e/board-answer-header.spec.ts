@@ -245,12 +245,34 @@ function questionReadable(at: Awaited<ReturnType<typeof layout>>): string {
   return "readable";
 }
 
-/** A wheel turn over the question, as a finger drag is on the phone. */
+/**
+ * A wheel turn over the thread, as a finger drag is on the phone. It turns
+ * from a point with no control under it: a details button opens its popover
+ * on hover, and the open popover then takes the wheel.
+ */
 async function wheel(page: Page, dy: number): Promise<void> {
   const body = page.getByTestId("kanban-card-body");
-  const at = await body.boundingBox();
-  if (at === null) throw new Error("no card body");
-  await page.mouse.move(at.x + at.width / 2, at.y + 40);
+  const at = await body.evaluate((el) => {
+    const CONTROL =
+      'a, button, input, select, summary, textarea, [role="button"], [role="link"], [aria-haspopup]';
+    const r = el.getBoundingClientRect();
+    for (let y = r.top + 40; y < r.bottom - 4; y += 8) {
+      for (const x of [r.left + 4, r.left + r.width / 2, r.right - 8]) {
+        const hit = document.elementFromPoint(x, y);
+        if (hit === null || !el.contains(hit)) continue;
+        let control = false;
+        for (let n: Element | null = hit; n !== null && n !== el; ) {
+          if (n.matches(CONTROL)) control = true;
+          n = n.parentElement;
+        }
+        if (!control) return { x, y };
+      }
+    }
+    return null;
+  });
+  if (at === null)
+    throw new Error("no point in the card body without a control under it");
+  await page.mouse.move(at.x, at.y);
   await page.mouse.wheel(0, dy);
 }
 

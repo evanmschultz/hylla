@@ -645,13 +645,16 @@ fn an_archived_card_takes_a_quiet_comment_and_refuses_an_escalation() {
     assert!(env.pushed().is_empty(), "{:?}", env.pushed());
     for (key, kept) in [("shelf", 1), ("later", 1)] {
         let card = stored(&env.data_dir, key);
-        // The archive's own line in the thread is not a comment anyone wrote.
+        // The archive's own line is the card's history, never its thread.
         let comments: Vec<&Value> = card["comments"]
             .as_array()
             .expect("comments")
             .iter()
-            .filter(|c| c["kind"] != json!("board_change"))
             .collect();
+        assert!(
+            comments.iter().all(|c| c["kind"] != json!("board_change")),
+            "{card}"
+        );
         assert_eq!(comments.len(), kept, "nothing refused was written: {card}");
         assert!(comments.iter().all(|c| c.get("escalated").is_none()));
     }

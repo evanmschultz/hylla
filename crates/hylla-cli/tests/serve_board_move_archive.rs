@@ -811,15 +811,23 @@ fn the_command_line_refuses_an_author_name_outside_the_declared_characters() {
     assert_eq!(pinned["pinned"], json!(true), "{pinned}");
 }
 
-/// The board-change lines in a card's thread, as an agent reads them.
-fn changes(read: &Value) -> Vec<Value> {
-    read["comments"]
+/// The board-change lines of the card `read` shows, as an agent reads them in
+/// the card's history, oldest first. The card's thread holds none of them.
+fn changes(data_dir: &Path, read: &Value) -> Vec<Value> {
+    let thread = read["comments"].as_array().expect("comments");
+    assert!(
+        thread.iter().all(|c| c["kind"] != json!("board_change")),
+        "a board change in the thread: {read}"
+    );
+    let history = ok(
+        data_dir,
+        "hylla_card_history",
+        json!({"card_key": read["card_id"]}),
+    );
+    history["board_changes"]
         .as_array()
-        .expect("comments")
-        .iter()
-        .filter(|c| c["kind"] == json!("board_change"))
-        .cloned()
-        .collect()
+        .expect("board_changes")
+        .clone()
 }
 
 /// The person adds, renames, orders, hides, shows and removes columns from
@@ -1056,7 +1064,7 @@ fn every_card_change_is_a_line_in_its_thread_on_every_surface() {
     let b = card(&cards, "b").expect("b");
     assert_eq!(b["title"], json!("Sharper"));
     assert_eq!(b["colour"], json!("teal"));
-    let lines = changes(b);
+    let lines = changes(&env.data_dir, b);
     assert_eq!(lines.len(), 3, "{lines:?}");
     assert_eq!(lines[0]["author"], json!(ORCH));
     assert!(
@@ -1588,7 +1596,7 @@ fn the_orchestrator_re_parents_a_card_and_every_read_follows() {
     assert_eq!(c["node_id"], before["node_id"], "it keeps its id");
     assert_eq!(c["title"], before["title"]);
     assert_eq!(children_of(&env.data_dir, "p"), vec![json!("c")]);
-    let lines = changes(c);
+    let lines = changes(&env.data_dir, c);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(lines[0]["author"], json!(ORCH));
     assert_eq!(lines[0]["change"]["action"], json!("reparented"));
@@ -1656,14 +1664,19 @@ fn the_orchestrator_re_parents_a_card_and_every_read_follows() {
     refused(&refusals[2], "card-not-found");
     let cards = board(&env.data_dir, false);
     assert!(card(&cards, "q").expect("q")["parent_card_id"].is_null());
-    assert!(changes(card(&cards, "q").expect("q")).is_empty());
-    assert_eq!(changes(card(&cards, "c").expect("c")).len(), 2);
+    assert!(changes(&env.data_dir, card(&cards, "q").expect("q")).is_empty());
+    assert_eq!(
+        changes(&env.data_dir, card(&cards, "c").expect("c")).len(),
+        2
+    );
 
     ok(&env.data_dir, "hylla_card_reparent", reparent_args("c", ""));
     let cards = board(&env.data_dir, false);
     assert!(card(&cards, "c").expect("c")["parent_card_id"].is_null());
     assert!(children_of(&env.data_dir, "q").is_empty());
-    let last = changes(card(&cards, "c").expect("c")).pop().expect("line");
+    let last = changes(&env.data_dir, card(&cards, "c").expect("c"))
+        .pop()
+        .expect("line");
     assert_eq!(
         last["change"]["from"],
         card(&cards, "q").expect("q")["node_id"]
@@ -1696,7 +1709,10 @@ fn a_private_parent_never_reaches_an_agent() {
     let kid = card(&board(&env.data_dir, false), "kid")
         .expect("kid")
         .clone();
-    assert!(changes(&kid).is_empty(), "a refusal writes nothing");
+    assert!(
+        changes(&env.data_dir, &kid).is_empty(),
+        "a refusal writes nothing"
+    );
     assert!(kid["parent_card_id"].is_null());
 
     // Put under a public card, which the person then makes private.
@@ -1716,7 +1732,7 @@ fn a_private_parent_never_reaches_an_agent() {
     assert!(kid["parent_card_id"].is_null(), "{kid}");
     let read = ok(&env.data_dir, "hylla_card_get", json!({"card_id": "kid"}));
     assert!(read["parent_card_id"].is_null(), "{read}");
-    let line = changes(&kid).pop().expect("line");
+    let line = changes(&env.data_dir, &kid).pop().expect("line");
     assert!(line["change"].get("to").is_none(), "{line}");
     assert_eq!(line["change"]["hidden"], json!(["to"]));
     // Written while the parent was public, read now it is private: the text
@@ -1743,7 +1759,7 @@ fn a_private_parent_never_reaches_an_agent() {
     let kid = card(&board(&env.data_dir, false), "kid")
         .expect("kid")
         .clone();
-    let line = changes(&kid).pop().expect("line");
+    let line = changes(&env.data_dir, &kid).pop().expect("line");
     assert_eq!(line["body"], json!("Taken out from under a private card."));
     assert_eq!(line["change"]["hidden"], json!(["from"]));
     assert!(line["change"].get("from").is_none(), "{line}");
@@ -2178,7 +2194,7 @@ fn write_route_settle_line_from_a_private_column_names_no_column_on_the_real_rou
         });
 
     let read = ok(&env.data_dir, "hylla_card_get", json!({"card_id": key}));
-    let lines = changes(&read);
+    let lines = changes(&env.data_dir, &read);
     let settled: Vec<&Value> = lines
         .iter()
         .filter(|line| {
@@ -2196,7 +2212,7 @@ fn write_route_settle_line_from_a_private_column_names_no_column_on_the_real_rou
     );
     assert!(settled["change"].get("from").is_none(), "{settled}");
     assert_eq!(settled["change"]["hidden"], json!(["from"]), "{settled}");
-    let said = read.to_string();
+    let said = format!("{read}{}", json!(lines));
     for word in [HUSHED, HUSHED_LABEL] {
         assert!(!said.contains(word), "{word} in {said}");
     }

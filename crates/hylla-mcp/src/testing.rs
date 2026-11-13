@@ -961,6 +961,38 @@ impl Storage for Faulty {
         self.inner.work_receipt_edges_at(scope, ids, recipients, at)
     }
 
+    async fn stamp_work_receipts(
+        &self,
+        scope: &Scope,
+        stamps: &[hylla_storage::WorkReceiptStamp],
+    ) -> Result<hylla_storage::WorkReceiptStamped, StorageError> {
+        self.inner.stamp_work_receipts(scope, stamps).await
+    }
+
+    fn work_receipts_of_items(
+        &self,
+        scope: &Scope,
+        items: &[NodeId],
+    ) -> BoxStream<'_, Result<hylla_storage::WorkReceiptRow, StorageError>> {
+        self.inner.work_receipts_of_items(scope, items)
+    }
+
+    fn work_receipts_of_recipients(
+        &self,
+        scope: &Scope,
+        recipients: &[String],
+    ) -> BoxStream<'_, Result<hylla_storage::WorkReceiptRow, StorageError>> {
+        self.inner.work_receipts_of_recipients(scope, recipients)
+    }
+
+    fn work_receipts_changed_since(
+        &self,
+        scope: &Scope,
+        since: Snapshot,
+    ) -> BoxStream<'_, Result<hylla_storage::WorkReceiptRow, StorageError>> {
+        self.inner.work_receipts_changed_since(scope, since)
+    }
+
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         if q.kinds.is_empty() || q.kinds.iter().any(|kind| kind == "work.card") {
             self.bulk_reads

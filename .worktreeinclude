@@ -1,0 +1,5 @@
+# The ignored files `wt step copy-ignored` copies into a new worktree (gitignore patterns; a file
+# must be both ignored and listed). Build folders are not copied: each lane gets its own.
+app/node_modules/
+mobile/node_modules/
+vendor/pdfium/lib/

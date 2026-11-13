@@ -1000,7 +1000,20 @@ async fn history_reply_holds_nothing_of_a_withheld_version() {
         assert!(!json.contains(&uuid), "{uuid} in {json}");
     }
     assert!(!json.contains("text B private"), "{json}");
-    assert!(!json.contains("drafts"), "{json}");
+    // The line taking the card into Drafts keeps its two ends, as agents were told
+    // of that move when it happened; no version names the column.
+    let versions = serde_json::to_string(&reply.versions).expect("json");
+    assert!(!versions.contains("drafts"), "{versions}");
+    for line in &reply.board_changes {
+        let by_id = entry_read(
+            &server,
+            &crate::tools::search::parse_node_id(line.node_id.clone()),
+        )
+        .await
+        .entry
+        .entry;
+        assert_eq!((&line.body, &line.change), (&by_id.body, &by_id.change));
+    }
 }
 
 /// With no settings.db no column reads as private, so answering would show every
@@ -1331,8 +1344,24 @@ async fn entry_read(server: &HyllaServer, line: &NodeId) -> BoardEntryOutput {
         .expect("an agent reads the line")
 }
 
-/// One line's words and recorded change, as `hylla_card_get` and
-/// `hylla_board_entry_get` both return them.
+/// The card's history as `server` reads it; `None` for a card-pinned agent,
+/// which has no history route.
+async fn history_of(server: &HyllaServer, key: &str) -> Option<CardHistoryOutput> {
+    match server
+        .run_card_history(CardHistoryParams {
+            card_key: key.into(),
+        })
+        .await
+    {
+        Ok(history) => Some(history),
+        Err(CardToolError::OrchOnly { .. }) => None,
+        Err(other) => panic!("history of {key}: {other:?}"),
+    }
+}
+
+/// One board-change line's words and recorded change, as `hylla_card_history`
+/// and `hylla_board_entry_get` both return them. The card's thread never
+/// carries it.
 async fn line_read(
     server: &HyllaServer,
     key: &str,
@@ -1340,33 +1369,45 @@ async fn line_read(
 ) -> (String, Option<serde_json::Value>) {
     let wanted = line.to_string();
     let card = card_read(server, key).await;
-    let on_card = card
-        .comments
-        .iter()
-        .find(|entry| entry.node_id == wanted)
-        .unwrap_or_else(|| panic!("{wanted} is not on the card read"));
-    let by_id = entry_read(server, line).await.entry.entry;
-    assert_eq!(
-        (&on_card.body, &on_card.change),
-        (&by_id.body, &by_id.change),
-        "the two routes read one line"
+    assert!(
+        !card.comments.iter().any(|entry| entry.node_id == wanted),
+        "{wanted} is in the card's thread"
     );
+    let by_id = entry_read(server, line).await.entry.entry;
+    if let Some(history) = history_of(server, key).await {
+        let in_history = history
+            .board_changes
+            .iter()
+            .find(|entry| entry.node_id == wanted)
+            .unwrap_or_else(|| panic!("{wanted} is not in the card's history"));
+        assert_eq!(
+            (&in_history.body, &in_history.change),
+            (&by_id.body, &by_id.change),
+            "the two routes read one line"
+        );
+    }
     (by_id.body, by_id.change)
 }
 
-/// All an agent reads of the card and of `lines`, whatever field it lands in.
+/// All an agent reads of the card, its history and `lines`, whatever field it
+/// lands in.
 async fn agent_reads(server: &HyllaServer, key: &str, lines: &[NodeId]) -> String {
     let mut all = serde_json::to_string(&card_read(server, key).await).expect("json");
+    if let Some(history) = history_of(server, key).await {
+        all.push_str(&serde_json::to_string(&history).expect("json"));
+    }
     for line in lines {
         all.push_str(&serde_json::to_string(&entry_read(server, line).await).expect("json"));
     }
     all
 }
 
+/// Every reason, so a probe sees each node the search reached, not only the best few.
 async fn search(server: &HyllaServer, word: &str) -> crate::tools::board_search::BoardSearchOutput {
     server
         .run_board_search(crate::tools::board_search::BoardSearchParams {
             query: Some(word.into()),
+            all_reasons: Some(true),
             ..Default::default()
         })
         .await
@@ -1400,6 +1441,64 @@ async fn search_hits(server: &HyllaServer, key: &str, word: &str) -> Vec<(String
         .flat_map(|card| card.reasons)
         .map(|reason| (reason.node_id, reason.field))
         .collect()
+}
+
+/// The nodes on `key` the person's own search for `word` matched, with the field
+/// each matched in. The person's search reads board-change lines; an agent's never.
+async fn person_hits(rig: &Rig, key: &str, word: &str) -> Vec<(String, String)> {
+    let page = rig
+        .witness
+        .search_board(
+            &hylla_work::BoardSearch {
+                query: Some(hylla_work::BoardQuery::Keyword(word.into())),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("the person's search");
+    page.cards
+        .into_iter()
+        .filter(|card| card.key == key)
+        .flat_map(|card| card.reasons)
+        .map(|reason| {
+            let field = serde_json::to_value(reason.field).expect("json");
+            (
+                reason.node.to_string(),
+                field.as_str().expect("a field name").to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// The score the person's own search for `word` gives `node`, which it must reach.
+async fn person_score(rig: &Rig, word: &str, node: &NodeId) -> f64 {
+    let page = rig
+        .witness
+        .search_board(
+            &hylla_work::BoardSearch {
+                query: Some(hylla_work::BoardQuery::Keyword(word.into())),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("the person's search");
+    page.cards
+        .iter()
+        .flat_map(|card| &card.reasons)
+        .find(|reason| &reason.node == node)
+        .unwrap_or_else(|| panic!("the person's search did not reach {node}"))
+        .score
+}
+
+/// Whether `reply` names `node` as a reason anywhere.
+fn reaches(reply: &crate::tools::board_search::BoardSearchOutput, node: &NodeId) -> bool {
+    reply
+        .cards
+        .iter()
+        .flat_map(|card| &card.reasons)
+        .any(|reason| reason.node_id == node.as_str())
 }
 
 /// The score `reply` gives `node`, which it must have reached.
@@ -1622,6 +1721,9 @@ async fn private_era_search_finds_no_replaced_title() {
     assert!(old.is_empty(), "{old:?}");
 }
 
+/// The control: a public rename line names the old title, and the person's
+/// search finds it there. An agent's search reads no board-change line, so it
+/// finds nothing.
 #[tokio::test]
 async fn private_era_control_public_search_finds_the_replaced_title_on_its_line() {
     let mut rig = Rig::new().await;
@@ -1636,9 +1738,11 @@ async fn private_era_control_public_search_finds_the_replaced_title_on_its_line(
         panic!("one rename line: {lines:?}");
     };
     assert_eq!(
-        search_hits(&server, "open", OLD_TITLE).await,
+        person_hits(&rig, "open", OLD_TITLE).await,
         [(line.to_string(), "comment".to_owned())]
     );
+    let agent = search_hits(&server, "open", OLD_TITLE).await;
+    assert!(agent.is_empty(), "{agent:?}");
 }
 
 /// Who was picked and dropped in Drafts was never sent. The line's recorded
@@ -1857,6 +1961,7 @@ async fn private_era_search_for_hidden_text_replies_as_for_a_word_never_used() {
             .run_board_search(crate::tools::board_search::BoardSearchParams {
                 query: Some(query.into()),
                 every_word: Some(every_word),
+                all_reasons: Some(true),
                 ..Default::default()
             })
             .await
@@ -1892,8 +1997,8 @@ async fn private_era_search_for_hidden_text_replies_as_for_a_word_never_used() {
         .filter(|reason| lines.iter().any(|line| reason["node_id"] == line.as_str()))
         .count();
     assert_eq!(
-        found, 2,
-        "search reaches both lines by their words: {shown}"
+        found, 0,
+        "an agent's search reaches no board-change line, by its words or its names: {shown}"
     );
     for word in MARKED_NAMES {
         assert_eq!(reply(&beside(word), false).await, shown, "{word}");
@@ -1973,7 +2078,12 @@ async fn private_era_search_control_plain_comment_in_the_fixed_words_keeps_score
 
     let reply = search(&server, "changed").await;
     assert!(score_of(&reply, &plain) > 0.0, "{reply:?}");
-    assert_eq!(score_of(&reply, line), 0.0, "{reply:?}");
+    assert!(
+        !reaches(&reply, line),
+        "an agent's search reads no board-change line: {reply:?}"
+    );
+    assert!(person_score(&rig, "changed", &plain).await > 0.0);
+    assert_eq!(person_score(&rig, "changed", line).await, 0.0);
 
     // The name is in the comment's stored `to` and not in its words.
     let counted = search(&server, ADDRESSEE).await;
@@ -2046,9 +2156,11 @@ async fn private_era_control_public_search_finds_the_dropped_recipient_on_its_li
         panic!("one recipients line: {lines:?}");
     };
     assert_eq!(
-        search_hits(&server, "open", DROPPED).await,
+        person_hits(&rig, "open", DROPPED).await,
         [(line.to_string(), "comment".to_owned())]
     );
+    let agent = search_hits(&server, "open", DROPPED).await;
+    assert!(agent.is_empty(), "{agent:?}");
 }
 
 /// The lines a file's link and its cut write.
@@ -2545,14 +2657,14 @@ async fn private_era_limit_line_keeps_its_author_and_sent_at() {
     assert_eq!(by_id.author, "developer");
     assert_eq!(by_id.sent_at.as_deref(), Some(written_at.as_str()));
     let wanted = line.to_string();
-    let card = card_read(&server, "kept").await;
-    let on_card = card
-        .comments
+    let history = read_history(&server, "kept").await;
+    let in_history = history
+        .board_changes
         .iter()
         .find(|entry| entry.node_id == wanted)
-        .expect("the line on the card read");
-    assert_eq!(on_card.author, "developer");
-    assert_eq!(on_card.sent_at.as_deref(), Some(written_at.as_str()));
+        .expect("the line in the card's history");
+    assert_eq!(in_history.author, "developer");
+    assert_eq!(in_history.sent_at.as_deref(), Some(written_at.as_str()));
 }
 
 /// As the limit above, for a recipients line as well as a rename: a fix that
@@ -3434,6 +3546,18 @@ fn assert_no_marked_name(route: &str, read: &str) {
     }
 }
 
+/// `read` is a thread read: it holds none of the board-change `lines`, and no
+/// marked name either.
+fn assert_thread_holds_no_marked_line(route: &str, read: &str, lines: &[NodeId]) {
+    for line in lines {
+        assert!(
+            !read.contains(line.as_str()),
+            "{route} returned the history line {line}: {read}"
+        );
+    }
+    assert_no_marked_name(route, read);
+}
+
 /// `read` returned every marked line, so its lack of a name is about those lines.
 fn assert_reads_marked_lines_without_names(route: &str, read: &str, lines: &[NodeId]) {
     for line in lines {
@@ -3485,11 +3609,7 @@ async fn private_era_no_agent_route_returns_a_marked_lines_names() {
     );
     for (reader, server) in [("orch", &orch), ("a card-pinned agent", &pinned)] {
         let card = serde_json::to_string(&card_read(server, WALKED).await).expect("json");
-        assert_reads_marked_lines_without_names(
-            &format!("hylla_card_get for {reader}"),
-            &card,
-            &lines,
-        );
+        assert_thread_holds_no_marked_line(&format!("hylla_card_get for {reader}"), &card, &lines);
         for line in &lines {
             let entry = serde_json::to_string(&entry_read(server, line).await).expect("json");
             assert_reads_marked_lines_without_names(
@@ -3505,7 +3625,7 @@ async fn private_era_no_agent_route_returns_a_marked_lines_names() {
         .run_board_get(BoardGetParams::default())
         .await
         .expect("the whole board");
-    assert_reads_marked_lines_without_names(
+    assert_thread_holds_no_marked_line(
         "hylla_board_get",
         &serde_json::to_string(&whole).expect("json"),
         &lines,
@@ -3517,7 +3637,7 @@ async fn private_era_no_agent_route_returns_a_marked_lines_names() {
         })
         .await
         .expect("one card by key");
-    assert_reads_marked_lines_without_names(
+    assert_thread_holds_no_marked_line(
         "hylla_board_get with card_ids",
         &serde_json::to_string(&named).expect("json"),
         &lines,
@@ -3529,14 +3649,17 @@ async fn private_era_no_agent_route_returns_a_marked_lines_names() {
         "history reaches the sent card"
     );
     assert!(history.withheld > 0, "the fixture has private versions");
-    assert_no_marked_name(
+    assert_reads_marked_lines_without_names(
         "hylla_card_history",
         &serde_json::to_string(&history).expect("json"),
+        &lines,
     );
 
+    // A board-change line is never a search match for an agent, by its words
+    // or its names.
     let found = search_hits(&orch, WALKED, "Changed").await;
     assert!(
-        found
+        !found
             .iter()
             .any(|(node, _)| lines.iter().any(|line| line.as_str() == node)),
         "search reaches a marked line by its words: {found:?}"
@@ -3629,7 +3752,7 @@ async fn private_era_no_agent_route_returns_a_marked_lines_names() {
         .run_board_get(BoardGetParams::default())
         .await
         .expect("the whole board");
-    assert_reads_marked_lines_without_names(
+    assert_thread_holds_no_marked_line(
         "hylla_board_get, no move",
         &serde_json::to_string(&whole).expect("json"),
         &unmoved,
@@ -3641,9 +3764,14 @@ async fn private_era_no_agent_route_returns_a_marked_lines_names() {
         })
         .await
         .expect("one card by key");
-    assert_reads_marked_lines_without_names(
+    assert_thread_holds_no_marked_line(
         "hylla_board_get with card_ids, no move",
         &serde_json::to_string(&named).expect("json"),
+        &unmoved,
+    );
+    assert_reads_marked_lines_without_names(
+        "hylla_card_history, no move",
+        &serde_json::to_string(&read_history(&orch, "nomove").await).expect("json"),
         &unmoved,
     );
 }
@@ -4244,7 +4372,12 @@ async fn write_route_private_move_line_scores_zero_beside_a_plain_comment_in_its
 
     let reply = search(&orch, "while").await;
     assert!(score_of(&reply, &plain) > 0.0, "{reply:?}");
-    assert_eq!(score_of(&reply, line), 0.0, "{reply:?}");
+    assert!(
+        !reaches(&reply, line),
+        "an agent's search reads no board-change line: {reply:?}"
+    );
+    assert!(person_score(&rig, "while", &plain).await > 0.0);
+    assert_eq!(person_score(&rig, "while", line).await, 0.0);
 }
 
 /// The one line recording `key`'s move to the column a decision sends it to.
@@ -4328,7 +4461,8 @@ async fn write_route_settle_line_from_a_private_column_hides_its_source() {
         let hits = search_hits(&orch, "settled", word).await;
         assert!(hits.is_empty(), "search matched {word}: {hits:?}");
     }
-    assert_eq!(score_of(&search(&orch, "decided").await, &line), 0.0);
+    assert!(!reaches(&search(&orch, "decided").await, &line));
+    assert_eq!(person_score(&rig, "decided", &line).await, 0.0);
 }
 
 /// A decision on a card agents can see keeps every word and field, so the test above
@@ -5742,8 +5876,12 @@ async fn private_era_control_public_recipient_line_keeps_a_real_score() {
         panic!("one recipients line: {lines:?}");
     };
     assert!(
-        score_of(&search(&server, DROPPED).await, line) > 0.0,
-        "a public recipients line keeps a real score"
+        person_score(&rig, DROPPED, line).await > 0.0,
+        "a public recipients line keeps a real score in the person's search"
+    );
+    assert!(
+        !reaches(&search(&server, DROPPED).await, line),
+        "an agent's search reads no board-change line"
     );
 }
 
@@ -6421,16 +6559,22 @@ async fn write_route_sending_and_going_in_lines_score_zero_beside_what_hides_not
         .comment("plainsent", "plainsentnote", "Moved to Ready.", &[KEPT])
         .await;
 
+    // An agent's search reads no board-change line; the scores hold on the
+    // person's own search, which does.
     let reply = search(&orch, "moved").await;
     assert!(score_of(&reply, &plain) > 0.0, "{reply:?}");
-    assert!(score_of(&reply, bare) > 0.0, "{reply:?}");
+    for line in [bare, sent, going] {
+        assert!(!reaches(&reply, line), "{line}: {reply:?}");
+    }
+    assert!(person_score(&rig, "moved", &plain).await > 0.0);
+    assert!(person_score(&rig, "moved", bare).await > 0.0);
     assert_eq!(
-        score_of(&reply, sent),
+        person_score(&rig, "moved", sent).await,
         0.0,
         "the sending line's score says nothing"
     );
     assert_eq!(
-        score_of(&reply, going),
+        person_score(&rig, "moved", going).await,
         0.0,
         "the going-in line's score says nothing"
     );
@@ -7012,3 +7156,6 @@ async fn write_route_every_refusal_holding_a_drift_says_the_fixed_sentence() {
         format!("`hylla_card_move` refused: {}", named())
     );
 }
+
+#[path = "card_board_change_tests.rs"]
+mod board_change_tests;

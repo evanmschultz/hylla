@@ -388,6 +388,11 @@ describe("KanbanPage card detail", () => {
   });
 });
 
+/** The tile a card's open button sits on, which wears its bubble. */
+function tileOf(button: HTMLElement): HTMLElement {
+  return button.closest("[data-board-card-tile]") as HTMLElement;
+}
+
 const BOARD_CARD = "hylla.work@main/card/k1";
 const BOARD_Q = "hylla.work@main/question/k1-q1";
 
@@ -659,14 +664,14 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
     const unread = await screen.findByRole("button", {
       name: "Open Release name, 1 open question, new",
     });
-    expect(unread.querySelector("[data-unseen]")).not.toBeNull();
+    expect(tileOf(unread).querySelector("[data-unseen]")).not.toBeNull();
 
     fireEvent.click(unread);
     fireEvent.click(await screen.findByRole("button", { name: "Back" }));
     const opened = await screen.findByRole("button", {
       name: "Open Release name, 1 open question",
     });
-    expect(opened.querySelector("[data-unseen]")).toBeNull();
+    expect(tileOf(opened).querySelector("[data-unseen]")).toBeNull();
     expect(document.querySelector("[data-unseen]")).toBeNull();
 
     // Kept on the device, which is what a new launch reads (a page reload in
@@ -680,7 +685,7 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
     const again = await screen.findByRole("button", {
       name: "Open Release name, 1 open question",
     });
-    expect(again.querySelector("[data-unseen]")).toBeNull();
+    expect(tileOf(again).querySelector("[data-unseen]")).toBeNull();
 
     // A question asked since brings it back.
     read = twoQuestions();
@@ -710,7 +715,7 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
     const quiet = await screen.findByRole("button", {
       name: "Open Release name",
     });
-    expect(quiet.querySelector("[data-unseen]")).toBeNull();
+    expect(tileOf(quiet).querySelector("[data-unseen]")).toBeNull();
 
     // His own comment is never news to him.
     read = withComments(["c-old", "orchestrator"], ["c-own", "developer"]);
@@ -734,14 +739,14 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
       { name: "Open Release name, new" },
       { timeout: POLL_INTERVAL_MS * 2 },
     );
-    expect(fresh.querySelector("[data-unseen]")).not.toBeNull();
+    expect(tileOf(fresh).querySelector("[data-unseen]")).not.toBeNull();
 
     fireEvent.click(fresh);
     fireEvent.click(await screen.findByRole("button", { name: "Back" }));
     const opened = await screen.findByRole("button", {
       name: "Open Release name",
     });
-    expect(opened.querySelector("[data-unseen]")).toBeNull();
+    expect(tileOf(opened).querySelector("[data-unseen]")).toBeNull();
     expect(
       JSON.parse(localStorage.getItem("hylla:board-seen") ?? "[]"),
     ).toContain("c-new");
