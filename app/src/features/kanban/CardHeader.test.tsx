@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 
 import type { KanbanFreeCard } from "@/lib/hylla";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { CardHeader, colourStyle } from "./CardHeader";
 
@@ -20,12 +26,50 @@ const columns = [
   { name: "ready", label: "Ready", position: 0, colour: "blue" },
   { name: "done", label: "Done", position: 1, colour: "green" },
 ];
-it("names the state in words, with no picker", () => {
+it("names the state in plain words where it cannot be changed", () => {
   render(<CardHeader card={card} columns={columns} title="A card" />);
   expect(screen.queryByRole("combobox")).toBeNull();
+  expect(screen.queryByRole("button")).toBeNull();
   expect(document.querySelector("[data-card-state]")?.textContent).toBe(
     "Ready",
   );
+});
+it("makes the state chip a touch-sized button that hands over its press, and draws no select", () => {
+  const onChangeState = vi.fn();
+  const view = render(
+    <CardHeader
+      card={card}
+      columns={columns}
+      title="A card"
+      onChangeState={onChangeState}
+    />,
+  );
+  const chip = screen.getByRole("button", {
+    name: "State of A card: Ready. Change",
+  });
+  expect(chip.getAttribute("aria-haspopup")).toBe("dialog");
+  expect(chip.className).toContain("min-h-(--touch-target)");
+  expect(chip.className).toContain("focus-visible:outline-ring");
+  expect(view.container.querySelector("svg")).toBeTruthy();
+  expect(view.container.querySelectorAll("select, option")).toHaveLength(0);
+  expect(document.querySelector("[data-card-state]")?.textContent).toBe(
+    "Ready",
+  );
+  fireEvent.click(chip);
+  expect(onChangeState).toHaveBeenCalledWith(chip);
+  view.rerender(
+    <CardHeader
+      card={card}
+      columns={columns}
+      title="A card"
+      onChangeState={onChangeState}
+      busy
+    />,
+  );
+  // Still focusable while it moves, so focus stays on it; a press does nothing.
+  expect(chip.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(chip);
+  expect(onChangeState).toHaveBeenCalledTimes(1);
 });
 it("reports a missing theme colour and clears the warning when the theme supplies it", async () => {
   render(<CardHeader card={card} columns={columns} title="A card" />);

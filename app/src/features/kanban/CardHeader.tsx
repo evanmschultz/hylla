@@ -95,17 +95,24 @@ export function stateColour(colour: string | null | undefined): string {
  * whole chip, so the target stays touch-sized while the drawn chip stays one
  * text line tall. The words before the select size it, so the whole state
  * fits; where the row is narrower still, they are cut, never wrapped.
+ *
+ * With `onPress` instead the chip is a button that hands its press to a
+ * picker kept elsewhere, as a list of sub-cards does: a list with a select
+ * per row is slow to draw. While `busy` it stays focusable, so focus is not
+ * lost while the card moves, and a press does nothing.
  */
 export function StateChip({
   card,
   columns,
   busy = false,
   onMove,
+  onPress,
 }: {
   card: Pick<KanbanFreeCard, "column" | "title">;
   columns: readonly KanbanColumn[];
   busy?: boolean;
   onMove?: (column: string) => void | Promise<void>;
+  onPress?: (chip: HTMLButtonElement) => void;
 }): ReactElement {
   const colour = columns.find((c) => c.name === card.column)?.colour;
   const words = columnLabel(columns, card.column);
@@ -116,6 +123,36 @@ export function StateChip({
       style={{ backgroundColor: stateColour(colour) }}
     />
   );
+  const arrow = (
+    <HugeiconsIcon
+      icon={ArrowDown01Icon}
+      aria-hidden="true"
+      className="size-3 shrink-0 text-muted-foreground"
+    />
+  );
+  if (onPress)
+    return (
+      <button
+        type="button"
+        data-state-chip=""
+        aria-label={`State of ${card.title}: ${words}. Change`}
+        aria-haspopup="dialog"
+        aria-disabled={busy ? "true" : undefined}
+        title={words}
+        className="group inline-flex min-h-(--touch-target) max-w-full min-w-0 shrink items-center rounded-md focus-visible:outline-2 focus-visible:outline-ring aria-disabled:cursor-default"
+        onClick={(e) => {
+          if (!busy) onPress(e.currentTarget);
+        }}
+      >
+        <span className="inline-flex min-h-6 min-w-0 items-center gap-1 rounded-md border bg-card px-2 text-small group-hover:bg-accent group-aria-disabled:opacity-60">
+          {dot}
+          <span data-card-state="" className="min-w-0 truncate">
+            {words}
+          </span>
+          {arrow}
+        </span>
+      </button>
+    );
   if (!onMove)
     return (
       <span className="inline-flex min-h-6 max-w-full min-w-0 shrink items-center gap-1 rounded-md border bg-card px-2 text-small">
@@ -138,11 +175,7 @@ export function StateChip({
         <span aria-hidden className="min-w-0 truncate">
           {words}
         </span>
-        <HugeiconsIcon
-          icon={ArrowDown01Icon}
-          aria-hidden="true"
-          className="size-3 shrink-0 text-muted-foreground"
-        />
+        {arrow}
       </span>
       <select
         aria-label={`State of ${card.title}`}
@@ -224,9 +257,9 @@ export function ColourWarnings({
 
 /**
  * A sub-card row's identity: title, kind and state, readable without colour.
- * The state is words only, as on a board tile: a picker per row drew one
- * select and an option per column for every sub-card, and a large parent was
- * slow to open. A sub-card moves from its own opened card.
+ * With `onChangeState` the state chip is a button that opens the list's one
+ * column picker for this card; the row draws no select of its own, since a
+ * select per row made a large parent slow to open.
  */
 export function CardHeader({
   card,
@@ -236,6 +269,8 @@ export function CardHeader({
   children,
   compact = false,
   attention,
+  onChangeState,
+  busy = false,
 }: {
   compact?: boolean;
   attention?: ReactNode;
@@ -244,6 +279,9 @@ export function CardHeader({
   kinds?: readonly KanbanTag[];
   title: ReactNode;
   children?: ReactNode;
+  onChangeState?: (chip: HTMLButtonElement) => void;
+  /** The card is moving: the chip takes no press until it ends. */
+  busy?: boolean;
 }) {
   const kind = kinds.find((k) => k.name === card.kind);
   const kindBadge = kind && (
@@ -258,7 +296,12 @@ export function CardHeader({
         <div className="min-w-[min(10rem,100%)] max-w-full flex-1">{title}</div>
         {compact && kindBadge}
         {compact && attention}
-        <StateChip card={card} columns={columns} />
+        <StateChip
+          card={card}
+          columns={columns}
+          busy={busy}
+          onPress={onChangeState}
+        />
       </div>
       {!compact && kindBadge}
       {!compact && attention}
