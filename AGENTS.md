@@ -19,6 +19,11 @@ loaded at the end, holds each rule in full.
 - Memory is for temporary notes only. Write one rarely, name the card that will replace it, and
   delete it when that card holds the content. Never keep a rule in memory.
 - Code location: use graphify, then read the current bytes.
+- HYLLA.md and SPEC.md are deleted. Whenever you touch a file, in any crate or the front end,
+  clean every citation of them in that file (`SPEC INV-…`, `SPEC §…`, `HYLLA §…`, the file names):
+  say the reason in plain present words, or drop a bare pointer. Find them with
+  `git grep -nE 'SPEC\.md|HYLLA\.md|SPEC (INV|DES|REQ|§)|HYLLA §|INV-[0-9]+' -- <path>`. The list
+  by area is on card docs-second-pass-bare-spec-citations-2026-11-12.
 
 ## Talking
 
