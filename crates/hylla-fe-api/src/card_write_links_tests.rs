@@ -45,6 +45,12 @@ struct World {
 }
 
 async fn world() -> World {
+    world_on(false).await
+}
+
+/// [`world`], its graph on its own `work.db` when `on_file`, so the rows a
+/// read decodes can be counted.
+async fn world_on(on_file: bool) -> World {
     let dir = tempfile::tempdir().expect("tempdir");
     let base = std::fs::canonicalize(dir.path()).expect("canonical");
     let root = base.join("project");
@@ -55,10 +61,26 @@ async fn world() -> World {
     repo.checkout("main", &files);
     let outside = base.join("elsewhere");
     std::fs::create_dir(&outside).expect("outside");
-    let storage = SqliteStorage::open_in_memory().await.expect("open");
-    let work = WorkGraph::from_storage(std::sync::Arc::new(storage))
-        .await
-        .expect("schema");
+    let work = if on_file {
+        use hylla_config::{
+            Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML,
+        };
+        // Beside the project, never holding it, as Hylla's data folder is.
+        let data = base.join("data");
+        std::fs::create_dir(&data).expect("data folder");
+        let path = camino::Utf8PathBuf::from_path_buf(data.join("work.db")).expect("utf8 path");
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("write policy"));
+        cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits"));
+        WorkGraph::open_at(&path, &cascade)
+            .await
+            .expect("file work graph")
+    } else {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        WorkGraph::from_storage(std::sync::Arc::new(storage))
+            .await
+            .expect("schema")
+    };
     let settings = SettingsDb::open_in_memory().await.expect("settings");
     settings
         .seed_default_attachment_limits()
@@ -163,6 +185,11 @@ impl World {
     /// A file an agent links: written straight to the work graph, as the
     /// MCP route writes it, so no trust is recorded.
     async fn agent_link(&self, key: &str, repo_path: &str) -> String {
+        self.agent_link_on(&self.card_id, key, repo_path).await
+    }
+
+    /// [`Self::agent_link`] on a comment on the card `card_id`.
+    async fn agent_link_on(&self, card_id: &str, key: &str, repo_path: &str) -> String {
         let pinned = pin_file(
             &self.work,
             &self.settings,
@@ -173,7 +200,7 @@ impl World {
         )
         .await
         .expect("pinned");
-        let card = crate::parse_node_id(&self.card_id).expect("card id");
+        let card = crate::parse_node_id(card_id).expect("card id");
         let (_, added) = self
             .work
             .entry_with_links(
@@ -1698,5 +1725,173 @@ async fn the_person_changes_who_a_card_goes_to() {
             .as_ref()
             .and_then(|c| c["action"].as_str())
             != Some("editors"))
+    );
+}
+
+impl World {
+    /// A card in "todo", by `key`.
+    async fn todo_card(&self, key: &str) -> String {
+        card_create(
+            &self.work,
+            &self.settings,
+            &person(),
+            CardCreateRequest {
+                key: key.to_owned(),
+                title: format!("Card {key}"),
+                body: String::new(),
+                column: "todo".to_owned(),
+                to: Some(vec!["builder".to_owned()]),
+                attachments: Vec::new(),
+                links: Vec::new(),
+            },
+        )
+        .await
+        .expect("card")
+        .card_id
+    }
+
+    /// Other cards up to `count` in all, each with two comments, so the board
+    /// grows around the cards a test reads.
+    async fn grow_to(&self, made: &mut usize, count: usize) {
+        for index in *made..count {
+            let card = self.todo_card(&format!("other-{index}")).await;
+            let card = crate::parse_node_id(&card).expect("card id");
+            for entry in 0..2 {
+                self.work
+                    .create(
+                        NewWorkNode {
+                            kind: WorkNodeKind::Comment,
+                            key: format!("other-{index}-{entry}"),
+                            author: Author::new("writer").expect("writer"),
+                            body: "Another card's thread. ".repeat(16),
+                            to: Vec::new(),
+                        },
+                        &[(hylla_work::WorkEdgeKind::On, card.clone())],
+                    )
+                    .await
+                    .expect("other thread entry");
+            }
+        }
+        *made = count;
+    }
+}
+
+/// A linked file read costs the same rows on a board of any size: its access
+/// check reads only what places that file on its card, never the board. Both
+/// an untrusted file, which answers the trust question, and a trusted one,
+/// read by its pin, are measured. Card speed-3-card-scoped-reads-2026-11-12.
+#[tokio::test]
+async fn a_link_read_reads_the_same_rows_on_a_board_of_any_size() {
+    let w = world_on(true).await;
+    let trusted = w.agent_link("a1", FILE).await;
+    attachment_trust_set(&w.work, &w.settings, &trusted, TrustDecision::Trusted)
+        .await
+        .expect("trusted");
+    let untrusted = w.agent_link("a2", "README.md").await;
+    let mut made = 0;
+    // (other cards, trusted read rows, untrusted read rows)
+    let mut measured: Vec<(usize, u64, u64)> = Vec::new();
+    for others in [0, 16, 64] {
+        w.grow_to(&mut made, others).await;
+        let mut rows = Vec::new();
+        for id in [&trusted, &untrusted] {
+            let before = w.work.reader_payload_row_count().expect("real adapter");
+            let read = link_read(&w.work, &w.settings, id).await.expect("read");
+            rows.push(w.work.reader_payload_row_count().expect("rows") - before);
+            match (id == &trusted, read) {
+                (true, LinkRead::Pinned { .. }) | (false, LinkRead::TrustRequired { .. }) => {}
+                (_, other) => panic!("{id}: {other:?}"),
+            }
+        }
+        measured.push((others, rows[0], rows[1]));
+    }
+    let (_, trusted_rows, untrusted_rows) = measured[0];
+    for &(others, t, u) in &measured {
+        assert_eq!(
+            (t, u),
+            (trusted_rows, untrusted_rows),
+            "beside {others} other cards a link read (trusted, untrusted) {t}, {u} rows; \
+             on the bare board {trusted_rows}, {untrusted_rows}: {measured:?}"
+        );
+    }
+}
+
+/// The access check a link read makes on the rows it reads answers as the
+/// check on the whole board answered, for the person and for an agent who may
+/// not see "todo": a file on a comment on an archived card, on a sub-card two
+/// levels down, and on an open card; an id naming no file; and a card's id
+/// given as a file's. The reply is the one that check leads to.
+#[tokio::test]
+async fn a_link_read_answers_as_the_whole_board_check_answered() {
+    let w = world().await;
+    let board = hylla_work::Board::new(&w.work, &w.settings);
+    let node = |id: &String| {
+        let id = crate::parse_node_id(id).expect("id");
+        let work = &w.work;
+        async move { work.node(&id).await.expect("card") }
+    };
+    let archived = w.todo_card("archived").await;
+    let on_archived = w.agent_link_on(&archived, "on-archived", FILE).await;
+    board
+        .archive(&node(&archived).await, &person(), true)
+        .await
+        .expect("archive");
+    let parent = w.todo_card("parent").await;
+    let child = w.todo_card("child").await;
+    let grandchild = w.todo_card("grandchild").await;
+    for (card, under) in [(&child, &parent), (&grandchild, &child)] {
+        let under = crate::parse_node_id(under).expect("id");
+        board
+            .reparent(&node(card).await, &person(), Some(&under))
+            .await
+            .expect("reparent");
+    }
+    let on_deep = w.agent_link_on(&grandchild, "on-deep", FILE).await;
+    let on_comment = w.agent_link("on-comment", FILE).await;
+    let nothing = w
+        .work
+        .id_for(WorkNodeKind::Attachment, "no-such-file")
+        .expect("id")
+        .as_str()
+        .to_owned();
+
+    let head = w.work.head().await.expect("whole board");
+    let at = w.work.high_water().await.expect("pin");
+    let agent = hylla_work::Sight::new(
+        hylla_work::Reader::Agent,
+        ["todo".to_owned()].into_iter().collect(),
+    );
+    for target in [&on_archived, &on_deep, &on_comment, &nothing, &w.card_id] {
+        let id = crate::parse_node_id(target).expect("id");
+        let subject = hylla_work::Subject::Attachment(&id);
+        let view = w.work.sight_head_at(&[subject], at).await.expect("view");
+        for sight in [hylla_work::Sight::person(), agent.clone()] {
+            assert_eq!(
+                sight.sees_in(&view, None, subject).expect("narrow"),
+                sight.sees(&head, None, subject).expect("whole"),
+                "{target} as {:?}",
+                sight.reader()
+            );
+        }
+        let read = link_read(&w.work, &w.settings, target).await;
+        if [&nothing, &w.card_id].contains(&target) {
+            assert!(
+                matches!(&read, Err(KanbanBoardError::Work(WorkError::UnknownAttachment { id }))
+                    if id == target),
+                "{target}: {read:?}"
+            );
+        } else {
+            match read.expect("read") {
+                LinkRead::TrustRequired { trust } => assert_eq!(&trust.attachment_id, target),
+                other => panic!("{target}: asked first, not {other:?}"),
+            }
+        }
+    }
+    let deep = crate::parse_node_id(&on_deep).expect("id");
+    assert!(
+        !agent
+            .sees(&head, None, hylla_work::Subject::Attachment(&deep))
+            .expect("whole"),
+        "control: the agent's check hides a file in a column it may not see"
     );
 }

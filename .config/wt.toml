@@ -4,9 +4,17 @@
 #
 # pre-start also writes the folder into the worktree's `.hylla/cargo-build.toml`, which the tracked
 # `.cargo/config.toml` includes, so a plain `cargo ...` in the worktree builds there.
+#
+# The same file caps a worktree's cargo at half the machine's cores (`[build] jobs`), so a run
+# beside the gate leaves the gate the rest (DL-771). The gate's one fixed checkout, a worktree
+# whose folder is named `wt-batch3`, gets no cap. Its path is matched here because this hook runs
+# before anything is in the worktree: the gate's other mark, `.hylla/gate-checkout` (made by hand,
+# read by xtask for nextest and vitest, `xtask/src/gate_checkout.rs`), cannot exist yet.
+# `.hylla/MACHINE.md` names the checkout. The main checkout is no worktree and writes its own file.
+# `.hylla/build-clean/tests/hook_config.rs` runs this hook.
 
 [pre-start]
-hylla-build = '''dir="$(hylla-build claim {{ worktree_path }})" && dir="${dir#CARGO_TARGET_DIR=}" && mkdir -p {{ worktree_path }}/.hylla && printf '[build]\ntarget-dir = "%s"\n' "$dir" > {{ worktree_path }}/.hylla/cargo-build.toml && echo "CARGO_TARGET_DIR=$dir"'''
+hylla-build = '''dir="$(hylla-build claim {{ worktree_path }})" && dir="${dir#CARGO_TARGET_DIR=}" && mkdir -p {{ worktree_path }}/.hylla && { printf '[build]\ntarget-dir = "%s"\n' "$dir"; case {{ worktree_path }} in */wt-batch3) ;; *) printf 'jobs = %s\n' "$(( ($(getconf _NPROCESSORS_ONLN) + 1) / 2 ))" ;; esac; } > {{ worktree_path }}/.hylla/cargo-build.toml && echo "CARGO_TARGET_DIR=$dir"'''
 
 [post-remove]
 hylla-build = "hylla-build release {{ worktree_path }} --repo {{ repo_path }}"

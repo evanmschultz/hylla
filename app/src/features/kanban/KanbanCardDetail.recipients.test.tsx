@@ -1225,6 +1225,8 @@ describe("the pinned box's To row on a narrow screen", () => {
 
   /** Tells every observer the pinned area was resized, as opening the box does. */
   let opened = () => {};
+  /** Every observer `pinnedAreaOf` built: what it watches, and whether it let go. */
+  let built: { watched: Element[]; gone: boolean }[] = [];
 
   /**
    * A pinned area `room` px tall, under lines 44 px tall, measured as a
@@ -1239,14 +1241,24 @@ describe("the pinned box's To row on a narrow screen", () => {
   ): () => void {
     const roomNow = typeof room === "number" ? () => room : room;
     const told: (() => void)[] = [];
+    built = [];
     vi.stubGlobal(
       "ResizeObserver",
       class {
+        seen = { watched: [] as Element[], gone: false };
         constructor(cb: ResizeObserverCallback) {
           told.push(() => cb([], this as unknown as ResizeObserver));
+          built.push(this.seen);
         }
-        observe() {}
-        disconnect() {}
+        observe(target: Element) {
+          this.seen.watched.push(target);
+        }
+        unobserve(target: Element) {
+          this.seen.watched = this.seen.watched.filter((t) => t !== target);
+        }
+        disconnect() {
+          this.seen.gone = true;
+        }
       },
     );
     opened = () =>
@@ -1490,8 +1502,11 @@ describe("the pinned box's To row on a narrow screen", () => {
       area.room = 600;
       opened();
       expect(form.hasAttribute("data-composer-line")).toBe(true);
-      // Shut by a press outside it, focus going nowhere in the box.
+      // Shut by a press outside it, focus going nowhere in the box. The
+      // press's click ends it, as a browser's does, so the next test's first
+      // click is heard.
       fireEvent.pointerDown(document.body);
+      fireEvent.click(document.body);
       await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
       expect(form.contains(document.activeElement)).toBe(false);
       expect(form.hasAttribute("data-composer-writing")).toBe(false);
@@ -1499,6 +1514,85 @@ describe("the pinned box's To row on a narrow screen", () => {
         expect(form.hasAttribute("data-composer-line")).toBe(false),
       );
     } finally {
+      restore();
+    }
+  });
+
+  // A new observer is told of every box it watches in the browser's next
+  // resize step. One built inside that step, as a pick in the open list can
+  // make happen through the list's placer, leaves the shallower boxes' notices,
+  // the phone's tab bar's among them, undelivered: the browser's
+  // "ResizeObserver loop" error (card edge-e2e-other-projects-two-rare-edges-2026-11-13).
+  // So the box is measured again as writing and its list start and end by the
+  // one observer it was built with.
+  it("measures again as writing and its list start and end, with the one observer built for the box", async () => {
+    const area = { room: 600 };
+    const restore = pinnedAreaOf(() => area.room);
+    const unbar = phoneTabBar();
+    const query = vi.spyOn(Element.prototype, "querySelector");
+    // Each measure asks once whether the label line says who it goes to.
+    const measures = () =>
+      query.mock.calls.filter(([s]) => s === "[data-composer-to-summary]")
+        .length;
+    try {
+      panel(boardCard());
+      opened();
+      const form = screen.getByTestId("kanban-comment-form");
+      const top = form.querySelector("[data-composer-top]") as HTMLElement;
+      const layout = () => built.filter((o) => o.watched.includes(top));
+      expect(layout()).toHaveLength(1);
+      expect(layout()[0].watched).toContain(
+        document.querySelector("[data-phone-tab-bar]"),
+      );
+      expect(form.hasAttribute("data-composer-line")).toBe(false);
+
+      // Shrunk with nothing resized as it is told: writing starting measures
+      // again, and the row folds into the label line.
+      area.room = 80;
+      let was = measures();
+      const box = within(form).getByRole("textbox", { name: "Comment" });
+      act(() => box.focus());
+      expect(measures()).toBeGreaterThan(was);
+      expect(form.hasAttribute("data-composer-line")).toBe(true);
+      expect(layout()).toHaveLength(1);
+
+      // The list opened from the line by its key measures again; focus going
+      // into the list, outside the form, ends the writing, which does too.
+      const line = within(form).getByTestId("composer-to-line");
+      act(() => line.focus());
+      was = measures();
+      fireEvent.keyDown(line, { key: "Enter" });
+      const menu = await screen.findByRole("menu");
+      expect(measures()).toBeGreaterThan(was);
+      was = measures();
+      await waitFor(() =>
+        expect(form.hasAttribute("data-composer-writing")).toBe(false),
+      );
+      expect(measures()).toBeGreaterThan(was);
+      fireEvent.click(
+        within(menu).getByRole("menuitemcheckbox", { name: "builder" }),
+      );
+      await waitFor(() =>
+        expect(line.dataset.recipients).toBe(
+          JSON.stringify(["lead", "builder"]),
+        ),
+      );
+      expect(layout()).toHaveLength(1);
+
+      // Grown back with nothing resized as it is told: the list shutting
+      // measures again, and the row unfolds.
+      area.room = 600;
+      fireEvent.pointerDown(document.body);
+      fireEvent.click(document.body);
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      await waitFor(() =>
+        expect(form.hasAttribute("data-composer-line")).toBe(false),
+      );
+      expect(layout()).toHaveLength(1);
+      expect(layout()[0].gone).toBe(false);
+    } finally {
+      query.mockRestore();
+      unbar();
       restore();
     }
   });

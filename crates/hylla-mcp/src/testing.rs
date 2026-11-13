@@ -993,6 +993,18 @@ impl Storage for Faulty {
         self.inner.work_receipts_changed_since(scope, since)
     }
 
+    async fn work_changes_since(
+        &self,
+        scope: &Scope,
+        recipients: &[String],
+        since: Snapshot,
+        limit: std::num::NonZeroU32,
+    ) -> Result<hylla_storage::WorkChanges, StorageError> {
+        self.inner
+            .work_changes_since(scope, recipients, since, limit)
+            .await
+    }
+
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         if q.kinds.is_empty() || q.kinds.iter().any(|kind| kind == "work.card") {
             self.bulk_reads

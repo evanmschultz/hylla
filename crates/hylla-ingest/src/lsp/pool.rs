@@ -1003,6 +1003,39 @@ mod tests {
         }
     }
 
+    /// Who held `checkout`'s lock when [`unheld`] said it was held: every
+    /// process `lsof` finds with the lock file open, then whether the lock
+    /// is free by now. This test's own pid in the list means the drop left a
+    /// handle open; another pid names the process that shares the handle; an
+    /// empty list with the lock free means the holder was gone within the
+    /// time `lsof` took.
+    fn holders(checkout: &Utf8Path) -> String {
+        let lock = checkout.parent().expect("keyed dir").join("lock");
+        let listed = match std::process::Command::new("lsof")
+            .args(["-n", "-P", "--"])
+            .arg(lock.as_std_path())
+            .stdin(std::process::Stdio::null())
+            .output()
+        {
+            Ok(out) => format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+            Err(error) => format!("lsof could not run: {error}"),
+        };
+        let now = if unheld(checkout) {
+            "free"
+        } else {
+            "still held"
+        };
+        format!(
+            "checkout lock {lock} held; this test is pid {}; lsof:\n{listed}after lsof the lock \
+             is {now}",
+            std::process::id()
+        )
+    }
+
     /// A declared zero idle lifetime closes the session at release: server
     /// reaped, and its copy let go of, kept for the next ingest of the key.
     #[tokio::test(flavor = "multi_thread")]
@@ -1018,7 +1051,11 @@ mod tests {
         );
         lease.release().await;
         assert!(!alive(pids[0]), "released server still running");
-        assert!(unheld(&checkout), "a closed session still holds its copy");
+        assert!(
+            unheld(&checkout),
+            "a closed session still holds its copy: {}",
+            holders(&checkout)
+        );
     }
 
     /// The declared idle lifetime is what evicts: an unused session closes
@@ -1042,7 +1079,8 @@ mod tests {
         );
         assert!(
             unheld(&checkout),
-            "idle checkout held past its declared lifetime"
+            "idle checkout held past its declared lifetime: {}",
+            holders(&checkout)
         );
     }
 
@@ -1060,7 +1098,7 @@ mod tests {
         older.release().await;
         newer.release().await;
         assert!(!alive(older_pids[0]), "the oldest idle session was kept");
-        assert!(unheld(&older_checkout));
+        assert!(unheld(&older_checkout), "{}", holders(&older_checkout));
         assert!(alive(newer_pids[0]), "the newest idle session was evicted");
     }
 
@@ -1110,7 +1148,7 @@ mod tests {
         let (pids, checkout) = (lease.server_pids(), lease.checkout_root().to_owned());
         drop(lease);
         assert!(!alive(pids[0]));
-        assert!(unheld(&checkout));
+        assert!(unheld(&checkout), "{}", holders(&checkout));
         let again = self::lease(&pool, &root, &base, "main", keep(Duration::ZERO, 4)).await;
         assert!(!again.reused());
         again.release().await;
@@ -1135,6 +1173,6 @@ mod tests {
         assert!(alive(pids[0]));
         drop(pool);
         assert!(!alive(pids[0]));
-        assert!(unheld(&checkout));
+        assert!(unheld(&checkout), "{}", holders(&checkout));
     }
 }

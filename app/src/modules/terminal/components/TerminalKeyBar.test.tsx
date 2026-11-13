@@ -23,6 +23,7 @@ import {
 } from "vitest";
 import { resetModifiers } from "../lib/keyBar";
 import { getLiveSlotForLeaf, getSlotForLeaf } from "../lib/rendererPool";
+import { dropOrphanedStyleSheets } from "../terminalBoundary.test-support";
 
 // This file's long-press cases hold the old way of selecting by touch, the
 // text laid over the grid for iOS. The app-drawn way is held in
@@ -115,11 +116,14 @@ afterEach(async () => {
     mod.disposeSession(s.leafId);
   clearMocks();
   for (const host of hosts.splice(0)) host.remove();
+  // Last, so the grids of sessions and hosts removed above are let go too.
+  dropOrphanedStyleSheets();
 });
 
-// The session module, xterm under it and the bar take seconds to import cold
-// on a busy machine: paid once here, never inside a case's own timeout, so a
-// case run alone by a filter is timed as one run with the file is.
+// The session module, xterm under it, the bar and the workspace layout take
+// seconds to import cold on a busy machine: paid once here, never inside a
+// case's own timeout, so a case run alone by a filter is timed as one run
+// with the file is.
 // The import listens for desktop events, so IPC is answered while it runs,
 // as each case's own `mockIPC` answers it.
 beforeAll(async () => {
@@ -127,6 +131,7 @@ beforeAll(async () => {
   try {
     await import("../lib/useTerminalSession");
     await import("./TerminalKeyBar");
+    await import("@/app/WorkspaceLayout");
   } finally {
     clearMocks();
   }
@@ -232,8 +237,7 @@ async function barFor(leafId: number, signal?: AbortSignal) {
   );
 }
 
-// First in the file, so it pays the cold import of the session module.
-describe("key bar with the soft keyboard up", { timeout: 60_000 }, () => {
+describe("key bar with the soft keyboard up", () => {
   const realViewport = window.visualViewport;
   const realInner = window.innerHeight;
   function keyboardUp(pinnedFrame: boolean) {
@@ -857,7 +861,7 @@ describe("long-press on the terminal", () => {
 
 // Each case starts a live session and walks the sheet; at a load of 37 on
 // this host a walk of every group took past the default 5 s.
-describe("TerminalKeyBar", { timeout: 60_000 }, () => {
+describe("TerminalKeyBar", () => {
   const openKeys = () =>
     fireEvent.click(screen.getByRole("button", { name: "Keys" }));
   const sheet = () => screen.getByRole("dialog", { name: "Keys" });

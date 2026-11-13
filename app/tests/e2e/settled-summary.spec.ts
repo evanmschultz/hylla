@@ -307,6 +307,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "mount/terminalOwner.tsx": "not-readiness",
   "mount/terminalSelect.tsx": "not-readiness",
   "mount/terminalTouchSelect.tsx": "not-readiness",
+  // Its `ready` is `document.fonts.ready`, never the graph renderer.
+  "mouse-own-phone-terminal-select.spec.ts": "not-readiness",
   "palette-focus.spec.ts": "not-readiness",
   "palette.ts": "not-readiness",
   "panel-sizes.spec.ts": "not-readiness",
@@ -350,6 +352,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   // declared, not blessed: the declaration is what a dropped bound-check filter
   // would silently invalidate.
   "readiness-bound-lock.ts": claimant(1, ["renderer:\\s*ready"]),
+  // Its `ready` is `document.fonts.ready`, never the graph renderer.
+  "replay-own-phone-terminal-select.spec.ts": "not-readiness",
   // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
   "resize-loop.spec.ts": "not-readiness",
   "run-workflow.spec.ts": "not-readiness",

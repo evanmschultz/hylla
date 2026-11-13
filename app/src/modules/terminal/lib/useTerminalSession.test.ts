@@ -1772,11 +1772,9 @@ describe("useTerminalSession desktop leaf", () => {
     ["plain", false],
     ["blocks", true],
   ])("a replay neither copies to the clipboard nor moves the directory (%s)", async (_mode, blocks) => {
+    // A program's copy goes the terminal's Copy way: on the desktop, the
+    // native clipboard plugin.
     const copied: string[] = [];
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText: async (t: string) => void copied.push(t) },
-    });
     const dirs: string[] = [];
     const clip = (t: string) => `\x1b]52;c;${btoa(t)}\x07`;
     const cwd = (d: string) => `\x1b]7;file://host${d}\x07`;
@@ -1784,6 +1782,10 @@ describe("useTerminalSession desktop leaf", () => {
     const leafId = nextLeaf++;
     let onData: unknown = null;
     ipc.answer = (cmd, args) => {
+      if (cmd === "plugin:clipboard-manager|write_text") {
+        copied.push(String((args as { text?: unknown }).text));
+        return null;
+      }
       if (cmd === "pty_reattach") {
         onData = (args as { onData: unknown }).onData;
         send(onData, replay);
@@ -1821,7 +1823,10 @@ describe("useTerminalSession desktop leaf", () => {
     send(onData, `${clip("new-copy")}${cwd("/new/dir")}new$ `);
     await term.flush();
     await microtasks();
-    expect([copied, dirs]).toEqual([["new-copy"], ["/new/dir"]]);
+    // The plugin is loaded on its first write.
+    await waitFor(() =>
+      expect([copied, dirs]).toEqual([["new-copy"], ["/new/dir"]]),
+    );
     expect(mod.leafCwd(leafId)).toBe("/new/dir");
   });
 
