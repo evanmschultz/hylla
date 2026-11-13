@@ -13,9 +13,8 @@ import { copyOnPhoneKey } from "../lib/textLayer";
 import {
   activeTouchSelection,
   cellAt,
-  EDGE_STEP_MS,
   type End,
-  edgeStep,
+  followPointer,
   gridOf,
   placeBar,
   pointOf,
@@ -97,6 +96,9 @@ function place(sel: TouchSelection, refs: Refs): void {
   const grid = gridOf(sel.term);
   if (!a || !b || !bar || !ends || !grid) return;
   const band = visibleBand(sel.term, grid);
+  // A mouse choosing cells would have them under its pointer; they show as
+  // it lifts, so Copy is there for a person with no keyboard.
+  const hidden = sel.pointerDragging;
   // Every size is read before anything is written, so a frame lays out once.
   const sizes = {
     a: a.offsetWidth / 2,
@@ -118,7 +120,7 @@ function place(sel: TouchSelection, refs: Refs): void {
   ) => {
     // The start's knob sits above its row, the end's below, as iOS draws them.
     const y = first ? p.top - KNOB_PX / 2 : p.bottom + KNOB_PX / 2;
-    putAt(el, p.x - half, y - half, inBand(p));
+    putAt(el, p.x - half, y - half, inBand(p) && !hidden);
     const name = first ? START_HANDLE_NAME : END_HANDLE_NAME;
     if (el.getAttribute("aria-label") !== name) {
       el.setAttribute("aria-label", name);
@@ -146,7 +148,7 @@ function place(sel: TouchSelection, refs: Refs): void {
     bottom: band.bottom,
   };
   const at = placeBar(box, sizes.bar, screen, BAR_GAP_PX, KNOB_PX);
-  putAt(bar, at.left, at.top, true);
+  putAt(bar, at.left, at.top, !hidden);
 }
 
 /**
@@ -156,38 +158,9 @@ function place(sel: TouchSelection, refs: Refs): void {
  */
 function dragHandle(el: HTMLElement, sel: TouchSelection, end: End) {
   let grab: { dx: number; dy: number } | null = null;
-  let finger: { x: number; y: number } | null = null;
-  let frame = 0;
-  let edge: ReturnType<typeof setInterval> | null = null;
-  let edgeDir: -1 | 0 | 1 = 0;
-
-  const stopEdge = () => {
-    if (edge !== null) clearInterval(edge);
-    edge = null;
-    edgeDir = 0;
-  };
-
-  const follow = () => {
-    frame = 0;
-    const grid = gridOf(sel.term);
-    if (!grab || !finger || !grid) return;
-    sel.move(end, cellAt(grid, finger.x - grab.dx, finger.y - grab.dy));
-    const band = visibleBand(sel.term, grid);
-    const rowH = (grid.box.bottom - grid.box.top) / grid.rows;
-    // The other screen has no history to scroll.
-    const dir =
-      sel.term.buffer.active.type === "normal"
-        ? edgeStep(finger.y, band, rowH)
-        : 0;
-    if (dir === edgeDir) return;
-    stopEdge();
-    if (dir === 0) return;
-    edgeDir = dir;
-    edge = setInterval(() => {
-      sel.term.scrollLines(edgeDir);
-      if (frame === 0) frame = requestAnimationFrame(follow);
-    }, EDGE_STEP_MS);
-  };
+  const finger = followPointer(sel, (grid, x, y) => {
+    if (grab) sel.move(end, cellAt(grid, x - grab.dx, y - grab.dy));
+  });
 
   const onStart = (e: TouchEvent) => {
     if (e.touches.length !== 1) return;
@@ -199,7 +172,6 @@ function dragHandle(el: HTMLElement, sel: TouchSelection, end: End) {
     if (!grid || !ends) return;
     const p = pointOf(grid, ends[end]);
     grab = { dx: t.clientX - p.x, dy: t.clientY - (p.top + p.bottom) / 2 };
-    finger = { x: t.clientX, y: t.clientY };
     sel.setDragging(true);
   };
   const onMove = (e: TouchEvent) => {
@@ -208,18 +180,14 @@ function dragHandle(el: HTMLElement, sel: TouchSelection, end: End) {
     e.stopPropagation();
     const t = e.touches[0];
     if (!t) return;
-    finger = { x: t.clientX, y: t.clientY };
-    if (frame === 0) frame = requestAnimationFrame(follow);
+    finger.to(t.clientX, t.clientY);
   };
   const onEnd = (e: TouchEvent) => {
     if (e.cancelable) e.preventDefault();
     e.stopPropagation();
-    if (frame !== 0) cancelAnimationFrame(frame);
-    if (grab && finger && e.type === "touchend") follow();
-    frame = 0;
-    stopEdge();
+    if (grab && e.type === "touchend") finger.flush();
+    finger.stop();
     grab = null;
-    finger = null;
     sel.setDragging(false);
   };
 
@@ -229,8 +197,7 @@ function dragHandle(el: HTMLElement, sel: TouchSelection, end: End) {
   el.addEventListener("touchend", onEnd, opts);
   el.addEventListener("touchcancel", onEnd, opts);
   return () => {
-    if (frame !== 0) cancelAnimationFrame(frame);
-    stopEdge();
+    finger.stop();
     if (grab) sel.setDragging(false);
     el.removeEventListener("touchstart", onStart);
     el.removeEventListener("touchmove", onMove);
