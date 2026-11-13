@@ -1656,8 +1656,47 @@ impl WorkGraph {
         card: &NodeId,
         at: Snapshot,
     ) -> Result<WorkHead, WorkError> {
-        self.support_head_at(vec![card.clone()], Some(card), at, None)
+        let threads = std::collections::HashSet::from([card.clone()]);
+        self.support_head_at(vec![card.clone()], Some(&threads), at, None)
             .await
+    }
+
+    /// The threads of all of `cards` at one pin, read together, as
+    /// [`card_thread_head_at`](Self::card_thread_head_at) reads each one: each
+    /// card's own thread and what it links to, and no other card's discussion.
+    /// A whole-board read that returns these cards costs their threads, not
+    /// the board's.
+    ///
+    /// # Errors
+    /// A missing thread row or storage failure.
+    pub async fn card_threads_batch_head_at(
+        &self,
+        cards: &[NodeId],
+        at: Snapshot,
+    ) -> Result<WorkHead, WorkError> {
+        let threads: std::collections::HashSet<NodeId> = cards.iter().cloned().collect();
+        self.support_head_at(cards.to_vec(), Some(&threads), at, None)
+            .await
+    }
+
+    /// Where every card sits at a pin, in id order: its key, its column or a
+    /// run's step column, and whether it is archived. One statement over the
+    /// card rows that maps no text and walks no thread, so a read that must
+    /// count or filter every card pays for that and nothing else.
+    ///
+    /// # Errors
+    /// A card row whose compact row is malformed, or storage failure.
+    pub async fn board_card_places_at(
+        &self,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardPlace>, WorkError> {
+        let mut places = self
+            .storage
+            .work_card_places(&self.scope, at)
+            .await
+            .map_err(facts_error)?;
+        places.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+        Ok(places)
     }
 
     /// Who has written on `card` at one pin: the card, the entries on it and the
@@ -1948,26 +1987,29 @@ impl WorkGraph {
         Ok((head, projection, started.elapsed()))
     }
 
+    /// `threads`, when given, names the cards whose whole threads are read; with
+    /// none, only `pending` and what renders them are.
     async fn support_head_at(
         &self,
         pending: Vec<NodeId>,
-        thread: Option<&NodeId>,
+        threads: Option<&std::collections::HashSet<NodeId>>,
         at: Snapshot,
         previous: Option<&WorkHead>,
     ) -> Result<WorkHead, WorkError> {
-        self.support_head_with_receipts_at(pending, thread, at, previous, HashMap::new())
+        self.support_head_with_receipts_at(pending, threads, at, previous, HashMap::new())
             .await
     }
 
     async fn support_head_with_receipts_at(
         &self,
         mut pending: Vec<NodeId>,
-        thread: Option<&NodeId>,
+        threads: Option<&std::collections::HashSet<NodeId>>,
         at: Snapshot,
         previous: Option<&WorkHead>,
         mut receipt_rows: HashMap<NodeId, Node>,
     ) -> Result<WorkHead, WorkError> {
-        let delivery_candidates = thread.is_none().then(|| pending.iter().cloned().collect());
+        let delivery_candidates = threads.is_none().then(|| pending.iter().cloned().collect());
+        let is_thread = |id: &NodeId| threads.is_some_and(|cards| cards.contains(id));
         let mut rows = HashMap::new();
         let mut edges = Vec::new();
         let support_decodes = previous.map_or_else(
@@ -2001,7 +2043,7 @@ impl WorkGraph {
                 (
                     frontier
                         .iter()
-                        .filter(|id| thread == Some(*id))
+                        .filter(|id| is_thread(id))
                         .cloned()
                         .collect::<Vec<_>>(),
                     vec!["on".into(), "attached_to".into(), "receipt_of".into()],
@@ -2010,8 +2052,8 @@ impl WorkGraph {
                     frontier
                         .iter()
                         .filter(|id| {
-                            thread.is_some()
-                                && thread != Some(*id)
+                            threads.is_some()
+                                && !is_thread(id)
                                 && WorkNodeKind::of_id(id) == Some(WorkNodeKind::Question)
                         })
                         .cloned()
@@ -2022,8 +2064,8 @@ impl WorkGraph {
                     frontier
                         .iter()
                         .filter(|id| {
-                            thread != Some(*id)
-                                && !(thread.is_some()
+                            !is_thread(id)
+                                && !(threads.is_some()
                                     && WorkNodeKind::of_id(id) == Some(WorkNodeKind::Question))
                         })
                         .cloned()

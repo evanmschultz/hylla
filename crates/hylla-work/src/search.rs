@@ -2,11 +2,11 @@
 //! of them match words, meaning, or both, answered by one call.
 //!
 //! The board is read at one pinned write, so every filter, every match and
-//! every page sees the same board. A keyword search, or one with no query,
-//! reads only what its answer names: where every card sits, for the filters
-//! and counts, the rows the keyword index finds, and the cards it returns
-//! ([`narrow`]). A search by meaning reads the whole board
-//! ([`WorkGraph::head`]): it ranks, and may first embed, every piece of text.
+//! every page sees the same board. A search reads only what its answer names
+//! ([`narrow`]): where every card sits, for the filters and counts, the rows
+//! the keyword index finds, and the cards it returns. A search by meaning also
+//! walks every card's thread by its edges, since it ranks, and may first
+//! embed, every piece of text, and reads the rows of only the pieces it embeds.
 //!
 //! The legs are the corpus query's own (`hylla-search`), so a board search
 //! and a corpus search rank alike, and both read only their own scope: the
@@ -418,8 +418,7 @@ fn cursor(at: Snapshot, offset: usize) -> String {
 /// How much of the board a search reads.
 #[derive(Clone, Copy)]
 enum Read {
-    /// Only what its answer names; a search by meaning reads the whole board
-    /// all the same.
+    /// Only what its answer names ([`narrow`]).
     Narrow,
     /// Every open row and edge.
     Whole,
@@ -931,9 +930,9 @@ impl WorkGraph {
 
     /// A keyword search, or one with no query, as
     /// [`search_board_deciding`](Self::search_board_deciding) answers it, read
-    /// from the whole board as a search by meaning reads it. The search itself
-    /// reads only what its answer names and must answer exactly as this does;
-    /// this is what holds it to that.
+    /// from the whole board ([`WorkGraph::head`]). The search itself reads only
+    /// what its answer names and must answer exactly as this does; this is
+    /// what holds it to that.
     ///
     /// # Errors
     /// As [`search_board_deciding`](Self::search_board_deciding);
@@ -944,8 +943,26 @@ impl WorkGraph {
         req: &BoardSearch,
         settings: Option<&SettingsDb>,
     ) -> Result<BoardSearchPage, WorkError> {
+        self.search_board_whole_read_by_meaning(req, None, settings)
+            .await
+    }
+
+    /// [`search_board_whole_read`](Self::search_board_whole_read) for any
+    /// query, a search by meaning through `vectors` included. It embeds what
+    /// it finds missing and saves nothing, so the search held to it, run after
+    /// it, sees the same vectors.
+    ///
+    /// # Errors
+    /// As [`search_board_deciding`](Self::search_board_deciding).
+    #[doc(hidden)]
+    pub async fn search_board_whole_read_by_meaning(
+        &self,
+        req: &BoardSearch,
+        vectors: Option<&BoardVectors>,
+        settings: Option<&SettingsDb>,
+    ) -> Result<BoardSearchPage, WorkError> {
         let (page, _) = self
-            .stage_search_board(req, None, settings, Read::Whole)
+            .stage_search_board(req, vectors, settings, Read::Whole)
             .await?;
         Ok(page)
     }
@@ -1002,18 +1019,10 @@ impl WorkGraph {
                 return Err(WorkError::VectorSearchUnavailable);
             }
         }
-        // Meaning ranks every piece of text and first embeds any piece not
-        // embedded yet, so only it needs the whole board.
-        match (&req.query, read) {
-            (None, Read::Narrow) => {
-                let page = self.stage_narrow(req, None, settings, offset).await?;
-                return Ok((page, writes));
-            }
-            (Some(BoardQuery::Keyword(text)), Read::Narrow) => {
-                let page = self.stage_narrow(req, Some(text), settings, offset).await?;
-                return Ok((page, writes));
-            }
-            _ => {}
+        if matches!(read, Read::Narrow) {
+            return self
+                .stage_narrow(req, req.query.as_ref(), vectors, settings, offset)
+                .await;
         }
         let head = self.head().await?;
         let offset = match offset {
