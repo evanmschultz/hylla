@@ -725,11 +725,12 @@ impl SqliteStorage {
     /// Backs [`hylla_storage::Storage::work_card_places`]: one statement over
     /// the open card rows at the pin, in the live-card index's id order, so it
     /// sorts nothing. It maps each card's compact row, which holds no body, and
-    /// seeks its `step_of` edge; it walks no thread and no closed version.
+    /// seeks its `step_of` edge; it walks no thread and no closed version. The
+    /// title rides in that row, so a picker that names cards reads nothing more.
     ///
     /// # Errors
-    /// A card row whose compact row is not JSON, or whose column or archived
-    /// flag has the wrong type; storage failure.
+    /// A card row whose compact row is not JSON, or whose column, title or
+    /// archived flag has the wrong type; storage failure.
     pub async fn work_card_places(
         &self,
         scope: &Scope,
@@ -756,7 +757,7 @@ impl SqliteStorage {
                         .ok_or_else(|| corrupt("card name is NULL".into()))?;
                     let content = crate::text::blob_text(row, 2, "content")?
                         .ok_or_else(|| corrupt("no compact row".into()))?;
-                    let content: serde_json::Value = serde_json::from_str(&content)
+                    let mut content: serde_json::Value = serde_json::from_str(&content)
                         .map_err(|_| corrupt("content is not valid JSON".into()))?;
                     let text = |field: &str| -> Result<Option<String>, SqliteError> {
                         match content.get(field) {
@@ -779,12 +780,19 @@ impl SqliteStorage {
                             return Err(corrupt(format!("invalid board flag type {other}")));
                         }
                     };
+                    // Moved out of the parsed row, so carrying it copies nothing.
+                    let title = match content.get_mut("title").map(serde_json::Value::take) {
+                        None | Some(serde_json::Value::Null) => None,
+                        Some(serde_json::Value::String(title)) => Some(title),
+                        Some(_) => return Err(corrupt("board title is not text".into())),
+                    };
                     places.push(hylla_storage::WorkCardPlace {
                         id,
                         key,
                         column,
                         step_column,
                         archived,
+                        title,
                     });
                 }
                 drop(rows);

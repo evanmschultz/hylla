@@ -1375,6 +1375,21 @@ impl WorkGraph {
             .map_err(facts_error)
     }
 
+    /// Where every card sits at the caller's pin, and its title, in one read of
+    /// each card's own row: no thread, no receipt and no closed version.
+    ///
+    /// # Errors
+    /// A card row whose place or title cannot be read, or storage failure.
+    pub async fn card_places_at(
+        &self,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardPlace>, WorkError> {
+        self.storage
+            .work_card_places(&self.scope, at)
+            .await
+            .map_err(facts_error)
+    }
+
     /// The id a card with the key `named` has, or the start of the ids of every card
     /// whose key starts with it. A name [`id_for`](Self::id_for) refuses, which no
     /// card can hold, is still a name to look for: it finds nothing.

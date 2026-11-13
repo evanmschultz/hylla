@@ -19,6 +19,8 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
+use crate::gate_checkout;
+
 pub(crate) const PACKAGE: &str = "hylla-foundation";
 
 /// The arguments of the suite's run that decide what it builds: the package and its features.
@@ -35,11 +37,13 @@ const RUN_ARGS: [&str; 4] = [
     "libtest-json",
 ];
 
-/// The suite's `cargo` arguments, `extra_args` last.
-pub(crate) fn run_args(extra_args: &[String]) -> Vec<String> {
+/// The suite's `cargo` arguments: `profile` (the checkout's, [`gate_checkout::nextest_profile`])
+/// before `extra_args`, so a `--` among the extras never turns it into a test filter.
+pub(crate) fn run_args(profile: &[&str], extra_args: &[String]) -> Vec<String> {
     BUILD_ARGS
         .iter()
         .chain(&RUN_ARGS)
+        .chain(profile)
         .map(|a| (*a).to_owned())
         .chain(extra_args.iter().cloned())
         .collect()
@@ -80,7 +84,10 @@ pub fn check(workspace_root: &Path, extra_args: &[String]) -> Result<()> {
     // status carries no verdict here; the event stream does. Stderr stays on
     // the terminal so a build failure is visible rather than summarised.
     let output = Command::new("cargo")
-        .args(run_args(extra_args))
+        .args(run_args(
+            gate_checkout::nextest_profile(workspace_root),
+            extra_args,
+        ))
         .env("NEXTEST_EXPERIMENTAL_LIBTEST_JSON", "1")
         .current_dir(workspace_root)
         .stderr(Stdio::inherit())
@@ -561,20 +568,37 @@ mod tests {
     /// [`BUILD_ARGS`], so a change here is a change to what the warm cache must hold.
     #[test]
     fn the_suite_runs_one_fixed_invocation() {
+        let fixed = [
+            "nextest",
+            "run",
+            "-p",
+            "hylla-foundation",
+            "--all-features",
+            "--no-fail-fast",
+            "--ignore-default-filter",
+            "--message-format",
+            "libtest-json",
+        ];
         assert_eq!(
-            run_args(&["--locked".to_owned()]),
-            [
-                "nextest",
-                "run",
-                "-p",
-                "hylla-foundation",
-                "--all-features",
-                "--no-fail-fast",
-                "--ignore-default-filter",
-                "--message-format",
-                "libtest-json",
-                "--locked",
-            ]
+            run_args(&[], &["--locked".to_owned()]),
+            [&fixed[..], &["--locked"]].concat()
+        );
+        // The gate's checkout adds its profile before the caller's arguments (DL-771).
+        let gate = gate_checkout::tests::checkout(true);
+        assert_eq!(
+            run_args(
+                gate_checkout::nextest_profile(gate.path()),
+                &["--locked".to_owned()]
+            ),
+            [&fixed[..], &["--profile", "gate", "--locked"]].concat()
+        );
+        let lane = gate_checkout::tests::checkout(false);
+        assert_eq!(
+            run_args(
+                gate_checkout::nextest_profile(lane.path()),
+                &["--locked".to_owned()]
+            ),
+            [&fixed[..], &["--locked"]].concat()
         );
     }
 
