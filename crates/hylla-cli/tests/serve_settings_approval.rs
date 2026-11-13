@@ -1872,6 +1872,49 @@ async fn a_failed_answer_catch_up_still_makes_the_meaning_search_index() {
     );
 }
 
+/// A set that changes another field and leaves `embed_comments` out keeps
+/// comment embedding on: the request the person approves lists no change for
+/// it, and the yes leaves it on.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_omitted_embed_comments_is_kept_through_the_request_and_the_yes() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let fixture = Fixture::new(&sink);
+    let settings = fixture.settings().await;
+    let row = |keyword_weight: f64| hylla_settings::BoardSearchSettings {
+        embeddings: false,
+        embedding_model: None,
+        similarity_threshold: None,
+        keyword_weight,
+        vector_weight: 1.0,
+        search_deadline_ms: Some(30_000),
+        embed_comments: true,
+    };
+    settings
+        .board_search_set(&row(1.0))
+        .await
+        .expect("comments on");
+    let mut serve = Serve::spawn(fixture.path());
+    let request = waiting(&serve.call(
+        "hylla_settings_board_search_set",
+        json!({"embeddings": false, "keyword_weight": 0.5, "vector_weight": 1.0,
+               "search_deadline_ms": 30_000}),
+    ));
+    let changes = request.body["changes"].as_array().expect("changes");
+    let fields: Vec<&Value> = changes.iter().map(|c| &c["field"]).collect();
+    assert_eq!(fields, vec![&json!("value.keyword_weight")], "{changes:?}");
+    decide(fixture.path(), &request, CardDecision::Approve, "")
+        .await
+        .expect("approve");
+    assert_eq!(
+        settings.board_search().await.expect("read"),
+        Some(row(0.5)),
+        "the yes kept comment embedding on"
+    );
+    serve.next_event();
+    serve.finish();
+}
+
 /// `path`'s file made read-only, or writable again.
 fn read_only(path: &Path, on: bool) {
     let mut perms = std::fs::metadata(path).expect("work.db").permissions();

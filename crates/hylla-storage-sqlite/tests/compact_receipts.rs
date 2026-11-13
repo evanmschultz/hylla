@@ -986,10 +986,14 @@ async fn compact_receipt_tables_carry_a_uuid_per_row() {
     drop(store);
 
     let conn = rusqlite::Connection::open(&path).expect("raw");
+    // The keyword index (`board_text` and its shadow tables) is left out: it
+    // is derived from `nodes` rows, which carry the uuid, and holds no row of
+    // record of its own.
     let tables: Vec<String> = conn
         .prepare(
             "SELECT name FROM sqlite_master WHERE type = 'table'
-               AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
+               AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
+               AND name NOT LIKE 'board\\_text%' ESCAPE '\\' ORDER BY name",
         )
         .expect("prepare")
         .query_map([], |row| row.get(0))

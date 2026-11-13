@@ -1190,7 +1190,7 @@ pub(crate) fn ensure_search_schema_for(
 ) -> Result<(), SqliteError> {
     match format {
         BoardFormat::Legacy => SqliteStorage::ensure_search_schema_ungated(conn),
-        BoardFormat::Compact => Ok(()),
+        BoardFormat::Compact => crate::board_text::ensure_board_text(conn),
     }
 }
 

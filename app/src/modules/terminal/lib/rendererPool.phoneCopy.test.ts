@@ -34,6 +34,9 @@ const processTitle = vi.hoisted(() => {
 });
 
 vi.mock("@xterm/addon-webgl", () => import("../terminalBoundary.test-support"));
+// The text layer is the old way of selecting by touch: this file holds it.
+// The app-drawn way's Cmd+C is held in `rendererPool.touchSelect.test.ts`.
+vi.mock("./touchSelectionSwitch", () => ({ APP_DRAWS_TOUCH_SELECTION: false }));
 
 // The phone shell has no native clipboard: a copy goes to the web clipboard.
 const writeText = vi.fn(async (_text: string) => {});

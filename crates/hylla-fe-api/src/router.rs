@@ -1010,11 +1010,12 @@ async fn board_search_settings_get(
 }
 
 /// `POST /board_search_settings`: declares the setting; turning embeddings on
-/// checks the model and makes the board's vector index before writing. The
-/// answer is the row read back.
+/// checks the model and makes the board's vector index before writing; an
+/// omitted `embed_comments` keeps the stored value. The answer is the row
+/// read back.
 async fn board_search_settings_set(
     State(state): State<RouterState>,
-    WireJson(req): WireJson<hylla_settings::BoardSearchSettings>,
+    WireJson(req): WireJson<hylla_settings::BoardSearchChange>,
 ) -> Result<Json<hylla_settings::BoardSearchSettings>, BoardSearchHttpError> {
     let _write = state.settings_write.lock().await;
     Ok(Json(
@@ -4959,6 +4960,25 @@ mod tests {
         let (status, read) = call("GET", "/board_search_settings", "").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(read["settings"]["embed_comments"], true, "{read}");
+
+        // Left out, it keeps what is stored; an explicit false turns it off.
+        let (status, set) = call(
+            "POST",
+            "/board_search_settings",
+            r#"{"embeddings":false,"keyword_weight":0.25,"vector_weight":1,"search_deadline_ms":30000}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{set}");
+        assert_eq!(set["keyword_weight"], 0.25, "{set}");
+        assert_eq!(set["embed_comments"], true, "omitted keeps it on: {set}");
+        let (status, set) = call(
+            "POST",
+            "/board_search_settings",
+            r#"{"embeddings":false,"keyword_weight":0.25,"vector_weight":1,"search_deadline_ms":30000,"embed_comments":false}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{set}");
+        assert!(set.get("embed_comments").is_none(), "off: {set}");
     }
 
     /// Saving the setting is no search: when the devserver cannot write its

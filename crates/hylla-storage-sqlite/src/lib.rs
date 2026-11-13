@@ -18,6 +18,7 @@ pub mod artifact_mutation;
 #[cfg(test)]
 mod baseline_tests;
 mod board_embedding_settings;
+mod board_text;
 mod conn;
 pub mod contention;
 pub mod cursor;
@@ -36,6 +37,7 @@ mod text;
 pub mod vector;
 mod work_embedding_jobs;
 pub use board_embedding_settings::{BoardEmbeddingPublicationError, BoardEmbeddingSettings};
+pub use board_text::BOARD_TEXT_KINDS;
 pub use work_embedding_jobs::BoardEmbeddingPublication;
 mod work_notices;
 pub use work_notices::WorkNoticeRow;
@@ -663,6 +665,27 @@ pub enum SqliteError {
     #[error("a Compact board file keeps no Legacy work projection")]
     NoWorkProjectionOnCompact,
 
+    /// A keyword read pinned at write `pin` of a Compact board file found a
+    /// row of card text closed since the pin. The index holds open rows only,
+    /// so it can no longer answer at that pin; read again from a newer one.
+    /// Nothing was returned. Mirrors
+    /// [`hylla_storage::StorageError::KeywordPinOutrun`].
+    #[error(
+        "the board changed after keyword search pinned write {pin}; nothing was returned, search again"
+    )]
+    KeywordPinOutrun {
+        /// The pin the read was asked at.
+        pin: i64,
+    },
+
+    /// A keyword read over history, or at a point in no one scope, on a
+    /// Compact board file, whose index keeps open rows only. Nothing was
+    /// read. Mirrors [`hylla_storage::StorageError::KeywordHistoryUnsupported`].
+    #[error(
+        "a Compact board file's keyword index answers at the latest write or one pin in one scope, not over history"
+    )]
+    KeywordHistoryUnsupported,
+
     /// `feature` exists only on a Compact board file, and this file is Legacy
     /// or a corpus. Nothing was read or written. Mirrors
     /// [`hylla_storage::StorageError::CompactOnly`].
@@ -1222,6 +1245,12 @@ impl From<SqliteError> for hylla_storage::StorageError {
             }
             SqliteError::NoWorkProjectionOnCompact => {
                 hylla_storage::StorageError::WorkReceiptProjectionUnsupported
+            }
+            SqliteError::KeywordPinOutrun { pin } => {
+                hylla_storage::StorageError::KeywordPinOutrun { pin }
+            }
+            SqliteError::KeywordHistoryUnsupported => {
+                hylla_storage::StorageError::KeywordHistoryUnsupported
             }
             SqliteError::CompactOnly { feature } => {
                 hylla_storage::StorageError::CompactOnly { feature }
