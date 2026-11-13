@@ -1,6 +1,6 @@
 //! The builtin-tool floor a route DECLARES (DL-304 item 1).
 //!
-//! A compiled constant a user cannot override is a HYLLA.md §1 violation even
+//! A compiled constant a user cannot override is a hardcode-nothing violation even
 //! when its value is the one we want, so the floor arrives as data: the route's
 //! `deny_set_ref` names an editable deny set in `settings.db`, the resolve layer
 //! reads it, and the adapter stamps exactly what it was handed.

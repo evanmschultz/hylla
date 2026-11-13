@@ -4,7 +4,7 @@
  * (devserver HTTP in the browser, Tauri `invoke` in the shell — ONE surface,
  * Em4d client). Mounted inside {@link ModelsSection}.
  *
- * FAIL-LOUD, NO CLIENT COERCION (HYLLA.md §1, §1.1.22): the backend
+ * FAIL-LOUD, NO CLIENT COERCION: the backend
  * `AlgoModelSetting::validate(algo_id)` HOLDS the validation domain — an
  * out-of-domain effort/fallback token, `<= 0` cap, negative `margin`, or
  * non-canonical `algo_id` is a typed 4xx / IPC `Err` with NOTHING persisted; the

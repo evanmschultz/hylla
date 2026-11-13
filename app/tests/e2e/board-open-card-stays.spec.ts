@@ -6,7 +6,7 @@ import { workWrite, workWrites } from "./work-writes";
 /**
  * AN OPEN CARD NEVER DISAPPEARS, AND WHAT WAS TYPED INTO IT IS NEVER LOST,
  * whatever someone else does to the board meanwhile. Against the LIVE
- * devserver (HYLLA.md §9), with every outside change made the way an
+ * devserver, with every outside change made the way an
  * orchestrator makes it: through `hylla serve` on the same work graph.
  *
  * Each case mints its OWN card, keyed by project and case, so no other spec

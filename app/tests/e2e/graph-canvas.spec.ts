@@ -8,8 +8,8 @@ import { expect, type Page, test } from "./protocol-capture";
 
 /**
  * FE1c — GraphCanvas render + nav vs the LIVE devserver's exact 65,275-
- * declaration hylla@main view (never a fixture/binding-less build; HYLLA.md
- * §9). Drives the real Cosmos WebGL canvas through `/graph.html` against
+ * declaration hylla@main view (never a fixture/binding-less build).
+ * Drives the real Cosmos WebGL canvas through `/graph.html` against
  * http://127.0.0.1:4952.
  *
  * CORS: the slim devserver ships NATIVE ACAO headers (`*`), so the browser
@@ -30,7 +30,7 @@ import { expect, type Page, test } from "./protocol-capture";
 /**
  * Scope PINNED: the corpus is shared and mutable, so an unpinned page takes
  * `useGraphData`'s largest-artifact default and a sibling spec's ingest can
- * re-scope this one mid-run (HYLLA.md §2.1).
+ * re-scope this one mid-run.
  */
 const GRAPH_URL = "/graph.html?artifact_id=hylla-fixture/e2e-seed&branch=main";
 

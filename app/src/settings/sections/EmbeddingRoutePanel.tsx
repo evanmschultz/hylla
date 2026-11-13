@@ -10,7 +10,7 @@
  * `provider_id` is READ OFF the model id rather than typed twice: the model is
  * already `<provider>/<rest>`, so a second field could disagree with it.
  *
- * THE SECRET RULE (HYLLA.md §1): the key field takes a variable NAME. There is
+ * THE SECRET RULE: the key field takes a variable NAME. There is
  * no field here a key VALUE belongs in, and the backend screens the name before
  * serialization — a pasted credential is refused, nothing persists, and the
  * refusal names the rule, never the paste.
@@ -418,7 +418,7 @@ export function EmbeddingRoutePanel() {
       // — loaded, then rewritten elsewhere, so a save would put the aged values
       // back. Both replace a real endpoint, key name and timeouts nobody here
       // ever saw, and neither is visible to a form-open list, which is a
-      // preflight and can never authorize an overwrite (HYLLA.md §9). A FAILED
+      // preflight and can never authorize an overwrite. A FAILED
       // read lands in the catch below, so a save over an unreadable route
       // writes nothing rather than guessing.
       const fresh = await readDeclaration(client);

@@ -5,7 +5,7 @@
 //! silent default. An UNSET identity resolves to `None`, and the GDD-commit
 //! leg then fail-loud rejects (`CommitIdentityUnset`) at CALL time rather than
 //! reading the ambient user gitconfig: an isolated agent must never inherit a
-//! developer's git identity (HYLLA.md §14.1 agent-isolation invariant), so the
+//! developer's git identity (the agent-isolation invariant), so the
 //! signature is ALWAYS explicit or absent, never guessed.
 //!
 //! Both keys are required TOGETHER: exactly one set is a loud

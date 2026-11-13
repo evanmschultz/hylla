@@ -7,7 +7,7 @@ import { workWrite } from "./work-writes";
 
 /**
  * A board card — tied to no run — answered from the kanban board against the
- * LIVE devserver (HYLLA.md §9). The phone app renders this same screen, so
+ * LIVE devserver. The phone app renders this same screen, so
  * every viewport project runs it.
  *
  * Each test makes its own card, with a question and a follow-up to it: a

@@ -5,7 +5,7 @@
 //! dynamic fan-out) plus both shipped composites, driven end-to-end through the PUBLIC
 //! [`Engine`] API against REAL infrastructure: a `sh -c` scripted subprocess
 //! [`AgentSpawner`], a real on-disk [`StepCache`], and a real in-memory
-//! `settings.db` event log. No behavioral mocks (HYLLA.md §3): the fake harness
+//! `settings.db` event log. No behavioral mocks (the quality bar): the fake harness
 //! is a real-data provider (echoes scripted NDJSON from an actual child process)
 //! and a spawn-count spy, never a stubbed behavior object.
 //!

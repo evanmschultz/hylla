@@ -1,6 +1,6 @@
 # Constitution detail — §1 what Hylla is (full text)
 
-> Detail tier of `HYLLA.md`, same authority. `HYLLA.md` §1 states each rule in brief and points here;
+> Detail tier of the constitution, same authority.
 > "this file" and "this section" below mean the constitution and its §1. Read the matching bullet
 > before working on the subsystem it names.
 
@@ -15,7 +15,7 @@ MVP supports Claude Code only (DL-417, below).
 > **NEVER cite this section as evidence that something is SHIPPED.**
 > Per DL-203, a fact lives in exactly ONE file: ratified intent = `docs/MVP_DECISIONS_LOG.md`
 > (resolve by DL NUMBER) · current state = git, the code graph and the board, never a prose file
-> (DL-447) · normative detail = `SPEC.md` · process = THIS FILE (cascade is RETIRED and its docs
+> (DL-447) · process = THIS FILE (cascade is RETIRED and its docs
 > deleted, DL-355). Never read conformance from this file: derive it from the code.
 > This section STOPS SUMMARIZING RULINGS: it states the
 > invariant and cites the DL. When a summary here and its DL entry disagree, **the DL entry wins

@@ -375,7 +375,7 @@ pub enum ConfigError {
     /// `gdd.commit_name` / `gdd.commit_email` was set. The GDD-commit signature
     /// needs BOTH halves; a lone half would leave `commit_as` to guess the
     /// other, which is exactly the ambient-gitconfig read the isolation model
-    /// forbids (HYLLA.md §14.1). Fail loud: set both or neither.
+    /// forbids. Fail loud: set both or neither.
     #[error(
         "git commit identity is partially configured: `{present}` is set but `{missing}` is not \
          (both name and email are required together; no silent default)"

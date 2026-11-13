@@ -10,7 +10,7 @@ import { installSettingsIpc, SETTINGS_WINDOW } from "./tauri-ipc-mock";
  *
  * SHELL MOCK: the settings window is a Tauri webview. Nothing on this page
  * reads the corpus, so the mock answers the app, os and CLI-status calls with
- * fixed values and proves nothing about a backend (HYLLA.md §9). The CLI
+ * fixed values and proves nothing about a backend. The CLI
  * install itself is proven against the real binary in
  * `src-tauri/tests/cli_command.rs` and `cli_install.rs`.
  */

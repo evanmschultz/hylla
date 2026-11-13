@@ -1,6 +1,5 @@
 //! Authority binding — the shared wire/domain vocabulary the lagom-pinned
-//! per-spawn scope tuple is expressed in (SPEC §3.1.3 `scope_binding.*`,
-//! HYLLA.md §1/§14.1).
+//! per-spawn scope tuple is expressed in (`scope_binding.*`).
 //!
 //! This unit (G14-A) adds the CONTRACT ONLY: the joined [`AuthorityBinding`]
 //! that pins one allowed artifact+branch, a concrete snapshot ceiling/base

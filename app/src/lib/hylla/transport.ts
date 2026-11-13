@@ -4,7 +4,7 @@
  * dev / Playwright / browser). WHY two legs behind one seam: the Playwright e2e
  * target is the axum devserver, never the Tauri IPC — but the shipped app talks
  * IPC. Keeping the transport choice HERE lets `client.ts` express one identical
- * typed surface regardless (HYLLA.md §9 FE seam).
+ * typed surface regardless.
  *
  * Errors are typed ({@link HyllaClientError}) and never swallowed — the React
  * layer surfaces `.message` via a `[role="alert"]`/`[data-tone="error"]` node.
@@ -118,7 +118,7 @@ export function wireErrorBody(value: unknown): WireErrorBody | undefined {
 export type Transport = { kind: "tauri" } | { kind: "http"; baseUrl: string };
 
 /**
- * Devserver base URL. Pinned twin of the Rust default bind (SPEC.md DES-154):
+ * Devserver base URL. Pinned twin of the Rust default bind (DES-154):
  * two independently compiled constants, no shared source, no gate comparing
  * them — change one alone and the FE silently misses a live backend.
  */

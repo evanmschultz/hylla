@@ -2134,7 +2134,7 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::InvalidConceptAnalogyPolicy { .. }
                     | SettingsError::InvalidTimeout { .. }
                     // Client sent a profile carrying resolved env VALUES, which
-                    // Hylla refuses to persist by design (HYLLA.md §12) → bad
+                    // Hylla refuses to persist by design (the secrets rule) → bad
                     // input, not a server fault. `e.to_string()` below renders
                     // only the prefix + NAMES the variant carries; no env VALUE
                     // exists in the error, so none can reach the body or a log.

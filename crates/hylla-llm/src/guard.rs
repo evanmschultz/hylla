@@ -1588,7 +1588,7 @@ mod tests {
     /// without OpenAI-direct egress previously turned a HEALTHY tree red, which
     /// teaches the process to discount red gates and disarms every true red.
     /// Transport-vs-semantic is a TYPED distinction ([`LlmError`]), never a
-    /// string match (HYLLA.md §8); variants are enumerated with NO catch-all so
+    /// string match; variants are enumerated with NO catch-all so
     /// an auth reject / 4xx-5xx / malformed body stays a REAL failure.
     #[tokio::test]
     async fn live_bisect_isolates_over_length_offender() {

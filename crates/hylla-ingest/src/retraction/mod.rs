@@ -26,7 +26,7 @@ use thiserror::Error;
 /// Wall-clock ceiling for a whole retraction request (headers + body).
 /// Retraction lookups are batch/background enrichment, never on a user's
 /// interactive path — a generous-but-bounded ceiling beats an unbounded hang
-/// (HYLLA.md §8: outbound clients ALWAYS set a timeout).
+/// (outbound clients ALWAYS set a timeout).
 pub const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// TCP+TLS connect ceiling — fail fast on a dead host rather than burning the

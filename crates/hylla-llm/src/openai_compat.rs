@@ -193,7 +193,7 @@ impl OpenAiCompat {
     /// not JSON, [`LlmError::NonObjectResponseFormat`] iff it is JSON of the
     /// wrong shape. Two causes, two variants: one remedy is fixing syntax and
     /// the other is fixing shape, and a caller must not have to read a message
-    /// to tell them apart (HYLLA.md §8).
+    /// to tell them apart.
     pub fn with_response_format(mut self, declared: &str) -> Result<Self, LlmError> {
         let value: serde_json::Value =
             serde_json::from_str(declared).map_err(|e| LlmError::UnparseableResponseFormat {

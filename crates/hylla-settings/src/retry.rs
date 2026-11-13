@@ -33,9 +33,8 @@ use crate::error::SqliteCode;
 
 /// Attempt ceiling for one atomic autocommit statement.
 ///
-/// The figure is HYLLA.md §9's storage-boundary clause — "a bounded
-/// eight-execution budget, then fails loud" — not a number chosen here; §9 reads
-/// as the FE section, so the clause is named rather than left to the heading.
+/// The figure is the storage-boundary rule — "a bounded
+/// eight-execution budget, then fails loud" — not a number chosen here.
 ///
 /// Bounded so a genuinely stuck lock stays a LOUD failure; an unbounded loop
 /// would convert a visible error into a hang.
@@ -880,7 +879,7 @@ mod tests {
         );
     }
 
-    /// The cap is RULED, not tuned: HYLLA.md §9 binds the settings-DB write
+    /// The cap is RULED, not tuned: the storage-boundary rule binds the settings-DB write
     /// boundary to "a bounded eight-execution budget, then fails loud", so a
     /// different figure is a different contract with the operator.
     ///

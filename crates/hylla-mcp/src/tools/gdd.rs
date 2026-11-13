@@ -1008,7 +1008,7 @@ pub(crate) enum GddToolError {
     /// already HAS mapped history — HEAD is an ORPHAN (a prior commit whose
     /// promote failed, then further edits changed the tree so the idempotent
     /// tree==base retry can no longer reuse it — sol MINOR) or an EXTERNAL commit
-    /// (reconcile territory, HYLLA.md). Building the new version on it would bury
+    /// (reconcile territory). Building the new version on it would bury
     /// the unmapped commit permanently (`as_of git_hash:<orphan>` resolves
     /// `GitHashNotFound` forever). Fail LOUD: reconcile/abandon the orphan first,
     /// never silently forfeit its hash->ordinal mapping. (The FIRST-ever commit
@@ -1068,7 +1068,7 @@ pub(crate) enum GddToolError {
         ps = .0.presented_session, psh = .0.presented_shadow
     )]
     SessionIdentityMismatch(Box<SessionIdentityMismatch>),
-    /// CRASH-RECOVERY SESSION gate (HYLLA.md universal crash-recovery): the FIRST
+    /// CRASH-RECOVERY SESSION gate (the universal crash-recovery rule): the FIRST
     /// mutating edit this freshly-booted process issued against `artifact`@`branch`
     /// found a PRE-EXISTING working band it never opened THIS lifetime — the
     /// stranded band a crashed prior session left, which a restart must NOT
@@ -1948,7 +1948,7 @@ impl HyllaServer {
     /// D5b: commits the GDD session's working band as one durable snapshot —
     /// gix-commits the session-touched paths (explicit signature, no gitconfig)
     /// THEN atomically promotes the working band, recording the commit
-    /// hash->ordinal mapping. The MVP sole commit surface (HYLLA.md §1: git
+    /// hash->ordinal mapping. The MVP sole commit surface (git
     /// commits run THROUGH Hylla).
     #[tool(
         name = "hylla_gdd_commit",
@@ -2003,7 +2003,7 @@ impl HyllaServer {
 
     /// The GDD loop's READ half: the live bytes a `hylla_graph_edit` leg will
     /// anchor on. Without it an agent must fall back to a builtin file tool to
-    /// see what it is editing, which defeats HYLLA.md §1's "agents edit through
+    /// see what it is editing, which defeats the rule that "agents edit through
     /// Hylla's GDD tools" (and the lagom context-minimality that rests on those
     /// builtins being absent).
     #[tool(
@@ -2261,8 +2261,8 @@ impl HyllaServer {
 
     /// CRASH-RECOVERY SESSION gate: refuses the FIRST mutating edit this process
     /// issues against a working band it did NOT open this lifetime — the stranded
-    /// band a restarted server would otherwise SILENTLY continue (HYLLA.md
-    /// universal crash-recovery; the WAL `recover_gdd` converges edit INTENT, but
+    /// band a restarted server would otherwise SILENTLY continue (the
+    /// universal crash-recovery rule; the WAL `recover_gdd` converges edit INTENT, but
     /// the working GRAPH rows survive a crash and nothing else inspects them at
     /// boot). Complements — never replaces — the persistent identity registry
     /// ([`Self::enforce_write_session`]): that guards BOUND serves by lagom
@@ -2293,7 +2293,7 @@ impl HyllaServer {
     /// across two CONCURRENT first edits on the SAME already-stranded band — the one
     /// that claims first revokes-and-refuses while the sibling reads its in-flight
     /// claim and proceeds. That is OUT of the ratified single-writer-per-serve model
-    /// (HYLLA.md §14.1: ONE stdio serve per agent, requests SEQUENTIAL; cross-process
+    /// (ONE stdio serve per agent, requests SEQUENTIAL; cross-process
     /// concurrency on one band is not this in-process gate's job, and nothing
     /// else guards it today). Under that model (sequential first edits) the gate is exact: each
     /// refuses until a resume|abandon lands.
@@ -2346,7 +2346,7 @@ impl HyllaServer {
 
     /// `hylla_gdd_resume`: ADOPTS a crashed session's stranded working band so
     /// editing can continue where it left off — the RESUME remedy for
-    /// [`GddToolError::StaleWorkingBand`] (HYLLA.md universal crash-recovery,
+    /// [`GddToolError::StaleWorkingBand`] (the universal crash-recovery rule,
     /// resume|abandon). Reads the band state (fail-loud
     /// [`GddToolError::NoWorkingBand`] if none — nothing to resume), then:
     /// - CLEARS the persistent session-identity pin (if a trust store is wired) so
@@ -2376,8 +2376,8 @@ impl HyllaServer {
     /// returns [`SessionPinGuard::inert`], no identity to compare) still clears a
     /// pin a rival BOUND serve holds. That is the cross-process leg (two
     /// independently spawned serves on one settings.db), which this in-process
-    /// gate does not cover; a MVP single-serve-per-agent deployment (HYLLA.md
-    /// §14.1) never runs a bound and unbound serve on one band concurrently.
+    /// gate does not cover; a MVP single-serve-per-agent deployment
+    /// never runs a bound and unbound serve on one band concurrently.
     /// Tracked: DEFERRED.md band-mutating-remedy cross-process gate. Takes NO
     /// file/trust-path arg — resume touches no disk, only session state.
     ///
@@ -4809,7 +4809,7 @@ impl HyllaServer {
             // to record (orphan-retry, proven by the orphan-retry test whose fresh
             // artifact has `committed_head: None` ⇒ delta ⇒ records).
             //
-            // RESIDUAL (reconcile roadmap, HYLLA.md; DEFERRED AF): a metadata-only
+            // RESIDUAL (reconcile roadmap; DEFERRED AF): a metadata-only
             // change onto a truly EXTERNAL unmapped HEAD carries a delta, so it still
             // records `Some(H)` below — disambiguating that from an orphan-retry
             // needs durable orphan provenance, out of this batch's scope.
@@ -4977,7 +4977,7 @@ impl HyllaServer {
         // landing in the verify->restore window is still clobbered despite this
         // gate. That is the ratified external-writer residual (GDD targets
         // TRUSTED, dev-owned repos ONLY; external-commit detection is the roadmap
-        // path — HYLLA.md GDD edit leg), NOT a guarantee this gate can make. The
+        // path — the GDD edit leg), NOT a guarantee this gate can make. The
         // verify's contract is therefore intra-process + point-in-time, never
         // anti-clobber vs a concurrent external process.
         if !params.force {
@@ -5698,7 +5698,7 @@ fn git_commit_session(
     // targeting the captured ref keeps the promoted snapshot on the branch it is
     // MAPPED under — closing the ref-vs-mapping desync deterministically for the
     // in-process window (a cross-process HEAD move remains the documented reconcile
-    // residual, HYLLA.md). The guard just proved HEAD is on `expected_branch`, so
+    // residual). The guard just proved HEAD is on `expected_branch`, so
     // `head_ref` is `Some`; a `None` here is an unreachable logic fault (typed).
     let commit_ref = head_ref
         .as_ref()

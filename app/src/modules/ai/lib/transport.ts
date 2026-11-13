@@ -4,7 +4,6 @@ import type { ToolContext } from "../tools/tools";
 import { type AgentUsageDelta, runAgentStream } from "./agent";
 import { formatAiError } from "./errors";
 import type { CustomEndpointKeys, ProviderKeys } from "./keyring";
-import { readProjectMemory } from "./projectMemory";
 
 type LiveSnapshot = {
   cwd: string | null;
@@ -48,7 +47,6 @@ type SendOptions = {
 export function createContextAwareTransport(deps: Deps) {
   const run = async (options: SendOptions) => {
     const live = deps.getLive();
-    const projectMemory = await readProjectMemory(live.workspaceRoot);
     const envBlock = formatEnvBlock(live);
     const messagesForRun = envBlock
       ? injectEnvIntoLastUser(options.messages, envBlock)
@@ -76,7 +74,6 @@ export function createContextAwareTransport(deps: Deps) {
       customEndpoints: deps.getCustomEndpoints?.(),
       customEndpointKeys: deps.getCustomEndpointKeys?.(),
       planMode: deps.getPlanMode?.(),
-      projectMemory,
       uiMessages: messagesForRun,
       abortSignal: options.abortSignal,
     });

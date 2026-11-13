@@ -30,7 +30,7 @@ use crate::provenance::{Provenance, Resolved};
 /// # Errors
 ///
 /// [`ConfigError::MissingKey`] naming `key` when EVERY supplied layer misses.
-/// Substituting anything here would be the silent shadowing HYLLA.md §3
+/// Substituting anything here would be the silent shadowing the fail-loud rule
 /// forbids, so there is no fallback value.
 pub fn resolve_layered<T>(
     key: &str,
