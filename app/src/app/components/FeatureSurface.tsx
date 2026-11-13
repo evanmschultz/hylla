@@ -1,5 +1,6 @@
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { LoadFailedBoundary } from "@/components/LoadFailedBoundary";
 import { Spinner } from "@/components/ui/spinner";
+import { lazyWithRetry } from "@/lib/lazyWithRetry";
 import { VIEW_NAME } from "@/lib/viewNames";
 import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import type { FeatureKind } from "@/modules/tabs";
@@ -8,41 +9,19 @@ import { holdFocus } from "./holdFocus";
 import { ViewFrame } from "./ViewFrame";
 
 const PAGES = {
-  graph: React.lazy(() =>
-    import.meta.env.VITE_GRAPH_INSPECTION_COMPARISON === "true"
-      ? import("@/features/graph/NodeInspectionComparison")
-      : import("@/features/graph/GraphPage"),
+  graph: lazyWithRetry(
+    () =>
+      import.meta.env.VITE_GRAPH_INSPECTION_COMPARISON === "true"
+        ? import("@/features/graph/NodeInspectionComparison")
+        : import("@/features/graph/GraphPage"),
+    { what: "the graph" },
   ),
-  kanban: React.lazy(() => import("@/features/kanban/KanbanPage")),
+  kanban: lazyWithRetry(() => import("@/features/kanban/KanbanPage"), {
+    what: "the board",
+  }),
 };
 
 export const FEATURE_TITLE: Record<FeatureKind, string> = VIEW_NAME;
-
-class FeatureCrash extends React.Component<
-  { kind: FeatureKind; children: React.ReactNode },
-  { error: Error | null }
-> {
-  override state: { error: Error | null } = { error: null };
-
-  static getDerivedStateFromError(error: Error): { error: Error } {
-    return { error };
-  }
-
-  override render(): React.ReactNode {
-    const { error } = this.state;
-    if (!error) return this.props.children;
-    return (
-      <div className="flex h-full items-center justify-center p-6">
-        <Alert variant="destructive" data-tone="error" className="max-w-md">
-          <AlertTitle>
-            {FEATURE_TITLE[this.props.kind]} failed to load
-          </AlertTitle>
-          <AlertDescription>{error.message}</AlertDescription>
-        </Alert>
-      </div>
-    );
-  }
-}
 
 /** A folded sidebar shows its view a render or two after it is asked to unfold. */
 const SHOW_WAIT_FRAMES = 30;
@@ -123,19 +102,23 @@ export function FeatureSurface({
   );
   const page =
     kind === "kanban" ? (
-      <PAGES.kanban
+      <PAGES.kanban.Page
         actions={actions}
         onOpenFile={onOpenFile}
         shown={shown}
         onCardOpenChange={onCardOpenChange}
       />
     ) : (
-      <PAGES.graph />
+      <PAGES.graph.Page />
     );
   const body = (
-    <FeatureCrash kind={kind}>
+    <LoadFailedBoundary
+      title={title}
+      className="flex h-full items-center justify-center p-6"
+      onRetry={PAGES[kind].retry}
+    >
       <React.Suspense fallback={loading}>{page}</React.Suspense>
-    </FeatureCrash>
+    </LoadFailedBoundary>
   );
   const framed = kind === "graph" && actions !== undefined;
 
