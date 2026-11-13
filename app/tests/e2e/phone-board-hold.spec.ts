@@ -146,18 +146,26 @@ test.describe("phone: a hold on the board selects nothing (live devserver)", () 
       if (title === null || card === null || body === null)
         throw new Error("the column is not drawn");
       // Just off the card: under it, and beside it in the column's padding.
+      // The open finder pushes the column down, so its body can run past the
+      // screen's bottom; the point under the card is in the part on screen.
+      const viewport = page.viewportSize();
+      if (viewport === null) throw new Error("no viewport");
       const cardEnd = card.y + card.height;
-      const bodyEnd = body.y + body.height;
+      const bodyEnd = Math.min(body.y + body.height, viewport.height);
       expect(bodyEnd, "the column has room below its card").toBeGreaterThan(
         cardEnd + 4,
       );
+      const under = { x: body.x + body.width / 2, y: (cardEnd + bodyEnd) / 2 };
+      expect(
+        await column.evaluate(
+          (c, { x, y }) => c.contains(document.elementFromPoint(x, y)),
+          under,
+        ),
+        "the point under the card is in the column",
+      ).toBe(true);
       const spots = {
         title: await holdAt(page, title.x + 4, title.y + title.height / 2),
-        under: await holdAt(
-          page,
-          body.x + body.width / 2,
-          (cardEnd + bodyEnd) / 2,
-        ),
+        under: await holdAt(page, under.x, under.y),
         beside: await holdAt(page, body.x + 3, card.y + card.height / 2),
       };
       // Only the phone's WebKit knows the callout; a desktop engine drops the

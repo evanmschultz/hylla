@@ -4474,6 +4474,77 @@ describe("a comment arriving while the card is open", () => {
     );
   });
 
+  // The thread, the box and the keyboard settle after the first frame, and
+  // WebKit moves the body's scroll as they do: one reveal is not enough.
+  it("keeps the reply's sent line in view while the card settles, until the reader acts", async () => {
+    const observed: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          observed.push(() => callback([], this as unknown as ResizeObserver));
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => {
+      frames.push(run);
+      return frames.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const desk = desktop({ hylla_card_answer: () => boardOutcome });
+    render(
+      <KanbanCardDetail
+        card={boardCard()}
+        {...props}
+        client={desk.client}
+        person={PERSON}
+        recipientsDefault={DEFAULT_TO}
+      />,
+    );
+    openPinnedBox();
+    fireEvent.change(
+      screen.getByLabelText(
+        "Your reply to: Which name should the release use?",
+      ),
+      { target: { value: "Fjord" } },
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
+    });
+    const sentLine = screen.getByTestId("kanban-answer-sent");
+    const body = screen.getByTestId("kanban-card-body");
+    act(() => {
+      for (const run of frames.splice(0)) run(0);
+    });
+    expect(shown).toContain(sentLine);
+    // The layout moves after the first reveal: the line is brought back.
+    shown = [];
+    act(() => {
+      for (const callback of observed) callback();
+    });
+    expect(shown, "after a layout change").toContain(sentLine);
+    // A scroll the reader did not make, which the card cannot tell from one.
+    shown = [];
+    body.scrollTop = 40;
+    fireEvent.scroll(body);
+    expect(shown, "after a scroll nobody made").toContain(sentLine);
+    // The reader's own touch: from then on, the body is theirs.
+    fireEvent.touchStart(body);
+    shown = [];
+    act(() => {
+      for (const callback of observed) callback();
+    });
+    body.scrollTop = 0;
+    fireEvent.scroll(body);
+    act(() => {
+      for (const run of frames.splice(0)) run(0);
+    });
+    expect(shown, "after the reader's touch").not.toContain(sentLine);
+  });
+
   it("opens a ready card on its last comment before any animation frame", () => {
     render(
       <KanbanCardDetail card={withComments(EARLIER, ARRIVED)} {...props} />,
