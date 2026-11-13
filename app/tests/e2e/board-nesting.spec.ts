@@ -6,6 +6,7 @@ import { ownStamp } from "./board-own-column";
 import { wholeColumnDrawn } from "./board-tile";
 import { openCardHeader, pickCardAction } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
+import { picture } from "./picture";
 import {
   expect,
   type Page,
@@ -13,7 +14,6 @@ import {
   type TestInfo,
   test,
 } from "./protocol-capture";
-import { picture } from "./picture";
 import { workWrite } from "./work-writes";
 
 /**
