@@ -384,7 +384,7 @@ export function toCosmos(
     const degree = graph.degree(node);
     pointDegrees[i] = degree;
     // Size-by-degree (hubs read bigger); hidden ⇒ 0 so the point stays indexed
-    // but is not drawn — no node dropped (SPEC §1.1.22).
+    // but is not drawn — no node silently dropped.
     pointSizes[i] = isHidden ? 0 : 2 + Math.min(Math.sqrt(degree), 8);
 
     i += 1;

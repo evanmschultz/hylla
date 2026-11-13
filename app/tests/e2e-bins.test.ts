@@ -15,11 +15,15 @@ import {
   artifactExecutable,
   type CargoBinary,
   DEVSERVER,
+  isListing,
   KANBAN_DEMO,
+  NEVER_COMPILE_MARKER,
+  neverCompiles,
   PREBUILT_DIR_VAR,
   pinCopy,
   pinnedBinary,
   pinPrebuilt,
+  prebuildPlan,
 } from "./e2e-bins";
 
 const dirs: string[] = [];
@@ -116,6 +120,86 @@ describe("pinPrebuilt", () => {
     expect(() => pinPrebuilt(KANBAN_DEMO, dir, join(dir, "bin"))).toThrow(
       new RegExp(`${PREBUILT_DIR_VAR}=.*kanban_demo does not exist`),
     );
+  });
+});
+
+describe("prebuildPlan", () => {
+  it("does nothing for a listing, even with no folder and no marker", () => {
+    expect(
+      prebuildPlan({
+        listing: true,
+        prebuiltDir: undefined,
+        neverCompiles: false,
+      }),
+    ).toEqual({ kind: "none" });
+    expect(
+      prebuildPlan({ listing: true, prebuiltDir: "", neverCompiles: true }),
+    ).toEqual({ kind: "none" });
+  });
+
+  it("refuses a never-compile checkout with no folder, naming the variable and marker", () => {
+    for (const prebuiltDir of [undefined, ""]) {
+      const plan = prebuildPlan({
+        listing: false,
+        prebuiltDir,
+        neverCompiles: true,
+      });
+      expect(plan.kind).toBe("refuse");
+      if (plan.kind !== "refuse") continue;
+      expect(plan.message).toContain(PREBUILT_DIR_VAR);
+      expect(plan.message).toContain(NEVER_COMPILE_MARKER);
+      expect(plan.message).toContain("devserver, kanban_demo and hylla");
+      expect(plan.message).not.toContain("\n");
+    }
+  });
+
+  it("pins from the folder in a never-compile checkout", () => {
+    expect(
+      prebuildPlan({
+        listing: false,
+        prebuiltDir: "/prebuilt",
+        neverCompiles: true,
+      }),
+    ).toEqual({ kind: "pin", prebuiltDir: "/prebuilt" });
+  });
+
+  it("pins from the folder without the marker", () => {
+    expect(
+      prebuildPlan({
+        listing: false,
+        prebuiltDir: "/prebuilt",
+        neverCompiles: false,
+      }),
+    ).toEqual({ kind: "pin", prebuiltDir: "/prebuilt" });
+  });
+
+  it("builds with no marker and no folder", () => {
+    for (const prebuiltDir of [undefined, ""]) {
+      expect(
+        prebuildPlan({ listing: false, prebuiltDir, neverCompiles: false }),
+      ).toEqual({ kind: "build" });
+    }
+  });
+});
+
+describe("isListing", () => {
+  it("is true only when --list is an argument", () => {
+    expect(isListing(["node", "playwright", "test", "--list"])).toBe(true);
+    expect(isListing(["node", "playwright", "test"])).toBe(false);
+    expect(isListing(["node", "playwright", "test", "--last-failed"])).toBe(
+      false,
+    );
+  });
+});
+
+describe("neverCompiles", () => {
+  it("is true only when the marker file is at the checkout's top level", () => {
+    const toplevel = scratch();
+    expect(neverCompiles(toplevel)).toBe(false);
+    mkdirSync(join(toplevel, ".hylla"));
+    expect(neverCompiles(toplevel)).toBe(false);
+    writeFileSync(join(toplevel, NEVER_COMPILE_MARKER), "");
+    expect(neverCompiles(toplevel)).toBe(true);
   });
 });
 

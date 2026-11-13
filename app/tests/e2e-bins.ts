@@ -15,6 +15,7 @@ import {
   chmodSync,
   constants,
   copyFileSync,
+  existsSync,
   mkdirSync,
   statSync,
 } from "node:fs";
@@ -153,9 +154,63 @@ export function buildAndPin(
  * A dir holding every binary of {@link PINNED_BINARIES}, built from the base
  * commit, for a run whose change touched no Rust: the binaries are pinned from
  * it and cargo never runs. The caller must verify that the checkout differs
- * from that base in front-end paths alone before declaring this directory.
+ * from that base in front-end paths alone before declaring this directory. A
+ * checkout holding {@link NEVER_COMPILE_MARKER} needs it for every real run.
  */
 export const PREBUILT_DIR_VAR = "HYLLA_E2E_PREBUILT_DIR";
+
+/**
+ * An untracked file at a checkout's top level, made by hand, that says the
+ * checkout never compiles for an e2e run. With it, a run that names no
+ * {@link PREBUILT_DIR_VAR} refuses before any cargo call instead of building.
+ */
+export const NEVER_COMPILE_MARKER = ".hylla/e2e-never-compile";
+
+/** Whether `toplevel` holds {@link NEVER_COMPILE_MARKER}. */
+export function neverCompiles(toplevel: string): boolean {
+  return existsSync(path.join(toplevel, NEVER_COMPILE_MARKER));
+}
+
+/**
+ * Whether Playwright was asked only to list tests. A listing starts no server
+ * and runs no global set-up, so it needs no binary.
+ */
+export function isListing(argv: readonly string[]): boolean {
+  return argv.includes("--list");
+}
+
+/** What the config does about the cargo binaries before a run. */
+export type PrebuildPlan =
+  | { readonly kind: "none" }
+  | { readonly kind: "pin"; readonly prebuiltDir: string }
+  | { readonly kind: "refuse"; readonly message: string }
+  | { readonly kind: "build" };
+
+/**
+ * A listing needs no binary. A named folder is pinned from. A never-compile
+ * checkout with no folder refuses. Otherwise every binary is built.
+ */
+export function prebuildPlan(input: {
+  readonly listing: boolean;
+  readonly prebuiltDir: string | undefined;
+  readonly neverCompiles: boolean;
+}): PrebuildPlan {
+  if (input.listing) return { kind: "none" };
+  if (input.prebuiltDir !== undefined && input.prebuiltDir !== "") {
+    return { kind: "pin", prebuiltDir: input.prebuiltDir };
+  }
+  if (input.neverCompiles) {
+    const names = PINNED_BINARIES.map((binary) => binary.name);
+    const list = `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+    return {
+      kind: "refuse",
+      message:
+        `[hylla-e2e] this checkout never compiles (${NEVER_COMPILE_MARKER}): ` +
+        `set ${PREBUILT_DIR_VAR} to a folder holding ${list}.`,
+    };
+  }
+  return { kind: "build" };
+}
 
 /**
  * Pins `binary` from `prebuiltDir` in `dir`, refusing a dir that lacks it:
