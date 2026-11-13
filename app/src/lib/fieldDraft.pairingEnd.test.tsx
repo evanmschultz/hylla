@@ -12,7 +12,12 @@
 
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Generation, StoreRecord, WriteAnswer } from "./deviceDrafts";
+import type {
+  Generation,
+  Purged,
+  StoreRecord,
+  WriteAnswer,
+} from "./deviceDrafts";
 import { MemoryRecoveryStore } from "./fieldDraft.test-support";
 
 const toast = vi.hoisted(() => ({
@@ -23,6 +28,7 @@ const toast = vi.hoisted(() => ({
 vi.mock("sonner", () => ({ toast }));
 
 import { useEditorDraft } from "@/modules/editor/lib/drafts";
+import purgeVectors from "./recovery-purge-vectors.json";
 import { endPairing } from "./remote/linkStatus";
 import {
   installedDeviceDrafts,
@@ -367,6 +373,26 @@ describe("a pairing's end leaves no unsent text on the phone", () => {
     ]);
     // Its record is still there, so the box stays paused over it.
     expect(drafts.state("comment/c7").kind).toBe("unreadable");
+  });
+
+  it("reads the store's own answer: what the real command left is said, file by file", async () => {
+    // `recovery-purge-vectors.json` is the real store's answer, written and
+    // held by `crates/hylla-recovery`'s test; a change of its shape on either
+    // side fails here or there.
+    const purged: Purged = purgeVectors.purged;
+    expect(Number.isInteger(purged.removed)).toBe(true);
+    expect(purged.left.length).toBeGreaterThan(0);
+    for (const u of purged.left) {
+      expect(Object.keys(u).sort()).toEqual(["file", "key", "why"]);
+      expect(typeof u.file).toBe("string");
+      expect(u.key === null || typeof u.key === "string").toBe(true);
+      expect(u.why).not.toBe("");
+    }
+    const { odd, drafts } = await startWithUnreadable();
+    odd.recoveryRemoveUnreadable = async () => purged;
+    expect(await drafts.forgetAll()).toEqual(
+      purged.left.map((u) => ({ key: u.key ?? u.file, why: u.why })),
+    );
   });
 
   it("shows the notice when a file stays", async () => {
