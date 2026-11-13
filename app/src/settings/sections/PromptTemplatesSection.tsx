@@ -1,6 +1,6 @@
 /**
  * FE4c — prompt-templates settings section. Lists / edits / deletes the
- * `settings.db` prompt registry (SPEC §14.3) over the {@link HyllaClient} seam
+ * `settings.db` prompt registry over the {@link HyllaClient} seam
  * (HTTP D2 in the browser, Tauri `invoke` in the desktop shell — one surface).
  *
  * FAIL-LOUD, NO GENERIC FALLBACK (DL-253): templates are keyed

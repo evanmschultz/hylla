@@ -2,8 +2,8 @@
  * `profileIdentity` reduces a typed profile to the key `ProfileName::parse`
  * stores (`crates/hylla-settings/src/profile_name.rs`).
  *
- * ⚠ NO GATE RUNS THIS FILE. `pnpm test` (vitest) is in neither the §2.1
- * pre-push recipe nor hosted CI, so treat it as a local check, never as
+ * ⚠ NO GATE RUNS THIS FILE. `pnpm test` (vitest) is in neither the local
+ * gate's pre-push recipe nor hosted CI, so treat it as a local check, never as
  * evidence. The gated proof of the same property is
  * `app/tests/e2e/settings-prompts.spec.ts` —
  * `a decomposed spelling of an existing profile cannot clobber it` — which

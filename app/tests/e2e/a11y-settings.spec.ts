@@ -33,7 +33,7 @@ import { expect, test } from "./strict-page";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 
 /**
- * Automated accessibility floor (RULE ZERO §2) for the Settings window and the
+ * Automated accessibility floor (Rule Zero) for the Settings window and the
  * desktop's pairing surfaces, on the LIVE devserver.
  *
  * THE CLAIM, per test: zero WCAG 2.0–2.1 A/AA violations PLUS zero WCAG 2.2
