@@ -1,4 +1,5 @@
 import { AxeBuilder } from "./a11y-scan";
+import { boardTile } from "./board-tile";
 import { collectBrowserErrors } from "./console-collectors";
 import { expect, type Page, test } from "./protocol-capture";
 import { workWrite } from "./work-writes";
@@ -221,7 +222,7 @@ test.describe("a card in the board's own area (live devserver)", () => {
     });
     const oldest = ids[0];
     await page.goto(KANBAN_URL);
-    const opener = page.locator(`[data-board-card-id="${oldest}"]`);
+    const opener = await boardTile(page, oldest, { column: COLUMN });
     await expect(opener).toBeAttached({ timeout: 30_000 });
     // The strip at the card's column, and the page down to the card.
     await opener.scrollIntoViewIfNeeded();
@@ -344,7 +345,7 @@ test.describe("a card in the board's own area (live devserver)", () => {
     } = mint(project, "bubble", 1, { column: "backlog", ask: true });
     const title = "In place bubble 0";
     await page.goto(KANBAN_URL);
-    const opener = page.locator(`[data-board-card-id="${id}"]`);
+    const opener = await boardTile(page, id, { column: "backlog" });
     await expect(opener).toBeAttached({ timeout: 30_000 });
     await opener.scrollIntoViewIfNeeded();
     await expect(opener).toHaveAccessibleName(

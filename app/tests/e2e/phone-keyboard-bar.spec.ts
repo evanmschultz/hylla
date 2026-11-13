@@ -9,7 +9,7 @@ import type {
 } from "@playwright/test";
 import { BACKEND, SETTINGS_ROUTES, transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
-import { boardCardInReach } from "./board-tile";
+import { boardTile } from "./board-tile";
 import { ownedLongCard } from "./owned-long-card";
 import { openPinnedBox, recipientWordsSight } from "./card-box";
 import {
@@ -200,7 +200,7 @@ const SCREENS: TextScreen[] = [
       const card = await longCard(page, info, fixedCase);
       await page.addInitScript(fakeKeyboard);
       await page.goto("/kanban.html", { waitUntil: "load" });
-      const opener = await boardCardInReach(page, card.column, card.id, 30_000);
+      const opener = await boardTile(page, card.id, { column: card.column });
       await expect(opener).toBeVisible();
       await opener.click();
       await mountPhoneHandling(page);
@@ -432,7 +432,7 @@ test("card: Markdown keys act on the selection, and Preview is the posted card's
     page.off("domcontentloaded", domReady);
     page.off("load", loaded);
   }
-  const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+  const opener = await boardTile(page, card.node_id);
   await expect(opener).toBeVisible({ timeout: 30_000 });
   await opener.click();
   await mountPhoneHandling(page);
@@ -558,7 +558,7 @@ for (const size of [
     await page.addInitScript(fakeKeyboard);
     await catchLoops(page);
     await page.goto("/kanban.html", { waitUntil: "load" });
-    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    const opener = await boardTile(page, card.node_id);
     await expect(opener).toBeVisible({ timeout: 30_000 });
     await opener.click();
     await mountPhoneHandling(page);
@@ -730,7 +730,7 @@ test("card: a press outside the list of who gets it only shuts it, and the box k
   );
   await page.addInitScript(fakeKeyboard);
   await page.goto("/kanban.html", { waitUntil: "load" });
-  const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+  const opener = await boardTile(page, card.node_id);
   await expect(opener).toBeVisible({ timeout: 30_000 });
   await opener.click();
   await mountPhoneHandling(page);
@@ -801,7 +801,7 @@ test("card, sideways 874x402, keyboard down: the folded To and the delivery line
   await page.addInitScript(fakeKeyboard);
   await catchLoops(page);
   await page.goto("/kanban.html", { waitUntil: "load" });
-  const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+  const opener = await boardTile(page, card.node_id);
   await expect(opener).toBeVisible({ timeout: 30_000 });
   await opener.click();
   await mountPhoneHandling(page);
@@ -1137,7 +1137,7 @@ for (const size of [
     await page.setViewportSize(size);
     await page.addInitScript(fakeKeyboard);
     await page.goto("/kanban.html", { waitUntil: "load" });
-    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    const opener = await boardTile(page, card.node_id);
     await expect(opener).toBeVisible({ timeout: 30_000 });
     await opener.click();
     await mountPhoneHandling(page);

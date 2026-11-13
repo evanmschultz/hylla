@@ -11,6 +11,7 @@ import path from "node:path";
 import type { Page, TestInfo } from "@playwright/test";
 import { BACKEND, transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
+import { boardTile } from "./board-tile";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { expect, test } from "./strict-page";
@@ -101,7 +102,7 @@ function mint(info: TestInfo, what: string): { nodeId: string } {
 
 async function openCard(page: Page, nodeId: string, dir: string) {
   await page.goto(`/kanban.html?dir=${encodeURIComponent(dir)}`);
-  const opener = page.locator(`[data-board-card-id="${nodeId}"]`);
+  const opener = await boardTile(page, nodeId);
   await expect(opener).toBeVisible({ timeout: 30_000 });
   await opener.click();
   const detail = page.getByTestId("kanban-card-detail");
@@ -308,9 +309,10 @@ test.describe("a new file (live devserver)", () => {
     // By its own id in its own column: the first column holds every card the
     // suite makes, hundreds by the end of a run, and words alone match
     // inside any of them.
-    const opener = page.locator(
-      `[data-column="${madeColumn}"] [data-board-card-id="${madeId}"]`,
-    );
+    const opener = await boardTile(page, madeId, {
+      column: madeColumn,
+      firstRead: 15_000,
+    });
     await expect(opener).toBeVisible({ timeout: 15_000 });
     await opener.click();
     const detail = page.getByTestId("kanban-card-detail");

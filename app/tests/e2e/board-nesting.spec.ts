@@ -3,7 +3,7 @@ import { AxeBuilder } from "./a11y-scan";
 import { backendRoute } from "./backend";
 import { ownCard } from "./board-own-card";
 import { ownStamp } from "./board-own-column";
-import { wholeColumnDrawn } from "./board-tile";
+import { boardTile, wholeColumnDrawn } from "./board-tile";
 import { openCardHeader, pickCardAction } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import {
@@ -123,8 +123,12 @@ async function noSideScroll(page: Page): Promise<void> {
   );
 }
 
-/** A board card's tile: its open button, its face and its details. */
-function tileOf(page: Page, id: string): Locator {
+/**
+ * A board card's tile: its open button, its face and its details, its column
+ * scrolled until the board draws it.
+ */
+async function tileOf(page: Page, id: string): Promise<Locator> {
+  await boardTile(page, id);
   return page.locator(
     `[data-board-card-tile]:has([data-board-card-id="${id}"])`,
   );
@@ -205,6 +209,7 @@ test.describe("native-sized state picker (live devserver)", () => {
     // opened card's bar holds it.
     const opener = page.locator(`[data-board-card-id="${parent.id}"]`);
     try {
+      await boardTile(page, parent.id);
       await expect(opener).toBeAttached({ timeout: 30_000 });
     } catch (error) {
       await info.attach("state-picker-board-requests", {
@@ -289,7 +294,7 @@ test.describe("sub-cards (live devserver)", () => {
         Math.max(shape.target, 44) + 4,
       );
       expect(shape.text, said).not.toMatch(/hidden/i);
-      await expect(tileOf(page, parent.id)).toHaveCount(1);
+      await expect(await tileOf(page, parent.id)).toHaveCount(1);
       await noSubCardsOnBoard(page, [...kids, grandchild]);
       // A phone shows most of one column and the edge of the next.
       if (width < 448) {
@@ -329,7 +334,7 @@ test.describe("sub-cards (live devserver)", () => {
       body: "Is this card small enough?",
     });
     await page.goto(KANBAN_URL);
-    const tile = tileOf(page, made.node_id);
+    const tile = await tileOf(page, made.node_id);
     await expect(tile).toBeVisible({ timeout: 30_000 });
     await expect(tile.locator("[data-open-questions]")).toHaveText("1 open");
     // Centred in its column, so the points round the arrow fall inside the
@@ -395,7 +400,7 @@ test.describe("sub-cards (live devserver)", () => {
     for (const width of [320, 375]) {
       await page.setViewportSize({ width, height: 700 });
       await page.goto(KANBAN_URL);
-      const tile = tileOf(page, parent.id);
+      const tile = await tileOf(page, parent.id);
       await expect(tile).toBeVisible({ timeout: 30_000 });
       await tile.scrollIntoViewIfNeeded();
       await expect(tile.locator("[data-card-kind-colour]")).toHaveText(
@@ -443,7 +448,7 @@ test.describe("sub-cards (live devserver)", () => {
     const errors = collectBrowserErrors(page);
     const { parent, kids, kidTitles, grandchild, grandTitle } = family(info);
     await page.goto(KANBAN_URL);
-    const tile = tileOf(page, parent.id);
+    const tile = await tileOf(page, parent.id);
     await expect(tile).toBeVisible({ timeout: 30_000 });
     await tile.scrollIntoViewIfNeeded();
     // Nothing of the sub-cards in or on the parent's tile, and none of them,
@@ -553,7 +558,9 @@ test.describe("sub-cards (live devserver)", () => {
       body: `Seen a ${word} by the river.`,
     });
     await page.goto(KANBAN_URL);
-    await expect(tileOf(page, parent.id)).toBeVisible({ timeout: 30_000 });
+    await expect(await tileOf(page, parent.id)).toBeVisible({
+      timeout: 30_000,
+    });
     await page.getByTestId("kanban-search-open").click();
     const search = page.getByRole("searchbox", { name: "Search cards" });
     const shown = page.getByTestId("kanban-shown");
@@ -561,7 +568,7 @@ test.describe("sub-cards (live devserver)", () => {
     // Two deep, by its own title: in its column, saying the card above it.
     await search.fill(`${grandTitle} `);
     await expect(shown).toHaveAttribute("aria-busy", "false");
-    const grand = tileOf(page, grandchild);
+    const grand = await tileOf(page, grandchild);
     await expect(onBoard(page, grandchild)).toBeVisible();
     await expect(
       page.locator(
@@ -592,7 +599,7 @@ test.describe("sub-cards (live devserver)", () => {
     // Found only in a comment, by the board search: both marks.
     await search.fill(word);
     await expect(shown).toHaveAttribute("aria-busy", "false");
-    const kid = tileOf(page, kids[2]);
+    const kid = await tileOf(page, kids[2]);
     await expect(kid.locator('[data-match-mark="comment"]')).toHaveText(
       "In a comment",
     );
@@ -615,7 +622,7 @@ test.describe("sub-cards (live devserver)", () => {
 
     // No words: no sub-card on the board.
     await search.fill("");
-    await expect(tileOf(page, parent.id)).toBeVisible();
+    await expect(await tileOf(page, parent.id)).toBeVisible();
     await noSubCardsOnBoard(page, [...kids, grandchild]);
     await expect(page.locator("[data-column-strip] [data-within]")).toHaveCount(
       0,
@@ -638,7 +645,7 @@ test.describe("sub-cards (live devserver)", () => {
       body: "A card made by board-nesting.spec.ts.",
     });
     await page.goto(KANBAN_URL);
-    const button = page.locator(`[data-board-card-id="${loose.id}"]`);
+    const button = await boardTile(page, loose.id);
     await expect(button).toBeVisible({ timeout: 30_000 });
     await button.click();
     const detail = page.getByTestId("kanban-card-detail");
@@ -664,7 +671,7 @@ test.describe("sub-cards (live devserver)", () => {
     // parent's opened card lists it.
     await expect(onBoard(page, loose.id)).toHaveCount(0, { timeout: 30_000 });
     await noSubCardsOnBoard(page);
-    const parentTile = tileOf(page, parent.id);
+    const parentTile = await tileOf(page, parent.id);
     await parentTile.scrollIntoViewIfNeeded();
     await expect(await subCardsIn(parentTile)).toHaveText("1");
     await shot(page, info, "e2e-attached");
@@ -707,7 +714,7 @@ test.describe("sub-cards (live devserver)", () => {
       body: "A card made by board-nesting.spec.ts.",
     });
     await page.goto(KANBAN_URL);
-    const tile = tileOf(page, parent.id);
+    const tile = await tileOf(page, parent.id);
     await expect(tile).toBeVisible({ timeout: 30_000 });
     await tile.scrollIntoViewIfNeeded();
     // Closed until asked for.
@@ -722,7 +729,7 @@ test.describe("sub-cards (live devserver)", () => {
     await expect(details.locator("li")).toHaveCount(0);
     await noSideScroll(page);
     await shot(page, info, "e2e-details");
-    const loneTile = tileOf(page, lone.id);
+    const loneTile = await tileOf(page, lone.id);
     await loneTile.scrollIntoViewIfNeeded();
     const none = await detailsOf(loneTile);
     await expect(none).not.toContainText("Sub-cards");
@@ -780,7 +787,7 @@ test.describe("sub-cards under stress (live devserver)", () => {
     const errors = collectBrowserErrors(page);
     const links = chain(info, 16);
     await page.goto(KANBAN_URL);
-    const tile = tileOf(page, links[0].id);
+    const tile = await tileOf(page, links[0].id);
     await expect(tile).toBeVisible({ timeout: 30_000 });
     // Only the chain's top is on the board.
     await noSubCardsOnBoard(
@@ -859,7 +866,7 @@ test.describe("sub-cards under stress (live devserver)", () => {
       body: "A card made by board-nesting.spec.ts.",
     });
     await page.goto(KANBAN_URL);
-    await page.locator(`[data-board-card-id="${a.id}"]`).click({
+    await (await boardTile(page, a.id)).click({
       timeout: 30_000,
     });
     const detail = page.getByTestId("kanban-card-detail");
@@ -934,7 +941,7 @@ test.describe("sub-cards under stress (live devserver)", () => {
       body: "A card made by board-nesting.spec.ts.",
     });
     await page.goto(KANBAN_URL);
-    await page.locator(`[data-board-card-id="${kid.id}"]`).click({
+    await (await boardTile(page, kid.id)).click({
       timeout: 30_000,
     });
     const detail = page.getByTestId("kanban-card-detail");
@@ -972,10 +979,10 @@ test.describe("sub-cards under stress (live devserver)", () => {
     // Off the board, and counted under P, never under Q.
     await expect(onBoard(page, kid.id)).toHaveCount(0, { timeout: 30_000 });
     await noSubCardsOnBoard(page);
-    const pTile = tileOf(page, p.id);
+    const pTile = await tileOf(page, p.id);
     await pTile.scrollIntoViewIfNeeded();
     await expect(await subCardsIn(pTile)).toHaveText("1", { timeout: 30_000 });
-    const qTile = tileOf(page, q.id);
+    const qTile = await tileOf(page, q.id);
     await qTile.scrollIntoViewIfNeeded();
     await expect(await subCardsIn(qTile)).toHaveCount(0);
     expect(errors, errors.join("\n")).toHaveLength(0);
@@ -1001,7 +1008,7 @@ test.describe("sub-cards under stress (live devserver)", () => {
       body: "A card made by board-nesting.spec.ts.",
     });
     await page.goto(KANBAN_URL);
-    await page.locator(`[data-board-card-id="${kid.id}"]`).click({
+    await (await boardTile(page, kid.id)).click({
       timeout: 30_000,
     });
     const detail = page.getByTestId("kanban-card-detail");
@@ -1073,7 +1080,7 @@ test.describe("sub-cards under stress (live devserver)", () => {
       "Averyveryverylongparenttitlewithnospacesatalltobreakon",
     );
     await page.goto(KANBAN_URL);
-    const tile = tileOf(page, parent.id);
+    const tile = await tileOf(page, parent.id);
     await expect(tile).toBeVisible({ timeout: 30_000 });
     await tile.scrollIntoViewIfNeeded();
     await noSubCardsOnBoard(page, [...kids, grandchild]);
