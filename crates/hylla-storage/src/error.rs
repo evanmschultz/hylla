@@ -920,6 +920,26 @@ pub enum StorageError {
         feature: &'static str,
     },
 
+    /// A keyword read pinned at write `pin` of a Compact board file found a
+    /// row of card text closed since the pin. The Compact index holds open
+    /// rows only, so it can no longer answer at that pin; the caller reads
+    /// again from a newer one. Nothing was returned.
+    #[error(
+        "the board changed after keyword search pinned write {pin}; nothing was returned, search again"
+    )]
+    KeywordPinOutrun {
+        /// The pin the read was asked at.
+        pin: i64,
+    },
+
+    /// A keyword read over history, or at a point in no one scope, on a
+    /// Compact board file: its index keeps open rows only, so it answers at
+    /// the latest write or one pin in one scope. Nothing was read.
+    #[error(
+        "a Compact board file's keyword index answers at the latest write or one pin in one scope, not over history"
+    )]
+    KeywordHistoryUnsupported,
+
     /// The board graph was handed a store that reports no board format
     /// ([`crate::Storage::board_format`] is `None`): a wrapper that does not
     /// forward it, or a store whose schema was never opened. Refused rather

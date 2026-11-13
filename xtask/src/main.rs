@@ -525,6 +525,19 @@ mod ci_tests {
         );
     }
 
+    /// The size report leaves the push gate but stays in `cargo xtask ci`, the before-a-release
+    /// run, as its last step: it never fails, so nothing after it waits on it.
+    #[test]
+    fn ci_keeps_the_size_report_as_its_last_step() {
+        let steps = ci_steps();
+        let (label, check) = steps.last().expect("cargo xtask ci has steps");
+        assert_eq!(*label, "size report");
+        assert!(
+            std::ptr::fn_addr_eq(*check, size::size as fn(&Path) -> Result<()>),
+            "the last step does not run size::size"
+        );
+    }
+
     /// The constitution document is validated, digest and budget included, on every gate run. It
     /// reads files only, so it runs with the doc checks, before anything builds.
     #[test]
