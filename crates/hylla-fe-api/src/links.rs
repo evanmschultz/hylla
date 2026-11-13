@@ -6,7 +6,7 @@
 //! page that holds fewer than match is never mistaken for all of them.
 
 use hylla_settings::{FileTrust, SettingsDb, SettingsError};
-use hylla_work::{Changed, Sight, Subject, WorkError, WorkGraph, WorkHead};
+use hylla_work::{Changed, Sight, SightHead, Subject, WorkError, WorkGraph, WorkHead};
 use serde::{Deserialize, Serialize};
 
 use crate::dto::{KanbanEntry, KanbanFreeCard};
@@ -228,11 +228,22 @@ pub async fn link_candidates(
             .or(request.column.as_deref()),
         &columns,
     );
-    let head = work.head().await?;
 
     let (all, project) = match request.mode {
-        LinkMode::File => file_candidates(work, settings, &head, &sight, &query).await?,
-        LinkMode::Card => (card_candidates(&head, &sight, &query, here.as_ref())?, None),
+        LinkMode::File => {
+            // A project file is seen by where it lives, so no board row is read.
+            let view = work.sight_head_at(&[], work.high_water().await?).await?;
+            file_candidates(work, settings, &view, &sight, &query).await?
+        }
+        LinkMode::Card => {
+            // Every open card's title is matched and counted, so this reads the
+            // graph's held board, which moves forward only by what changed.
+            let board = work.board_head().await?;
+            (
+                card_candidates(&board.head, &sight, &query, here.as_ref())?,
+                None,
+            )
+        }
         LinkMode::Comment => {
             let in_card = request.in_card.as_deref().ok_or(LinksError::NoCardChosen)?;
             // Said as a card that is not there, so the refusal shows nothing
@@ -241,7 +252,11 @@ pub async fn link_candidates(
                 card_id: in_card.to_owned(),
             };
             let id = crate::parse_node_id(in_card).map_err(|_| not_there())?;
-            if !sight.sees(&head, None, Subject::Card(&id))? {
+            // Only the named card's rows are read for its check.
+            let view = work
+                .sight_head_at(&[Subject::Card(&id)], work.high_water().await?)
+                .await?;
+            if !sight.sees_in(&view, None, Subject::Card(&id))? {
                 return Err(not_there());
             }
             let card = match &here {
@@ -314,7 +329,7 @@ async fn free_card(work: &WorkGraph, card_id: &str) -> Result<KanbanFreeCard, Li
 async fn file_candidates(
     work: &WorkGraph,
     settings: &SettingsDb,
-    head: &WorkHead,
+    view: &SightHead,
     sight: &Sight,
     query: &str,
 ) -> Result<(Vec<LinkCandidate>, Option<String>), LinksError> {
@@ -361,7 +376,7 @@ async fn file_candidates(
                 continue;
             };
             let path = camino::Utf8Path::new(project).join(&rel);
-            if !sight.sees(head, None, Subject::ProjectFile)? {
+            if !sight.sees_in(view, None, Subject::ProjectFile)? {
                 continue;
             }
             group.push((
