@@ -192,6 +192,11 @@ passes a thread or job count, and the recipe sets none.
   `lanes/wt-batch3`. xtask reads it (`xtask/src/gate_checkout.rs`) for every nextest and vitest
   run it starts or plans. Without it, a run keeps its config's cap, so a builder who runs this
   recipe in its own worktree stays capped.
+- **The gate marks its end-to-end job:** in the marked checkout, `ci-job e2e` (alone or under
+  `ci-job changed`) writes the file `gate-e2e-running`, holding its process id, in the folder that
+  holds the gate's build folder, and removes it when the job ends, on pass or fail. A job reused
+  from an earlier pass writes nothing. While the file exists, other sessions start no heavy run. A
+  file left by a killed gate is stale: remove it once no gate runs.
 - cargo: the worktrunk pre-start hook (`.config/wt.toml`) writes `[build] jobs` as half the cores
   into each new worktree's `.hylla/cargo-build.toml`. The gate's fixed checkout (folder `wt-batch3`)
   and the main checkout carry no cap. The hook matches the folder name: the marker cannot exist
