@@ -10,8 +10,8 @@ import {
 import { workWrite } from "./work-writes";
 
 /**
- * A long board question read and replied to, against the LIVE devserver
- * (HYLLA.md §9): the reply box is pinned under the thread, never over it, so
+ * A long board question read and replied to, against the LIVE devserver:
+ * the reply box is pinned under the thread, never over it, so
  * it stays in view however far the question scrolls (DL-546 item 2); it
  * starts at one line and stops at six, typing never moves what the reader is
  * looking at, and a short window still shows the question.

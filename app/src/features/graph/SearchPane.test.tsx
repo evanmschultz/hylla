@@ -6,7 +6,7 @@
  * `useSearch` stopped emitting one string and started emitting four fields, and
  * a pane that silently dropped `next` — the only line telling the reader what to
  * DO — would still pass every wire-level suite. Asserted through
- * `[data-tone="error"]` / `[role="alert"]`, never console output (HYLLA.md §9),
+ * `[data-tone="error"]` / `[role="alert"]`, never console output,
  * and on the RENDERED TEXT, because that is what the person typing sees.
  */
 

@@ -237,8 +237,7 @@ impl WorkflowControl for RuntimeWorkflowControl {
     }
 }
 
-/// The per-spawn AUTHORITY tuple `hylla serve` may bind (SPEC §3.1.3,
-/// HYLLA.md §14.1). ATOMIC: supply all of `--artifact-id` + `--branch` +
+/// The per-spawn AUTHORITY tuple `hylla serve` may bind. ATOMIC: supply all of `--artifact-id` + `--branch` +
 /// `--version-pin` to serve a BOUND surface, or none to serve UNRESTRICTED — a
 /// partial subset fails LOUD before storage/server startup (see [`run`]). This
 /// is what W9-spawned upstreams pass; manual unrestricted serving stays the
@@ -594,7 +593,7 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
     // The config-resolved git commit identity (`gdd.commit_name`/`_email`).
     // `None` = unset: skip injection so boot never blocks non-GDD usage — the
     // GDD-commit leg ALONE then fail-loud rejects (`CommitIdentityUnset`) at call
-    // time rather than reading the ambient gitconfig (HYLLA.md §14.1). A
+    // time rather than reading the ambient gitconfig. A
     // partial/empty identity already failed LOUD inside `resolve_commit_identity`
     // (before serving a byte), never a silent half-signature.
     let commit_identity = common::resolve_commit_identity(&cascade)?;
@@ -835,7 +834,7 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
     // of crash-recovery is lazy + first-write-gated, NOT a boot sweep: this fresh
     // process's `gdd_adopted_bands` starts EMPTY, so the first GDD edit against a
     // stranded band is refused (`StaleWorkingBand` → resume|abandon) rather than
-    // silently continued (HYLLA.md universal crash-recovery).
+    // silently continued (the universal crash-recovery rule).
     let recovery = server
         .recover_gdd()
         .context("recover GDD edit-session WAL on startup")?;

@@ -13,7 +13,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
-/// The §10 detail file: HYLLA.md §10 points here instead of carrying the table.
+/// The constitution's §10 detail file, which holds the crate table.
 const TABLE_DOC: &str = "docs/constitution/crates.md";
 
 /// §10's toon header, split around the declared row count: the full line is
@@ -234,18 +234,6 @@ mod tests {
         let doc =
             std::fs::read_to_string(workspace_root().join(TABLE_DOC)).expect("read TABLE_DOC");
         parse_table(&doc).expect("§10 table header parses");
-    }
-
-    /// HYLLA.md §10 points at the table's file, so the table cannot move again
-    /// without the pointer going stale in a way this test names.
-    #[test]
-    fn hylla_md_points_at_the_table_doc() {
-        let hylla =
-            std::fs::read_to_string(workspace_root().join("HYLLA.md")).expect("read HYLLA.md");
-        assert!(
-            hylla.contains(TABLE_DOC),
-            "HYLLA.md §10 must name {TABLE_DOC}"
-        );
     }
 
     /// The real §10 table matches the real workspace.

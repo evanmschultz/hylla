@@ -4,7 +4,7 @@
 //! declarations the config cascade supplies, and DRIVES that run to a terminal
 //! disposition, projecting the run into `work.db` as its events arrive.
 //!
-//! HARDCODE NOTHING (HYLLA.md §1, supreme): `workflow_id` NAMES a
+//! HARDCODE NOTHING (supreme): `workflow_id` NAMES a
 //! user-declared definition; nothing about a workflow's shape — no route, no
 //! fusion, no judge, no hook, no taxonomy — appears in this module, and every
 //! resource bound, policy root and path comes off the cascade. A missing
@@ -58,8 +58,8 @@ pub struct WorkflowArgs {
     /// every read/write this run performs is scoped to.
     #[arg(long)]
     pub artifact_id: String,
-    /// The branch this run pins to. MANDATORY and non-empty (HYLLA.md §1:
-    /// `ArtifactRef{artifact_id, branch}` is a mandatory non-empty pair) —
+    /// The branch this run pins to. MANDATORY and non-empty (the
+    /// `ArtifactRef{artifact_id, branch}` pair is mandatory and non-empty) —
     /// unlike `hylla ingest`, there is deliberately NO `main` default, because
     /// silently defaulting the branch of an agent-executing run would grant
     /// authority over a line the operator never named.
@@ -454,7 +454,7 @@ mod tests {
     }
 
     /// An empty `--branch` is a typed clap rejection, NOT a silent default to
-    /// `main` (HYLLA.md §1 mandatory non-empty `ArtifactRef` pair).
+    /// `main` (mandatory non-empty `ArtifactRef` pair).
     #[test]
     fn empty_branch_is_rejected_not_defaulted() {
         let err = Harness::try_parse_from([

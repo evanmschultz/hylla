@@ -1,8 +1,8 @@
 //! `SearchQuery` / `SearchHit` — the shapes behind the storage-level `search`
 //! capability (SPEC §5.9 "beating Grep on library-name lookups").
 //!
-//! Two SPEC-driven corrections vs the Go MVP's search surface
-//! (`SPEC.md` §3.2.7): the Go MVP had a schema asymmetry where the hybrid `hylla.search`
+//! Two SPEC-driven corrections vs the Go MVP's search surface:
+//! the Go MVP had a schema asymmetry where the hybrid `hylla.search`
 //! took a singular `field` while `hylla.search.keyword` took plural
 //! `fields` — this type unifies on plural `fields` everywhere. Second, SPEC
 //! §5.9 calls out an **imports facet**: "find imports of `glamour`" must hit

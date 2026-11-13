@@ -19,7 +19,7 @@ import { installTauriStub } from "./tauri-stub";
  * asserting the stub. The real leg is proven by the narrow instrument instead:
  * `crates/hylla-cli/tests/workflow_start.rs` drives a real declared workflow under a real minted
  * capability against a real settings/audit/work db, to its declared gate and onto the board
- * (HYLLA.md §9: Playwright is for what renders).
+ * (Playwright is for what renders).
  */
 
 const WORKFLOW_ID = "e2e-run-workflow-4c71";

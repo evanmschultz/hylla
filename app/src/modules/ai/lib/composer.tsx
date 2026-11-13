@@ -239,8 +239,8 @@ export function AiComposerProvider({ children }: ProviderProps) {
     )
       return;
 
-    // Slash-command interception. `/plan` toggles plan mode; `/init` rewrites
-    // the prompt to the HYLLA.md scan template before sending.
+    // Slash-command interception. `/plan` toggles plan mode; `/claude-code`
+    // rewrites the prompt to its delegation directive before sending.
     let effectiveText = trimmed;
     let commandMarker: string | null = null;
     let commandSource = trimmed;

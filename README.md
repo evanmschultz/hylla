@@ -703,8 +703,7 @@ and `Cargo.lock`.
 
 ## Reference
 
-- `HYLLA.md` — the project constitution: architecture, quality bar and contributor rules.
-- `SPEC.md` — the normative specification.
+- `docs/constitution/` — the project constitution: architecture, quality bar, gate and process.
 - `docs/MVP_DECISIONS_LOG.md` — the dated record of ratified decisions.
 - `docs/DEFERRED.md` — what is postponed, and why.
 - Superseded plans are not kept in the tree; git history holds them.

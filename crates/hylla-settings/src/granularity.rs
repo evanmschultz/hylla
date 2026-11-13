@@ -1,7 +1,7 @@
 //! The `summary_granularity` repo: the granularity at which each node type is
 //! summarized, keyed on the user-named prompt GROUP (DL-297 obligation 3).
 //!
-//! HARD invariant (HYLLA.md §1): the granularity is a value the USER declares
+//! HARD invariant: the granularity is a value the USER declares
 //! and Hylla ENFORCES. So it is an opaque string with no compiled vocabulary,
 //! stored exactly as declared — no trim, no case fold, no canonicalisation —
 //! because any of those would be Hylla overriding a declaration it cannot

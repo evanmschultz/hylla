@@ -12,7 +12,7 @@
 //! docstring and this module's `#[cfg(test)]` block, so no production path
 //! carries or recovers it and the hole above stays open.
 //!
-//! NOT a policy type (HYLLA.md §1 HARDCODES-NOTHING). At `u32::MAX` depth and a
+//! NOT a policy type (HARDCODES-NOTHING). At `u32::MAX` depth and a
 //! 1024-long ancestry the carrier clamps, rejects and truncates nothing
 //! (`tests::u32_max_depth_and_1024_long_ancestry_round_trip_unclamped`), because
 //! a ceiling would belong to the per-definition declaration and

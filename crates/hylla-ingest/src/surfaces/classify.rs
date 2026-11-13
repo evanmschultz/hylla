@@ -6,7 +6,7 @@
 //! the main structural walk ([`crate::walker`]) ALSO mints a bage text/code
 //! node at the SAME `(artifact, path)` id, and the two silently
 //! last-wins-clobber inside one `ChangeSet` (orphaned content blob, flipped
-//! kind, no report line — a fail-loud violation, HYLLA.md §3). ONE matcher
+//! kind, no report line — a fail-loud violation). ONE matcher
 //! decides routing here: the walkers INCLUDE via [`is_dockerfile_name`] /
 //! [`is_workflow_file`] and [`crate::walker`] EXCLUDES via the SAME
 //! predicates through [`is_surface_owned`], so include/exclude agree

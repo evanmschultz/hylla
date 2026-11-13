@@ -9,7 +9,7 @@ import { expect, type Page, type TestInfo, test } from "./protocol-capture";
 
 /**
  * Typing a board answer on the phone with the on-screen keyboard up, against
- * the LIVE devserver (HYLLA.md §9): the line being typed, and the line above
+ * the LIVE devserver: the line being typed, and the line above
  * it, stay inside what the keyboard leaves showing, however many lines go in.
  *
  * The phone build's own page needs a paired desktop, so this runs the board

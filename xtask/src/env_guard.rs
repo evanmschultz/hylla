@@ -1,5 +1,5 @@
 //! Gate: `std::env::var`/`var_os`/`vars`/`vars_os` reads are banned outside
-//! `hylla-config`, the SOLE env/config reader (HYLLA.md §10; INV-010's
+//! `hylla-config`, the SOLE env/config reader (`docs/constitution/crates.md`; INV-010's
 //! falsifier is "a `std::env` read outside `hylla-config`").
 //!
 //! A textual scan, not a `syn`-based AST walk (no new deps; agents may not
@@ -22,7 +22,7 @@
 //! 5. `app/src-tauri/src/modules/**` — the vendored terminal shell's OWN
 //!    terminal-emulation modules (pty/shell_init, lsp/env, workspace,
 //!    history, agent). WHY: `app/` is a hard-fork excluded from the cargo
-//!    workspace (HYLLA.md §10); those modules read SHELL/PATH/ZDOTDIR/
+//!    workspace (`docs/constitution/crates.md`); those modules read SHELL/PATH/ZDOTDIR/
 //!    HISTFILE/APPDIR/etc. to EMULATE a terminal — a terminal's own env
 //!    conventions, not hylla config. The HYLLA integration edge
 //!    (`app/src-tauri/src/hylla.rs`, `lib.rs`) stays GUARDED: it must
