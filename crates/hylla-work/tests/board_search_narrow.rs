@@ -853,7 +853,7 @@ async fn a_hit_on_a_receipt_walks_no_edge() {
 /// On a Compact board a word that is only a name, a JSON key or a key of a row
 /// other than a card is no hit at all, so its search costs what a search with
 /// no hit costs, on a board of any size; a word in every card's text costs
-/// what its hits name. Legacy is measured beside it and printed.
+/// what its hits name. The Legacy measure is the test of the same name above.
 #[tokio::test]
 async fn a_compact_keyword_search_costs_what_its_hits_name_on_any_board_size() {
     let near = |text: &str| BoardSearch {
@@ -872,71 +872,60 @@ async fn a_compact_keyword_search_costs_what_its_hits_name_on_any_board_size() {
     ];
     let mut one_card = Vec::new();
     for cards in [500, 3_500] {
-        for format in BOARD_FORMATS {
-            let columns = ["backlog", "ready", "running", "blocked", "done"];
-            let board = seeded_board::seed_in_bulk_as(
-                &seeded_board::BoardShape {
-                    columns: columns
-                        .iter()
-                        .map(|c| ((*c).to_owned(), cards / columns.len()))
-                        .collect(),
-                    plain_comments: 2,
-                    addressed_comments: 1,
-                },
-                format,
-            )
-            .await;
-            let work = &board.work;
-            let (base, none) = steps_of(work, &near("qzxnothingqzx ")).await;
-            assert_eq!(none.report.keyword_hits_read, 0);
-            let (one, page) = steps_of(work, &near("00042 ")).await;
-            assert_eq!(
-                page.cards
+        let columns = ["backlog", "ready", "running", "blocked", "done"];
+        let board = seeded_board::seed_in_bulk_as(
+            &seeded_board::BoardShape {
+                columns: columns
                     .iter()
-                    .map(|c| c.key.as_str())
-                    .collect::<Vec<_>>(),
-                vec![seeded_board::card_key(42)]
-            );
-            let mut line = format!(
-                "{format}, {cards} cards: VM steps for no hit {base}, one card's word {one} ({} hits)",
-                page.report.keyword_hits_read
-            );
-            for name in names {
-                let started = std::time::Instant::now();
-                let (steps, page) = steps_of(work, &near(name)).await;
-                let ms = started.elapsed().as_secs_f64() * 1000.0;
-                assert!(page.cards.is_empty(), "{format} {name:?}");
-                line.push_str(&format!(
-                    ", {name:?} {steps} ({} hits, {ms:.0} ms with the whole read)",
-                    page.report.keyword_hits_read
-                ));
-                if format == BoardFormat::Compact {
-                    assert_eq!(
-                        page.report.keyword_hits_read, 0,
-                        "{format} {cards} {name:?}"
-                    );
-                    assert!(
-                        steps <= base + base / 10,
-                        "{format} {cards} {name:?}: {steps} VM steps, no hit costs {base}"
-                    );
-                }
-            }
-            // Every card's body says "body"; on Legacy every row's JSON does too.
-            let (body, page) = steps_of(work, &near("body ")).await;
+                    .map(|c| ((*c).to_owned(), cards / columns.len()))
+                    .collect(),
+                plain_comments: 2,
+                addressed_comments: 1,
+            },
+            BoardFormat::Compact,
+        )
+        .await;
+        let work = &board.work;
+        let (base, none) = steps_of(work, &near("qzxnothingqzx ")).await;
+        assert_eq!(none.report.keyword_hits_read, 0);
+        let (one, page) = steps_of(work, &near("00042 ")).await;
+        assert_eq!(
+            page.cards
+                .iter()
+                .map(|c| c.key.as_str())
+                .collect::<Vec<_>>(),
+            vec![seeded_board::card_key(42)]
+        );
+        let mut line = format!(
+            "{cards} cards: VM steps for no hit {base}, one card's word {one} ({} hits)",
+            page.report.keyword_hits_read
+        );
+        for name in names {
+            let (steps, page) = steps_of(work, &near(name)).await;
+            assert!(page.cards.is_empty(), "{cards} {name:?}");
             line.push_str(&format!(
-                ", \"body \" {body} ({} hits, {} cards)",
-                page.report.keyword_hits_read, page.matched
+                ", {name:?} {steps} ({} hits)",
+                page.report.keyword_hits_read
             ));
-            if format == BoardFormat::Compact {
-                assert_eq!(
-                    page.report.keyword_hits_read, cards,
-                    "the card bodies alone"
-                );
-                assert_eq!(page.matched, cards);
-                one_card.push(one - base);
-            }
-            println!("{line}");
+            assert_eq!(page.report.keyword_hits_read, 0, "{cards} {name:?}");
+            assert!(
+                steps <= base + base / 10,
+                "{cards} {name:?}: {steps} VM steps, no hit costs {base}"
+            );
         }
+        // Every card's body says "body", and no other row's text does.
+        let (body, page) = steps_of(work, &near("body ")).await;
+        line.push_str(&format!(
+            ", \"body \" {body} ({} hits, {} cards)",
+            page.report.keyword_hits_read, page.matched
+        ));
+        assert_eq!(
+            page.report.keyword_hits_read, cards,
+            "the card bodies alone"
+        );
+        assert_eq!(page.matched, cards);
+        one_card.push(one - base);
+        println!("{line}");
     }
     let [one_small, one_large] = one_card[..] else {
         unreachable!("two boards")
