@@ -32,9 +32,12 @@ import {
 } from "./open";
 import { sendNotice } from "./send";
 import {
+  ADDED_HEADING,
+  type BoardAdd,
   type BoardComment,
   COMMENT_HEADING,
   commandNotice,
+  developerAdds,
   newItems,
   onPrivateCards,
   openQuestions,
@@ -155,6 +158,36 @@ function onComment(c: BoardComment, ref: { current: Ctx }): void {
 }
 
 /**
+ * Someone else added the developer to a card: the card arriving, said in its
+ * own words and opened as the card itself, never as a comment.
+ */
+function onAdded(a: BoardAdd, ref: { current: Ctx }): void {
+  const ctx = ref.current;
+  const board = ctx.tabs.find((t) => t.id === ctx.activeId);
+  void sendNotice(
+    {
+      kind: "question",
+      title: ADDED_HEADING,
+      body: a.card,
+      durationMs: null,
+      target: { kind: "question", questionId: a.cardId },
+      windowFocused: ctx.focused,
+      looking: board?.kind === "kanban",
+      private: false,
+      idle: false,
+    },
+    {
+      agent: a.author,
+      label: a.card,
+      // The bell keeps board notices as questions or comments only; a row
+      // that opens a card says it was an add (`NotificationBell.tsx`).
+      bellKind: "comment",
+      onOpen: () => openQuestion(a.cardId),
+    },
+  );
+}
+
+/**
  * Opens what a clicked desktop notice names and offers the way back to where
  * the person was. A terminal that was closed or a question that is gone says
  * so and leaves the person where they are.
@@ -202,8 +235,8 @@ function listenFor<T>(event: string, handle: (payload: T) => void) {
 }
 
 /**
- * The desktop's notices: long commands, board questions and comments, and
- * clicks on a notice. Terminal attention goes through the agents bridge, which already
+ * The desktop's notices: long commands, board questions, comments and adds
+ * of the developer to a card, and clicks on a notice. Terminal attention goes through the agents bridge, which already
  * hears it.
  */
 export function NoticesBridge({
@@ -255,6 +288,7 @@ export function NoticesBridge({
     let timer: ReturnType<typeof setTimeout> | undefined;
     let known: Set<string> | null = null;
     let knownComments: Set<string> | null = null;
+    let knownAdds: Set<string> | null = null;
     let failedBeforeBaseline = false;
     // The cadence a failed read of the setting retries at, so the loop never
     // ends on one: the last one declared, or the shipped one before any read.
@@ -305,6 +339,13 @@ export function NoticesBridge({
           if (!drafted.has(c.id)) onComment(c, ctxRef);
         }
         knownComments = new Set(comments.map((c) => c.id));
+        // Each add is its own news, by its line: a later add to the same card
+        // is news again.
+        const adds = developerAdds(board);
+        for (const a of newItems(adds, knownAdds, false)) {
+          if (!drafted.has(a.id)) onAdded(a, ctxRef);
+        }
+        knownAdds = new Set(adds.map((a) => a.id));
       } catch (e) {
         if (known === null) failedBeforeBaseline = true;
         console.error("[hylla] notices: reading the board failed:", e);

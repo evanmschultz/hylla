@@ -297,6 +297,34 @@ describe("phone: every focusable text field renders >= 16px", () => {
     ).toHaveLength(1);
   });
 
+  // The label line's list, shut, is still drawn until its close puts focus
+  // back: neither typing nor an open list holds then, so every rule that
+  // makes room for the list names that moment too, or its rows come back
+  // for it and push the question and the box about.
+  it("every rule kept while the label line's list is open is kept until its close is done", () => {
+    const code = CSS.replace(/\/\*[\s\S]*?\*\//g, "");
+    const OPEN = '[data-composer-to-summary] [aria-expanded="true"]';
+    const SHOWN = "[data-composer-to-summary] [data-list-active]";
+    const groups: string[] = [];
+    for (let at = code.indexOf(":has("); at >= 0; ) {
+      let depth = 0;
+      let end = at + 4;
+      for (; end < code.length; end++) {
+        if (code[end] === "(") depth++;
+        else if (code[end] === ")" && --depth === 0) break;
+      }
+      groups.push(code.slice(at, end + 1));
+      at = code.indexOf(":has(", end);
+    }
+    const open = groups.filter((g) => g.includes(OPEN));
+    expect(open.length).toBeGreaterThanOrEqual(8);
+    expect(open.filter((g) => !g.includes(SHOWN))).toEqual([]);
+    // The author's row is among them, in the short panel's block as well.
+    const madeBy = code.match(/:has\([^{]*\)\s*\[data-card-made-by\]/g) ?? [];
+    expect(madeBy).toHaveLength(2);
+    for (const rule of madeBy) expect(rule).toContain(SHOWN);
+  });
+
   it("is loaded only by the phone entry", () => {
     expect(MAIN).toMatch(/import "\.\/phoneInputs\.css";/);
   });

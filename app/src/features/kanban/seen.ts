@@ -2,8 +2,9 @@
  * Which open questions and which comments this reader has already seen, so a
  * card can wear a bubble while it holds news nobody here has looked at, as a
  * mail app marks an unread message. Opening a card sees what it holds; a
- * question asked or a comment written on it later brings the bubble back. The
- * developer's own comments are never news to him.
+ * question asked or a comment written on it later brings the bubble back, as
+ * does someone else adding the developer to its recipients. The developer's
+ * own comments and changes are never news to him.
  *
  * Kept in this device's `localStorage`, as typed answers are
  * (`lib/fieldDraft.ts`), so a relaunch does not bring cleared bubbles back.
@@ -13,7 +14,7 @@
 
 import type { KanbanBoard, KanbanCard, KanbanFreeCard } from "@/lib/hylla";
 import { onPairingEnd } from "@/lib/remote/linkStatus";
-import { DEVELOPER_AUTHOR } from "@/modules/notices/text";
+import { addsDeveloper, DEVELOPER_AUTHOR } from "@/modules/notices/text";
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
 
@@ -26,6 +27,13 @@ const KEY = "hylla:board-seen";
  * every card at once.
  */
 const COMMENTS_COUNTED_KEY = "hylla:board-seen-comments-counted";
+/**
+ * Set once this device has counted the adds of the developer already on the
+ * board as seen. Apart from the comments' flag: a device that counted its
+ * comments before cards listed their adds would otherwise mark every card
+ * the developer was ever added to.
+ */
+const ADDS_COUNTED_KEY = "hylla:board-seen-adds-counted";
 const NOT_KEPT_ID = "board-seen-not-kept";
 const NOT_READ_ID = "board-seen-not-read";
 const NOT_FORGOTTEN_ID = "board-seen-not-forgotten";
@@ -38,6 +46,8 @@ let last: { raw: string | null; ids: ReadonlySet<string> } | null = null;
 let held: ReadonlySet<string> | null = null;
 /** This session counted the board's comments when the store could not say so. */
 let countedHere = false;
+/** This session counted the board's adds when the store could not say so. */
+let addsCountedHere = false;
 const listeners = new Set<() => void>();
 
 function storage(): Storage | null {
@@ -130,13 +140,23 @@ export function othersCommentsOn(card: DetailCard): string[] {
 }
 
 /**
+ * The ids of a card's history lines in which someone else added the
+ * developer: the card arriving for him, news as a comment is.
+ */
+export function addsOfDeveloperOn(card: DetailCard): string[] {
+  return (card.history ?? []).filter(addsDeveloper).map((e) => e.id);
+}
+
+/**
  * The ids on a card that can wear a bubble: its questions still waiting for an
- * answer, and the comments others wrote on it.
+ * answer, the comments others wrote on it, and each add of the developer to
+ * it by someone else.
  */
 export function openOn(card: DetailCard): string[] {
   return [
     ...card.questions.filter((q) => q.answers.length === 0).map((q) => q.id),
     ...othersCommentsOn(card),
+    ...addsOfDeveloperOn(card),
   ];
 }
 
@@ -146,27 +166,44 @@ export function unseenOn(card: DetailCard, seen: ReadonlySet<string>): boolean {
 }
 
 /**
- * The first time this device reads a board, the comments already on it count
- * as seen: they were written before a comment could wear a bubble.
+ * The first time this device reads a board, the comments and adds already on
+ * it count as seen: they were written before this device could show them.
+ *
+ * @param matched the board was read from the desktop now, not a saved copy:
+ *   a saved copy may hold no adds at all, so its adds count as seen but the
+ *   count is done only on the first read that matched the desktop
  */
-export function countCommentsOnce(board: KanbanBoard): void {
-  if (counted()) return;
-  markSeen([...board.cards, ...board.free_cards].flatMap(othersCommentsOn));
-  try {
-    const store = storage();
-    if (store === null) throw new Error("this device has no local storage");
-    store.setItem(COMMENTS_COUNTED_KEY, "1");
-  } catch {
-    // Held for this session, as the seen ids are when the store refuses
-    // them; `save` has said so if there were any.
-    countedHere = true;
+export function countCommentsOnce(board: KanbanBoard, matched = true): void {
+  const cards = [...board.cards, ...board.free_cards];
+  if (!flagged(COMMENTS_COUNTED_KEY, countedHere)) {
+    markSeen(cards.flatMap(othersCommentsOn));
+    if (!flag(COMMENTS_COUNTED_KEY)) countedHere = true;
+  }
+  if (!flagged(ADDS_COUNTED_KEY, addsCountedHere)) {
+    markSeen(cards.flatMap(addsOfDeveloperOn));
+    if (matched && !flag(ADDS_COUNTED_KEY)) addsCountedHere = true;
   }
 }
 
-function counted(): boolean {
-  if (countedHere) return true;
+/**
+ * Sets `key`; false when the store refused, so the caller holds it for this
+ * session, as the seen ids are held (`save` has said so if there were any).
+ */
+function flag(key: string): boolean {
   try {
-    return (storage()?.getItem(COMMENTS_COUNTED_KEY) ?? null) !== null;
+    const store = storage();
+    if (store === null) throw new Error("this device has no local storage");
+    store.setItem(key, "1");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function flagged(key: string, here: boolean): boolean {
+  if (here) return true;
+  try {
+    return (storage()?.getItem(key) ?? null) !== null;
   } catch {
     return false;
   }
@@ -181,10 +218,12 @@ function forgetAllSeen(): void {
   last = null;
   held = null;
   countedHere = false;
+  addsCountedHere = false;
   try {
     const store = storage();
     store?.removeItem(KEY);
     store?.removeItem(COMMENTS_COUNTED_KEY);
+    store?.removeItem(ADDS_COUNTED_KEY);
   } catch (e) {
     // Hidden for this session; the old ids stay on the device.
     held = NONE;

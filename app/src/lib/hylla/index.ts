@@ -11,6 +11,7 @@ export {
   createHyllaClient,
   type HyllaClient,
 } from "./client";
+export { historyApart, isBoardChange } from "./history";
 export {
   DEFAULT_FE_API_URL,
   HyllaClientError,

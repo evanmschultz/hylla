@@ -402,9 +402,8 @@ fn searches() -> Vec<(String, BoardSearch)> {
                 },
             ),
             (
-                "no board-change lines",
+                "every word",
                 BoardSearch {
-                    leave_out_board_changes: true,
                     every_word: true,
                     ..q()
                 },

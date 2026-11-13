@@ -2485,8 +2485,14 @@ test.describe("answering a board question (live devserver)", () => {
 
     // Deleting it is the developer's own to do, and it stays deleted.
     await page.keyboard.press("ControlOrMeta+A");
+    // A box is kept once the store has answered, as the app's own quit waits
+    // for; a page ended sooner takes the unanswered write with it.
+    const emptied = page.waitForResponse(
+      (r) => r.url().includes("/recovery_write") && r.ok(),
+    );
     await page.keyboard.press("Backspace");
     await expect(box).toHaveValue("");
+    await emptied;
     await page.reload();
     await (await boardTile(page, card.id, { column: card.column })).click();
     await openPinnedBox(detail);
@@ -2754,9 +2760,11 @@ test.describe("answering a board question (live devserver)", () => {
         const detail = page.getByTestId("kanban-card-detail");
         await expect(detail.getByText(title, { exact: true })).toHaveCount(1);
         if (!blank) {
-          await detail
-            .getByRole("button", { name: "Show details", exact: true })
-            .click();
+          // The edit's line is history, not a comment, so the card opens on
+          // its Details.
+          await expect(
+            detail.getByRole("button", { name: "Hide details", exact: true }),
+          ).toBeVisible();
           await expect(detail.getByText(body, { exact: true })).toHaveCount(1);
           await expect(detail.getByText(body, { exact: true })).toBeVisible();
         }
@@ -2764,12 +2772,19 @@ test.describe("answering a board question (live devserver)", () => {
           0,
         );
         await expect(detail.getByText(oldBody, { exact: true })).toHaveCount(0);
-        await expect(
-          detail.getByText(
-            `Renamed from “${oldTitle}” to “${title}” and edited the text.`,
-            { exact: true },
-          ),
-        ).toBeVisible();
+        // The edit's line is in the card's history, once, never its thread.
+        await detail
+          .getByRole("button", { name: "Show history, 1 change", exact: true })
+          .click();
+        const renamed = detail
+          .getByTestId("kanban-history")
+          .locator("[data-history-id]")
+          .filter({
+            hasText: `Renamed from “${oldTitle}” to “${title}” and edited the text.`,
+          });
+        await expect(renamed).toHaveCount(1);
+        await expect(renamed).toBeVisible();
+        await expect(detail.getByTestId("kanban-thread")).toHaveCount(0);
         await expect(
           detail.getByText("Full question", { exact: true }),
         ).toHaveCount(0);
