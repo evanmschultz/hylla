@@ -121,7 +121,7 @@ export interface Node {
 /**
  * A `graph_view` node — `hylla_fe_api::GraphNode`, a SLIM flat wire projection
  * (NOT a `Node` superset; FE2A dropped the `#[serde(flatten)] node: Node`). WHY
- * flat+slim: `graph_view` returns EVERY node in scope (no cap, SPEC §1.1.22), so
+ * flat+slim: `graph_view` returns EVERY node in scope (no cap), so
  * the per-node body carries only what a graph render needs — id/name/kind for the
  * label, `has_children` for the fold affordance, `enriched` for the summary
  * badge. The heavy detail (scope/locator/version/content/enrichment prose) is
@@ -205,8 +205,7 @@ export interface GraphViewQuery {
 /**
  * What a `graph_view` call did NOT return — `hylla_fe_api::GraphExclusions`.
  * The kind filter is a REDUCTION, so a view that reported only what it drew
- * would understate the corpus by exactly this much (SPEC §1.1.22 NO SILENT
- * CAPS). Every count here is HEAD-only: a closed-window node is in neither
+ * would understate the corpus by exactly this much (NO SILENT CAPS). Every count here is HEAD-only: a closed-window node is in neither
  * {@link GraphView.node_total} nor {@link nodes}.
  */
 export interface GraphExclusions {
@@ -227,7 +226,7 @@ export interface GraphExclusions {
 /**
  * `graph_view` result — `hylla_fe_api::GraphView`. `node_total`/`edge_total`
  * are TRUE drained counts (`truncated` always `false`; this call never bounds
- * its own read, SPEC §1.1.22 NO SILENT CAPS).
+ * its own read, NO SILENT CAPS).
  */
 export interface GraphView {
   nodes: GraphNode[];
@@ -273,7 +272,7 @@ export interface SearchHit {
 
 /**
  * One bounded page — `hylla_model::Page<T>`. `truncated` is the explicit
- * non-silent cut signal; follow `next_cursor` to resume (SPEC §1.1.22).
+ * non-silent cut signal; follow `next_cursor` to resume.
  */
 export interface Page<T> {
   items: T[];
@@ -495,7 +494,7 @@ export type HarnessAuthMode = "subscription" | "api_key" | "none";
 /**
  * One `harness_profiles` row on the wire — byte-mirror of `HarnessWire`
  * (devserver.rs) / `HarnessProfileWire` (src-tauri/settings_cmds.rs), itself the
- * full 12-field v11 `hylla_settings::HarnessProfile` tuple (SPEC §14.1). Both
+ * full 12-field v11 `hylla_settings::HarnessProfile` tuple. Both
  * legs carry the IDENTICAL shape; enum fields are lowercase string tokens.
  *
  * SECURITY: `api_key_env_var` is the NAME of an env var, NEVER a
@@ -521,7 +520,7 @@ export interface HarnessProfile {
    * would clear the pass-through (`PATH`, `HOME`) and break the next spawn.
    */
   env_names: string[];
-  /** Working directory; `null` = per-run tmp dir (SPEC §14.1 isolation). */
+  /** Working directory; `null` = per-run tmp dir, for isolation. */
   cwd: string | null;
   /** Config dir seeded with a clean MCP profile (defeats parent inherit). */
   config_dir: string;
@@ -544,7 +543,7 @@ export interface HarnessProfile {
 /**
  * One prompt-registry row on the wire — byte-mirror of devserver `PromptRow` /
  * src-tauri `PromptTemplateWire`, itself `hylla_settings::PromptTemplate`
- * (SPEC §14.3). Key = `(prompt_group, node_type, action)`; there is NO generic
+ * Key = `(prompt_group, node_type, action)`; there is NO generic
  * fallback on read (DL-253) — a missing key fails loud, and one
  * group NEVER borrows another group's body.
  */
@@ -567,7 +566,7 @@ export interface PromptTemplate {
 /**
  * A per-algo model-routing setting, PRE-normalization — byte-mirror of
  * `hylla_config::AlgoModelSetting`, the FE/orch-MCP WRITE-side
- * DTO (SPEC §7.7/§5.4). `model` is required; every other field is optional. The
+ * DTO (DL-41). `model` is required; every other field is optional. The
  * backend `validate(algo_id)` gates the closed token domains + `> 0` caps BEFORE
  * any write, so an out-of-domain value fails loud (typed 4xx / IPC Err) with
  * nothing persisted — never coerced. Raw tokens (not narrowed unions) on
@@ -613,7 +612,7 @@ export interface AlgoModelSetting {
  * canonical `models.<algo_id>` settings row (S1). Both legs carry the IDENTICAL
  * shape. `updated_at` (Unix seconds) is OUTPUT-only: the backend stamps it on
  * upsert, so an inbound value is ignored. The Rust wire is `deny_unknown_fields`
- * — a typo'd/extra key fails loud on deserialize (§1.1.22), so never widen this
+ * — a typo'd/extra key fails loud on deserialize, so never widen this
  * without the matching backend field.
  */
 export interface ModelSettingWire {
@@ -744,7 +743,7 @@ export interface TrustRowWire {
 
 /**
  * The Tauri `hylla_trust_list` envelope — `TrustListWire` (src-tauri/trust.rs);
- * carries the crate's explicit `truncated` flag (SPEC §1.1.22, no silent cap).
+ * carries the crate's explicit `truncated` flag (no silent cap).
  * `decided_at` is RFC3339 here (see {@link TrustRowWire} drift caveat).
  */
 export interface TrustListWire {
@@ -782,8 +781,8 @@ export interface TrustedPath {
 
 /**
  * Normalized client-side trust listing — the ONE shape `HyllaClient.trustList`
- * resolves to on BOTH legs. `truncated` is the explicit non-silent cut signal
- * (SPEC §1.1.22): the Tauri leg passes the crate's flag through; the devserver
+ * resolves to on BOTH legs. `truncated` is the explicit non-silent cut signal:
+ * the Tauri leg passes the crate's flag through; the devserver
  * leg fully drains, so `truncated` is set only when a caller-supplied `limit`
  * client-side-slices rows that DID come back (never a silently swallowed cap).
  */
@@ -2024,7 +2023,7 @@ export interface KanbanReceipt {
 /**
  * One bounded page of {@link WorkflowEvent}s from `events_after` — byte-mirror of
  * `hylla_fe_api::WorkflowEventPage`. `truncated` is the explicit non-silent cut
- * signal (SPEC §1.1.22): `true` iff an explicit `limit` cut off further rows, so
+ * signal: `true` iff an explicit `limit` cut off further rows, so
  * a caller resumes from the last item's `id` as the next `after` cursor.
  */
 export interface WorkflowEventPage {
