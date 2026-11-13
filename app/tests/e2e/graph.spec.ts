@@ -454,13 +454,13 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
 
     // Same bad scope through the UI: a partial deep-link (artifact_id, no branch)
     // must fail loud — never a silent default pick, never a lying empty canvas
-    // (SPEC §1.1.22 no-silent / never-false-empty). The FE fail-loud-guards it
+    // (no silent coercion, never a false empty). The FE fail-loud-guards it
     // and surfaces the destructive Alert (shadcn `role="alert"` + `data-tone`).
     await page.goto(`${GRAPH_URL}?artifact_id=${GROWTH_ARTIFACT.artifact_id}`);
     await expect(page.locator('[role="alert"]').first()).toBeVisible({
       timeout: 15_000,
     });
-    // BOTH markers present (§9 error-surface contract).
+    // BOTH markers present (the error-surface contract).
     expect(await page.locator('[role="alert"]').count()).toBeGreaterThanOrEqual(
       1,
     );

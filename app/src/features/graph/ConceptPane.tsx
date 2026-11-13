@@ -6,7 +6,7 @@
  * embeddings prefilter plus an LLM pairwise verdict, so members MAY SHARE NO
  * EDGES. That is why nothing here says "community": that word denotes a
  * topological construct this workspace does not implement, and it stays
- * reserved (SPEC §4.20.1). The pane's own footer says so in plain words,
+ * reserved. The pane's own footer says so in plain words,
  * because a reader who assumes "linked together" reads every row wrong.
  *
  * THE ROW IS LABELLED FROM THE SLUG. `ConceptGroup.summary` is the concept's
