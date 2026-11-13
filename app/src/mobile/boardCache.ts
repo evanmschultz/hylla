@@ -10,6 +10,7 @@
 
 import type { BoardCopyStore } from "@/lib/boardReader";
 import type { BoardCopy } from "@/lib/boardSync";
+import { onPairingEnd } from "@/lib/remote/linkStatus";
 import { LazyStore } from "@tauri-apps/plugin-store";
 import { phoneStore } from "./phoneStore";
 
@@ -82,6 +83,39 @@ export function readOfflineDecl(get: (key: string) => unknown): OfflineDecl {
 
 const caches = new Map<string, LazyStore>();
 
+/**
+ * Counts the pairings that ended. A store made under an earlier count belongs
+ * to a pairing that is gone, so it reads and writes nothing: the board's last
+ * save as its screen closes comes after the forget.
+ */
+let pairingsEnded = 0;
+onPairingEnd(() => {
+  pairingsEnded += 1;
+});
+
+/** The newest write to each file; the next one runs after it. */
+const writes = new Map<string, Promise<void>>();
+
+/**
+ * Runs `write` after every write to `desktop`'s file already on its way, so
+ * a forget never lands before a save it was meant to undo.
+ */
+function inTurn(
+  desktop: BoardDesktop,
+  write: () => Promise<void>,
+): Promise<void> {
+  const file = boardCacheFile(desktop);
+  const next = (writes.get(file) ?? Promise.resolve())
+    .catch(() => {})
+    .then(write);
+  writes.set(file, next);
+  const settled = () => {
+    if (writes.get(file) === next) writes.delete(file);
+  };
+  next.then(settled, settled);
+  return next;
+}
+
 function cacheStore(desktop: BoardDesktop): LazyStore {
   const file = boardCacheFile(desktop);
   let store = caches.get(file);
@@ -142,8 +176,11 @@ export function phoneBoardCopyStore(
 ): BoardCopyStore | null {
   current = desktop;
   if (desktop === null) return null;
+  const pairing = pairingsEnded;
+  const ended = () => pairing !== pairingsEnded;
   return {
     async load() {
+      if (ended()) return null;
       if (!(await keepsBoardList())) {
         // Declared off: what an earlier declaration kept goes too.
         await forgetSavedBoard(desktop);
@@ -151,9 +188,12 @@ export function phoneBoardCopyStore(
       }
       const s = cacheStore(desktop);
       if (await s.has(OLD_COPY_KEY)) {
-        await s.delete(OLD_COPY_KEY);
-        await s.save();
+        await inTurn(desktop, async () => {
+          await s.delete(OLD_COPY_KEY);
+          await s.save();
+        });
       }
+      if (ended()) return null;
       const saved = await s.get<{
         copy: BoardCopy;
         savedAt: string;
@@ -161,13 +201,18 @@ export function phoneBoardCopyStore(
       return saved ?? null;
     },
     async save(copy, savedAt) {
+      if (ended()) return;
       if (!(await keepsBoardList())) {
         await forgetSavedBoard(desktop);
         return;
       }
-      const s = cacheStore(desktop);
-      await s.set(COPY_KEY, { copy, savedAt });
-      await s.save();
+      await inTurn(desktop, async () => {
+        // Checked again in turn: the pairing may have ended while it waited.
+        if (ended()) return;
+        const s = cacheStore(desktop);
+        await s.set(COPY_KEY, { copy, savedAt });
+        await s.save();
+      });
     },
   };
 }
@@ -190,7 +235,13 @@ export async function setKeepBoardList(keep: boolean): Promise<void> {
  * owner declares the board list not kept.
  */
 export async function forgetSavedBoard(desktop: BoardDesktop): Promise<void> {
-  const s = cacheStore(desktop);
-  await s.clear();
-  await s.save();
+  await inTurn(desktop, async () => {
+    const s = cacheStore(desktop);
+    await s.clear();
+    await s.save();
+  });
+  // A desktop no longer paired keeps no handle here; pairing again opens anew.
+  if (current?.fingerprint !== desktop.fingerprint) {
+    caches.delete(boardCacheFile(desktop));
+  }
 }
