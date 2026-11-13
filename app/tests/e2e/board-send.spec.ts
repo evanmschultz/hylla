@@ -369,6 +369,23 @@ test.describe("who the person's writes go to (live devserver)", () => {
         }
       });
 
+      // After a lost reply the card checks, on its next read, whether the
+      // comment was saved. Hold that read so the state before it is seen.
+      let releaseReads = (): void => {};
+      if (lost) {
+        const held = new Promise<void>((resolve) => {
+          releaseReads = resolve;
+        });
+        await page.route(
+          (url) =>
+            url.origin === BACKEND_URL && url.pathname === "/kanban_card",
+          async (route) => {
+            await held;
+            await route.fallback();
+          },
+        );
+      }
+
       await form
         .getByRole("button", { name: "Send comment", exact: true })
         .click();
@@ -390,7 +407,21 @@ test.describe("who the person's writes go to (live devserver)", () => {
       }
       expect(await readStored(saved.nodeId)).toBe(RESPONSE_LOSS_BODY);
       expect(posts).toBe(1);
-      if (!lost) await expect(box).toHaveValue("");
+      if (lost) {
+        // The read finds the saved comment: the box clears, no second send.
+        releaseReads();
+        await expect(box).toHaveValue("");
+        await expect(
+          form.locator('[role="alert"], [data-tone="error"]').filter({
+            hasText: /Comment not saved|No reply yet/,
+          }),
+        ).toHaveCount(0);
+        await expect(
+          detail.locator(`[data-entry-id="${saved.nodeId}"]`),
+        ).toHaveCount(1);
+        expect(posts).toBe(1);
+      }
+      await expect(box).toHaveValue("");
       await expect(
         form
           .locator('[role="alert"], [data-tone="error"]')
@@ -788,7 +819,8 @@ test.describe("who the person's writes go to (live devserver)", () => {
       );
       // The times, on request.
       await mine.getByRole("button", { name: /^Show delivery times/ }).click();
-      await expect(mine.locator("time")).toHaveCount(3);
+      // Sent, delivered and received; the comment's own written time is not one.
+      await expect(mine.getByTestId("delivery").locator("time")).toHaveCount(3);
       await axeClean(page, '[data-testid="kanban-card-detail"]');
       await picture(page, info, "send-10-received", mine);
       // Exactly one event for the one comment: nothing else was addressed here.
