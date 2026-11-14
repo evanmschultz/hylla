@@ -1,1 +1,0 @@
-An unrelated cache that stores compiled artifacts on disk.

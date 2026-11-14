@@ -42,6 +42,19 @@ Developer's order, 2026-11-13. The crates are too coupled and the build is slow 
   own measured time.
 - The target crate map is ruled by the developer. Until it is, bring a proposed move to orch.
 
+## No trash: what runs cleans up after itself
+
+Developer's order, 2026-11-14.
+
+- Whatever you start, you clean up: a test removes what it made, a script its scratch files, a
+  session its helpers' output, a tool its old state. No separate watcher does it for you.
+- Kept on purpose, and only this: state that keeps the next run fast (a warm build folder, saved
+  incremental state within its limit, a running language server). It has a stated limit and a tool
+  that holds it, never a habit.
+- Write evidence only when a run fails, and remove it when its card is done.
+- Code for an idea we dropped goes out when you meet it: a dead leftover as its own small piece;
+  anything a person could still want, by the developer's ruling.
+
 ## Talking
 
 - All communication goes through the board. Chat is three to five words plus a card's title and

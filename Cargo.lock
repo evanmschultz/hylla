@@ -2431,30 +2431,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hylla-bench"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "camino",
- "clap",
- "hylla-cli",
- "hylla-config",
- "hylla-ingest",
- "hylla-model",
- "hylla-search",
- "hylla-storage",
- "hylla-storage-sqlite",
- "hylla-test-support",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "tempfile",
- "thiserror",
- "time",
- "tokio",
-]
-
-[[package]]
 name = "hylla-blob-fs"
 version = "0.0.1"
 dependencies = [

@@ -85,26 +85,16 @@ function conf(file: string): Conf {
 }
 
 describe("question link schemes", () => {
-  // The desktop's stable root sends `hylla://`, its dev root `hylla-dev://`
-  // (`crates/hylla-settings/src/question_link.rs`): each build registers only
-  // its own, so iOS can never hand one build the other's link.
-  it("each build registers exactly its own scheme and parses that one", () => {
+  // The desktop's stable root sends `hylla://`, and a `-dev` root sends no
+  // link (`crates/hylla-settings/src/question_link.rs`): the phone build
+  // registers only `hylla`, so iOS never hands it a link under another scheme.
+  it("the build registers exactly its own scheme and parses that one", () => {
     const stable = conf("tauri.conf.json");
-    const dev = conf("tauri.dev.conf.json");
-    // The dev overlay replaces the template rather than adding to it.
-    expect(dev.bundle?.iOS?.infoPlist).not.toBe(stable.bundle?.iOS?.infoPlist);
-
-    for (const [build, want] of [
-      [stable, "hylla"],
-      [dev, "hylla-dev"],
-    ] as const) {
-      const plist =
-        build.bundle?.iOS?.infoPlist ?? stable.bundle?.iOS?.infoPlist;
-      expect(plist).toBeTruthy();
-      expect(urlSchemes(plist as string)).toEqual([want]);
-      expect(build.plugins?.["hylla-link"]?.scheme).toBe(want);
-    }
-    // Info.ios.plist merges into both builds, so a scheme there would reach both.
+    const plist = stable.bundle?.iOS?.infoPlist;
+    expect(plist).toBeTruthy();
+    expect(urlSchemes(plist as string)).toEqual(["hylla"]);
+    expect(stable.plugins?.["hylla-link"]?.scheme).toBe("hylla");
+    // Info.ios.plist merges into the build, so a scheme there would be a second one.
     expect(urlSchemes("Info.ios.plist")).toEqual([]);
   });
 });
@@ -119,7 +109,6 @@ describe("no background work", () => {
   /** Every plist and entitlements file the iOS builds are made from. */
   const CONFIG = [
     "Info.ios.plist",
-    "ios-template/Info.dev.plist",
     "ios-template/Info.identity.plist",
     "gen/apple/hylla-mobile_iOS/Info.plist",
     "gen/apple/hylla-mobile_iOS/hylla-mobile_iOS.entitlements",

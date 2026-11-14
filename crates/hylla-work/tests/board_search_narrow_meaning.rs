@@ -13,11 +13,15 @@ mod seeded_board;
 
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
+use std::time::Duration;
 
 use camino::Utf8PathBuf;
+use futures::TryStreamExt;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
-use hylla_model::UnitWeight;
+use hylla_llm::{Embedder, OpenAiCompat};
+use hylla_model::{ArtifactRef, EmbeddingFacet, Node, NodeId, NodeQuery, Scope, UnitWeight};
 use hylla_settings::SettingsDb;
+use hylla_storage::{EmbeddingOutcome, EmbeddingWrite};
 use hylla_test_support::board_format::{BOARD_FORMATS, BoardFormat, prepare_board_file};
 use hylla_test_support::fixture_server::{BagOfWordsServer, spawn_bag_of_words_embeddings_server};
 use hylla_work::{
@@ -77,6 +81,60 @@ async fn vectors(
     BoardVectors::open(work, &cascade(), embedder(fixture, cap), min)
         .await
         .expect("vectors")
+}
+
+/// The vector the fixture model answers for `text`.
+async fn vector_of(fixture: &BagOfWordsServer, text: &str) -> Vec<f32> {
+    let client = OpenAiCompat::new(
+        format!("{}/v1", fixture.base_url),
+        FIXTURE_MODEL,
+        None,
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+    )
+    .expect("client");
+    Embedder::embed(&client, &[text])
+        .await
+        .expect("a vector")
+        .remove(0)
+}
+
+/// Stores `vector` for every board-change line open on the board, as a board
+/// written before those lines stopped being embedded may hold one for each, and
+/// returns the lines.
+async fn store_change_line_vectors(vectors: &BoardVectors, vector: &[f32]) -> Vec<NodeId> {
+    let store = vectors.graph().storage();
+    let rows: Vec<Node> = store
+        .nodes(NodeQuery::default())
+        .try_collect()
+        .await
+        .expect("rows");
+    let is_line = |row: &Node| {
+        WorkNodeKind::of_id(&row.core.id) == Some(WorkNodeKind::Comment)
+            && row
+                .core
+                .content
+                .as_deref()
+                .and_then(|c| serde_json::from_str::<serde_json::Value>(c).ok())
+                .is_some_and(|c| c.get("change").is_some_and(|change| !change.is_null()))
+    };
+    let writes: Vec<EmbeddingWrite> = rows
+        .iter()
+        .filter(|row| is_line(row))
+        .map(|row| EmbeddingWrite {
+            node_id: row.core.id.clone(),
+            facet: EmbeddingFacet::Content,
+            expected_version_start: row.version.version_start,
+            expected_content_fingerprint: row.core.content_fingerprint(),
+            outcome: EmbeddingOutcome::Embedded(vector.to_vec()),
+        })
+        .collect();
+    let lines: Vec<NodeId> = writes.iter().map(|w| w.node_id.clone()).collect();
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("artifact"));
+    hylla_search::vector::apply_embedding_outcomes(store.as_ref(), &scope, writes)
+        .await
+        .expect("an old board's change-line vectors");
+    lines
 }
 
 fn mixed_weights() -> MixedWeights {
@@ -448,6 +506,21 @@ async fn every_search_by_meaning_answers_as_the_whole_board_read_does_on(format:
         agree(&work, &on, &settings).await > 0,
         "the new text, embedded"
     );
+
+    // An old board's vector for each board-change line, the move's among them,
+    // sitting on a query, would put its card first on the page if it scored.
+    let pull = vector_of(&fixture, "garden tomatoes").await;
+    let lines = store_change_line_vectors(&on, &pull).await;
+    assert!(!lines.is_empty(), "the board's change lines");
+    assert_eq!(
+        agree(&work, &on, &settings).await,
+        0,
+        "nothing new to embed: a line never is"
+    );
+    let on_above = vectors(&work, &fixture, 64, 0.5)
+        .await
+        .embedding_comments(true);
+    agree(&work, &on_above, &settings).await;
 }
 
 /// Payload rows and VM steps one search ran.
@@ -575,4 +648,144 @@ async fn a_search_by_meaning_reads_what_it_returns_on(format: BoardFormat) {
             "{leg}: VM steps grew by {grew}; the whole-graph read's by {whole_grew}"
         );
     }
+}
+
+/// With comments embedded, a vector or mixed search on a Compact board reads the
+/// same payload rows on 500 cards and on 3,500, though every comment has a vector
+/// and every card holds a board-change line: no comment's row is read to know
+/// whether it is a line. Each line holds a vector on the query, as an old board
+/// may, and none scores. Its VM steps grow with the thread edges and a seek per
+/// comment in the index of lines, by less than half of what the whole read's grow
+/// by. It seeds 4,000 cards.
+#[tokio::test]
+async fn a_search_by_meaning_with_comments_reads_what_it_returns_on_any_compact_board_size() {
+    let format = BoardFormat::Compact;
+    let fixture = spawn_bag_of_words_embeddings_server(DIM as usize, None, PROVIDER_REFUSES);
+    let mut measured = Vec::new();
+    for cards in [500, 3_500] {
+        measured.push(search_by_meaning_with_comments_on(format, cards, &fixture).await);
+    }
+    for (leg, (small, large)) in ["vector", "mixed"]
+        .into_iter()
+        .zip(measured[0].iter().zip(&measured[1]))
+    {
+        let leg = format!("{format}, {leg}, comments on");
+        // Each is (payload rows, VM steps, the whole read's rows, its steps).
+        let grew = large.1.saturating_sub(small.1);
+        let whole_grew = large.3.saturating_sub(small.3);
+        assert!(large.2 > 5 * small.2, "{leg}: {small:?} -> {large:?}");
+        assert_eq!(small.0, large.0, "{leg}: payload rows");
+        assert!(2 * grew < whole_grew, "{leg}: steps {grew}, {whole_grew}");
+    }
+}
+
+/// With comments embedded, a vector or mixed search on a Legacy board answers as
+/// the whole board read does, and no board-change line scores, though each holds
+/// a vector on the query. A Legacy file keeps no index of its lines, so the search
+/// reads every comment's row; its cost is not measured here.
+#[tokio::test]
+async fn a_search_by_meaning_with_comments_still_answers_on_a_legacy_board() {
+    let fixture = spawn_bag_of_words_embeddings_server(DIM as usize, None, PROVIDER_REFUSES);
+    search_by_meaning_with_comments_on(BoardFormat::Legacy, 100, &fixture).await;
+}
+
+/// Seeds `cards` cards in `format`, each with a board-change line holding a
+/// vector on the query, and runs a vector and a mixed search with comments
+/// embedded. Each answers as the whole board read does and no line scores.
+/// Returns each leg's (payload rows, VM steps), then the whole read's two.
+async fn search_by_meaning_with_comments_on(
+    format: BoardFormat,
+    cards: usize,
+    fixture: &BagOfWordsServer,
+) -> Vec<(u64, u64, u64, u64)> {
+    // One card's number, a whole word, so the keyword leg's hits are that
+    // card's rows on either board.
+    let text = "00042 ".to_owned();
+    let on_the_query = vector_of(fixture, &text).await;
+    let spread = ["backlog", "ready", "running", "blocked", "done"];
+    let board = seeded_board::seed_in_bulk_as(
+        &seeded_board::BoardShape {
+            columns: spread
+                .iter()
+                .map(|c| ((*c).to_owned(), cards / spread.len()))
+                .collect(),
+            plain_comments: 2,
+            addressed_comments: 1,
+        },
+        format,
+    )
+    .await;
+    // Every card's second plain comment becomes a board-change line.
+    let board = seeded_board::edited(board, |conn| {
+        let lines = conn
+            .execute(
+                "UPDATE nodes SET content = json_set(content, '$.change', json('{\"action\":\"pinned\"}')) \
+                 WHERE kind = 'work.comment' AND version_end IS NULL AND name LIKE '%-p1'",
+                [],
+            )
+            .expect("the lines");
+        assert_eq!(lines, cards, "one line a card");
+    })
+    .await;
+    let work = &board.work;
+    let vectors = vectors(work, fixture, 8192, KEEP_ALL)
+        .await
+        .embedding_comments(true);
+    // The first search embeds the board; what is measured is a search after.
+    let first = work
+        .search_board_deciding(
+            &BoardSearch {
+                query: Some(BoardQuery::Vector(text.clone())),
+                ..BoardSearch::default()
+            },
+            Some(&vectors),
+            Some(&board.settings),
+        )
+        .await
+        .expect("embedding search");
+    // Each card's text and its two comments that are no line.
+    let report = &first.report;
+    assert_eq!(report.embedded_now, 3 * cards, "{report:?}");
+    let lines = store_change_line_vectors(&vectors, &on_the_query).await;
+    assert_eq!(lines.len(), cards, "one line a card");
+    let mut costs = Vec::new();
+    for query in [
+        BoardQuery::Vector(text.clone()),
+        BoardQuery::Mixed {
+            text: text.clone(),
+            weights: mixed_weights(),
+        },
+    ] {
+        let req = BoardSearch {
+            query: Some(query),
+            limit: NonZeroUsize::new(20),
+            ..BoardSearch::default()
+        };
+        let (page, rows, steps) = cost(work, async {
+            work.search_board_deciding(&req, Some(&vectors), Some(&board.settings))
+                .await
+                .expect("search")
+        })
+        .await;
+        assert_eq!(page.report.embedded_now, 0, "nothing new to embed");
+        assert_eq!(page.cards.len(), 20);
+        assert!(
+            page.cards
+                .iter()
+                .flat_map(|card| &card.reasons)
+                .all(|reason| !lines.contains(&reason.node)),
+            "a line scored: {:?}",
+            page.cards
+        );
+        let (whole, whole_rows, whole_steps) = cost(work, async {
+            work.search_board_whole_read_by_meaning(&req, Some(&vectors), Some(&board.settings))
+                .await
+                .expect("whole")
+        })
+        .await;
+        assert_eq!(reply(&page), reply(&whole), "{format} {cards} cards");
+        costs.push((rows, steps, whole_rows, whole_steps));
+    }
+    println!("{format} {cards} cards, comments on: (rows, steps, whole rows, steps) {costs:?}");
+    costs
 }

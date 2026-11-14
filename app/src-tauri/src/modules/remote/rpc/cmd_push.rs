@@ -136,7 +136,7 @@ mod tests {
         db.apns_devices().await.expect("the tokens read")
     }
 
-    const DEV_TOPIC: &str = "io.hylla.mobile.dev";
+    const OTHER_TOPIC: &str = "io.hylla.mobile.test";
     const TESTFLIGHT_TOPIC: &str = "io.hylla.mobile";
 
     /// Exactly what the phone's `push_device_token` hands the webview to send
@@ -160,7 +160,7 @@ mod tests {
         let (mut a, a_id) = phone(&server).await;
         let (mut b, b_id) = phone(&server).await;
 
-        let first = call(&mut a, 1, sent(TOKEN, "sandbox", DEV_TOPIC)).await;
+        let first = call(&mut a, 1, sent(TOKEN, "sandbox", OTHER_TOPIC)).await;
         let other = call(&mut b, 1, sent(OTHER_TOKEN, "production", TESTFLIGHT_TOPIC)).await;
         let after_both = registered(&db).await;
         let again = call(&mut a, 2, sent(OTHER_TOKEN, "production", TESTFLIGHT_TOPIC)).await;
@@ -185,7 +185,7 @@ mod tests {
                 device_id: a_id,
                 token: TOKEN.to_ascii_lowercase(),
                 environment: ApnsEnvironment::Sandbox,
-                topic: Some(DEV_TOPIC.to_owned()),
+                topic: Some(OTHER_TOPIC.to_owned()),
             },
             want.iter()
                 .find(|d| d.device_id == b_id)
@@ -221,8 +221,8 @@ mod tests {
 
         let mut refused = Vec::new();
         for (id, args) in (1..).zip([
-            sent(secretish, "sandbox", DEV_TOPIC),
-            sent(TOKEN, "development", DEV_TOPIC),
+            sent(secretish, "sandbox", OTHER_TOPIC),
+            sent(TOKEN, "development", OTHER_TOPIC),
             sent(TOKEN, "sandbox", &format!("{secretish}/pasted")),
             sent(TOKEN, "sandbox", "io.hylla\r\napns-priority: 5"),
             json!({"token": TOKEN}),
@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(registered(&db).await, Vec::new());
         // Control: the same phone's well-formed registration is taken.
         assert_eq!(
-            call(&mut ws, 9, sent(TOKEN, "sandbox", DEV_TOPIC)).await,
+            call(&mut ws, 9, sent(TOKEN, "sandbox", OTHER_TOPIC)).await,
             Ok(Value::Null)
         );
         assert_eq!(registered(&db).await.len(), 1);
