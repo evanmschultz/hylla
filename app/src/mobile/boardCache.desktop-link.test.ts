@@ -23,7 +23,11 @@ import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it } from "vitest";
 import offline from "../../../mobile/src-tauri/defaults/phone-offline.json";
 import { openRpc } from "../lib/remote/desktopContract.test-support";
-import { boardCacheFile, phoneBoardCopyStore } from "./boardCache";
+import {
+  boardCacheFile,
+  KEY_SAVED_BOARDS,
+  phoneBoardCopyStore,
+} from "./boardCache";
 import { installRpcLink } from "./ipc/link";
 import { forgetDesktopListeners, setRemoteInvoker } from "./ipc/routes";
 import { mockPhoneShell, PHONE_STORE } from "./phoneShell.test-support";
@@ -158,7 +162,11 @@ describe("a board session over the real desktop", () => {
     await expect
       .poll(() => Object.keys(files).sort())
       .toEqual([boardCacheFile(DESKTOP), PHONE_STORE].sort());
-    expect(files[PHONE_STORE]).toEqual(offline);
+    // Its settings: the declarations, and the list naming the one saved board.
+    expect(files[PHONE_STORE]).toEqual({
+      ...offline,
+      [KEY_SAVED_BOARDS]: [DESKTOP.fingerprint],
+    });
     const saved = JSON.stringify(files[boardCacheFile(DESKTOP)]);
     expect(saved).toContain(id);
     expect(saved).toContain(CARD_BODY);
