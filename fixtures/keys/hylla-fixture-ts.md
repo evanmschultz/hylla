@@ -294,7 +294,7 @@ through one of the re-export forms above.
 
 ## Doc links (answer key seed, DL-485 item 1)
 
-All links come from `README.md`. Verbs from `docs/reference/DOC_LINKING_PLAN_2026-10-04.md` §1e:
+All links come from `README.md`. Verbs:
 `documents` (doc → code), `links-to` (doc → doc). "file holder" = that file's `file.Source`
 holder.
 

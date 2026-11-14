@@ -11,8 +11,6 @@ ipc.answer = (cmd) => {
   throw new Error(`unexpected ${cmd}`);
 };
 
-const { AI_CHAT_ON_THIS_BUILD } = await import("@/modules/ai/lib/availability");
-const { useChatStore } = await import("@/modules/ai/store/chatStore");
 const { BlockOverlay } = await import("./BlockOverlay");
 type PositionedBlock = import("./lib/blockDecorations").PositionedBlock;
 
@@ -36,7 +34,6 @@ afterEach(() => {
 
 describe("a finished block's menu", () => {
   it("offers no way to send the block to the AI chat", async () => {
-    expect(AI_CHAT_ON_THIS_BUILD).toBe(false);
     render(
       <BlockOverlay
         subscribe={() => () => {}}
@@ -56,7 +53,5 @@ describe("a finished block's menu", () => {
     expect(menu.textContent).toContain("Copy command and output");
     expect(menu.textContent).toContain("Find in block");
     expect(menu.textContent).not.toMatch(/\bAI\b/);
-    // Nothing reached the chat, whatever the menu did.
-    expect(useChatStore.getState().pendingSelections).toEqual([]);
   });
 });

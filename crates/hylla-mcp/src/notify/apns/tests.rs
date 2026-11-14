@@ -19,7 +19,7 @@ const TOPIC: &str = "io.hylla.mobile";
 const TEAM: &str = "TEAMID1234";
 const KEY_ID: &str = "KEYID56789";
 /// The tap link `question_url` builds for a question, exactly as sent.
-const LINK: &str = "hylla-dev://question?id=hylla-work%40main%2Fquestion%2Fcard-e51e4c7a";
+const LINK: &str = "hylla://question?id=hylla-work%40main%2Fquestion%2Fcard-e51e4c7a";
 const QUESTION_TITLE: &str = "Ship the private plan to Acme?";
 
 const SANDBOX_TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
@@ -167,7 +167,7 @@ async fn each_phone_gets_the_fixed_payload_on_its_own_host_under_a_verified_toke
         ApnsEndpoints::trusting(production, sandbox, CA_PEM).expect("trusted roots"),
     );
     let devices = phones(&[
-        ("dev-phone", SANDBOX_TOKEN, ApnsEnvironment::Sandbox),
+        ("sandbox-phone", SANDBOX_TOKEN, ApnsEnvironment::Sandbox),
         (
             "testflight-phone",
             PRODUCTION_TOKEN,
@@ -235,7 +235,7 @@ async fn each_phone_gets_the_fixed_payload_on_its_own_host_under_a_verified_toke
     }
 }
 
-/// A development build and a TestFlight build carry different bundle ids, so each phone is sent
+/// Two phone builds can carry different bundle ids, so each phone is sent
 /// under the topic its own registration names; a phone registered before it named one is sent
 /// under the declared topic.
 #[tokio::test]
@@ -253,10 +253,10 @@ async fn each_phone_is_sent_under_its_own_topic_and_an_older_one_under_the_decla
     let older_token = "ab".repeat(32);
     for (id, token, environment, topic) in [
         (
-            "dev-phone",
+            "sandbox-phone",
             SANDBOX_TOKEN,
             ApnsEnvironment::Sandbox,
-            Some("io.hylla.mobile.dev"),
+            Some("io.hylla.mobile.test"),
         ),
         (
             "testflight-phone",
@@ -306,7 +306,7 @@ async fn each_phone_is_sent_under_its_own_topic_and_an_older_one_under_the_decla
         (
             vec![(
                 format!("/3/device/{SANDBOX_TOKEN}"),
-                Some("io.hylla.mobile.dev".to_owned())
+                Some("io.hylla.mobile.test".to_owned())
             )],
             vec![
                 (

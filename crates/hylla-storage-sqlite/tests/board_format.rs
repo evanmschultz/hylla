@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use hylla_model::{ArtifactRef, Scope, SearchQuery, Snapshot};
+use hylla_model::{ArtifactRef, NodeIdBuilder, Scope, SearchQuery, Snapshot};
 use hylla_storage::{BoardFormat, Storage, StorageError, WORK_FORMAT_COMPACT};
 use hylla_storage_sqlite::schema::CORPUS_SCHEMA_VERSION;
 use hylla_storage_sqlite::{SqliteError, SqliteStorage, StoreRole, WorkNoticeRow, WriteContention};
@@ -338,6 +338,82 @@ async fn a_compact_board_file_holds_work_notices_and_a_legacy_one_never_does() {
             assert_eq!(notice_objects(&path), Vec::new(), "{role:?} at {found}");
         }
     }
+}
+
+fn holds_change_lines_index(path: &Path) -> bool {
+    master(path)
+        .iter()
+        .any(|(kind, name, _)| kind == "index" && name == "idx_work_change_lines")
+}
+
+/// The index of board-change lines is a Compact file's alone. A Legacy work
+/// file, after its full schema step and after a second open, holds none, and
+/// its search by meaning reads the comments' rows instead.
+#[tokio::test]
+async fn only_a_compact_board_file_holds_the_change_lines_index() {
+    let dir = tempfile::tempdir().expect("dir");
+    let compact = dir.path().join("compact.db");
+    drop(compact_store(&compact).await);
+    assert!(
+        holds_change_lines_index(&compact),
+        "a Compact file holds it"
+    );
+
+    let legacy = dir.path().join("legacy.db");
+    for open_number in ["first", "second"] {
+        let store = open(&legacy, StoreRole::Work).await;
+        Storage::ensure_schema(&store).await.expect("schema");
+        Storage::ensure_work_receipt_schema(&store)
+            .await
+            .expect("work schema");
+        assert_eq!(store.board_format(), Some(BoardFormat::Legacy));
+        drop(store);
+        assert!(
+            !holds_change_lines_index(&legacy),
+            "a Legacy file after its {open_number} open"
+        );
+    }
+}
+
+/// A Compact file made before the index of board-change lines existed gains it at its
+/// next open, built from the rows it already holds, and the read then names the lines.
+#[tokio::test]
+async fn a_compact_file_made_before_the_change_lines_index_gains_it_at_its_next_open() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("work.db");
+    drop(compact_store(&path).await);
+    let artifact = ArtifactRef::new("hylla.work", "main").expect("artifact");
+    let id = |name: &str| {
+        NodeIdBuilder::new(&artifact)
+            .segment("comment")
+            .segment(name)
+            .build()
+    };
+    rusqlite::Connection::open(&path)
+        .expect("raw")
+        .execute_batch(&format!(
+            "DROP INDEX idx_work_change_lines;
+             INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content) VALUES
+             ('artifact','hylla.work','main','{}','work.comment','n',1000000,'{{\"change\":{{\"action\":\"pinned\"}}}}'),
+             ('artifact','hylla.work','main','{}','work.comment','n',1000000,'{{\"body\":\"words\"}}');",
+            id("line"),
+            id("said")
+        ))
+        .expect("a file from before the index");
+    assert!(!holds_change_lines_index(&path), "the older file");
+
+    let store = open(&path, StoreRole::Work).await;
+    Storage::ensure_schema(&store).await.expect("schema");
+    Storage::ensure_work_receipt_schema(&store)
+        .await
+        .expect("work schema");
+    assert!(holds_change_lines_index(&path), "gained at the open");
+    let at = Snapshot::committed(1).expect("pin");
+    let lines = store
+        .work_change_lines_among_at(&scope(), &[id("said"), id("line")], at)
+        .await
+        .expect("the lines");
+    assert_eq!(lines, Some(vec![id("line")]));
 }
 
 fn row(key: u8) -> WorkNoticeRow {

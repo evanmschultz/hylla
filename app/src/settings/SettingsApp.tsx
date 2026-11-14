@@ -32,7 +32,6 @@ import {
   Settings01Icon,
   SmartPhone01Icon,
   SourceCodeIcon,
-  UserMultiple02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -54,7 +53,6 @@ import {
 } from "./components/SettingsSearch";
 import { ShippedDefaultsNotice } from "./components/ShippedDefaultsNotice";
 import { AboutSection } from "./sections/AboutSection";
-import { AgentsSection } from "./sections/AgentsSection";
 import { BoardSection } from "./sections/BoardSection";
 import { EditorSection } from "./sections/EditorSection";
 import { GeneralSection } from "./sections/GeneralSection";
@@ -137,12 +135,6 @@ const TABS: {
     component: ShortcutsSection,
   },
   { id: "models", label: "Models", icon: AiScanIcon, component: ModelsSection },
-  {
-    id: "agents",
-    label: "Agents",
-    icon: UserMultiple02Icon,
-    component: AgentsSection,
-  },
   {
     id: "harness",
     label: "Harnesses",

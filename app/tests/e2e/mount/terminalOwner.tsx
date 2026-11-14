@@ -77,8 +77,6 @@ export function mountTerminalOwner(
             fallbackLabel={options.name ?? "desktop 6"}
             onCd={() => {}}
             onWorkspaceChange={() => {}}
-            onOpenMini={() => {}}
-            hasComposer={false}
             privateActive={false}
             saveDirty={options.saveDirty ?? false}
             onSave={() => {}}

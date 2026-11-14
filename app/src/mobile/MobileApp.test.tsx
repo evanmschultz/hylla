@@ -60,7 +60,7 @@ function mockPhone(
       // A paired app dials the desktop at once; the phone's LAN is not reachable here.
       if (cmd === "link_open") return new Promise(() => {});
       if (camera && cmd === "plugin:barcode-scanner|scan") return camera(args);
-      if (cmd === "plugin:app|name") return "Hylla Dev";
+      if (cmd === "plugin:app|name") return "Hylla Test";
       // The phone's markup folder, empty: a sign-out lists it to delete it.
       if (cmd === "markup_pending") return [];
       return undefined;
@@ -184,6 +184,18 @@ function stored(calls: Call[], disk: Record<string, unknown>): string {
     (c) => c.cmd === "plugin:store|set" || c.cmd === "plugin:store|save",
   );
   return JSON.stringify([writes, disk]);
+}
+
+/**
+ * The phone's store apart from its list of saved boards, which the board's
+ * store writes as it opens: the board cache's own specs prove that list.
+ */
+function apartFromSavedBoards(
+  disk: Record<string, unknown>,
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(disk).filter(([k]) => k !== "saved_boards"),
+  );
 }
 
 /** The web view's storage, every key of it readable by a scan. */
@@ -341,7 +353,7 @@ describe("mobile entry", () => {
           message: "no desktop address answered: 192.168.1.81:4960: x",
           hint: "local-network",
         },
-        /^Can't reach your computer\. On this device, turn on Settings › Privacy & Security › Local Network › Hylla Dev\. Then scan again\.$/,
+        /^Can't reach your computer\. On this device, turn on Settings › Privacy & Security › Local Network › Hylla Test\. Then scan again\.$/,
       ],
     ];
     const said: boolean[] = [];
@@ -380,7 +392,7 @@ describe("mobile entry", () => {
       await pairWith(LINK);
       const said = (await screen.findByRole("alert")).textContent ?? "";
       expect(said).toContain(
-        "On this iPad, turn on Settings › Privacy & Security › Local Network › Hylla Dev.",
+        "On this iPad, turn on Settings › Privacy & Security › Local Network › Hylla Test.",
       );
       expect(said).not.toMatch(/iPhone/);
     } finally {
@@ -905,7 +917,7 @@ describe("mobile entry", () => {
                 })
               : new Promise(() => {});
           }
-          if (cmd === "plugin:app|name") return "Hylla Dev";
+          if (cmd === "plugin:app|name") return "Hylla Test";
           return undefined;
         },
       });
@@ -921,7 +933,9 @@ describe("mobile entry", () => {
     await launch(true);
     await screen.findByRole("button", { name: /^pair again$/i });
     await waitFor(() =>
-      expect(disk).toEqual({ "link.removed_by": PINNED.fingerprint }),
+      expect(apartFromSavedBoards(disk)).toEqual({
+        "link.removed_by": PINNED.fingerprint,
+      }),
     );
 
     await launch(false);
@@ -938,7 +952,7 @@ describe("mobile entry", () => {
     await pairWith(LINK);
     await confirmForget();
     await screen.findByText(/connecting to the computer/i);
-    const afterPair = structuredClone(disk);
+    const afterPair = apartFromSavedBoards(structuredClone(disk));
 
     await launch(false);
     await screen.findByText(/connecting to the computer/i);
@@ -965,7 +979,7 @@ describe("mobile entry", () => {
       link,
       answer: (cmd) => {
         if (cmd === "link_open") return new Promise(() => {});
-        if (cmd === "plugin:app|name") return "Hylla Dev";
+        if (cmd === "plugin:app|name") return "Hylla Test";
         return undefined;
       },
     });
@@ -1049,7 +1063,7 @@ describe("mobile entry", () => {
       link,
       answer: (cmd) => {
         if (cmd === "link_open") return new Promise(() => {});
-        if (cmd === "plugin:app|name") return "Hylla Dev";
+        if (cmd === "plugin:app|name") return "Hylla Test";
         if (cmd === "link_forget") throw new Error("keychain locked");
         return undefined;
       },
@@ -1130,7 +1144,7 @@ describe("mobile entry", () => {
           opens += 1;
           return new Promise(() => {});
         }
-        if (cmd === "plugin:app|name") return "Hylla Dev";
+        if (cmd === "plugin:app|name") return "Hylla Test";
         if (
           markStuck &&
           cmd === "plugin:store|delete" &&
@@ -1184,7 +1198,11 @@ describe("mobile entry", () => {
     await pairWith(LINK);
     await screen.findByText(/connecting to the computer/i);
 
-    expect({ atOnce, relaunched, afterPair: disk }).toEqual({
+    expect({
+      atOnce,
+      relaunched,
+      afterPair: apartFromSavedBoards(disk),
+    }).toEqual({
       atOnce: {
         line: true,
         filesLeft: true,
@@ -1350,7 +1368,7 @@ describe("mobile entry", () => {
           link,
           answer: (cmd) => {
             if (cmd === "link_open") return new Promise(() => {});
-            if (cmd === "plugin:app|name") return "Hylla Dev";
+            if (cmd === "plugin:app|name") return "Hylla Test";
             if (cmd === "markup_pending") return [];
             // Only the saved board's file is cleared at a sign-out.
             if (cmd === "plugin:store|clear") {
@@ -1400,7 +1418,7 @@ describe("mobile entry", () => {
       link,
       answer: (cmd) => {
         if (cmd === "link_open") return new Promise(() => {});
-        if (cmd === "plugin:app|name") return "Hylla Dev";
+        if (cmd === "plugin:app|name") return "Hylla Test";
         if (cmd === "markup_pending") return [];
         return undefined;
       },
@@ -1498,7 +1516,7 @@ describe("mobile entry", () => {
       link,
       answer: (cmd) => {
         if (cmd === "link_open") return new Promise(() => {});
-        if (cmd === "plugin:app|name") return "Hylla Dev";
+        if (cmd === "plugin:app|name") return "Hylla Test";
         if (cmd === "markup_pending") return [];
         return undefined;
       },
@@ -1547,7 +1565,7 @@ describe("mobile entry", () => {
       files: { [PHONE_STORE]: { "link.removed_by": PINNED.fingerprint } },
       link,
       answer: (cmd) => {
-        if (cmd === "plugin:app|name") return "Hylla Dev";
+        if (cmd === "plugin:app|name") return "Hylla Test";
         return undefined;
       },
     });
@@ -1579,7 +1597,7 @@ describe("mobile entry", () => {
     mockPhoneShell({
       link,
       answer: (cmd) => {
-        if (cmd === "plugin:app|name") return "Hylla Dev";
+        if (cmd === "plugin:app|name") return "Hylla Test";
         return undefined;
       },
     });
@@ -1608,7 +1626,7 @@ describe("mobile entry", () => {
       },
       link,
       answer: (cmd) => {
-        if (cmd === "plugin:app|name") return "Hylla Dev";
+        if (cmd === "plugin:app|name") return "Hylla Test";
         return undefined;
       },
     });
@@ -1649,7 +1667,7 @@ describe("mobile entry", () => {
         },
         link,
         answer: (cmd) => {
-          if (cmd === "plugin:app|name") return "Hylla Dev";
+          if (cmd === "plugin:app|name") return "Hylla Test";
           return undefined;
         },
       });

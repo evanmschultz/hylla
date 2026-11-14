@@ -65,6 +65,14 @@ export const HYLLA_CLI: CargoBinary = {
   buildArgs: ["build", "-p", "hylla-cli", "--bin", "hylla"],
 };
 
+/**
+ * Each binary builds in its own cargo call. Cargo unifies features over every
+ * package one call names, so a joint call builds each program with other
+ * features than it gets alone: the example pulls in every named package's
+ * dev-dependencies (hylla-cli's turns on `hylla-ingest/test-doubles`), and
+ * `devserver` turns on hyper's `server` in the closure of `hylla`. Re-check
+ * any merge with `cargo tree -e normal,build --format '{p}|{f}'` per call.
+ */
 export const PINNED_BINARIES: readonly CargoBinary[] = [
   DEVSERVER,
   KANBAN_DEMO,

@@ -6,7 +6,7 @@
 //! Nothing here follows a symlink: a link could point outside the scratch root, and a delete
 //! through it would destroy data this tool does not own.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -21,12 +21,24 @@ pub const ROOT_MARKER: &str = ".hylla-scratch-root";
 pub const OWNER_MARKER: &str = ".hylla-build-owner";
 /// Name prefix of every build folder this tool creates.
 pub const FOLDER_PREFIX: &str = "hylla-build-";
+/// Suffixes xtask adds to `CARGO_TARGET_DIR` for the two Tauri crates' own target folders
+/// (`with_sibling_target` in `xtask/src/ci_job.rs` and `xtask/src/prepush.rs`). Cargo makes them
+/// on first build, so they carry no owner marker: they belong to the build folder they extend.
+pub const SIBLING_SUFFIXES: [&str; 2] = ["-tauri", "-mobile"];
+
+mod sweep;
+pub use sweep::{
+    Gone, KEEP, KEEP_PREFIXES, Kept, OpenFiles, Outcome, SweepOptions, SweepReport, Swept,
+    is_build_name, is_kept_name, lsof_open_files, sweep,
+};
 
 /// Every way a command refuses or fails.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("no scratch root declared: pass --root <dir> or set CASCADE_SCRATCH_ROOT")]
     NoRootDeclared,
+    #[error("refusing scratch root {0:?}: {1}")]
+    RootRefused(Utf8PathBuf, &'static str),
     #[error("scratch root {0} is a symlink; refusing to follow it")]
     RootIsSymlink(Utf8PathBuf),
     #[error("scratch root {0} is not a directory")]
@@ -59,6 +71,8 @@ pub enum Error {
     NotDirectory(Utf8PathBuf),
     #[error("{0} is not directly under the scratch root; refusing to delete it")]
     OutsideRoot(Utf8PathBuf),
+    #[error("{0} is not named like a build folder this tool makes; refusing to delete it")]
+    NotBuildFolder(Utf8PathBuf),
     #[error("{0} exists but is not a regular file")]
     NotFile(Utf8PathBuf),
     #[error("owner marker {path} is not valid: {source}")]
@@ -110,6 +124,9 @@ impl ScratchRoot {
     /// Validates the declared root. `None` means neither the flag nor the environment named one.
     pub fn open(declared: Option<&Utf8Path>) -> Result<Self> {
         let declared = declared.ok_or(Error::NoRootDeclared)?;
+        if declared.as_str().is_empty() {
+            return Err(Error::RootRefused(declared.to_owned(), "it is empty"));
+        }
         // A trailing '/' or '/.' makes the OS resolve the link before lstat sees it, so the
         // check runs on the path rebuilt from its components, which drops both.
         let declared: Utf8PathBuf = declared.components().collect();
@@ -122,6 +139,17 @@ impl ScratchRoot {
             return Err(Error::RootNotDirectory(declared.to_owned()));
         }
         let path = canonical(declared)?;
+        // A sweep deletes direct children of the root, so a root that holds the system or the
+        // user's own folders is refused even when someone put a marker there.
+        if path.parent().is_none() {
+            return Err(Error::RootRefused(path, "it is the file system root"));
+        }
+        let home = std::env::var_os("HOME")
+            .filter(|h| !h.is_empty())
+            .and_then(|h| fs::canonicalize(h).ok());
+        if home.as_deref() == Some(path.as_std_path()) {
+            return Err(Error::RootRefused(path, "it is the home folder"));
+        }
         let marker = path.join(ROOT_MARKER);
         match fs::symlink_metadata(&marker) {
             Ok(m) if m.is_file() => Ok(Self { path }),
@@ -216,6 +244,15 @@ fn folder_for(root: &ScratchRoot, worktree: &Utf8Path) -> Result<Utf8PathBuf> {
         .file_name()
         .ok_or_else(|| Error::NoFolderName(worktree.to_owned()))?;
     Ok(root.path.join(format!("{FOLDER_PREFIX}{}", slug(name)?)))
+}
+
+/// The build-folder slug of every listed worktree, mapped to that worktree. A worktree whose
+/// name does not slug has no build folder, so it names none.
+fn live_names(listed: &BTreeSet<Utf8PathBuf>) -> BTreeMap<String, Utf8PathBuf> {
+    listed
+        .iter()
+        .filter_map(|path| Some((slug(path.file_name()?).ok()?, path.clone())))
+        .collect()
 }
 
 /// Reads a folder's owner marker. `Ok(None)` means the folder has none.
@@ -392,52 +429,14 @@ pub struct Deleted {
     pub bytes: u64,
 }
 
-/// One direct child of the root, classified without following symlinks.
-enum Child {
-    Folder(Utf8PathBuf),
-    Symlink(Utf8PathBuf),
-    Other,
-}
-
-fn children(root: &ScratchRoot) -> Result<Vec<Child>> {
-    let mut out = Vec::new();
-    for entry in root.path.read_dir_utf8().map_err(io_err(&root.path))? {
-        let entry = entry.map_err(io_err(&root.path))?;
-        let path = entry.path().to_owned();
-        if entry.file_name() == ROOT_MARKER {
-            continue;
-        }
-        let kind = entry.file_type().map_err(io_err(&path))?;
-        out.push(if kind.is_symlink() {
-            Child::Symlink(path)
-        } else if kind.is_dir() {
-            Child::Folder(path)
-        } else {
-            Child::Other
-        });
-    }
-    out.sort_by(|a, b| child_path(a).cmp(&child_path(b)));
-    Ok(out)
-}
-
-fn child_path(child: &Child) -> Option<&Utf8Path> {
-    match child {
-        Child::Folder(p) | Child::Symlink(p) => Some(p),
-        Child::Other => None,
-    }
-}
-
 /// Deletes the build folder `claim` made for a worktree that is gone from disk and that git no
-/// longer lists in `repo`. `Ok(None)` means no such folder exists.
+/// longer lists in `repo`, and its `-tauri` and `-mobile` siblings. An empty list means none
+/// of them exists.
 ///
-/// Only the one folder `claim` names is ever a candidate: a marker copied into some other
-/// folder must not make that folder deletable. The on-disk check guards against a wrong
-/// `repo`, which would list other worktrees and so never list this one.
-pub fn release(
-    root: &ScratchRoot,
-    worktree: &Utf8Path,
-    repo: &Utf8Path,
-) -> Result<Option<Deleted>> {
+/// Only the folders `claim` and xtask name for this worktree are ever candidates: a marker
+/// copied into some other folder must not make that folder deletable. The on-disk check guards
+/// against a wrong `repo`, which would list other worktrees and so never list this one.
+pub fn release(root: &ScratchRoot, worktree: &Utf8Path, repo: &Utf8Path) -> Result<Vec<Deleted>> {
     let worktree = resolve(worktree)?;
     match fs::symlink_metadata(&worktree) {
         Ok(_) => return Err(Error::WorktreeStillExists(worktree)),
@@ -457,31 +456,85 @@ pub fn release(
         });
     }
     let folder = folder_for(root, &worktree)?;
-    let meta = match fs::symlink_metadata(&folder) {
-        Ok(m) => m,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+    let live = live_names(&listed);
+    // Every sibling is checked before anything is deleted, so a refusal leaves all in place.
+    let mut siblings = Vec::new();
+    for suffix in SIBLING_SUFFIXES {
+        let sibling = Utf8PathBuf::from(format!("{folder}{suffix}"));
+        if let Some(sibling) = sibling_to_release(&sibling, &live)? {
+            siblings.push(sibling);
+        }
+    }
+    let mut deleted = Vec::new();
+    match fs::symlink_metadata(&folder) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(Error::Symlink(folder));
+            }
+            if !meta.is_dir() {
+                return Err(Error::NotDirectory(folder));
+            }
+            match read_owner(&folder)? {
+                Some(owner) if owner.worktree == worktree => {
+                    deleted.push(delete_folder(root, &folder)?);
+                }
+                Some(owner) => {
+                    return Err(Error::OwnedByOther {
+                        folder,
+                        owner: owner.worktree,
+                        worktree,
+                    });
+                }
+                None => return Err(Error::UnmarkedFolder(folder)),
+            }
+        }
+        // The folder can be gone while a sibling remains, from a release that only knew the
+        // folder itself.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => {
             return Err(Error::Io {
                 path: folder,
                 source: e,
             });
         }
+    }
+    for sibling in siblings {
+        deleted.push(delete_folder(root, &sibling)?);
+    }
+    Ok(deleted)
+}
+
+/// `Some` when `sibling` is a `-tauri` or `-mobile` folder that `release` deletes with its
+/// build folder. A sibling that carries an owner marker, or whose name is a listed worktree's
+/// own build folder, is another worktree's folder and is left alone.
+fn sibling_to_release(
+    sibling: &Utf8Path,
+    live: &BTreeMap<String, Utf8PathBuf>,
+) -> Result<Option<Utf8PathBuf>> {
+    let meta = match fs::symlink_metadata(sibling) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(Error::Io {
+                path: sibling.to_owned(),
+                source: e,
+            });
+        }
     };
     if meta.file_type().is_symlink() {
-        return Err(Error::Symlink(folder));
+        return Err(Error::Symlink(sibling.to_owned()));
     }
     if !meta.is_dir() {
-        return Err(Error::NotDirectory(folder));
+        return Err(Error::NotDirectory(sibling.to_owned()));
     }
-    match read_owner(&folder)? {
-        Some(owner) if owner.worktree == worktree => delete_folder(root, &folder).map(Some),
-        Some(owner) => Err(Error::OwnedByOther {
-            folder,
-            owner: owner.worktree,
-            worktree,
-        }),
-        None => Err(Error::UnmarkedFolder(folder)),
+    let own_name = sibling
+        .file_name()
+        .and_then(|n| n.strip_prefix(FOLDER_PREFIX))
+        .is_some_and(|rest| live.contains_key(rest));
+    if own_name || read_owner(sibling)?.is_some() {
+        return Ok(None);
     }
+    Ok(Some(sibling.to_owned()))
 }
 
 fn delete_folder(root: &ScratchRoot, folder: &Utf8Path) -> Result<Deleted> {
@@ -502,54 +555,6 @@ fn delete_folder(root: &ScratchRoot, folder: &Utf8Path) -> Result<Deleted> {
         folder: folder.to_owned(),
         bytes,
     })
-}
-
-/// A folder `sweep` would delete.
-#[derive(Debug, PartialEq, Eq)]
-pub enum SweepEntry {
-    /// Its marker names a worktree no listed repository has.
-    Orphan {
-        folder: Utf8PathBuf,
-        worktree: Utf8PathBuf,
-        bytes: u64,
-    },
-    /// It has no owner marker at all.
-    Unmarked { folder: Utf8PathBuf, bytes: u64 },
-}
-
-/// Lists, without deleting, every folder under the root whose owner no repository in `repos`
-/// still lists, and every folder with no owner marker.
-pub fn sweep_dry_run(root: &ScratchRoot, repos: &[Utf8PathBuf]) -> Result<Vec<SweepEntry>> {
-    if repos.is_empty() {
-        return Err(Error::NoRepo);
-    }
-    let mut listed = BTreeSet::new();
-    for repo in repos {
-        listed.extend(listed_worktrees(repo)?);
-    }
-    let mut out = Vec::new();
-    for child in children(root)? {
-        let Child::Folder(folder) = child else {
-            continue;
-        };
-        let size = |f: &Utf8Path| size_of(f.as_std_path()).map_err(io_err(f));
-        match read_owner(&folder)? {
-            None => {
-                let bytes = size(&folder)?;
-                out.push(SweepEntry::Unmarked { folder, bytes });
-            }
-            Some(owner) if !listed.contains(&resolve(&owner.worktree)?) => {
-                let bytes = size(&folder)?;
-                out.push(SweepEntry::Orphan {
-                    folder,
-                    worktree: owner.worktree,
-                    bytes,
-                });
-            }
-            Some(_) => {}
-        }
-    }
-    Ok(out)
 }
 
 #[cfg(test)]

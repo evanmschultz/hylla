@@ -475,8 +475,8 @@ const DEV_SUFFIX: &str = "-dev";
 ///
 /// Read from the root, never from the running binary: a debug CLI pointed at
 /// the installed app's root is a stable host, and one pointed at a `-dev` root
-/// is a dev host. Anything that must not cross between the two — a push link
-/// that opens the stable or the dev phone app — keys on this.
+/// is a dev host. Anything that must not cross between the two keys on this:
+/// only a stable root sends a push link that opens the phone app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataFlavor {
     /// The installed release's root, and any root named without the marker.

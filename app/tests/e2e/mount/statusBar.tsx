@@ -42,8 +42,6 @@ export function mountStatusBar(options: {
       home={options.home}
       onCd={() => {}}
       onWorkspaceChange={() => {}}
-      onOpenMini={() => {}}
-      hasComposer={false}
       privateActive={false}
     />,
   );

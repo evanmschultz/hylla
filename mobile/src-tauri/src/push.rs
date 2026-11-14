@@ -130,7 +130,7 @@ mod tests {
         assert_eq!(
             [
                 serde_json::to_value(
-                    registration(native("sandbox"), "io.hylla.mobile.dev").expect("sandbox")
+                    registration(native("sandbox"), "io.hylla.mobile.test").expect("sandbox")
                 ),
                 serde_json::to_value(
                     registration(native("production"), "io.hylla.mobile").expect("production")
@@ -138,32 +138,27 @@ mod tests {
             ]
             .map(|v| v.expect("serializes")),
             [
-                json!({"token": TOKEN, "environment": "sandbox", "topic": "io.hylla.mobile.dev"}),
+                json!({"token": TOKEN, "environment": "sandbox", "topic": "io.hylla.mobile.test"}),
                 json!({"token": TOKEN, "environment": "production", "topic": "io.hylla.mobile"}),
             ]
         );
     }
 
-    /// Each build names its own bundle id: the shipped configuration and the development overlay
-    /// declare different identifiers, and the topic follows whichever the build was made from.
+    /// The build names its own bundle id: the topic follows the identifier the shipped
+    /// configuration declares.
     #[test]
-    fn the_topic_is_the_identifier_each_build_is_made_from() {
-        let read = |file: &str| -> serde_json::Value {
-            let path = std::path::Path::new(
-                &std::env::var("CARGO_MANIFEST_DIR").expect("runtime test package"),
-            )
-            .join(file);
+    fn the_topic_is_the_identifier_the_build_is_made_from() {
+        let path = std::path::Path::new(
+            &std::env::var("CARGO_MANIFEST_DIR").expect("runtime test package"),
+        )
+        .join("tauri.conf.json");
+        let config: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).expect("config"))
-                .expect("json config")
-        };
-        let ids = [
-            read("tauri.conf.json")["identifier"].clone(),
-            read("tauri.dev.conf.json")["identifier"].clone(),
-        ];
+                .expect("json config");
         assert_eq!(
-            ids,
-            [json!("io.hylla.mobile"), json!("io.hylla.mobile.dev")],
-            "the two builds' bundle ids"
+            config["identifier"],
+            json!("io.hylla.mobile"),
+            "the build's bundle id"
         );
         let app = tauri::test::mock_app();
         assert_eq!(

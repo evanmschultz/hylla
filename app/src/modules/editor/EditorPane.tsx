@@ -4,8 +4,6 @@ import { stepHit } from "@/lib/findInDom";
 import { NOT_THERE } from "@/lib/osRefusal";
 import { useViewZoom } from "@/lib/useViewZoom";
 import { useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
-import { endpointIdFromCompatModel } from "@/modules/ai/config";
-import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { lspFormatDocument, useLspExtension } from "@/modules/lsp";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
@@ -37,10 +35,6 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { DraftOffer } from "./DraftOffer";
-import {
-  inlineCompletion,
-  triggerInlineCompletion,
-} from "./lib/autocomplete/inlineExtension";
 import { useFocusAutoSave } from "./lib/autoSave";
 import {
   clampTextZoom,
@@ -75,7 +69,6 @@ import { findMarks, setFindMarks } from "./lib/findMarks";
 import { detectIndentUnit } from "./lib/indent";
 import { type LanguageResult, resolveLanguage } from "./lib/languageResolver";
 import { useLinkedFile } from "./lib/linkedFiles";
-import { useAutocompleteKey } from "./lib/useAutocompleteKey";
 import { FORCE_READ_LIMIT, useDocument } from "./lib/useDocument";
 import { useEditorThemeExt } from "./lib/useEditorThemeExt";
 import { initVimGlobals, vimHandlersExtension } from "./lib/vim";
@@ -100,8 +93,6 @@ export type EditorPaneHandle = {
   /** Apply CodeMirror's undo/redo commands. */
   undo: () => void;
   redo: () => void;
-  /** Request an AI ghost suggestion at the cursor. */
-  triggerAiComplete: () => void;
   /** Open CodeMirror's completion popup. */
   triggerCodeComplete: () => void;
   /** The one save path: format-on-save, then the conflict-checked write. */
@@ -360,7 +351,6 @@ export const EditorPane = memo(
         was.undo === next.undo && was.redo === next.redo ? was : next,
       );
     }, []);
-    const apiKeyRef = useAutocompleteKey();
     // Stabilize save + onSaved via refs so the extensions array never changes
     // identity — a new identity makes @uiw/react-codemirror reconfigure the
     // whole state, wiping the language compartment.
@@ -493,50 +483,8 @@ export const EditorPane = memo(
         languageCompartment.of([]),
         lspCompartment.of([]),
         diagnosticsReporter(() => pathRef.current),
-        // Before inlineCompletion so an open popup wins Tab over the ghost.
+        // An open completion popup takes Tab before indenting does.
         Prec.highest(keymap.of([{ key: "Tab", run: acceptCompletion }])),
-        inlineCompletion({
-          getPrefs: () => {
-            const s = usePreferencesStore.getState();
-            const p = s.autocompleteProvider;
-            // autocompleteModelId holds the compat- id of the chosen endpoint.
-            const compatEp =
-              p === "openai-compatible"
-                ? s.customEndpoints.find(
-                    (e) =>
-                      e.id === endpointIdFromCompatModel(s.autocompleteModelId),
-                  )
-                : undefined;
-            const modelId =
-              p === "lmstudio"
-                ? s.lmstudioModelId
-                : p === "mlx"
-                  ? s.mlxModelId
-                  : p === "ollama"
-                    ? s.ollamaModelId
-                    : p === "openai-compatible"
-                      ? (compatEp?.modelId ?? "")
-                      : p === "openrouter"
-                        ? s.openrouterModelId
-                        : s.autocompleteModelId;
-            return {
-              // The setting lives with the in-app chat; while that is off, a
-              // saved "on" must not start direct model calls nobody can see.
-              enabled: AI_CHAT_ON_THIS_BUILD && s.autocompleteEnabled,
-              trigger: s.autocompleteTrigger,
-              provider: p,
-              modelId,
-              apiKey: apiKeyRef.current,
-              lmstudioBaseURL: s.lmstudioBaseURL,
-              mlxBaseURL: s.mlxBaseURL,
-              ollamaBaseURL: s.ollamaBaseURL,
-              openaiCompatibleBaseURL:
-                compatEp?.baseURL ?? s.openaiCompatibleBaseURL,
-            };
-          },
-          getPath: () => pathRef.current,
-          getLanguage: () => languageRef.current,
-        }),
         // Save is the app-level `editor.save` shortcut, so a rebind reaches
         // the editor too and one keypress saves once.
         keymap.of([{ key: "Ctrl-g", run: gotoLine }]),
@@ -550,8 +498,8 @@ export const EditorPane = memo(
           tabindex: "0",
         })),
       ],
-      // A ref object, and a value read once, never change: this builds once.
-      [apiKeyRef, startsEditable],
+      // A value read once never changes: this builds once.
+      [startsEditable],
     );
 
     useEffect(() => {
@@ -695,10 +643,6 @@ export const EditorPane = memo(
         redo: () => {
           const view = cmRef.current?.view;
           if (view) redo(view);
-        },
-        triggerAiComplete: () => {
-          const view = cmRef.current?.view;
-          if (view) triggerInlineCompletion(view);
         },
         triggerCodeComplete: () => {
           const view = cmRef.current?.view;

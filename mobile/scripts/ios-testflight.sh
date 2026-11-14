@@ -5,7 +5,7 @@
 #   ios-testflight.sh [--register-devices]
 #
 # It takes no build arguments, because a TestFlight build is the production app
-# as src-tauri/tauri.conf.json alone describes it, never one merged with a dev
+# as src-tauri/tauri.conf.json alone describes it, never one merged with another
 # config.
 #
 # --register-devices, and nothing else, may be given. It lets xcodebuild
