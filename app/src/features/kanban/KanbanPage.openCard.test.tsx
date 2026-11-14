@@ -325,6 +325,39 @@ describe("a card open as it leaves the board", () => {
     expect(panel.textContent).toContain("First note.");
   }, 15_000);
 
+  // Pins what the panel does today: a read with less of the thread is taken
+  // as the card being deleted (`lostThread`), so the copy on screen stays,
+  // and no later read replaces it while that entry is missing.
+  it("keeps the copy on screen when a later read holds less of its thread", async () => {
+    const t = page();
+    const panel = await t.open("Release name");
+    await waitFor(() => expect(panel.textContent).toContain("First note."));
+    t.world.off = archived("First note.", "Second note.");
+    t.leave();
+    await keepOpen();
+    await waitFor(() => expect(panel.textContent).toContain("Second note."));
+    expect(t.reads()).toBe(2);
+
+    // "Second note." is gone; "Third note." is a new entry, under its own id.
+    const [first] = archived("First note.").comments;
+    t.world.off = {
+      ...archived(),
+      comments: [
+        first,
+        { id: `${CARD}/c2`, author: "builder", body: "Third note." },
+      ],
+    };
+    t.touchOther("Icon, again");
+    await waitFor(() => expect(t.reads()).toBe(3), NEXT_READ);
+    await pollsPass(1);
+    expect(panel.textContent).toContain("Second note.");
+    expect(panel.textContent).not.toContain("Third note.");
+    expect(screen.getByTestId("kanban-card-gone").textContent).toContain(
+      "Someone archived or deleted it.",
+    );
+    expect(within(panel).queryByTestId("kanban-card-thread-error")).toBe(null);
+  }, 15_000);
+
   it("keeps its thread when the read fails, says so, and Try again reads it", async () => {
     const t = page();
     const panel = await t.open("Release name");

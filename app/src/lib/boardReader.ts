@@ -206,6 +206,8 @@ export class BoardReader {
   private readonly offRead = new Map<string, WholeCard | null>();
   /** Held cards whose last asked whole read has not settled. */
   private readonly reading = new Set<string>();
+  /** Held cards a board change asked to read while a read was on its way. */
+  private readonly owed = new Set<string>();
   /**
    * Held cards showing a kept thread not known to be current: shown marked
    * as updating until a fresh read lands.
@@ -313,6 +315,7 @@ export class BoardReader {
         this.wholeFailed.delete(id);
         this.failedWhy.delete(id);
         this.offRead.delete(id);
+        this.owed.delete(id);
         this.unconfirmed.delete(id);
         this.laid.delete(id);
         this.publish({
@@ -359,6 +362,7 @@ export class BoardReader {
     this.failedWhy.clear();
     this.offRead.clear();
     this.reading.clear();
+    this.owed.clear();
     this.unconfirmed.clear();
     this.laid.clear();
     if (this.timer !== null) clearInterval(this.timer);
@@ -567,6 +571,8 @@ export class BoardReader {
     const asked = (this.wholeAsked.get(id) ?? 0) + 1;
     this.wholeAsked.set(id, asked);
     this.wholeFailed.delete(id);
+    // Asked after every change seen so far, this read is the one owed.
+    this.owed.delete(id);
     this.reading.add(id);
     const settled = () => {
       if (this.wholeAsked.get(id) === asked) this.reading.delete(id);
@@ -601,7 +607,25 @@ export class BoardReader {
       // Said where the card is open, so its thread never waits unexplained.
       this.failedWhy.set(id, message(err));
       this.publish({ ...this.state });
+    } finally {
+      // Told first, then read again for the change seen while it was away.
+      if (
+        this.wholeAsked.get(id) === asked &&
+        this.held.has(id) &&
+        this.owed.has(id)
+      )
+        void this.readWhole(id);
     }
+  }
+
+  /**
+   * Reads held card `id` again for a board change. With a read on its way,
+   * one more is owed for when it settles: a read asked on every change of a
+   * busy board would be passed by the next before it landed.
+   */
+  private readAgain(id: string): void {
+    if (this.reading.has(id)) this.owed.add(id);
+    else void this.readWhole(id);
   }
 
   /**
@@ -757,14 +781,11 @@ export class BoardReader {
         if (now === undefined) {
           this.whole.delete(id);
           this.unconfirmed.delete(id);
+          this.readAgain(id);
+        } else if (was === undefined || readsDifferently(was, now))
           void this.readWhole(id);
-        } else if (
-          was === undefined ||
-          readsDifferently(was, now) ||
-          !this.whole.has(id) ||
-          this.wholeFailed.has(id)
-        )
-          void this.readWhole(id);
+        else if (!this.whole.has(id) || this.wholeFailed.has(id))
+          this.readAgain(id);
       }
       const savedAt = new Date().toISOString();
       const wasStale = this.state.stale;

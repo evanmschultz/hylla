@@ -46,6 +46,17 @@ function board() {
     cards: [card(K, "Kept", ["first"]), card(OTHER, "Other")],
     off: new Map<string, KanbanFreeCard | null>(),
     fail: null as string | null,
+    /** Whole reads wait, oldest first, until the test lands them. */
+    slow: false,
+  };
+  const waiting: (() => void)[] = [];
+  const answer = (id: string) => {
+    if (world.fail !== null) throw world.fail;
+    return {
+      card: null,
+      free_card:
+        world.cards.find((c) => c.id === id) ?? world.off.get(id) ?? null,
+    };
   };
   const d = desktop({
     hylla_kanban_board: (): KanbanBoard => ({
@@ -55,15 +66,22 @@ function board() {
       free_cards: world.cards,
     }),
     hylla_kanban_card: ({ cardId }) => {
-      if (world.fail !== null) throw world.fail;
       const id = String(cardId);
-      return {
-        card: null,
-        free_card:
-          world.cards.find((c) => c.id === id) ?? world.off.get(id) ?? null,
-      };
+      if (!world.slow) return answer(id);
+      // Answered as the world stands when it lands, as a slow link does.
+      return new Promise((resolve, reject) =>
+        waiting.push(() => {
+          try {
+            resolve(answer(id));
+          } catch (err) {
+            reject(err);
+          }
+        }),
+      );
     },
   });
+  /** Lands the oldest whole read still waiting. */
+  const land = () => waiting.shift()?.();
   /** Whole reads of card `id` asked for so far. */
   const reads = (id = K) =>
     d.calls("hylla_kanban_card").filter((a) => a.cardId === id).length;
@@ -82,7 +100,7 @@ function board() {
         c.id === OTHER ? { ...c, title, version: `${c.version}+` } : c,
       );
     });
-  return { world, client: d.client, reads, change, leave, touchOther };
+  return { world, client: d.client, reads, change, leave, touchOther, land };
 }
 
 function watching(reader: BoardReader) {
@@ -234,6 +252,116 @@ describe("BoardReader and the card held open", () => {
     expect(w.last().threadFailures?.has(K)).toBe(false);
     expect(w.last().offBoard?.get(K)).toMatchObject({ archived: true });
     release();
+    w.stop();
+  });
+
+  // On a busy board over a slow link, a read asked on every change would be
+  // passed by the next one before it lands, and the card would never update.
+  it("reads a card off a busy board once at a time, so each read lands, and owes one more", async () => {
+    const b = board();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader);
+    await vi.advanceTimersByTimeAsync(0);
+    const release = reader.hold(K);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(b.reads()).toBe(1);
+
+    b.world.slow = true;
+    b.world.off.set(K, { ...card(K, "Kept", ["first"]), archived: true });
+    b.leave();
+    await vi.advanceTimersByTimeAsync(POLL);
+    for (const n of [1, 2, 3, 4]) {
+      b.touchOther(`Other ${n}`);
+      await vi.advanceTimersByTimeAsync(POLL);
+    }
+    expect(b.reads()).toBe(2);
+
+    b.world.off.set(K, {
+      ...card(K, "Kept", ["first", "second"]),
+      archived: true,
+    });
+    b.land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      w
+        .last()
+        .offBoard?.get(K)
+        ?.comments.map((c) => c.body),
+    ).toEqual(["first", "second"]);
+    expect(b.reads()).toBe(3);
+
+    b.world.off.set(K, {
+      ...card(K, "Kept", ["first", "second", "third"]),
+      archived: true,
+    });
+    b.land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().offBoard?.get(K)?.comments).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(POLL * 3);
+    expect(b.reads()).toBe(3);
+    release();
+    w.stop();
+  });
+
+  it("says a failed read of a card off a busy board, and still reads the one more it owes", async () => {
+    const b = board();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader);
+    await vi.advanceTimersByTimeAsync(0);
+    const release = reader.hold(K);
+    await vi.advanceTimersByTimeAsync(0);
+
+    b.world.slow = true;
+    b.leave();
+    await vi.advanceTimersByTimeAsync(POLL);
+    for (const n of [1, 2, 3, 4]) {
+      b.touchOther(`Other ${n}`);
+      await vi.advanceTimersByTimeAsync(POLL);
+    }
+    expect(b.reads()).toBe(2);
+
+    b.world.fail = FAILED;
+    b.land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().threadFailures?.get(K)).toContain(FAILED);
+    expect(b.reads()).toBe(3);
+
+    b.world.fail = null;
+    b.world.off.set(K, { ...card(K, "Kept", ["first"]), archived: true });
+    b.land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().threadFailures?.has(K)).toBe(false);
+    expect(w.last().offBoard?.get(K)).toMatchObject({ archived: true });
+    await vi.advanceTimersByTimeAsync(POLL * 3);
+    expect(b.reads()).toBe(3);
+    release();
+    w.stop();
+  });
+
+  it("owes no more reads of a card let go while one is on its way", async () => {
+    const b = board();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader);
+    await vi.advanceTimersByTimeAsync(0);
+    const release = reader.hold(K);
+    await vi.advanceTimersByTimeAsync(0);
+
+    b.world.slow = true;
+    b.leave();
+    await vi.advanceTimersByTimeAsync(POLL);
+    b.touchOther("Other, again");
+    await vi.advanceTimersByTimeAsync(POLL);
+    b.touchOther("Other, once more");
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(b.reads()).toBe(2);
+
+    release();
+    b.land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().offBoard?.has(K)).toBe(false);
+    b.touchOther("Other, after");
+    await vi.advanceTimersByTimeAsync(POLL * 3);
+    expect(b.reads()).toBe(2);
     w.stop();
   });
 
