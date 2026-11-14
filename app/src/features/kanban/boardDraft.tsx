@@ -553,10 +553,10 @@ export function useBoardDraft({
       if (!alive()) return;
       const after = readMeta(key);
       if (out.outcome === "refused") {
-        // Nothing was written, and no timer tries it: a change to the box or
-        // its opening does. A base that is no version is damaged: it goes.
+        // Nothing was written and no timer tries it; a save owed for newer
+        // words, a change or its opening does. A base that is no version goes.
         const base = out.kind === "bad_version" ? null : after.base;
-        again.current = base !== after.base;
+        again.current = again.current || base !== after.base;
         writeMeta(key, { ...after, base, pending: lost });
         if (again.current) return;
         setRefused({ kind: out.kind, message: out.message });

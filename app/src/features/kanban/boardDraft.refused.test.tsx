@@ -304,6 +304,136 @@ describe("a save the board refuses for its base", () => {
   });
 });
 
+// A save answered late: newer words were typed while it waited, so their
+// own save is owed whatever the board says of the older one.
+describe("a refusal answered after newer words were typed", () => {
+  const NEWER = `${WORDS}, corrected`;
+  const NEWER_MESSAGE = "The corrected draft could not be kept either.";
+
+  function setUpHeld() {
+    const board = new DraftBoard();
+    const answers = board.answers();
+    let holding = false;
+    let answer: (v: unknown) => void = () => {};
+    const d = desktop({
+      ...answers,
+      hylla_kanban_board: () => emptyBoard(),
+      hylla_draft_save: (r: unknown) => {
+        if (!holding) return answers.hylla_draft_save(r as never);
+        holding = false;
+        return new Promise((resolve) => {
+          answer = resolve;
+        });
+      },
+    });
+    const saves = () => d.calls("hylla_draft_save");
+    const sent = (i: number) =>
+      saves()[i]?.request as { text: string; base?: string | null };
+    const holdNext = () => {
+      holding = true;
+    };
+    const answerHeld = async (v: unknown) => {
+      await act(async () => answer(v));
+      await later(0);
+    };
+    return { board, d, saves, sent, holdNext, answerHeld };
+  }
+
+  /** Types `WORDS`, whose save is held, then `NEWER` past its debounce. */
+  async function typeOverHeld(s: ReturnType<typeof setUpHeld>) {
+    await waitFor(() => expect(s.d.calls("hylla_draft_get")).toHaveLength(1));
+    vi.useFakeTimers();
+    s.holdNext();
+    fireEvent.change(box(), { target: { value: WORDS } });
+    await later(600);
+    expect(s.saves()).toHaveLength(1);
+    fireEvent.change(box(), { target: { value: NEWER } });
+    await later(600);
+    expect(s.saves()).toHaveLength(1);
+  }
+
+  const refusal = { outcome: "refused", kind: "bad_link", message: MESSAGE };
+
+  it("sends the newer words once, and says nothing once the board takes them", async () => {
+    const s = setUpHeld();
+    render(<Box client={s.d.client} />);
+    await typeOverHeld(s);
+    await s.answerHeld(refusal);
+    await later(600);
+    expect(s.saves()).toHaveLength(2);
+    expect(s.sent(1).text).toBe(NEWER);
+    expect(s.board.read(TARGET)?.text).toBe(NEWER);
+    expect(screen.queryByTestId("draft-refused")).toBe(null);
+    expect(screen.queryByTestId("draft-unsaved")).toBe(null);
+    await later(30_000);
+    expect(s.saves()).toHaveLength(2);
+    expect(typed()).toBe(NEWER);
+  });
+
+  it("says the newer words' own refusal when the board refuses them too", async () => {
+    const s = setUpHeld();
+    render(<Box client={s.d.client} />);
+    await typeOverHeld(s);
+    s.board.refused = { kind: "bad_link", message: NEWER_MESSAGE };
+    await s.answerHeld(refusal);
+    await later(600);
+    expect(s.saves()).toHaveLength(2);
+    expect(s.sent(1).text).toBe(NEWER);
+    expect(screen.getByTestId("draft-refused").textContent).toBe(NEWER_MESSAGE);
+    expect(screen.queryByTestId("draft-unsaved")).toBe(null);
+    await later(30_000);
+    expect(s.saves()).toHaveLength(2);
+    expect(typed()).toBe(NEWER);
+  });
+
+  /** Saves `first` so the device holds a base, then holds the next save. */
+  async function savedThenHeld(s: ReturnType<typeof setUpHeld>) {
+    await waitFor(() => expect(s.d.calls("hylla_draft_get")).toHaveLength(1));
+    vi.useFakeTimers();
+    fireEvent.change(box(), { target: { value: "first" } });
+    await later(600);
+    expect(s.board.read(TARGET)?.text).toBe("first");
+    s.holdNext();
+    fireEvent.change(box(), { target: { value: WORDS } });
+    await later(600);
+    expect(s.saves()).toHaveLength(2);
+    expect(s.sent(1).base).toEqual(expect.any(String));
+  }
+
+  const badBase = { outcome: "refused", kind: "bad_version", message: MESSAGE };
+
+  it("refused for its base with nothing newer owed, goes again once as a first draft", async () => {
+    const s = setUpHeld();
+    render(<Box client={s.d.client} />);
+    await savedThenHeld(s);
+    await s.answerHeld(badBase);
+    await later(600);
+    expect(s.saves()).toHaveLength(3);
+    expect(s.sent(2).text).toBe(WORDS);
+    expect(s.sent(2).base).toBeUndefined();
+    await later(30_000);
+    expect(s.saves()).toHaveLength(3);
+    expect(screen.queryByTestId("draft-refused")).toBe(null);
+  });
+
+  it("refused for its base with newer words owed, sends them once as a first draft", async () => {
+    const s = setUpHeld();
+    render(<Box client={s.d.client} />);
+    await savedThenHeld(s);
+    fireEvent.change(box(), { target: { value: NEWER } });
+    await later(600);
+    expect(s.saves()).toHaveLength(2);
+    await s.answerHeld(badBase);
+    await later(600);
+    expect(s.saves()).toHaveLength(3);
+    expect(s.sent(2).text).toBe(NEWER);
+    expect(s.sent(2).base).toBeUndefined();
+    await later(30_000);
+    expect(s.saves()).toHaveLength(3);
+    expect(screen.queryByTestId("draft-refused")).toBe(null);
+  });
+});
+
 describe("a save that cannot reach the board", () => {
   it("is still tried again every 3 s, with no refusal said", async () => {
     const s = setUp();
