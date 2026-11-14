@@ -1,0 +1,285 @@
+//! The lease, the declaration, the phases of a model change, and the
+//! model call's place among the store calls.
+
+mod support;
+
+use hylla_board_embed::{Declared, Phase, Prepared, Refused, Turn};
+use pretty_assertions::assert_eq;
+use support::Rig;
+
+#[tokio::test]
+async fn prepare_runs_once_per_claim_and_not_per_batch() {
+    let rig = Rig::new();
+    for n in 0..25 {
+        rig.piece(&format!("p{n:02}"), n);
+    }
+    let mut worker = rig.worker("w1");
+
+    for _ in 0..3 {
+        worker.turn().await;
+    }
+
+    assert_eq!(rig.model.row().calls.len(), 3, "model calls");
+    assert_eq!(
+        rig.model.row().prepares,
+        vec![support::GENERATION.to_owned()],
+        "prepares"
+    );
+}
+
+#[tokio::test]
+async fn no_key_gives_the_lease_up_and_waits_before_claiming_again() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    rig.model.row().prepared = Prepared::NoKey;
+    let mut worker = rig.worker("w1");
+
+    assert_eq!(worker.turn().await, Turn::NoKey { wait_ms: 300_000 });
+    assert_eq!(rig.store.row().owner, None, "lease released");
+    rig.timer.advance(299_999);
+    assert_eq!(worker.turn().await, Turn::NoKey { wait_ms: 1 });
+    assert_eq!(rig.store.row().claims.len(), 1, "claims inside the wait");
+
+    rig.timer.advance(1);
+    rig.model.row().prepared = Prepared::Ready;
+    let turn = worker.turn().await;
+
+    assert_eq!(rig.store.row().claims.len(), 2, "claims after the wait");
+    assert!(
+        matches!(turn, Turn::Published { embedded: 1, .. }),
+        "{turn:?}"
+    );
+    assert_eq!(rig.model.row().calls.len(), 1, "model calls");
+}
+
+#[tokio::test]
+async fn board_embedding_off_keeps_no_lease_and_calls_no_model() {
+    let rig = Rig::new();
+    let mut worker = rig.worker("w1");
+    assert_eq!(worker.turn().await, Turn::Idle { wait_ms: 10_000 });
+    rig.piece("a", 1);
+    rig.pieces.row().declared = Ok(Declared::Off);
+
+    assert_eq!(worker.turn().await, Turn::Off);
+    assert_eq!(worker.turn().await, Turn::Off);
+
+    assert_eq!(rig.store.row().owner, None, "lease released");
+    assert_eq!(rig.store.row().claims.len(), 1, "claims");
+    assert_eq!(worker.fence(), None);
+    assert_eq!(rig.model.row().calls.len(), 0, "model calls");
+}
+
+#[tokio::test]
+async fn a_declared_width_that_differs_stops_with_the_reason_and_calls_no_model() {
+    let rig = Rig::new();
+    let mut worker = rig.worker("w1");
+    assert_eq!(worker.turn().await, Turn::Idle { wait_ms: 10_000 });
+    rig.piece("a", 1);
+    let reason = "the model gives 1536 numbers; the store holds 768".to_owned();
+    rig.pieces.row().declared = Ok(Declared::WidthDiffers {
+        reason: reason.clone(),
+    });
+
+    assert_eq!(worker.turn().await, Turn::Stopped { reason });
+
+    assert_eq!(rig.store.row().owner, None, "lease released");
+    assert_eq!(rig.model.row().calls.len(), 0, "model calls");
+}
+
+#[tokio::test]
+async fn a_failed_declaration_read_does_nothing_else() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    rig.pieces.row().declared = Err("settings unreadable".to_owned());
+
+    let turn = rig.worker("w1").turn().await;
+
+    assert_eq!(
+        turn,
+        Turn::PortError {
+            message: "settings unreadable".to_owned()
+        }
+    );
+    assert_eq!(rig.log.store_calls(), Vec::<String>::new());
+    assert_eq!(rig.model.row().calls.len(), 0, "model calls");
+}
+
+#[tokio::test]
+async fn while_closing_the_worker_only_closes_then_fills_then_drains() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    {
+        let mut row = rig.store.row();
+        row.phase = Phase::Closing;
+        row.vectors_valid = false;
+        row.close_pages = 2;
+    }
+    let mut worker = rig.worker("w1");
+
+    assert_eq!(worker.turn().await, Turn::Closed { more: true });
+    assert_eq!(worker.turn().await, Turn::Closed { more: false });
+    assert_eq!(rig.model.row().calls.len(), 0, "model calls while closing");
+    assert_eq!(rig.published(), Vec::<Vec<String>>::new());
+
+    let turn = worker.turn().await;
+
+    assert!(
+        matches!(turn, Turn::Published { embedded: 1, .. }),
+        "{turn:?}"
+    );
+    let calls = rig.log.store_calls();
+    let fill = calls.iter().position(|c| c == "fill_page").expect("fill");
+    let publish = calls.iter().position(|c| c == "publish").expect("publish");
+    assert!(fill < publish, "{calls:?}");
+    assert_eq!(
+        calls.iter().filter(|c| *c == "close_page").count(),
+        2,
+        "{calls:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_new_declared_generation_begins_before_anything_is_published() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    rig.store.row().generation = Some("gen-0".to_owned());
+    let mut worker = rig.worker("w1");
+
+    let turns = [worker.turn().await, worker.turn().await];
+
+    assert_eq!(turns[0], Turn::Closed { more: false });
+    assert!(
+        matches!(turns[1], Turn::Published { embedded: 1, .. }),
+        "{turns:?}"
+    );
+    let calls = rig.log.store_calls();
+    let begin = calls
+        .iter()
+        .position(|c| c == "begin_generation")
+        .expect("begin");
+    let publish = calls.iter().position(|c| c == "publish").expect("publish");
+    assert!(begin < publish, "{calls:?}");
+    assert_eq!(
+        rig.store.row().generation.as_deref(),
+        Some(support::GENERATION)
+    );
+}
+
+#[tokio::test]
+async fn a_fence_lost_at_publish_stores_nothing_and_the_next_turn_claims_anew() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    rig.store.row().refuse_publish = Some(Refused::FenceLost);
+    let mut worker = rig.worker("w1");
+
+    assert_eq!(worker.turn().await, Turn::FenceLost);
+    assert_eq!(worker.fence(), None);
+    assert_eq!(rig.published(), Vec::<Vec<String>>::new());
+    assert_eq!(rig.store.row().queue.len(), 1, "the piece still waits");
+
+    rig.timer.advance(61_000);
+    let turn = worker.turn().await;
+
+    assert_eq!(rig.store.row().claims.len(), 2, "claims");
+    assert_eq!(worker.fence().map(|f| f.epoch), Some(2));
+    assert!(
+        matches!(turn, Turn::Published { embedded: 1, .. }),
+        "{turn:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_model_timeout_ends_inside_the_lease_and_a_lease_near_its_end_is_renewed_first() {
+    let rig = Rig::new();
+    let mut worker = rig.worker("w1");
+    assert_eq!(worker.turn().await, Turn::Idle { wait_ms: 10_000 });
+    rig.piece("a", 1);
+    rig.piece("b", 2);
+    rig.model.row().bad.insert("a".to_owned());
+    rig.log.clear();
+    rig.model.row().takes_ms = 21_000;
+    // The lease claimed at 1000 ends at 61000; at 36000 25000 are left,
+    // more than the renew point, so the turn starts without renewing.
+    rig.timer.advance(35_000);
+
+    worker.turn().await;
+
+    let timeouts: Vec<i64> = rig.model.row().calls.iter().map(|(_, t)| *t).collect();
+    assert_eq!(timeouts, vec![20_000, 30_000, 30_000]);
+    let entries = rig.log.entries();
+    let renew = entries
+        .iter()
+        .position(|e| e == "store.renew(")
+        .expect("renew");
+    let embeds: Vec<usize> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| *e == "model.embed")
+        .map(|(i, _)| i)
+        .collect();
+    assert!(embeds[0] < renew && renew < embeds[1], "{entries:?}");
+}
+
+#[tokio::test]
+async fn the_model_is_never_called_while_a_store_call_is_open() {
+    let rig = Rig::new();
+    for n in 0..6 {
+        rig.piece(&format!("p{n}"), n);
+    }
+    rig.model.row().bad.insert("p2".to_owned());
+    rig.pieces.change(
+        "p4",
+        hylla_board_embed::PieceNow::Held {
+            reason: "private".to_owned(),
+        },
+    );
+    {
+        let mut row = rig.store.row();
+        row.provider_failure = Some("timeout".to_owned());
+        row.provider_next_probe_ms = Some(0);
+    }
+    let mut worker = rig.worker("w1");
+    worker.turn().await;
+    worker.turn().await;
+
+    let entries = rig.log.entries();
+    assert!(entries.iter().any(|e| e == "model.embed"), "{entries:?}");
+    let mut open = 0_i32;
+    for entry in &entries {
+        if entry.starts_with("store.") && entry.ends_with('(') {
+            open += 1;
+        } else if entry.starts_with("store.") && entry.ends_with(')') {
+            open -= 1;
+        } else if entry == "model.embed" {
+            assert_eq!(
+                open, 0,
+                "a store call was open at a model call: {entries:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_loop_sleeps_on_the_timer_and_gives_the_lease_up_when_told_to_stop() {
+    let rig = Rig::new();
+    let mut worker = rig.worker("w1");
+    let mut turns = 0;
+
+    worker
+        .run(|_| {
+            turns += 1;
+            turns < 3
+        })
+        .await
+        .expect("run");
+
+    let sleeps: Vec<String> = rig
+        .log
+        .entries()
+        .into_iter()
+        .filter(|e| e.starts_with("timer.sleep"))
+        .collect();
+    assert_eq!(sleeps, vec!["timer.sleep 10000", "timer.sleep 10000"]);
+    assert_eq!(rig.store.row().releases, 1, "releases");
+    assert_eq!(worker.fence(), None);
+}
