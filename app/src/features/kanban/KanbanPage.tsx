@@ -600,8 +600,8 @@ export default function KanbanPage({
   useLayoutEffect(() => {
     if (board !== null) countCommentsOnce(board, !stale);
   }, [board, stale]);
-  // Each read: what is answered leaves the bell, and what is no longer open
-  // is forgotten, so the seen list never outgrows the board.
+  // Each read: what is answered leaves the bell, and the oldest of what is no
+  // longer open is forgotten, so the seen list stays bounded.
   useEffect(() => {
     if (board === null) return;
     dropAnsweredQuestions(board);

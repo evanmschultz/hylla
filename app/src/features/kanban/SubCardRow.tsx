@@ -6,6 +6,7 @@ import {
 import type { KanbanColumn, KanbanFreeCard, KanbanTag } from "@/lib/hylla";
 import { type ReactNode, useState } from "react";
 import { CardHeader, colourStyle, UnseenBubble } from "./CardHeader";
+import { subCardExpandedKey } from "./subCardExpanded";
 
 export function SubCardRow({
   card,
@@ -36,7 +37,7 @@ export function SubCardRow({
   /** Why this card's last move did not happen. */
   moveFailure?: string | null;
 }) {
-  const key = `hylla:sub-card-expanded:${encodeURIComponent(card.id)}`;
+  const key = subCardExpandedKey(card.id);
   const [expanded, setExpanded] = useState(() => {
     try {
       return localStorage.getItem(key) === "true";

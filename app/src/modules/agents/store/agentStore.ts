@@ -1,4 +1,8 @@
-import { linkStatus, onLinkStatus } from "@/lib/remote/linkStatus";
+import {
+  linkStatus,
+  onLinkStatus,
+  onPairingEnd,
+} from "@/lib/remote/linkStatus";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { toast } from "sonner";
 import { create } from "zustand";
@@ -10,6 +14,7 @@ import {
   bellRead,
   PAGE_ORIGIN,
 } from "../lib/bellApi";
+import { BELL_KEPT_KEY, forgetKeptBellChanges } from "../lib/bellKept";
 import type {
   AgentNotification,
   AgentSession,
@@ -80,7 +85,15 @@ type Write = {
   run: () => Promise<unknown>;
   done: () => void;
   resend: Resend;
+  /** The pairing it was made under, counted by `pairingsEnded`. */
+  pairing: number;
 };
+
+/**
+ * Counts the pairings that ended. A write made under an earlier count is
+ * the old computer's: it is not sent, and nothing it answers is kept.
+ */
+let pairingsEnded = 0;
 
 /** Writes the link failed under, oldest first, sent again once it is live. */
 let held: Write[] = [];
@@ -90,7 +103,7 @@ let held: Write[] = [];
  * a change held for the link is also kept in this device's `localStorage` until
  * it lands. A relaunch sends it on the next live link instead of dropping it.
  */
-const KEPT_KEY = "hylla:bell-unsent";
+const KEPT_KEY = BELL_KEPT_KEY;
 const NOT_KEPT_ID = "bell-unsent-not-kept";
 const kept = new Map<string, Change>();
 
@@ -151,6 +164,7 @@ function addArgs(note: AgentNotification) {
 
 /** The write that sends `change`, and what it settles once it lands. */
 function writeOf(change: Change, key: string = crypto.randomUUID()): Write {
+  const pairing = pairingsEnded;
   switch (change.kind) {
     case "add": {
       const note = change.note;
@@ -161,6 +175,7 @@ function writeOf(change: Change, key: string = crypto.randomUUID()): Write {
         run: () => bellAdd(addArgs(note)),
         done: () => unsaved.delete(note.id),
         resend: "unsent",
+        pairing,
       };
     }
     case "read":
@@ -173,6 +188,7 @@ function writeOf(change: Change, key: string = crypto.randomUUID()): Write {
           for (const id of change.ids) unread.delete(id);
         },
         resend: "always",
+        pairing,
       };
     case "clear":
       return {
@@ -184,6 +200,7 @@ function writeOf(change: Change, key: string = crypto.randomUUID()): Write {
           for (const id of change.ids) uncleared.delete(id);
         },
         resend: "always",
+        pairing,
       };
   }
 }
@@ -245,8 +262,11 @@ function write(change: Change): void {
 }
 
 function queue(w: Write): void {
-  writes = writes.then(w.run).then(
+  const ended = () => w.pairing !== pairingsEnded;
+  const run = () => (ended() ? undefined : w.run());
+  writes = writes.then(run).then(
     () => {
+      if (ended()) return;
       w.done();
       forget(w);
       // A change that went through is the computer allowing changes now.
@@ -255,6 +275,7 @@ function queue(w: Write): void {
       }
     },
     (e: unknown) => {
+      if (ended()) return;
       if (isLinkFailure(e) && (w.resend === "always" || neverSent(e))) {
         // Still shown as the person left it: `done` runs once it lands.
         console.warn(
@@ -572,6 +593,29 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
     );
   },
 }));
+
+/**
+ * The bell's notices, the changes waiting for the link and what each names
+ * were the paired computer's; they go with the pairing. A write on its way
+ * as it ends keeps nothing, and a list read then shows nothing.
+ */
+function forgetPairedBell(): void {
+  pairingsEnded += 1;
+  reading += 1;
+  held = [];
+  kept.clear();
+  unsaved.clear();
+  uncleared.clear();
+  unread.clear();
+  forgetKeptBellChanges();
+  useAgentStore.setState({
+    sessions: {},
+    notifications: [],
+    notificationsBarred: false,
+    notificationChangesBarred: false,
+  });
+}
+onPairingEnd(forgetPairedBell);
 
 /** Shows `ids` read at once, then writes it. */
 function markRead(ids: string[]): void {
