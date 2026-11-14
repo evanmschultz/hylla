@@ -563,9 +563,9 @@ export class BoardReader {
   }
 
   /**
-   * Reads card `id` whole and lays it into the board shown. Reads run side by
-   * side, so only the answer to the last one asked for is kept: an earlier
-   * one landing after it is older.
+   * Reads card `id` whole and lays it into the board shown. A new holder's
+   * read can run beside one on its way, so only the answer to the last one
+   * asked for is kept: an earlier one landing after it is older.
    */
   private async readWhole(id: string): Promise<void> {
     const asked = (this.wholeAsked.get(id) ?? 0) + 1;
@@ -782,9 +782,12 @@ export class BoardReader {
           this.whole.delete(id);
           this.unconfirmed.delete(id);
           this.readAgain(id);
-        } else if (was === undefined || readsDifferently(was, now))
-          void this.readWhole(id);
-        else if (!this.whole.has(id) || this.wholeFailed.has(id))
+        } else if (
+          was === undefined ||
+          readsDifferently(was, now) ||
+          !this.whole.has(id) ||
+          this.wholeFailed.has(id)
+        )
           this.readAgain(id);
       }
       const savedAt = new Date().toISOString();

@@ -1023,7 +1023,7 @@ describe("BoardReader", () => {
     w.stop();
   });
 
-  it("a card held open keeps its latest whole read when an earlier one lands after it", async () => {
+  it("a card held open lands its whole reads in order, an older one marked until the newest lands", async () => {
     const b = backend();
     const reader = new BoardReader(b.client);
     const w = watching(reader, POLL);
@@ -1031,8 +1031,7 @@ describe("BoardReader", () => {
     const letGo = reader.hold(ID("k"));
     await vi.advanceTimersByTimeAsync(0);
     const shown = () => w.last().board?.free_cards[0];
-
-    // The read for the second version is slow; the one for the third is not.
+    // The read for the second version is slow; the third waits for it.
     let land: () => void = () => {};
     b.nextAnswer("hylla_kanban_card", () => {
       const card = b.world.cards.get(ID("k"));
@@ -1055,20 +1054,21 @@ describe("BoardReader", () => {
     await vi.advanceTimersByTimeAsync(POLL);
     b.write("k", "Third");
     await vi.advanceTimersByTimeAsync(POLL);
-    expect([shown()?.title, shown()?.comments[0].body]).toEqual([
-      "Third",
-      "the words of Third",
-    ]);
-    const receipt = w.last().threadReads.get(ID("k"));
-    expect(receipt).toBeGreaterThan(0);
+    expect([
+      shown()?.title,
+      shown()?.comments[0].body,
+      b.cardReads(),
+      w.last().threadReads.has(ID("k")),
+    ]).toEqual(["Third", "the words of First", 2, false]);
     land();
     await vi.advanceTimersByTimeAsync(0);
     expect([
       shown()?.title,
       shown()?.version,
       shown()?.comments[0].body,
-    ]).toEqual(["Third", "v3", "the words of Third"]);
-    expect(w.last().threadReads.get(ID("k"))).toBe(receipt);
+      b.cardReads(),
+      w.last().threadReads.has(ID("k")),
+    ]).toEqual(["Third", "v3", "the words of Third", 3, true]);
     letGo();
     w.stop();
   });

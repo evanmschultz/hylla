@@ -365,6 +365,75 @@ describe("BoardReader and the card held open", () => {
     w.stop();
   });
 
+  // Agents writing to the open card change it on every poll. Over a slow link
+  // a read asked on each change would be passed by the next before it landed.
+  it("reads a held card that changes on a busy board once at a time, and marks an older answer until the newest lands", async () => {
+    const b = board();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader);
+    await vi.advanceTimersByTimeAsync(0);
+    const release = reader.hold(K);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(b.reads()).toBe(1);
+
+    const write = (n: number) =>
+      b.change(() => {
+        b.world.cards = b.world.cards.map((c) =>
+          c.id === K
+            ? {
+                ...c,
+                version: `v${n}`,
+                comments: [
+                  ...c.comments,
+                  { id: `${K}/c${n}`, author: "builder", body: `write ${n}` },
+                ],
+              }
+            : c,
+        );
+      });
+    b.world.slow = true;
+    write(2);
+    await vi.advanceTimersByTimeAsync(POLL);
+    const asked = b.world.cards;
+    for (const n of [3, 4, 5]) {
+      write(n);
+      await vi.advanceTimersByTimeAsync(POLL);
+    }
+    expect(b.reads()).toBe(2);
+    const newest = b.world.cards;
+
+    // The read asked at the second version answers what the card held then.
+    b.world.cards = asked;
+    b.land();
+    b.world.cards = newest;
+    await vi.advanceTimersByTimeAsync(0);
+    expect([
+      w.shown(K)?.version,
+      w.shown(K)?.comments.map((c) => c.body),
+      w.shown(K)?.thread_stale,
+      w.last().threadReads.has(K),
+    ]).toEqual(["v5", ["first", "write 2"], true, false]);
+    expect(b.reads()).toBe(3);
+
+    b.land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([
+      w.shown(K)?.version,
+      w.shown(K)?.comments.map((c) => c.body),
+      w.shown(K)?.thread_stale === true,
+      w.last().threadReads.has(K),
+    ]).toEqual([
+      "v5",
+      ["first", "write 2", "write 3", "write 4", "write 5"],
+      false,
+      true,
+    ]);
+    await vi.advanceTimersByTimeAsync(POLL * 3);
+    expect(b.reads()).toBe(3);
+    release();
+    w.stop();
+  });
+
   it("reads a card back on the board as any held card, and says nothing of it off the board", async () => {
     const b = board();
     const reader = new BoardReader(b.client);
