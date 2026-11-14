@@ -36,6 +36,7 @@ import {
 import { type ReactElement, useId, useRef, useState } from "react";
 import {
   type Begun,
+  cardEditKept,
   cardEditKey,
   keepCardEdit,
   readCardEdit,
@@ -56,6 +57,10 @@ const STALE = "reload and try again";
 /** What the person reads when another device changed the card first. */
 const STALE_LEAD =
   "This card changed on the other device, so your words were not saved. They are kept on this device.";
+
+/** The same, while the device cannot keep the words. */
+const STALE_UNKEPT_LEAD =
+  "This card changed on the other device, so your words were not saved. They are not kept on this device, only on this page.";
 
 /** What the dialog says when it opens on words kept from before. */
 const KEPT_LEAD = "Your unsaved changes from before are shown.";
@@ -92,9 +97,9 @@ export function CardEditText({
   const [told, setTold] = useState<string | null>(null);
   const latest = useRef({ card, begun, title, body });
   latest.current = { card, begun, title, body };
-  // Typed since the dialog opened, and typed while the store could not take it.
+  // Typed since the dialog opened. Words the store could not take yet are
+  // held, and written once it can, by `cardEditDraft.ts`.
   const typed = useRef(false);
-  const unkept = useRef(false);
   const pausedAtOpen = useRef(false);
   const warned = useRef(false);
   const key = cardEditKey(card.id);
@@ -113,9 +118,7 @@ export function CardEditText({
         card.id,
         same ? null : { title: nextTitle, body: nextBody, begun: from },
       );
-      unkept.current = false;
     } catch (e) {
-      unkept.current = true;
       warnOnce(e);
     }
   };
@@ -155,16 +158,14 @@ export function CardEditText({
     setFromKept(true);
     setTold(kept.begun.version === now.version ? null : now.version);
   };
-  // A store that answers after the dialog opened: words typed meanwhile are
-  // the newest, so they go in; else the dialog shows what it keeps.
+  // A store that answers after the dialog opened: words typed meanwhile go
+  // in by themselves (`cardEditDraft.ts`); untouched, the dialog shows what
+  // the store keeps.
   useBoxChanges(key, () => {
     const state = installedDeviceDrafts()?.state(fieldPlace(key).box);
     if (state?.kind === "not-kept") warnOnce(new Error(state.why));
-    const open = latest.current.begun;
-    if (open === null || fieldPaused(key)) return;
-    if (unkept.current) {
-      keep(open, latest.current.title, latest.current.body);
-    } else if (pausedAtOpen.current && !typed.current) {
+    if (latest.current.begun === null || fieldPaused(key)) return;
+    if (pausedAtOpen.current && !typed.current) {
       pausedAtOpen.current = false;
       begin();
     }
@@ -215,7 +216,8 @@ export function CardEditText({
     } catch (e) {
       const words = wordsOf(e);
       if (words.includes(STALE)) {
-        setRefused(`${STALE_LEAD} ${words}`);
+        const lead = cardEditKept(card.id) ? STALE_LEAD : STALE_UNKEPT_LEAD;
+        setRefused(`${lead} ${words}`);
         setTold(latest.current.card.version);
       } else {
         setRefused(words);
