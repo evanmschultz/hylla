@@ -173,12 +173,24 @@ test.describe("phone: the [[ picker keeps its search field in sight (live devser
       path: info.outputPath(`picker-typed-${info.project.name}.png`),
     });
 
+    // The card's pinned area settles a frame after the rows are drawn: the
+    // replay below needs it scrolled, as it is once a person can act.
+    const dockScroll = () =>
+      form
+        .locator("[data-link-picker]")
+        .evaluate(
+          (picker) =>
+            picker.closest<HTMLElement>("[data-card-dock]")?.scrollTop ?? -1,
+        );
+    await expect.poll(dockScroll).toBeGreaterThanOrEqual(24);
+
     // A finger scrolls the list to its end.
     await list.evaluate((el) => {
       el.scrollTop = el.scrollHeight;
       el.dispatchEvent(new Event("scroll"));
     });
     await expectHeadShown(page, info, "list scrolled to its end");
+    await expect.poll(dockScroll).toBeGreaterThanOrEqual(24);
 
     const shifted = await form
       .locator("[data-link-picker]")

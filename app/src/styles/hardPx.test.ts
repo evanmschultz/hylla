@@ -20,7 +20,7 @@ type Kind = "font-size" | "spacing" | "size" | "radius" | "border" | "other";
 const HARD_PX: Record<Kind, number> = {
   "font-size": 0,
   spacing: 36,
-  size: 31,
+  size: 30,
   radius: 0,
   border: 7,
   other: 12,

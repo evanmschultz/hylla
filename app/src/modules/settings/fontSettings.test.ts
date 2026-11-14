@@ -222,7 +222,6 @@ describe("surfaces with their own size", () => {
     expect({
       terminal: tabFontSurface("terminal"),
       editor: tabFontSurface("editor"),
-      aiDiff: tabFontSurface("ai-diff"),
       gitDiff: tabFontSurface("git-diff"),
       commitFile: tabFontSurface("git-commit-file"),
       preview: tabFontSurface("preview"),
@@ -234,7 +233,6 @@ describe("surfaces with their own size", () => {
     }).toEqual({
       terminal: "terminal",
       editor: "editor",
-      aiDiff: "editor",
       gitDiff: "editor",
       commitFile: "editor",
       preview: undefined,

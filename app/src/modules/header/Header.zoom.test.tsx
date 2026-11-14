@@ -316,11 +316,7 @@ describe("the desktop row without its second search and bell (DL-578 item 4)", (
       <Header
         {...props()}
         bell={
-          <NotificationBell
-            onActivate={vi.fn()}
-            onActivateLocal={vi.fn()}
-            onOpenElsewhere={vi.fn()}
-          />
+          <NotificationBell onActivate={vi.fn()} onOpenElsewhere={vi.fn()} />
         }
       />,
     );

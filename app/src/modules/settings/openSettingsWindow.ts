@@ -10,7 +10,6 @@ export type SettingsTab =
   | "shortcuts"
   | "terminals"
   | "models"
-  | "agents"
   | "harness"
   | "prompts"
   | "pairing"

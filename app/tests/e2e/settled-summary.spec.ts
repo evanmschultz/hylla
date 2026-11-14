@@ -171,6 +171,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "backend.ts": "not-readiness",
   // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
   "bell-place.spec.ts": "not-readiness",
+  "block-input-bar.spec.ts": "not-readiness",
   "board-activity-order.spec.ts": "not-readiness",
   "board-answer-header.spec.ts": "not-readiness",
   "board-answer-reconcile.spec.ts": "not-readiness",

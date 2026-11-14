@@ -4,12 +4,10 @@ import { hasLeaf, leafIdForPty, subscribeAnyPtyId } from "@/modules/terminal";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef } from "react";
 import { displayAgent } from "../lib/format";
-import { maybeTriggerManagedReview } from "../lib/review";
 import { routeAgentNotification } from "../lib/route";
 import type { AgentSession, AgentSignal, AgentState } from "../lib/types";
 import { useWindowFocus } from "../lib/useWindowFocus";
 import { useAgentStore } from "../store/agentStore";
-import { useManagedAgentsStore } from "../store/managedAgentsStore";
 
 type Activate = (tabId: number, leafId: number) => void;
 type Ctx = {
@@ -105,7 +103,6 @@ function catchUp(leafId: number, now: Standing, ctx: Ctx): void {
   if (now === null) {
     if (!had) return;
     store.finish(leafId);
-    useManagedAgentsStore.getState().remove(leafId);
     return;
   }
   if (!had || had.agent !== now.agent) {
@@ -192,12 +189,10 @@ function handleSignal(
       if (isPhoneBuild()) return;
       const session = store.sessions[leafId];
       if (session) route(session, "finished", ctx);
-      maybeTriggerManagedReview(leafId);
       return;
     }
     case "exited":
       store.finish(leafId);
-      useManagedAgentsStore.getState().remove(leafId);
       return;
   }
 }

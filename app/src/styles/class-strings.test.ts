@@ -1,14 +1,13 @@
 import { glob, readFile } from "node:fs/promises";
 import path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { APP, STYLES, loadAppDesign } from "./tailwindDesign";
+import { APP, loadAppDesign, STYLES } from "./tailwindDesign";
 
 // Marker classes that emit no CSS BY DESIGN: they exist only to be targeted by
 // another selector, so Tailwind resolving them to nothing is correct.
-// `group`/`peer` are Tailwind's own; `is-user` is targeted by
-// `group-[.is-user]:` in ai-elements/message.tsx; `not-prose` is the vendored
-// ai-elements convention for opting out of a prose container.
-const MARKERS = /^(?:group|peer)(?:\/[A-Za-z0-9_-]+)?$|^(?:is-user|not-prose)$/;
+// `group`/`peer` are Tailwind's own; `not-prose` is the vendored ai-elements
+// convention for opting out of a prose container.
+const MARKERS = /^(?:group|peer)(?:\/[A-Za-z0-9_-]+)?$|^not-prose$/;
 
 // A glued token cannot be distinguished from a typo or a dead theme token, and
 // none of the three should exist, so the oracle ranges over all of them: every
@@ -77,7 +76,7 @@ describe("Tailwind class strings", () => {
     expect(resolves("has-[>[data-slot=button-group]]:gap-2")).toBe(true);
     expect(resolves("text-muted-foreground!")).toBe(true);
     expect(resolves("group/button-group")).toBe(true);
-    expect(resolves("hylla-shimmer")).toBe(true);
+    expect(resolves("hylla-reveal")).toBe(true);
   });
 
   // The positive control. A missing space glues two valid utilities into one
