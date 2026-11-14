@@ -343,6 +343,52 @@ impl SqliteStorage {
         .await
     }
 
+    /// Holds a waiting piece back under `generation` until `retry_in_ms` past
+    /// the write's time, with no try counted: its tries, last error and
+    /// state stay. A piece policy holds back, or one read as gone, must not
+    /// come back on every page read, nor use up its tries. Needs no
+    /// fingerprint: it only changes when the piece is read again, and new
+    /// text starts its row afresh. Returns whether a row was marked; a row
+    /// that is not waiting, or no row, is left as it is. Refused when the
+    /// scope's model is another.
+    ///
+    /// # Errors
+    /// Storage failure.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn board_embed_defer(
+        &self,
+        scope: &Scope,
+        fence: &BoardEmbedFence,
+        clock: &BoardEmbedClock,
+        generation: &str,
+        node_id: &NodeId,
+        version_start: Snapshot,
+        retry_in_ms: i64,
+    ) -> Result<BoardEmbedResult<bool>, SqliteError> {
+        let (node_id, generation) = (node_id.clone(), generation.to_owned());
+        self.board_embed_fenced(scope, fence, clock, move |tx, key, held, now_ms| {
+            if let Err(refused) = require_generation(held, &generation) {
+                return Ok(Err(refused));
+            }
+            let marked = tx.execute(
+                &format!(
+                    "UPDATE board_embed_queue SET next_try_ms = ?6
+                     WHERE {QUEUE_KEY} AND state = 'waiting'"
+                ),
+                (
+                    key.kind,
+                    &key.artifact,
+                    &key.branch,
+                    node_id.as_str(),
+                    version_start.value(),
+                    now_ms.saturating_add(retry_in_ms),
+                ),
+            )?;
+            Ok(Ok(marked == 1))
+        })
+        .await
+    }
+
     /// Puts every failed piece of the scope back to waiting with no tries. A
     /// person or an agent asks for it, so it takes no fence.
     ///
