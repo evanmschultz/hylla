@@ -771,6 +771,321 @@ test("card: a press outside the list of who gets it only shuts it, and the box k
   await expect(fold).toHaveAttribute("aria-expanded", "false");
 });
 
+/** Whether the card's author row and the reply box's To chips take room. */
+async function rowsShown(
+  detail: Locator,
+): Promise<{ madeBy: boolean; to: boolean }> {
+  return detail.evaluate((card) => {
+    const shown = (el: Element) =>
+      el.getClientRects().length > 0 && el.getBoundingClientRect().height > 0;
+    return {
+      madeBy: [...card.querySelectorAll("[data-card-made-by]")].some(shown),
+      to: [
+        ...card.querySelectorAll(
+          '[data-testid="kanban-comment-form"] [data-composer-to]',
+        ),
+      ].some(shown),
+    };
+  });
+}
+
+/**
+ * What the page saw while a finger was held down outside the list: each
+ * frame read with the list gone, inside the press's 1 s rest
+ * (`OutsideOnlyShuts`), and every event of the press that reached what is
+ * under it.
+ */
+type Hold = {
+  start: number;
+  end: number;
+  frames: number;
+  markLost: number;
+  madeByBack: number;
+  rowBack: number;
+  moved: number;
+  reached: string[];
+};
+
+/**
+ * A finger held down outside the list of who gets it, opened while writing:
+ * the list shuts as the finger goes down, and focus goes back to the box only
+ * as it lifts, where iOS lets focus raise the keyboard. Until the lift the
+ * list's button keeps its mark (`data-list-active`), so the author's row and
+ * the To chips stay away and the thread holds still. Playwright's
+ * `touchscreen.tap` lifts at once, so the held touch is Chromium's CDP.
+ */
+test.describe("with a finger held down outside the list of who gets it", () => {
+  test.use({ hasTouch: true });
+
+  test("card: a finger held outside the list shuts it, the rows stay away and the thread still until the lift, then the box has focus", async ({
+    page,
+  }, info) => {
+    phoneAndTabletOnly(info);
+    test.skip(
+      info.project.use.browserName !== "chromium",
+      "a held touch is made with Chromium's CDP; WebKit's driver has none",
+    );
+    const key = `e2e-bar-held-${info.project.name}-${Date.now().toString(36)}`;
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: "e2e-orchestrator",
+      column: "backlog",
+      title: "Hold outside the list",
+      body: "Minted by phone-keyboard-bar.spec.ts.",
+    }) as { node_id: string };
+    // Enough thread to scroll above the box, so a row that came back above
+    // would move what is read.
+    workWrites(
+      Array.from(
+        { length: 8 },
+        (_, n) =>
+          [
+            "hylla_card_comment",
+            {
+              card_id: key,
+              agent_id: "builder",
+              body: `Comment ${n + 1}, long enough to wrap on a phone, so the thread above the box scrolls.`,
+            },
+          ] as const,
+      ),
+      { cardKey: key, agentId: "builder" },
+    );
+    await page.addInitScript(fakeKeyboard);
+    await page.goto("/kanban.html", { waitUntil: "load" });
+    const opener = await boardTile(page, card.node_id);
+    await expect(opener).toBeVisible({ timeout: 30_000 });
+    await opener.click();
+    await mountPhoneHandling(page);
+    await addTheBar(page);
+    const detail = page.getByTestId("kanban-card-detail");
+    await openPinnedBox(detail);
+    const form = detail.getByTestId("kanban-comment-form");
+    const box = form.getByRole("textbox");
+    const thread = detail.getByTestId("kanban-card-body");
+    const fold = detail.getByRole("button", { name: /^(Hide|Show) comments$/ });
+    await expect(fold).toHaveAttribute("aria-expanded", "true");
+    await expect(
+      detail.locator("[data-card-made-by]"),
+      "the card says who made it",
+    ).toHaveCount(1);
+    await expect(
+      form.locator("[data-composer-to]").first(),
+      "the box has its row of To chips",
+    ).toBeAttached();
+
+    await box.click();
+    await page.keyboard.type("Half written");
+    // A short phone's keyboard: the card above it is under 24rem tall, where
+    // writing gives the author's row to the thread (`phoneInputs.css`).
+    const tall = page.viewportSize()?.height ?? 0;
+    await showKeyboard(page, tall - 360);
+    await expect(box).toBeFocused();
+    const who = form.locator(
+      '[data-composer-to-summary] [data-testid="composer-to-line"]',
+    );
+    await expect(who, "who it goes to, on the box's label line").toBeVisible();
+    await thread.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await who.click();
+    const menu = page.getByRole("menu");
+    await expect(menu).toBeVisible();
+    await transitionsDone(page);
+    await expect(who, "the open list's button is marked").toHaveAttribute(
+      "data-list-active",
+      "",
+    );
+    await expect
+      .poll(() => rowsShown(detail), {
+        message:
+          "with the list open, the author's row and the To chips are away",
+      })
+      .toEqual({ madeBy: false, to: false });
+
+    // A spot clear of the list and its button: the thread's own edge, or
+    // the card's bar where the list covers the thread. Then the page records
+    // each frame of the hold, and any event of the press that reaches it.
+    const at = await detail.evaluate((card) => {
+      const form = card.querySelector('[data-testid="kanban-comment-form"]');
+      const thread = card.querySelector<HTMLElement>(
+        '[data-testid="kanban-card-body"]',
+      );
+      if (form === null || thread === null) return null;
+      const bottom = window.visualViewport?.height ?? window.innerHeight;
+      const clear = (x: number, y: number, place: Element): boolean => {
+        const hit = document.elementFromPoint(x, y);
+        return (
+          hit !== null &&
+          place.contains(hit) &&
+          hit.closest('[role="menu"], [aria-haspopup="menu"]') === null
+        );
+      };
+      let place: Element | null = null;
+      let x = 0;
+      let y = 0;
+      for (const candidate of [
+        thread,
+        card.querySelector('[data-testid="kanban-card-bar"]'),
+      ]) {
+        if (candidate === null) continue;
+        const r = candidate.getBoundingClientRect();
+        for (
+          let down = Math.max(r.top, 0) + 4;
+          down < Math.min(r.bottom, bottom) - 4;
+          down += 8
+        ) {
+          if (clear(r.left + 8, down, candidate)) {
+            place = candidate;
+            x = r.left + 8;
+            y = down;
+            break;
+          }
+        }
+        if (place !== null) break;
+      }
+      if (place === null) return null;
+      const hold: Hold = {
+        start: -1,
+        end: -1,
+        frames: 0,
+        markLost: 0,
+        madeByBack: 0,
+        rowBack: 0,
+        moved: 0,
+        reached: [],
+      };
+      (window as unknown as { __hold: Hold }).__hold = hold;
+      for (const kind of [
+        "pointerdown",
+        "pointerup",
+        "mousedown",
+        "mouseup",
+        "touchend",
+        "click",
+      ])
+        place.addEventListener(kind, () => hold.reached.push(kind));
+      const shown = (el: Element) =>
+        el.getClientRects().length > 0 && el.getBoundingClientRect().height > 0;
+      let base = 0;
+      const frame = () => {
+        if (hold.end >= 0) return;
+        const rest = performance.now() - hold.start < 1000;
+        if (document.querySelector('[role="menu"]') === null && rest) {
+          hold.frames += 1;
+          const button = form.querySelector(
+            '[data-composer-to-summary] [data-testid="composer-to-line"]',
+          );
+          if (button?.hasAttribute("data-list-active") !== true)
+            hold.markLost += 1;
+          if ([...card.querySelectorAll("[data-card-made-by]")].some(shown))
+            hold.madeByBack += 1;
+          if ([...form.querySelectorAll("[data-composer-to]")].some(shown))
+            hold.rowBack += 1;
+          if (Math.abs(thread.scrollTop - base) > 1) hold.moved += 1;
+        }
+        requestAnimationFrame(frame);
+      };
+      // Heard on the window, ahead of the list's own listeners on the
+      // document: the start comes before the press's rest begins, and the
+      // end before the lift gives focus back.
+      window.addEventListener(
+        "pointerdown",
+        () => {
+          hold.start = performance.now();
+          base = thread.scrollTop;
+          requestAnimationFrame(frame);
+        },
+        { capture: true, once: true },
+      );
+      const lifted = () => {
+        if (hold.end < 0) hold.end = performance.now();
+      };
+      window.addEventListener("pointerup", lifted, { capture: true });
+      window.addEventListener("touchend", lifted, { capture: true });
+      return { x, y };
+    });
+    expect(at, "a spot clear of the list to put the finger on").not.toBeNull();
+    if (at === null) return;
+
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: at.x, y: at.y }],
+    });
+    // Held until six frames are read with the list gone, inside the rest.
+    await page.evaluate(
+      () =>
+        new Promise<void>((done) => {
+          const hold = (window as unknown as { __hold: Hold }).__hold;
+          const check = () => {
+            if (hold.frames >= 6 || performance.now() - hold.start > 900)
+              done();
+            else requestAnimationFrame(check);
+          };
+          check();
+        }),
+    );
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+
+    const readHold = () =>
+      page.evaluate(() => (window as unknown as { __hold: Hold }).__hold);
+    const held = await readHold();
+    expect(held.end, "the page heard the finger lift").toBeGreaterThan(
+      held.start,
+    );
+    expect(
+      held.end - held.start,
+      "the finger lifted inside the press's 1 s rest, where its lift gives focus back",
+    ).toBeLessThan(1000);
+    expect(
+      held.frames,
+      "frames read with the finger down and the list shut",
+    ).toBeGreaterThanOrEqual(6);
+    expect(
+      held.markLost,
+      "frames where the shut list's button lost its mark, the finger still down",
+    ).toBe(0);
+    expect(
+      held.madeByBack,
+      "frames where the card's 'Made by' row came back, the finger still down",
+    ).toBe(0);
+    expect(
+      held.rowBack,
+      "frames where the box's To chips came back, the finger still down",
+    ).toBe(0);
+    expect(
+      held.moved,
+      "frames where the thread scrolled away from where the open list left it",
+    ).toBe(0);
+
+    await expect(box, "the lift gave focus back to the box").toBeFocused();
+    await expect(
+      who,
+      "with focus back, the button's mark is gone",
+    ).not.toHaveAttribute("data-list-active");
+    await expect
+      .poll(() => rowsShown(detail), {
+        message:
+          "focus in the box keeps the author's row and the To chips away",
+      })
+      .toEqual({ madeBy: false, to: false });
+    await expect(box).toHaveValue("Half written");
+    await picture(page, info, "outside-hold");
+    // Read again: the press's click, had it come, comes after the lift.
+    expect(
+      (await readHold()).reached,
+      "the press reached nothing under it",
+    ).toEqual([]);
+    await expect(fold, "the press folded nothing").toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+  });
+});
+
 /**
  * Sideways, the keyboard down: every recipient is drawn whole, the label
  * stays visible, and the separate delivery line reads as one sentence.
