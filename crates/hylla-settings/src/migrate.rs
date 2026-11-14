@@ -75,8 +75,7 @@
 //! the declared column property that makes a card entering it ask the
 //! developer, then [`TYPE_SPLIT_STEP`] `artifact_types.splitter` and
 //! `.split_max_chars`, the break points a type declares, then
-//! [`RETIRED_LANGUAGES_STEP`] removes the shipped C, C++, C#, Java and Ruby
-//! declarations,
+//! [`RETIRED_LANGUAGES_STEP`] removes the shipped C, C++, C#, Java and Ruby declarations,
 //! which the shipped language set no longer holds, then [`COLUMN_LABEL_STEP`]
 //! `workflow_board_columns.label`, the words a board shows for a column, then
 //! [`FILE_TRUST_STEP`] `file_trust`, the owner's answer to whether one file may
@@ -106,11 +105,10 @@
 //! [`TERMINAL_LIVENESS_STEP`] the shipped `liveness_check_ms` into a
 //! `terminal.sessions` row that predates it), then
 //! [`BOARD_SEARCH_DEADLINE_STEP`] the shipped `search_deadline_ms` into a
-//! `board.search` row that lacks it, with a durable migration record. Each
-//! future change appends a `DDL_V{n}`
-//! step keyed on the pre-step version in [`migrate`] and bumps
-//! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
-//! later reshapes are new steps, never edits to an old block.
+//! `board.search` row that lacks it, with a durable migration record. Each future change
+//! appends a `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and bumps
+//! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released — later reshapes
+//! are new steps, never edits to an old block.
 
 use std::collections::BTreeSet;
 
@@ -119,6 +117,9 @@ use serde_json::Value as JsonValue;
 
 use crate::db::{Connection, Query, Transaction, TransactionBehavior, Value};
 use crate::{SealDriverError, SettingsError, retry, util};
+
+#[cfg(test)]
+mod race_tests;
 
 /// The schema version this build produces. Bumped once per shipped migration.
 pub const SCHEMA_VERSION: i64 = BOARD_COMMENT_TIMEOUT_STEP;
@@ -304,7 +305,7 @@ pub(crate) const UUID_MINT_TOTAL_STEP: i64 = 35;
 /// Every `CREATE` stays `IF NOT EXISTS` regardless: a rolled-back step replays,
 /// and so does a file an older non-transactional build left part-stamped.
 ///
-/// Column contract (INV-204 harness tuple, INV-101 template registry — FROZEN):
+/// Column contract (the harness tuple and the template registry — FROZEN):
 /// - `settings`: KV, `value` is arbitrary JSON gated by `CHECK(json_valid)`.
 /// - `harness_profiles`: the harness tuple; `cwd` NULL = per-run tmp dir;
 ///   `api_key_env_var` holds a variable *NAME*, its value read from the
@@ -554,13 +555,12 @@ const DDL_V8: &str = r#"
 ALTER TABLE gdd_sessions ADD COLUMN generation INTEGER NOT NULL DEFAULT 0;
 "#;
 
-/// The v9 DDL: the `usage_skills` table backing Hylla's harness usage-skill store
-/// (SPEC §6.14 — "Hylla ships harness usage skills"). One row per skill `name` (PK), holding the
-/// rendered skill `content` (markdown, opaque to this crate) + `updated_at`. Purely ADDITIVE
-/// (`CREATE TABLE IF NOT EXISTS`, self-idempotent — no guarded ALTER), so a rolled-back or
-/// otherwise replayed step re-runs cleanly. `hylla skill install` upserts the rendered
-/// onboarding skill here (the canonical editable copy) and also writes it to an explicit
-/// `--dest`. FROZEN once shipped.
+/// The v9 DDL: the `usage_skills` table backing Hylla's harness usage-skill store. One row per
+/// skill `name` (PK), holding the rendered skill `content` (markdown, opaque to this crate) +
+/// `updated_at`. Purely ADDITIVE (`CREATE TABLE IF NOT EXISTS`, self-idempotent — no guarded
+/// ALTER), so a rolled-back or otherwise replayed step re-runs cleanly. `hylla skill install`
+/// upserts the rendered onboarding skill here (the canonical editable copy) and also writes it
+/// to an explicit `--dest`. FROZEN once shipped.
 const DDL_V9: &str = r#"
 CREATE TABLE IF NOT EXISTS usage_skills (
     name       TEXT PRIMARY KEY NOT NULL,
@@ -3100,61 +3100,61 @@ async fn migrate_with_stamp(
 /// `user_version` stamp that records it, so neither can be observed without the
 /// other. `stamp` is the injectable half — production passes [`stamp_sql`].
 ///
-/// CONTENTION COST IS PER ACQUISITION, and a step has TWO: the write lock at
-/// `BEGIN` through [`begin_migration_tx`], and the EXCLUSIVE upgrade at
-/// `COMMIT` through [`commit_migration_tx`]. One exhausted budget is
-/// [`retry::LOCK_RETRY_MAX_ATTEMPTS`] attempts separated by `retry`'s capped
-/// doubling wait, which sums to 1+2+4+8+16+16+16 = 63 ms. So a TRANSIENTLY
-/// contended open can pay that twice per step it still has to run — twelve
-/// steps from a fresh file, ~24 × 63 ms worst case. A lock held THROUGHOUT does
-/// not multiply: the first acquisition exhausts and the open fails loud with
-/// [`SettingsError::LockRetryExhausted`].
+/// ONE RUN OF EACH STEP, however many connections migrate the file at once: each step reads
+/// `user_version` again under its write lock and runs the step THAT version calls for, so a
+/// rival's finished step never runs twice and the stamp never goes below the file's. The first
+/// read takes no lock, so a current file opens without one.
+///
+/// CONTENTION COST IS PER ACQUISITION, and a step has TWO: `BEGIN` through [`begin_migration_tx`]
+/// and `COMMIT` through [`commit_migration_tx`], each one budget of
+/// [`retry::LOCK_RETRY_MAX_ATTEMPTS`] attempts (63 ms of waits, plus SQLite's own wait per
+/// attempt). A lock held THROUGHOUT does not multiply: the first acquisition exhausts and the
+/// open fails loud with [`SettingsError::LockRetryExhausted`].
 fn migrate_on(conn: &rusqlite::Connection, stamp: fn(i64) -> String) -> Result<(), SettingsError> {
-    // FIRST, ahead of the version read: `secure_delete` is per-connection, so
-    // an ALREADY-CURRENT file (which skips every step below) needs it just as
-    // much as an upgrading one, and it must be established before ANY page of
-    // this connection's lifetime can be freed.
+    // FIRST, ahead of the version read: `secure_delete` is per-connection, so an ALREADY-CURRENT
+    // file (which skips every step below) needs it just as much as an upgrading one, and it must
+    // be established before ANY page of this connection's lifetime can be freed.
     enable_secure_delete(conn)?;
-    // Same reasoning, same place: per-connection, so an already-current file
-    // needs it too, and it must hold before any route write can land.
+    // Same reasoning, same place: per-connection, and it must hold before any route write lands.
     enable_foreign_keys(conn)?;
-    let current = user_version(conn)?;
-    if current > SCHEMA_VERSION {
-        return Err(SettingsError::UnsupportedSchemaVersion {
-            found: current,
-            supported: SCHEMA_VERSION,
-        });
-    }
-    // Step-wise from the on-disk version to SCHEMA_VERSION, ONE TRANSACTION PER
-    // STEP: the DDL and the stamp that records it commit together, so no crash
-    // and no reader can see a migrated schema still carrying the old version, or
-    // the reverse. An error leaves the transaction to drop, which rolls it back.
-    // Per step rather than one for the whole run, because the v10 arm's
-    // checkpoint has to sit between two commits.
-    let mut v = current;
-    while v < SCHEMA_VERSION {
-        let tx = begin_migration_tx(conn)?;
-        apply_step_on(&tx, v, current == 0)?;
-        tx.execute_batch(&stamp(v + 1)).seal()?;
-        commit_migration_tx(tx)?;
-        if v == 9 {
-            // AFTER the commit and outside the v10 DROP guard: a checkpoint
-            // retires WAL frames, which it cannot do from inside a transaction.
-            // A no-op under the rollback journal this step runs in
-            // (`docs/evidence/D2A_V10_DELETE_MODE.txt` M2). See
-            // `checkpoint_truncate`.
-            checkpoint_truncate(conn)?;
+    // Found at 0, the file is fresh for this whole run: a rival that has run steps since began on
+    // the same empty file, and no seed writes a row before the file is current.
+    let mut v = user_version(conn)?;
+    let fresh = v == 0;
+    // Step-wise from the on-disk version to SCHEMA_VERSION, ONE TRANSACTION PER STEP: the DDL and
+    // the stamp that records it commit together, so no crash and no reader can see a migrated
+    // schema still carrying the old version, or the reverse. An error leaves the transaction to
+    // drop, which rolls it back, as does a version a rival already took to the end. Per step
+    // rather than one for the whole run, because the v10 arm's checkpoint sits between commits.
+    while v != SCHEMA_VERSION {
+        if v > SCHEMA_VERSION {
+            return Err(SettingsError::UnsupportedSchemaVersion {
+                found: v,
+                supported: SCHEMA_VERSION,
+            });
         }
-        v += 1;
+        let tx = begin_migration_tx(conn)?;
+        v = user_version(&tx)?;
+        if v < SCHEMA_VERSION {
+            apply_step_on(&tx, v, fresh)?;
+            tx.execute_batch(&stamp(v + 1)).seal()?;
+            commit_migration_tx(tx)?;
+            if v == 9 {
+                // AFTER the commit and outside the v10 DROP guard: a checkpoint retires WAL
+                // frames, which it cannot do from inside a transaction. A no-op under the
+                // rollback journal this step runs in (`docs/evidence/D2A_V10_DELETE_MODE.txt`
+                // M2). See `checkpoint_truncate`.
+                checkpoint_truncate(conn)?;
+            }
+            v += 1;
+        }
     }
-    // NO auto-reap here. `settings.db` is NOT
-    // single-process — a concurrent `hylla trust list` (or a second serve)
-    // opening the same file must NOT clear a LIVE holder's in-flight ref, which a
-    // boot reap would do (it cannot tell a crash-stale ref from a live one). A
-    // stale `reserve_refs > 0` is left conservative-safe (it blocks the unbind
-    // guard, so the binding is retained, never handed to a rival) and DIAGNOSABLE
-    // via `trust_list`; the operator clears it with the EXPLICIT
-    // [`crate::SettingsDb::trust_repair_stale_reserves`] repair. Lease-based
+    // NO auto-reap here. `settings.db` is NOT single-process — a concurrent `hylla trust list` (or
+    // a second serve) opening the same file must NOT clear a LIVE holder's in-flight ref, which a
+    // boot reap would do (it cannot tell a crash-stale ref from a live one). A stale
+    // `reserve_refs > 0` is left conservative-safe (it blocks the unbind guard, so the binding is
+    // retained, never handed to a rival) and DIAGNOSABLE via `trust_list`; the operator clears it
+    // with the EXPLICIT [`crate::SettingsDb::trust_repair_stale_reserves`] repair. Lease-based
     // automatic repair = roadmap (docs/DEFERRED.md).
     Ok(())
 }
