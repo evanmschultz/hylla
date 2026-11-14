@@ -1,0 +1,270 @@
+// @vitest-environment jsdom
+
+import {
+  deviceDrafts,
+  installedDeviceDrafts,
+  readFieldDraft,
+  useFieldDraft,
+} from "@/lib/fieldDraft";
+import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import type { DraftTarget, HyllaClient, LinkRequest } from "@/lib/hylla";
+import { asidesOf } from "@/lib/setAside";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { type ReactElement, useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useBoardDraft } from "./boardDraft";
+import { DraftBoard, emptyBoard } from "./boardDraft.test-support";
+import { DraftConflict } from "./boardDraftNotices";
+import { desktop } from "./desktop.test-support";
+
+const toastError = vi.hoisted(() => vi.fn());
+vi.mock("sonner", () => ({ toast: { error: toastError, dismiss: vi.fn() } }));
+
+/** Set to make every aside fail, as a store that cannot take one does. */
+const refuse = vi.hoisted(() => ({ aside: false }));
+vi.mock("@/lib/setAside", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/setAside")>();
+  return {
+    ...actual,
+    setAside: (...args: Parameters<typeof actual.setAside>) => {
+      if (refuse.aside) throw new Error("your saved drafts are still opening");
+      return actual.setAside(...args);
+    },
+  };
+});
+
+// Hylla's own client runs for real; the desktop answers through Tauri's IPC
+// mock, its draft store kept by `DraftBoard`.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  mocks.mockIPC((cmd) => {
+    throw `the test's desktop has no ${cmd}`;
+  });
+});
+
+/**
+ * A choice in a clash never drops words: what it takes out of the box, or
+ * saves over on the board, is set aside on this device first, and a choice
+ * whose words cannot be set aside is not made.
+ */
+
+beforeEach(() => stubDraftStorage());
+afterEach(() => {
+  refuse.aside = false;
+  toastError.mockReset();
+  cleanup();
+  clearMocks();
+  vi.unstubAllGlobals();
+});
+
+const CARD = "hylla.work@main/card/aside";
+const TARGET: DraftTarget = { card_id: CARD };
+const KEY = "aside-box";
+
+function Box({ client }: { client: HyllaClient }): ReactElement {
+  const [text, setText, textSent] = useFieldDraft(KEY);
+  const [to, setTo] = useState<string[]>([]);
+  const [links, setLinks] = useState<LinkRequest[]>([]);
+  const draft = useBoardDraft({
+    client,
+    target: TARGET,
+    key: KEY,
+    text,
+    setText,
+    to,
+    setTo,
+    links,
+    setLinks,
+  });
+  return (
+    <div>
+      <textarea
+        aria-label="Comment"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+      />
+      <button
+        type="button"
+        onClick={() => {
+          textSent();
+          setText("");
+          void draft.sent();
+        }}
+      >
+        Send
+      </button>
+      <DraftConflict draft={draft} />
+    </div>
+  );
+}
+
+const box = () =>
+  screen.getByRole("textbox", { name: "Comment" }) as HTMLTextAreaElement;
+const asides = () =>
+  asidesOf(installedDeviceDrafts(), CARD)?.map(({ text, from }) => ({
+    text,
+    from,
+  }));
+const everyBox = () => structuredClone(deviceDrafts().under(""));
+
+function setUp() {
+  const board = new DraftBoard();
+  const d = desktop({
+    ...board.answers(),
+    hylla_kanban_board: () => emptyBoard(),
+  });
+  return { board, d };
+}
+
+/**
+ * The box holds `mine`, saved over `first`; then another device saves
+ * `theirs`, and the box's next save is refused with it: the clash shows.
+ */
+async function changedElsewhere(
+  first: string,
+  theirs: string,
+  mine: string,
+): Promise<ReturnType<typeof setUp>> {
+  const s = setUp();
+  render(<Box client={s.d.client} />);
+  await waitFor(() => expect(s.d.calls("hylla_draft_get")).toHaveLength(1));
+  fireEvent.change(box(), { target: { value: first } });
+  await waitFor(() => expect(s.board.read(TARGET)?.text).toBe(first));
+  s.board.put(TARGET, theirs);
+  fireEvent.change(box(), { target: { value: mine } });
+  const clash = await screen.findByTestId("draft-clash", {}, { timeout: 3000 });
+  expect(clash.textContent).toContain(theirs);
+  return s;
+}
+
+/** The box held `words`, saved; another device sent them: the clash shows. */
+async function removedElsewhere(
+  words: string,
+): Promise<ReturnType<typeof setUp>> {
+  const s = setUp();
+  const first = render(<Box client={s.d.client} />);
+  await waitFor(() => expect(s.d.calls("hylla_draft_get")).toHaveLength(1));
+  fireEvent.change(box(), { target: { value: words } });
+  await waitFor(() => expect(s.board.read(TARGET)?.text).toBe(words));
+  await waitFor(() =>
+    expect(
+      JSON.parse(localStorage.getItem(`hylla:board-draft:${KEY}`) ?? "null")
+        ?.base,
+    ).toBe(s.board.read(TARGET)?.version),
+  );
+  first.unmount();
+  s.board.deleteDraft(TARGET);
+  render(<Box client={s.d.client} />);
+  await screen.findByTestId("draft-clash", {}, { timeout: 3000 });
+  return s;
+}
+
+describe("a clash choice sets aside what it drops", () => {
+  it("Keep my text sets the board's other version aside, keeps the box, and saves it", async () => {
+    const { board } = await changedElsewhere(
+      "start",
+      "The phone's version",
+      "The Mac's version",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Keep my text" }));
+    expect(asides()).toEqual([
+      { text: "The phone's version", from: "board-version" },
+    ]);
+    expect(box().value).toBe("The Mac's version");
+    await waitFor(() =>
+      expect(board.read(TARGET)?.text).toBe("The Mac's version"),
+    );
+    expect(screen.queryByTestId("draft-clash")).toBe(null);
+  });
+
+  it("Use the other device's text sets the box's words aside, and shows the board's", async () => {
+    await changedElsewhere("start", "The phone's version", "The Mac's version");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Use the other device's text" }),
+    );
+    expect(asides()).toEqual([{ text: "The Mac's version", from: "box-text" }]);
+    expect(box().value).toBe("The phone's version");
+    expect(readFieldDraft(KEY)).toBe("The phone's version");
+    expect(screen.queryByTestId("draft-clash")).toBe(null);
+  });
+
+  it("Clear it here too sets the cleared words aside", async () => {
+    await removedElsewhere("Words sent on the phone");
+    fireEvent.click(screen.getByRole("button", { name: "Clear it here too" }));
+    expect(asides()).toEqual([
+      { text: "Words sent on the phone", from: "box-text" },
+    ]);
+    expect(box().value).toBe("");
+    expect(readFieldDraft(KEY)).toBe("");
+  });
+
+  it("keeps the whole main body when the box held only a later addition", async () => {
+    const main = [
+      "The plan, in full.",
+      "",
+      "First, the store keeps one record per box.",
+      "Second, the board keeps one draft per box.",
+      "Third, nothing typed is ever dropped.",
+    ].join("\n");
+    const { board } = await changedElsewhere(
+      "A later",
+      main,
+      "A later addition.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Keep my text" }));
+    expect(asides()).toEqual([{ text: main, from: "board-version" }]);
+    await waitFor(() =>
+      expect(board.read(TARGET)?.text).toBe("A later addition."),
+    );
+    expect(box().value).toBe("A later addition.");
+  });
+});
+
+describe("a clash choice whose words cannot be set aside", () => {
+  for (const choice of ["Keep my text", "Use the other device's text"]) {
+    it(`${choice}: changes nothing, keeps the clash, and says why`, async () => {
+      const { board, d } = await changedElsewhere(
+        "start",
+        "The phone's version",
+        "The Mac's version",
+      );
+      // The refused save is answered before the clash shows; nothing else is on its way.
+      const saves = d.calls("hylla_draft_save").length;
+      const kept = everyBox();
+      refuse.aside = true;
+      fireEvent.click(screen.getByRole("button", { name: choice }));
+      await act(() => new Promise((r) => setTimeout(r, 800)));
+      expect(screen.getByTestId("draft-clash")).toBeTruthy();
+      expect(box().value).toBe("The Mac's version");
+      expect(board.read(TARGET)?.text).toBe("The phone's version");
+      expect(d.calls("hylla_draft_save")).toHaveLength(saves);
+      expect(everyBox()).toEqual(kept);
+      expect(toastError).toHaveBeenCalledWith(
+        "What you type here is not being kept",
+        expect.objectContaining({
+          description: expect.stringContaining("still opening"),
+        }),
+      );
+    });
+  }
+
+  it("Clear it here too: changes nothing, keeps the clash, and says why", async () => {
+    await removedElsewhere("Words sent on the phone");
+    const kept = everyBox();
+    refuse.aside = true;
+    fireEvent.click(screen.getByRole("button", { name: "Clear it here too" }));
+    expect(screen.getByTestId("draft-clash")).toBeTruthy();
+    expect(box().value).toBe("Words sent on the phone");
+    expect(everyBox()).toEqual(kept);
+    expect(toastError).toHaveBeenCalled();
+  });
+});

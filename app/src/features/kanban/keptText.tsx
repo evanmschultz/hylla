@@ -1,9 +1,20 @@
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { fieldDraftKey, readFieldDraftsUnder } from "@/lib/fieldDraft";
+import {
+  fieldDraftKey,
+  installedDeviceDrafts,
+  readFieldDraftsUnder,
+  warnNotKept,
+} from "@/lib/fieldDraft";
 import type { KanbanQuestion } from "@/lib/hylla";
+import {
+  type Aside,
+  type AsideFrom,
+  asidesOf,
+  discardAside,
+} from "@/lib/setAside";
 import { plainWords } from "@/modules/markdown/plainWords";
-import type { ReactElement } from "react";
+import { type ReactElement, useMemo, useSyncExternalStore } from "react";
 import { questionText } from "./board";
 import { CopyText } from "./CopyText";
 import type { DetailCard } from "./KanbanCardDetail";
@@ -40,6 +51,61 @@ interface KeptText {
   questionId: string;
   headline: string | null;
   text: string;
+  /** Throws this text away; absent for the list's own `onDiscard` to. */
+  discard?: () => void;
+}
+
+/** Where each set-aside text came from, said above it. */
+const ASIDE_FROM: Record<AsideFrom, string> = {
+  "board-version":
+    "The version that was saved on the board, set aside when you kept the text in the box.",
+  "box-text":
+    "The text that was in the box, set aside when you took the other version.",
+  "kept-before-typing":
+    "Text kept from before, set aside when you typed here while your drafts were still opening.",
+};
+
+function asideLine(from: string): string {
+  const known: readonly string[] = Object.keys(ASIDE_FROM);
+  return ASIDE_FROM[(known.includes(from) ? from : "box-text") as AsideFrom];
+}
+
+const NO_SUBSCRIPTION = () => () => {};
+
+/**
+ * Every text set aside from the card `cardId`'s boxes (`setAside.ts`), oldest
+ * first, kept up to date as one is set aside or discarded. Empty while the
+ * store cannot be read: nothing can be shown then.
+ */
+export function useAsidesOf(cardId: string | null): KeptText[] {
+  const drafts = installedDeviceDrafts();
+  const subscribe = useMemo(
+    () =>
+      drafts === null
+        ? NO_SUBSCRIPTION
+        : (onChange: () => void) => drafts.subscribeAll(onChange),
+    [drafts],
+  );
+  // A string, so an unchanged list is the same snapshot.
+  const listed = useSyncExternalStore(subscribe, () =>
+    cardId === null ? "[]" : JSON.stringify(asidesOf(drafts, cardId) ?? []),
+  );
+  return useMemo(
+    () =>
+      (JSON.parse(listed) as Aside[]).map((a) => ({
+        questionId: a.key,
+        headline: asideLine(a.from),
+        text: a.text,
+        discard: () => {
+          try {
+            discardAside(drafts, a.key);
+          } catch (e) {
+            warnNotKept(e);
+          }
+        },
+      })),
+    [drafts, listed],
+  );
 }
 
 /**
@@ -114,8 +180,8 @@ export function keptOutsideTheBox(
  * Kept text, each in a box that is read-only and never disabled, so it can
  * be selected and copied by hand where the clipboard refuses.
  *
- * @param onDiscard throws text away; without it the list only shows and
- *   copies
+ * @param onDiscard throws text away, where the text has no `discard` of its
+ *   own; without either the list only shows and copies it
  */
 export function KeptList({
   kept,
@@ -145,12 +211,16 @@ export function KeptList({
           />
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <CopyText text={k.text} />
-            {onDiscard !== undefined && (
+            {(k.discard !== undefined || onDiscard !== undefined) && (
               <Button
                 type="button"
                 variant="ghost"
                 size="touch"
-                onClick={() => onDiscard(k.questionId)}
+                onClick={() =>
+                  k.discard !== undefined
+                    ? k.discard()
+                    : onDiscard?.(k.questionId)
+                }
               >
                 Discard my text
               </Button>

@@ -9,13 +9,15 @@
  *
  * Each save names the version this device last read. A save another device
  * overtook is refused with that device's text: this device keeps its own and
- * shows both, and the person picks which stays. Neither is lost.
+ * shows both, and the person picks which stays. The other is set aside on
+ * this device (`setAside.ts`), so neither is lost.
  */
 
 import { onBoardRead } from "@/lib/boardReader";
 import {
   type FieldSet,
   fieldPaused,
+  installedDeviceDrafts,
   placeOf,
   readPart,
   useBoxChanges,
@@ -28,6 +30,7 @@ import type {
   KanbanDraft,
   LinkRequest,
 } from "@/lib/hylla";
+import { type AsideFrom, setAside } from "@/lib/setAside";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 /** How long typing rests before the board copy follows. */
@@ -866,8 +869,29 @@ export function useBoardDraft({
     };
   }, [targetKey, client, key, save]);
 
+  /**
+   * Sets aside, under the card, words a choice is about to drop. `false`
+   * when they cannot be kept: the choice is not made then, and that is said.
+   */
+  const putAside = useCallback((text: string, from: AsideFrom): boolean => {
+    const on = targetRef.current;
+    if (on === null) return true;
+    try {
+      setAside(installedDeviceDrafts(), on.card_id, text, from);
+      return true;
+    } catch (e) {
+      warnNotKept(e);
+      return false;
+    }
+  }, []);
+
   const keepMine = useCallback((): void => {
     const current = clash?.current ?? null;
+    // The board's other version is saved over: it stays on this device.
+    const theirs = current?.text ?? "";
+    if (theirs !== content.current.text && !putAside(theirs, "board-version")) {
+      return;
+    }
     const meta = readMeta(key);
     writeMeta(key, {
       base: current?.version ?? null,
@@ -879,12 +903,16 @@ export function useBoardDraft({
     // draft was sent or removed elsewhere.
     probe.current = true;
     void save();
-  }, [clash, key, save, showClash]);
+  }, [clash, key, putAside, save, showClash]);
 
   const takeTheirs = useCallback((): void => {
-    adopt(clash?.current ?? null);
+    const current = clash?.current ?? null;
+    // The box's words are replaced, or cleared: they stay on this device.
+    const mine = content.current.text;
+    if (mine !== (current?.text ?? "") && !putAside(mine, "box-text")) return;
+    adopt(current);
     showClash(null);
-  }, [clash, adopt, showClash]);
+  }, [clash, adopt, putAside, showClash]);
 
   const sent = useCallback(async (): Promise<void> => {
     stopTimer();

@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { sayPairingEndLeft } from "./pairingEndLeft";
-import { onPairingEnd } from "./remote/linkStatus";
 import {
   type BoxBody,
   DeviceDrafts,
@@ -10,6 +8,9 @@ import {
   pausedWhy,
   type RecoveryStore,
 } from "./deviceDrafts";
+import { sayPairingEndLeft } from "./pairingEndLeft";
+import { onPairingEnd } from "./remote/linkStatus";
+import { asideOwner, setAside } from "./setAside";
 
 /**
  * Text typed into a field is kept until it is sent or the user deletes it
@@ -496,10 +497,15 @@ export function useFieldDraft(
       // Still paused: the store shows nothing for the box yet, and what is
       // on screen is the only copy of the words, so it stays.
       if (installed === null || fieldPaused(key)) return;
-      // Open now: the typed words go into the store over what it held, and
-      // stay on screen.
+      // Open now: the typed words go into the store and stay on screen. What
+      // it held may be other words of the person's, so they are set aside
+      // first; when they cannot be, nothing is written over them.
       try {
-        if (readFieldDraft(key) !== typed) writeFieldDraft(key, typed);
+        const kept = readFieldDraft(key);
+        if (kept !== typed) {
+          setAside(installed, asideOwner(box), kept, "kept-before-typing");
+          writeFieldDraft(key, typed);
+        }
         unkept.current = null;
         warned.current = false;
       } catch (e) {

@@ -199,6 +199,7 @@ import {
   keptOn,
   keptOutsideTheBox,
   strandedOn,
+  useAsidesOf,
 } from "./keptText";
 import {
   type LinkedFileOpening,
@@ -4009,12 +4010,17 @@ export function KanbanCardDetail({
   // A discard changes only the device's store, which no render watches: the
   // questions whose text this reader threw away are held here to leave it out.
   const [discarded, setDiscarded] = useState<string[]>([]);
+  // Words set aside from this card's boxes, listed with the rest.
+  const asides = useAsidesOf(card?.id ?? null);
   const orphaned =
     card === null
       ? []
-      : keptOutsideTheBox(card, replyTo?.id ?? null).filter(
-          (k) => !discarded.includes(k.questionId),
-        );
+      : [
+          ...keptOutsideTheBox(card, replyTo?.id ?? null).filter(
+            (k) => !discarded.includes(k.questionId),
+          ),
+          ...asides,
+        ];
 
   // This reader's own archive or delete takes the card off the board too, a
   // moment before the panel closes on it; that is not someone else's doing.
@@ -5075,7 +5081,8 @@ export function KanbanCardDetail({
                   </Section>
                 )}
                 {/* No box shows this text: its question is gone, or closed with
-              other words while the box is on another. */}
+              other words while the box is on another, or a choice set it
+              aside. */}
                 {orphaned.length > 0 && (
                   <Section
                     key={`${card.id}\nkept`}
