@@ -20,17 +20,17 @@ use super::{
 use crate::board_channel::{ChannelEvent, Watcher};
 
 /// The name `channel(None)` speaks for.
-const ME: &str = "orchestrator";
-const OTHER: &str = "planner";
+pub(super) const ME: &str = "orchestrator";
+pub(super) const OTHER: &str = "planner";
 
 /// A real `work.db` of one format and a real `settings.db` beside it.
-struct Stores {
-    dir: tempfile::TempDir,
-    work: Arc<WorkGraph>,
-    settings: hylla_settings::SettingsDb,
+pub(super) struct Stores {
+    pub(super) dir: tempfile::TempDir,
+    pub(super) work: Arc<WorkGraph>,
+    pub(super) settings: hylla_settings::SettingsDb,
 }
 
-async fn stores(format: BoardFormat) -> Stores {
+pub(super) async fn stores(format: BoardFormat) -> Stores {
     let dir = tempfile::tempdir().expect("tempdir");
     prepare_board_file(&dir.path().join("work.db"), format).expect("board file");
     let work = super::work(&dir).await;
@@ -45,7 +45,7 @@ async fn stores(format: BoardFormat) -> Stores {
 
 impl Stores {
     /// A serve of [`ME`] on these stores.
-    fn serve(&self) -> Watcher {
+    pub(super) fn serve(&self) -> Watcher {
         Watcher::start(
             channel(None),
             Arc::clone(&self.work),
@@ -54,24 +54,27 @@ impl Stores {
     }
 }
 
-fn ids(events: &[ChannelEvent]) -> Vec<NodeId> {
+pub(super) fn ids(events: &[ChannelEvent]) -> Vec<NodeId> {
     events.iter().map(|event| event.item.clone()).collect()
 }
 
 /// What one poll handed over, what it cost the graph's own file reader, and
 /// the read it made: `None` when it stopped before reading.
-struct Polled {
-    events: Vec<ChannelEvent>,
+pub(super) struct Polled {
+    pub(super) events: Vec<ChannelEvent>,
     payload_rows: u64,
     steps: u64,
-    read: Option<CursorAdvance>,
+    pub(super) read: Option<CursorAdvance>,
+    /// The heads the poll scanned for what is due.
+    scans: usize,
 }
 
-async fn polled(watcher: &mut Watcher) -> Polled {
+pub(super) async fn polled(watcher: &mut Watcher) -> Polled {
     let work = Arc::clone(&watcher.work);
     let rows = work.reader_payload_row_count().expect("own file reader");
     let steps = work.reader_vm_step_count().expect("own file reader");
     let reads = watcher.read.advances.len();
+    let scans = watcher.read.scans;
     let events = watcher.poll().await.expect("poll");
     assert!(watcher.read.advances.len() <= reads + 1, "one read a poll");
     Polled {
@@ -79,14 +82,18 @@ async fn polled(watcher: &mut Watcher) -> Polled {
         payload_rows: work.reader_payload_row_count().expect("own file reader") - rows,
         steps: work.reader_vm_step_count().expect("own file reader") - steps,
         read: watcher.read.advances.get(reads).copied(),
+        scans: watcher.read.scans - scans,
     }
 }
 
-/// Holds `polled` to a poll that kept its head: no head read, nothing handed
-/// over, and no payload row but the `own` receipt rows the session wrote
-/// since the last read, which the change read maps to learn their stage.
-fn kept(polled: &Polled, step: &str, own: u64) {
+/// Holds `polled` to a poll that kept its head: no head read, no scan of the
+/// kept head, nothing handed over, and no payload row but the `own` receipt
+/// rows the session wrote since the last read, which the change read maps to
+/// learn their stage. A scan of a kept head maps no payload row, so only the
+/// scan count shows one.
+pub(super) fn kept(polled: &Polled, step: &str, own: u64) {
     assert_eq!(polled.read, Some(CursorAdvance::Skipped), "{step}");
+    assert_eq!(polled.scans, 0, "{step}: a kept head is scanned again");
     assert!(
         polled.payload_rows <= own,
         "{step}: {} payload rows read, {own} own receipts",
@@ -99,7 +106,7 @@ fn kept(polled: &Polled, step: &str, own: u64) {
     );
 }
 
-fn applied(read: Option<CursorAdvance>) -> bool {
+pub(super) fn applied(read: Option<CursorAdvance>) -> bool {
     matches!(read, Some(CursorAdvance::Applied { .. }))
 }
 

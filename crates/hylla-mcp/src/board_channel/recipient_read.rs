@@ -35,6 +35,10 @@ pub(super) struct RecipientRead {
     /// to the path it took.
     #[cfg(test)]
     pub(super) advances: Vec<CursorAdvance>,
+    /// How many read heads were scanned for what is due, so a test can tell
+    /// a poll that kept its head from one that scanned a head again.
+    #[cfg(test)]
+    pub(super) scans: usize,
 }
 
 impl RecipientRead {
@@ -44,6 +48,8 @@ impl RecipientRead {
             cursor: RecipientCursor::new(CHANGES_PER_POLL),
             #[cfg(test)]
             advances: Vec::new(),
+            #[cfg(test)]
+            scans: 0,
         }
     }
 
@@ -163,13 +169,16 @@ impl Watcher {
         #[cfg(test)]
         {
             self.stages_us[0] = head_us;
-            self.stages_us[1] = 0;
         }
         tracing::info!(?advance, head_us, "board recipient read");
         #[cfg(test)]
         let started = std::time::Instant::now();
         let (events, at, rows_read) = match head {
             Some(head) => {
+                #[cfg(test)]
+                {
+                    self.read.scans += 1;
+                }
                 let rows_read = head.rows_read();
                 let at = head.at();
                 let events = self.due(head, &names, &private, policy.as_ref()).await?;
@@ -187,7 +196,7 @@ impl Watcher {
         };
         #[cfg(test)]
         {
-            self.stages_us[2] = started.elapsed().as_micros();
+            self.stages_us[1] = started.elapsed().as_micros();
         }
         tracing::info!(
             recipient = self.channel.author.as_str(),

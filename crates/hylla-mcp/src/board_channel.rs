@@ -970,7 +970,7 @@ pub(crate) struct Watcher {
     /// What the session is owed, carried from one poll to the next.
     read: recipient_read::RecipientRead,
     #[cfg(test)]
-    stages_us: [u128; 3],
+    stages_us: [u128; 2],
     /// When this session last marked its name as still connected.
     marked: Option<tokio::time::Instant>,
     /// The person's columns as the session's tool list last named them;
@@ -1058,7 +1058,7 @@ impl Watcher {
             rows_read: 0,
             read: recipient_read::RecipientRead::new(),
             #[cfg(test)]
-            stages_us: [0; 3],
+            stages_us: [0; 2],
             marked: None,
             columns: None,
             columns_completed: None,
@@ -1366,6 +1366,7 @@ mod tests {
 
     use super::*;
 
+    mod cursor_faults;
     mod cursor_poll;
 
     mod question_words_measure {
@@ -1959,10 +1960,7 @@ mod tests {
             "large SQLite fixture bytes={bytes} first_poll={elapsed:?} payload_rows={rows} due={}",
             events.len()
         );
-        eprintln!(
-            "large SQLite projection_us={} hydration_us={} candidate_us={}",
-            watcher.stages_us[0], watcher.stages_us[1], watcher.stages_us[2]
-        );
+        eprintln!("large SQLite [head_us, scan_us]={:?}", watcher.stages_us);
         let target = work.node(&pending[0]).await.expect("pending control");
         let card_id = work
             .edges_from(&target.id)
@@ -5854,7 +5852,7 @@ mod tests {
                             boundaries.push((end, -1_i32));
                         }
                         samples.push(serde_json::json!({"operation_count": intervals.len(), "server_us": elapsed, "rows": watcher.rows_read(), "events": events,
-                            "copy_us": watcher.stages_us[0], "refresh_wall_us": watcher.stages_us[1], "candidate_scan_us": watcher.stages_us[2],
+                            "head_us": watcher.stages_us[0], "scan_us": watcher.stages_us[1],
                             "gate_ns": timing.0, "blocking_queue_ns": timing.1, "sql_operation_ns": timing.2}));
                         watchers.push(watcher);
                     }
