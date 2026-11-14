@@ -87,7 +87,6 @@ import {
 import { requestQuestion } from "@/lib/questionLink";
 import { linkRemoved, onLinkRemoved } from "@/lib/remote/linkStatus";
 import { useWorkingFolder } from "@/lib/workingFolder";
-import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { KEYBOARD_BAR } from "@/mobile/KeyboardKeysBar";
 import {
   linkedFile as fileLinkedAt,
@@ -142,6 +141,12 @@ import {
   LINK_NOTE,
   type Opening,
 } from "./Attachments";
+import {
+  decisionOn,
+  droppedUnderway,
+  linkAway,
+  noReply,
+} from "./answerFailure";
 import {
   cardAttachments,
   childCounts,
@@ -215,7 +220,13 @@ import {
   type LinkRowHost,
   useLinkStatus,
 } from "./LinkRow";
-import { BOARD_DOWN, FEED_DOWN, LoadError } from "./LoadError";
+import {
+  BOARD_DOWN,
+  FEED_DOWN,
+  LoadError,
+  THREAD_DOWN,
+  THREAD_OLD,
+} from "./LoadError";
 import {
   DesktopMarkupSheet,
   DesktopMarkupStatus,
@@ -843,51 +854,6 @@ type AnswerState =
       boardError?: string;
     }
   | { kind: "answered" };
-
-/** Gave up waiting, which says nothing about whether the answer landed. */
-function noReply(err: unknown): boolean {
-  return err instanceof HyllaClientError && err.timeoutMs !== undefined;
-}
-
-/**
- * The decision the card shows on settings request `questionId`, read now;
- * `null` when it shows none yet or the card cannot be read, which settles
- * nothing.
- */
-async function decisionOn(
-  client: HyllaClient,
-  cardId: string,
-  questionId: string,
-): Promise<{ answer: KanbanEntry; approved: boolean } | null> {
-  try {
-    const read = await client.kanbanCard(cardId);
-    const card = read.free_card ?? read.card;
-    const answer = card?.questions
-      .find((q) => q.id === questionId)
-      ?.answers.find((a) => a.settings_decision !== undefined);
-    if (answer?.settings_decision === undefined) return null;
-    return { answer, approved: answer.settings_decision.approved };
-  } catch (err) {
-    console.warn(
-      `board: the card could not be read to check the decision: ${err instanceof Error ? err.message : String(err)}`,
-    );
-    return null;
-  }
-}
-
-/** The link dropped with the answer already sent: it may have landed. */
-function droppedUnderway(err: unknown): boolean {
-  return (
-    err instanceof HyllaClientError &&
-    isLinkFailure(err.cause) &&
-    !neverSent(err.cause)
-  );
-}
-
-/** The phone's link was down, so the answer never left the phone. */
-function linkAway(err: unknown): boolean {
-  return err instanceof HyllaClientError && neverSent(err.cause);
-}
 
 /** How the pinned box is shown: its fold, and its way back to a comment. */
 interface DockShape {
@@ -1718,8 +1684,9 @@ function QuestionItem({
   linked: boolean;
   /**
    * The reply this reader sent from here, shown until a board read holds
-   * it. A card that left the board is not read again, and its question must
-   * not go on saying Open over a reply that was saved.
+   * it. A card that left the board is read again only when the board
+   * changes, and its question must not go on saying Open over a reply that
+   * was saved.
    */
   sent: SentReply | null;
   /** The pinned box is replying to it. */
@@ -3671,6 +3638,9 @@ export function KanbanCardDetail({
   boardError = null,
   loadFailed = null,
   feedFailed = null,
+  threadFailed = null,
+  onThreadRetry,
+  deleted = false,
   writesOff = null,
   focusQuestionId = null,
   columns = NO_COLUMNS,
@@ -3724,6 +3694,11 @@ export function KanbanCardDetail({
   boardError?: string | null;
   loadFailed?: string | null;
   feedFailed?: string | null;
+  /** Why the card's thread could not be read; null while it can. */
+  threadFailed?: string | null;
+  onThreadRetry?: () => void;
+  /** The card left the board, and its read found it deleted. */
+  deleted?: boolean;
   focusQuestionId?: string | null;
 }): ReactElement | null {
   // The pinned box's text box, whichever question or comment it is on.
@@ -4956,16 +4931,30 @@ export function KanbanCardDetail({
               title={FEED_DOWN}
               error={feedFailed}
             />
+            <LoadError
+              testId="kanban-card-thread-error"
+              title={card.thread_held === false ? THREAD_DOWN : THREAD_OLD}
+              error={threadFailed}
+              onRetry={onThreadRetry}
+            />
             {left && (
               // A notice, not an error: nothing here failed. An archived
               // card's questions still take an answer and a deleted card's
-              // do not, and the board tells the two apart for nobody, so
-              // both are said.
+              // do not. Only a read that finds no card says deleted; until
+              // then both are said.
               <Alert role="status" data-testid="kanban-card-gone">
                 <AlertTitle>This card is no longer on the board.</AlertTitle>
                 <AlertDescription>
-                  Someone archived or deleted it.
-                  {answerable && (
+                  {deleted
+                    ? "Someone deleted it."
+                    : "Someone archived or deleted it."}
+                  {answerable && deleted && (
+                    <>
+                      <br />
+                      It cannot save a reply. Your text stays here.
+                    </>
+                  )}
+                  {answerable && !deleted && (
                     <>
                       <br />
                       An archived card can still save a reply.
@@ -5032,13 +5021,18 @@ export function KanbanCardDetail({
                 This card's thread wasn't saved on this device.
               </p>
             ) : card.thread_held === false ? (
-              <p
-                role="status"
-                data-testid="kanban-thread-loading"
-                className="text-muted-foreground"
-              >
-                Loading this card's thread…
-              </p>
+              // A failed read says so above, and a deleted card has no thread
+              // to wait for: neither says Loading.
+              threadFailed === null &&
+              !deleted && (
+                <p
+                  role="status"
+                  data-testid="kanban-thread-loading"
+                  className="text-muted-foreground"
+                >
+                  Loading this card's thread…
+                </p>
+              )
             ) : (
               <>
                 {card.questions.length > 0 && (
