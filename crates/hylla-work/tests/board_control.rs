@@ -86,15 +86,47 @@ async fn card_by(s: &Stores, key: &str, column: &str, author: Author) -> WorkNod
         .expect("card")
 }
 
+/// The column's order from the whole graph, held equal to the order its full
+/// facts make and to the order its order read makes.
 async fn order_of(s: &Stores, column: &str) -> Vec<NodeId> {
-    Board::new(&s.work, &s.settings)
+    let whole = Board::new(&s.work, &s.settings)
         .order()
         .await
         .expect("order")
         .columns
         .get(column)
         .cloned()
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let at = s.work.high_water().await.expect("pin");
+    let columns = [column.to_owned()];
+    let rows = s
+        .work
+        .column_orders_head_at(&columns, at)
+        .await
+        .expect("order rows");
+    let facts = s
+        .work
+        .card_facts_in_columns_at(&columns, at)
+        .await
+        .expect("facts read");
+    let orders = s
+        .work
+        .card_orders_in_columns_at(&columns, at)
+        .await
+        .expect("order read");
+    for (read, order) in [
+        ("facts", rows.board_order_from_facts(&facts)),
+        ("order", rows.board_order_from_orders(&orders)),
+    ] {
+        let order = order
+            .expect("order")
+            .columns
+            .get(column)
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(order, whole, "{column}: the {read} read's order");
+    }
+    whole
 }
 
 /// Every board-change line on `card`, oldest first.
@@ -206,6 +238,90 @@ async fn entry(s: &Stores, key: &str, kind: WorkNodeKind, edge: WorkEdgeKind, on
         )
         .await
         .expect("entry");
+}
+
+/// The order around a page's cards, which reads only what order needs of the rest
+/// of their columns, is the whole graph's: with a pinned card, an archived one, a
+/// card placed and then active, a question answered after the place, a column with
+/// an order row and one with none.
+#[tokio::test]
+async fn the_order_around_a_page_is_the_whole_graphs_order() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let a = card(&s, "a", "backlog").await;
+    let b = card(&s, "b", "backlog").await;
+    let c = card(&s, "c", "backlog").await;
+    let d = card(&s, "d", "backlog").await;
+    let e = card(&s, "e", "backlog").await;
+    let r = card(&s, "r", "ready").await;
+    let q = card(&s, "q", "ready").await;
+    board
+        .place(&now(&s, &a).await, &developer(), "backlog", Some(4))
+        .await
+        .expect("drag a to the bottom");
+    board
+        .pin(&now(&s, &c).await, &developer(), true)
+        .await
+        .expect("pin c");
+    board
+        .archive(&now(&s, &d).await, &developer(), true)
+        .await
+        .expect("archive d");
+    let question = s.work.id_for(WorkNodeKind::Question, "on-b").expect("id");
+    entry(&s, "on-b", WorkNodeKind::Question, WorkEdgeKind::On, &b.id).await;
+    entry(&s, "on-a", WorkNodeKind::Comment, WorkEdgeKind::On, &a.id).await;
+    board
+        .place(&now(&s, &b).await, &developer(), "backlog", Some(3))
+        .await
+        .expect("drag b down again");
+    entry(
+        &s,
+        "late",
+        WorkNodeKind::Answer,
+        WorkEdgeKind::Answers,
+        &question,
+    )
+    .await;
+    entry(&s, "on-r", WorkNodeKind::Comment, WorkEdgeKind::On, &r.id).await;
+
+    let backlog = order_of(&s, "backlog").await;
+    assert_eq!(
+        backlog.len(),
+        4,
+        "the archived card has no place: {backlog:?}"
+    );
+    assert_eq!(
+        backlog[..2],
+        [c.id.clone(), b.id.clone()],
+        "the pin, then the card answered after its place"
+    );
+    assert_eq!(order_of(&s, "ready").await, [r.id.clone(), q.id.clone()]);
+    let whole = Board::new(&s.work, &s.settings)
+        .order()
+        .await
+        .expect("whole order");
+    let at = s.work.high_water().await.expect("pin");
+    let page = s
+        .work
+        .card_facts_of_at(&[e.id.clone(), q.id.clone()], at)
+        .await
+        .expect("the page's cards");
+    let around = s
+        .work
+        .board_order_around_at(
+            &page,
+            &hylla_work::settings_request::DecisionsAhead::default(),
+            at,
+        )
+        .await
+        .expect("the order around the page");
+    for column in ["backlog", "ready"] {
+        assert_eq!(
+            around.columns.get(column),
+            whole.columns.get(column),
+            "{column}"
+        );
+    }
 }
 
 /// The board follows activity (DL-616 item 1, DL-619 items 2-3): a card the

@@ -815,13 +815,33 @@ impl DecisionsAhead {
         facts: &[hylla_storage::WorkCardFacts],
         order: &mut BoardOrder,
     ) -> Result<(), WorkError> {
-        let by_id: BTreeMap<_, _> = facts.iter().map(|fact| (&fact.id, fact)).collect();
+        let entries: BTreeMap<_, _> = facts
+            .iter()
+            .map(|fact| (&fact.id, crate::head::OrderEntry::from(fact)))
+            .collect();
+        self.reorder_from_entries(&entries, order)
+    }
+
+    /// Applies decision moves using what order reads of each card at the order's
+    /// pin, from full facts or from a column's order read alike.
+    ///
+    /// # Errors
+    /// A card named by the order or a decision has no entry.
+    pub(crate) fn reorder_from_entries(
+        &self,
+        entries: &BTreeMap<&NodeId, crate::head::OrderEntry<'_>>,
+        order: &mut BoardOrder,
+    ) -> Result<(), WorkError> {
         self.reorder_with(order, |id| {
-            let fact = by_id.get(id).ok_or_else(|| WorkError::Corrupt {
+            let entry = entries.get(id).ok_or_else(|| WorkError::Corrupt {
                 id: id.clone(),
                 reason: "ordered card has no compact fact row".into(),
             })?;
-            Ok((fact.column.clone(), fact.archived, fact.pinned))
+            Ok((
+                entry.column.map(str::to_owned),
+                entry.archived_since.is_some(),
+                entry.pinned,
+            ))
         })
     }
 

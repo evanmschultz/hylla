@@ -2113,6 +2113,17 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    async fn work_card_orders_in(
+        &self,
+        scope: &Scope,
+        columns: &[String],
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardOrder>, StorageError> {
+        SqliteStorage::work_card_orders_in(self, scope, columns, at)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn work_card_places(
         &self,
         scope: &Scope,
