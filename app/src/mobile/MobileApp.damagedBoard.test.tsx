@@ -20,6 +20,9 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import offline from "../../../mobile/src-tauri/defaults/phone-offline.json";
+// Transforms the graph each spec re-imports while collecting, where no test
+// timeout runs; cold, it costs seconds under load inside the first spec.
+import "./MobileApp";
 import { mockPhoneShell, PHONE_STORE } from "./phoneShell.test-support";
 
 const PINNED = { host: "192.168.1.20:4953", fingerprint: "ab12-cd34-ef56" };
@@ -93,9 +96,28 @@ async function forgetDamagedLink(): Promise<void> {
   await screen.findByLabelText(/pairing link/i);
 }
 
+/**
+ * Waits for the whole sign-out: the kept names go after the board's notice is
+ * said, so a notice that does not show by then never shows.
+ */
+async function signedOut(files: Files): Promise<void> {
+  await waitFor(() =>
+    expect(files[PHONE_STORE]?.computer_names).toBeUndefined(),
+  );
+}
+
+const MAY_STAY_EARLIER =
+  "It may stay on this device. Hylla cannot tell whether an earlier version saved a board here.";
+
+/** A board an earlier build saved: the phone's list does not name it. */
+const EARLIER_BOARD = { "board.with_adds": { copy: copyAt(1), savedAt: "x" } };
+
 describe("the saved board at the forget of a damaged pairing", () => {
   it("is deleted, though the pairing no longer names the computer", async () => {
-    const files: Files = { [PHONE_STORE]: { ...offline } };
+    // A name kept for another computer, gone only once the sign-out is done.
+    const files: Files = {
+      [PHONE_STORE]: { ...offline, computer_names: { elsewhere: "Old Mac" } },
+    };
     const link = damaged();
     mockPhone(files, link);
     const MobileApp = await launchWithSavedBoard();
@@ -103,21 +125,22 @@ describe("the saved board at the forget of a damaged pairing", () => {
 
     render(<MobileApp />);
     await forgetDamagedLink();
+    await signedOut(files);
 
-    await waitFor(() => expect(files[BOARD_FILE]).toEqual({}));
     expect([
+      files[BOARD_FILE],
       screen.queryByTestId("left-board"),
       files[PHONE_STORE]?.saved_boards,
-    ]).toEqual([null, undefined]);
+    ]).toEqual([{}, null, []]);
   });
 
-  it("is deleted when saved before the phone listed saved boards, found by the computer's kept name", async () => {
+  it("is deleted when saved before the phone listed saved boards, found by the computer's kept name, and says another may stay", async () => {
     const files: Files = {
       [PHONE_STORE]: {
         ...offline,
         computer_names: { [PINNED.fingerprint]: "Studio Mac" },
       },
-      [BOARD_FILE]: { "board.with_adds": { copy: copyAt(1), savedAt: "x" } },
+      [BOARD_FILE]: EARLIER_BOARD,
     };
     const link = damaged();
     mockPhone(files, link);
@@ -127,8 +150,52 @@ describe("the saved board at the forget of a damaged pairing", () => {
     render(<MobileApp />);
     await forgetDamagedLink();
 
-    await waitFor(() => expect(files[BOARD_FILE]).toEqual({}));
-    expect(screen.queryByTestId("left-board")).toBeNull();
+    const notice = await screen.findByTestId("left-board");
+    expect([files[BOARD_FILE], notice.textContent]).toEqual([
+      {},
+      expect.stringContaining(MAY_STAY_EARLIER),
+    ]);
+  });
+
+  it("says it may stay when an earlier version may have saved it and no name finds it", async () => {
+    const files: Files = {
+      [PHONE_STORE]: { ...offline },
+      [BOARD_FILE]: EARLIER_BOARD,
+    };
+    const link = damaged();
+    mockPhone(files, link);
+    vi.resetModules();
+    const { MobileApp } = await import("./MobileApp");
+
+    render(<MobileApp />);
+    await forgetDamagedLink();
+
+    const notice = await screen.findByTestId("left-board");
+    expect(notice.textContent).toContain(MAY_STAY_EARLIER);
+  });
+
+  it("says nothing stays when the phone lists its saved boards and the kept name finds the board", async () => {
+    const files: Files = {
+      [PHONE_STORE]: {
+        ...offline,
+        saved_boards: [],
+        computer_names: { [PINNED.fingerprint]: "Studio Mac" },
+      },
+      [BOARD_FILE]: EARLIER_BOARD,
+    };
+    const link = damaged();
+    mockPhone(files, link);
+    vi.resetModules();
+    const { MobileApp } = await import("./MobileApp");
+
+    render(<MobileApp />);
+    await forgetDamagedLink();
+    await signedOut(files);
+
+    expect([files[BOARD_FILE], screen.queryByTestId("left-board")]).toEqual([
+      {},
+      null,
+    ]);
   });
 
   it("says on the screen that the saved board stays when its delete fails", async () => {
@@ -167,9 +234,10 @@ describe("the saved board at the forget of a damaged pairing", () => {
     await forgetDamagedLink();
 
     const notice = await screen.findByTestId("left-board");
-    expect(notice.textContent).toMatch(
-      /It may stay on this device\. Hylla could not read which computers it saved boards for/,
+    expect(notice.textContent).toContain(
+      "It may stay on this device. Hylla could not read which computers it saved boards for: its list of saved boards is damaged",
     );
+    expect(notice.textContent).not.toContain("not a list");
   });
 });
 
@@ -193,11 +261,16 @@ describe("the saved board at Forget computer, with the computer known", () => {
     );
     await screen.findByLabelText(/pairing link/i);
 
-    await waitFor(() => expect(files[BOARD_FILE]).toEqual({}));
+    await waitFor(() =>
+      expect([files[BOARD_FILE], files[PHONE_STORE]?.saved_boards]).toEqual([
+        {},
+        [],
+      ]),
+    );
     expect([
       listed,
       files[PHONE_STORE]?.saved_boards,
       screen.queryByTestId("left-board"),
-    ]).toEqual([[PINNED.fingerprint], undefined, null]);
+    ]).toEqual([[PINNED.fingerprint], [], null]);
   });
 });

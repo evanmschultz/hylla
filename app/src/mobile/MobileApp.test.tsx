@@ -186,6 +186,18 @@ function stored(calls: Call[], disk: Record<string, unknown>): string {
   return JSON.stringify([writes, disk]);
 }
 
+/**
+ * The phone's store apart from its list of saved boards, which the board's
+ * store writes as it opens: the board cache's own specs prove that list.
+ */
+function apartFromSavedBoards(
+  disk: Record<string, unknown>,
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(disk).filter(([k]) => k !== "saved_boards"),
+  );
+}
+
 /** The web view's storage, every key of it readable by a scan. */
 class SeenStorage implements Storage {
   readonly #items = new Map<string, string>();
@@ -921,7 +933,9 @@ describe("mobile entry", () => {
     await launch(true);
     await screen.findByRole("button", { name: /^pair again$/i });
     await waitFor(() =>
-      expect(disk).toEqual({ "link.removed_by": PINNED.fingerprint }),
+      expect(apartFromSavedBoards(disk)).toEqual({
+        "link.removed_by": PINNED.fingerprint,
+      }),
     );
 
     await launch(false);
@@ -938,7 +952,7 @@ describe("mobile entry", () => {
     await pairWith(LINK);
     await confirmForget();
     await screen.findByText(/connecting to the computer/i);
-    const afterPair = structuredClone(disk);
+    const afterPair = apartFromSavedBoards(structuredClone(disk));
 
     await launch(false);
     await screen.findByText(/connecting to the computer/i);
@@ -1184,7 +1198,11 @@ describe("mobile entry", () => {
     await pairWith(LINK);
     await screen.findByText(/connecting to the computer/i);
 
-    expect({ atOnce, relaunched, afterPair: disk }).toEqual({
+    expect({
+      atOnce,
+      relaunched,
+      afterPair: apartFromSavedBoards(disk),
+    }).toEqual({
       atOnce: {
         line: true,
         filesLeft: true,

@@ -176,7 +176,7 @@ describe("a pairing's end leaves no board of it on the phone", () => {
     ]).toEqual([
       [DESKTOP.fingerprint],
       [KEY_SAVED_BOARDS, "board.with_adds"],
-      undefined,
+      [],
       {},
     ]);
   });
@@ -202,6 +202,86 @@ describe("a pairing's end leaves no board of it on the phone", () => {
       phoneBoardCopyStore(DESKTOP)?.save(copyAt(1), "2026-11-13T00:00:00.000Z"),
     ).rejects.toThrow("the disk is locked");
     expect(files[boardCacheFile(DESKTOP)]).toBeUndefined();
+  });
+
+  it("a list that could not be saved is saved by the next save, before its copy", async () => {
+    const files: Record<string, Record<string, unknown>> = {
+      [PHONE_STORE]: { ...offline },
+    };
+    // The phone store is the one the list is set in; only its first save fails.
+    let phoneRid: unknown;
+    let failed = false;
+    let listedAtCopy: unknown = "no copy write";
+    const calls = mockPhoneShell({
+      files,
+      answer: (cmd, args) => {
+        const a = args as { rid?: unknown; key?: unknown };
+        if (cmd === "plugin:store|set" && a.key === KEY_SAVED_BOARDS) {
+          phoneRid = a.rid;
+        }
+        if (cmd === "plugin:store|save" && a.rid === phoneRid && !failed) {
+          failed = true;
+          throw new Error("the disk is full");
+        }
+        if (isCopyWrite(cmd, args)) {
+          listedAtCopy = structuredClone(
+            files[PHONE_STORE]?.[KEY_SAVED_BOARDS],
+          );
+        }
+        return undefined;
+      },
+    });
+    const store = phoneBoardCopyStore(DESKTOP);
+
+    await expect(
+      store?.save(copyAt(1), "2026-11-13T00:00:00.000Z"),
+    ).rejects.toThrow("the disk is full");
+    expect(files[boardCacheFile(DESKTOP)]).toBeUndefined();
+    const retryFrom = calls.length;
+    await store?.save(copyAt(2), "2026-11-13T00:00:01.000Z");
+
+    const retry = calls.slice(retryFrom);
+    const phoneSave = retry.findIndex(
+      (c) =>
+        c.cmd === "plugin:store|save" &&
+        (c.args as { rid?: unknown }).rid === phoneRid,
+    );
+    const copySet = retry.findIndex((c) => isCopyWrite(c.cmd, c.args));
+    expect([
+      listedAtCopy,
+      phoneSave >= 0 && phoneSave < copySet,
+      files[PHONE_STORE]?.[KEY_SAVED_BOARDS],
+      (
+        files[boardCacheFile(DESKTOP)]?.["board.with_adds"] as {
+          copy?: unknown;
+        }
+      )?.copy,
+    ]).toEqual([[DESKTOP.fingerprint], true, [DESKTOP.fingerprint], copyAt(2)]);
+
+    await signOut();
+  });
+
+  it("a damaged list is written anew for the paired computer, so its board is still kept", async () => {
+    const files: Record<string, Record<string, unknown>> = {
+      [PHONE_STORE]: { ...offline, [KEY_SAVED_BOARDS]: "not a list" },
+    };
+    mockPhoneShell({ files });
+
+    await phoneBoardCopyStore(DESKTOP)?.save(
+      copyAt(1),
+      "2026-11-13T00:00:00.000Z",
+    );
+
+    expect([
+      files[PHONE_STORE]?.[KEY_SAVED_BOARDS],
+      (
+        files[boardCacheFile(DESKTOP)]?.["board.with_adds"] as {
+          copy?: unknown;
+        }
+      )?.copy,
+    ]).toEqual([[DESKTOP.fingerprint], copyAt(1)]);
+
+    await signOut();
   });
 
   it("a new pairing with the same computer opens its file afresh and keeps its board as on a first start", async () => {

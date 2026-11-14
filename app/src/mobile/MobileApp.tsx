@@ -19,12 +19,8 @@ import { useApplyFonts } from "@/modules/settings/useApplyFonts";
 import { getName } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import * as React from "react";
-import { forgetEverySavedBoard, phoneBoardCopyStore } from "./boardCache";
-import {
-  forgetKeptComputerName,
-  keptComputerFingerprints,
-  loadKeptComputerName,
-} from "./computerName";
+import { forgetBoards, phoneBoardCopyStore } from "./boardCache";
+import { forgetKeptComputerName, loadKeptComputerName } from "./computerName";
 import { RPC_PATH } from "./desktopLink";
 import { ForgetComputerAsk } from "./ForgetComputerAsk";
 import { LockScreen, PrivacyCover } from "./LockScreen";
@@ -354,27 +350,6 @@ async function dropPairing(desktop: Paired | null): Promise<void> {
   keepBoardOf(null);
   sayPairingEndLeft("board", await forgetBoards(desktop));
   sayPairingEndLeft("files", await forgetComputerFiles());
-}
-
-/**
- * Deletes every saved board this device can name. A damaged pairing does not name
- * its computer, so the boards are found by the device's list of them and by
- * the kept computer names, read here before `forgetComputerFiles` deletes
- * those names.
- *
- * @returns what stays, and why, or `null` when every saved board went
- */
-async function forgetBoards(desktop: Paired | null): Promise<string | null> {
-  const named = desktop === null ? [] : [desktop.fingerprint];
-  let unread: string | null = null;
-  try {
-    named.push(...(await keptComputerFingerprints()));
-  } catch (e) {
-    // The list of saved boards names any board this build saved; a name
-    // matters only for an older one, and only with no computer to go by.
-    if (desktop === null) unread = message(e);
-  }
-  return forgetEverySavedBoard(named, unread);
 }
 
 /**

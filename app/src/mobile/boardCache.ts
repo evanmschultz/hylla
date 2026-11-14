@@ -12,6 +12,7 @@ import type { BoardCopyStore } from "@/lib/boardReader";
 import type { BoardCopy } from "@/lib/boardSync";
 import { onPairingEnd } from "@/lib/remote/linkStatus";
 import { LazyStore } from "@tauri-apps/plugin-store";
+import { keptComputerFingerprints } from "./computerName";
 import { phoneStore } from "./phoneStore";
 
 export const KEY_BOARD_LIST = "offline.board_list";
@@ -86,8 +87,10 @@ export function readOfflineDecl(get: (key: string) => unknown): OfflineDecl {
 /**
  * The fingerprints of the computers a saved board file may exist for, kept in
  * the phone's own settings. A damaged pairing no longer names its computer,
- * so a sign-out finds the file by this list. Named before the file is first
- * written, and let go only after it is emptied.
+ * so a sign-out finds the file by this list. Named on disk before the file is
+ * first written, and let go only after it is emptied. The key itself says
+ * this build lists every board it saves: it stays when the list is empty, and
+ * a phone without it may hold a board an earlier build saved unlisted.
  */
 export const KEY_SAVED_BOARDS = "saved_boards";
 
@@ -100,34 +103,54 @@ function inListTurn<T>(change: (s: LazyStore) => Promise<T>): Promise<T> {
   return next;
 }
 
-async function readSavedList(s: LazyStore): Promise<string[]> {
+/**
+ * Whether the list in the store's memory may differ from its file: a change
+ * was set and its save has not succeeded since. autoSave is off, so a retry
+ * must save again even when memory already holds the entry.
+ */
+let listUnsaved = false;
+
+/** The list, or `null` when this phone has never listed a saved board. */
+async function readSavedList(s: LazyStore): Promise<string[] | null> {
   const kept = await s.get<unknown>(KEY_SAVED_BOARDS);
-  if (kept === undefined || kept === null) return [];
+  if (kept === undefined || kept === null) return null;
   if (!Array.isArray(kept) || !kept.every((f) => typeof f === "string")) {
-    throw new Error(
-      `${KEY_SAVED_BOARDS} is ${JSON.stringify(kept)}; it must be a list of fingerprints`,
+    console.error(
+      `hylla: ${KEY_SAVED_BOARDS} is ${JSON.stringify(kept)}; it must be a list of fingerprints`,
     );
+    throw new Error("its list of saved boards is damaged");
   }
   return kept;
 }
 
+async function saveList(s: LazyStore, list: string[]): Promise<void> {
+  listUnsaved = true;
+  await s.set(KEY_SAVED_BOARDS, list);
+  await s.save();
+  listUnsaved = false;
+}
+
 function listSaved(fingerprint: string): Promise<void> {
   return inListTurn(async (s) => {
-    const list = await readSavedList(s);
-    if (list.includes(fingerprint)) return;
-    await s.set(KEY_SAVED_BOARDS, [...list, fingerprint]);
-    await s.save();
+    // A damaged list is written anew, or this phone could keep no board
+    // again. What it named is not known; a file left by it was said to stay
+    // at the sign-out that could not delete it.
+    const list = (await readSavedList(s).catch(() => null)) ?? [];
+    const listed = list.includes(fingerprint);
+    if (listed && !listUnsaved) return;
+    await saveList(s, listed ? list : [...list, fingerprint]);
   });
 }
 
 function unlistSaved(fingerprint: string): Promise<void> {
   return inListTurn(async (s) => {
     const list = await readSavedList(s);
-    if (!list.includes(fingerprint)) return;
-    const rest = list.filter((f) => f !== fingerprint);
-    if (rest.length === 0) await s.delete(KEY_SAVED_BOARDS);
-    else await s.set(KEY_SAVED_BOARDS, rest);
-    await s.save();
+    if (list === null) return;
+    if (!list.includes(fingerprint) && !listUnsaved) return;
+    await saveList(
+      s,
+      list.filter((f) => f !== fingerprint),
+    );
   });
 }
 
@@ -244,6 +267,9 @@ export function phoneBoardCopyStore(
   return {
     async load() {
       if (ended()) return null;
+      // Listed before anything else, even when the board is declared off: an
+      // earlier build may have saved a copy here, and its delete may fail.
+      await listSaved(desktop.fingerprint);
       if (!(await keepsBoardList())) {
         // Declared off: what an earlier declaration kept goes too.
         await forgetSavedBoard(desktop);
@@ -266,6 +292,8 @@ export function phoneBoardCopyStore(
     },
     async save(copy, savedAt) {
       if (ended()) return;
+      // Listed before anything else, as in `load`.
+      await listSaved(desktop.fingerprint);
       if (!(await keepsBoardList())) {
         await forgetSavedBoard(desktop);
         return;
@@ -273,9 +301,10 @@ export function phoneBoardCopyStore(
       await inTurn(desktop, async () => {
         // Checked again in turn: the pairing may have ended while it waited.
         if (ended()) return;
-        // Listed first: a file the list does not name could outlive a
-        // sign-out that cannot name its computer. A list that cannot be
-        // written keeps no copy, and the save fails with why.
+        // Listed again in turn, as a forget queued first lets the entry go:
+        // a file the list does not name could outlive a sign-out that cannot
+        // name its computer. A list that cannot be saved keeps no copy, and
+        // the save fails with why.
         await listSaved(desktop.fingerprint);
         if (ended()) return;
         const s = cacheStore(desktop);
@@ -325,22 +354,53 @@ export async function forgetSavedBoard(desktop: BoardDesktop): Promise<void> {
 }
 
 /**
+ * Deletes every saved board this phone can name, at a pairing's end. A
+ * damaged pairing (`desktop` null) does not name its computer, so the boards
+ * are found by the list of saved boards and by the kept computer names, read
+ * here before the sign-out deletes those names.
+ *
+ * @returns what stays, and why, or `null` when every saved board went
+ */
+export async function forgetBoards(
+  desktop: BoardDesktop | null,
+): Promise<string | null> {
+  const named = desktop === null ? [] : [desktop.fingerprint];
+  let unread: string | null = null;
+  try {
+    named.push(...(await keptComputerFingerprints()));
+  } catch (e) {
+    // The list of saved boards names any board this build saved; a name
+    // matters only for an older one, and only with no computer to go by.
+    if (desktop === null) unread = why(e);
+  }
+  return forgetEverySavedBoard(named, unread, desktop === null);
+}
+
+/**
  * Deletes every saved board this phone may hold, at a pairing's end: each
  * computer in `named`, and each the list of saved boards names. `unread` says
  * why a source of names could not be read, so a board may stay unnamed.
+ * `unnamed` says no computer was named by the pairing: then a phone that has
+ * never listed its boards may hold one an earlier build saved, which no name
+ * here finds for certain.
  *
  * @returns what stays, and why, or `null` when every saved board went
  */
 export async function forgetEverySavedBoard(
   named: readonly string[],
   unread: string | null,
+  unnamed = false,
 ): Promise<string | null> {
-  const notRead = unread === null ? [] : [unread];
+  const mayStay: string[] = [];
+  if (unread !== null) mayStay.push(unread);
   let listed: string[] = [];
+  let earlier = false;
   try {
-    listed = await inListTurn(readSavedList);
+    const list = await inListTurn(readSavedList);
+    listed = list ?? [];
+    earlier = unnamed && list === null;
   } catch (e) {
-    notRead.push(why(e));
+    mayStay.push(why(e));
   }
   const files = new Map<string, BoardDesktop>();
   for (const fingerprint of [...named, ...listed]) {
@@ -361,11 +421,20 @@ export async function forgetEverySavedBoard(
   if (stays.length > 0) {
     said.push(`It stays on this device. ${stays.join(" ")}`);
   }
-  if (notRead.length > 0) {
-    console.error("hylla: a saved board may stay:", notRead);
-    said.push(
-      `It may stay on this device. Hylla could not read which computers it saved boards for: ${notRead.join(" ")}`,
+  const reasons: string[] = [];
+  if (earlier) {
+    reasons.push(
+      "Hylla cannot tell whether an earlier version saved a board here.",
     );
+  }
+  if (mayStay.length > 0) {
+    reasons.push(
+      `Hylla could not read which computers it saved boards for: ${mayStay.join(" ")}`,
+    );
+  }
+  if (reasons.length > 0) {
+    console.error("hylla: a saved board may stay:", reasons);
+    said.push(`It may stay on this device. ${reasons.join(" ")}`);
   }
   return said.length === 0 ? null : said.join(" ");
 }
