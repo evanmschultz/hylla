@@ -130,6 +130,7 @@ async fn board_change_lines_leave_every_thread_read_and_its_counts() {
         .run_card_get(CardGetParams {
             card_id: KEY.into(),
             include_threads: Some(false),
+            ..Default::default()
         })
         .await
         .expect("the card without its thread");
@@ -221,6 +222,7 @@ async fn an_edits_line_leaves_every_thread_read_and_its_counts() {
         .run_card_get(CardGetParams {
             card_id: KEY.into(),
             include_threads: Some(false),
+            ..Default::default()
         })
         .await
         .expect("the card without its thread");
