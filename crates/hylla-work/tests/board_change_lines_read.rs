@@ -17,7 +17,7 @@ use hylla_storage_sqlite::{SqliteStorage, StoreRole, WriteContention};
 use hylla_test_support::board_format::BoardFormat;
 use hylla_work::{WorkGraph, WorkNodeKind, WorkNodeVersion};
 
-const CARDS: usize = 150;
+const CARDS: usize = 260;
 
 /// A second handle on the board's file, after its full schema step, as the
 /// board graph holds its own.
