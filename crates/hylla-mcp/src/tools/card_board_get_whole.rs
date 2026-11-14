@@ -23,7 +23,7 @@ impl HyllaServer {
             .await
             .map_err(work_err)?;
         let ahead = self.decisions_ahead(TOOL, work, &head).await?;
-        let order = Places::asked(params.include_position)
+        let placed = Places::asked(params.include_position)
             .whole(&head, &created, &ahead)
             .map_err(work_err)?;
         // The person's own columns are not an agent's to see: their cards are
@@ -65,6 +65,11 @@ impl HyllaServer {
             }
         }
         filtered.archived = Some(archived);
+        // Only the shown cards' own columns' saved orders are read, so a bad order row of
+        // another column fails nothing here.
+        let placed = placed
+            .with_saved(&head, &own_columns(shown.iter().map(|(_, card)| card)))
+            .map_err(work_err)?;
         let names = self.names_for_links(TOOL).await?;
         // The cap applies to what passed the filters, so a card left out never
         // spends it.
@@ -95,13 +100,14 @@ impl HyllaServer {
                     reason: "card at HEAD has no first version".to_owned(),
                 })
             })?;
-            let position = place_of(order.as_ref(), card.column.as_deref(), &card.id);
+            let first = first.window.version_start;
+            let place = placed.of_card(&head, &card, first).map_err(work_err)?;
             let mut view = card_view(
                 &head,
                 &key,
                 &card.id,
-                first.window.version_start,
-                position,
+                first,
+                place,
                 CardViewOptions {
                     names: names.as_ref(),
                     sight: &sight,
@@ -112,7 +118,7 @@ impl HyllaServer {
             .map_err(work_err)?;
             // A decision ahead of the card's row changed what it reads, though
             // its seq has not moved yet.
-            let decided = lay_decisions(&mut view, &card.id, &ahead, order.as_ref());
+            let decided = lay_decisions(&mut view, &card.id, &ahead, &placed);
             if params
                 .changed_since
                 .is_some_and(|since| view.updated_seq <= since)

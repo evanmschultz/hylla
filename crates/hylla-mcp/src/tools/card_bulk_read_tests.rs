@@ -194,25 +194,8 @@ impl Rig {
 
     /// Writes a new version of a stored row holding `content`.
     async fn rewrite(&self, id: &str, content: &str) {
-        use hylla_model::{ArtifactRef, ChangeSet, Scope, SnapshotWindow};
-        let storage = Arc::clone(&self.faulty.inner);
-        let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
         let id = super::super::search::parse_node_id(id.to_owned());
-        let mut row = storage.get_node(&scope, &id).await.expect("row");
-        row.core.content = Some(content.into());
-        let mark = storage.high_water(&scope).await.expect("mark");
-        row.version = SnapshotWindow::open(
-            Snapshot::committed(mark.value() / Snapshot::SCALE + 1).expect("next"),
-        );
-        storage
-            .apply(ChangeSet {
-                scope,
-                nodes: vec![row],
-                edges: vec![],
-                evict_file_paths: vec![],
-            })
-            .await
-            .expect("corrupt row");
+        super::saved_order_tests::rewrite_rows(&self.faulty.inner, &[(id, Some(content))]).await;
     }
 
     /// A serve pinned to one card, over the same store.
@@ -927,53 +910,7 @@ impl Rig {
 
     /// As [`Self::decided_ahead`]: the request's question id, then that answer id.
     async fn decided_question(&self, key: &str) -> (String, String) {
-        let settings = self.settings();
-        let copy = settings.scratch_copy().await.expect("copy");
-        copy.db()
-            .setting_set("probe.on", &serde_json::json!(true))
-            .await
-            .expect("write the copy");
-        let changes = copy.changes().await.expect("compare");
-        let mut limits = Cascade::new();
-        limits.push(Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).expect("definition"));
-        let limits = WorkLimits::resolve(&limits).expect("limits");
-        let work = self.work();
-        let card = work.id_for(WorkNodeKind::Card, key).expect("id");
-        let question = work
-            .ask_settings(
-                &card,
-                NewQuestion {
-                    key: format!("ask-{key}"),
-                    author: Author::new(ORCH).expect("author"),
-                    title: "Approve a settings change?".into(),
-                    body: "One setting.".into(),
-                    refs: Vec::new(),
-                    to: Vec::new(),
-                    terminal: None,
-                },
-                hylla_work::AskedChange {
-                    reason: None,
-                    calls: Vec::new(),
-                    changes: changes.clone(),
-                },
-                &limits,
-            )
-            .await
-            .expect("ask");
-        settings
-            .settings_request_decide(
-                question.id.as_str(),
-                hylla_settings::SettingsDecision::Approve,
-                &changes,
-            )
-            .await
-            .expect("record only");
-        let answer = work
-            .answer_id_of(&question.id)
-            .await
-            .expect("answer id")
-            .to_string();
-        (question.id.to_string(), answer)
+        super::saved_order_tests::decided_question(&self.server, key).await
     }
 
     /// A serve pinned to one card that also holds the board's `settings.db`, so

@@ -13,17 +13,18 @@ use hylla_test_support::board_format::{BOARD_FORMATS, BoardFormat, prepare_board
 use hylla_work::WorkGraph;
 
 use super::board_get_scoped_tests::{LARGE, SMALL, cost, sized_board};
+use super::saved_order_tests::put_in_order_by_hand;
 use super::*;
 use crate::ScopeBinding;
 use crate::testing::Faulty;
 
-const ORCH: &str = "orch";
+pub(super) const ORCH: &str = "orch";
 
 /// `include_position: true`.
-const ASKED: Option<bool> = Some(true);
+pub(super) const ASKED: Option<bool> = Some(true);
 
 /// A read of card `key`.
-fn card(key: &str, include_position: Option<bool>) -> CardGetParams {
+pub(super) fn card(key: &str, include_position: Option<bool>) -> CardGetParams {
     CardGetParams {
         card_id: key.to_owned(),
         include_position,
@@ -32,7 +33,7 @@ fn card(key: &str, include_position: Option<bool>) -> CardGetParams {
 }
 
 /// A read of the cards `keys` names.
-fn named(keys: &[String], include_position: Option<bool>) -> BoardGetParams {
+pub(super) fn named(keys: &[String], include_position: Option<bool>) -> BoardGetParams {
     BoardGetParams {
         card_ids: Some(keys.to_vec()),
         include_position,
@@ -41,7 +42,7 @@ fn named(keys: &[String], include_position: Option<bool>) -> BoardGetParams {
 }
 
 /// A page of twenty cards.
-fn page(include_position: Option<bool>) -> BoardGetParams {
+pub(super) fn page(include_position: Option<bool>) -> BoardGetParams {
     BoardGetParams {
         limit: Some(20),
         include_position,
@@ -50,7 +51,7 @@ fn page(include_position: Option<bool>) -> BoardGetParams {
 }
 
 /// Every card on the board.
-fn every(include_position: Option<bool>) -> BoardGetParams {
+pub(super) fn every(include_position: Option<bool>) -> BoardGetParams {
     BoardGetParams {
         include_position,
         ..BoardGetParams::default()
@@ -86,14 +87,14 @@ async fn first_page_keys(server: &HyllaServer) -> Vec<String> {
 
 /// A real store of `format` that counts its column order reads, served with the board's
 /// declared columns: `first` and `second` in `backlog`, `other` in `ready`.
-struct Rig {
+pub(super) struct Rig {
     _dir: tempfile::TempDir,
-    faulty: Arc<Faulty>,
-    server: HyllaServer,
+    pub(super) faulty: Arc<Faulty>,
+    pub(super) server: HyllaServer,
 }
 
 impl Rig {
-    async fn new(format: BoardFormat) -> Self {
+    pub(super) async fn new(format: BoardFormat) -> Self {
         let dir = tempfile::tempdir().expect("fixture");
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
@@ -490,29 +491,39 @@ where
 }
 
 /// Wall time of a default card read, a default read of twenty named cards and a default
-/// page of twenty, each beside the form that asks for places, on 3,500 cards. It asserts
-/// nothing: the ready call reads its lines against the single-digit-millisecond bound.
+/// page of twenty, each beside the form that asks for places, on 3,500 cards; then the
+/// default reads again once each spread column is put in order by hand, so each saved
+/// order row lists its column's ~875 cards. It asserts nothing: the ready call reads its
+/// lines against the single-digit-millisecond bound.
 #[tokio::test]
 #[ignore = "a measurement run by hand: wall time of board reads with and without places on 3,500 cards; card core-agent-read-returns-sort-key-not-counted-place-2026-11-13"]
 async fn a_read_with_and_without_places_is_timed() {
     for format in BOARD_FORMATS {
-        let (_dir, server) = sized_board(LARGE, format).await;
+        let (dir, server) = sized_board(LARGE, format).await;
         let server = &server;
         let keys = first_page_keys(server).await;
         let (key, keys) = (&keys[0], &keys);
-        for (form, asked) in [("default", None), ("include_position", ASKED)] {
-            timed(format, "card read", form, move || {
-                server.run_card_get(card(key, asked))
-            })
-            .await;
-            timed(format, "named read of 20", form, move || {
-                server.run_board_get(named(keys, asked))
-            })
-            .await;
-            timed(format, "page of 20", form, move || {
-                server.run_board_get(page(asked))
-            })
-            .await;
+        for ordered in [false, true] {
+            let forms = if ordered {
+                put_in_order_by_hand(dir.path(), server).await;
+                vec![("default, columns put in order by hand", None)]
+            } else {
+                vec![("default", None), ("include_position", ASKED)]
+            };
+            for (form, asked) in forms {
+                timed(format, "card read", form, move || {
+                    server.run_card_get(card(key, asked))
+                })
+                .await;
+                timed(format, "named read of 20", form, move || {
+                    server.run_board_get(named(keys, asked))
+                })
+                .await;
+                timed(format, "page of 20", form, move || {
+                    server.run_board_get(page(asked))
+                })
+                .await;
+            }
         }
     }
 }
