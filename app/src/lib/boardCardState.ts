@@ -23,6 +23,35 @@ export function currentTo(whole: WholeCard, light: WholeCard): boolean {
   );
 }
 
+/**
+ * Card `c` from the light list with its whole read `w` laid in. `unconfirmed`
+ * says the read is a kept thread not known to be current.
+ */
+export function laidOver<T extends WholeCard>(
+  w: T,
+  c: T,
+  unconfirmed: boolean,
+): T {
+  if (
+    !unconfirmed &&
+    stamp(w) === stamp(c) &&
+    !(
+      w.touched_seq !== undefined &&
+      c.touched_seq !== undefined &&
+      w.touched_seq !== c.touched_seq
+    )
+  )
+    return { ...w, position: c.position };
+  return {
+    ...c,
+    questions: w.questions,
+    comments: w.comments,
+    history: w.history,
+    thread_held: w.thread_held,
+    thread_stale: true,
+  };
+}
+
 /** Every entry a card lists, by id. */
 function entryIds(c: WholeCard): string[] {
   return [

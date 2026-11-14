@@ -35,6 +35,16 @@ export function settledWith<T>(read: Promise<T>): WatchedRead<T> {
   };
 }
 
+/** The read `make` starts, watched. */
+export function watched<T>(make: () => WatchedRead<T>): WatchedRead<T> {
+  try {
+    return make();
+  } catch (err) {
+    // A call that throws at once is a read that failed at once.
+    return settledWith(Promise.reject(err));
+  }
+}
+
 /**
  * The places taken, by card id. Readers that follow one another over one
  * desktop share one ledger, so a call left from before a pairing reset still

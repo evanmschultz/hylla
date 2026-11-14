@@ -25,9 +25,9 @@
 import {
   currentTo,
   historyApartIn,
+  laidOver,
   lostEntries,
   readsDifferently,
-  stamp,
   unchangedSince,
   type WholeCard,
 } from "@/lib/boardCardState";
@@ -42,7 +42,7 @@ import {
   CardReadPlaces,
   CardReads,
   settledWith,
-  type WatchedRead,
+  watched,
 } from "@/lib/cardReadPlaces";
 import type { HyllaClient, KanbanBoard, KanbanCardRead } from "@/lib/hylla";
 import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
@@ -544,7 +544,7 @@ export class BoardReader {
       const was = this.laid.get(c.id);
       if (was?.whole === w && was.light === c && was.stale === stale)
         return was.shown as T;
-      const shown = this.laidOver(w, c);
+      const shown = laidOver(w, c, stale);
       this.laid.set(c.id, { whole: w, light: c, stale, shown });
       return shown;
     };
@@ -552,28 +552,6 @@ export class BoardReader {
       ...board,
       free_cards: board.free_cards.map(lay),
       cards: board.cards.map(lay),
-    };
-  }
-
-  /** Card `c` from the light list with its whole read `w` laid in. */
-  private laidOver<T extends WholeCard>(w: T, c: T): T {
-    if (
-      !this.unconfirmed.has(c.id) &&
-      stamp(w) === stamp(c) &&
-      !(
-        w.touched_seq !== undefined &&
-        c.touched_seq !== undefined &&
-        w.touched_seq !== c.touched_seq
-      )
-    )
-      return { ...w, position: c.position };
-    return {
-      ...c,
-      questions: w.questions,
-      comments: w.comments,
-      history: w.history,
-      thread_held: w.thread_held,
-      thread_stale: true,
     };
   }
 
@@ -587,15 +565,11 @@ export class BoardReader {
     const asked = this.reads.start(id);
     if (asked === null) return;
     this.wholeFailed.delete(id);
-    let call: WatchedRead<KanbanCardRead>;
-    try {
-      call =
+    const call = watched<KanbanCardRead>(
+      () =>
         this.client.kanbanCardWatched?.(id) ??
-        settledWith(this.client.kanbanCard(id));
-    } catch (err) {
-      // A call that throws at once is a read that failed at once.
-      call = settledWith(Promise.reject(err));
-    }
+        settledWith(this.client.kanbanCard(id)),
+    );
     void call.settled.then(() => this.reads.settle(id));
     try {
       const read = await call.read;
