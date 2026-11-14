@@ -1,9 +1,16 @@
 //! Search by meaning learns which comments are board-change lines from the
-//! Compact file's index of them, never from their rows. That read must answer
-//! exactly as the board's decoder does, row by row: at committed and working
-//! pins, over more ids than one window of the read holds, on a board with lines,
-//! plain comments, a `change` of JSON null, edited lines, a line written after a
-//! pin, a closed line, cards and an id that names nothing.
+//! Compact file's index of them, never from their rows. That read must name
+//! exactly what the search reads from the rows where a file keeps no index: at
+//! committed and working pins, over more ids than one window of the read holds,
+//! on a board with lines, plain comments, a `change` of JSON null, edited lines,
+//! a line written after a pin, a closed line, a line written in a working band,
+//! cards and an id that names nothing.
+//!
+//! A pin sees a row when the row opened at or before it and is still open there.
+//! A committed pin never sees a row a working band wrote, even one that opened
+//! below it; a working pin sees every row open at its number, its own band's
+//! included, so a later working pin of the same band sees what an earlier one
+//! wrote.
 
 #[path = "support/seeded_board.rs"]
 mod seeded_board;
@@ -11,11 +18,12 @@ mod seeded_board;
 use std::collections::BTreeSet;
 
 use camino::Utf8Path;
-use hylla_model::{ArtifactRef, NodeId, Scope, Snapshot};
+use futures::TryStreamExt;
+use hylla_model::{ArtifactRef, Node, NodeId, Scope, Snapshot};
 use hylla_storage::Storage;
 use hylla_storage_sqlite::{SqliteStorage, StoreRole, WriteContention};
 use hylla_test_support::board_format::BoardFormat;
-use hylla_work::{WorkGraph, WorkNodeKind, WorkNodeVersion};
+use hylla_work::{WorkGraph, WorkNodeKind};
 
 const CARDS: usize = 260;
 
@@ -48,27 +56,37 @@ fn committed(band: i64) -> Snapshot {
     Snapshot::committed(band).expect("pin")
 }
 
-/// The lines among `ids` at `at`, as the board decodes each row: an id is one
-/// when the version of it open at `at` is a board-change line.
-fn decoded_lines(
+/// The lines among `ids` at `at` as the search reads them from the rows: the
+/// pinned read by ids the search makes where its file keeps no index, each row
+/// decoded by the board and asked whether it is a board-change line. The
+/// board's decoder is reached through its view at `at`, which reads under the
+/// same pin; each row's window is held equal there, so the row decoded is the
+/// row read.
+async fn rows_say(
+    file: &SqliteStorage,
+    work: &WorkGraph,
+    scope: &Scope,
     ids: &[NodeId],
-    versions: &[(NodeId, Vec<WorkNodeVersion>)],
     at: Snapshot,
 ) -> BTreeSet<NodeId> {
-    let asked: BTreeSet<&NodeId> = ids.iter().collect();
-    versions
-        .iter()
-        .filter(|(id, _)| asked.contains(id))
-        .filter(|(_, held)| {
-            held.iter()
-                .any(|v| v.window.contains(at) && v.node.is_board_change())
-        })
-        .map(|(id, _)| id.clone())
-        .collect()
+    let rows: Vec<Node> = Storage::nodes_by_ids_at(file, scope, ids, at)
+        .try_collect()
+        .await
+        .expect("the rows");
+    let view = work.head_at(at).await.expect("the board at the pin");
+    let mut lines = BTreeSet::new();
+    for row in &rows {
+        let held = view.version(&row.core.id).expect("the decoded row");
+        assert_eq!(held.window, row.version, "{} at {at:?}", row.core.id);
+        if held.node.is_board_change() {
+            lines.insert(row.core.id.clone());
+        }
+    }
+    lines
 }
 
 #[tokio::test]
-async fn the_change_lines_index_answers_as_the_decoder_at_every_pin() {
+async fn the_change_lines_index_answers_as_the_rows_at_every_pin() {
     let board = seeded_board::seed_in_bulk_as(
         &seeded_board::BoardShape {
             columns: vec![("backlog".to_owned(), CARDS)],
@@ -133,30 +151,18 @@ async fn the_change_lines_index_answers_as_the_decoder_at_every_pin() {
     asked.extend(board.cards.iter().take(10).cloned());
     assert!(asked.len() > 2 * 256, "more ids than two windows hold");
 
-    // The decoder's answer: every version of every id, decoded by the board.
-    let first = work
-        .first_versions(WorkNodeKind::Comment)
-        .await
-        .expect("first versions");
-    let mut versions = Vec::new();
-    for id in &asked {
-        let held = match work.history(id).await {
-            Ok(held) => held,
-            // A row with no open version: the closed line, and the id that
-            // names nothing.
-            Err(_) => first.get(id).cloned().into_iter().collect(),
-        };
-        versions.push((id.clone(), held));
-    }
-
     let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("artifact"));
     let file = file_of(&board.path).await;
+    let working_at = |base, seq| Snapshot::working(base, seq).expect("pin");
     let pins = [
         committed(100),
         committed(450),
         committed(520),
         committed(650),
-        Snapshot::working(700, 1).expect("pin"),
+        committed(750),
+        working_at(650, 1),
+        working_at(700, 1),
+        working_at(700, 2),
     ];
     let mut answers = Vec::new();
     for at in pins {
@@ -167,22 +173,29 @@ async fn the_change_lines_index_answers_as_the_decoder_at_every_pin() {
             .expect("a Compact file answers")
             .into_iter()
             .collect();
-        assert_eq!(read, decoded_lines(&asked, &versions, at), "{at:?}");
+        assert_eq!(
+            read,
+            rows_say(&file, work, &scope, &asked, at).await,
+            "{at:?}"
+        );
         assert!(!read.is_empty(), "{at:?}");
         answers.push(read);
     }
 
     // What each named row is at each pin, in the order of `pins`: `L` a line.
+    // The working band's line opens at `working(700, 1)`: no committed pin sees
+    // it, 750 included, nor the earlier `working(650, 1)`; both pins of its band
+    // do.
     for (id, wanted, what) in [
-        (plain(work, 0, 1), "LLLLL", "a line"),
-        (plain(work, 0, 0), ".....", "a plain comment"),
-        (null_change, ".....", "a change of JSON null"),
-        (made_line, "..LLL", "made a line"),
-        (made_plain, "LL...", "made plain"),
-        (closed, "LLL..", "closed"),
-        (after, "...LL", "written after"),
-        (working, "....L", "written working"),
-        (board.cards[0].clone(), ".....", "a card"),
+        (plain(work, 0, 1), "LLLLLLLL", "a line"),
+        (plain(work, 0, 0), "........", "a plain comment"),
+        (null_change, "........", "a change of JSON null"),
+        (made_line, "..LLLLLL", "made a line at 500"),
+        (made_plain, "LL......", "made plain at 500"),
+        (closed, "LLL.....", "closed at 550"),
+        (after, "...LLLLL", "written at 600"),
+        (working, "......LL", "written in a working band"),
+        (board.cards[0].clone(), "........", "a card"),
     ] {
         let found: String = answers
             .iter()
