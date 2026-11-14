@@ -5,6 +5,7 @@
 //! the control, and the oracle the reply is held equal to. Card
 //! speed-3-card-scoped-reads-2026-11-12.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use camino::Utf8PathBuf;
@@ -12,7 +13,10 @@ use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFA
 use hylla_test_support::board_format::{BOARD_FORMATS, BoardFormat, prepare_board_file};
 use hylla_work::{WorkGraph, WorkLimits};
 
-use super::big_board::{FixtureSize, READER, copy_template_history, prepare_fixture_sized};
+use super::big_board::{
+    COLUMN, FixtureSize, MOVE_COLUMN, READER, SPREAD_COLUMNS, copy_template_history,
+    prepare_fixture_sized,
+};
 use super::*;
 use crate::ScopeBinding;
 
@@ -91,12 +95,14 @@ async fn cost<T>(
     )
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Measured {
     rows: u64,
     steps: u64,
     whole_rows: u64,
     whole_steps: u64,
+    /// The columns the reply's cards sit in.
+    columns: BTreeSet<String>,
 }
 
 async fn measure(server: &HyllaServer, params: impl Fn() -> BoardGetParams) -> Measured {
@@ -104,7 +110,13 @@ async fn measure(server: &HyllaServer, params: impl Fn() -> BoardGetParams) -> M
     server.run_board_get(params()).await.expect("warm");
     let (scoped, rows, steps) = cost(server, server.run_board_get(params())).await;
     let (whole, whole_rows, whole_steps) = cost(server, server.run_board_get_whole(params())).await;
-    let scoped = serde_json::to_string(&scoped.expect("scoped read")).expect("json");
+    let scoped = scoped.expect("scoped read");
+    let columns = scoped
+        .cards
+        .iter()
+        .filter_map(|card| card.column.clone())
+        .collect();
+    let scoped = serde_json::to_string(&scoped).expect("json");
     let whole = serde_json::to_string(&whole.expect("whole read")).expect("json");
     assert_eq!(scoped, whole, "the page reads as the whole graph read says");
     Measured {
@@ -112,69 +124,183 @@ async fn measure(server: &HyllaServer, params: impl Fn() -> BoardGetParams) -> M
         steps,
         whole_rows,
         whole_steps,
+        columns,
     }
 }
 
-/// A page of twenty cards costs the same payload rows on 500 cards and on 3,500,
-/// with threads and without, and its VM steps grow by no more than a small part of
-/// what the whole-graph read's grow by: only where every card sits, and the order
-/// facts of the columns the page's cards sit in, grow with the board. On both
+/// The smaller of the two boards a page is read on.
+const SMALL: usize = 500;
+/// The larger of the two boards a page is read on.
+const LARGE: usize = 3_500;
+
+/// The most VM steps a page may add, from `SMALL` cards to `LARGE`, for each
+/// card added to the columns its cards sit in.
+#[derive(Debug, Clone, Copy)]
+struct StepCeiling {
+    /// A page of the whole board, with threads or without.
+    page: u64,
+    /// A page of the `running` column.
+    one_column: u64,
+}
+
+/// About a tenth above what legacy measures a card: 350 steps for a page of
+/// the whole board, 497 for a page of one column.
+const LEGACY_CEILING: StepCeiling = StepCeiling {
+    page: 385,
+    one_column: 547,
+};
+
+/// About a tenth above what compact measures a card: 276 steps for a page of
+/// the whole board, 312 for a page of one column.
+const COMPACT_CEILING: StepCeiling = StepCeiling {
+    page: 304,
+    one_column: 344,
+};
+
+/// How many cards of a `sized_board` of `cards` sit in `column`, as the shared
+/// fixture lays them out: its first three in `COLUMN`, `MOVE_COLUMN` and
+/// `MOVE_COLUMN`, and the card of each later index in
+/// `SPREAD_COLUMNS[index % SPREAD_COLUMNS.len()]`.
+fn cards_in(column: &str, cards: usize) -> u64 {
+    let written = [COLUMN, MOVE_COLUMN, MOVE_COLUMN];
+    let first = written.iter().filter(|name| **name == column).count();
+    let spread = (written.len()..cards)
+        .filter(|index| SPREAD_COLUMNS[index % SPREAD_COLUMNS.len()] == column)
+        .count();
+    u64::try_from(first + spread).expect("small")
+}
+
+/// The cards added to `columns` from `SMALL` cards to `LARGE`.
+fn added_cards(columns: &BTreeSet<String>) -> u64 {
+    columns
+        .iter()
+        .map(|column| cards_in(column, LARGE) - cards_in(column, SMALL))
+        .sum()
+}
+
+/// The three pages read on one board.
+#[derive(Debug, Clone)]
+struct PageReads {
+    threads: Measured,
+    bare: Measured,
+    column: Measured,
+}
+
+async fn page_reads(cards: usize, format: BoardFormat) -> PageReads {
+    let (_dir, server) = sized_board(cards, format).await;
+    let threads = measure(&server, || page(None)).await;
+    let bare = measure(&server, || page(Some(false))).await;
+    let column = measure(&server, || BoardGetParams {
+        columns: Some(vec!["running".to_owned()]),
+        ..page(None)
+    })
+    .await;
+    println!(
+        "{format} {cards} cards: threads {threads:?}; no threads {bare:?}; one column {column:?}"
+    );
+    PageReads {
+        threads,
+        bare,
+        column,
+    }
+}
+
+/// One case: its name, its page on the small and the large board, and the most
+/// steps it may add a card.
+type Case<'a> = (&'static str, &'a Measured, &'a Measured, u64);
+
+fn cases<'a>(format: BoardFormat, small: &'a PageReads, large: &'a PageReads) -> [Case<'a>; 3] {
+    let ceiling = match format {
+        BoardFormat::Legacy => LEGACY_CEILING,
+        BoardFormat::Compact => COMPACT_CEILING,
+    };
+    [
+        ("threads", &small.threads, &large.threads, ceiling.page),
+        ("no threads", &small.bare, &large.bare, ceiling.page),
+        (
+            "one column",
+            &small.column,
+            &large.column,
+            ceiling.one_column,
+        ),
+    ]
+}
+
+fn assert_page_cost(what: &str, small: &Measured, large: &Measured, ceiling: u64) {
+    // Control: the whole-graph read grows with the board.
+    assert!(
+        large.whole_rows > 5 * small.whole_rows,
+        "{what}: control {} -> {}",
+        small.whole_rows,
+        large.whole_rows
+    );
+    assert_eq!(
+        small.rows, large.rows,
+        "{what}: a page reads {} payload rows on {SMALL} cards and {} on {LARGE}",
+        small.rows, large.rows
+    );
+    for (cards, read) in [(SMALL, small), (LARGE, large)] {
+        assert!(
+            read.steps < read.whole_steps,
+            "{what}: on {cards} cards the page ran {} VM steps; the whole-graph read {}",
+            read.steps,
+            read.whole_steps
+        );
+    }
+    assert_eq!(
+        small.columns, large.columns,
+        "{what}: the page's cards sit in the same columns on both boards"
+    );
+    let added = added_cards(&large.columns);
+    // Control: the page's columns gain cards, so the ceiling bounds something.
+    assert!(added > 0, "{what}: no cards added to {:?}", large.columns);
+    let grew = large.steps.saturating_sub(small.steps);
+    assert!(
+        grew <= ceiling * added,
+        "{what}: VM steps grew by {grew} for {added} cards added to {:?}, more than \
+         {ceiling} a card",
+        large.columns
+    );
+}
+
+/// A page of twenty cards reads the same payload rows on 500 cards and on 3,500,
+/// with threads, without, and of one column, and runs fewer VM steps than the
+/// whole-graph read on both. Its steps grow with the cards in the columns the
+/// page's cards sit in, because the order read counts each card's place in its
+/// column, by no more than the format's `StepCeiling` for each card added there.
+/// Cards in other columns cost the page nothing: the storage test
+/// `a_card_orders_read_costs_its_own_column_and_threads_alone` holds that. On both
 /// board-file formats.
 #[tokio::test]
 async fn a_page_of_the_board_costs_its_own_cards_on_any_board_size() {
+    let mut boards = Vec::new();
     for format in BOARD_FORMATS {
-        a_page_costs_its_own_cards_as(format).await;
+        let small = page_reads(SMALL, format).await;
+        let large = page_reads(LARGE, format).await;
+        boards.push((format, small, large));
     }
-}
-
-async fn a_page_costs_its_own_cards_as(format: BoardFormat) {
-    let mut measured = Vec::new();
-    for cards in [500, 3_500] {
-        let (_dir, server) = sized_board(cards, format).await;
-        let threads = measure(&server, || page(None)).await;
-        let bare = measure(&server, || page(Some(false))).await;
-        let column = measure(&server, || BoardGetParams {
-            columns: Some(vec!["running".to_owned()]),
-            ..page(None)
-        })
-        .await;
-        println!(
-            "{format} {cards} cards: threads {threads:?}; no threads {bare:?}; one column {column:?}"
-        );
-        measured.push((cards, threads, bare, column));
+    // Every format's growth prints before any bound is held.
+    for (format, small, large) in &boards {
+        for (what, small, large, ceiling) in cases(*format, small, large) {
+            let grew = large.steps.saturating_sub(small.steps);
+            let added = added_cards(&large.columns);
+            println!(
+                "{format}, {what}: VM steps grew by {grew} for {added} cards added to {:?}, \
+                 {} a card; ceiling {ceiling}",
+                large.columns,
+                grew / added.max(1)
+            );
+        }
     }
-    let [
-        (_, small, small_bare, small_column),
-        (_, large, large_bare, large_column),
-    ] = measured[..]
-    else {
-        unreachable!("two boards")
-    };
-    for (what, small, large) in [
-        ("threads", small, large),
-        ("no threads", small_bare, large_bare),
-        ("one column", small_column, large_column),
-    ] {
-        let what = format!("{format}, {what}");
-        // Control: the whole-graph read grows with the board.
-        assert!(
-            large.whole_rows > 5 * small.whole_rows,
-            "{what}: control {} -> {}",
-            small.whole_rows,
-            large.whole_rows
-        );
+    for (format, small, large) in &boards {
         assert_eq!(
-            small.rows, large.rows,
-            "{what}: a page reads {} payload rows on 500 cards and {} on 3,500",
-            small.rows, large.rows
+            large.column.columns,
+            BTreeSet::from(["running".to_owned()]),
+            "{format}: a page of one column holds that column's cards alone"
         );
-        let grew = large.steps.saturating_sub(small.steps);
-        let whole_grew = large.whole_steps.saturating_sub(small.whole_steps);
-        assert!(
-            grew * 5 < whole_grew,
-            "{what}: VM steps grew by {grew} from 500 to 3,500 cards; the whole-graph \
-             read's grew by {whole_grew}"
-        );
+        for (what, small, large, ceiling) in cases(*format, small, large) {
+            assert_page_cost(&format!("{format}, {what}"), small, large, ceiling);
+        }
     }
 }
 
