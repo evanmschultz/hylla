@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { sayPairingEndLeft } from "./pairingEndLeft";
-import { onPairingEnd } from "./remote/linkStatus";
 import {
   type BoxBody,
   DeviceDrafts,
@@ -10,6 +8,8 @@ import {
   pausedWhy,
   type RecoveryStore,
 } from "./deviceDrafts";
+import { sayPairingEndLeft } from "./pairingEndLeft";
+import { onPairingEnd } from "./remote/linkStatus";
 
 /**
  * Text typed into a field is kept until it is sent or the user deletes it
@@ -312,6 +312,11 @@ export function fieldPlace(key: string): FieldPlace {
       break;
     case "board-markup":
       return { box: `markup/${rest}`, part: "text" };
+    case "board-card-edit":
+      if (ids.length === 2 && ["title", "body", "begun"].includes(ids[1])) {
+        return { box: `card-edit/${ids[0]}`, part: ids[1] };
+      }
+      break;
   }
   // A field of no surface above is a box of its own, with one part.
   return { box: `field/${key}`, part: "text" };
