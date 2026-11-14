@@ -5489,9 +5489,8 @@ mod tests {
         );
     }
 
-    /// A file holding what a planner weighs: cards, closed versions, threads and
-    /// receipts. Stats change a plan only after `ANALYZE`, so a test of a plan runs on
-    /// this file with and without them.
+    /// A file of what a planner weighs: cards, closed versions, threads and receipts. Only
+    /// `ANALYZE` gives a planner stats, so a plan's test runs on this file with and without.
     pub(super) async fn populated_facts_store(analyzed: bool) -> SqliteStorage {
         let storage = store().await;
         storage
