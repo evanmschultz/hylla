@@ -3,7 +3,7 @@ import type {
   GitPushResult,
   GitRepoInfo,
   GitStatusSnapshot,
-} from "@/modules/ai/lib/native";
+} from "@/lib/native";
 import {
   useWorkspaceEnvStore,
   type WorkspaceEnv,

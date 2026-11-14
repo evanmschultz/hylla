@@ -1,5 +1,5 @@
+import { native } from "@/lib/native";
 import { VIEW_NAME } from "@/lib/viewNames";
-import { native } from "@/modules/ai/lib/native";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import type { Tab } from "@/modules/tabs";

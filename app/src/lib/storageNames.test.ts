@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { KEYRING_SERVICE } from "@/modules/ai/config";
 import { mruSnapshot } from "@/modules/command-palette/lib/mru";
 import { beforeEach, describe, expect, it } from "vitest";
 import { APP_STORES } from "./appStore";
@@ -36,7 +35,7 @@ beforeEach(() => {
 });
 
 describe("carrying a value forward", () => {
-  const key = LOCAL_KEYS.miniWindowGeometry;
+  const key = LOCAL_KEYS.themeMode;
   const old = LEGACY_LOCAL_KEYS[key];
 
   it("moves the older name's value under the current one", () => {
@@ -94,9 +93,8 @@ describe("carrying a value forward", () => {
 });
 
 describe("no persisted name carries the fork", () => {
-  it("covers the keychain service, every desktop store and every key", () => {
+  it("covers every desktop store and every key", () => {
     const names = [
-      KEYRING_SERVICE,
       ...Object.values(APP_STORES).map((s) => s.name),
       ...Object.values(LOCAL_KEYS),
     ];

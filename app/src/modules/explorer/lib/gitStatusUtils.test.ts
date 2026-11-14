@@ -1,7 +1,4 @@
-import type {
-  GitChangedFile,
-  GitStatusSnapshot,
-} from "@/modules/ai/lib/native";
+import type { GitChangedFile, GitStatusSnapshot } from "@/lib/native";
 import { describe, expect, it } from "vitest";
 import {
   buildGitStatusMap,

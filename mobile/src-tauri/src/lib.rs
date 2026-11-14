@@ -6,6 +6,7 @@
 pub mod declaration;
 pub mod link_commands;
 pub mod link_identity;
+pub mod link_pace;
 pub mod link_retry;
 pub mod link_route;
 pub mod markup;
@@ -20,9 +21,8 @@ pub mod recovery;
 /// Every shipped declaration into a store holding none of it, and a retired seeded retry count
 /// up to the shipped one, then the lock that store declares, then a retired unlock method moved
 /// to the shipped one for the next launch — after the parse, so this launch tells the owner it
-/// changed. A shipped default that cannot be read stops the boot rather than seed nothing.
-/// `file` is a parameter so a test drives the real boot against its own store
-/// rather than the phone's.
+/// changed. A shipped default that cannot be read stops the boot rather than seed nothing. `file`
+/// is a parameter so a test drives the real boot against its own store rather than the phone's.
 fn boot<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     file: &str,

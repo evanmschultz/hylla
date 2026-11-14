@@ -34,13 +34,10 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import type { GitBranchEntry, GitBranchListResult } from "@/lib/native";
 import { IS_MAC } from "@/lib/platform";
 import { linkRemoved, onLinkRemoved } from "@/lib/remote/linkStatus";
 import { cn } from "@/lib/utils";
-import type {
-  GitBranchEntry,
-  GitBranchListResult,
-} from "@/modules/ai/lib/native";
 import {
   copyToClipboard,
   revealInFinder,

@@ -288,7 +288,6 @@ describe("what is new shows as a dot on its place, never a count (DL-612)", () =
   afterEach(() => {
     useAgentStore.setState({
       sessions: {},
-      localAgent: null,
       notifications: [],
     });
     forgetTerminalVisits();

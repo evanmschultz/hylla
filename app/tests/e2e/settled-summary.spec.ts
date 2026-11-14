@@ -171,6 +171,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "backend.ts": "not-readiness",
   // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
   "bell-place.spec.ts": "not-readiness",
+  "block-input-bar.spec.ts": "not-readiness",
   "board-activity-order.spec.ts": "not-readiness",
   "board-answer-header.spec.ts": "not-readiness",
   "board-answer-reconcile.spec.ts": "not-readiness",
@@ -280,6 +281,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "kanban.spec.ts": "not-readiness",
   "keyring-toast.spec.ts": "not-readiness",
   "launch-command-dialog.spec.ts": "not-readiness",
+  "link-picker-words.spec.ts": "not-readiness",
   "listen-refused.spec.ts": "not-readiness",
   "mount/boardFinder.tsx": "not-readiness",
   // Mounts a card's files with a stand-in desk; it reads no renderer state.

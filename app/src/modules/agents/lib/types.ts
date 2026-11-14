@@ -84,8 +84,3 @@ export type NotificationKind =
   | "command"
   | "question"
   | "comment";
-
-export type LocalAgentState = {
-  agent: string;
-  status: AgentStatus;
-} | null;

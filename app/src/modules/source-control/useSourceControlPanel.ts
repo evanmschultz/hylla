@@ -4,7 +4,7 @@ import {
   type GitRepoInfo,
   type GitStatusSnapshot,
   native,
-} from "@/modules/ai/lib/native";
+} from "@/lib/native";
 import {
   invalidateDiff,
   invalidateRepoDiffs,
