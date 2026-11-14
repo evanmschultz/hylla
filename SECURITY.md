@@ -171,8 +171,8 @@ the tail has run out and no typed call waits, the burst ends on that tick, whate
 wait. The first one waiting rides the burst's last record. Every other one leaves right after it,
 each padded to its bucket, as outside a burst. A quiet call queued ahead of a typed one takes the
 tick the typed one would have had, so that key leaves one tick later and its tail ends one tick
-later. So a quiet call can move a burst's end, by one tick for each one queued ahead of a key; the
-phone sends one call at a time, so that is one tick.
+later. So a quiet call can move a burst's end, by one tick for each one sent ahead of a key while
+the burst runs.
 
 The flow-control calls (`pty_pause`, `pty_resume`) are marked quiet. They follow terminal output
 crossing a large threshold, and output can be the echo of typing, so their timing is not claimed
