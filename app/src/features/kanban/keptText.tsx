@@ -6,7 +6,7 @@ import {
   readFieldDraftsUnder,
   warnNotKept,
 } from "@/lib/fieldDraft";
-import type { KanbanEntry, KanbanQuestion } from "@/lib/hylla";
+import type { KanbanEntry, KanbanQuestion, LinkRequest } from "@/lib/hylla";
 import {
   type Aside,
   type AsideFrom,
@@ -76,8 +76,27 @@ interface KeptText {
   questionId: string;
   headline: string | null;
   text: string;
+  /** What the text was sent to and linked, each a plain line under it. */
+  lines?: string[];
   /** Throws this text away; absent for the list's own `onDiscard` to. */
   discard?: () => void;
+}
+
+/** What a link points at, in plain words. */
+function linkTarget({ target: t }: LinkRequest): string {
+  if (t.kind === "file") return t.path;
+  if (t.kind === "person") return t.name;
+  return t.id;
+}
+
+/** An aside's recipients and links, as the lines under its text. */
+function asideLines(a: Aside): string[] {
+  return [
+    ...(a.to?.length ? [`To: ${a.to.join(", ")}`] : []),
+    ...(a.links?.length
+      ? [`Links: ${a.links.map(linkTarget).join(", ")}`]
+      : []),
+  ];
 }
 
 /** Where each set-aside text came from, said above it. */
@@ -121,6 +140,7 @@ export function useAsidesOf(cardId: string | null): KeptText[] {
         questionId: a.key,
         headline: asideLine(a.from),
         text: a.text,
+        lines: asideLines(a),
         discard: () => {
           try {
             discardAside(drafts, a.key);
@@ -218,41 +238,54 @@ export function KeptList({
   const orphans = kept.filter((k) => k.headline === null);
   return (
     <ul className="flex flex-col gap-3">
-      {kept.map((k) => (
-        <li key={k.questionId} className="flex flex-col gap-1.5">
-          <p className="text-body break-words">
-            {k.headline ?? "Its question is no longer shown."}
-          </p>
-          <Textarea
-            readOnly
-            value={k.text}
-            aria-label={
-              k.headline !== null
-                ? `Your text for: ${k.headline}`
-                : orphans.length === 1
-                  ? "Your kept text"
-                  : `Your kept text, ${orphans.indexOf(k) + 1} of ${orphans.length}`
-            }
-          />
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <CopyText text={k.text} />
-            {(k.discard !== undefined || onDiscard !== undefined) && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="touch"
-                onClick={() =>
-                  k.discard !== undefined
-                    ? k.discard()
-                    : onDiscard?.(k.questionId)
+      {kept.map((k) => {
+        const lines = k.lines ?? [];
+        return (
+          <li key={k.questionId} className="flex flex-col gap-1.5">
+            <p className="text-body break-words">
+              {k.headline ?? "Its question is no longer shown."}
+            </p>
+            {/* Links with no words show their lines alone, no empty box. */}
+            {(k.text !== "" || lines.length === 0) && (
+              <Textarea
+                readOnly
+                value={k.text}
+                aria-label={
+                  k.headline !== null
+                    ? `Your text for: ${k.headline}`
+                    : orphans.length === 1
+                      ? "Your kept text"
+                      : `Your kept text, ${orphans.indexOf(k) + 1} of ${orphans.length}`
                 }
-              >
-                Discard my text
-              </Button>
+              />
             )}
-          </div>
-        </li>
-      ))}
+            {lines.map((line) => (
+              <p key={line} className="text-body break-words">
+                {line}
+              </p>
+            ))}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <CopyText
+                text={[k.text, ...lines].filter((t) => t !== "").join("\n")}
+              />
+              {(k.discard !== undefined || onDiscard !== undefined) && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="touch"
+                  onClick={() =>
+                    k.discard !== undefined
+                      ? k.discard()
+                      : onDiscard?.(k.questionId)
+                  }
+                >
+                  Discard my text
+                </Button>
+              )}
+            </div>
+          </li>
+        );
+      })}
     </ul>
   );
 }

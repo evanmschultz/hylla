@@ -1,3 +1,4 @@
+import type { LinkRequest } from "@/lib/hylla";
 import { describe, expect, it } from "vitest";
 import { DeviceDrafts } from "./deviceDrafts";
 import { fieldDraftKey, fieldPlace } from "./fieldDraft";
@@ -12,6 +13,7 @@ import {
 
 const CARD = "hylla.work@main/card/aside";
 const OTHER = "hylla.work@main/card/other";
+const LINK: LinkRequest = { key: "a", target: { kind: "card", id: OTHER } };
 
 function loaded(): { drafts: DeviceDrafts; store: MemoryRecoveryStore } {
   const store = new MemoryRecoveryStore();
@@ -67,6 +69,66 @@ describe("setAside", () => {
     expect(setAside(drafts, CARD, "", "box-text")).toBe(null);
     expect(setAside(drafts, CARD, "  \n", "box-text")).toBe(null);
     expect(asidesOf(drafts, CARD)).toEqual([]);
+  });
+
+  it("keeps a whole dropped draft: its text, recipients and links", async () => {
+    const { drafts, store } = loaded();
+    const key = setAside(
+      drafts,
+      CARD,
+      { text: "See [the plan](./ref/a)", to: ["planner", "fe"], links: [LINK] },
+      "box-text",
+    );
+    expect(asidesOf(drafts, CARD)).toEqual([
+      {
+        key,
+        text: "See [the plan](./ref/a)",
+        from: "box-text",
+        to: ["planner", "fe"],
+        links: [LINK],
+      },
+    ]);
+    expect(await drafts.flush()).toEqual([]);
+    // Each part as the box's own copy keeps it (`keptRecipients.ts`, `keptLinks.ts`).
+    expect(store.body(key ?? "")).toEqual({
+      text: "See [the plan](./ref/a)",
+      from: "box-text",
+      to: JSON.stringify({ names: ["planner", "fe"], seen: null }),
+      links: JSON.stringify([LINK]),
+    });
+  });
+
+  it("keeps links with no text, and nothing for recipients alone", () => {
+    const { drafts } = loaded();
+    const key = setAside(
+      drafts,
+      CARD,
+      { text: "", to: [], links: [LINK] },
+      "box-text",
+    );
+    expect(key).not.toBe(null);
+    expect(
+      setAside(drafts, CARD, { text: " ", to: ["planner"] }, "box-text"),
+    ).toBe(null);
+    expect(asidesOf(drafts, CARD)).toEqual([
+      { key, text: "", from: "box-text", links: [LINK] },
+    ]);
+  });
+
+  it("reads an aside that holds only its text and where it came from", () => {
+    const key = `aside/${encodeURIComponent(CARD)}/old`;
+    const store = new MemoryRecoveryStore();
+    store.epoch = 1;
+    const drafts = DeviceDrafts.loaded(store, 1, [
+      {
+        key,
+        generation: { epoch: 1, seq: 1 },
+        body: { text: "Kept by an earlier build", from: "board-version" },
+      },
+    ]);
+    expect(asidesOf(drafts, CARD)).toEqual([
+      { key, text: "Kept by an earlier build", from: "board-version" },
+    ]);
   });
 
   it("throws, keeping nothing, while the store is opening or none is installed", () => {
@@ -144,6 +206,25 @@ describe("setAsideKept", () => {
     expect(failed).toBe(null);
     store.answerHeld(new Error("the disk is full"));
     await expect(kept).rejects.toThrow("the disk is full");
+  });
+
+  it("lists nothing for words it failed to keep, so a retry keeps one copy", async () => {
+    const { drafts, store } = loaded();
+    store.holdIf = isAside;
+    const kept = setAsideKept(drafts, CARD, "Words to keep", "box-text");
+    kept.catch(() => {});
+    await settle();
+    store.answerHeld(new Error("the disk is full"));
+    await expect(kept).rejects.toThrow("the disk is full");
+    expect(asidesOf(drafts, CARD)).toEqual([]);
+
+    store.holdIf = null;
+    const key = await setAsideKept(drafts, CARD, "Words to keep", "box-text");
+    expect(await drafts.flush()).toEqual([]);
+    expect(asidesOf(drafts, CARD)).toEqual([
+      { key, text: "Words to keep", from: "box-text" },
+    ]);
+    expect([...store.records.keys()].filter(isAside)).toEqual([key]);
   });
 
   it("fails when the store keeps a newer copy of the box", async () => {

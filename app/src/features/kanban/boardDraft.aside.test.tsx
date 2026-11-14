@@ -108,10 +108,41 @@ function Box({ client }: { client: HyllaClient }): ReactElement {
       >
         Send
       </button>
+      <button
+        type="button"
+        onClick={() =>
+          setLinks([
+            ...links,
+            {
+              key: `l${links.length + 1}`,
+              target: { kind: "card", id: `card-${links.length + 1}` },
+            },
+          ])
+        }
+      >
+        Link a card
+      </button>
+      <button type="button" onClick={() => setTo([...to, "planner"])}>
+        Send to planner
+      </button>
+      <output data-testid="links">{JSON.stringify(links)}</output>
+      <output data-testid="to">{JSON.stringify(to)}</output>
       <DraftConflict draft={draft} />
     </div>
   );
 }
+
+/** The `n`th link "Link a card" adds. */
+const cardLink = (n: number): LinkRequest => ({
+  key: `l${n}`,
+  target: { kind: "card", id: `card-${n}` },
+});
+const linkCard = () =>
+  fireEvent.click(screen.getByRole("button", { name: "Link a card" }));
+const sendToPlanner = () =>
+  fireEvent.click(screen.getByRole("button", { name: "Send to planner" }));
+const shown = (id: "links" | "to"): unknown =>
+  JSON.parse(screen.getByTestId(id).textContent ?? "null");
 
 const box = () =>
   screen.getByRole("textbox", { name: "Comment" }) as HTMLTextAreaElement;
@@ -121,6 +152,9 @@ const asides = () =>
     from,
   }));
 const everyBox = () => structuredClone(deviceDrafts().under(""));
+/** Each aside whole, as the card lists it, without its key. */
+const wholeAsides = () =>
+  asidesOf(installedDeviceDrafts(), CARD)?.map(({ key: _, ...rest }) => rest);
 
 function setUp() {
   const board = new DraftBoard();
@@ -139,13 +173,24 @@ async function changedElsewhere(
   first: string,
   theirs: string,
   mine: string,
+  {
+    theirTo = [],
+    theirLinks = [],
+    before = () => {},
+  }: {
+    theirTo?: string[];
+    theirLinks?: LinkRequest[];
+    /** Done in the box just before `mine` is typed. */
+    before?: () => void;
+  } = {},
 ): Promise<ReturnType<typeof setUp>> {
   const s = setUp();
   render(<Box client={s.d.client} />);
   await waitFor(() => expect(s.d.calls("hylla_draft_get")).toHaveLength(1));
   fireEvent.change(box(), { target: { value: first } });
   await waitFor(() => expect(s.board.read(TARGET)?.text).toBe(first));
-  s.board.put(TARGET, theirs);
+  s.board.put(TARGET, theirs, theirTo, theirLinks);
+  before();
   fireEvent.change(box(), { target: { value: mine } });
   const clash = await screen.findByTestId("draft-clash", {}, { timeout: 3000 });
   expect(clash.textContent).toContain(theirs);
@@ -233,6 +278,143 @@ describe("a clash choice sets aside what it drops", () => {
     );
     expect(box().value).toBe("A later addition.");
   });
+});
+
+describe("a clash choice sets aside the whole draft it drops", () => {
+  it("Use the other device's text keeps the box's text, recipients and links", async () => {
+    await changedElsewhere(
+      "start",
+      "The phone's version",
+      "The Mac's version",
+      {
+        before: () => {
+          linkCard();
+          sendToPlanner();
+        },
+      },
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Use the other device's text" }),
+    );
+    expect(wholeAsides()).toEqual([
+      {
+        text: "The Mac's version",
+        from: "box-text",
+        to: ["planner"],
+        links: [cardLink(1)],
+      },
+    ]);
+    await waitFor(() => expect(box().value).toBe("The phone's version"));
+    expect(shown("links")).toEqual([]);
+  });
+
+  it("Use the other device's text keeps the links of a box with no text", async () => {
+    await changedElsewhere("start", "The phone's version", "", {
+      before: linkCard,
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Use the other device's text" }),
+    );
+    expect(wholeAsides()).toEqual([
+      { text: "", from: "box-text", links: [cardLink(1)] },
+    ]);
+    await waitFor(() => expect(box().value).toBe("The phone's version"));
+    expect(shown("links")).toEqual([]);
+  });
+
+  it("Clear it here too keeps the links of a box with no text", async () => {
+    const s = setUp();
+    render(<Box client={s.d.client} />);
+    await waitFor(() => expect(s.d.calls("hylla_draft_get")).toHaveLength(1));
+    fireEvent.change(box(), { target: { value: "start" } });
+    await waitFor(() => expect(s.board.read(TARGET)?.text).toBe("start"));
+    s.board.deleteDraft(TARGET);
+    linkCard();
+    fireEvent.change(box(), { target: { value: "" } });
+    await screen.findByRole(
+      "button",
+      { name: "Clear it here too" },
+      {
+        timeout: 3000,
+      },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Clear it here too" }));
+    expect(wholeAsides()).toEqual([
+      { text: "", from: "box-text", links: [cardLink(1)] },
+    ]);
+    await waitFor(() => expect(shown("links")).toEqual([]));
+  });
+
+  it("Keep my text keeps the board version's recipients and links", async () => {
+    const other = cardLink(9);
+    await changedElsewhere(
+      "start",
+      "The phone's version",
+      "The Mac's version",
+      {
+        theirTo: ["fe"],
+        theirLinks: [other],
+      },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Keep my text" }));
+    expect(wholeAsides()).toEqual([
+      {
+        text: "The phone's version",
+        from: "board-version",
+        to: ["fe"],
+        links: [other],
+      },
+    ]);
+  });
+
+  it("Keep my text keeps a board version that holds links and no text", async () => {
+    const other = cardLink(9);
+    await changedElsewhere("start", "", "The Mac's version", {
+      theirLinks: [other],
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Keep my text" }));
+    expect(wholeAsides()).toEqual([
+      { text: "", from: "board-version", links: [other] },
+    ]);
+  });
+});
+
+describe("a clash choice the box changed under while its aside was written", () => {
+  const isAside = (key: string) => key.startsWith("aside/");
+  const settle = () => act(() => new Promise((r) => setTimeout(r, 0)));
+
+  for (const [what, change] of [
+    ["a link added", linkCard],
+    ["a recipient added", sendToPlanner],
+  ] as const) {
+    it(`Use the other device's text with ${what} meanwhile: is not made, and the clash stays`, async () => {
+      const { board } = await changedElsewhere(
+        "start",
+        "The phone's version",
+        "The Mac's version",
+        { before: linkCard },
+      );
+      recovery.holdIf = isAside;
+      fireEvent.click(
+        screen.getByRole("button", { name: "Use the other device's text" }),
+      );
+      await settle();
+      expect(recovery.heldCount).toBe(1);
+      const links = shown("links");
+      const to = shown("to");
+      change();
+      expect(shown(what === "a link added" ? "links" : "to")).not.toEqual(
+        what === "a link added" ? links : to,
+      );
+      const now = { links: shown("links"), to: shown("to") };
+      await act(async () => recovery.answerHeld());
+      await act(() => new Promise((r) => setTimeout(r, 800)));
+      expect(screen.getByTestId("draft-clash")).toBeTruthy();
+      expect(box().value).toBe("The Mac's version");
+      expect({ links: shown("links"), to: shown("to") }).toEqual(now);
+      expect(board.read(TARGET)?.text).toBe("The phone's version");
+    });
+  }
 });
 
 describe("a clash choice whose words cannot be set aside", () => {

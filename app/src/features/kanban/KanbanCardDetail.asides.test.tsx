@@ -180,6 +180,60 @@ describe("a card's asides", () => {
     ).toBeTruthy();
   });
 
+  /** An aside as the store keeps it, with recipients and links. */
+  function keepWhole(id: string, text: string): void {
+    installedDeviceDrafts()?.update(
+      `aside/${encodeURIComponent(CARD)}/${id}`,
+      () => ({
+        text,
+        from: "box-text",
+        to: JSON.stringify({ names: ["planner", "fe"], seen: null }),
+        links: JSON.stringify([
+          { key: "a", target: { kind: "card", id: OTHER } },
+          { key: "b", target: { kind: "file", path: "app/src/main.tsx" } },
+          { key: "c", target: { kind: "comment", id: "c-1" } },
+          { key: "d", target: { kind: "person", name: "Ana" } },
+        ]),
+      }),
+    );
+  }
+  const TO_LINE = "To: planner, fe";
+  const LINKS_LINE = `Links: ${OTHER}, app/src/main.tsx, c-1, Ana`;
+
+  it("say an aside's recipients and links under its text", () => {
+    keepWhole("1", "See [the plan](./ref/a)");
+    panel();
+    const section = kept();
+    const boxes = within(section).getAllByRole(
+      "textbox",
+    ) as HTMLTextAreaElement[];
+    expect(boxes.map((b) => b.value)).toEqual(["See [the plan](./ref/a)"]);
+    expect(within(section).getByText(TO_LINE)).toBeTruthy();
+    expect(within(section).getByText(LINKS_LINE)).toBeTruthy();
+  });
+
+  it("show an aside with links and no text without an empty box, to copy or discard", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    keepWhole("1", "");
+    panel();
+    const section = kept();
+    expect(within(section).queryAllByRole("textbox")).toEqual([]);
+    expect(within(section).getByText(TO_LINE)).toBeTruthy();
+    expect(within(section).getByText(LINKS_LINE)).toBeTruthy();
+    await act(async () =>
+      fireEvent.click(
+        within(section).getByRole("button", { name: "Copy my text" }),
+      ),
+    );
+    expect(writeText).toHaveBeenCalledWith(`${TO_LINE}\n${LINKS_LINE}`);
+    fireEvent.click(
+      within(section).getByRole("button", { name: "Discard my text" }),
+    );
+    expect(screen.queryByRole("heading", { name: KEPT })).toBe(null);
+    expect(asidesOf(installedDeviceDrafts(), CARD)).toEqual([]);
+  });
+
   it("of another card are not shown", () => {
     setAside(
       installedDeviceDrafts(),
