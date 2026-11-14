@@ -108,8 +108,8 @@ Developer's order, 2026-11-14.
   remove with `wt remove <name> --yes` after its pull request is merged. Never use
   `git worktree add` or `git worktree remove`, `wt merge` or `wt step push`.
 - Land through a pull request: the local gate passes on the exact commit
-  (`cargo xtask ci-job changed --base origin/main`), then the hosted run of that commit ends
-  green, then merge.
+  (`cargo xtask ci-job changed --base origin/main`), then merge. Hosted CI is off by the
+  developer's ruling; when it is on, its run of that commit must also end green.
 - Never rename a user-facing name without the developer's yes. No new external dependency without
   his approval.
 - Never signal the stable Hylla app or its session daemon. Never go around a refused action.
