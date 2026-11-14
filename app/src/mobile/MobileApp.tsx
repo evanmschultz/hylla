@@ -348,7 +348,9 @@ async function dropPairing(desktop: Paired | null): Promise<void> {
   endPairing();
   // The saved board was that desktop's; it goes with the pairing.
   keepBoardOf(null);
-  sayPairingEndLeft("board", await forgetBoards(desktop));
+  const boards = await forgetBoards(desktop);
+  sayPairingEndLeft("board", boards.stays);
+  sayPairingEndLeft("boardUnsure", boards.mayStay);
   sayPairingEndLeft("files", await forgetComputerFiles());
 }
 
@@ -389,6 +391,7 @@ const LEFT_TITLES: Record<LeftKind, string> = {
   drafts: NOT_DELETED_TITLE,
   files: "Hylla could not delete everything from that computer",
   board: "Hylla could not delete the saved board from that computer",
+  boardUnsure: "A saved board may still be on this device",
   bell: "Hylla could not delete your notification changes",
   seen: "Hylla could not forget which cards you opened",
 };

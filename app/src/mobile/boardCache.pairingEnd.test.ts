@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import offline from "../../../mobile/src-tauri/defaults/phone-offline.json";
 import {
   boardCacheFile,
+  forgetBoards,
   forgetEverySavedBoard,
   KEY_SAVED_BOARDS,
   phoneBoardCopyStore,
@@ -36,8 +37,14 @@ const copyAt = (at: number) =>
 async function signOut(): Promise<void> {
   endPairing();
   phoneBoardCopyStore(null);
-  expect(await forgetEverySavedBoard([DESKTOP.fingerprint], null)).toBeNull();
+  expect(await forgetEverySavedBoard([DESKTOP.fingerprint], null)).toEqual({
+    stays: null,
+    mayStay: null,
+  });
 }
+
+const MAY_STAY_EARLIER =
+  "It may stay on this device. Hylla cannot tell whether an earlier version saved a board here.";
 
 function isCopyWrite(cmd: string, args: unknown): boolean {
   return (
@@ -261,25 +268,126 @@ describe("a pairing's end leaves no board of it on the phone", () => {
     await signOut();
   });
 
-  it("a damaged list is written anew for the paired computer, so its board is still kept", async () => {
+  it("a list the store cannot read fails the load and changes nothing, and a damaged sign-out still finds every listed board", async () => {
+    const A = { fingerprint: "AA11:bb22" };
+    const B = { fingerprint: "CC33:dd44" };
+    const saved = { "board.with_adds": { copy: copyAt(1), savedAt: "x" } };
+    const files: Record<string, Record<string, unknown>> = {
+      [PHONE_STORE]: {
+        ...offline,
+        [KEY_SAVED_BOARDS]: [A.fingerprint, B.fingerprint],
+      },
+      [boardCacheFile(A)]: structuredClone(saved),
+      [boardCacheFile(B)]: structuredClone(saved),
+    };
+    let failed = false;
+    mockPhoneShell({
+      files,
+      answer: (cmd, args) => {
+        const key = (args as { key?: unknown }).key;
+        if (cmd === "plugin:store|get" && key === KEY_SAVED_BOARDS && !failed) {
+          failed = true;
+          throw new Error("the settings file is locked");
+        }
+        return undefined;
+      },
+    });
+
+    await expect(phoneBoardCopyStore(A)?.load()).rejects.toThrow(
+      "the settings file is locked",
+    );
+    const listedAfterLoad = structuredClone(
+      files[PHONE_STORE]?.[KEY_SAVED_BOARDS],
+    );
+    endPairing();
+    phoneBoardCopyStore(null);
+    const left = await forgetBoards(null);
+
+    expect([
+      listedAfterLoad,
+      left,
+      files[boardCacheFile(A)],
+      files[boardCacheFile(B)],
+    ]).toEqual([
+      [A.fingerprint, B.fingerprint],
+      { stays: null, mayStay: MAY_STAY_EARLIER },
+      {},
+      {},
+    ]);
+  });
+
+  it("a list the store cannot read at a sign-out is said and left as it is", async () => {
+    const files: Record<string, Record<string, unknown>> = {
+      [PHONE_STORE]: { ...offline, [KEY_SAVED_BOARDS]: [DESKTOP.fingerprint] },
+    };
+    mockPhoneShell({
+      files,
+      answer: (cmd, args) => {
+        const key = (args as { key?: unknown }).key;
+        if (cmd === "plugin:store|get" && key === KEY_SAVED_BOARDS) {
+          throw new Error("the settings file is locked");
+        }
+        return undefined;
+      },
+    });
+    endPairing();
+
+    const left = await forgetEverySavedBoard([], null, true);
+
+    expect([left, files[PHONE_STORE]?.[KEY_SAVED_BOARDS]]).toEqual([
+      {
+        stays: null,
+        mayStay: `${MAY_STAY_EARLIER} Hylla could not read which computers it saved boards for: the settings file is locked`,
+      },
+      [DESKTOP.fingerprint],
+    ]);
+  });
+
+  it("a damaged list keeps no copy until a sign-out has said so, and is then reset", async () => {
     const files: Record<string, Record<string, unknown>> = {
       [PHONE_STORE]: { ...offline, [KEY_SAVED_BOARDS]: "not a list" },
     };
     mockPhoneShell({ files });
 
+    await expect(
+      phoneBoardCopyStore(DESKTOP)?.save(copyAt(1), "2026-11-13T00:00:00.000Z"),
+    ).rejects.toThrow("its list of saved boards is damaged");
+    const fileAfterSave = files[boardCacheFile(DESKTOP)];
+    const listAfterSave = files[PHONE_STORE]?.[KEY_SAVED_BOARDS];
+    endPairing();
+    phoneBoardCopyStore(null);
+    const left = await forgetEverySavedBoard([DESKTOP.fingerprint], null);
+    const listAfterSignOut = structuredClone(
+      files[PHONE_STORE]?.[KEY_SAVED_BOARDS],
+    );
     await phoneBoardCopyStore(DESKTOP)?.save(
-      copyAt(1),
-      "2026-11-13T00:00:00.000Z",
+      copyAt(2),
+      "2026-11-13T00:00:01.000Z",
     );
 
     expect([
+      fileAfterSave,
+      listAfterSave,
+      left,
+      listAfterSignOut,
       files[PHONE_STORE]?.[KEY_SAVED_BOARDS],
       (
         files[boardCacheFile(DESKTOP)]?.["board.with_adds"] as {
           copy?: unknown;
         }
       )?.copy,
-    ]).toEqual([[DESKTOP.fingerprint], copyAt(1)]);
+    ]).toEqual([
+      undefined,
+      "not a list",
+      {
+        stays: null,
+        mayStay:
+          "It may stay on this device. Hylla could not read which computers it saved boards for: its list of saved boards is damaged",
+      },
+      [],
+      [DESKTOP.fingerprint],
+      copyAt(2),
+    ]);
 
     await signOut();
   });

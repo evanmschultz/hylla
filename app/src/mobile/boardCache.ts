@@ -88,11 +88,22 @@ export function readOfflineDecl(get: (key: string) => unknown): OfflineDecl {
  * The fingerprints of the computers a saved board file may exist for, kept in
  * the phone's own settings. A damaged pairing no longer names its computer,
  * so a sign-out finds the file by this list. Named on disk before the file is
- * first written, and let go only after it is emptied. The key itself says
- * this build lists every board it saves: it stays when the list is empty, and
- * a phone without it may hold a board an earlier build saved unlisted.
+ * first written, and let go only after it is emptied. The front end cannot
+ * list this device's files, so a board an earlier build saved unlisted may
+ * stay: a damaged sign-out always says so.
  */
 export const KEY_SAVED_BOARDS = "saved_boards";
+
+/**
+ * The list's value is not a list of fingerprints. Only a sign-out resets it,
+ * once it has said the list could not be read; until then no board is saved,
+ * as a board saved past an unread list could outlive the next sign-out.
+ */
+class DamagedList extends Error {
+  constructor() {
+    super("its list of saved boards is damaged");
+  }
+}
 
 /** The newest change to that list; the next one runs after it. */
 let listTurn: Promise<unknown> = Promise.resolve();
@@ -110,15 +121,18 @@ function inListTurn<T>(change: (s: LazyStore) => Promise<T>): Promise<T> {
  */
 let listUnsaved = false;
 
-/** The list, or `null` when this phone has never listed a saved board. */
-async function readSavedList(s: LazyStore): Promise<string[] | null> {
+/**
+ * The list; empty when this phone has never listed a saved board. Throws what
+ * the store throws, or a `DamagedList`.
+ */
+async function readSavedList(s: LazyStore): Promise<string[]> {
   const kept = await s.get<unknown>(KEY_SAVED_BOARDS);
-  if (kept === undefined || kept === null) return null;
+  if (kept === undefined || kept === null) return [];
   if (!Array.isArray(kept) || !kept.every((f) => typeof f === "string")) {
     console.error(
       `hylla: ${KEY_SAVED_BOARDS} is ${JSON.stringify(kept)}; it must be a list of fingerprints`,
     );
-    throw new Error("its list of saved boards is damaged");
+    throw new DamagedList();
   }
   return kept;
 }
@@ -130,12 +144,14 @@ async function saveList(s: LazyStore, list: string[]): Promise<void> {
   listUnsaved = false;
 }
 
+/**
+ * Names `fingerprint` in the list. A list that cannot be read is left as it
+ * is, and the throw fails the load or save that asked: writing it anew would
+ * lose the names it holds.
+ */
 function listSaved(fingerprint: string): Promise<void> {
   return inListTurn(async (s) => {
-    // A damaged list is written anew, or this phone could keep no board
-    // again. What it named is not known; a file left by it was said to stay
-    // at the sign-out that could not delete it.
-    const list = (await readSavedList(s).catch(() => null)) ?? [];
+    const list = await readSavedList(s);
     const listed = list.includes(fingerprint);
     if (listed && !listUnsaved) return;
     await saveList(s, listed ? list : [...list, fingerprint]);
@@ -145,7 +161,6 @@ function listSaved(fingerprint: string): Promise<void> {
 function unlistSaved(fingerprint: string): Promise<void> {
   return inListTurn(async (s) => {
     const list = await readSavedList(s);
-    if (list === null) return;
     if (!list.includes(fingerprint) && !listUnsaved) return;
     await saveList(
       s,
@@ -354,16 +369,21 @@ export async function forgetSavedBoard(desktop: BoardDesktop): Promise<void> {
 }
 
 /**
+ * What a pairing's end left of the saved boards: `stays`, a board it could
+ * not delete; `mayStay`, a board it could not find for certain. Each says
+ * why, or is `null`.
+ */
+export type BoardsLeft = { stays: string | null; mayStay: string | null };
+
+/**
  * Deletes every saved board this phone can name, at a pairing's end. A
  * damaged pairing (`desktop` null) does not name its computer, so the boards
  * are found by the list of saved boards and by the kept computer names, read
  * here before the sign-out deletes those names.
- *
- * @returns what stays, and why, or `null` when every saved board went
  */
 export async function forgetBoards(
   desktop: BoardDesktop | null,
-): Promise<string | null> {
+): Promise<BoardsLeft> {
   const named = desktop === null ? [] : [desktop.fingerprint];
   let unread: string | null = null;
   try {
@@ -380,27 +400,26 @@ export async function forgetBoards(
  * Deletes every saved board this phone may hold, at a pairing's end: each
  * computer in `named`, and each the list of saved boards names. `unread` says
  * why a source of names could not be read, so a board may stay unnamed.
- * `unnamed` says no computer was named by the pairing: then a phone that has
- * never listed its boards may hold one an earlier build saved, which no name
- * here finds for certain.
+ * `unnamed` says no computer was named by the pairing: then a board an
+ * earlier build saved unlisted, for a computer no name here finds, may stay,
+ * and the front end cannot list the files to know.
  *
- * @returns what stays, and why, or `null` when every saved board went
+ * A damaged list is reset to empty here, after its reason is in the answer.
  */
 export async function forgetEverySavedBoard(
   named: readonly string[],
   unread: string | null,
   unnamed = false,
-): Promise<string | null> {
-  const mayStay: string[] = [];
-  if (unread !== null) mayStay.push(unread);
+): Promise<BoardsLeft> {
+  const unreadable: string[] = [];
+  if (unread !== null) unreadable.push(unread);
   let listed: string[] = [];
-  let earlier = false;
+  let damaged = false;
   try {
-    const list = await inListTurn(readSavedList);
-    listed = list ?? [];
-    earlier = unnamed && list === null;
+    listed = await inListTurn(readSavedList);
   } catch (e) {
-    mayStay.push(why(e));
+    damaged = e instanceof DamagedList;
+    unreadable.push(why(e));
   }
   const files = new Map<string, BoardDesktop>();
   for (const fingerprint of [...named, ...listed]) {
@@ -417,24 +436,33 @@ export async function forgetEverySavedBoard(
       stays.push(why(e));
     });
   }
-  const said: string[] = [];
-  if (stays.length > 0) {
-    said.push(`It stays on this device. ${stays.join(" ")}`);
-  }
   const reasons: string[] = [];
-  if (earlier) {
+  if (unnamed) {
     reasons.push(
       "Hylla cannot tell whether an earlier version saved a board here.",
     );
   }
-  if (mayStay.length > 0) {
+  if (unreadable.length > 0) {
     reasons.push(
-      `Hylla could not read which computers it saved boards for: ${mayStay.join(" ")}`,
+      `Hylla could not read which computers it saved boards for: ${unreadable.join(" ")}`,
     );
   }
   if (reasons.length > 0) {
     console.error("hylla: a saved board may stay:", reasons);
-    said.push(`It may stay on this device. ${reasons.join(" ")}`);
   }
-  return said.length === 0 ? null : said.join(" ");
+  // Said in the answer already, so a failed reset is only logged: the next
+  // sign-out reads the same damage and says it again.
+  if (damaged) {
+    await inListTurn((s) => saveList(s, [])).catch((e: unknown) => {
+      console.error("hylla: the damaged list of saved boards stays:", e);
+    });
+  }
+  return {
+    stays:
+      stays.length === 0 ? null : `It stays on this device. ${stays.join(" ")}`,
+    mayStay:
+      reasons.length === 0
+        ? null
+        : `It may stay on this device. ${reasons.join(" ")}`,
+  };
 }
