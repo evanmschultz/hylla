@@ -11,7 +11,7 @@ import {
   type TestInfo,
   test,
 } from "./protocol-capture";
-import { workWrite } from "./work-writes";
+import { workWrite, workWrites } from "./work-writes";
 
 /**
  * A CARD'S COMMENT BOX NEVER LOSES THE PERSON'S WORDS when the board's draft
@@ -45,6 +45,8 @@ const MAIN = Array.from(
 ).join("\n");
 /** The short words typed in this box without that draft under them. */
 const ADDITION = "One more thing: check the margins too.";
+/** Who writes on the card, so the box's "To" list offers them. */
+const WRITER = "e2e-asides-writer";
 
 interface Target {
   card_id: string;
@@ -127,21 +129,41 @@ async function deviceRecords(
   return loaded.records;
 }
 
+/** Every aside this device keeps for `cardId`, each record's parts whole. */
+async function asideBodies(
+  request: APIRequestContext,
+  session: string,
+  cardId: string,
+): Promise<Record<string, unknown>[]> {
+  const prefix = `aside/${encodeURIComponent(cardId)}/`;
+  return (await deviceRecords(request, session))
+    .filter((r) => r.key.startsWith(prefix))
+    .map((r) => r.body);
+}
+
 /** The words set aside on this device for `cardId`, as the store holds them. */
 async function asidesOnDisk(
   request: APIRequestContext,
   session: string,
   cardId: string,
 ): Promise<{ text: unknown; from: unknown }[]> {
-  const prefix = `aside/${encodeURIComponent(cardId)}/`;
-  return (await deviceRecords(request, session))
-    .filter(
-      (r) =>
-        r.key.startsWith(prefix) &&
-        typeof r.body.text === "string" &&
-        r.body.text !== "",
-    )
-    .map((r) => ({ text: r.body.text, from: r.body.from }));
+  return (await asideBodies(request, session, cardId))
+    .filter((b) => typeof b.text === "string" && b.text !== "")
+    .map((b) => ({ text: b.text, from: b.from }));
+}
+
+/** A kept part written as JSON, read back; `null` when it is not JSON. */
+function parsed(part: unknown): unknown {
+  try {
+    return typeof part === "string" ? JSON.parse(part) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `text` at the start of a value, as a pattern. */
+function startingWith(text: string): RegExp {
+  return new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`);
 }
 
 /** The comment box's words, as this device's store holds them. */
@@ -190,10 +212,38 @@ function keptList(detail: Locator): Locator {
   return detail.getByRole("region", { name: KEPT });
 }
 
-async function shot(page: Page, info: TestInfo, name: string): Promise<void> {
+/**
+ * The page in `scheme`. The board paints its colours once, as it loads, so
+ * the emulated scheme alone changes nothing on a page already open; the
+ * page's own painter paints them again, and nothing typed or shown is lost.
+ */
+async function paintScheme(
+  page: Page,
+  scheme: "light" | "dark",
+): Promise<void> {
+  await page.emulateMedia({ colorScheme: scheme });
+  await page.evaluate(async () => {
+    const painter = "/src/modules/theme/fastPath.ts";
+    const theme = (await import(/* @vite-ignore */ painter)) as {
+      paintStoredTheme: (root: HTMLElement) => string;
+    };
+    theme.paintStoredTheme(document.documentElement);
+  });
+  await expect(page.locator("html")).toHaveClass(new RegExp(`\\b${scheme}\\b`));
+}
+
+/** The page as it is now, in light, then in dark, then back in light. */
+async function shots(page: Page, info: TestInfo, name: string): Promise<void> {
   await page.screenshot({
     path: info.outputPath(`${name}-${info.project.name}.png`),
   });
+  await paintScheme(page, "dark");
+  // Colours that fade from light are drawn at their end.
+  await page.screenshot({
+    path: info.outputPath(`${name}-dark-${info.project.name}.png`),
+    animations: "disabled",
+  });
+  await paintScheme(page, "light");
 }
 
 /**
@@ -202,14 +252,36 @@ async function shot(page: Page, info: TestInfo, name: string): Promise<void> {
  * box's own save is kept off the board while the other device saves, so the
  * box never read that draft; let through again, its save is refused and the
  * clash shows.
+ *
+ * `more` adds to the box's draft while its saves are still kept off the
+ * board, and gives back what the box then shows. `writer` comments on the
+ * card first, so the box's "To" list offers that name.
  */
 async function clashOverAddition(
   page: Page,
   info: TestInfo,
   what: string,
+  extra: {
+    writer?: string;
+    more?: (detail: Locator, box: Locator) => Promise<string>;
+  } = {},
 ): Promise<{ cardId: string; detail: Locator; box: Locator; clash: Locator }> {
   const card = makeCard(info, what);
   const target = { card_id: card.id };
+  if (extra.writer !== undefined)
+    workWrites(
+      [
+        [
+          "hylla_card_comment",
+          {
+            card_id: card.key,
+            agent_id: extra.writer,
+            body: "A comment, so the box offers its writer.",
+          },
+        ],
+      ],
+      { cardKey: card.key, agentId: extra.writer },
+    );
   const detail = await openCard(page, card.id, true);
   const box = commentBox(detail);
   let held = 0;
@@ -234,6 +306,8 @@ async function clashOverAddition(
       timeout: 15_000,
     })
     .toBeGreaterThan(0);
+  const shown =
+    extra.more === undefined ? ADDITION : await extra.more(detail, box);
   await otherDeviceSaves(page.request, target, MAIN);
   await page.unroute(isSave);
 
@@ -241,8 +315,77 @@ async function clashOverAddition(
   await expect(clash).toBeVisible({ timeout: 15_000 });
   await expect(clash).toContainText(CHANGED);
   await expect(clash.locator("blockquote")).toHaveText(MAIN);
-  await expect(box).toHaveValue(ADDITION);
+  await expect(box).toHaveValue(shown);
   return { cardId: card.id, detail, box, clash };
+}
+
+/**
+ * Adds `name` to whom the box's draft goes, through the "To" row's list. The
+ * row is an Add button, or one button naming everyone where room is short.
+ */
+async function addRecipient(
+  page: Page,
+  detail: Locator,
+  name: string,
+): Promise<void> {
+  const form = detail.getByTestId("kanban-comment-form");
+  await form
+    .locator(
+      '[data-testid="composer-to-add"], [data-testid="composer-to-folded"], [data-testid="composer-to-line"]',
+    )
+    .filter({ visible: true })
+    .first()
+    .click();
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  const item = menu.getByRole("menuitemcheckbox", { name, exact: true });
+  await expect(item).toBeVisible();
+  // A press on a name already picked would take it off.
+  if ((await item.getAttribute("aria-checked")) !== "true") await item.click();
+  await expect(
+    form.locator("[data-recipients]").filter({ visible: true }).first(),
+  ).toHaveAttribute("data-recipients", new RegExp(`"${name}"`));
+  // With room the list stays open for more names and Escape closes it; where
+  // the first name folds the row, the list shuts with its button.
+  await expect(async () => {
+    if (await menu.isVisible()) await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden({ timeout: 1_000 });
+  }).toPass();
+}
+
+/**
+ * Links the card titled `title` at the end of the box's words, through the
+ * `[[` picker, as a person types it.
+ *
+ * @returns what the box shows then: the link stands as its title
+ */
+async function addLink(
+  page: Page,
+  detail: Locator,
+  box: Locator,
+  title: string,
+): Promise<string> {
+  const form = detail.getByTestId("kanban-comment-form");
+  const before = await box.inputValue();
+  await box.evaluate((el: HTMLTextAreaElement) => {
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  });
+  await page.keyboard.type(" [[");
+  const field = form.getByRole("combobox");
+  await expect(field).toBeFocused();
+  await page.keyboard.type(title);
+  const list = form.getByRole("listbox", { name: "What you can link" });
+  await expect(list).not.toHaveAttribute("aria-busy", "true");
+  const row = form.getByRole("option").filter({ hasText: title });
+  await expect(row).toHaveCount(1, { timeout: 15_000 });
+  await row.click();
+  await expect(form.locator("[data-link-picker]")).toHaveCount(0, {
+    timeout: 15_000,
+  });
+  const shown = `${before} ${title}`;
+  await expect(box).toHaveValue(shown);
+  return shown;
 }
 
 test.describe("words a draft choice drops are kept on the card (live devserver)", () => {
@@ -256,7 +399,7 @@ test.describe("words a draft choice drops are kept on the card (live devserver)"
       "asides-keep",
     );
     await clash.scrollIntoViewIfNeeded();
-    await shot(page, testInfo, "clash-two-versions");
+    await shots(page, testInfo, "clash-two-versions");
 
     await clash.getByRole("button", { name: "Keep my text" }).click();
     await expect(clash).toHaveCount(0);
@@ -278,7 +421,7 @@ test.describe("words a draft choice drops are kept on the card (live devserver)"
       .poll(() => asidesOnDisk(page.request, recoverySession, cardId))
       .toEqual([{ text: MAIN, from: "board-version" }]);
     await kept.scrollIntoViewIfNeeded();
-    await shot(page, testInfo, "aside-after-keep");
+    await shots(page, testInfo, "aside-after-keep");
 
     // On the device's disk: the list is there after the page comes back.
     let again = await reopen(page, cardId);
@@ -331,12 +474,80 @@ test.describe("words a draft choice drops are kept on the card (live devserver)"
       .toEqual([{ text: ADDITION, from: "box-text" }]);
     expect((await draftOf(page.request, { card_id: cardId }))?.text).toBe(MAIN);
     await kept.scrollIntoViewIfNeeded();
-    await shot(page, testInfo, "aside-after-take");
+    await shots(page, testInfo, "aside-after-take");
 
     await kept.getByRole("button", { name: "Discard my text" }).click();
     await expect(kept).toHaveCount(0);
     await expect
       .poll(() => asidesOnDisk(page.request, recoverySession, cardId))
+      .toEqual([]);
+    await clearCardDrafts(page.request, cardId);
+  });
+
+  test("an aside keeps who it was for and its links, and says them", async ({
+    page,
+    recoverySession,
+  }, testInfo) => {
+    const linked = ownCard(testInfo, "asides-linked", {
+      column: "backlog",
+      title: "Linked card",
+      body: "Linked from a draft by board-draft-asides.spec.ts.",
+    });
+    const { cardId, detail, box, clash } = await clashOverAddition(
+      page,
+      testInfo,
+      "asides-whole",
+      {
+        writer: WRITER,
+        more: async (open, words) => {
+          await addRecipient(page, open, WRITER);
+          return addLink(page, open, words, linked.title);
+        },
+      },
+    );
+
+    await clash
+      .getByRole("button", { name: "Use the other device's text" })
+      .click();
+    await expect(clash).toHaveCount(0);
+    await expect(box).toHaveValue(MAIN);
+    const kept = keptList(detail);
+    await expect(kept.getByRole("textbox")).toHaveCount(1);
+    // The kept words hold the link as it is written, after the words typed.
+    await expect(kept.getByRole("textbox")).toHaveValue(startingWith(ADDITION));
+    await expect(kept.getByText(FROM_BOX, { exact: true })).toBeVisible();
+    await expect(
+      kept.getByText(new RegExp(`^To: (.+, )?${WRITER}(, .+)?$`)),
+    ).toBeVisible();
+    await expect(
+      kept.getByText(`Links: ${linked.id}`, { exact: true }),
+    ).toBeVisible();
+    await expect
+      .poll(async () =>
+        (await asideBodies(page.request, recoverySession, cardId)).map((b) => ({
+          from: b.from,
+          words: typeof b.text === "string" && b.text.startsWith(ADDITION),
+          to: (parsed(b.to) as { names?: unknown } | null)?.names,
+          links: ((parsed(b.links) as { target?: unknown }[] | null) ?? []).map(
+            (l) => l.target,
+          ),
+        })),
+      )
+      .toEqual([
+        {
+          from: "box-text",
+          words: true,
+          to: expect.arrayContaining([WRITER]),
+          links: [{ kind: "card", id: linked.id }],
+        },
+      ]);
+    await kept.scrollIntoViewIfNeeded();
+    await shots(page, testInfo, "aside-with-to-and-links");
+
+    await kept.getByRole("button", { name: "Discard my text" }).click();
+    await expect(kept).toHaveCount(0);
+    await expect
+      .poll(() => asideBodies(page.request, recoverySession, cardId))
       .toEqual([]);
     await clearCardDrafts(page.request, cardId);
   });
@@ -367,7 +578,7 @@ test.describe("words a draft choice drops are kept on the card (live devserver)"
     await expect(clash).toContainText(REMOVED);
     await expect(commentBox(detail)).toHaveValue(words);
     await clash.scrollIntoViewIfNeeded();
-    await shot(page, testInfo, "removed-elsewhere");
+    await shots(page, testInfo, "removed-elsewhere");
 
     detail = await reopen(page, card.id);
     clash = detail.getByTestId("draft-clash");
@@ -432,7 +643,7 @@ test.describe("words a draft choice drops are kept on the card (live devserver)"
       "You have an unsent comment on this card.",
     );
     await line.scrollIntoViewIfNeeded();
-    await shot(page, testInfo, "unsent-comment-line");
+    await shots(page, testInfo, "unsent-comment-line");
 
     await line.getByRole("button", { name: "Show my comment" }).click();
     await expect(commentBox(detail)).toHaveValue(comment);
