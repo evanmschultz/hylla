@@ -22,6 +22,7 @@
 //!   Only HEAD and a working-pinned `At(working)` read keep the overlay; see
 //!   [`push_snapshot_predicate`].
 
+pub(crate) mod change_lines;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -3340,7 +3341,7 @@ mod tests {
 
     use super::*;
 
-    async fn store() -> SqliteStorage {
+    pub(super) async fn store() -> SqliteStorage {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
@@ -5460,7 +5461,7 @@ mod tests {
     /// A range over every row of a table, a scan of one by any alias, or a temp object
     /// that SQLite spills past its own small cache (sqlite.org/tempfiles.html). Each
     /// makes a read cost what the board holds, or write the disk.
-    fn assert_no_whole_table_or_temp_object(plan: &[String], what: &str) {
+    pub(super) fn assert_no_whole_table_or_temp_object(plan: &[String], what: &str) {
         for refused in [
             "idx_nodes_opened",
             "idx_edges_opened",
@@ -5480,7 +5481,7 @@ mod tests {
         );
     }
 
-    fn assert_plan_holds(plan: &[String], needed: &[&str], what: &str) {
+    pub(super) fn assert_plan_holds(plan: &[String], needed: &[&str], what: &str) {
         assert!(
             plan.iter()
                 .any(|step| needed.iter().all(|part| step.contains(part))),
@@ -5488,10 +5489,9 @@ mod tests {
         );
     }
 
-    /// A file holding what a planner weighs: cards, closed versions, threads and
-    /// receipts. Stats change a plan only after `ANALYZE`, so a test of a plan runs on
-    /// this file with and without them.
-    async fn populated_facts_store(analyzed: bool) -> SqliteStorage {
+    /// A file of what a planner weighs: cards, closed versions, threads and receipts. Only
+    /// `ANALYZE` gives a planner stats, so a plan's test runs on this file with and without.
+    pub(super) async fn populated_facts_store(analyzed: bool) -> SqliteStorage {
         let storage = store().await;
         storage
             .ensure_work_receipt_schema()

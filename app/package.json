@@ -16,7 +16,6 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "desktop:build": "tauri build --bundles app",
-    "desktop:build:dev": "tauri build --debug --bundles app --config src-tauri/tauri.dev.conf.json",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "tsc --noEmit -p tsconfig.e2e.json && { playwright test; main=$?; playwright test -c playwright.quiet.config.ts; quiet=$?; playwright test -c playwright.stale.config.ts; stale=$?; playwright test -c tests/fixtures/vite-warm-entry/controls.config.ts; controls=$?; playwright test -c tests/fixtures/vite-warm-entry/expiry.config.ts; expiry=$?; test \"$main\" -eq 0 && test \"$quiet\" -eq 0 && test \"$stale\" -eq 0 && test \"$controls\" -eq 0 && test \"$expiry\" -eq 0; }",

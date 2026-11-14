@@ -124,15 +124,15 @@ describe("iOS Xcode project identity", () => {
       "DevelopmentTeam = ABCDE12345;",
       'DevelopmentTeamName = "Someone";',
       'PROVISIONING_PROFILE_SPECIFIER = "Evan Dev";',
-      'INFOPLIST_KEY_CFBundleDisplayName = "Hylla Dev";',
+      'INFOPLIST_KEY_CFBundleDisplayName = "Hylla Test";',
       'CODE_SIGN_IDENTITY = "Apple Development";',
-      '"PRODUCT_BUNDLE_IDENTIFIER[sdk=iphoneos*]" = io.hylla.mobile.dev;',
-      '"PRODUCT_BUNDLE_IDENTIFIER[sdk=iphoneos*]"=io.hylla.mobile.dev;',
-      "PRODUCT_BUNDLE_IDENTIFIER[sdk=iphoneos*] = io.hylla.mobile.dev;",
-      '"PRODUCT_BUNDLE_IDENTIFIER[sdk=iphoneos*][arch=arm64]" = io.hylla.mobile.dev;',
+      '"PRODUCT_BUNDLE_IDENTIFIER[sdk=iphoneos*]" = io.hylla.mobile.test;',
+      '"PRODUCT_BUNDLE_IDENTIFIER[sdk=iphoneos*]"=io.hylla.mobile.test;',
+      "PRODUCT_BUNDLE_IDENTIFIER[sdk=iphoneos*] = io.hylla.mobile.test;",
+      '"PRODUCT_BUNDLE_IDENTIFIER[sdk=iphoneos*][arch=arm64]" = io.hylla.mobile.test;',
       '"PRODUCT_NAME[sdk=iphoneos*]" = "Hylla Test";',
       '"PRODUCT_NAME[sdk=iphoneos*][arch=*]" = "Hylla Test";',
-      "PRODUCT_BUNDLE_IDENTIFIER = io.hylla.mobile.dev;",
+      "PRODUCT_BUNDLE_IDENTIFIER = io.hylla.mobile.test;",
       'PRODUCT_NAME = "Hylla Test";',
     ];
     for (const form of forms)
@@ -154,7 +154,7 @@ describe("iOS Xcode project identity", () => {
       identityProblems(
         pbx.replace(
           "PRODUCT_BUNDLE_IDENTIFIER = io.hylla.mobile;",
-          "PRODUCT_BUNDLE_IDENTIFIER = io.hylla.mobile.dev;",
+          "PRODUCT_BUNDLE_IDENTIFIER = io.hylla.mobile.test;",
         ),
       ).join(),
     ).toMatch(/not allowed in target\/release/);

@@ -1382,37 +1382,36 @@ mod tests {
 
     /// The question link `hylla serve` wires, opened through the one settings
     /// path every CLI host takes, under the root the environment names.
-    async fn served_link(dir: &std::path::Path, leaf: &str) -> String {
+    async fn served_link(dir: &std::path::Path, leaf: &str) -> Option<String> {
         let root = camino::Utf8PathBuf::from_path_buf(dir.join(leaf)).expect("utf8 tempdir path");
         let db = open_settings_db(&HostEnv::with_data_dir(&root))
             .await
             .expect("open settings");
-        let link = db
-            .question_link()
-            .await
-            .expect("read")
-            .expect("seeded on open");
-        hylla_mcp::notify::question_url(&link, "hylla-work@main/question/q1")
-            .expect("link")
-            .to_string()
+        let link = db.question_link().await.expect("read")?;
+        Some(
+            hylla_mcp::notify::question_url(&link, "hylla-work@main/question/q1")
+                .expect("link")
+                .to_string(),
+        )
     }
 
-    /// Whichever build this binary is, the installed app's root sends only
-    /// stable links and the dev app's root only dev ones: under a debug test
-    /// build the stable half is the one a binary-keyed rule would get wrong.
+    /// Whichever build this binary is, the installed app's root sends stable
+    /// links and a `-dev` root sends none, so a debug or test host never opens
+    /// the real phone app. Under a debug test build the stable half is the one
+    /// a binary-keyed rule would get wrong.
     #[tokio::test]
-    async fn a_stable_root_never_sends_a_dev_link_and_a_dev_root_never_a_stable_one() {
+    async fn a_stable_root_sends_stable_links_and_a_dev_root_sends_none() {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().unwrap();
 
         let stable = "hylla://question?id=hylla-work%40main%2Fquestion%2Fq1";
-        let dev = "hylla-dev://question?id=hylla-work%40main%2Fquestion%2Fq1";
+        let stable = Some(stable.to_owned());
         assert_eq!(served_link(dir.path(), "io.hylla.app").await, stable);
-        assert_eq!(served_link(dir.path(), "io.hylla.app-dev").await, dev);
+        assert_eq!(served_link(dir.path(), "io.hylla.app-dev").await, None);
 
-        // A second open of each root, by any binary, leaves its scheme alone.
+        // A second open of each root, by any binary, leaves it as it was.
         assert_eq!(served_link(dir.path(), "io.hylla.app").await, stable);
-        assert_eq!(served_link(dir.path(), "io.hylla.app-dev").await, dev);
+        assert_eq!(served_link(dir.path(), "io.hylla.app-dev").await, None);
     }
 
     /// A component row sits above the shipped definition and below env: the row

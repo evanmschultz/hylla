@@ -775,12 +775,11 @@ fn form_encode(s: &str) -> String {
         .collect()
 }
 
-/// The tap target follows the ROOT the question was written to, and this test
-/// binary's `hylla` is a debug build: the installed app's root still opens only
-/// the stable phone app, and the dev app's root only the dev one.
+/// The tap target follows the ROOT the question was written to; this test's `hylla` is a debug
+/// build. The installed app's root opens the stable phone app; a `-dev` root's push has none.
 #[test]
-fn each_root_links_its_own_phone_app_and_never_the_other() {
-    for (leaf, scheme) in [("io.hylla.app", "hylla"), ("io.hylla.app-dev", "hylla-dev")] {
+fn only_the_stable_root_links_the_phone_app() {
+    for (leaf, scheme) in [("io.hylla.app", Some("hylla")), ("io.hylla.app-dev", None)] {
         let (base, log) =
             hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
         let env = env_notifying_at(leaf, &base, true);
@@ -797,9 +796,10 @@ fn each_root_links_its_own_phone_app_and_never_the_other() {
                     .collect()
             })
             .collect();
+        let link = |id: &str| scheme.map(|s| format!("{s}://question?id={}", form_encode(id)));
         let want: Vec<Vec<String>> = [&question, &follow_id]
             .iter()
-            .map(|id| vec![format!("{scheme}://question?id={}", form_encode(id))])
+            .map(|id| link(id.as_str()).into_iter().collect())
             .collect();
         assert_eq!(clicks, want, "{leaf}");
     }

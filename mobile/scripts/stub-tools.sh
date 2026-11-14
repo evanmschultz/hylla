@@ -77,7 +77,7 @@ case ${0##*/} in
       printf '%s' "$APPLE_DEVELOPMENT_TEAM" >"$SEEN/team"
       printf '%s' "${CARGO_PROFILE_RELEASE_DEBUG-unset}" >"$SEEN/release-debug"
       printf '%s %s %s' "${APPLE_API_KEY-unset}" "${APPLE_API_ISSUER-unset}" "${APPLE_API_KEY_PATH-unset}" >"$SEEN/api-env"
-      mkdir -p "src-tauri/gen/apple/build/arm64-sim/Hylla Dev.app"
+      mkdir -p "src-tauri/gen/apple/build/arm64-sim/Hylla Test.app"
     fi
     if [ -n "${TAURI_RUNS_XCODEBUILD:-}" ]; then
       xcodebuild -downloadPlatform iOS || exit
