@@ -14,9 +14,10 @@ import {
 } from "@testing-library/react";
 import { type ReactElement, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DraftConflict, useBoardDraft } from "./boardDraft";
+import { useBoardDraft } from "./boardDraft";
 import { DraftBoard, emptyBoard } from "./boardDraft.test-support";
 import { desktop } from "./desktop.test-support";
+import { DraftConflict } from "./boardDraftNotices";
 import { useKanbanBoard } from "./useKanbanBoard";
 
 // Hylla's own client runs for real; the desktop answers through Tauri's IPC

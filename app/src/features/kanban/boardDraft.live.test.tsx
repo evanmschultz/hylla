@@ -14,8 +14,9 @@ import {
 } from "@testing-library/react";
 import { type ReactElement, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DraftConflict, useBoardDraft } from "./boardDraft";
+import { useBoardDraft } from "./boardDraft";
 import { DraftBoard, emptyBoard } from "./boardDraft.test-support";
+import { DraftConflict } from "./boardDraftNotices";
 import { desktop } from "./desktop.test-support";
 import { useKanbanBoard } from "./useKanbanBoard";
 

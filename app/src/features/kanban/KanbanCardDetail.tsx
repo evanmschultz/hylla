@@ -152,13 +152,13 @@ import {
   linkTargetWhat,
   questionText,
 } from "./board";
+import { useBoardDraft } from "./boardDraft";
 import {
   DraftClashNotice,
   DraftNotKeptNotice,
   DraftUnreachedNotice,
   notKept,
-  useBoardDraft,
-} from "./boardDraft";
+} from "./boardDraftNotices";
 import { BoardNamesContext } from "./boardNames";
 import { CardBreadcrumb } from "./CardBreadcrumb";
 import { CardEditText } from "./CardEditText";

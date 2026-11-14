@@ -33,13 +33,13 @@ import {
 } from "vitest";
 import {
   type BoardDraft,
-  DraftConflict,
   flushBoardDrafts,
   type UnsavedDraft,
   unsavedBoardDrafts,
   useBoardDraft,
 } from "./boardDraft";
 import { DraftBoard } from "./boardDraft.test-support";
+import { DraftConflict } from "./boardDraftNotices";
 import { desktop } from "./desktop.test-support";
 
 // Hylla's own client runs for real; the desktop answers through Tauri's IPC
