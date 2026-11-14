@@ -112,6 +112,13 @@ export function CardEditText({
   // sends it only while the card still has it, so no newer change is
   // written over unseen.
   const [told, setTold] = useState<string | null>(null);
+  // A save was refused while this page still showed the card the words
+  // began on: the person is told as the newer card arrives.
+  const [owed, setOwed] = useState(false);
+  if (owed && begun !== null && card.version !== begun.version) {
+    setOwed(false);
+    setTold(card.version);
+  }
   const latest = useRef({ card, begun, title, body });
   latest.current = { card, begun, title, body };
   // Typed since the dialog opened. Words the store could not take yet are
@@ -153,12 +160,14 @@ export function CardEditText({
     setBody(now.body);
     setFromKept(false);
     setTold(null);
+    setOwed(false);
   };
   const begin = (): void => {
     const now = latest.current.card;
     typed.current = false;
     pausedAtOpen.current = fieldPaused(key);
     setRefused(null);
+    setOwed(false);
     const kept = readCardEdit(card.id);
     if (kept !== null && kept.title === now.title && kept.body === now.body) {
       forget();
@@ -236,7 +245,9 @@ export function CardEditText({
       if (words.includes(STALE)) {
         setRefused(staleLine(card.id, words));
         stale.current = words;
-        setTold(latest.current.card.version);
+        const now = latest.current.card.version;
+        if (now === begun.version) setOwed(true);
+        else setTold(now);
       } else {
         setRefused(words);
       }

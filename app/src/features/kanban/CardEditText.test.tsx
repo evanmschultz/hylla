@@ -505,6 +505,36 @@ describe("what is typed is kept on this device until it is saved or thrown away"
     ]);
   });
 
+  // The save was refused before the board showed the newer card: the notice
+  // comes as that card arrives, and the next Save is the one that goes over.
+  it("refused before the newer card arrives, says so as it arrives and saves over it on the next Save", async () => {
+    const drift =
+      'the card\'s text changed since it was read, so card "hylla.work@main/card/idea" was not changed; reload and try again';
+    let refuse = true;
+    const { d, rerender } = panel((request) => {
+      if (refuse) throw drift;
+      return SAVED(request);
+    });
+    const dialog = openEdit();
+    fireEvent.change(within(dialog).getByLabelText("Text"), {
+      target: { value: "typed here" },
+    });
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    });
+    expect(within(dialog).queryByText(CHANGED_WORDS)).toBeNull();
+    rerender({ ...draft(), version: "v8", body: "typed on the phone" });
+    expect(within(dialog).getByText(CHANGED_WORDS)).toBeTruthy();
+    refuse = false;
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    });
+    expect(d.calls("hylla_card_edit").map((c) => c.request)).toEqual([
+      { card_id: CARD, card_version: "v7", body: "typed here" },
+      { card_id: CARD, card_version: "v8", body: "typed here" },
+    ]);
+  });
+
   it("deletes it when the card's text already matches it", async () => {
     const { rerender } = panel();
     let dialog = openEdit();
