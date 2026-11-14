@@ -103,7 +103,6 @@ vi.mock("@tanstack/react-virtual", () => ({
   }),
 }));
 
-import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { FileExplorer } from "./FileExplorer";
 
 beforeAll(() => {
@@ -118,19 +117,9 @@ beforeAll(() => {
 
 afterEach(cleanup);
 
-// App always hands the explorer its attach handler; the explorer is the one
-// gate, for its tree menu and for the search hits it renders.
 describe("the explorer offers no 'Attach to Agent'", () => {
   it("in a file's menu or a search hit's menu", async () => {
-    expect(AI_CHAT_ON_THIS_BUILD).toBe(false);
-    const attach = vi.fn();
-    render(
-      <FileExplorer
-        rootPath={ROOT}
-        onOpenFile={() => {}}
-        onAttachToAgent={attach}
-      />,
-    );
+    render(<FileExplorer rootPath={ROOT} onOpenFile={() => {}} />);
 
     // The listing arrives from the desktop a moment after the first render.
     const row = await waitFor(() => {
@@ -158,6 +147,5 @@ describe("the explorer offers no 'Attach to Agent'", () => {
     // Control: the search hit's menu opened with its own entries.
     expect(hitMenu.textContent).toContain("Copy Path");
     expect(hitMenu.textContent).not.toContain("Attach to Agent");
-    expect(attach).not.toHaveBeenCalled();
   });
 });

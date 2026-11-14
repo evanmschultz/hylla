@@ -151,7 +151,6 @@ type Props = {
   onRequestClose: () => void;
   onActiveChange?: (active: boolean) => void;
   onRevealInTerminal?: (path: string) => void;
-  onAttachToAgent?: (path: string) => void;
   /**
    * A finger uses it: the box, its clear control and each hit are touch size,
    * and the hits can be filtered and sorted.
@@ -177,7 +176,6 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
       onRequestClose,
       onActiveChange,
       onRevealInTerminal,
-      onAttachToAgent,
       touch = false,
       pageSize = SEARCH_PAGE,
     }: Props,
@@ -577,17 +575,6 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                         >
                           Copy Path
                         </ContextMenuItem>
-                        {onAttachToAgent && (
-                          <>
-                            <ContextMenuSeparator />
-                            <ContextMenuItem
-                              className={COMPACT_ITEM}
-                              onSelect={() => onAttachToAgent(hit.path)}
-                            >
-                              Attach to Agent
-                            </ContextMenuItem>
-                          </>
-                        )}
                       </ContextMenuContent>
                     </ContextMenu>
                   );

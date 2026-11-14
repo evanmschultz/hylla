@@ -212,8 +212,6 @@ function Editor() {
         home={null}
         onCd={() => {}}
         onWorkspaceChange={() => {}}
-        onOpenMini={() => {}}
-        hasComposer={false}
         privateActive={false}
         saveDirty={dirty}
         onSave={() => note("strip save")}
