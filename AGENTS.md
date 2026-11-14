@@ -65,9 +65,10 @@ Developer's order, 2026-11-14.
 - Notify the developer only to ask him something or to answer him. Address a session (`to`) only
   for a state change it must act on. Progress goes on the card with `notify: false` and no `to`.
   Never pass both `to` and `notify: false`.
-- Every mention of a card, comment or file in a card or comment is a link, never a bare key or
-  title: pass it in the item's `links` and write `[its title](./ref/<key>)` in the text. A person
-  types `[[` for the same thing. Links are what a reader clicks and what builds the board's graph.
+- Every mention of a card, sub-card, comment, question, answer or file is a link, every time:
+  pass it in the item's `links` and write `[its title](./ref/<key>)` in the text. Never write
+  "that card", "the ask above", a bare key or a bare title. A person types `[[` for the same
+  thing. Links are what a reader clicks and what builds the board's graph.
 - A new card has no parent unless it is truly a part of one piece of work. The board shows
   top-level cards only.
 - An orchestrator session or a verifier asks the developer directly, on its own question card. No
