@@ -702,8 +702,8 @@ pub async fn hylla_draft_get(
         .map_err(|e| e.to_string())
 }
 
-/// The Tauri leg of the devserver's `POST /draft_save`, sized by this host's
-/// declared work limits.
+/// The Tauri leg of the devserver's `POST /draft_save`. The person's text is
+/// never sized; a refusal is an answer, never an error.
 #[tauri::command]
 pub async fn hylla_draft_save(
     state: State<'_, HyllaState>,

@@ -10215,15 +10215,15 @@ impl ItemAudit {
 }
 
 /// Refuses a card that could not be asked about as a question, as
-/// [`WorkGraph::ask_about_card`] would.
+/// [`WorkGraph::ask_about_card`] would. Its stored text is carried, never sized.
 fn check_card_question(
     limits: &WorkLimits,
     title: Option<&str>,
     body: &str,
 ) -> Result<(), WorkError> {
     let (title, body) = hylla_work::card_question_text(title, body)?;
-    limits.check_title(&title)?;
-    limits.check_body("body", &body)
+    limits.without_text_limits().check_title(&title)?;
+    limits.without_text_limits().check_body("body", &body)
 }
 
 fn failed_outcome(

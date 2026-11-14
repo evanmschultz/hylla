@@ -141,3 +141,10 @@ async fn the_named_tools_write_nothing() {
         "one placed move wrote {landed_written} bytes, above the {WRITE_LIMIT} byte limit"
     );
 }
+
+// Both declared here, not in `card.rs`, which may not grow.
+#[path = "card_needs_you_carry_tests.rs"]
+mod needs_you_carry_tests;
+
+#[path = "card_agent_text_limit_tests.rs"]
+mod agent_text_limit_tests;

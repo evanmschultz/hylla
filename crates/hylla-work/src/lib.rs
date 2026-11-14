@@ -26,6 +26,7 @@ mod search;
 /// Settings changes an agent asks for, decided by the person.
 pub mod settings_request;
 mod sight;
+mod unbounded_text;
 mod user_read;
 pub mod write_counter;
 
@@ -4181,13 +4182,11 @@ impl WorkGraph {
 
     /// Raises the question a board card asks about ITSELF: the card's title
     /// and text as the question's, hung on the card and `caused_by` it, so the
-    /// card is answerable exactly as any question on it is.
+    /// card is answerable exactly as any question on it is. That text is the
+    /// card's own, carried over, so `limits` never bound its length.
     ///
-    /// Keyed by the card version that raised it: one arrival claims one id, so
-    /// a retry of the same arrival is refused rather than asked twice.
-    ///
-    /// `terminal` names the desktop terminal the mover runs in, when it runs
-    /// in one, as [`NewQuestion::terminal`].
+    /// Keyed by the card version that raised it, so a retry of one arrival is
+    /// refused, not asked twice. `terminal` is as [`NewQuestion::terminal`].
     ///
     /// # Errors
     /// As [`card_question_text`] and [`ask`](Self::ask).
@@ -4199,6 +4198,7 @@ impl WorkGraph {
         terminal: Option<String>,
     ) -> Result<WorkNode, WorkError> {
         expect_kind(card, WorkNodeKind::Card)?;
+        let limits = &limits.without_text_limits();
         let (title, body) = card_question_text(card.title.as_deref(), &card.body)?;
         let new = NewQuestion {
             key: format!("card-{}", card.uuid),

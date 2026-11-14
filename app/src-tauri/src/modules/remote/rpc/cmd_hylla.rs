@@ -4313,11 +4313,11 @@ mod tests {
         assert_eq!(r["outcome"], json!("saved"), "{r}");
     }
 
-    /// A draft at the declared size, made of text the wire must escape and
-    /// four-byte characters, crosses the phone link in parts and reads back
-    /// whole; one character more is refused, and nothing is kept for it.
+    /// A person's draft at three times the agent body limit, of escaped and
+    /// four-byte text, crosses the phone link in parts and reads back whole,
+    /// as does one character more: only the link's far larger frame cap binds.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_draft_at_the_size_limit_crosses_the_phone_link_whole() {
+    async fn a_persons_draft_far_over_the_body_limit_crosses_the_phone_link_whole() {
         let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
@@ -4351,8 +4351,8 @@ mod tests {
             )
             .await
             .expect("an agent's card");
-        let text: String = "\"\\\u{1}\u{1F600}".repeat(5_000);
-        assert_eq!(text.chars().count(), 20_000);
+        let text: String = "\"\\\u{1}\u{1F600}".repeat(15_000);
+        assert_eq!(text.chars().count(), 60_000);
         let saved = p
             .call(
                 "hylla_draft_save",
@@ -4382,7 +4382,7 @@ mod tests {
                 json!({"request": {"card_id": card.id.as_str(), "text": more, "to": [], "base": version}}),
             )
             .await;
-        assert!(over.is_err(), "one character over is refused: {over:?}");
+        assert_eq!(over.expect("saved too")["outcome"], json!("saved"));
         let kept = p
             .call(
                 "hylla_draft_get",
@@ -4392,8 +4392,8 @@ mod tests {
             .expect("read");
         assert_eq!(
             kept["text"].as_str(),
-            Some(text.as_str()),
-            "the kept text stays"
+            Some(more.as_str()),
+            "read back whole"
         );
     }
 
