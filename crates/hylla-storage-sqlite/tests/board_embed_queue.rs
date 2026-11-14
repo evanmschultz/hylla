@@ -392,3 +392,205 @@ async fn an_open_keeps_a_current_queue_and_remakes_an_altered_trigger() {
         assert_eq!(rows(&path), before, "{format:?}: rows kept");
     }
 }
+
+/// The queue's table and triggers as `(type, name, sql)`, by name.
+fn queue_objects(path: &Path) -> Vec<(String, String, Option<String>)> {
+    let conn = raw(path);
+    let mut stmt = conn
+        .prepare(
+            "SELECT type, name, sql FROM sqlite_master WHERE name LIKE 'board_embed_queue%' ORDER BY name",
+        )
+        .expect("objects");
+    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .expect("rows")
+        .collect::<Result<_, _>>()
+        .expect("object rows")
+}
+
+/// The queue's objects of a freshly made file of `format`.
+async fn fresh_queue_objects(format: BoardFormat) -> Vec<(String, String, Option<String>)> {
+    let dir = tempfile::tempdir().expect("dir");
+    let (store, path) = board(&dir, format).await;
+    drop(store);
+    let objects = queue_objects(&path);
+    let kinds: Vec<(&str, &str)> = objects
+        .iter()
+        .map(|(kind, name, _)| (kind.as_str(), name.as_str()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("table", "board_embed_queue"),
+            ("trigger", "board_embed_queue_ad"),
+            ("trigger", "board_embed_queue_ai"),
+            ("trigger", "board_embed_queue_au"),
+        ],
+        "control: {format:?}: a fresh file has one table and three triggers"
+    );
+    objects
+}
+
+/// Makes the file look as one made before the queue existed.
+fn drop_the_queue(path: &Path) {
+    raw(path)
+        .execute_batch(
+            "DROP TRIGGER board_embed_queue_ai;
+             DROP TRIGGER board_embed_queue_ad;
+             DROP TRIGGER board_embed_queue_au;
+             DROP TABLE board_embed_queue;",
+        )
+        .expect("drop the queue");
+    assert!(queue_objects(path).is_empty(), "control: no queue");
+}
+
+/// Every row of `nodes` in full, by key, as SQLite stores each value.
+fn nodes_rows(conn: &Connection) -> Vec<Vec<rusqlite::types::Value>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT * FROM nodes
+             ORDER BY scope_kind, artifact_id, branch, node_id, version_start",
+        )
+        .expect("prepare");
+    let columns = stmt.column_count();
+    stmt.query_map([], |row| (0..columns).map(|i| row.get(i)).collect())
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("rows")
+}
+
+fn user_version(conn: &Connection) -> i64 {
+    conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("user version")
+}
+
+/// A file made before the queue existed gains the queue at its next open.
+/// Its own rows stay byte for byte, the open queues none of them, and a
+/// later write queues as on a fresh file.
+#[tokio::test]
+async fn a_file_made_before_the_queue_gains_it_at_the_next_open_with_its_rows_untouched() {
+    for format in BOARD_FORMATS {
+        let fresh = fresh_queue_objects(format).await;
+        let dir = tempfile::tempdir().expect("dir");
+        let (store, path) = board(&dir, format).await;
+        {
+            let conn = raw(&path);
+            insert(&conn, "card", "work.card", 1, CARD);
+            insert(&conn, "comment", "work.comment", 2, TEXT);
+            insert(&conn, "question", "work.question", 3, TEXT);
+            insert(
+                &conn,
+                "line",
+                "work.comment",
+                4,
+                r#"{"body":"moved","change":{"action":"moved"}}"#,
+            );
+            conn.execute(
+                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end, content)
+                 VALUES ('artifact', 'hylla.work', 'main', ?1, 'work.card', 'closed', ?2, ?3, ?4)",
+                rusqlite::params![id("closed"), Snapshot::SCALE * 5, Snapshot::SCALE * 6, CARD],
+            )
+            .expect("a closed row");
+        }
+        drop(store);
+        drop_the_queue(&path);
+        let (rows, version) = {
+            let conn = raw(&path);
+            (nodes_rows(&conn), user_version(&conn))
+        };
+        assert_eq!(rows.len(), 5, "control: {format:?}: five rows");
+
+        drop(open(&path).await);
+
+        assert_eq!(queue_objects(&path), fresh, "{format:?}: the queue made");
+        let conn = raw(&path);
+        assert_eq!(nodes_rows(&conn), rows, "{format:?}: rows untouched");
+        assert_eq!(user_version(&conn), version, "{format:?}: user version");
+        assert_eq!(queue_rows(&conn), 0, "{format:?}: old rows not queued");
+        insert(&conn, "later", "work.comment", 10, TEXT);
+        assert_eq!(queue_rows(&conn), 1, "{format:?}: one queue row");
+        assert_eq!(queued(&conn), [waiting("later", 10)], "{format:?}");
+    }
+}
+
+/// The lock wait a program declares before its schema, as a board open does;
+/// this test's own numbers, well above two opens' wait.
+fn contention() -> hylla_storage_sqlite::WriteContention {
+    hylla_storage_sqlite::WriteContention::new(
+        std::time::Duration::from_millis(5_000),
+        std::num::NonZeroU32::new(8).expect("attempts"),
+        std::time::Duration::from_millis(5),
+        std::time::Duration::from_millis(200),
+    )
+    .expect("contention")
+}
+
+/// Two opens of a file with no queue, each as a board program opens it,
+/// released together by a barrier, both succeed and leave one queue. The
+/// barrier only starts both opens at once:
+/// each open's check for the queue runs inside the store, so the test cannot
+/// force both checks before either write. The case runs many times on fresh
+/// files to make the overlap likely.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_opens_started_together_on_a_file_without_the_queue_make_it_once() {
+    const REPEATS: usize = 20;
+    for format in BOARD_FORMATS {
+        let fresh = fresh_queue_objects(format).await;
+        for round in 0..REPEATS {
+            let dir = tempfile::tempdir().expect("dir");
+            let (store, path) = board(&dir, format).await;
+            drop(store);
+            drop_the_queue(&path);
+
+            let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+            let opens: Vec<_> = (0..2)
+                .map(|_| {
+                    let (barrier, path) = (std::sync::Arc::clone(&barrier), path.clone());
+                    tokio::spawn(async move {
+                        barrier.wait().await;
+                        let store = SqliteStorage::open_local_as(&path, StoreRole::Work)
+                            .await
+                            .map_err(|error| format!("open: {error:?}"))?;
+                        store
+                            .configure_write_contention(contention())
+                            .await
+                            .map_err(|error| format!("contention: {error:?}"))?;
+                        store
+                            .use_write_ahead_log()
+                            .await
+                            .map_err(|error| format!("wal: {error:?}"))?;
+                        Storage::ensure_schema(&store)
+                            .await
+                            .map_err(|error| format!("schema: {error:?}"))?;
+                        Storage::ensure_work_receipt_schema(&store)
+                            .await
+                            .map_err(|error| format!("work schema: {error:?}"))?;
+                        Ok::<_, String>(store)
+                    })
+                })
+                .collect();
+            let mut stores = Vec::new();
+            for open in opens {
+                let opened = open.await.expect("open task");
+                stores.push(opened.unwrap_or_else(|error| {
+                    panic!("{format:?} round {round}: an open failed: {error}")
+                }));
+            }
+
+            assert_eq!(
+                queue_objects(&path),
+                fresh,
+                "{format:?} round {round}: one queue"
+            );
+            let conn = raw(&path);
+            assert_eq!(queue_rows(&conn), 0, "{format:?} round {round}: empty");
+            insert(&conn, "later", "work.comment", 1, TEXT);
+            assert_eq!(
+                queued(&conn),
+                [waiting("later", 1)],
+                "{format:?} round {round}: queued once"
+            );
+            drop(conn);
+            drop(stores);
+        }
+    }
+}
