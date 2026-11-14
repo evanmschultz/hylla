@@ -29,7 +29,8 @@ async fn a_scan_that_fails_after_the_read_loses_nothing() {
         let mut watcher = s.serve();
         take(&mut watcher).await;
         let path = s.dir.path().join("settings.db");
-        let damage = "UPDATE settings_decisions SET decision = 'damaged'";
+        // An approval holds no comment, so that column keeps the true value.
+        let damage = "UPDATE settings_decisions SET comment = recipients, recipients = '[1]'";
         assert_eq!(damage_with(&path, damage), 1, "{format:?}: one decision");
         let said = comment(&s.work, &mine, "said", OTHER, &[ME]).await;
         let reads = watcher.read.advances.len();
@@ -47,7 +48,7 @@ async fn a_scan_that_fails_after_the_read_loses_nothing() {
             watcher.read.view().is_none(),
             "{format:?}: a failed poll holds no cursor"
         );
-        let repair = "UPDATE settings_decisions SET decision = 'approved'";
+        let repair = "UPDATE settings_decisions SET recipients = comment, comment = NULL";
         assert_eq!(damage_with(&path, repair), 1, "{format:?}: repaired");
         let owed = owed_from_scratch(&watcher).await;
         let next = polled(&mut watcher).await;
