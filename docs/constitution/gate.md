@@ -197,6 +197,12 @@ passes a thread or job count, and the recipe sets none.
   holds the gate's build folder, and removes it when the job ends, on pass or fail. A job reused
   from an earlier pass writes nothing. While the file exists, other sessions start no heavy run. A
   file left by a killed gate is stale: remove it once no gate runs.
+- **Every `ci-job` run bounds cargo's incremental state first** (`xtask/src/incremental_cap.rs`).
+  Cargo never trims `<build folder>/<profile>/incremental`. First it removes each crate variant
+  folder in there that no build touched for 48 hours (`XTASK_INCREMENTAL_MAX_AGE_HOURS`, `0` off).
+  Then, if what is left still passes 60 GiB (`XTASK_INCREMENTAL_CAP_GIB`, `0` off), it deletes the
+  whole `incremental` folders. Never anything else, never `cargo clean`. It checks the checkout's
+  build folder and, with a declared `CARGO_TARGET_DIR`, its `-tauri` and `-mobile` siblings.
 - cargo: the worktrunk pre-start hook (`.config/wt.toml`) writes `[build] jobs` as half the cores
   into each new worktree's `.hylla/cargo-build.toml`. The gate's fixed checkout (folder `wt-batch3`)
   and the main checkout carry no cap. The hook matches the folder name: the marker cannot exist
@@ -815,6 +821,11 @@ Local properties that need care:
   duplicated dependency fails it (DL-401 item 2). `cargo xtask ci` runs the same pair as
   `unused-deps` and `duplicate-deps`. cargo-shear is pinned `=1.14.0` (DL-418) and installed with
   `cargo install --locked`.
+  - Under `ci-job changed`, `lint` drops its whole-workspace clippy and rustdoc check when the
+    plan reaches no workspace package and the map calls every changed path prose or front end
+    (`reaches_workspace_builds` in `xtask/src/gate_map.rs`). Its guards still run: each reads the
+    whole tree. The Tauri crates are outside the workspace, and `tauri-suites` checks their own.
+    `ci-job lint` and `all` keep both builds.
 - **A recorded WHY for a cargo-shear finding is cargo-shear's own metadata, never a comment:**
   the name in `[package.metadata.cargo-shear] ignored` (a file pattern in `ignored-paths`), and its
   reason in the same table's `reasons`, keyed by that name. A missing reason fails the gate.
@@ -860,6 +871,9 @@ host is a NAMED SKIP.
 - `all`, `changed` and `release-check` stop at the first failed job. The summary names each later
   job NOT RUN, never PASS or SKIP, and the run fails with no receipt. `--keep-going` runs every job
   and reports every red.
+- Each summary line starts with its verdict word, then the job's wall time (`reused` for a reused
+  job), then the job. The run's total and its 8 slowest steps follow; `step done:` lines mark each
+  step's end in the live log (`xtask/src/job_times.rs`).
 - **`changed` keeps each job's PASS, so a fix run does not repeat the jobs that passed.**
   - The job loop records each job's real PASS as it happens, in
     `<git common dir>/hylla-gate-stamps/<tree>-<base>.jobs.json` (`JobLedger` in

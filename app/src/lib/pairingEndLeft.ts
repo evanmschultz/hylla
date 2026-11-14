@@ -6,8 +6,18 @@
  * stores that delete at sign-out stay light.
  */
 
-/** In the order the phone shows them. */
-export const LEFT_KINDS = ["drafts", "files", "board", "bell", "seen"] as const;
+/**
+ * In the order the phone shows them. `boardUnsure` is a saved board the
+ * sign-out could not find for certain, apart from one it could not delete.
+ */
+export const LEFT_KINDS = [
+  "drafts",
+  "files",
+  "board",
+  "boardUnsure",
+  "bell",
+  "seen",
+] as const;
 export type LeftKind = (typeof LEFT_KINDS)[number];
 
 type Hear = (kind: LeftKind, description: string | null) => void;
