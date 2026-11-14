@@ -2,11 +2,21 @@ import type { KanbanBoard } from "@/lib/hylla";
 import { useState } from "react";
 import { type DetailCard, lostThread } from "./KanbanCardDetail";
 
-/** The card open as `openCardId`, and whether it has left the board. */
+const NO_READS: ReadonlyMap<string, DetailCard | null> = new Map();
+
+/**
+ * The card open as `openCardId`, whether it has left the board, and whether
+ * the read of it off the board (`offBoard`, by id) found it deleted.
+ */
 export function useOpenCard(
   openCardId: string | null,
   board: KanbanBoard | null,
-): { openCard: DetailCard | null; openCardGone: boolean } {
+  offBoard: ReadonlyMap<string, DetailCard | null> = NO_READS,
+): {
+  openCard: DetailCard | null;
+  openCardGone: boolean;
+  openCardDeleted: boolean;
+} {
   const read: DetailCard | null =
     openCardId === null || board === null
       ? null
@@ -25,12 +35,25 @@ export function useOpenCard(
     read !== null && lastOpen?.id === read.id && lostThread(lastOpen, read)
       ? lastOpen
       : read;
+  // Off the board the card is still read, so what it shows is what the
+  // desktop holds; a read with less of its thread is the card being deleted.
+  const off =
+    read === null && openCardId !== null ? offBoard.get(openCardId) : undefined;
+  const offShown =
+    off != null && lastOpen?.id === off.id && !lostThread(lastOpen, off)
+      ? off
+      : null;
+  const latest = onBoard ?? offShown;
   // Kept in step while rendering, so no frame shows the card missing.
   if (openCardId === null) {
     if (lastOpen !== null) setLastOpen(null);
-  } else if (onBoard !== null && onBoard !== lastOpen) setLastOpen(onBoard);
+  } else if (latest !== null && latest !== lastOpen) setLastOpen(latest);
   const kept = lastOpen?.id === openCardId ? lastOpen : null;
-  const openCard = onBoard ?? kept;
+  const openCard = latest ?? kept;
   const openCardGone = board !== null && onBoard === null && kept !== null;
-  return { openCard, openCardGone };
+  return {
+    openCard,
+    openCardGone,
+    openCardDeleted: openCardGone && off === null,
+  };
 }

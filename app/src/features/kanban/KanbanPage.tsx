@@ -327,9 +327,12 @@ export default function KanbanPage({
     reads,
     threadReads,
     threadReadSequence,
+    threadFailures,
+    offBoard,
     misses,
     refresh,
     hold,
+    readThread,
     stale,
     savedAt,
     keepProblem,
@@ -391,7 +394,8 @@ export default function KanbanPage({
   } else if (openCardId !== null) {
     threadLoaded =
       openThread.loaded ||
-      (threadReads.get(openCardId) ?? 0) > openThread.after;
+      (threadReads.get(openCardId) ?? 0) > openThread.after ||
+      offBoard.get(openCardId) != null;
     if (threadLoaded && !openThread.loaded)
       setOpenThread({ ...openThread, loaded: true });
   }
@@ -438,7 +442,11 @@ export default function KanbanPage({
           ],
     [board],
   );
-  const { openCard, openCardGone } = useOpenCard(openCardId, board);
+  const { openCard, openCardGone, openCardDeleted } = useOpenCard(
+    openCardId,
+    board,
+    offBoard,
+  );
   const shownId = openCard?.id ?? null;
   // The card the board must draw wherever it sits in its column: the one open
   // now, which the way back focuses. The board draws only the cards near view
@@ -1454,6 +1462,13 @@ export default function KanbanPage({
           card={openCard}
           threadLoaded={threadLoaded}
           gone={openCardGone}
+          deleted={openCardDeleted}
+          threadFailed={
+            linkDown || removed || openCardId === null
+              ? null
+              : (threadFailures.get(openCardId) ?? null)
+          }
+          onThreadRetry={() => openCardId !== null && readThread(openCardId)}
           columns={board?.columns}
           kinds={board?.card_kinds}
           person={board?.person ?? null}

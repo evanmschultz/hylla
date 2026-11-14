@@ -60,6 +60,13 @@ export interface BoardReadState {
   threadReads: ReadonlyMap<string, number>;
   /** Monotonic whole-read sequence, including reads not yet laid into the board. */
   threadReadSequence: number;
+  /** Why the last whole read of a held card failed, by id, until one lands. */
+  threadFailures: ReadonlyMap<string, string>;
+  /**
+   * The last whole read of each held card that is off the board, by id: the
+   * card as archived, or null once deleted. Absent until a read lands.
+   */
+  offBoard: ReadonlyMap<string, WholeCard | null>;
   /**
    * Reads that failed with the link up. That is the board failing, so a
    * caller waiting on the next read gives up on it. A read that failed on a
@@ -86,6 +93,8 @@ const NO_BOARD_READ: BoardReadState = {
   reads: 0,
   threadReads: new Map(),
   threadReadSequence: 0,
+  threadFailures: new Map(),
+  offBoard: new Map(),
   misses: 0,
   stale: false,
   savedAt: null,
@@ -191,6 +200,10 @@ export class BoardReader {
   private readonly wholeReceipts = new Map<string, number>();
   private nextThreadReceipt = 0;
   private readonly wholeFailed = new Set<string>();
+  /** Why a held card's last whole read failed; kept until one lands. */
+  private readonly failedWhy = new Map<string, string>();
+  /** The last whole read of each held card off the board; null once deleted. */
+  private readonly offRead = new Map<string, WholeCard | null>();
   /** Held cards whose last asked whole read has not settled. */
   private readonly reading = new Set<string>();
   /**
@@ -298,6 +311,8 @@ export class BoardReader {
         this.whole.delete(id);
         this.wholeReceipts.delete(id);
         this.wholeFailed.delete(id);
+        this.failedWhy.delete(id);
+        this.offRead.delete(id);
         this.unconfirmed.delete(id);
         this.laid.delete(id);
         this.publish({
@@ -306,6 +321,14 @@ export class BoardReader {
         });
       }
     };
+  }
+
+  /**
+   * Reads held card `id` whole again now, for a person who asked to. Nothing
+   * is asked while a read of it is on its way, so presses never stack.
+   */
+  readThread(id: string): void {
+    if (this.held.has(id) && !this.reading.has(id)) void this.readWhole(id);
   }
 
   /**
@@ -333,6 +356,8 @@ export class BoardReader {
     this.wholeAsked.clear();
     this.wholeReceipts.clear();
     this.wholeFailed.clear();
+    this.failedWhy.clear();
+    this.offRead.clear();
     this.reading.clear();
     this.unconfirmed.clear();
     this.laid.clear();
@@ -466,10 +491,16 @@ export class BoardReader {
       )
         threadReads.set(card.id, receipt);
     }
+    // A read of a card that has come back to the board is that card's thread.
+    const offBoard = new Map<string, WholeCard | null>();
+    for (const [id, card] of this.offRead)
+      if (this.lightCard(id) === undefined) offBoard.set(id, card);
     this.state = {
       ...next,
       threadReads,
       threadReadSequence: this.nextThreadReceipt,
+      threadFailures: new Map(this.failedWhy),
+      offBoard,
     };
     for (const w of this.watchers.values()) w.onState(this.state);
   }
@@ -546,6 +577,10 @@ export class BoardReader {
       const card = read.free_card ?? read.card;
       if (!this.held.has(id) || this.wholeAsked.get(id) !== asked) return;
       this.unconfirmed.delete(id);
+      this.failedWhy.delete(id);
+      // Off the board, no light card lays it in: it is told on its own.
+      if (this.lightCard(id) === undefined) this.offRead.set(id, card);
+      else this.offRead.delete(id);
       if (card === null) {
         this.whole.delete(id);
         this.wholeReceipts.delete(id);
@@ -563,6 +598,9 @@ export class BoardReader {
       console.warn(
         `board: the thread of ${id} could not be read: ${message(err)}`,
       );
+      // Said where the card is open, so its thread never waits unexplained.
+      this.failedWhy.set(id, message(err));
+      this.publish({ ...this.state });
     }
   }
 
@@ -711,13 +749,15 @@ export class BoardReader {
         if (next.free[id] === undefined && next.runCards[id] === undefined)
           this.kept.delete(id);
       // A held card that changed is read whole again; until it arrives the
-      // thread shown is the one read before.
+      // thread shown is the one read before. One off the board is read on
+      // every board change: the light list cannot say whether it changed.
       for (const id of this.held.keys()) {
         const was = before?.free[id] ?? before?.runCards[id];
         const now = next.free[id] ?? next.runCards[id];
         if (now === undefined) {
           this.whole.delete(id);
           this.unconfirmed.delete(id);
+          void this.readWhole(id);
         } else if (
           was === undefined ||
           readsDifferently(was, now) ||
