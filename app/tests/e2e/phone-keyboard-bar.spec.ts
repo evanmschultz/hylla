@@ -802,8 +802,11 @@ type Hold = {
   markLost: number;
   madeByBack: number;
   rowBack: number;
-  moved: number;
+  /** The thread's height and scroll position on each frame. */
+  thread: { top: number; tall: number }[];
   reached: string[];
+  /** What the thread measured at the press and on each frame, for a failure. */
+  seen: string[];
 };
 
 /**
@@ -811,13 +814,14 @@ type Hold = {
  * the list shuts as the finger goes down, and focus goes back to the box only
  * as it lifts, where iOS lets focus raise the keyboard. Until the lift the
  * list's button keeps its mark (`data-list-active`), so the author's row and
- * the To chips stay away and the thread holds still. Playwright's
+ * the To chips stay away and the thread is already where it rests once
+ * focus is back: the close is one step, not two. Playwright's
  * `touchscreen.tap` lifts at once, so the held touch is Chromium's CDP.
  */
 test.describe("with a finger held down outside the list of who gets it", () => {
   test.use({ hasTouch: true });
 
-  test("card: a finger held outside the list shuts it, the rows stay away and the thread still until the lift, then the box has focus", async ({
+  test("card: a finger held outside the list shuts it, the rows stay away and the thread rests where the lift leaves it, then the box has focus", async ({
     page,
   }, info) => {
     phoneAndTabletOnly(info);
@@ -951,10 +955,17 @@ test.describe("with a finger held down outside the list of who gets it", () => {
         markLost: 0,
         madeByBack: 0,
         rowBack: 0,
-        moved: 0,
+        thread: [],
         reached: [],
+        seen: [],
       };
+      const measure = (when: string) =>
+        hold.seen.push(
+          `${when}: top ${thread.scrollTop} of ${thread.scrollHeight}, tall ${thread.clientHeight}, card ${card.clientHeight}, form ${form.clientHeight}, writing ${form.hasAttribute("data-composer-writing")}, line ${form.hasAttribute("data-composer-line")}, keyboard ${document.documentElement.getAttribute("data-keyboard")}, focus ${document.activeElement?.tagName}`,
+        );
       (window as unknown as { __hold: Hold }).__hold = hold;
+      (window as unknown as { __holdThread: HTMLElement }).__holdThread =
+        thread;
       for (const kind of [
         "pointerdown",
         "pointerup",
@@ -966,7 +977,6 @@ test.describe("with a finger held down outside the list of who gets it", () => {
         place.addEventListener(kind, () => hold.reached.push(kind));
       const shown = (el: Element) =>
         el.getClientRects().length > 0 && el.getBoundingClientRect().height > 0;
-      let base = 0;
       const frame = () => {
         if (hold.end >= 0) return;
         const rest = performance.now() - hold.start < 1000;
@@ -981,7 +991,11 @@ test.describe("with a finger held down outside the list of who gets it", () => {
             hold.madeByBack += 1;
           if ([...form.querySelectorAll("[data-composer-to]")].some(shown))
             hold.rowBack += 1;
-          if (Math.abs(thread.scrollTop - base) > 1) hold.moved += 1;
+          hold.thread.push({
+            top: thread.scrollTop,
+            tall: thread.clientHeight,
+          });
+          measure(`frame ${hold.frames}`);
         }
         requestAnimationFrame(frame);
       };
@@ -992,7 +1006,7 @@ test.describe("with a finger held down outside the list of who gets it", () => {
         "pointerdown",
         () => {
           hold.start = performance.now();
-          base = thread.scrollTop;
+          measure("press");
           requestAnimationFrame(frame);
         },
         { capture: true, once: true },
@@ -1056,12 +1070,22 @@ test.describe("with a finger held down outside the list of who gets it", () => {
       held.rowBack,
       "frames where the box's To chips came back, the finger still down",
     ).toBe(0);
-    expect(
-      held.moved,
-      "frames where the thread scrolled away from where the open list left it",
-    ).toBe(0);
 
     await expect(box, "the lift gave focus back to the box").toBeFocused();
+    // The close is one step: with the finger down the thread is already
+    // where it rests once focus is back, so the lift moves nothing again.
+    const rest = await page.evaluate(() => {
+      const thread = (window as unknown as { __holdThread: HTMLElement })
+        .__holdThread;
+      return { top: thread.scrollTop, tall: thread.clientHeight };
+    });
+    expect(
+      held.thread.filter(
+        (f) =>
+          Math.abs(f.top - rest.top) > 1 || Math.abs(f.tall - rest.tall) > 1,
+      ).length,
+      `frames, the finger still down, where the thread was not yet where it rests after the lift (top ${rest.top}, tall ${rest.tall})\n${held.seen.join("\n")}`,
+    ).toBe(0);
     await expect(
       who,
       "with focus back, the button's mark is gone",
