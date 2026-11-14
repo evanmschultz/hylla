@@ -293,6 +293,42 @@ impl Rig {
             .expect("card")
     }
 
+    /// A node of `kind` made with `edges` and nothing else: a run, a run's
+    /// step, or a card with no column.
+    pub async fn bare(
+        &self,
+        kind: WorkNodeKind,
+        key: &str,
+        body: &str,
+        edges: &[(WorkEdgeKind, NodeId)],
+    ) -> WorkNode {
+        self.work
+            .create(
+                NewWorkNode {
+                    kind,
+                    key: key.to_owned(),
+                    author: orch(),
+                    body: body.to_owned(),
+                    to: Vec::new(),
+                },
+                edges,
+            )
+            .await
+            .expect("node")
+    }
+
+    /// A run, and its step whose body, its column, is `column`.
+    pub async fn step(&self, key: &str, column: &str) -> WorkNode {
+        let run = self.bare(WorkNodeKind::Run, key, "wf", &[]).await;
+        self.bare(
+            WorkNodeKind::Card,
+            &format!("{key}:step"),
+            column,
+            &[(WorkEdgeKind::StepOf, run.id)],
+        )
+        .await
+    }
+
     pub async fn entry(&self, kind: WorkNodeKind, key: &str, on: &NodeId, body: &str) -> WorkNode {
         self.work
             .create(

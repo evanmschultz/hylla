@@ -14,7 +14,7 @@ use hylla_storage::StorageError;
 use super::declaration::Declaration;
 use crate::search::{MatchField, joined, text_piece};
 use crate::settings_request::DecisionsAhead;
-use crate::{BoardColumns, WorkError, WorkGraph, WorkNode, WorkNodeKind};
+use crate::{BoardColumns, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
 fn work(error: WorkError) -> PortError {
     PortError::new(format!("the board: {error}"))
@@ -172,6 +172,35 @@ impl BoardPieces {
         Ok(holds(&columns, &decided).map(|reason| format!("decided into a {reason}")))
     }
 
+    /// Whether a card with no column of its own is a run's step, by its
+    /// outgoing `StepOf` edge: one edge read of that card's outgoing edges.
+    async fn is_step(&self, card: &NodeId) -> Result<bool, PortError> {
+        Ok(self
+            .graph
+            .edges_from(card)
+            .await
+            .map_err(work)?
+            .iter()
+            .any(|e| e.kind == WorkEdgeKind::StepOf))
+    }
+
+    /// Why the column of `card` keeps the text of an entry on it from the
+    /// model, as search reads that column. A step's body is its column, and
+    /// no settings decision moves a step. A card with no column that is no
+    /// step has no column to call public, so its entries are held.
+    async fn card_holds(&self, card: &WorkNode) -> Result<Option<String>, PortError> {
+        if let Some(column) = card.column.as_deref() {
+            return self.column_holds(&card.id, column).await;
+        }
+        if !self.is_step(&card.id).await? {
+            return Ok(Some("its card has no column".to_owned()));
+        }
+        let columns = crate::board_columns(&self.settings)
+            .await
+            .map_err(|e| PortError::new(format!("the board columns: {e}")))?;
+        Ok(holds(&columns, &card.body).map(str::to_owned))
+    }
+
     /// A thread entry's text, ruled by the column of the card it hangs on.
     async fn entry(&self, node: &WorkNode, field: MatchField) -> Result<Text, PortError> {
         if node.is_board_change() {
@@ -180,9 +209,7 @@ impl BoardPieces {
         let Some(card) = self.card_of(&node.id).await? else {
             return Ok(Text::Gone);
         };
-        if let Some(column) = card.column.as_deref()
-            && let Some(reason) = self.column_holds(&card.id, column).await?
-        {
+        if let Some(reason) = self.card_holds(&card).await? {
             return Ok(Text::Held(reason));
         }
         let comments = self.declaration.embed_comments().await?;
@@ -254,12 +281,15 @@ impl Pieces for BoardPieces {
     }
 
     /// The last read before text leaves the machine, so it fails closed.
-    /// A gone piece is gone first, never held. Then text is held when its
-    /// card's stored column, or the column a decision not yet written moves
-    /// that card to, is private or undeclared; when the switch for comments
-    /// is off; when board embedding is off; or when the declared model is
-    /// not the one this turn bound. A decision that cannot be read is an
-    /// error, and the worker then sends nothing.
+    /// A gone piece is gone first, never held; a run's step card is gone, as
+    /// search embeds none. Then text is held when its card's stored column,
+    /// or the column a decision not yet written moves that card to, is
+    /// private or undeclared. An entry on a run's step is held when the
+    /// step's body, its column, is private or undeclared; an entry on a
+    /// card with no column that is no step is held. Text is also held when
+    /// the switch for comments is off; when board embedding is off; or when
+    /// the declared model is not the one this turn bound. A decision that
+    /// cannot be read is an error, and the worker then sends nothing.
     async fn read(&self, node_id: &NodeId, version_start: Snapshot) -> Result<PieceNow, PortError> {
         let row = match self
             .graph

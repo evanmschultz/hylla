@@ -490,3 +490,63 @@ async fn a_question_an_answer_and_an_outcome_under_a_private_card_are_never_sent
         assert_eq!(rig.open_vectors(&node.id), 1, "{:?}", node.kind);
     }
 }
+
+/// An entry of `kind` on a run's step whose column is `column`, with the
+/// worker run until idle.
+async fn on_a_step(kind: WorkNodeKind, column: &str) -> (Rig, WorkNode) {
+    let rig = Rig::plain(true).await;
+    let step = rig.step("run1", column).await;
+    let entry = rig.entry(kind, "run1-e", &step.id, "step words").await;
+    let (mut worker, _) = rig.worker();
+    until_idle(&mut worker).await;
+    (rig, entry)
+}
+
+#[tokio::test]
+async fn a_comment_on_a_step_in_a_private_column_is_never_sent() {
+    let (rig, comment) = on_a_step(WorkNodeKind::Comment, "secret").await;
+
+    assert_eq!(rig.requests(), 0, "sent: {:?}", rig.sent());
+    untried(&rig, &comment.id);
+}
+
+#[tokio::test]
+async fn a_question_on_a_step_in_a_private_column_is_never_sent() {
+    let (rig, question) = on_a_step(WorkNodeKind::Question, "secret").await;
+
+    assert_eq!(rig.requests(), 0, "sent: {:?}", rig.sent());
+    untried(&rig, &question.id);
+}
+
+#[tokio::test]
+async fn a_comment_on_a_step_in_an_undeclared_column_is_never_sent() {
+    // Settings ship `running` declared; no one declares `nowhere`.
+    let (rig, comment) = on_a_step(WorkNodeKind::Comment, "nowhere").await;
+
+    assert_eq!(rig.requests(), 0, "sent: {:?}", rig.sent());
+    untried(&rig, &comment.id);
+}
+
+#[tokio::test]
+async fn a_comment_on_a_step_in_a_public_column_is_sent_once() {
+    let (rig, comment) = on_a_step(WorkNodeKind::Comment, "todo").await;
+
+    assert_eq!(rig.sent(), vec!["step words".to_owned()]);
+    assert_eq!(rig.open_vectors(&comment.id), 1);
+}
+
+#[tokio::test]
+async fn a_comment_on_a_card_with_no_column_that_is_no_step_is_never_sent() {
+    let rig = Rig::plain(true).await;
+    // Its body names a public column; only a step's body is its column.
+    let card = rig.bare(WorkNodeKind::Card, "loose", "todo", &[]).await;
+    let comment = rig
+        .entry(WorkNodeKind::Comment, "loose-c", &card.id, "loose words")
+        .await;
+    let (mut worker, _) = rig.worker();
+
+    until_idle(&mut worker).await;
+
+    assert_eq!(rig.requests(), 0, "sent: {:?}", rig.sent());
+    untried(&rig, &comment.id);
+}
