@@ -18,9 +18,11 @@ export interface SocketEventMap {
 
 export interface SendOptions {
   /**
-   * `quiet`: no key press caused this frame. The native link sends a cover
-   * beat after each frame to hide typing rhythm; a quiet frame does not
-   * lengthen it. A socket that is not the sealed link ignores it.
+   * `quiet`: the frame of a call marked quiet, by its name and not by its
+   * cause. The native link sends a cover beat after an unmarked small frame
+   * to hide typing rhythm; a quiet frame does not start or extend it, though
+   * one queued ahead of a typed frame can delay that frame and its tail. A
+   * socket that is not the sealed link ignores it.
    */
   pace?: "quiet";
 }

@@ -8,8 +8,8 @@ let installed: RpcClient | null = null;
 /**
  * Routes every desktop command through `client` until its link ends; after
  * that the shim refuses them as not connected rather than holding a dead link.
- * A command no key press causes is sent quiet, so it does not keep the
- * native link's typing cover going.
+ * A command on the quiet list is sent marked quiet, whatever led to it, so
+ * it does not start or extend the native link's typing cover.
  */
 export function installRpcLink(client: RpcClient): void {
   installed = client;

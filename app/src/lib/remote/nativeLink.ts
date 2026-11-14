@@ -132,7 +132,7 @@ function queued<T>(call: () => Promise<T>): Promise<T> {
 
 /** `link_send`'s body is the raw frame, so the link it names travels in a header. */
 const LINK_ID_HEADER = "x-hylla-link-id";
-/** Present only as `quiet`, on a frame no key press caused; the native side refuses any other value. */
+/** Present only as `quiet`, on a frame of a call marked quiet; the native side refuses any other value. */
 const LINK_PACE_HEADER = "x-hylla-link-pace";
 
 /**
