@@ -1,5 +1,5 @@
 import { cardReadApart } from "./history";
-import { httpRequest, type Transport, tauriInvokeWatched } from "./transport";
+import { httpRequest, type Transport, watchedTauriInvoke } from "./transport";
 import type { KanbanCardRead } from "./types";
 
 /** A whole card read, and when the call behind it ends either way. */
@@ -20,7 +20,7 @@ export function watchedCardRead(
 ): WatchedCardRead {
   const call =
     transport.kind === "tauri"
-      ? tauriInvokeWatched<KanbanCardRead>("hylla_kanban_card", { cardId })
+      ? watchedTauriInvoke<KanbanCardRead>("hylla_kanban_card", { cardId })
       : httpCall(
           httpRequest<KanbanCardRead>(transport.baseUrl, "/kanban_card", {
             query: { id: cardId },

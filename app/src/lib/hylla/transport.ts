@@ -523,7 +523,7 @@ export async function tauriInvoke<T>(
   args?: Record<string, unknown>,
   timeoutMs: number = HTTP_TIMEOUT_MS,
 ): Promise<T> {
-  return tauriInvokeWatched<T>(command, args, timeoutMs).answer;
+  return watchedTauriInvoke<T>(command, args, timeoutMs).answer;
 }
 
 /**
@@ -533,7 +533,7 @@ export async function tauriInvoke<T>(
  * caller that counts calls still running waits for `settled`, which never
  * rejects.
  */
-export function tauriInvokeWatched<T>(
+export function watchedTauriInvoke<T>(
   command: string,
   args?: Record<string, unknown>,
   timeoutMs: number = HTTP_TIMEOUT_MS,

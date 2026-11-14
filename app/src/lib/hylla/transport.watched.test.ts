@@ -3,7 +3,7 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { watchedCardRead } from "./cardRead";
-import { HyllaClientError, tauriInvoke, tauriInvokeWatched } from "./transport";
+import { HyllaClientError, tauriInvoke, watchedTauriInvoke } from "./transport";
 
 /**
  * The deadline stops the caller's wait, never the `invoke` itself: a caller
@@ -46,12 +46,12 @@ async function settledYet(p: Promise<unknown>): Promise<boolean> {
   return done;
 }
 
-describe("tauriInvokeWatched", () => {
+describe("watchedTauriInvoke", () => {
   for (const end of ["answers", "refuses"] as const)
     it(`keeps settled pending after the deadline, and settles it when the invoke ${end}`, async () => {
       vi.useFakeTimers();
       const held = heldDesktop();
-      const { answer, settled } = tauriInvokeWatched(
+      const { answer, settled } = watchedTauriInvoke(
         "hylla_kanban_card",
         { cardId: "k" },
         5_000,
@@ -75,7 +75,7 @@ describe("tauriInvokeWatched", () => {
 
   it("answers as tauriInvoke does, and settles with the answer", async () => {
     const held = heldDesktop();
-    const { answer, settled } = tauriInvokeWatched<string>("hylla_x");
+    const { answer, settled } = watchedTauriInvoke<string>("hylla_x");
     held[0].resolve("ok");
     await expect(answer).resolves.toBe("ok");
     await expect(settled).resolves.toBeUndefined();
@@ -85,7 +85,7 @@ describe("tauriInvokeWatched", () => {
     mockIPC(() => {
       throw "no such card";
     });
-    const { answer, settled } = tauriInvokeWatched("hylla_x");
+    const { answer, settled } = watchedTauriInvoke("hylla_x");
     const err = await answer.catch((e: unknown) => e);
     expect(err).toBeInstanceOf(HyllaClientError);
     expect(err).toMatchObject({ kind: "tauri", message: "no such card" });
