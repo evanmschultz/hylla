@@ -38,6 +38,7 @@ mod board_catchup;
 mod board_claim;
 mod board_control;
 mod board_delivery;
+mod board_embed;
 mod board_embedding;
 mod board_names;
 mod board_queue;
@@ -124,6 +125,7 @@ pub use board_delivery::{
     BOARD_DELIVERY_KEY, BoardDeliverySettings, BoardDeliveryState, BoardDeliveryToken,
     shipped_board_delivery,
 };
+pub use board_embed::{BOARD_EMBED_KEY, BoardEmbedSettings, shipped_board_embed};
 pub use board_names::{
     BOARD_ALIASES_KEY, BOARD_AUTHOR_KEY_PREFIX, BOARD_IDENTITY_KEY_PREFIX, BoardAliases,
     BoardIdentity, BoardNames, shipped_board_aliases,

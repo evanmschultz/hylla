@@ -21,7 +21,7 @@ use hylla_storage_sqlite::BoardEmbedClock;
 pub use declaration::{CascadeSource, CurrentCascade};
 pub use model::{BoardModel, DeclaredEmbedders, EmbedderSource, RequestCounts, failure_class};
 pub use pieces::BoardPieces;
-pub use settings::{EmbedLimits, EmbedSettingsError, worker_settings};
+pub use settings::{EmbedSettingsError, worker_settings};
 pub use store::BoardStore;
 
 use crate::{WorkError, WorkGraph};

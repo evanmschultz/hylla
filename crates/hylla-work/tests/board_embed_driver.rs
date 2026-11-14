@@ -6,10 +6,14 @@
 mod rig;
 
 use hylla_board_embed::{Declared, PieceNow, Pieces, Settings, Turn};
-use hylla_settings::{BoardCatchupSettings, shipped_board_catchup};
-use hylla_work::board_embed::{EmbedLimits, worker_settings};
+use hylla_settings::{
+    BoardCatchupSettings, BoardEmbedSettings, shipped_board_catchup, shipped_board_embed,
+};
+use hylla_work::board_embed::worker_settings;
 use hylla_work::{AttachPolicy, AttachmentFile, NewWorkNode, WorkEdgeKind, WorkNodeKind};
-use rig::{DIM, Provider, Rig, START_MS, WIDE, bytes_of, limits, orch, until_idle, vector_of};
+use rig::{
+    DIM, Provider, Rig, START_MS, WIDE, bytes_of, embed_row, limits, orch, until_idle, vector_of,
+};
 
 fn sorted(mut texts: Vec<String>) -> Vec<String> {
     texts.sort();
@@ -263,73 +267,84 @@ async fn without_a_key_the_turn_says_so_and_gives_the_lease_back() {
 #[test]
 fn the_worker_settings_are_the_declared_values() {
     let catchup = shipped_board_catchup().expect("shipped");
-    let limits = limits();
-    let settings = worker_settings(&catchup, &limits).expect("settings");
-    let lease_ms = i64::try_from(catchup.lease_ms).expect("fits");
-    let page = u32::try_from(catchup.recovery_page_items).expect("fits");
+    let embed = embed_row();
+    let settings = worker_settings(&catchup, &embed).expect("settings");
+    let ms = |value: u64| i64::try_from(value).expect("fits");
+    let n = |value: u64| u32::try_from(value).expect("fits");
+    let lease_ms = ms(catchup.lease_ms);
+    let page = n(catchup.recovery_page_items);
     assert_eq!(
         settings,
         Settings {
             lease_ms,
-            renew_when_left_ms: lease_ms - i64::try_from(catchup.renew_ms).expect("fits"),
-            lease_margin_ms: limits.lease_margin_ms,
-            request_timeout_ms: limits.request_timeout_ms,
-            batch_pieces: limits.batch_pieces,
+            renew_when_left_ms: lease_ms - ms(catchup.renew_ms),
+            lease_margin_ms: ms(embed.lease_margin_ms),
+            request_timeout_ms: ms(embed.request_timeout_ms),
+            batch_pieces: n(embed.batch_pieces),
             close_page: page,
             fill_page: page,
-            first_delay_ms: limits.first_delay_ms,
-            max_delay_ms: limits.max_delay_ms,
-            max_tries: limits.max_tries,
-            no_key_wait_ms: limits.no_key_wait_ms,
-            idle_wait_ms: limits.idle_wait_ms,
-            held_wait_ms: limits.held_wait_ms,
+            first_delay_ms: ms(embed.first_delay_ms),
+            max_delay_ms: ms(embed.max_delay_ms),
+            max_tries: n(embed.max_tries),
+            no_key_wait_ms: ms(embed.no_key_wait_ms),
+            idle_wait_ms: ms(embed.idle_wait_ms),
+            held_wait_ms: ms(embed.held_wait_ms),
         }
     );
+    let shipped = shipped_board_embed().expect("shipped");
+    worker_settings(&catchup, &shipped).expect("the two shipped rows fit each other");
 }
 
 #[test]
 fn each_unworkable_worker_setting_is_refused_by_name() {
     let catchup = shipped_board_catchup().expect("shipped");
-    let lease = i64::try_from(catchup.lease_ms).expect("fits");
-    let bad: [(&str, EmbedLimits); 5] = [
+    let good = embed_row();
+    let bad: [(&str, BoardEmbedSettings); 6] = [
         (
             "lease_margin_ms",
-            EmbedLimits {
-                lease_margin_ms: lease,
-                ..limits()
+            BoardEmbedSettings {
+                lease_margin_ms: catchup.lease_ms,
+                ..good
             },
         ),
         (
             "first_delay_ms",
-            EmbedLimits {
-                first_delay_ms: limits().max_delay_ms + 1,
-                ..limits()
+            BoardEmbedSettings {
+                first_delay_ms: good.max_delay_ms + 1,
+                ..good
             },
         ),
         (
             "max_tries",
-            EmbedLimits {
+            BoardEmbedSettings {
                 max_tries: 0,
-                ..limits()
+                ..good
             },
         ),
         (
             "batch_pieces",
-            EmbedLimits {
+            BoardEmbedSettings {
                 batch_pieces: 0,
-                ..limits()
+                ..good
             },
         ),
         (
             "held_wait_ms",
-            EmbedLimits {
+            BoardEmbedSettings {
                 held_wait_ms: 0,
-                ..limits()
+                ..good
+            },
+        ),
+        (
+            "request_timeout_ms",
+            BoardEmbedSettings {
+                request_timeout_ms: u64::MAX,
+                ..good
             },
         ),
     ];
-    for (field, limits) in bad {
-        let error = worker_settings(&catchup, &limits).expect_err(field);
+    for (field, embed) in bad {
+        let error = worker_settings(&catchup, &embed).expect_err(field);
         assert_eq!(error.field, field);
     }
     let renews_too_late = BoardCatchupSettings {
@@ -337,7 +352,7 @@ fn each_unworkable_worker_setting_is_refused_by_name() {
         ..catchup
     };
     assert_eq!(
-        worker_settings(&renews_too_late, &limits())
+        worker_settings(&renews_too_late, &good)
             .expect_err("renew")
             .field,
         "renew_ms"

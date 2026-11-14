@@ -12,14 +12,14 @@ use camino::{Utf8Path, Utf8PathBuf};
 use hylla_board_embed::{Settings, Turn};
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_model::NodeId;
-use hylla_settings::{BoardSearchSettings, SettingsDb, shipped_board_catchup};
+use hylla_settings::{BoardEmbedSettings, BoardSearchSettings, SettingsDb, shipped_board_catchup};
 use hylla_storage_sqlite::BoardEmbedClock;
 use hylla_test_support::fixture_server::{
     EmbeddingsCall, EmbeddingsReply, bag_of_words_vector, spawn_embeddings_server,
 };
 use hylla_work::board_embed::{
-    BoardEmbedPorts, BoardEmbedWorker, CurrentCascade, DeclaredEmbedders, EmbedLimits,
-    RequestCounts, board_embed_worker, worker_settings,
+    BoardEmbedPorts, BoardEmbedWorker, CurrentCascade, DeclaredEmbedders, RequestCounts,
+    board_embed_worker, worker_settings,
 };
 use hylla_work::{
     Author, DeclaredColumns, NewCard, NewQuestion, NewWorkNode, WorkEdgeKind, WorkGraph,
@@ -82,8 +82,9 @@ pub fn host(url: &str) -> Cascade {
     cascade
 }
 
-pub fn limits() -> EmbedLimits {
-    EmbedLimits {
+/// The `board.embed` row these tests run with.
+pub fn embed_row() -> BoardEmbedSettings {
+    BoardEmbedSettings {
         lease_margin_ms: 5_000,
         request_timeout_ms: 60_000,
         batch_pieces: 32,
@@ -97,7 +98,12 @@ pub fn limits() -> EmbedLimits {
 }
 
 pub fn worker_config() -> Settings {
-    worker_settings(&shipped_board_catchup().expect("shipped"), &limits()).expect("settings")
+    worker_settings(&shipped_board_catchup().expect("shipped"), &embed_row()).expect("settings")
+}
+
+/// The worker's limits and waits, in the worker's own units.
+pub fn limits() -> Settings {
+    worker_config()
 }
 
 pub fn orch() -> Author {
