@@ -7,6 +7,7 @@ import { RunWorkflowDialog } from "@/features/workflow/RunWorkflowDialog";
 import { goBoardHome } from "@/lib/boardHome";
 import { createHyllaClient } from "@/lib/hylla";
 import { getLaunchDir } from "@/lib/launchDir";
+import { native } from "@/lib/native";
 import { useOpenProjectSync } from "@/lib/openProject";
 import { useOpenBoardOnLinkedQuestion } from "@/lib/questionLink";
 import { quoteShellArg } from "@/lib/shellQuote";
@@ -34,7 +35,6 @@ import {
   useSelectionAskAi,
 } from "@/modules/ai";
 import { AiComposerProvider } from "@/modules/ai/lib/composer";
-import { native } from "@/modules/ai/lib/native";
 import { CommandPalette, createCommandItems } from "@/modules/command-palette";
 import {
   type EditorPaneHandle,

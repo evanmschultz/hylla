@@ -14,9 +14,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { nextBackOrder, pushBack } from "@/lib/back";
+import type { GitStatusSnapshot } from "@/lib/native";
 import { linkRemoved, onLinkRemoved } from "@/lib/remote/linkStatus";
 import { cn } from "@/lib/utils";
-import type { GitStatusSnapshot } from "@/modules/ai/lib/native";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { useGlobalShortcuts } from "@/modules/shortcuts";
