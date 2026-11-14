@@ -114,15 +114,21 @@ async function open(start: string) {
 }
 
 describe("an open draft box hears what another device did", () => {
-  it("sent elsewhere while this box rests: the sent words leave it", async () => {
+  it("sent elsewhere while this box rests: the words stay, and the clash asks", async () => {
     const { board } = await open("Sent on the phone");
     board.deleteDraft(TARGET);
-    await waitFor(() => expect(box().value).toBe(""), { timeout: 3000 });
-    expect(screen.queryByTestId("draft-clash")).toBe(null);
-    // Nothing is written back: the box stays empty and the board too.
+    const clash = await screen.findByTestId(
+      "draft-clash",
+      {},
+      { timeout: 3000 },
+    );
+    expect(clash.textContent).toContain(
+      "This draft was sent or removed on the other device. Your text is kept here.",
+    );
+    // Nothing is written back until the person chooses.
     await pause(800);
     expect(board.read(TARGET)).toBeUndefined();
-    expect(box().value).toBe("");
+    expect(box().value).toBe("Sent on the phone");
   });
 
   it("sent elsewhere while this device types: its words stay, and the clash says so", async () => {
@@ -151,13 +157,16 @@ describe("an open draft box hears what another device did", () => {
     expect(screen.queryByTestId("draft-clash")).toBe(null);
   });
 
-  it("cleared elsewhere while this box rests: the box is cleared too", async () => {
+  it("cleared elsewhere while this box rests: the words stay until the person clears them here too", async () => {
     const { board, d } = await open("Thrown away on the iPad");
     const read = board.read(TARGET);
     expect(read).toBeDefined();
     // As the iPad's clear does: removed over the version it read.
     await d.client.kanbanDraftClear(TARGET, read?.version ?? "");
-    await waitFor(() => expect(box().value).toBe(""), { timeout: 3000 });
+    await screen.findByTestId("draft-clash", {}, { timeout: 3000 });
+    expect(box().value).toBe("Thrown away on the iPad");
+    fireEvent.click(screen.getByRole("button", { name: "Clear it here too" }));
+    expect(box().value).toBe("");
     expect(screen.queryByTestId("draft-clash")).toBe(null);
   });
 

@@ -86,6 +86,18 @@ const box = () =>
 const pause = (ms: number) => act(() => new Promise((r) => setTimeout(r, ms)));
 
 /**
+ * The draft was sent elsewhere: the words stay here, and the clash says so,
+ * so they are never sent a second time unknowingly.
+ */
+async function asked(words: string, timeout = 3000): Promise<void> {
+  const clash = await screen.findByTestId("draft-clash", {}, { timeout });
+  expect(clash.textContent).toContain(
+    "This draft was sent or removed on the other device",
+  );
+  expect(box().value).toBe(words);
+}
+
+/**
  * A desktop whose mark moves only on a write; `failGets` and `failSaves` drop
  * that many draft reads or saves, `loseSaves` lands that many saves and loses
  * their answers, calling `afterLoss` as each lands, and `writes` counts
@@ -146,12 +158,12 @@ function mount(client: HyllaClient) {
 }
 
 describe("two devices on one card, the mark moving only on writes", () => {
-  it("control: sent elsewhere while this box rests empties it", async () => {
+  it("control: sent elsewhere while this box rests, the words stay and the clash asks", async () => {
     const { board, d } = twoDevices("Sent on the phone");
     mount(d.client);
     await waitFor(() => expect(box().value).toBe("Sent on the phone"));
     board.deleteDraft(TARGET);
-    await waitFor(() => expect(box().value).toBe(""), { timeout: 3000 });
+    await asked("Sent on the phone");
   });
 
   it("control: a newer save elsewhere while this box rests opens here, with no further write", async () => {
@@ -166,17 +178,18 @@ describe("two devices on one card, the mark moving only on writes", () => {
     expect(screen.queryByTestId("draft-clash")).toBe(null);
   });
 
-  it("sent elsewhere, then archived before this box hears: the sent words do not stay ready to send", async () => {
+  it("sent elsewhere, then archived before this box hears: the sent words do not stay ready to send unknowingly", async () => {
     const { board, d } = twoDevices("Sent on the phone");
     mount(d.client);
     await waitFor(() => expect(box().value).toBe("Sent on the phone"));
     board.deleteDraft(TARGET);
     board.archived = true;
     await pause(1500);
-    expect(box().value).toBe("");
+    await asked("Sent on the phone");
+    expect(screen.queryByTestId("draft-card-archived")).toBe(null);
   });
 
-  it("sent elsewhere, archived, then unarchived: no archived notice stays, and the sent words go", async () => {
+  it("sent elsewhere, archived, then unarchived: no archived notice stays, and the sent words go once cleared", async () => {
     const { board, d } = twoDevices("Sent on the phone");
     mount(d.client);
     await waitFor(() => expect(box().value).toBe("Sent on the phone"));
@@ -186,7 +199,10 @@ describe("two devices on one card, the mark moving only on writes", () => {
     board.archived = false;
     await pause(1500);
     expect(screen.queryByTestId("draft-card-archived")).toBe(null);
+    await asked("Sent on the phone");
+    fireEvent.click(screen.getByRole("button", { name: "Clear it here too" }));
     expect(box().value).toBe("");
+    expect(screen.queryByTestId("draft-card-archived")).toBe(null);
   });
 
   it("written on elsewhere, then archived before this box hears: the newer words open here", async () => {
@@ -210,7 +226,7 @@ describe("two devices on one card, the mark moving only on writes", () => {
     expect(box().value).toBe("Newer words from the phone, and more");
   });
 
-  it("sent elsewhere and archived, its first question to the board lost: once asked again, the sent words go and no unsaved notice stays", async () => {
+  it("sent elsewhere and archived, its first question to the board lost: once asked again, the clash asks and no unsaved notice stays", async () => {
     const { board, d, state } = twoDevices("Sent on the phone");
     mount(d.client);
     await waitFor(() => expect(box().value).toBe("Sent on the phone"));
@@ -219,7 +235,7 @@ describe("two devices on one card, the mark moving only on writes", () => {
     board.archived = true;
     await screen.findByTestId("draft-unsaved", {}, { timeout: 3000 });
     // No board write follows: the lost question is asked again by itself.
-    await waitFor(() => expect(box().value).toBe(""), { timeout: 5000 });
+    await asked("Sent on the phone", 5000);
     expect(screen.queryByTestId("draft-unsaved")).toBe(null);
     expect(screen.queryByTestId("draft-card-archived")).toBe(null);
   }, 10_000);
@@ -249,7 +265,7 @@ describe("two devices on one card, the mark moving only on writes", () => {
     });
   });
 
-  it("refused as archived, typed back to what was saved, then sent elsewhere: the sent words go, and no archive is said", async () => {
+  it("refused as archived, typed back to what was saved, then sent elsewhere: the clash asks, and no archive is said", async () => {
     const { board, d } = twoDevices("Begun");
     mount(d.client);
     await waitFor(() => expect(box().value).toBe("Begun"));
@@ -260,7 +276,7 @@ describe("two devices on one card, the mark moving only on writes", () => {
     await pause(800);
     // The board removes a sent draft even from an archived card.
     board.deleteDraft(TARGET);
-    await waitFor(() => expect(box().value).toBe(""), { timeout: 3000 });
+    await asked("Begun");
     expect(screen.queryByTestId("draft-card-archived")).toBe(null);
   });
 
@@ -388,7 +404,7 @@ describe("two devices on one card, the mark moving only on writes", () => {
     await waitFor(() => expect(state.failGets).toBe(0), { timeout: 2000 });
     // No board write follows, so only the box's own retry asks again: within
     // its declared wait, and well before a second one.
-    await waitFor(() => expect(box().value).toBe(""), { timeout: 5000 });
+    await asked("Sent on the phone", 5000);
   }, 10_000);
 
   it("a failed draft read that a later board read answers is not asked a third time", async () => {
@@ -400,13 +416,13 @@ describe("two devices on one card, the mark moving only on writes", () => {
     await waitFor(() => expect(state.failGets).toBe(0), { timeout: 2000 });
     // A write elsewhere brings a board read before the retry is due.
     state.writes += 1;
-    await waitFor(() => expect(box().value).toBe(""), { timeout: 2000 });
+    await asked("Sent on the phone", 2000);
     const gets = d.calls("hylla_draft_get").length;
     await pause(3500);
     expect(d.calls("hylla_draft_get")).toHaveLength(gets);
   }, 10_000);
 
-  it("offline while the other device sends, then back: the sent words go", async () => {
+  it("offline while the other device sends, then back: the clash asks", async () => {
     const { board, d } = twoDevices("Sent on the phone");
     mount(d.client);
     await waitFor(() => expect(box().value).toBe("Sent on the phone"));
@@ -415,7 +431,7 @@ describe("two devices on one card, the mark moving only on writes", () => {
     board.deleteDraft(TARGET);
     await pause(800);
     board.away = false;
-    await waitFor(() => expect(box().value).toBe(""), { timeout: 3000 });
+    await asked("Sent on the phone");
   });
 
   it("typing offline while the other device sends: the words stay and the clash shows once back", async () => {
@@ -431,7 +447,7 @@ describe("two devices on one card, the mark moving only on writes", () => {
     expect(box().value).toBe("Begun, typed offline");
   }, 10_000);
 
-  it("rapid open and close while the other device sends: the box opens empty", async () => {
+  it("rapid open and close while the other device sends: the box opens with the clash, writing nothing back", async () => {
     const { board, d } = twoDevices("Sent on the phone");
     const view = mount(d.client);
     await waitFor(() => expect(box().value).toBe("Sent on the phone"));
@@ -445,7 +461,7 @@ describe("two devices on one card, the mark moving only on writes", () => {
         </>,
       );
     }
-    await waitFor(() => expect(box().value).toBe(""), { timeout: 3000 });
+    await asked("Sent on the phone");
     await pause(600);
     expect(board.read(TARGET)).toBeUndefined();
   });

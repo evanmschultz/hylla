@@ -297,7 +297,7 @@ describe("a comment draft on the board (DL-738)", () => {
     );
   });
 
-  it("empties a box whose draft another device sent, never bringing it back", async () => {
+  it("keeps the words of a box whose draft another device sent, shown and asked about, never bringing the draft back", async () => {
     const { board, d } = setUp();
     const saved = board.put(TARGET, "Sent from the phone");
     const first = render(<Box client={d.client} />);
@@ -310,8 +310,11 @@ describe("a comment draft on the board (DL-738)", () => {
       }),
     ).toEqual({ outcome: "cleared" });
     render(<Box client={d.client} />);
-    await waitFor(() => expect(typed()).toBe(""));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("sent or removed on the other device");
+    expect(typed()).toBe("Sent from the phone");
     await act(() => new Promise((r) => setTimeout(r, 900)));
+    expect(typed()).toBe("Sent from the phone");
     expect(board.read(TARGET)).toBeUndefined();
   });
 

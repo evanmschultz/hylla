@@ -306,7 +306,7 @@ describe("check G entropy: two devices on one card", () => {
     expect(board.read(TARGET)).toBeUndefined();
   });
 
-  it("sent, archived and unarchived on the other device while this one rests: this box empties and says nothing", async () => {
+  it("sent, archived and unarchived on the other device while this one rests: this box keeps the words, says only that they were sent, and empties when asked", async () => {
     const { board, d } = oneDesktop("Begun");
     render(
       <>
@@ -324,11 +324,23 @@ describe("check G entropy: two devices on one card", () => {
     await pause(800);
     board.archived = false;
     d.wrote();
-    await waitFor(() => expect(box("mac").value).toBe(""), { timeout: 3000 });
+    await waitFor(() => expect(notices("mac")).toEqual(["draft-clash"]), {
+      timeout: 3000,
+    });
     await pause(800);
-    expect(box("mac").value).toBe("");
-    expect(notices("mac")).toEqual([]);
+    expect(box("mac").value).toBe("Begun");
+    expect(notices("mac")).toEqual(["draft-clash"]);
+    expect(screen.getByTestId("draft-clash").textContent).toContain(
+      SENT_ELSEWHERE,
+    );
     expect(notices("phone")).toEqual([]);
     expect(board.read(TARGET)).toBeUndefined();
+    fireEvent.click(
+      within(screen.getByTestId("notices-mac")).getByRole("button", {
+        name: "Clear it here too",
+      }),
+    );
+    expect(box("mac").value).toBe("");
+    expect(notices("mac")).toEqual([]);
   });
 });

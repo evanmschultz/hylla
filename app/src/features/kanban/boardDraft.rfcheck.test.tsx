@@ -204,7 +204,7 @@ describe("check F entropy: two devices, the mark moving only on writes", () => {
     expect(board.read(TARGET)).toBeUndefined();
   });
 
-  it("sent on one device while the other rests: the other empties, with no notice", async () => {
+  it("sent on one device while the other rests: the other keeps the words and the clash asks, nothing written back", async () => {
     const { board, d } = oneDesktop("Begun");
     render(
       <>
@@ -216,8 +216,11 @@ describe("check F entropy: two devices, the mark moving only on writes", () => {
     await waitFor(() => expect(box("mac").value).toBe("Begun"));
     await waitFor(() => expect(box("phone").value).toBe("Begun"));
     fireEvent.click(screen.getByRole("button", { name: "Send on mac" }));
-    await waitFor(() => expect(box("phone").value).toBe(""), { timeout: 3000 });
-    expect(notices("phone")).toBe(null);
+    await waitFor(() => expect(notices("phone")).toBe("draft-clash"), {
+      timeout: 3000,
+    });
+    expect(box("phone").value).toBe("Begun");
+    expect(notices("mac")).toBe(null);
     expect(board.read(TARGET)).toBeUndefined();
   });
 

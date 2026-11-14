@@ -340,6 +340,31 @@ export function useBoardDraft({
   );
 
   /**
+   * Whether taking `draft` in would leave nothing where the box holds words.
+   * This device's copy goes with the box's, so such words are shown and the
+   * person chooses: an answer of "no draft" may be wrong.
+   */
+  const wipes = useCallback(
+    (draft: KanbanDraft | null): boolean =>
+      content.current.text.trim() !== "" &&
+      (draft === null || draft.text.trim() === ""),
+    [],
+  );
+
+  /**
+   * Takes the board's copy into a box that holds only what it last saved, or
+   * shows the clash where that would empty it. The place with the board is
+   * left as it is, so each opening asks again until the person chooses.
+   */
+  const follows = useCallback(
+    (draft: KanbanDraft | null): void => {
+      if (wipes(draft)) showClash({ current: draft });
+      else adopt(draft);
+    },
+    [adopt, showClash, wipes],
+  );
+
+  /**
    * Takes the box's one line to the board: a save or a send that finds it
    * taken waits, so neither reads a version the other is about to replace.
    * The returned function gives it back.
@@ -525,8 +550,9 @@ export function useBoardDraft({
         ) {
           // Nothing typed here since it was last saved: the other device's
           // send, clear or newer save is the draft now, and no words of this
-          // box's are refused.
-          adopt(board);
+          // box's are refused. Words it would empty are asked about first;
+          // kept, their save says the archive.
+          follows(board);
           archivedRef.current = false;
           setArchived(null);
           setUnsaved(null);
@@ -578,9 +604,12 @@ export function useBoardDraft({
           sent: null,
         });
         again.current = true;
-      } else if (!changed(content.current, after)) {
+      } else if (
+        !changed(content.current, after) &&
+        !wipes(out.current ?? null)
+      ) {
         // Nothing typed here since it was last saved: the other device's
-        // send, clear or newer save is the draft now.
+        // newer save is the draft now.
         adopt(out.current ?? null);
       } else {
         writeMeta(key, { ...after, pending: null });
@@ -605,11 +634,13 @@ export function useBoardDraft({
     adopt,
     awake,
     follow,
+    follows,
     removeSent,
     setUnsaved,
     showClash,
     stopTimer,
     take,
+    wipes,
   ]);
   latestSave.current = save;
 
@@ -741,8 +772,9 @@ export function useBoardDraft({
       }
       const dirty = changed(now, meta);
       if (board === null) {
-        // Sent or thrown away on another device: not to be brought back.
-        if (meta.base !== null && !dirty) adopt(null);
+        // Sent or thrown away on another device: not to be brought back,
+        // and words still here are shown before they go.
+        if (meta.base !== null && !dirty) follows(null);
         opened.current = true;
         if (dirty) void save();
         return;
@@ -754,7 +786,7 @@ export function useBoardDraft({
         void save();
         return;
       }
-      if (!dirty || now.text.trim() === "") adopt(board);
+      if (!dirty || now.text.trim() === "") follows(board);
       else showClash({ current: board });
       opened.current = true;
     };
@@ -843,6 +875,9 @@ export function useBoardDraft({
       sent: null,
     });
     showClash(null);
+    // Saved even when the box holds just what it last saved, as when its
+    // draft was sent or removed elsewhere.
+    probe.current = true;
     void save();
   }, [clash, key, save, showClash]);
 
