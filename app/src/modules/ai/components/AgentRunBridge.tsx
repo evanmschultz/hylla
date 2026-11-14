@@ -1,7 +1,7 @@
+import { native } from "@/lib/native";
 import { type UIMessage, useChat } from "@ai-sdk/react";
 import type { ToolUIPart, UIMessagePart } from "ai";
 import { useEffect, useMemo, useRef } from "react";
-import { native } from "../lib/native";
 import { checkReadable } from "../lib/security";
 import { getOrCreateChat } from "../store/chatRuntime";
 import {

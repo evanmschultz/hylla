@@ -1,3 +1,4 @@
+import { Chip } from "@/app/components/Chip";
 import {
   CodeIcon,
   HashtagIcon,
@@ -7,7 +8,6 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import type { ReactNode } from "react";
 import type { FileAttachment } from "../lib/composer";
 import type { Snippet } from "../lib/snippets";
-import { Chip } from "./Chip";
 
 type CommandChip = { name: string; label: string; icon: typeof HashtagIcon };
 

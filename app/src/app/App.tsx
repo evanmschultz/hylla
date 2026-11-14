@@ -7,6 +7,7 @@ import { RunWorkflowDialog } from "@/features/workflow/RunWorkflowDialog";
 import { goBoardHome } from "@/lib/boardHome";
 import { createHyllaClient } from "@/lib/hylla";
 import { getLaunchDir } from "@/lib/launchDir";
+import { native } from "@/lib/native";
 import { useOpenProjectSync } from "@/lib/openProject";
 import { useOpenBoardOnLinkedQuestion } from "@/lib/questionLink";
 import { quoteShellArg } from "@/lib/shellQuote";
@@ -29,12 +30,10 @@ import {
   LocalAgentNotificationsBridge,
   SelectionAskAi,
   useAiBootstrap,
-  useAiLiveBridge,
   useChatStore,
   useSelectionAskAi,
 } from "@/modules/ai";
 import { AiComposerProvider } from "@/modules/ai/lib/composer";
-import { native } from "@/modules/ai/lib/native";
 import { CommandPalette, createCommandItems } from "@/modules/command-palette";
 import {
   type EditorPaneHandle,
@@ -129,6 +128,7 @@ import {
   useTerminalFileDrop,
   writeToSession,
 } from "@/modules/terminal";
+import { useActiveTerminalWriter } from "@/modules/terminal/lib/activeTerminal";
 import { sayTabGone } from "@/modules/terminal/lib/closedHere";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
 import { listedComputer } from "@/modules/terminal/lib/terminalNames";
@@ -270,7 +270,6 @@ export default function App() {
     setActiveSpaceForNewTabs,
     newTab,
     newBlockTab,
-    newAgentTab,
     newPrivateTab,
     openFileTab,
     pinTab,
@@ -779,10 +778,9 @@ export default function App() {
   const focusInput = useChatStore((s) => s.focusInput);
   const openPanel = useChatStore((s) => s.openPanel);
   const panelOpen = useChatStore((s) => s.panelOpen);
-  const setLive = useChatStore((s) => s.setLive);
   const respondToApproval = useChatStore((s) => s.respondToApproval);
 
-  const { hasComposer, keysLoaded } = useAiBootstrap();
+  const { hasComposer } = useAiBootstrap();
 
   const activeTab = tabs.find((t) => t.id === activeId);
   const boardShown = boardOnScreen({
@@ -1761,17 +1759,7 @@ export default function App() {
     [isTerminalTab, activeLeafId],
   );
 
-  useAiLiveBridge({
-    setLive,
-    activeId,
-    tabs,
-    explorerRoot,
-    launchCwd,
-    home,
-    openPreviewTab,
-    newAgentTab,
-    terminalRefs,
-  });
+  useActiveTerminalWriter(activeId, tabs, terminalRefs);
 
   // What every panel gets. The shell hands it over; the registry decides which
   // panels exist and the declaration decides where they sit.
@@ -2121,10 +2109,7 @@ export default function App() {
                         activeLeafId={activeLeafId}
                         cwd={activeCwd}
                         home={home}
-                        hasComposer={hasComposer}
                         panelOpen={panelOpen}
-                        keysLoaded={keysLoaded}
-                        onConnect={() => void openSettingsWindow("models")}
                       />
                     </div>,
                   )}
