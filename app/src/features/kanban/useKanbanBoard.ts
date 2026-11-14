@@ -20,6 +20,8 @@ export interface KanbanBoardState extends BoardReadState {
   refresh: () => Promise<boolean>;
   /** Reads card `id`'s whole thread, and keeps it read; returns the release. */
   hold: (id: string) => () => void;
+  /** Reads held card `id`'s whole thread again now, as a person asked. */
+  readThread: (id: string) => void;
 }
 
 /**
@@ -41,5 +43,9 @@ export function useKanbanBoard(
 
   const refresh = useCallback(() => reader.refresh(), [reader]);
   const hold = useCallback((id: string) => reader.hold(id), [reader]);
-  return { ...state, refresh, hold };
+  const readThread = useCallback(
+    (id: string) => reader.readThread(id),
+    [reader],
+  );
+  return { ...state, refresh, hold, readThread };
 }

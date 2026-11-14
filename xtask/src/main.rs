@@ -53,6 +53,9 @@
 //!              checks a clean checkout of the pushed commit; `release-check` runs all per-push
 //!              groups on this host
 //!   doctor     OK/MISSING per tool the local CI needs; non-zero on a required miss (doctor.rs)
+//!   object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]
+//!              report the units in deps/, .fingerprint/ and build/ no build used for 24 hours
+//!              (XTASK_OBJECT_MAX_AGE_HOURS); only `--delete` removes them (object_prune.rs)
 //!   board-db-report <path>
 //!              read-only report on a COPY of work.db: pages, dbstat by table and index, nodes
 //!              by kind, edges by relation, embeddings, integrity checks; refuses the app's
@@ -109,6 +112,7 @@ mod incremental_cap;
 mod job_times;
 mod licences;
 mod no_fonts;
+mod object_prune;
 mod owned_pins;
 mod prepush;
 mod reclaim;
@@ -192,6 +196,7 @@ fn main() -> Result<()> {
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
         Some("doctor") => doctor::run(&workspace_root()?),
+        Some("object-prune") => object_prune::run(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("board-db-report") => {
             board_db_report::run(&std::env::args().skip(2).collect::<Vec<_>>())
         }
@@ -219,7 +224,8 @@ fn main() -> Result<()> {
                  |owned-pins\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |ci-job <job|all|changed|pre-push|release-check|list>\
-                 |doctor|board-db-report <path>|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
+                 |doctor|object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]\
+                 |board-db-report <path>|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
                  | --github-output [--event <e>]] | --backend [--path <p>...]\
                  |gate-flakes <vitest-app|vitest-mobile|e2e|note> --run <dir> [--keep-in <dir>] [-- <args>] \
                  | gate-flakes real-app --run <dir> --keep-in <dir> --filter <set> --junit <path> \

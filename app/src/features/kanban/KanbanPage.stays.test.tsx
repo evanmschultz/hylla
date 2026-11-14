@@ -28,8 +28,9 @@ import {
   type DeleteDesk,
   replyDesktop,
 } from "./desktop.test-support";
-import { answerDraftKey, commentDraftKey } from "./KanbanCardDetail";
+import { commentDraftKey } from "./KanbanCardDetail";
 import KanbanPage from "./KanbanPage";
+import { answerDraftKey } from "./keptText";
 import { openPinnedBox } from "./pinnedBox.test-support";
 
 /** The cadence the test desktop declares. */

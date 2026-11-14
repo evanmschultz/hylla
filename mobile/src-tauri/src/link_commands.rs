@@ -13,7 +13,7 @@ use std::time::Duration;
 use hylla_remote_link::client::{ClientError, PinnedDesktop, SealedClient};
 use hylla_remote_link::handshake::{fingerprint, match_code, LinkError, StaticKeypair, KEY_LEN};
 use hylla_remote_link::link::{is_unspecified_host, LinkFormatError, PairingLink};
-use hylla_remote_link::pacing::PacingError;
+use hylla_remote_link::pacing::{Pace, PacingError};
 use hylla_remote_link::record::Inbound;
 use tauri::async_runtime::{self, Mutex, Receiver, Sender};
 use tauri::http::HeaderValue;
@@ -21,6 +21,7 @@ use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, IpcResponse, Request};
 use tauri::State;
 
 use crate::link_identity::{self, AccessPolicy, IdentityError, SecretStore, Secrets};
+use crate::link_pace::{pace_of, BadPace};
 use crate::phone_lock::{PhoneLock, Refusal};
 
 /// The device key's declared policy; no declaration, no key.
@@ -82,6 +83,7 @@ pub enum LinkCommandError {
     Abandoned,
     /// A send naming no link `link_open` minted: a webview bug, never the routine replaced link.
     BadLinkId,
+    BadPace(BadPace),
 }
 
 impl std::fmt::Display for LinkCommandError {
@@ -113,6 +115,7 @@ impl std::fmt::Display for LinkCommandError {
             ),
             Self::Abandoned => f.write_str("this phone cut the link off before this finished"),
             Self::BadLinkId => f.write_str("the send named no link this phone opened"),
+            Self::BadPace(e) => write!(f, "{e}"),
         }
     }
 }
@@ -190,6 +193,7 @@ impl LinkCommandError {
             Self::BadAddresses(_) => "bad-addresses",
             Self::Abandoned => "abandoned",
             Self::BadLinkId => "bad-link-id",
+            Self::BadPace(_) => "bad-pace",
         }
     }
 }
@@ -382,7 +386,7 @@ fn parse_link_id(value: Option<&HeaderValue>) -> Option<u64> {
 }
 
 enum Outgoing {
-    Frame(Vec<u8>, Sender<Result<(), LinkCommandError>>),
+    Frame(Vec<u8>, Pace, Sender<Result<(), LinkCommandError>>),
     Close(Sender<Result<(), LinkCommandError>>),
 }
 
@@ -734,6 +738,7 @@ pub async fn link_send(
     let InvokeBody::Raw(frame) = request.body() else {
         return Err(LinkCommandError::RawBodyRequired);
     };
+    let pace = pace_of(request.headers())?;
     let Some(id) = parse_link_id(request.headers().get(LINK_ID_HEADER)) else {
         session.note("link_send refused, unreadable id", "unreadable");
         return Err(LinkCommandError::BadLinkId);
@@ -747,21 +752,14 @@ pub async fn link_send(
         return Err(LinkCommandError::NotOpen);
     };
     let (reply, mut sent) = async_runtime::channel(1);
-    if tx
-        .send(Outgoing::Frame(frame.clone(), reply))
-        .await
-        .is_err()
-    {
+    let answer = match tx.send(Outgoing::Frame(frame.clone(), pace, reply)).await {
+        Ok(()) => reply_or_ended(&tx, &mut sent).await,
+        Err(_) => None,
+    };
+    answer.unwrap_or_else(|| {
         session.note("link_send refused, link ended", &id.to_string());
-        return Err(ended_as(&abandoned));
-    }
-    match reply_or_ended(&tx, &mut sent).await {
-        Some(result) => result,
-        None => {
-            session.note("link_send refused, link ended", &id.to_string());
-            Err(ended_as(&abandoned))
-        }
-    }
+        Err(ended_as(&abandoned))
+    })
 }
 
 #[tauri::command]
@@ -867,7 +865,7 @@ fn cut_off(
         let _ = reply.try_send(Err(LinkCommandError::Abandoned));
     }
     while let Ok(queued) = commands.try_recv() {
-        let (Outgoing::Frame(_, reply) | Outgoing::Close(reply)) = queued;
+        let (Outgoing::Frame(_, _, reply) | Outgoing::Close(reply)) = queued;
         let _ = reply.try_send(Err(LinkCommandError::Abandoned));
     }
     let message = LinkCommandError::Abandoned.to_string();
@@ -905,9 +903,10 @@ async fn pump(
                 drop(client);
                 return cut_off(&mut commands, &channel, None);
             }
-            Event::Command(Some(Outgoing::Frame(frame, reply))) => {
+            Event::Command(Some(Outgoing::Frame(frame, pace, reply))) => {
                 ticket.set_writing(true);
-                let Some(sent) = or_cancelled(&mut cancel, client.send(&frame)).await else {
+                let send = client.send_with(&frame, pace);
+                let Some(sent) = or_cancelled(&mut cancel, send).await else {
                     drop(client);
                     return cut_off(&mut commands, &channel, Some(reply));
                 };
@@ -985,6 +984,7 @@ mod tests {
     use super::*;
     use crate::link_identity::{self, MemoryStore, StoreOp};
     use crate::phone_lock::{self, LockDeclaration, SHIPPED_DEFAULT};
+    mod pace;
 
     fn refusal(response: Result<InvokeResponseBody, Value>) -> Value {
         response.expect_err("the command was refused")

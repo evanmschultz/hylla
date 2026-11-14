@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::num::{NonZeroU32, NonZeroUsize};
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering::SeqCst};
 
 use futures::stream::BoxStream;
 use hylla_ingest::embedding::ContentEmbeddingRuntime;
@@ -270,43 +270,39 @@ pub(crate) const LOOPBACK_COMPONENT: f32 = 0.5;
 
 /// One fault [`Faulty`] injects into a row stream.
 pub(crate) enum RowFault {
-    /// The read refuses as a read-only view refusing `method`, before the
-    /// store is read.
+    /// The read refuses as a read-only view refusing `method`, before the store is read.
     Refuse(&'static str),
-    /// Every row the store yields arrives twice: a shape the real adapter
-    /// cannot mint through `apply`.
+    /// Every row arrives twice: a shape the real adapter cannot mint through `apply`.
     Double,
 }
 
-/// A REAL store with one injected fault. Every [`hylla_storage::Storage`]
-/// method forwards to `inner`; only the call a field names behaves otherwise,
-/// so a guard is proven against the adapter's own answers everywhere else.
-/// Each test using it names the real-path test of the same code. It is a fault
-/// injector, not a stand-in: each fault is one the real adapter cannot be made
-/// to produce on demand, and nothing else about the store is replaced.
+/// A REAL store with one injected fault. Every [`hylla_storage::Storage`] method forwards to
+/// `inner`; only the call a field names behaves otherwise, so a guard is proven against the
+/// adapter's own answers everywhere else. Each test using it names the real-path test of the
+/// same code. It is a fault injector, not a stand-in: each fault is one the real adapter
+/// cannot be made to produce on demand, and nothing else about the store is replaced.
 pub(crate) struct Faulty {
     pub(crate) inner: Arc<dyn Storage>,
     pub(crate) nodes: Option<RowFault>,
-    /// A second writer's batch, landed on `inner` the first time `high_water`
-    /// is read: the gap a real concurrent caller can hit.
+    /// A rival's batch, landed on `inner` at the first `high_water` read: a real race.
     pub(crate) rival_at_high_water: std::sync::Mutex<Option<ChangeSet>>,
-    /// Holds an addressed work write after every read of its caller and before
-    /// the adapter admits it, the one gap a second writer's change cannot be
-    /// timed into from outside the process.
+    /// Holds an addressed work write after every read of its caller and before the adapter admits
+    /// it, the one gap a second writer's change cannot be timed into from outside the process.
     pub(crate) addressed_gate: Option<Arc<AddressedGate>>,
-    /// A second writer's call, run once when `high_water` is next read: a write
-    /// landing after what the caller read so far and before its pin.
+    /// A rival's call, run once at the next `high_water` read, before the caller's pin.
     pub(crate) at_high_water: OneShot,
-    /// A second writer's call, run once when `high_water` next returns: a write
-    /// landing above the pin the caller just took, before it reads anything at it.
+    /// A rival's call, run once as `high_water` next returns, above the caller's new pin.
     pub(crate) after_high_water: OneShot,
-    /// A second writer's call, run once when a card facts read or a column's order
-    /// read next returns: a write landing after the caller took its pin and read
-    /// its facts.
+    /// A rival's call, run once as a card facts or column order read next returns.
     pub(crate) after_card_facts: OneShot,
-    /// Reads that take the whole work graph or every card's body. Their cost
-    /// grows with the whole board whatever the caller asked for.
+    /// Reads of the whole work graph or every card's body: they cost the whole board.
     pub(crate) bulk_reads: std::sync::atomic::AtomicUsize,
+    /// Column order reads (`work_card_orders_in`), each of every card in its columns.
+    pub(crate) order_reads: std::sync::atomic::AtomicUsize,
+    /// Card facts statements (`work_card_facts_of`), however many cards each names.
+    pub(crate) facts_reads: std::sync::atomic::AtomicUsize,
+    /// Row-by-id statements (`nodes_by_ids_at`), however many ids each names.
+    pub(crate) id_reads: std::sync::atomic::AtomicUsize,
     /// Requests for one selected payload row expose repeated hydration without unrelated reads.
     pub(crate) tracked_node_reads: std::sync::Mutex<Option<(NodeId, usize)>>,
     /// A writer at one selected payload read can change settings between pending batches.
@@ -314,8 +310,7 @@ pub(crate) struct Faulty {
         std::sync::Mutex<Option<(NodeId, futures::future::BoxFuture<'static, ()>)>>,
 }
 
-/// A call armed by a test and taken by the first read that reaches it, so the
-/// call's own reads never run it again.
+/// A call armed by a test, taken by the first read that reaches it, never by its own reads.
 pub(crate) type OneShot = std::sync::Mutex<Option<futures::future::BoxFuture<'static, ()>>>;
 
 async fn run_one_shot(armed: &OneShot) {
@@ -340,15 +335,17 @@ impl Faulty {
             after_high_water: std::sync::Mutex::new(None),
             after_card_facts: std::sync::Mutex::new(None),
             bulk_reads: std::sync::atomic::AtomicUsize::new(0),
+            order_reads: std::sync::atomic::AtomicUsize::new(0),
+            facts_reads: std::sync::atomic::AtomicUsize::new(0),
+            id_reads: std::sync::atomic::AtomicUsize::new(0),
             tracked_node_reads: std::sync::Mutex::new(None),
             before_selected_node: std::sync::Mutex::new(None),
         }
     }
 }
 
-/// Where [`Faulty`] holds an addressed write. Disarmed it only forwards, so a
-/// fixture's own writes pass; reaches are counted so a route that never came
-/// here reads as a wrong path, not as a write that was refused.
+/// Where [`Faulty`] holds an addressed write. Disarmed it only forwards, so a fixture's writes
+/// pass; counted reaches show a route that never came here as a wrong path, not a refused write.
 pub(crate) struct AddressedGate {
     armed: std::sync::atomic::AtomicBool,
     reaches: std::sync::atomic::AtomicUsize,
@@ -389,7 +386,6 @@ impl AddressedGate {
     }
 
     async fn pass(&self) {
-        use std::sync::atomic::Ordering::SeqCst;
         if !self.armed.load(SeqCst) {
             return;
         }
@@ -705,6 +701,7 @@ impl Storage for Faulty {
         cards: &hylla_storage::WorkCardSelection,
         at: Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardFacts>, StorageError> {
+        self.facts_reads.fetch_add(1, SeqCst);
         let facts = self.inner.work_card_facts_of(scope, cards, at).await;
         run_one_shot(&self.after_card_facts).await;
         facts
@@ -717,6 +714,7 @@ impl Storage for Faulty {
         at: Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardOrder>, StorageError> {
         // A column's order read is the facts read a move takes of its column.
+        self.order_reads.fetch_add(1, SeqCst);
         let orders = self.inner.work_card_orders_in(scope, columns, at).await;
         run_one_shot(&self.after_card_facts).await;
         orders
@@ -753,6 +751,7 @@ impl Storage for Faulty {
         ids: &[NodeId],
         at: Snapshot,
     ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.id_reads.fetch_add(1, SeqCst);
         if let Some((tracked, reads)) = self
             .tracked_node_reads
             .lock()

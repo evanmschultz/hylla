@@ -191,6 +191,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-card-markdown.spec.ts": "not-readiness",
   "board-columns-focus.spec.ts": "not-readiness",
   "board-control-client.spec.ts": "not-readiness",
+  "board-draft-asides.spec.ts": "not-readiness",
   "board-drafts.spec.ts": "not-readiness",
   "board-drafts.ts": "not-readiness",
   "board-edit-stale-base.spec.ts": "not-readiness",
@@ -206,6 +207,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-nesting.spec.ts": "not-readiness",
   "board-new-attachment.spec.ts": "not-readiness",
   "board-open-card-stays.spec.ts": "not-readiness",
+  "board-open-card.spec.ts": "not-readiness",
   // A card helper; it writes one card and reads no renderer state.
   "board-own-card.ts": "not-readiness",
   // A column helper; it filters the board and reads no renderer state.

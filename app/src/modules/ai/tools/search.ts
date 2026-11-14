@@ -1,6 +1,6 @@
+import { native } from "@/lib/native";
 import { tool } from "ai";
 import { z } from "zod";
-import { native } from "../lib/native";
 import { checkReadable, checkReadableCanonical } from "../lib/security";
 import { resolvePath, type ToolContext } from "./context";
 

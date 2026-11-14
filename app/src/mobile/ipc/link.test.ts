@@ -2,14 +2,25 @@
 
 import { desktopSocket as socketPair } from "@/lib/remote/desktopSocket.test-support";
 import { SHIPPED_MAX_FRAME } from "@/lib/remote/frameBound.test-support";
-import { createRpcClient } from "@/lib/remote/rpcClient";
-import type { PhoneFrame } from "@/lib/remote/rpcFrames";
+import { linkStatus } from "@/lib/remote/linkStatus";
+import { openNativeLink } from "@/lib/remote/nativeLink";
+import {
+  BAD_PACE,
+  FakeNativeLink,
+  LINK_PACE_HEADER,
+  watchLinkIdHeaders,
+} from "@/lib/remote/nativeLinkFake.test-support";
+import { createRpcClient, RemoteError } from "@/lib/remote/rpcClient";
+import { decodePhoneFrame, type PhoneFrame } from "@/lib/remote/rpcFrames";
+import type { InvokeArgs, InvokeOptions } from "@tauri-apps/api/core";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as shim from "./core";
 import { installRpcLink } from "./link";
 import {
   forgetDesktopListeners,
+  isLinkFailure,
+  neverSent,
   RemoteNotConnected,
   setRemoteInvoker,
 } from "./routes";
@@ -277,5 +288,131 @@ describe("mobile rpc link", () => {
     old.fire("close", { code: 1006, reason: "" });
     void shim.invoke("get_launch_dir").catch(() => {});
     expect(fresh.sent.map((f) => f.cmd)).toEqual(["get_launch_dir"]);
+  });
+
+  // The native side keeps its cover beat going after any frame not marked
+  // quiet, so a timer's call left unmarked keeps it going for ever.
+  it("a call no key press makes reaches the native link marked quiet, and a typed one does not", async () => {
+    const native = new FakeNativeLink();
+    mockIPC((cmd, args) => {
+      const answered = native.handle(cmd, args);
+      if (answered === undefined) throw `unexpected IPC command: ${cmd}`;
+      return answered;
+    });
+    watchLinkIdHeaders();
+    const socket = openNativeLink("/rpc");
+    await new Promise((r) => setTimeout(r, 0));
+    const client = createRpcClient(socket, BOUND);
+    installRpcLink(client);
+
+    const calls: [string, InvokeArgs?, InvokeOptions?][] = [
+      ["hylla_kanban_board_mark"],
+      ["hylla_kanban_board_since", { request: { at: 0 } }],
+      ["hylla_workflow_events", { after: "0" }],
+      ["pty_pause", { id: 1 }],
+      ["pty_resume", { id: 1 }],
+      ["remote_sessions"],
+      ["hylla_graph_head", { scope: null }],
+      [
+        "pty_write",
+        Uint8Array.from([104, 105]),
+        { headers: { "x-pty-id": "1" } },
+      ],
+      ["hylla_draft_save", { request: { text: "hi" } }],
+      ["hylla_card_comment", { request: { text: "hi" } }],
+      ["hylla_kanban_card", { cardId: "c1" }],
+    ];
+    for (const [cmd, args, options] of calls)
+      void shim.invoke(cmd, args, options).catch(() => {});
+    await new Promise((r) => setTimeout(r, 0));
+
+    const paced = native.sent.map((frame, i) => [
+      decodePhoneFrame(frame, SHIPPED_MAX_FRAME).cmd,
+      native.sendPaces[i],
+    ]);
+    expect(paced).toEqual([
+      ["hylla_kanban_board_mark", "quiet"],
+      ["hylla_kanban_board_since", "quiet"],
+      ["hylla_workflow_events", "quiet"],
+      ["pty_pause", "quiet"],
+      ["pty_resume", "quiet"],
+      ["remote_sessions", "quiet"],
+      ["hylla_graph_head", "quiet"],
+      ["pty_write", null],
+      ["hylla_draft_save", null],
+      ["hylla_card_comment", null],
+      ["hylla_kanban_card", null],
+    ]);
+    client.close();
+    await new Promise((r) => setTimeout(r, 0));
+  });
+
+  // Pins what the page sees today when the native side refuses a send's pace.
+  // The webview only ever sends `quiet`, so the header is rewritten on its way
+  // to the fake, as a native side that knows another value would read it.
+  it("a send the native side refuses as bad-pace fails its call as a dropped link and ends the link", async () => {
+    const native = new FakeNativeLink();
+    mockIPC((cmd, args) => {
+      const answered = native.handle(cmd, args);
+      if (answered === undefined) throw `unexpected IPC command: ${cmd}`;
+      return answered;
+    });
+    watchLinkIdHeaders();
+    type Invoke = (
+      cmd: string,
+      args: unknown,
+      options?: { headers?: HeadersInit },
+    ) => Promise<unknown>;
+    const internals = (
+      window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }
+    ).__TAURI_INTERNALS__;
+    const watched = internals.invoke;
+    internals.invoke = (cmd, args, options) => {
+      if (cmd !== "link_send") return watched(cmd, args, options);
+      const headers = new Headers(options?.headers);
+      if (headers.has(LINK_PACE_HEADER)) headers.set(LINK_PACE_HEADER, "loud");
+      return watched(cmd, args, { ...options, headers });
+    };
+    const socket = openNativeLink("/rpc");
+    await new Promise((r) => setTimeout(r, 0));
+    const client = createRpcClient(socket, BOUND);
+    installRpcLink(client);
+
+    let outcome: unknown = "pending";
+    shim.invoke("hylla_kanban_board_mark").then(
+      (v: unknown) => {
+        outcome = { resolved: v };
+      },
+      (e: unknown) => {
+        outcome = e;
+      },
+    );
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(native.sendPaces).toEqual(["loud"]);
+    expect(native.sent, "a refused send writes nothing").toEqual([]);
+    expect(outcome).toBeInstanceOf(RemoteError);
+    const err = outcome as RemoteError;
+    // The native kind does not reach the caller: it reads as a dropped link.
+    expect({
+      kind: err.kind,
+      unsent: err.unsent,
+      close: err.close,
+    }).toEqual({ kind: "disconnected", unsent: false, close: undefined });
+    expect(err.message).toBe(
+      `link to the computer failed: send failed: ${BAD_PACE.message}`,
+    );
+    expect(isLinkFailure(err)).toBe(true);
+    expect(neverSent(err)).toBe(false);
+
+    // The page's link is gone; the native link it held is left open.
+    expect(client.closed).toBe(true);
+    expect(linkStatus()).toBe("lost");
+    expect(native.live).toBe(true);
+    expect(native.closes).toBe(0);
+    const next = await shim
+      .invoke("hylla_kanban_card", { cardId: "c1" })
+      .catch((e: unknown) => e);
+    expect(next).toBeInstanceOf(RemoteNotConnected);
   });
 });

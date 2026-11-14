@@ -65,9 +65,10 @@ Developer's order, 2026-11-14.
 - Notify the developer only to ask him something or to answer him. Address a session (`to`) only
   for a state change it must act on. Progress goes on the card with `notify: false` and no `to`.
   Never pass both `to` and `notify: false`.
-- Every mention of a card, comment or file in a card or comment is a link, never a bare key or
-  title: pass it in the item's `links` and write `[its title](./ref/<key>)` in the text. A person
-  types `[[` for the same thing. Links are what a reader clicks and what builds the board's graph.
+- Every mention of a card, sub-card, comment, question, answer or file is a link, every time:
+  pass it in the item's `links` and write `[its title](./ref/<key>)` in the text. Never write
+  "that card", "the ask above", a bare key or a bare title. A person types `[[` for the same
+  thing. Links are what a reader clicks and what builds the board's graph.
 - A new card has no parent unless it is truly a part of one piece of work. The board shows
   top-level cards only.
 - An orchestrator session or a verifier asks the developer directly, on its own question card. No
@@ -107,8 +108,8 @@ Developer's order, 2026-11-14.
   remove with `wt remove <name> --yes` after its pull request is merged. Never use
   `git worktree add` or `git worktree remove`, `wt merge` or `wt step push`.
 - Land through a pull request: the local gate passes on the exact commit
-  (`cargo xtask ci-job changed --base origin/main`), then the hosted run of that commit ends
-  green, then merge.
+  (`cargo xtask ci-job changed --base origin/main`), then merge. Hosted CI is off by the
+  developer's ruling; when it is on, its run of that commit must also end green.
 - Never rename a user-facing name without the developer's yes. No new external dependency without
   his approval.
 - Never signal the stable Hylla app or its session daemon. Never go around a refused action.
