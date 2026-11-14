@@ -7,12 +7,12 @@ import { RunWorkflowDialog } from "@/features/workflow/RunWorkflowDialog";
 import { goBoardHome } from "@/lib/boardHome";
 import { createHyllaClient } from "@/lib/hylla";
 import { getLaunchDir } from "@/lib/launchDir";
+import { native } from "@/lib/native";
 import { useOpenProjectSync } from "@/lib/openProject";
 import { useOpenBoardOnLinkedQuestion } from "@/lib/questionLink";
 import { quoteShellArg } from "@/lib/shellQuote";
 import { mirrorTabs, useOpenLinkedTerminal } from "@/lib/terminalLink";
 import { UpdatingNotice } from "@/lib/updating/UpdatingNotice";
-import { usePresence } from "@/lib/usePresence";
 import { useZoom } from "@/lib/useZoom";
 import { isMarkdownPath } from "@/lib/utils";
 import { TABS_VIEW_NAME, VIEW_NAME } from "@/lib/viewNames";
@@ -23,18 +23,6 @@ import {
 } from "@/modules/agents";
 import type { ElsewhereTarget } from "@/modules/agents/components/NotificationBell";
 import { useAgentStore } from "@/modules/agents/store/agentStore";
-import {
-  AgentRunBridge,
-  AiMiniWindow,
-  LocalAgentNotificationsBridge,
-  SelectionAskAi,
-  useAiBootstrap,
-  useAiLiveBridge,
-  useChatStore,
-  useSelectionAskAi,
-} from "@/modules/ai";
-import { AiComposerProvider } from "@/modules/ai/lib/composer";
-import { native } from "@/modules/ai/lib/native";
 import { CommandPalette, createCommandItems } from "@/modules/command-palette";
 import {
   type EditorPaneHandle,
@@ -129,6 +117,7 @@ import {
   useTerminalFileDrop,
   writeToSession,
 } from "@/modules/terminal";
+import { useActiveTerminalWriter } from "@/modules/terminal/lib/activeTerminal";
 import { sayTabGone } from "@/modules/terminal/lib/closedHere";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
 import { listedComputer } from "@/modules/terminal/lib/terminalNames";
@@ -194,6 +183,7 @@ import { WorkspaceInputBar } from "./components/WorkspaceInputBar";
 import { WorkspaceSurface } from "./components/WorkspaceSurface";
 import { useAppCloseGuard } from "./hooks/useAppCloseGuard";
 import { usePhoneNewTerminal } from "./hooks/usePhoneNewTerminal";
+import { usePreferencesBoot } from "./hooks/usePreferencesBoot";
 import { useTabCloseGuards } from "./hooks/useTabCloseGuards";
 import {
   closeClosedTerminal,
@@ -270,7 +260,6 @@ export default function App() {
     setActiveSpaceForNewTabs,
     newTab,
     newBlockTab,
-    newAgentTab,
     newPrivateTab,
     openFileTab,
     pinTab,
@@ -282,8 +271,6 @@ export default function App() {
     adoptShellTab,
     setMarkdownView,
     setOverrideLanguage,
-    openAiDiffTab,
-    closeAiDiffTab,
     openGitDiffTab,
     openCommitHistoryTab,
     openCommitFileDiffTab,
@@ -774,15 +761,7 @@ export default function App() {
     },
     [],
   );
-  const miniOpen = useChatStore((s) => s.mini.open);
-  const miniPresence = usePresence(miniOpen, 200);
-  const focusInput = useChatStore((s) => s.focusInput);
-  const openPanel = useChatStore((s) => s.openPanel);
-  const panelOpen = useChatStore((s) => s.panelOpen);
-  const setLive = useChatStore((s) => s.setLive);
-  const respondToApproval = useChatStore((s) => s.respondToApproval);
-
-  const { hasComposer, keysLoaded } = useAiBootstrap();
+  usePreferencesBoot();
 
   const activeTab = tabs.find((t) => t.id === activeId);
   const boardShown = boardOnScreen({
@@ -1038,48 +1017,6 @@ export default function App() {
     const next = (idx + delta + spaces.length) % spaces.length;
     setActive(spaces[next].id);
   }, []);
-
-  const captureActiveSelection = useCallback((): string | null => {
-    const t = tabs.find((x) => x.id === activeId);
-    if (!t) return null;
-    if (t.kind === "terminal") {
-      const lid = t.activeLeafId;
-      return terminalRefs.current.get(lid)?.getSelection() ?? null;
-    }
-    if (t.kind === "editor") {
-      return editorRefs.current.get(activeId)?.getSelection() ?? null;
-    }
-    return null;
-  }, [tabs, activeId]);
-
-  const attachSelection = useChatStore((s) => s.attachSelection);
-
-  const askFromSelection = useCallback(() => {
-    if (!hasComposer) {
-      void openSettingsWindow("models");
-      return;
-    }
-    const selection = captureActiveSelection();
-    if (!selection?.trim()) {
-      focusInput(null);
-      return;
-    }
-    const source: "terminal" | "editor" =
-      activeTab?.kind === "editor" ? "editor" : "terminal";
-    attachSelection(selection, source);
-  }, [
-    hasComposer,
-    captureActiveSelection,
-    focusInput,
-    attachSelection,
-    activeTab,
-  ]);
-
-  const { askPopup, setAskPopup, onAskFromSelection } = useSelectionAskAi({
-    captureActiveSelection,
-    askFromSelection,
-  });
-  const askPresence = usePresence(Boolean(askPopup), 120);
 
   const openNewTabHere = useCallback(() => {
     newTab(inheritedCwdForNewTab());
@@ -1517,11 +1454,6 @@ export default function App() {
     }
   };
 
-  const onActivateLocalAgent = useCallback(() => {
-    openPanel();
-    focusInput(null);
-  }, [openPanel, focusInput]);
-
   const handleLeafExit = useCallback(
     (leafId: number, _code: number) => {
       const all = tabsRef.current;
@@ -1761,17 +1693,7 @@ export default function App() {
     [isTerminalTab, activeLeafId],
   );
 
-  useAiLiveBridge({
-    setLive,
-    activeId,
-    tabs,
-    explorerRoot,
-    launchCwd,
-    home,
-    openPreviewTab,
-    newAgentTab,
-    terminalRefs,
-  });
+  useActiveTerminalWriter(activeId, tabs, terminalRefs);
 
   // What every panel gets. The shell hands it over; the registry decides which
   // panels exist and the declaration decides where they sit.
@@ -1969,7 +1891,7 @@ export default function App() {
       ? [primaryDock, secondaryDock]
       : [secondaryDock, primaryDock];
 
-  const shell = (
+  return (
     <ThemeProvider>
       <TooltipProvider>
         {/* Inside the phone frame, safe areas and the link banner already
@@ -2000,7 +1922,6 @@ export default function App() {
               bell={
                 <NotificationBell
                   onActivate={onActivateAgent}
-                  onActivateLocal={onActivateLocalAgent}
                   onOpenElsewhere={onOpenNoticeElsewhere}
                 />
               }
@@ -2069,7 +1990,6 @@ export default function App() {
                               <NotificationBell
                                 touch
                                 onActivate={onActivateAgent}
-                                onActivateLocal={onActivateLocalAgent}
                                 onOpenElsewhere={onOpenNoticeElsewhere}
                                 onWent={() => setDrawerOpen(false)}
                               />
@@ -2101,10 +2021,6 @@ export default function App() {
                             onEditorCloseTab={disposeTab}
                             registerPreviewHandle={registerPreviewHandle}
                             onPreviewUrlChange={handlePreviewUrl}
-                            onAiDiffAccept={(id) => respondToApproval(id, true)}
-                            onAiDiffReject={(id) =>
-                              respondToApproval(id, false)
-                            }
                             onOpenCommitFile={openCommitFileDiffTab}
                             onGitHistorySearchHandle={setGitHistoryHandle}
                             onSetMarkdownView={setMarkdownView}
@@ -2121,10 +2037,6 @@ export default function App() {
                         activeLeafId={activeLeafId}
                         cwd={activeCwd}
                         home={home}
-                        hasComposer={hasComposer}
-                        panelOpen={panelOpen}
-                        keysLoaded={keysLoaded}
-                        onConnect={() => void openSettingsWindow("models")}
                       />
                     </div>,
                   )}
@@ -2141,9 +2053,6 @@ export default function App() {
               </div>
             )}
             {keptViews}
-            {hasComposer && miniPresence.mounted ? (
-              <AiMiniWindow state={miniPresence.state} />
-            ) : null}
             <div role="status" aria-live="polite" className="sr-only">
               {announcement}
             </div>
@@ -2231,26 +2140,6 @@ export default function App() {
             />
           )}
 
-          {hasComposer ? (
-            <>
-              <AgentRunBridge
-                openAiDiffTab={openAiDiffTab}
-                closeAiDiffTab={closeAiDiffTab}
-              />
-              <LocalAgentNotificationsBridge />
-            </>
-          ) : null}
-
-          {askPresence.mounted ? (
-            <SelectionAskAi
-              state={askPresence.state}
-              x={askPopup?.x ?? 0}
-              y={askPopup?.y ?? 0}
-              onAsk={onAskFromSelection}
-              onDismiss={() => setAskPopup(null)}
-            />
-          ) : null}
-
           {switcherState && (
             <TabSwitcherHud tabs={spaceTabs} state={switcherState} />
           )}
@@ -2304,6 +2193,4 @@ export default function App() {
       </TooltipProvider>
     </ThemeProvider>
   );
-
-  return <AiComposerProvider>{shell}</AiComposerProvider>;
 }

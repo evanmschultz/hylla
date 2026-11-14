@@ -101,29 +101,6 @@ describe("external Markdown link", () => {
     });
     await waitFor(() => expect(openUrl).toHaveBeenCalledExactlyOnceWith(href));
   });
-  it("a chat message's web link asks, then opens through the local native opener", async () => {
-    openUrl.mockResolvedValue(undefined);
-    const open = vi.fn();
-    vi.stubGlobal("open", open);
-    const { MessageResponse } = await import(
-      "@/components/ai-elements/message"
-    );
-    render(
-      <MessageResponse>
-        {"See [the docs](https://example.com/d)."}
-      </MessageResponse>,
-    );
-    fireEvent.click(await screen.findByRole("button", { name: "the docs" }));
-    fireEvent.click(
-      within(
-        screen.getByRole("dialog", { name: "Open external link?" }),
-      ).getByRole("button", { name: "Open link" }),
-    );
-    await waitFor(() =>
-      expect(openUrl).toHaveBeenCalledExactlyOnceWith("https://example.com/d"),
-    );
-    expect(open).not.toHaveBeenCalled();
-  });
   it("shows native failures and keeps the confirmation available to retry", async () => {
     openUrl.mockRejectedValue(new Error("opener unavailable"));
     render(<ExternalLink href="https://example.com">example</ExternalLink>);

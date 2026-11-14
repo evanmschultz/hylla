@@ -16,6 +16,17 @@ export interface SocketEventMap {
   error: unknown;
 }
 
+export interface SendOptions {
+  /**
+   * `quiet`: the frame of a call marked quiet, by its name and not by its
+   * cause. The native link sends a cover beat after an unmarked small frame
+   * to hide typing rhythm; a quiet frame does not start or extend it, though
+   * one queued ahead of a typed frame can delay that frame and its tail. A
+   * socket that is not the sealed link ignores it.
+   */
+  pace?: "quiet";
+}
+
 /** The subset of the browser WebSocket this module drives, so tests need no socket. */
 export interface WebSocketLike {
   readonly url: string;
@@ -24,7 +35,7 @@ export interface WebSocketLike {
     type: K,
     fn: (ev: SocketEventMap[K]) => void,
   ): void;
-  send(data: Uint8Array<ArrayBuffer>): void;
+  send(data: Uint8Array<ArrayBuffer>, options?: SendOptions): void;
   close(code?: number, reason?: string): void;
   /**
    * Once open, the largest frame the desktop declared in its sealed ADMIT;

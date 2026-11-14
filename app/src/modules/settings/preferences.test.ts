@@ -43,6 +43,40 @@ describe("the clock preference", () => {
   });
 });
 
+describe("settings saved by an older build", () => {
+  it("load whole, without a fault, past the chat's keys, and keep them stored", async () => {
+    const old = {
+      defaultModelId: "claude-sonnet-4-5",
+      customInstructions: "Be brief.",
+      autocompleteEnabled: true,
+      lmstudioBaseURL: "http://127.0.0.1:1234/v1",
+      openaiCompatibleBaseURL: "http://127.0.0.1:8080/v1",
+      customEndpoints: [
+        { id: "ep1", name: "Local", baseURL: "x", modelId: "y" },
+      ],
+      favoriteModelIds: ["claude-sonnet-4-5"],
+      sttProvider: "groq",
+    };
+    const disk = { desktop: { ...old, fontSize: 18 }, files: {} };
+    answerIpc(disk);
+    const said = [
+      vi.spyOn(console, "error").mockImplementation(() => {}),
+      vi.spyOn(console, "warn").mockImplementation(() => {}),
+    ];
+    await freshStore("desktop");
+    const { usePreferencesStore } = await import("./preferences");
+    await usePreferencesStore.getState().init();
+    const prefs = usePreferencesStore.getState();
+    expect(prefs.hydrated).toBe(true);
+    expect(prefs.fontSize).toBe(18);
+    expect(Object.keys(old).filter((k) => k in prefs)).toEqual([]);
+    expect(said.flatMap((s) => s.mock.calls)).toEqual([]);
+    // Nothing is erased: the rows stay as the older build left them.
+    expect(disk.desktop).toMatchObject(old);
+    for (const s of said) s.mockRestore();
+  });
+});
+
 describe("a stored value Hylla does not know", () => {
   it("stops being shown once a known update value is written", async () => {
     const { store, prefs } = await hydratedWithUnknownValues();

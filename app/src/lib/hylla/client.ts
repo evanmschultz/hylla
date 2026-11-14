@@ -17,12 +17,8 @@ import type {
   StoreRecord,
   WriteAnswer,
 } from "../deviceDrafts";
-import {
-  archivedApart,
-  boardApart,
-  cardReadApart,
-  changesApart,
-} from "./history";
+import { type WatchedCardRead, watchedCardRead } from "./cardRead";
+import { archivedApart, boardApart, changesApart } from "./history";
 import {
   DEFAULT_FE_API_URL,
   HyllaClientError,
@@ -945,6 +941,8 @@ export interface HyllaClient {
    * board. The id of anything that is not a card is refused.
    */
   kanbanCard(cardId: string): Promise<KanbanCardRead>;
+  /** {@link kanbanCard}, with when the call behind it ends either way. */
+  kanbanCardWatched?(cardId: string): WatchedCardRead;
   /**
    * What changed on the board after the reader's `since`: the light list
    * (threads' texts left for {@link kanbanCard}), then only changes. An
@@ -1887,15 +1885,12 @@ class HyllaTransportClient implements HyllaClient {
       : httpRequest(t.baseUrl, "/kanban_board_mark");
   }
 
-  async kanbanCard(cardId: string): Promise<KanbanCardRead> {
-    const t = this.transport;
-    return cardReadApart(
-      await (t.kind === "tauri"
-        ? tauriInvoke<KanbanCardRead>("hylla_kanban_card", { cardId })
-        : httpRequest<KanbanCardRead>(t.baseUrl, "/kanban_card", {
-            query: { id: cardId },
-          })),
-    );
+  kanbanCard(cardId: string): Promise<KanbanCardRead> {
+    return watchedCardRead(this.transport, cardId).read;
+  }
+
+  kanbanCardWatched(cardId: string): WatchedCardRead {
+    return watchedCardRead(this.transport, cardId);
   }
 
   async kanbanBoardSince(

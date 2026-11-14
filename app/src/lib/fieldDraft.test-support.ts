@@ -39,6 +39,19 @@ export class MemoryRecoveryStore implements RecoveryStore {
   readonly unreadable: Unreadable[] = [];
   /** Each delete and purge in the order it came, by key or as `purge`. */
   readonly calls: string[] = [];
+  /** A write to a box this picks waits until `answerHeld` answers it. */
+  holdIf: ((key: string) => boolean) | null = null;
+  private readonly heldWrites: ((fail: Error | null) => void)[] = [];
+
+  /** Answers every held write: as the store does, or failed with `fail`. */
+  answerHeld(fail: Error | null = null): void {
+    for (const answer of this.heldWrites.splice(0)) answer(fail);
+  }
+
+  /** How many writes wait for `answerHeld`. */
+  get heldCount(): number {
+    return this.heldWrites.length;
+  }
 
   async recoveryLoad(): Promise<RecoveryLoaded> {
     const records = [...this.records.values()].sort((a, b) =>
@@ -61,6 +74,12 @@ export class MemoryRecoveryStore implements RecoveryStore {
   }
 
   async recoveryWrite(record: StoreRecord): Promise<WriteAnswer> {
+    if (this.holdIf?.(record.key)) {
+      const fail = await new Promise<Error | null>((r) =>
+        this.heldWrites.push(r),
+      );
+      if (fail !== null) throw fail;
+    }
     if (this.failWith) throw this.failWith;
     const kept = this.records.get(record.key);
     if (kept !== undefined && newer(kept.generation, record.generation)) {

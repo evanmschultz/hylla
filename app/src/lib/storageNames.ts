@@ -7,7 +7,6 @@
  */
 export const LOCAL_KEYS = {
   paletteMru: "hylla-palette-mru",
-  miniWindowGeometry: "hylla-ui-mini-window-geom",
   themeMode: "hylla-ui-theme-shadow",
   themeId: "hylla-ui-theme-id-shadow",
   themeRecord: "hylla-ui-theme-record-shadow",
@@ -37,7 +36,6 @@ export const LEGACY_LOCAL_KEYS: Readonly<
   Record<Exclude<LocalKey, NewLocalKey>, string>
 > = {
   [LOCAL_KEYS.paletteMru]: "terax-palette-mru",
-  [LOCAL_KEYS.miniWindowGeometry]: "terax-ui-mini-window-geom",
   [LOCAL_KEYS.themeMode]: "terax-ui-theme-shadow",
   [LOCAL_KEYS.themeId]: "terax-ui-theme-id-shadow",
   [LOCAL_KEYS.backgroundKind]: "terax-ui-bg-kind-shadow",

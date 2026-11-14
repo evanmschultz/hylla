@@ -203,6 +203,11 @@ passes a thread or job count, and the recipe sets none.
   Then, if what is left still passes 60 GiB (`XTASK_INCREMENTAL_CAP_GIB`, `0` off), it deletes the
   whole `incremental` folders. Never anything else, never `cargo clean`. It checks the checkout's
   build folder and, with a declared `CARGO_TARGET_DIR`, its `-tauri` and `-mobile` siblings.
+- **Old object files are pruned by hand for now** (`xtask/src/object_prune.rs`). Cargo never
+  removes a unit's old outputs in `deps/`, `.fingerprint/` and `build/`.
+  `cargo xtask object-prune <build folder>` reports the units no build read or wrote for 24 hours
+  (`XTASK_OBJECT_MAX_AGE_HOURS`, `0` off) and what 12, 24 and 48 hours would free; only
+  `--delete` removes them, and it refuses while a cargo build holds the folder's lock.
 - cargo: the worktrunk pre-start hook (`.config/wt.toml`) writes `[build] jobs` as half the cores
   into each new worktree's `.hylla/cargo-build.toml`. The gate's fixed checkout (folder `wt-batch3`)
   and the main checkout carry no cap. The hook matches the folder name: the marker cannot exist

@@ -11,11 +11,13 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { type ReactElement, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DraftConflict, useBoardDraft } from "./boardDraft";
+import { useBoardDraft } from "./boardDraft";
 import { DraftBoard, emptyBoard } from "./boardDraft.test-support";
+import { DraftConflict } from "./boardDraftNotices";
 import { desktop } from "./desktop.test-support";
 import { useKanbanBoard } from "./useKanbanBoard";
 
@@ -227,7 +229,7 @@ describe("round D check: send and save entropy", () => {
     expect(board.read(TARGET)?.text).toBe("The phone's words");
   });
 
-  it("a device already open shows no sent words once the other device sent them", async () => {
+  it("a device already open keeps the sent words only as asked, never as a draft, once the other device sent them", async () => {
     const board = new DraftBoard();
     board.put(TARGET, "Words on both");
     const d = desktop({
@@ -246,9 +248,18 @@ describe("round D check: send and save entropy", () => {
     send("mac");
     await waitFor(() => expect(board.read(TARGET)).toBeUndefined());
     // The phone stays open on the card; it must not hold the sent words as a
-    // draft, ready to send twice.
+    // draft, ready to send twice unknowingly: they stay, said as sent, and
+    // nothing is written back.
     await pause(4000);
-    expect(box("phone").value).toBe("");
+    const phone = within(screen.getByTestId("device-phone"));
+    expect(phone.getByTestId("draft-clash").textContent).toContain(
+      "This draft was sent or removed on the other device",
+    );
+    expect(box("phone").value).toBe("Words on both");
+    expect(board.read(TARGET)).toBeUndefined();
+    expect(box("mac").value).toBe("");
+    fireEvent.click(phone.getByRole("button", { name: "Clear it here too" }));
+    await waitFor(() => expect(box("phone").value).toBe(""));
   }, 10_000);
 
   it("the other device saves while this one sends: its words are kept, the sent ones go", async () => {

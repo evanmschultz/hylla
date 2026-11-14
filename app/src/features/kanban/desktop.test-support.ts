@@ -3,6 +3,7 @@ import {
   createHyllaClient,
   type HyllaClient,
   type KanbanBoard,
+  type KanbanFreeCard,
 } from "@/lib/hylla";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { DraftBoard, draftsStamp } from "./boardDraft.test-support";
@@ -91,14 +92,20 @@ export function desktop(
         order: [],
       }));
   }
-  // A card opened reads whole from the board the test answers.
+  // A card opened reads whole from the board the test answers. One that left
+  // it reads as the desktop reads an archived card: as it was, flagged.
   if (all.hylla_kanban_card === undefined && whole !== undefined) {
+    const seen = new Map<unknown, KanbanFreeCard>();
     all.hylla_kanban_card = async (args) => {
       const board = (await whole(args)) as KanbanBoard;
       const id = args.cardId;
+      const free = board.free_cards.find((c) => c.id === id);
+      if (free !== undefined) seen.set(id, free);
+      const left = seen.get(id);
       return {
         card: board.cards.find((c) => c.id === id) ?? null,
-        free_card: board.free_cards.find((c) => c.id === id) ?? null,
+        free_card:
+          free ?? (left === undefined ? null : { ...left, archived: true }),
       };
     };
   }

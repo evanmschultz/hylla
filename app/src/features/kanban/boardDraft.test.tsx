@@ -33,13 +33,13 @@ import {
 } from "vitest";
 import {
   type BoardDraft,
-  DraftConflict,
   flushBoardDrafts,
   type UnsavedDraft,
   unsavedBoardDrafts,
   useBoardDraft,
 } from "./boardDraft";
 import { DraftBoard } from "./boardDraft.test-support";
+import { DraftConflict } from "./boardDraftNotices";
 import { desktop } from "./desktop.test-support";
 
 // Hylla's own client runs for real; the desktop answers through Tauri's IPC
@@ -128,6 +128,7 @@ describe("the notices beside a draft, as a card's box says them", () => {
     unsaved: null,
     gone: false,
     archived: null,
+    choosing: false,
     keepMine: () => {},
     takeTheirs: () => {},
     sent: async () => {},
@@ -256,7 +257,8 @@ describe("a comment draft on the board (DL-738)", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Use the other device's text" }),
     );
-    expect(typed()).toBe("Theirs");
+    // Taken once this box's words are set aside on this device.
+    await waitFor(() => expect(typed()).toBe("Theirs"));
     expect(screen.queryByRole("alert")).toBeNull();
     // Taken, it is no change of this device's: nothing is saved over it.
     const saves = d.calls("hylla_draft_save").length;
@@ -297,7 +299,7 @@ describe("a comment draft on the board (DL-738)", () => {
     );
   });
 
-  it("empties a box whose draft another device sent, never bringing it back", async () => {
+  it("keeps the words of a box whose draft another device sent, shown and asked about, never bringing the draft back", async () => {
     const { board, d } = setUp();
     const saved = board.put(TARGET, "Sent from the phone");
     const first = render(<Box client={d.client} />);
@@ -310,8 +312,11 @@ describe("a comment draft on the board (DL-738)", () => {
       }),
     ).toEqual({ outcome: "cleared" });
     render(<Box client={d.client} />);
-    await waitFor(() => expect(typed()).toBe(""));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("sent or removed on the other device");
+    expect(typed()).toBe("Sent from the phone");
     await act(() => new Promise((r) => setTimeout(r, 900)));
+    expect(typed()).toBe("Sent from the phone");
     expect(board.read(TARGET)).toBeUndefined();
   });
 
@@ -480,7 +485,7 @@ describe("a comment draft on the board (DL-738)", () => {
     fireEvent.change(box(), { target: { value: "start, and more" } });
     await screen.findByRole("alert");
     fireEvent.click(screen.getByRole("button", { name: "Clear it here too" }));
-    expect(typed()).toBe("");
+    await waitFor(() => expect(typed()).toBe(""));
     await act(() => new Promise((r) => setTimeout(r, 900)));
     expect(board.read(TARGET)).toBeUndefined();
   });

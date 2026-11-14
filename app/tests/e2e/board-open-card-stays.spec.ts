@@ -418,12 +418,21 @@ test.describe("an open card stays open (live devserver)", () => {
       });
       await expect(box).toHaveValue(TYPED);
 
-      await expect(notice).toContainText(
-        "An archived card can still save a reply.",
-      );
-      await expect(notice).toContainText(
-        "A deleted card cannot. Your text stays here.",
-      );
+      // The card is read again off the board: one that is gone says deleted,
+      // and one that is still read says both, since it may be either.
+      if (how === "archived") {
+        await expect(notice).toContainText(
+          "An archived card can still save a reply.",
+        );
+        await expect(notice).toContainText(
+          "A deleted card cannot. Your text stays here.",
+        );
+      } else {
+        await expect(notice).toContainText("Someone deleted it.");
+        await expect(notice).toContainText(
+          "It cannot save a reply. Your text stays here.",
+        );
+      }
       await expect(notice).not.toContainText("You can still send");
       const send = detail.getByRole("button", { name: "Send reply" });
       const item = detail.getByRole("listitem", { name: HEADLINE });

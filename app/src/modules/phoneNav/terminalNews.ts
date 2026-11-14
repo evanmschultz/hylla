@@ -61,11 +61,10 @@ function seenThere(item: NewsItem, at: TerminalsVisit): boolean {
  */
 export function useTerminalNews(at: TerminalsVisit): boolean {
   const sessions = useAgentStore((s) => s.sessions);
-  const localAgent = useAgentStore((s) => s.localAgent);
   const notifications = useAgentStore((s) => s.notifications);
   const items = useMemo(
-    () => terminalNewsItems({ sessions, localAgent, notifications }),
-    [sessions, localAgent, notifications],
+    () => terminalNewsItems({ sessions, notifications }),
+    [sessions, notifications],
   );
   const seen = useSyncExternalStore(subscribe, visitedNow);
   const { listShown, onTab } = at;
