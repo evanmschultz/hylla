@@ -12,8 +12,8 @@
 //!   session-created nodes become the new committed HEAD.
 //! - CLOSED working residue (a `version_start` inside band `N` whose window is
 //!   closed) is DELETED — a create-then-delete / edit-then-delete node that
-//!   never reached commit does not persist (SPEC: "uncommitted GDD-only states
-//!   do not persist").
+//!   never reached commit does not persist (uncommitted GDD-only states do not
+//!   persist).
 //! - PRE-SESSION CLOSES are RE-STAMPED FORWARD (DL-70 ruling 1, the
 //!   "pre-session rows close at (N+1)*SCALE" mandate): a committed row a
 //!   first-edit closed INTO the band (`version_start` on a committed boundary,

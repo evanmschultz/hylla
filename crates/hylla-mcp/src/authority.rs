@@ -19,7 +19,7 @@ use thiserror::Error;
 
 use crate::error::McpError;
 
-/// A per-artifact version pin (SPEC §3.1.3 `scope_binding.version_pin`): the
+/// A per-artifact version pin (`scope_binding.version_pin`): the
 /// single point a bound spawn reads/writes at. Wire name `version_pin` (DF-1).
 ///
 /// Adjacently tagged (`{"kind":..,"value":..}`) so the four incomparable pin
@@ -38,7 +38,7 @@ pub enum VersionPin {
     /// whether the CALLER holds the session that opened it, which a parse cannot
     /// see.
     Snapshot(Snapshot),
-    /// A bit-packed release identity (§3.1.2.1) — resolved to its snapshot at
+    /// A bit-packed release identity — resolved to its snapshot at
     /// bind time via the persisted `snapshot_versions` mapping.
     Release(Version),
     /// A git commit hash — resolved to its first-parent ordinal → snapshot at
@@ -85,7 +85,7 @@ impl std::str::FromStr for VersionPin {
     }
 }
 
-/// A per-artifact version RANGE (SPEC §3.1.3 `scope_binding.version_range`):
+/// A per-artifact version RANGE (`scope_binding.version_range`):
 /// the optional two-sided window for version-diff reads. Wire name
 /// `version_range` (DF-1). Each side is an optional [`VersionPin`] bound
 /// (either side `None` = unbounded on that end); both `None` is a fail-loud
@@ -160,7 +160,7 @@ impl std::str::FromStr for VersionRange {
     }
 }
 
-/// A fixed shadow/session identity (SPEC §6.7 shadow discriminator, §6.7.6 GDD
+/// A fixed shadow/session identity (the shadow discriminator, or a GDD
 /// session): the working-band identity a [`AuthorityClass::WgS`](crate::registry::AuthorityClass::WgS)
 /// spawn is pinned to. The agent cannot forge another id — writes land only in
 /// this session's/shadow's band. Both fields optional at the CONTRACT level;
@@ -172,7 +172,7 @@ impl std::str::FromStr for VersionRange {
 pub struct ShadowSessionIdentity {
     /// The GDD edit-session id (working-band writes), if pinned.
     pub session_id: Option<String>,
-    /// The shadow-workspace id (§6.7 discriminator), if pinned.
+    /// The shadow-workspace id (the discriminator), if pinned.
     pub shadow_id: Option<String>,
 }
 
@@ -208,7 +208,7 @@ impl ShadowSessionIdentity {
 pub struct AuthorityBinding {
     /// The single artifact+branch this spawn may touch (required identity key).
     pub artifact: ArtifactRef,
-    /// The snapshot ceiling/base — resolved concrete post-bind (§3.1.3).
+    /// The snapshot ceiling/base — resolved concrete post-bind.
     pub version_pin: VersionPin,
     /// Optional fixed version window for diff reads.
     pub version_range: Option<VersionRange>,

@@ -1,4 +1,4 @@
-# Constitution detail — §2 check commands and §2.1 pre-push gate
+# Constitution detail — check commands and the pre-push gate
 
 > Detail tier of the constitution, same authority. "this file" below means the constitution. Read this before running the gate or any
 > Cargo command.
@@ -18,7 +18,7 @@ cargo xtask ci      # the local aggregate gate. Its steps and their order are `c
                     #   The push gate does not run it.
                     #   Coverage floor (70%) is NOT hard — degrades to a REPORTED SKIP when
                     #   cargo-llvm-cov is absent (`coverage()` in xtask/src/main.rs).
-                    #   This is the before-a-release run: the §2.1 push recipe never runs
+                    #   This is the before-a-release run: the push recipe never runs
                     #   coverage (DL-591). Scheduled coverage is owed, not running.
 cargo xtask size    # the size report alone: hylla-cli built in release mode with LTO, its size
                     #   and the biggest growth by crate. It never fails. `cargo xtask ci` runs
@@ -26,7 +26,7 @@ cargo xtask size    # the size report alone: hylla-cli built in release mode wit
 # EVERY cargo build lands in its checkout's own build folder under the declared scratch root, with
 # no prefix. `.cargo/config.toml` includes the checkout's untracked `.hylla/cargo-build.toml`
 # (`[build] target-dir = "<folder>"`), which the worktrunk pre-start hook (`.config/wt.toml`) writes
-# from `hylla-build claim`, with `jobs` as half the cores outside the gate's checkout (§2.1). A
+# from `hylla-build claim`, with `jobs` as half the cores outside the gate's checkout. A
 # checkout without that file builds in `target/`: check with
 # `cargo metadata --no-deps --format-version 1` (`target_directory`). CARGO_TARGET_DIR and
 # `--target-dir` still win over the file; the recipe below sets its own dirs that way.
@@ -431,8 +431,8 @@ session's priority, and no hook changes it.
 later steps run what earlier ones built there: `$GATE_XTASK` is the xtask the plan built, and the
 e2e setup builds its binaries into it. A step without it builds again, cold, in the checkout's own
 build folder. Prefix `PATH` so rustc/llvm-cov/
-llvm-profdata come from ONE matched rustup toolchain (§11). **`GATE_TARGET` is ONE STANDING PATH,
-REUSED — never `mktemp -d` (DL-167, §11).** Reclaim the coverage dir explicitly with
+llvm-profdata come from ONE matched rustup toolchain. **`GATE_TARGET` is ONE STANDING PATH,
+REUSED — never `mktemp -d` (DL-167).** Reclaim the coverage dir explicitly with
 `cargo llvm-cov clean --workspace`; cargo-llvm-cov cleans only pre-run and never reclaims after itself.
 
 **⚠ THE GATE MUST FAIL LOUD. `GATE_RESULT: PASS` with exit 0 is the ONLY pass.** Never end a step
@@ -473,10 +473,10 @@ export GATE_TARGET="$GATE_ROOT/$GATE_NAME"   # STANDING + REUSED. Never mktemp -
 GATE_TAURI="$GATE_ROOT/$GATE_NAME-tauri"
 GATE_MOBILE="$GATE_ROOT/$GATE_NAME-mobile"
 # CARGO_INCREMENTAL=0: a gate dir runs full-workspace suites where almost nothing is reused, so
-# incremental is pure cache cost here. Worth ~22 GB; see §11.
+# incremental is pure cache cost here. Worth ~22 GB.
 export CARGO_INCREMENTAL=0
 # TEST_DEBUG only. CARGO_PROFILE_DEV_DEBUG is a NO-OP here — the manifest's
-# [profile.dev.package."*"] override outranks the env var (§11). COST: a failing gate gives a
+# [profile.dev.package."*"] override outranks the env var. COST: a failing gate gives a
 # symbol-only backtrace; re-run without this var, or in the workspace target/, to debug.
 export CARGO_PROFILE_TEST_DEBUG=0
 # pdfium for every real-loader test (`hylla_test_support::pdfium`). The library is gitignored, so
@@ -501,7 +501,7 @@ GATE_FLAKES="$GATE_TARGET/gate-flakes/$(date +%s)-$$"
 GATE_XTASK="$GATE_TARGET/debug/xtask"
 step() { echo "=== $1 ==="; local s=$1; shift; "$GATE_XTASK" gate-flakes load "$s: start" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: the load at $s's start"; "$@" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: $*"; "$GATE_XTASK" gate-flakes load "$s: end" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: the load at $s's end"; }
 
-# THE DL-440 MAP decides every tier below (`cargo xtask gate-plan`, §2.1 above). It prints each
+# THE DL-440 MAP decides every tier below (`cargo xtask gate-plan`, above). It prints each
 # changed path, what it selects, and every tier as RUN or SKIP with the reason. A plan that fails
 # or stops short fails the gate before anything runs.
 # Deferred heavy tiers run in the distinct local ci-job changed checkpoint;
@@ -563,7 +563,7 @@ fi
 # The plan always skips coverage (DL-591): `cargo xtask ci` runs it; the schedule is owed.
 runs coverage && step coverage env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask coverage
 # No size step: the release-mode LTO build of hylla-cli only reports its size and never fails.
-# It runs at release time, by itself or last in `cargo xtask ci` (§2 check commands).
+# It runs at release time, by itself or last in `cargo xtask ci` (Check commands above).
 runs feature-checks && step feature-checks env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask feature-checks
 # The partitions above skip crates/hylla-foundation (nextest default-filter): it is red BY DESIGN
 # until the founding behaviours exist (DL-348 item 10). This step is its gate — a listed test that
@@ -785,7 +785,7 @@ than the fixture, so it cannot capture that default — **and the version must b
 `Date.now() % 100_000` REPEATS EVERY 100 SECONDS and a re-mapped snapshot fails
 `select_release_candidate` → `mapping_conflict` (`crates/hylla-fe-api/src/api.rs`).** The devserver seeds through the real ingest path BEFORE it
 binds, so the fixture must already answer and Vite must not be waited on first, or a devserver build
-stall reads as a Vite timeout. §9's "never a binding-less standalone Vite" is the hazard this
+stall reads as a Vite timeout. "Never a binding-less standalone Vite" is the hazard this
 ordering exists to prevent.
 **The HOW lives in `app/tests/e2e/README.md`** — the declaration leaves, the `--seed-fixture` line,
 and why startup REFUSES without `models.embed_content`. Hylla ships no default embedding route (first
@@ -826,7 +826,10 @@ Local properties that need care:
   type-checked by no other step (DL-335).
 - `frontend-unit`: each vitest project runs independently, so a red project cannot hide the other's
   verdict. With no shard variable, `ci-job frontend-unit` runs everything unsharded.
-- `deps-security`: each scanner runs independently. No step of the §2.1 recipe runs it; the
+  - Under `ci-job changed`, each project runs what the map's plan says for it: nothing, the
+    recipe's `vitest related --run` over the changed files, or the whole suite.
+    `ci-job frontend-unit` and `all` run both suites whole.
+- `deps-security`: each scanner runs independently. No step of the push recipe runs it; the
   distinct `ci-job changed` checkpoint must run it when selected. Scheduled scans remain owed.
   An open advisory needs a dependency fix or a ruled, dated ignore, never a demoted tier.
 - `e2e-full`: the e2e type-check, then the main, quiet-board and stale-list Playwright configs,
@@ -885,7 +888,7 @@ No hosted result covers them. Coverage remains in `cargo xtask ci`, outside the 
 `PDFIUM_TEST_LIB_DIR` and `PDFIUM_TEST_REQUIRED`; missing setup must not become a green skip.
 The deleted composite action supplies nothing. Check the distinct local job's environment too.
 **NOTHING ON THE PUSH PATH RUNS `doc-counts` OR `doc-foundation`.** Only `cargo xtask ci` runs them;
-the §2.1 recipe does not. They guard `docs/constitution/architecture.md`, `preamble.md`, the plan and
+the push recipe does not. They guard `docs/constitution/architecture.md`, `preamble.md`, the plan and
 `docs/constitution/crates.md` — after changing one, run `cargo xtask doc-counts` and
 `cargo xtask doc-foundation` by name.
 **AND THE LINT TIER IS WEAKER THAN ITS NAME IN TWO SEPARATE WAYS, BOTH MEASURED.**
@@ -901,7 +904,7 @@ both are (DL-335); a rule left at `warn` enforces nothing.
 away from the only file that violates it checks ZERO files and reports green (DL-335). Vendored
 shadcn and ai-elements files are therefore in scope; a violation in one is fixed by a typed wrapper
 in `modules/` or a reasoned `@ts-expect-error`, never by a hand-edit a regeneration discards.
-**THE §2.1 RECIPE RUNS `frontend-static` AND THE VITEST PROJECTS ITSELF**, `frontend-static` by
+**THE PUSH RECIPE RUNS `frontend-static` AND THE VITEST PROJECTS ITSELF**, `frontend-static` by
 `cargo xtask ci-job frontend-static` and each vitest project by its own binary under
 `cargo xtask gate-flakes`, so tsc, biome, the licence lists and vitest reach `GATE_RESULT`. Its
 other FE step is `step e2e ... cargo xtask gate-flakes e2e`, which runs what `pnpm test:e2e` runs:
@@ -919,9 +922,9 @@ a pipeline INSIDE this script; it does NOT protect `bash gate.sh | tail`, becaus
 setting belongs to the shell that owns the pipeline, and there the outer shell owns it.
 
 **A reported SKIP is not a false pass — but it is not a pass either; name every skipped tier.** Then:
-affected non-Rust gates; orchestrator commits; brings the board up to date; then pushes (standing-authorized, §6; `--no-verify` until MVP, DL-436)
+affected non-Rust gates; orchestrator commits; brings the board up to date; then pushes (standing-authorized; `--no-verify` until MVP, DL-436)
 and binds both local proofs to the exact SHA. The
-ORCHESTRATOR may `git add -N` untracked files before diff review — **subagents never stage** (§6).
+ORCHESTRATOR may `git add -N` untracked files before diff review — **subagents never stage**.
 
 Sandbox note: loopback-bind tests fail under sandbox solely because local port binding is denied —
 rerun that partition outside the sandbox for the authoritative result.

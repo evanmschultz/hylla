@@ -1,5 +1,5 @@
 //! Tauri settings commands: `settings.db`'s harness-profile + prompt-template
-//! CRUD surfaces (INV-204's declared harness tuple, INV-101's prompt registry),
+//! CRUD surfaces (the declared harness tuple, the prompt registry),
 //! plus the DECLARATION doors for workflow definitions and agent routes — the
 //! product surfaces a user declares an orchestration through instead of
 //! hand-writing `settings.db`.
@@ -57,7 +57,7 @@ use tauri::State;
 
 use crate::hylla::HyllaState;
 
-/// The full harness tuple on the wire (INV-204), enum fields as
+/// The full harness tuple on the wire, enum fields as
 /// lowercase string tokens. `updated_at` (Unix seconds) is OUTPUT-only —
 /// `harness_upsert` restamps it, so any inbound value is ignored.
 ///
@@ -80,7 +80,7 @@ pub struct HarnessProfileWire {
     /// write replaces the row, so an omitted field would silently clear the
     /// pass-through.
     pub env_names: Vec<String>,
-    /// Working dir; `None` = per-run tmp dir (INV-200 isolation).
+    /// Working dir; `None` = per-run tmp dir, so runs stay isolated.
     #[serde(default)]
     pub cwd: Option<String>,
     /// Config dir seeded with a clean MCP profile.
@@ -407,9 +407,8 @@ fn event_row_to_wire(row: EventRow) -> WorkflowEvent {
 /// Off-Tauri core of [`hylla_workflow_events`]: drains `events_after`
 /// (event_log.rs:90) and maps rows to the wire shape, mirroring the devserver
 /// bin's `fetch_workflow_events` so the two transports stay assertion-parity
-/// locked. `truncated` propagates the storage no-silent-cap signal LOUD
-/// (SPEC §1.1.22). Plain fn over `&SettingsDb` = unit-testable without booting
-/// Tauri.
+/// locked. `truncated` propagates the storage no-silent-cap signal LOUD.
+/// Plain fn over `&SettingsDb` = unit-testable without booting Tauri.
 async fn workflow_events_impl(
     settings: &SettingsDb,
     after: Option<&str>,
@@ -912,7 +911,7 @@ pub async fn hylla_board_tag(
 /// [`strip_model_setting_prefix`] so the Tauri, MCP, and devserver surfaces name
 /// ONE canonical `models.<algo_id>` row (S1 — never the old divergent
 /// `model_settings.` namespace). `deny_unknown_fields`: a typo'd top-level wire
-/// key fails loud instead of silently dropping (§1.1.22, S4).
+/// key fails loud instead of silently dropping (no silent caps, S4).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelSettingWire {
@@ -2325,7 +2324,7 @@ mod tests {
         let after_ids: Vec<&str> = after_a.items.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(after_ids, ["0190-b", "0190-c"], "after excludes cursor row");
 
-        // `limit=1` clips AND reports truncated (no silent cap, SPEC §1.1.22).
+        // `limit=1` clips AND reports truncated (no silent cap).
         let clipped = workflow_events_impl(&db, Some("0"), None, Some(1))
             .await
             .expect("limit");

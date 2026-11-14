@@ -1,6 +1,6 @@
 //! Shared test substrate for the `Storage` port and its adapter crate.
 //!
-//! `Storage` is a trait-as-port (SPEC-planned seam); the shipped adapter is
+//! `Storage` is a trait-as-port (a planned seam); the shipped adapter is
 //! embedded SQLite (`hylla-storage-sqlite`, in-process, Docker-free).
 //! Rather than the adapter crate hand-rolling its own assertions for
 //! atomicity/no-silent-caps/versioning, this crate holds ONE executable

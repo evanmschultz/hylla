@@ -1,7 +1,7 @@
 //! `hylla skill <skill-path>` — runs a [`hylla_skill::SkillDef`] TOML
 //! file against the storage backend, printing the resulting
 //! [`hylla_skill::SkillResult`] (group + findings + suggested_next +
-//! unknowns — never a verdict, SPEC §1.1.20).
+//! unknowns — never a verdict).
 
 use std::num::NonZeroU32;
 
@@ -16,7 +16,7 @@ use serde::Serialize;
 use crate::cmd::common;
 
 /// The `skill` subcommand tree: `run` a skill def against the graph, or `install` Hylla's
-/// generated usage skill (DL-88, SPEC §6.14).
+/// generated usage skill (DL-88).
 #[derive(Debug, Args)]
 pub struct SkillCommand {
     /// Which skill action to run.
@@ -87,8 +87,8 @@ pub struct SkillReport {
 /// The page size this adapter drains `outgoing_edges` with — an internal
 /// implementation detail (not a caller-visible cap): every page is fetched
 /// and concatenated until the backend reports no more, so the result is
-/// always the COMPLETE edge set regardless of this value (SPEC §1.1.22 NO
-/// SILENT CAPS — this is cursor-draining, not truncation).
+/// always the COMPLETE edge set regardless of this value (NO SILENT
+/// CAPS — this is cursor-draining, not truncation).
 const EDGE_DRAIN_PAGE_SIZE: u32 = 500;
 
 /// Adapts `&SqliteStorage` to [`GraphSource`] — the same one-line-forwarding
@@ -277,7 +277,7 @@ impl SkillInstallReport {
     }
 }
 
-/// Renders Hylla's onboarding usage skill (REAL generated content, never a stub — SPEC §6.14),
+/// Renders Hylla's onboarding usage skill (REAL generated content, never a stub),
 /// persists the canonical editable copy to settings.db, and writes the same bytes to the
 /// explicit `--dest`. Prints a typed [`SkillInstallReport`] (`--json`-able) itself and returns
 /// `Ok(())` — dispatch maps this to `Ok(None)` (no shared `Report`).

@@ -15,7 +15,7 @@
 //!    are the top-ranked ones rather than whichever page they arrived on, and
 //!    `truncated` is true exactly when rows were dropped.
 //!
-//! The blend is the shared one (veracity · activation · UCB, SPEC INV-006):
+//! The blend is the shared one (veracity · activation · UCB):
 //! this is a serving path, and a serving path that skipped it could neither
 //! demote a retracted node nor rank by usage.
 //!

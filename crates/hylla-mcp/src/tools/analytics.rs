@@ -5,7 +5,7 @@
 //! `hylla_search::analytics` — this module's own job is wire-shape
 //! translation (params → the underlying function's arguments, its typed
 //! result → a `schemars`-derivable DTO) plus the scope-result filter every
-//! read tool in this crate applies before returning (SPEC §1.1.16).
+//! read tool in this crate applies before returning.
 
 use std::num::NonZeroU32;
 
@@ -56,8 +56,8 @@ pub struct GodNodesParams {
     /// exceed the pin.
     #[serde(default)]
     pub version_range: Option<String>,
-    /// Maximum number of ranked nodes to return; required (SPEC §1.1.22 NO
-    /// SILENT CAPS — there is no default `limit`).
+    /// Maximum number of ranked nodes to return; required (NO SILENT CAPS —
+    /// there is no default `limit`).
     pub limit: u32,
     /// Explicit kind allow-list overriding the default behavior-carrier
     /// filter (see [`hylla_search::analytics::is_behavior_carrier`]) — only
@@ -97,8 +97,8 @@ pub struct GodNodesOutput {
     pub items: Vec<NodeRankDto>,
     /// True when `limit` cut the ranking short.
     pub truncated: bool,
-    /// Which kind filter this ranking applied — SPEC §1.1.22 NO SILENT
-    /// CAPS: a caller must always be told whether they saw the default
+    /// Which kind filter this ranking applied — NO SILENT CAPS: a caller
+    /// must always be told whether they saw the default
     /// behavior-carrier-only view, an `include_kinds` override, or the
     /// fully unfiltered `include_all` ranking, never left to assume "every
     /// node" when it wasn't.
@@ -273,7 +273,7 @@ impl HyllaServer {
 /// string [`GodNodesOutput::kind_filter_applied`] reports — kept as a plain
 /// `String` on the DTO (rather than re-deriving `schemars`/`Serialize` for an
 /// upstream enum this crate doesn't own) while still stating exactly which
-/// filter ran, per this module's SPEC §1.1.22 no-silent-caps doc comment.
+/// filter ran (no silent caps).
 fn describe_kind_filter(filter: &hylla_search::analytics::KindFilter) -> String {
     use hylla_search::analytics::KindFilter;
     match filter {

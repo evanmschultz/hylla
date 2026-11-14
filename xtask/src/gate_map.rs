@@ -11,10 +11,10 @@
 //! A path no rule names selects every tier, so an unknown change is never under-tested. A tier is
 //! skipped only when the map says so, and the plan names every skipped tier with its reason.
 //!
-//! The local gate recipe (`docs/constitution/gate.md`, "Pre-push gate recipe") evaluates
-//! `--shell` and runs only what the plan selects, minus the heavy tiers a hosted job runs on the
-//! pull request ([`HEAVY`], DL-676 items 2-3). Hosted CI's `changes` job reads `--github-output`:
-//! each job of [`HOSTED`] runs when one of its tiers is selected.
+//! The local gate recipe (`docs/constitution/gate.md`) evaluates `--shell` and runs only what
+//! the plan selects, minus the heavy tiers a hosted job runs on the pull request ([`HEAVY`],
+//! DL-676 items 2-3). Hosted CI's `changes` job reads `--github-output`: each job of [`HOSTED`]
+//! runs when one of its tiers is selected.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -1788,6 +1788,23 @@ pub const REAL_APP_EMBEDDED: &[(&str, &str)] = &[(
     "checks embedded origin, CSP and asset protocol; the shared frontend uses HTTP",
 )];
 
+/// vitest's arguments for the tests that import `files` (repo-relative) under checkout `root`, as
+/// the gate recipe and `ci-job changed` both run them. `related` matches a test's module ids, which
+/// are absolute paths. A changed file no test imports selects no test, which is a pass with nothing
+/// to run.
+pub fn vitest_related_args(root: &Path, files: &BTreeSet<String>) -> Vec<String> {
+    let mut a: Vec<String> = ["related", "--run", "--allowOnly=false"]
+        .map(str::to_owned)
+        .to_vec();
+    a.push("--passWithNoTests".to_owned());
+    a.extend(
+        files
+            .iter()
+            .map(|f| root.join(f).to_string_lossy().into_owned()),
+    );
+    a
+}
+
 /// The plan as bash assignments for the gate recipe to `eval`, with `decisions` (the local ones,
 /// [`local_decisions`]) deciding each tier. `GATE_NEXTEST_PROFILE` is `root`'s nextest profile
 /// ([`crate::gate_checkout::nextest_profile`]). `GATE_TREE` is the clean tree the run starts on, empty
@@ -1845,24 +1862,10 @@ pub fn shell(
         if p.everything.is_some() { 6 } else { 1 }
     ));
     let vitest = |v: &Vitest| -> Vec<String> {
-        let base = ["run", "--allowOnly=false"].map(str::to_owned);
         match v {
             Vitest::None => Vec::new(),
-            Vitest::Full => base.to_vec(),
-            Vitest::Related(files) => {
-                // `related` matches a test's module ids, which are absolute paths. A changed
-                // file no test imports selects no test, which is a pass with nothing to run.
-                let mut a: Vec<String> = ["related", "--run", "--allowOnly=false"]
-                    .map(str::to_owned)
-                    .to_vec();
-                a.push("--passWithNoTests".to_owned());
-                a.extend(
-                    files
-                        .iter()
-                        .map(|f| root.join(f).to_string_lossy().into_owned()),
-                );
-                a
-            }
+            Vitest::Full => ["run", "--allowOnly=false"].map(str::to_owned).to_vec(),
+            Vitest::Related(files) => vitest_related_args(root, files),
         }
     };
     out.push(sh_array("GATE_VITEST_APP", &vitest(&p.app)));
