@@ -38,6 +38,7 @@ import {
   COMMENT_HEADING,
   commandNotice,
   developerAdds,
+  knownAfter,
   newItems,
   onPrivateCards,
   openQuestions,
@@ -329,7 +330,9 @@ export function NoticesBridge({
         for (const q of newItems(open, known, failedBeforeBaseline)) {
           if (!drafted.has(q.id)) onQuestion(q, ctxRef);
         }
-        known = new Set(open.map((q) => q.id));
+        // What went stays known a while, so a card archived and restored
+        // raises nothing for what it held.
+        known = knownAfter(known, open);
         // The first read that lands is the baseline even after a failed one:
         // the board holds every comment ever written on it, and calling them
         // all new would bury the person in notices. The card's bubble still
@@ -338,14 +341,14 @@ export function NoticesBridge({
         for (const c of newItems(comments, knownComments, false)) {
           if (!drafted.has(c.id)) onComment(c, ctxRef);
         }
-        knownComments = new Set(comments.map((c) => c.id));
+        knownComments = knownAfter(knownComments, comments);
         // Each add is its own news, by its line: a later add to the same card
         // is news again.
         const adds = developerAdds(board);
         for (const a of newItems(adds, knownAdds, false)) {
           if (!drafted.has(a.id)) onAdded(a, ctxRef);
         }
-        knownAdds = new Set(adds.map((a) => a.id));
+        knownAdds = knownAfter(knownAdds, adds);
       } catch (e) {
         if (known === null) failedBeforeBaseline = true;
         console.error("[hylla] notices: reading the board failed:", e);
