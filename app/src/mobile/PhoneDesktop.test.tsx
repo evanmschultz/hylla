@@ -401,7 +401,7 @@ describe("Apple push registration", () => {
     pushToken = async () => ({
       token: "aa",
       environment: "sandbox",
-      topic: "io.hylla.mobile.dev",
+      topic: "io.hylla.mobile",
     });
     act(() =>
       desktop.link.end({ kind: "error", message: "desktop went away" }),

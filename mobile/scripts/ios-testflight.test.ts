@@ -156,8 +156,8 @@ describe("ios-testflight.sh", () => {
     expect(r.tauriArgs).toBeNull();
   });
 
-  it("refuses arguments, so no dev config reaches TestFlight", () => {
-    const r = runUpload({ args: ["--config", "src-tauri/tauri.dev.conf.json"] });
+  it("refuses arguments, so no other config reaches TestFlight", () => {
+    const r = runUpload({ args: ["--config", "src-tauri/other.conf.json"] });
     expect(r.run.status).toBe(2);
     expect(r.run.stderr).toContain("takes no arguments");
     expect(r.tauriArgs).toBeNull();
@@ -217,9 +217,9 @@ describe("ios-testflight.sh", () => {
 
   it("does not upload an app with another bundle id", (ctx) => {
     needsPlutil(ctx);
-    const r = runUpload({ ipaId: "io.hylla.mobile.dev" });
+    const r = runUpload({ ipaId: "io.hylla.mobile.test" });
     expect(r.run.status).toBe(1);
-    expect(r.run.stderr).toContain("bundle id is io.hylla.mobile.dev, not io.hylla.mobile");
+    expect(r.run.stderr).toContain("bundle id is io.hylla.mobile.test, not io.hylla.mobile");
     expect(r.altool).toBeNull();
   });
 

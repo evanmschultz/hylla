@@ -2,10 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Home-screen label tracks productName, so the dev overlay (tauri.dev.conf.json) renames it too; tauri emits no CFBundleDisplayName itself (HM-P1 (e)). -->
+	<!-- Home-screen label tracks productName; tauri emits no CFBundleDisplayName itself (HM-P1 (e)). -->
 	<key>CFBundleDisplayName</key>
 	<string>$(PRODUCT_NAME)</string>
-	<!-- The scheme a question push opens. The stable build's only: tauri.dev.conf.json swaps in Info.dev.plist, so a link never opens the other app. Matches plugins.hylla-link in tauri.conf.json. -->
+	<!-- The scheme a question push opens. Matches plugins.hylla-link in tauri.conf.json. -->
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

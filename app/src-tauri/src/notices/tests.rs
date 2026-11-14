@@ -115,7 +115,7 @@ fn a_focused_window_elsewhere_gets_a_toast_and_an_unfocused_one_a_system_notice(
     assert_eq!(route(&notices(), &behind, AT_DESK).0, DesktopRoute::System);
 }
 
-/// The real app and the developer's dev build put a notice in front of the
+/// Any Hylla build outside a lane's test prefix puts a notice in front of the
 /// person; a lane's test build, driven behind their work, never does.
 #[test]
 fn only_a_lane_test_build_runs_unseen() {
@@ -355,7 +355,9 @@ async fn settings_with_sink(base: &str, enabled: bool) -> SettingsDb {
     )
     .await
     .expect("notify row");
-    db.seed_question_link(DataFlavor::Dev).await.expect("link");
+    db.seed_question_link(DataFlavor::Stable)
+        .await
+        .expect("link");
     db
 }
 
@@ -383,7 +385,7 @@ async fn a_phone_notice_posts_to_the_declared_sink_with_a_link_to_its_terminal()
     assert_eq!(seen[0].header_values("title"), ["A terminal needs you"]);
     assert_eq!(
         seen[0].header_values("click"),
-        ["hylla-dev://terminal?id=42&pid=4242"]
+        ["hylla://terminal?id=42&pid=4242"]
     );
     assert_eq!(
         String::from_utf8(seen[0].body.clone()).expect("utf8"),
@@ -497,21 +499,23 @@ mod apple_push {
         )
         .await
         .expect("notify row");
-        db.seed_question_link(DataFlavor::Dev).await.expect("link");
+        db.seed_question_link(DataFlavor::Stable)
+            .await
+            .expect("link");
         db.apns_device_set(
             "phone-1",
             TOKEN,
             hylla_settings::ApnsEnvironment::Sandbox,
-            Some(DEV_TOPIC),
+            Some(OTHER_TOPIC),
         )
         .await
         .expect("register");
         db
     }
 
-    /// The development build's bundle id, which the phone registered under; the declared topic
-    /// is the TestFlight build's.
-    const DEV_TOPIC: &str = "io.hylla.mobile.dev";
+    /// A bundle id the phone registered under that is not the declared topic, the TestFlight
+    /// build's.
+    const OTHER_TOPIC: &str = "io.hylla.mobile.test";
 
     fn sender_to(base: &str, vars: EnvThenLoginShell) -> ApnsSender {
         let base = reqwest::Url::parse(base).expect("a URL");
@@ -557,7 +561,7 @@ mod apple_push {
         );
         assert_eq!(
             seen[0].header("apns-topic"),
-            Some(DEV_TOPIC),
+            Some(OTHER_TOPIC),
             "the phone's own topic, not the declared one"
         );
         let payload: serde_json::Value = serde_json::from_slice(&seen[0].body).expect("json");

@@ -789,18 +789,19 @@ mod tests {
 
         let mut context = mock_context(noop_assets());
         context.config_mut().identifier = "io.hylla.mobile.tap-test".into();
-        context.config_mut().plugins.0.insert(
-            question_link::CONFIG_KEY.into(),
-            json!({"scheme": "hylla-dev"}),
-        );
+        context
+            .config_mut()
+            .plugins
+            .0
+            .insert(question_link::CONFIG_KEY.into(), json!({"scheme": "hylla"}));
         let app = shipped(mock_builder(), context).expect("mock app");
         let take = || question_link::question_link_take(app.state());
 
         let mut seen = Vec::new();
         for link in [
-            "hylla-dev://question?id=hylla-work%40main%2Fquestion%2Fq1",
-            "hylla-dev://terminal?id=4&pid=812",
-            "hylla://question?id=q1",
+            "hylla://question?id=hylla-work%40main%2Fquestion%2Fq1",
+            "hylla://terminal?id=4&pid=812",
+            "other://question?id=q1",
             "not a link",
         ] {
             question_link::on_tapped(app.handle(), link);

@@ -3883,7 +3883,7 @@ pub(crate) mod tests {
         let pkgs = gate_map::Packages::load(&root).unwrap();
         let test = job(TEST).unwrap();
         for (files, foundation_runs) in [
-            (vec!["crates/hylla-bench/src/lib.rs".to_owned()], false),
+            (vec![".hylla/build-clean/src/lib.rs".to_owned()], false),
             (vec!["xtask/src/ci_job.rs".to_owned()], true),
         ] {
             let plan = gate_map::plan(&pkgs, &files);
@@ -3904,8 +3904,8 @@ pub(crate) mod tests {
                     .any(|s| s == &format!("cargo {}", TEST_BUILD.join(" ")))
             );
             if !foundation_runs {
-                assert_eq!(packages, "hylla-bench xtask");
-                let filter = gate_map::package_filterset(&["hylla-bench", "xtask"]).unwrap();
+                assert_eq!(packages, "hylla-build-clean xtask");
+                let filter = gate_map::package_filterset(&["hylla-build-clean", "xtask"]).unwrap();
                 assert!(labels.iter().any(|s| s.contains(&format!("-E {filter}"))));
                 assert!(
                     !labels
@@ -5428,7 +5428,7 @@ pub(crate) mod tests {
     /// A Rust change's plan, with its vitest decisions set to `app` and `mobile`.
     fn plan_with_vitest(app: gate_map::Vitest, mobile: gate_map::Vitest) -> gate_map::Plan {
         let pkgs = gate_map::Packages::load(&root()).unwrap();
-        let mut plan = gate_map::plan(&pkgs, &["crates/hylla-bench/src/lib.rs".to_owned()]);
+        let mut plan = gate_map::plan(&pkgs, &[".hylla/build-clean/src/lib.rs".to_owned()]);
         plan.app = app;
         plan.mobile = mobile;
         plan
