@@ -23,19 +23,23 @@
  */
 
 import {
+  currentTo,
+  historyApartIn,
+  lostEntries,
+  readsDifferently,
+  stamp,
+  unchangedSince,
+  type WholeCard,
+} from "@/lib/boardCardState";
+import {
   applyChanges,
   askOf,
   type BoardCopy,
   boardOf,
   digestOf,
 } from "@/lib/boardSync";
-import type {
-  HyllaClient,
-  KanbanBoard,
-  KanbanCard,
-  KanbanFreeCard,
-} from "@/lib/hylla";
-import { createHyllaClient, HyllaClientError, historyApart } from "@/lib/hylla";
+import type { HyllaClient, KanbanBoard } from "@/lib/hylla";
+import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
 import { onLinkStatus, onPairingEnd } from "@/lib/remote/linkStatus";
 import { isLinkFailure } from "@/mobile/ipc/routes";
 
@@ -110,13 +114,6 @@ type Watcher = {
   intervalMs: number | null;
 };
 
-type WholeCard = KanbanFreeCard | KanbanCard;
-
-/** Which state of a card a read holds: a board card's version, a run card's last write. */
-function stamp(c: WholeCard): string {
-  return "version" in c ? `version ${c.version}` : `write ${c.updated_seq}`;
-}
-
 /** How many closed cards keep their threads in memory. */
 export const KEPT_THREADS_MAX = 30;
 
@@ -130,88 +127,8 @@ type KeptThread = {
   asOf: WholeCard | null;
 };
 
-/**
- * Whether a whole read is current to a light card: the same state, and the
- * same touched number, which moves with every write to the card, its
- * thread, its files and its receipts. A card without one is never current.
- */
-function currentTo(whole: WholeCard, light: WholeCard): boolean {
-  return (
-    stamp(whole) === stamp(light) &&
-    whole.touched_seq !== undefined &&
-    whole.touched_seq === light.touched_seq
-  );
-}
-
-/** Every entry a card lists, by id. */
-function entryIds(c: WholeCard): string[] {
-  return [
-    ...c.comments.map((e) => e.id),
-    ...c.questions.flatMap((q) => [q.id, ...q.answers.map((a) => a.id)]),
-    ...c.outcomes.map((e) => e.id),
-  ];
-}
-
-/**
- * Whether `kept` holds an entry the board's card no longer lists. An entry
- * goes only with its card (`lostThread` in `KanbanCardDetail.tsx`), so the
- * card is being deleted: shown, the kept thread would hold what is gone.
- */
-function lostEntries(kept: WholeCard, now: WholeCard): boolean {
-  const listed = new Set(entryIds(now));
-  return entryIds(kept).some((id) => !listed.has(id));
-}
-
-/**
- * `copy` with every card's history apart from its comments: a copy saved
- * before the desktop kept them apart holds its board-change lines among the
- * comments of every card not changed since, and the client's reads never
- * pass through it.
- */
-function historyApartIn(copy: BoardCopy): BoardCopy {
-  const each = <T extends WholeCard>(
-    cards: Record<string, T>,
-  ): Record<string, T> =>
-    Object.fromEntries(
-      Object.entries(cards).map(([id, c]) => [id, historyApart(c)]),
-    );
-  return { ...copy, free: each(copy.free), runCards: each(copy.runCards) };
-}
-
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
-}
-
-/**
- * Whether a light card reads differently from the one held before. Its seq
- * moves with every write to it; a decision the desktop holds before the
- * card's own row does changes its column, body and answers with no write, so
- * those are compared too.
- */
-function readsDifferently(was: WholeCard, now: WholeCard): boolean {
-  const answers = (c: WholeCard): string =>
-    c.questions.map((q) => `${q.id}:${q.answers.length}`).join(",");
-  // A run's card carries no body of its own.
-  const body = (c: WholeCard): string | null => ("body" in c ? c.body : null);
-  return (
-    was.touched_seq !== now.touched_seq ||
-    was.column !== now.column ||
-    body(was) !== body(now) ||
-    answers(was) !== answers(now)
-  );
-}
-
-/**
- * Whether the board's light card still reads as it did when a thread was
- * kept. A receipt moves the touched number too, so it costs a spare read,
- * never a missed change.
- */
-function unchangedSince(was: WholeCard, now: WholeCard): boolean {
-  return (
-    currentTo(was, now) &&
-    !readsDifferently(was, now) &&
-    entryIds(was).join("\n") === entryIds(now).join("\n")
-  );
 }
 
 /** The read every board view needs, which a desktop built before it lacks. */
