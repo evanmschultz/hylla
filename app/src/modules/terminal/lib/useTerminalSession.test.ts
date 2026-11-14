@@ -746,6 +746,27 @@ describe("a desktop tab kept with its shell ended", () => {
   });
 });
 
+// The developer's sign-out ruling: nothing of the old computer stays. The
+// next pairing's tabs count their leaves from the same numbers, so a session
+// kept past the end would open under one of them.
+describe("a phone's mirrored terminal when its pairing ends", () => {
+  it("keeps neither its unsent input nor its screen for a tab of the next pairing", async () => {
+    const { mod, leafId, hook } = await mountRemote();
+    mod.setLeafDraft(leafId, "TYPED-for-the-old-computer");
+    // The pairing's screen closes as the sign-out lands; the session stays
+    // until the pairing's end lets it go.
+    hook.unmount();
+    const before = mod.getLeafDraft(leafId);
+    const { endPairing } = await import("@/lib/remote/linkStatus");
+    endPairing();
+    expect([before, mod.getLeafDraft(leafId), statsOf(mod, leafId)]).toEqual([
+      "TYPED-for-the-old-computer",
+      "",
+      undefined,
+    ]);
+  });
+});
+
 describe("useTerminalSession remote leaf", () => {
   it("close() sends no kill: disposing a remote leaf detaches the socket only", async () => {
     const { mod, leafId, connection } = await mountRemote();
