@@ -30,7 +30,7 @@ const GIB: u64 = 1 << 30;
 
 /// The whole number `env` names: `None` when it is `0` (off). The second value is a warning for
 /// an unparsable value, which falls back to `default`.
-fn parse_whole(
+pub(crate) fn parse_whole(
     env: Option<&OsStr>,
     name: &str,
     default: u64,
@@ -149,7 +149,7 @@ fn remove_variant(path: &Path, out: &mut Pruned) {
     }
 }
 
-fn failed(what: &str, path: &Path, e: std::io::Error) -> String {
+pub(crate) fn failed(what: &str, path: &Path, e: std::io::Error) -> String {
     format!("could not {what} {}: {e}", path.display())
 }
 
@@ -239,7 +239,7 @@ fn dir_bytes(dir: &Path, error: &mut Option<String>) -> u64 {
     total
 }
 
-fn gib(bytes: u64) -> String {
+pub(crate) fn gib(bytes: u64) -> String {
     format!("{:.1}", bytes as f64 / GIB as f64)
 }
 
