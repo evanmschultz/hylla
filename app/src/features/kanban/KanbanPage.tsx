@@ -328,6 +328,7 @@ export default function KanbanPage({
     threadReads,
     threadReadSequence,
     threadFailures,
+    threadWaits,
     offBoard,
     misses,
     refresh,
@@ -1464,7 +1465,7 @@ export default function KanbanPage({
           threadLoaded={threadLoaded}
           gone={openCardGone}
           deleted={openCardDeleted}
-          {...openThreadNotice(threadFailures, threadNoticeId)}
+          {...openThreadNotice(threadFailures, threadWaits, threadNoticeId)}
           onThreadRetry={() => openCardId !== null && readThread(openCardId)}
           columns={board?.columns}
           kinds={board?.card_kinds}

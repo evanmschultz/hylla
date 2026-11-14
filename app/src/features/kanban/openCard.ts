@@ -5,15 +5,20 @@ import { type DetailCard, lostThread } from "./KanbanCardDetail";
 const NO_READS: ReadonlyMap<string, DetailCard | null> = new Map();
 
 /**
- * What card `id` says of its thread: why its last read failed. Null `id`
- * says nothing: no card is open, or the link is down or removed, which is
- * said for the whole board.
+ * What card `id` says of its thread: why its last read failed, and whether
+ * it still waits for its latest version. Null `id` says nothing: no card is
+ * open, or the link is down or removed, which is said for the whole board.
  */
 export function openThreadNotice(
   failures: ReadonlyMap<string, string>,
+  waits: ReadonlySet<string>,
   id: string | null,
-): { threadFailed: string | null } {
-  return { threadFailed: id === null ? null : (failures.get(id) ?? null) };
+): { threadFailed: string | null; threadWaiting: boolean } {
+  if (id === null) return { threadFailed: null, threadWaiting: false };
+  return {
+    threadFailed: failures.get(id) ?? null,
+    threadWaiting: waits.has(id),
+  };
 }
 
 /**

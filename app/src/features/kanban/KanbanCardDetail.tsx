@@ -3639,6 +3639,7 @@ export function KanbanCardDetail({
   loadFailed = null,
   feedFailed = null,
   threadFailed = null,
+  threadWaiting = false,
   onThreadRetry,
   deleted = false,
   writesOff = null,
@@ -3696,6 +3697,8 @@ export function KanbanCardDetail({
   feedFailed?: string | null;
   /** Why the card's thread could not be read; null while it can. */
   threadFailed?: string | null;
+  /** Both reads of its thread are still away past the declared time. */
+  threadWaiting?: boolean;
   onThreadRetry?: () => void;
   /** The card left the board, and its read found it deleted. */
   deleted?: boolean;
@@ -4935,13 +4938,13 @@ export function KanbanCardDetail({
               testId="kanban-card-thread-error"
               title={card.thread_held === false ? THREAD_DOWN : THREAD_OLD}
               error={threadFailed}
+              waiting={threadWaiting}
               onRetry={onThreadRetry}
             />
             {left && (
-              // A notice, not an error: nothing here failed. An archived
-              // card's questions still take an answer and a deleted card's
-              // do not. Only a read that finds no card says deleted; until
-              // then both are said.
+              // A notice, not an error: nothing failed. An archived card's
+              // questions still take an answer; a deleted card's do not. Only a
+              // read that finds no card says deleted; until then both are said.
               <Alert role="status" data-testid="kanban-card-gone">
                 <AlertTitle>This card is no longer on the board.</AlertTitle>
                 <AlertDescription>
@@ -4969,9 +4972,8 @@ export function KanbanCardDetail({
             <DesktopMarkupStatus cardId={card.id} />
             {/* A copy from this card whose sheet was closed unsent. */}
             {isPhoneBuild() && <UnsentMarkup cardId={card.id} />}
-            {/* Who made the card, with its details on request as every entry
-              in its thread has them, then whom it was sent to as it was
-              made. */}
+            {/* Who made the card, its details on request as each thread entry
+              has them, then whom it was sent to as it was made. */}
             <div className="flex flex-col gap-1">
               <div
                 data-card-made-by=""
@@ -5005,13 +5007,11 @@ export function KanbanCardDetail({
                 <AttachmentList attachments={cardFiles} />
               </Section>
             )}
-            {/* Each question once, with its replies under it, ahead of the
-              comments (DL-559 item 3). A question is not a comment, so
-              "Comments (n)" counts the comments alone, and with none the
-              heading is not drawn. */}
-            {/* The board list carries no thread texts (the phone holds the
-              light list only); the thread is read when the card opens, and
-              until it arrives nothing blank stands in for it. */}
+            {/* Each question once, its replies under it, ahead of the comments
+              (DL-559 item 3). "Comments (n)" counts comments alone, and with
+              none the heading is not drawn. */}
+            {/* The board list carries no thread texts: the thread is read when
+              the card opens, and nothing blank stands in until it arrives. */}
             {card.thread_held === false && removed ? (
               <p
                 role="status"
@@ -5021,9 +5021,9 @@ export function KanbanCardDetail({
                 This card's thread wasn't saved on this device.
               </p>
             ) : card.thread_held === false ? (
-              // A failed read says so above, and a deleted card has no thread
-              // to wait for: neither says Loading.
+              // Failed, waiting or gone: a notice above says so, not Loading.
               threadFailed === null &&
+              !threadWaiting &&
               !deleted && (
                 <p
                   role="status"
