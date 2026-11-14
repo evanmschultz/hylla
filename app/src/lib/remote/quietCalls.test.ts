@@ -2,9 +2,10 @@ import { describe, expect, it } from "vitest";
 import { paceOf, QUIET_CALLS } from "./quietCalls";
 
 describe("quiet calls", () => {
-  // A call put on this list stops lengthening the cover beat that hides typing,
-  // so each one added is a change a reviewer must see here.
-  it("names exactly the calls no key press makes, each with its reason", () => {
+  // A call put on this list no longer starts or extends the cover beat that
+  // hides typing, so each one added is a change a reviewer must see here. The
+  // pin holds the list still; it does not show what causes each call.
+  it("names exactly the calls sent marked quiet, each with its reason", () => {
     expect([...QUIET_CALLS.keys()]).toEqual([
       "hylla_kanban_board_mark",
       "hylla_kanban_board_since",
