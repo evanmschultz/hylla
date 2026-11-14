@@ -16,7 +16,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import offline from "../../../mobile/src-tauri/defaults/phone-offline.json";
 import {
   boardCacheFile,
-  forgetSavedBoard,
+  forgetEverySavedBoard,
+  KEY_SAVED_BOARDS,
   phoneBoardCopyStore,
 } from "./boardCache";
 import { mockPhoneShell, PHONE_STORE } from "./phoneShell.test-support";
@@ -35,7 +36,7 @@ const copyAt = (at: number) =>
 async function signOut(): Promise<void> {
   endPairing();
   phoneBoardCopyStore(null);
-  await forgetSavedBoard(DESKTOP);
+  expect(await forgetEverySavedBoard([DESKTOP.fingerprint], null)).toBeNull();
 }
 
 function isCopyWrite(cmd: string, args: unknown): boolean {
@@ -149,6 +150,58 @@ describe("a pairing's end leaves no board of it on the phone", () => {
     await new Promise((r) => setTimeout(r, 50));
 
     expect(files[boardCacheFile(DESKTOP)]).toEqual({});
+  });
+
+  it("a save lists the computer before its copy, and the sign-out leaves no entry in the list", async () => {
+    const files: Record<string, Record<string, unknown>> = {
+      [PHONE_STORE]: { ...offline },
+    };
+    const calls = mockPhoneShell({ files });
+    await phoneBoardCopyStore(DESKTOP)?.save(
+      copyAt(1),
+      "2026-11-13T00:00:00.000Z",
+    );
+    const listed = structuredClone(files[PHONE_STORE]?.[KEY_SAVED_BOARDS]);
+    const firstWrites = calls
+      .filter((c) => c.cmd === "plugin:store|set")
+      .map((c) => (c.args as { key?: unknown }).key);
+
+    await signOut();
+
+    expect([
+      listed,
+      firstWrites,
+      files[PHONE_STORE]?.[KEY_SAVED_BOARDS],
+      files[boardCacheFile(DESKTOP)],
+    ]).toEqual([
+      [DESKTOP.fingerprint],
+      [KEY_SAVED_BOARDS, "board.with_adds"],
+      undefined,
+      {},
+    ]);
+  });
+
+  it("a list that cannot be written keeps no copy, and the save says why", async () => {
+    const files: Record<string, Record<string, unknown>> = {
+      [PHONE_STORE]: { ...offline },
+    };
+    mockPhoneShell({
+      files,
+      answer: (cmd, args) => {
+        if (
+          cmd === "plugin:store|set" &&
+          (args as { key?: unknown }).key === KEY_SAVED_BOARDS
+        ) {
+          throw new Error("the disk is locked");
+        }
+        return undefined;
+      },
+    });
+
+    await expect(
+      phoneBoardCopyStore(DESKTOP)?.save(copyAt(1), "2026-11-13T00:00:00.000Z"),
+    ).rejects.toThrow("the disk is locked");
+    expect(files[boardCacheFile(DESKTOP)]).toBeUndefined();
   });
 
   it("a new pairing with the same computer opens its file afresh and keeps its board as on a first start", async () => {

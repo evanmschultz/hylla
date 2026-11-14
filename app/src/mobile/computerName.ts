@@ -104,6 +104,16 @@ export async function learnComputerNameWithin(
 }
 
 /**
+ * Every fingerprint a name is kept under, blank names too: a sign-out reads
+ * them before the names go, to find what else this device kept of those
+ * computers. Throws what the store throws.
+ */
+export async function keptComputerFingerprints(): Promise<string[]> {
+  const kept = await phoneStore().get<unknown>(KEY);
+  return typeof kept === "object" && kept !== null ? Object.keys(kept) : [];
+}
+
+/**
  * Deletes the kept name: it was the paired computer's, and goes with the
  * pairing. Throws what the store throws.
  */

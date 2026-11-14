@@ -83,6 +83,67 @@ export function readOfflineDecl(get: (key: string) => unknown): OfflineDecl {
   return { ok: true, boardList };
 }
 
+/**
+ * The fingerprints of the computers a saved board file may exist for, kept in
+ * the phone's own settings. A damaged pairing no longer names its computer,
+ * so a sign-out finds the file by this list. Named before the file is first
+ * written, and let go only after it is emptied.
+ */
+export const KEY_SAVED_BOARDS = "saved_boards";
+
+/** The newest change to that list; the next one runs after it. */
+let listTurn: Promise<unknown> = Promise.resolve();
+
+function inListTurn<T>(change: (s: LazyStore) => Promise<T>): Promise<T> {
+  const next = listTurn.catch(() => {}).then(() => change(phoneStore()));
+  listTurn = next;
+  return next;
+}
+
+async function readSavedList(s: LazyStore): Promise<string[]> {
+  const kept = await s.get<unknown>(KEY_SAVED_BOARDS);
+  if (kept === undefined || kept === null) return [];
+  if (!Array.isArray(kept) || !kept.every((f) => typeof f === "string")) {
+    throw new Error(
+      `${KEY_SAVED_BOARDS} is ${JSON.stringify(kept)}; it must be a list of fingerprints`,
+    );
+  }
+  return kept;
+}
+
+function listSaved(fingerprint: string): Promise<void> {
+  return inListTurn(async (s) => {
+    const list = await readSavedList(s);
+    if (list.includes(fingerprint)) return;
+    await s.set(KEY_SAVED_BOARDS, [...list, fingerprint]);
+    await s.save();
+  });
+}
+
+function unlistSaved(fingerprint: string): Promise<void> {
+  return inListTurn(async (s) => {
+    const list = await readSavedList(s);
+    if (!list.includes(fingerprint)) return;
+    const rest = list.filter((f) => f !== fingerprint);
+    if (rest.length === 0) await s.delete(KEY_SAVED_BOARDS);
+    else await s.set(KEY_SAVED_BOARDS, rest);
+    await s.save();
+  });
+}
+
+/** Also reads a native `{kind, message}` rejection. */
+function why(e: unknown): string {
+  if (
+    typeof e === "object" &&
+    e !== null &&
+    "message" in e &&
+    typeof e.message === "string"
+  ) {
+    return e.message;
+  }
+  return String(e);
+}
+
 const caches = new Map<string, LazyStore>();
 
 /**
@@ -212,6 +273,11 @@ export function phoneBoardCopyStore(
       await inTurn(desktop, async () => {
         // Checked again in turn: the pairing may have ended while it waited.
         if (ended()) return;
+        // Listed first: a file the list does not name could outlive a
+        // sign-out that cannot name its computer. A list that cannot be
+        // written keeps no copy, and the save fails with why.
+        await listSaved(desktop.fingerprint);
+        if (ended()) return;
         const s = cacheStore(desktop);
         await s.set(COPY_KEY, { copy, savedAt });
         await s.save();
@@ -242,9 +308,64 @@ export async function forgetSavedBoard(desktop: BoardDesktop): Promise<void> {
     const s = cacheStore(desktop);
     await s.clear();
     await s.save();
+    // In the same turn, so a save queued after this one lists the file again.
+    // The file is empty now: a name left in the list holds none of the
+    // board, and the next sign-out tries it again.
+    await unlistSaved(desktop.fingerprint).catch((e: unknown) => {
+      console.error(
+        "hylla: the emptied saved board stays in the list of saved boards:",
+        e,
+      );
+    });
   });
   // A desktop no longer paired keeps no handle here; pairing again opens anew.
   if (current?.fingerprint !== desktop.fingerprint) {
     caches.delete(boardCacheFile(desktop));
   }
+}
+
+/**
+ * Deletes every saved board this phone may hold, at a pairing's end: each
+ * computer in `named`, and each the list of saved boards names. `unread` says
+ * why a source of names could not be read, so a board may stay unnamed.
+ *
+ * @returns what stays, and why, or `null` when every saved board went
+ */
+export async function forgetEverySavedBoard(
+  named: readonly string[],
+  unread: string | null,
+): Promise<string | null> {
+  const notRead = unread === null ? [] : [unread];
+  let listed: string[] = [];
+  try {
+    listed = await inListTurn(readSavedList);
+  } catch (e) {
+    notRead.push(why(e));
+  }
+  const files = new Map<string, BoardDesktop>();
+  for (const fingerprint of [...named, ...listed]) {
+    try {
+      files.set(boardCacheFile({ fingerprint }), { fingerprint });
+    } catch {
+      // A fingerprint that names no file: no board was ever saved under it.
+    }
+  }
+  const stays: string[] = [];
+  for (const desktop of files.values()) {
+    await forgetSavedBoard(desktop).catch((e: unknown) => {
+      console.error("hylla: the saved board could not be deleted:", e);
+      stays.push(why(e));
+    });
+  }
+  const said: string[] = [];
+  if (stays.length > 0) {
+    said.push(`It stays on this device. ${stays.join(" ")}`);
+  }
+  if (notRead.length > 0) {
+    console.error("hylla: a saved board may stay:", notRead);
+    said.push(
+      `It may stay on this device. Hylla could not read which computers it saved boards for: ${notRead.join(" ")}`,
+    );
+  }
+  return said.length === 0 ? null : said.join(" ");
 }
