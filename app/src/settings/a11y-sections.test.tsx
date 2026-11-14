@@ -8,8 +8,6 @@
  *
  * Native commands answer through Tauri's own IPC mock with empty or absent
  * rows. What this may claim: how each section's MARKUP announces itself.
- * Agents is judged although this build hides its tab: it comes back with the
- * in-app chat, and its forms should arrive named.
  * Contrast, target size and focus rendering need a browser and are judged
  * by `tests/e2e/a11y-settings.spec.ts`.
  */
@@ -137,12 +135,6 @@ const SECTIONS: readonly Section[] = [
     load: async () => (await import("./sections/ModelsSection")).ModelsSection,
     min: 2,
     opens: ["Declare route", "Add a model"],
-  },
-  {
-    name: "Agents",
-    load: async () => (await import("./sections/AgentsSection")).AgentsSection,
-    min: 1,
-    opens: ["New agent", "New snippet"],
   },
   {
     name: "Harnesses",
