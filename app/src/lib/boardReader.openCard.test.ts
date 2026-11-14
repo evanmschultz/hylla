@@ -257,7 +257,7 @@ describe("BoardReader and the card held open", () => {
 
   // On a busy board over a slow link, a read asked on every change would be
   // passed by the next one before it lands, and the card would never update.
-  it("reads a card off a busy board once at a time, so each read lands, and owes one more", async () => {
+  it("reads a card off a busy board two at a time, so each read lands, and owes one more", async () => {
     const b = board();
     const reader = new BoardReader(b.client);
     const w = watching(reader);
@@ -274,7 +274,7 @@ describe("BoardReader and the card held open", () => {
       b.touchOther(`Other ${n}`);
       await vi.advanceTimersByTimeAsync(POLL);
     }
-    expect(b.reads()).toBe(2);
+    expect(b.reads()).toBe(3);
 
     b.world.off.set(K, {
       ...card(K, "Kept", ["first", "second"]),
@@ -288,7 +288,7 @@ describe("BoardReader and the card held open", () => {
         .offBoard?.get(K)
         ?.comments.map((c) => c.body),
     ).toEqual(["first", "second"]);
-    expect(b.reads()).toBe(3);
+    expect(b.reads()).toBe(4);
 
     b.world.off.set(K, {
       ...card(K, "Kept", ["first", "second", "third"]),
@@ -297,8 +297,11 @@ describe("BoardReader and the card held open", () => {
     b.land();
     await vi.advanceTimersByTimeAsync(0);
     expect(w.last().offBoard?.get(K)?.comments).toHaveLength(3);
+    b.land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().offBoard?.get(K)?.comments).toHaveLength(3);
     await vi.advanceTimersByTimeAsync(POLL * 3);
-    expect(b.reads()).toBe(3);
+    expect(b.reads()).toBe(4);
     release();
     w.stop();
   });
@@ -318,13 +321,13 @@ describe("BoardReader and the card held open", () => {
       b.touchOther(`Other ${n}`);
       await vi.advanceTimersByTimeAsync(POLL);
     }
-    expect(b.reads()).toBe(2);
+    expect(b.reads()).toBe(3);
 
     b.world.fail = FAILED;
     b.land();
     await vi.advanceTimersByTimeAsync(0);
     expect(w.last().threadFailures?.get(K)).toContain(FAILED);
-    expect(b.reads()).toBe(3);
+    expect(b.reads()).toBe(4);
 
     b.world.fail = null;
     b.world.off.set(K, { ...card(K, "Kept", ["first"]), archived: true });
@@ -332,8 +335,11 @@ describe("BoardReader and the card held open", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(w.last().threadFailures?.has(K)).toBe(false);
     expect(w.last().offBoard?.get(K)).toMatchObject({ archived: true });
+    b.land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().threadFailures?.has(K)).toBe(false);
     await vi.advanceTimersByTimeAsync(POLL * 3);
-    expect(b.reads()).toBe(3);
+    expect(b.reads()).toBe(4);
     release();
     w.stop();
   });
@@ -353,17 +359,182 @@ describe("BoardReader and the card held open", () => {
     await vi.advanceTimersByTimeAsync(POLL);
     b.touchOther("Other, once more");
     await vi.advanceTimersByTimeAsync(POLL);
-    expect(b.reads()).toBe(2);
+    expect(b.reads()).toBe(3);
 
     release();
+    b.land();
     b.land();
     await vi.advanceTimersByTimeAsync(0);
     expect(w.last().offBoard?.has(K)).toBe(false);
     b.touchOther("Other, after");
     await vi.advanceTimersByTimeAsync(POLL * 3);
-    expect(b.reads()).toBe(2);
+    expect(b.reads()).toBe(3);
     w.stop();
   });
+
+  // Agents writing to the open card change it on every poll. Over a slow link
+  // a read asked on each change would be passed by the next before it landed.
+  it("reads a held card that changes on a busy board two at a time, and marks each answer asked before a later change until one asked after it lands", async () => {
+    const b = board();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader);
+    await vi.advanceTimersByTimeAsync(0);
+    const release = reader.hold(K);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(b.reads()).toBe(1);
+
+    const write = (n: number) =>
+      b.change(() => {
+        b.world.cards = b.world.cards.map((c) =>
+          c.id === K
+            ? {
+                ...c,
+                version: `v${n}`,
+                comments: [
+                  ...c.comments,
+                  { id: `${K}/c${n}`, author: "builder", body: `write ${n}` },
+                ],
+              }
+            : c,
+        );
+      });
+    b.world.slow = true;
+    write(2);
+    await vi.advanceTimersByTimeAsync(POLL);
+    const asked = b.world.cards;
+    for (const n of [3, 4, 5]) {
+      write(n);
+      await vi.advanceTimersByTimeAsync(POLL);
+    }
+    expect(b.reads()).toBe(3);
+    const newest = b.world.cards;
+
+    // The read asked at the second version answers what the card held then.
+    b.world.cards = asked;
+    b.land();
+    b.world.cards = newest;
+    await vi.advanceTimersByTimeAsync(0);
+    expect([
+      w.shown(K)?.version,
+      w.shown(K)?.comments.map((c) => c.body),
+      w.shown(K)?.thread_stale,
+      w.last().threadReads.has(K),
+    ]).toEqual(["v5", ["first", "write 2"], true, false]);
+    expect(b.reads()).toBe(4);
+
+    // Asked at the third version, before the changes seen since: it answers
+    // the newest thread, still marked.
+    const all = ["first", "write 2", "write 3", "write 4", "write 5"];
+    const now = () => [
+      w.shown(K)?.version,
+      w.shown(K)?.comments.map((c) => c.body),
+      w.shown(K)?.thread_stale === true,
+      w.last().threadReads.has(K),
+    ];
+    b.land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(now()).toEqual(["v5", all, true, false]);
+    b.land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(now()).toEqual(["v5", all, false, true]);
+    await vi.advanceTimersByTimeAsync(POLL * 3);
+    expect(b.reads()).toBe(4);
+    release();
+    w.stop();
+  });
+
+  // A decision the desktop holds before the card's own row changes the light
+  // card with no new version and no new touched number. A whole read asked
+  // before it holds the card as it was, so it is never shown as current.
+  const decisions = {
+    body: (c: KanbanFreeCard) => ({ ...c, body: "decided" }),
+    answer: (c: KanbanFreeCard) => ({
+      ...c,
+      questions: c.questions.map((q) => ({
+        ...q,
+        answers: [{ id: `${q.id}/a0`, author: "evan", body: "yes" }],
+      })),
+    }),
+  };
+  for (const [what, decide] of Object.entries(decisions))
+    for (const first of ["landed", "on its way"])
+      it(`marks a read asked before a decision that changed the ${what} at the same version, first read ${first}, until the next read lands`, async () => {
+        const b = board();
+        b.world.cards = b.world.cards.map((c) =>
+          c.id === K
+            ? {
+                ...c,
+                touched_seq: 7,
+                questions: [
+                  {
+                    id: `${K}/q0`,
+                    author: "builder",
+                    title: "Ship it?",
+                    body: "Ship it?",
+                    caused_by: null,
+                    answers: [],
+                  },
+                ],
+              }
+            : c,
+        );
+        const reader = new BoardReader(b.client);
+        const w = watching(reader);
+        await vi.advanceTimersByTimeAsync(0);
+        b.world.slow = first === "on its way";
+        const release = reader.hold(K);
+        await vi.advanceTimersByTimeAsync(0);
+        b.world.slow = true;
+        if (first === "landed") reader.readThread(K);
+        expect(b.reads()).toBe(first === "landed" ? 2 : 1);
+        const asked = b.world.cards;
+
+        b.change(() => {
+          b.world.cards = b.world.cards.map((c) =>
+            c.id === K ? decide(c) : c,
+          );
+        });
+        await vi.advanceTimersByTimeAsync(POLL);
+        const decided = b.world.cards;
+        const answers = () =>
+          w.shown(K)?.questions.flatMap((q) => q.answers.map((a) => a.body));
+        // Before the old read lands, the read held is not current either.
+        if (first === "landed")
+          expect
+            .soft([w.shown(K)?.thread_stale, w.last().threadReads.has(K)])
+            .toEqual([true, false]);
+
+        b.world.cards = asked;
+        b.land();
+        b.world.cards = decided;
+        await vi.advanceTimersByTimeAsync(0);
+        expect([
+          w.shown(K)?.version,
+          w.shown(K)?.touched_seq,
+          w.shown(K)?.body,
+          w.shown(K)?.thread_stale,
+          w.last().threadReads.has(K),
+        ]).toEqual(["v1", 7, what === "body" ? "decided" : "", true, false]);
+        expect(b.reads()).toBe(first === "landed" ? 3 : 2);
+
+        b.land();
+        await vi.advanceTimersByTimeAsync(0);
+        expect([
+          w.shown(K)?.body,
+          answers(),
+          w.shown(K)?.thread_stale === true,
+          w.last().threadReads.has(K),
+        ]).toEqual([
+          what === "body" ? "decided" : "",
+          what === "answer" ? ["yes"] : [],
+          false,
+          true,
+        ]);
+        await vi.advanceTimersByTimeAsync(POLL * 3);
+        expect(b.reads()).toBe(first === "landed" ? 3 : 2);
+        release();
+        w.stop();
+      });
 
   it("reads a card back on the board as any held card, and says nothing of it off the board", async () => {
     const b = board();

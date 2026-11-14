@@ -33,6 +33,9 @@ export const KEYBOARD_BAR_FLAG = "keyboardBar";
 /** The bar itself: a touch on it is a touch on the keyboard's own keys. */
 export const KEYBOARD_BAR = "[data-keyboard-bar]";
 
+/** The bar's Hide keyboard key. */
+export const KEYBOARD_BAR_HIDE = "[data-keyboard-bar-hide]";
+
 /**
  * Declares the keys a screen puts on the bar, for every field inside the
  * element the returned ref is given. The screen's current keys are read at
@@ -67,18 +70,38 @@ export function useStandingKeys(): (el: HTMLElement | null) => void {
   }, []);
 }
 
+/**
+ * Marks a list's button while the list is open, and while it shuts until
+ * focus is back where it was opened from.
+ */
+const LIST_ACTIVE = "data-list-active";
+
+/**
+ * The field the bar stands for, with focus now on `active`. A list opened
+ * from the field's own form keeps the bar for the field while it is open and
+ * until its close gives focus back: the bar does not go and come back, and
+ * the screen it makes room in does not move twice.
+ */
+function barFieldFor(
+  was: HTMLElement | null,
+  active: Element | null,
+): HTMLElement | null {
+  if (holdsBar(active)) return active.isConnected ? active : null;
+  if (was === null || !was.isConnected || !holdsBar(was)) return null;
+  const form = was.closest("form");
+  return form?.querySelector(`[${LIST_ACTIVE}]`) ? was : null;
+}
+
 /** The field the keyboard is up for, or what holds the bar in its place. */
 function useTypingField(): HTMLElement | null {
-  const [field, setField] = useState<HTMLElement | null>(() => {
-    const active = document.activeElement;
-    return holdsBar(active) ? active : null;
-  });
+  const [field, setField] = useState<HTMLElement | null>(() =>
+    barFieldFor(null, document.activeElement),
+  );
   useEffect(() => {
     let pending: ReturnType<typeof setTimeout> | null = null;
     const read = () => {
       pending = null;
-      const active = document.activeElement;
-      setField(holdsBar(active) ? active : null);
+      setField((was) => barFieldFor(was, document.activeElement));
     };
     const onFocusIn = () => {
       if (pending !== null) clearTimeout(pending);
@@ -94,8 +117,7 @@ function useTypingField(): HTMLElement | null {
     // stands, as that field made writable with focus still in it: no focus
     // moves either way, so no focus event says so.
     const onChange = () => {
-      const active = document.activeElement;
-      setField(holdsBar(active) && active.isConnected ? active : null);
+      setField((was) => barFieldFor(was, document.activeElement));
     };
     document.addEventListener("focusin", onFocusIn, true);
     document.addEventListener("focusout", onFocusOut, true);
@@ -107,6 +129,22 @@ function useTypingField(): HTMLElement | null {
       unsubscribe();
     };
   }, []);
+  // A list's close can end with focus on the page, as a press with no lift
+  // does: no focus moves, so its mark going is what says the bar goes.
+  useEffect(() => {
+    const form = field?.closest("form");
+    if (!form) return;
+    const observer = new MutationObserver(() =>
+      setField((was) => barFieldFor(was, document.activeElement)),
+    );
+    observer.observe(form, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: [LIST_ACTIVE],
+    });
+    return () => observer.disconnect();
+  }, [field]);
   return field;
 }
 
@@ -334,6 +372,7 @@ function HideKey({ field }: { field: HTMLElement }): ReactElement {
       aria-label="Hide keyboard"
       title="Hide keyboard"
       data-testid="keyboard-bar-hide"
+      data-keyboard-bar-hide=""
       onMouseDown={keepFocus}
       {...tap}
     >

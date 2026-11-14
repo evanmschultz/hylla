@@ -227,8 +227,6 @@ function Phone({
         onEditorCloseTab={none}
         registerPreviewHandle={none}
         onPreviewUrlChange={none}
-        onAiDiffAccept={none}
-        onAiDiffReject={none}
         onOpenCommitFile={none}
         onGitHistorySearchHandle={none}
         onSetMarkdownView={none}
@@ -283,12 +281,12 @@ async function openCardFile() {
 // only the grid or the code: every view that draws code at the editor's size
 // is the editor's, and no other view is either.
 describe("the views a terminal's or an editor's own size reaches", () => {
-  it("the terminal's view and the three views drawing code are marked; no other", () => {
+  it("the terminal's view and the two views drawing code are marked; no other", () => {
     render(<Phone onOpenFile={() => {}} />);
     const marked = [...document.querySelectorAll("[data-font-surface]")]
       .map((el) => el.getAttribute("data-font-surface"))
       .filter((s) => s === "terminal" || s === "editor");
-    expect(marked).toEqual(["terminal", "editor", "editor", "editor"]);
+    expect(marked).toEqual(["terminal", "editor", "editor"]);
   });
 });
 
