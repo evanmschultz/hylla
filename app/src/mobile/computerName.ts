@@ -1,3 +1,4 @@
+import { onPairingEnd } from "@/lib/remote/linkStatus";
 import {
   desktopName,
   keepDesktopName,
@@ -13,6 +14,12 @@ import { ALIVE_KEY, type AliveDeclaration, SETTING_WORDS } from "./reconnect";
  * is kept from the first time the computer said it.
  */
 const KEY = "computer_names";
+
+/** Counts the pairings that ended, so a late answer keeps no name. */
+let pairingsEnded = 0;
+onPairingEnd(() => {
+  pairingsEnded += 1;
+});
 
 type Names = Record<string, string>;
 
@@ -97,12 +104,26 @@ export async function learnComputerNameWithin(
 }
 
 /**
+ * Deletes the kept name: it was the paired computer's, and goes with the
+ * pairing. Throws what the store throws.
+ */
+export async function forgetKeptComputerName(): Promise<void> {
+  const s = phoneStore();
+  if (!(await s.has(KEY))) return;
+  await s.delete(KEY);
+  await s.save();
+}
+
+/**
  * Asks the computer on the link that is up now for its name and keeps it.
  * A computer that does not answer is asked again on the next link.
  */
 export async function learnComputerName(fingerprint: string): Promise<void> {
+  const pairing = pairingsEnded;
   const before = knownDesktopName();
   const said = await desktopName();
+  // An answer that comes after its pairing ended names no computer paired.
+  if (pairing !== pairingsEnded) return;
   if (said === null || said === before) return;
   try {
     const s = phoneStore();

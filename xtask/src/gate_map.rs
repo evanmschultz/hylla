@@ -488,6 +488,15 @@ pub const RULES: &[Rule] = &[
         why: "the fe-api board-sync tests hold the app's test desktop to these vectors",
     },
     Rule {
+        pat: Pat::File("app/src/lib/recovery-purge-vectors.json"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            PackageAt("crates/hylla-recovery/"),
+        ],
+        why: "the recovery store's test holds the app's purge answer type to these vectors",
+    },
+    Rule {
         pat: Pat::File("app/src/modules/notices/private-words.json"),
         effects: &[
             T(Tier::FrontendStatic),
@@ -2483,6 +2492,18 @@ mod tests {
         assert!(p.everything.is_none(), "{:?}", p.everything);
         let got = ws_names(&pkgs, &p);
         assert!(got.contains("hylla-work"), "{got:?}");
+        assert!(run_set(&p).contains("tests"), "{:?}", run_set(&p));
+    }
+
+    /// The app's purge answer type and `hylla-recovery` hold one file of vectors: a change to it
+    /// alone runs the Rust test that writes it, not only the app's.
+    #[test]
+    fn the_recovery_purge_vectors_alone_select_hylla_recoverys_tests() {
+        let pkgs = real();
+        let p = of(&pkgs, &["app/src/lib/recovery-purge-vectors.json"]);
+        assert!(p.everything.is_none(), "{:?}", p.everything);
+        let got = ws_names(&pkgs, &p);
+        assert!(got.contains("hylla-recovery"), "{got:?}");
         assert!(run_set(&p).contains("tests"), "{:?}", run_set(&p));
     }
 

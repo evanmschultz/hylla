@@ -117,8 +117,20 @@ function installRecoveryStore([key, handler]: [string, string]): void {
         save(k);
         return { kind: "removed" };
       }
+      case "hylla_recovery_remove_unreadable": {
+        // The phone's command, which only a sign-out calls: every entry that
+        // is not a record of this store goes, and nothing is left.
+        let removed = 0;
+        for (const [name, r] of Object.entries(k.records)) {
+          if (isRec(r, name)) continue;
+          delete k.records[name];
+          removed += 1;
+        }
+        save(k);
+        return { removed, left: [] };
+      }
       default:
-        // The desktop names no other recovery command, so neither does this.
+        // The app names no other recovery command, so neither does this.
         throw new Error(`Command ${cmd} not found`);
     }
   };

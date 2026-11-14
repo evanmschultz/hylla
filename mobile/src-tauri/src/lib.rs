@@ -92,6 +92,7 @@ fn shipped<R: tauri::Runtime>(
             recovery::hylla_recovery_load,
             recovery::hylla_recovery_write,
             recovery::hylla_recovery_delete,
+            recovery::hylla_recovery_remove_unreadable,
             markup::markup_stage,
             markup::markup_open,
             markup::markup_pending,
@@ -824,10 +825,11 @@ mod tests {
     /// handler list is a macro, so a name can only be checked against a second
     /// copy — which at least makes dropping one a two-site edit rather than the
     /// silent deletion of a screen's only route to the phone.
-    const COMMANDS: [&str; 23] = [
+    const COMMANDS: [&str; 24] = [
         "hylla_recovery_load",
         "hylla_recovery_write",
         "hylla_recovery_delete",
+        "hylla_recovery_remove_unreadable",
         "markup_stage",
         "markup_open",
         "markup_pending",

@@ -1,7 +1,11 @@
 import { ensureMonoFontsLoaded } from "@/lib/fonts";
 import type { ConnectionError } from "@/lib/remote/connection";
 import type { CloseInfo } from "@/lib/remote/frames";
-import { clearLinkNotice, sayLinkNotice } from "@/lib/remote/linkStatus";
+import {
+  clearLinkNotice,
+  onPairingEnd,
+  sayLinkNotice,
+} from "@/lib/remote/linkStatus";
 import { isPtyGone } from "@/lib/remote/ptyGone";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { usePreferencesStore } from "@/modules/settings/preferences";
@@ -2482,6 +2486,20 @@ export function disposeSession(leafId: number): void {
     }
   }
 }
+
+/**
+ * A mirrored terminal is the paired computer's: its screen, its unsent input
+ * and what its listing said go with the pairing. The next pairing's tabs
+ * count their leaves from the same numbers, so a session kept here would
+ * open under one of them with the old computer's text in it.
+ */
+function forgetPairedTerminals(): void {
+  for (const [leafId, s] of [...sessions]) {
+    if (s.remote !== null) disposeSession(leafId);
+  }
+  keptRemote.clear();
+}
+onPairingEnd(forgetPairedTerminals);
 
 type Options = {
   leafId: number;

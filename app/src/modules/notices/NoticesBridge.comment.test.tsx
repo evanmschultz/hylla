@@ -439,3 +439,75 @@ describe("being added to a card", () => {
     expect(posted).toHaveLength(1);
   });
 });
+
+describe("a card archived and restored", () => {
+  const OLD_ADD = recipients("add-old", "orchestrator", ["developer"]);
+  const QUESTION: KanbanBoard["free_cards"][number]["questions"][number] = {
+    id: "hylla.work@main/question/old",
+    author: "builder",
+    title: null,
+    body: "Which name?",
+    caused_by: null,
+    answers: [],
+  };
+  const other = {
+    ...board([]).free_cards[0],
+    id: "hylla.work@main/card/other",
+    title: "Other card",
+  } as KanbanBoard["free_cards"][number];
+  /** The board with or without the card, which holds these adds. */
+  const shownWith = (adds: KanbanEntry[] | null): KanbanBoard => {
+    const b = board([EARLIER]);
+    b.free_cards =
+      adds === null
+        ? [other]
+        : [
+            {
+              ...b.free_cards[0],
+              updated_seq: adds.length + 2,
+              questions: [QUESTION],
+              history: adds,
+            },
+            other,
+          ];
+    return b;
+  };
+  const nextRead = async (): Promise<void> => {
+    const before = reads;
+    await vi.waitFor(() => expect(reads).toBeGreaterThan(before));
+  };
+
+  it("raises nothing for its old comment, add and question, then one for a fresh add", async () => {
+    write(shownWith([OLD_ADD]));
+    render(
+      <NoticesBridge
+        tabs={[]}
+        activeId={1}
+        onActivate={vi.fn()}
+        onShowTab={vi.fn()}
+        loadBoard={loadNoticeBoard}
+      />,
+    );
+    await vi.waitFor(() => expect(reads).toBeGreaterThan(0));
+    // Archived: a read without it.
+    write(shownWith(null));
+    await nextRead();
+    // Restored: the same comment, add and question come back.
+    write(shownWith([OLD_ADD]));
+    await nextRead();
+    // One more read starts only once the restore's read is handled.
+    write(shownWith([OLD_ADD]));
+    await nextRead();
+    expect(posted).toEqual([]);
+    expect(useAgentStore.getState().notifications).toEqual([]);
+
+    const FRESH = recipients("add-fresh", "builder", ["developer"]);
+    write(shownWith([OLD_ADD, FRESH]));
+    await vi.waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]).toMatchObject({ title: ADDED_HEADING, body: CARD });
+    write(shownWith([OLD_ADD, FRESH]));
+    await nextRead();
+    expect(posted).toHaveLength(1);
+    expect(useAgentStore.getState().notifications).toHaveLength(1);
+  });
+});

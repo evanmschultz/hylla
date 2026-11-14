@@ -3,6 +3,7 @@ import {
   type DeleteAnswer,
   DeviceDrafts,
   type Generation,
+  type Purged,
   type RecoveryLoaded,
   type RecoveryStore,
   type StoreRecord,
@@ -49,6 +50,10 @@ class HeldStore implements RecoveryStore {
     this.deletes.push({ key, sent });
     const answer = this.deleteAnswer;
     return new Promise((resolve) => this.held.push(() => resolve(answer)));
+  }
+
+  recoveryRemoveUnreadable(): Promise<Purged> {
+    return Promise.resolve({ removed: 0, left: [] });
   }
 
   /** Answers the oldest held call, then lets the page run. */
