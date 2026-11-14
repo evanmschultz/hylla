@@ -60,14 +60,12 @@ import {
 import { Fold, FoldBar } from "@/components/ui/fold-bar";
 import { More } from "@/components/ui/fold-more";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import { useAttachmentPlace } from "@/features/attachments/AddFiles";
 import { useBack } from "@/lib/back";
 import {
   clearFieldDraft,
   fieldDraftKey,
   readFieldDraft,
-  readFieldDraftsUnder,
   useFieldDraft,
 } from "@/lib/fieldDraft";
 import {
@@ -195,6 +193,13 @@ import {
   keepRecipients,
   readKept,
 } from "./keptRecipients";
+import {
+  answerDraftKey,
+  KeptList,
+  keptOn,
+  keptOutsideTheBox,
+  strandedOn,
+} from "./keptText";
 import {
   type LinkedFileOpening,
   type LinkedLines,
@@ -428,14 +433,6 @@ function BackToBoard({
 export function markTightPanel(panel: HTMLElement): void {
   delete panel.dataset.cardTight;
   if (leavesTooLittleRoom(panel)) panel.dataset.cardTight = "";
-}
-
-/** The surface every kept answer is named under, then its card and question. */
-const ANSWER_SURFACE = "board-answer";
-
-/** One open question's answer, kept until it is sent (`fieldDraft.ts`). */
-export function answerDraftKey(cardId: string, questionId: string): string {
-  return fieldDraftKey(ANSWER_SURFACE, cardId, questionId);
 }
 
 /**
@@ -887,19 +884,6 @@ function droppedUnderway(err: unknown): boolean {
 /** The phone's link was down, so the answer never left the phone. */
 function linkAway(err: unknown): boolean {
   return err instanceof HyllaClientError && neverSent(err.cause);
-}
-
-/**
- * Whether `text`, kept for `question`, is stranded on it: the question has
- * answers and none of them is this text. An answer of the same words is the
- * text having landed, as a slow send can.
- */
-export function strandedOn(question: KanbanQuestion, text: string): boolean {
-  if (question.answers.length === 0 || text.trim() === "") return false;
-  // A decision's words are the person's comment, under the board's own line.
-  return !question.answers.some(
-    (a) => (a.settings_decision?.comment ?? a.body).trim() === text.trim(),
-  );
 }
 
 /** How the pinned box is shown: its fold, and its way back to a comment. */
@@ -3467,139 +3451,6 @@ function CardActions({
         </AlertDialogContent>
       </AlertDialog>
     </>
-  );
-}
-
-/**
- * Text typed for a question and still kept. `headline` is the question's, or
- * `null` when the card no longer holds the question the text was typed for.
- * Whether it reached the desktop is not held: a send that got no reply may
- * have landed, and a question that is gone may have taken an answer first, so
- * nothing shown from this may say the text was not sent.
- */
-interface KeptText {
-  questionId: string;
-  headline: string | null;
-  text: string;
-}
-
-/**
- * Every text kept for a card that its questions do not show as answered:
- * what was typed for an open question, what was left stranded on one that
- * closed with other words, and what was typed for a question the card no
- * longer holds.
- * Read from the device's store, not from the card's questions: a card read
- * while it was being deleted holds no questions, and the text typed for them
- * is kept all the same.
- *
- * @returns `null` when the store could not be read, which is not "nothing
- *   kept"
- */
-export function keptOn(card: DetailCard): KeptText[] | null {
-  const drafts = readFieldDraftsUnder(fieldDraftKey(ANSWER_SURFACE, card.id));
-  if (drafts === null) return null;
-  const stored = new Map(
-    drafts
-      .filter((d) => d.ids.length === 1 && d.text.trim() !== "")
-      .map((d) => [d.ids[0], d.text]),
-  );
-  const asked: KeptText[] = [];
-  for (const question of card.questions) {
-    const text = stored.get(question.id);
-    stored.delete(question.id);
-    if (
-      text !== undefined &&
-      (question.answers.length === 0 || strandedOn(question, text))
-    )
-      asked.push({
-        questionId: question.id,
-        // Shown as plain words, never rendered, so a link is its label.
-        headline: plainWords(questionText(question).headline),
-        text,
-      });
-  }
-  return [
-    ...asked,
-    ...[...stored].map(([questionId, text]) => ({
-      questionId,
-      headline: null,
-      text,
-    })),
-  ];
-}
-
-/**
- * Kept text no box shows: text whose question the card no longer holds, and
- * text left on a question that closed with other words, unless the pinned
- * box is replying to that question. Text typed for an open question waits in
- * its own draft until that question's Reply brings it back. Empty when the
- * store could not be read: there is then no text to show.
- */
-export function keptOutsideTheBox(
-  card: DetailCard,
-  replyingTo: string | null,
-): KeptText[] {
-  const closed = new Set(
-    card.questions.filter((q) => q.answers.length > 0).map((q) => q.id),
-  );
-  return (
-    keptOn(card)?.filter(
-      (k) =>
-        k.questionId !== replyingTo &&
-        (k.headline === null || closed.has(k.questionId)),
-    ) ?? []
-  );
-}
-
-/**
- * Kept text, each in a box that is read-only and never disabled, so it can
- * be selected and copied by hand where the clipboard refuses.
- *
- * @param onDiscard throws text away; without it the list only shows and
- *   copies
- */
-function KeptList({
-  kept,
-  onDiscard,
-}: {
-  kept: KeptText[];
-  onDiscard?: (questionId: string) => void;
-}): ReactElement {
-  const orphans = kept.filter((k) => k.headline === null);
-  return (
-    <ul className="flex flex-col gap-3">
-      {kept.map((k) => (
-        <li key={k.questionId} className="flex flex-col gap-1.5">
-          <p className="text-body break-words">
-            {k.headline ?? "Its question is no longer shown."}
-          </p>
-          <Textarea
-            readOnly
-            value={k.text}
-            aria-label={
-              k.headline !== null
-                ? `Your text for: ${k.headline}`
-                : orphans.length === 1
-                  ? "Your kept text"
-                  : `Your kept text, ${orphans.indexOf(k) + 1} of ${orphans.length}`
-            }
-          />
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <CopyText text={k.text} />
-            {onDiscard !== undefined && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="touch"
-                onClick={() => onDiscard(k.questionId)}
-              >
-                Discard my text
-              </Button>
-            )}
-          </div>
-        </li>
-      ))}
-    </ul>
   );
 }
 

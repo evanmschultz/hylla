@@ -16,7 +16,8 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DraftBoard, emptyBoard } from "./boardDraft.test-support";
 import { desktop } from "./desktop.test-support";
-import { answerDraftKey, KanbanCardDetail } from "./KanbanCardDetail";
+import { KanbanCardDetail } from "./KanbanCardDetail";
+import { answerDraftKey } from "./keptText";
 import { openPinnedBox } from "./pinnedBox.test-support";
 import { useKanbanBoard } from "./useKanbanBoard";
 
