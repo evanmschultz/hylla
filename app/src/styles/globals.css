@@ -570,41 +570,9 @@ html *::-webkit-scrollbar {
   --ease-soft: cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-@keyframes hylla-collapsible-down {
-  from {
-    height: 0;
-    opacity: 0;
-  }
-  to {
-    height: var(--radix-collapsible-content-height);
-    opacity: 1;
-  }
-}
-
-@keyframes hylla-collapsible-up {
-  from {
-    height: var(--radix-collapsible-content-height);
-    opacity: 1;
-  }
-  to {
-    height: 0;
-    opacity: 0;
-  }
-}
-
-.hylla-collapsible-content {
-  overflow: hidden;
-}
-.hylla-collapsible-content[data-state="open"] {
-  animation: hylla-collapsible-down var(--dur-base) var(--ease-soft);
-}
-.hylla-collapsible-content[data-state="closed"] {
-  animation: hylla-collapsible-up var(--dur-base) var(--ease-soft);
-}
-
 /* Height auto<->0 reveal without JS measuring: animate the grid track from 0fr
  * to 1fr. The inner child must be the sole grid row with min-height:0. Used by
- * the docked AI input bar and the composer voice-status row. */
+ * the block terminal's input bar. */
 .hylla-reveal {
   display: grid;
   grid-template-rows: 0fr;
@@ -664,35 +632,6 @@ html *::-webkit-scrollbar {
   animation: hylla-pill-in var(--dur-base) var(--ease-premium);
 }
 
-/* Text shimmer loop (replaces motion background-position animation). Driven by
- * --shimmer-duration / --shimmer-spread set inline per instance. */
-@keyframes hylla-shimmer {
-  from {
-    background-position: 100% center;
-  }
-  to {
-    background-position: 0% center;
-  }
-}
-.hylla-shimmer {
-  background-repeat: no-repeat, padding-box;
-  background-size:
-    250% 100%,
-    auto;
-  background-image:
-    linear-gradient(
-      90deg,
-      transparent calc(50% - var(--shimmer-spread)),
-      var(--color-background),
-      transparent calc(50% + var(--shimmer-spread))
-    ),
-    linear-gradient(
-      var(--color-muted-foreground),
-      var(--color-muted-foreground)
-    );
-  animation: hylla-shimmer var(--shimmer-duration, 2s) linear infinite;
-}
-
 @media (prefers-reduced-motion: reduce) {
   :root {
     --dur-fast: 0.01ms;
@@ -701,10 +640,6 @@ html *::-webkit-scrollbar {
   }
   .hylla-reveal {
     transition: none;
-  }
-  .hylla-shimmer {
-    animation: none;
-    background-position: 0% center;
   }
 }
 

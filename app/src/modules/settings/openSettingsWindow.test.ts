@@ -80,7 +80,7 @@ describe("openSettingsWindow", () => {
       open: true,
       tab: "general",
     });
-    for (const hidden of ["pairing", "models", "agents"] as const) {
+    for (const hidden of ["pairing", "models"] as const) {
       expect(sheet.visibleSettingsTabs()).not.toContain(hidden);
     }
     expect(sheet.visibleSettingsTabs()).toContain("general");

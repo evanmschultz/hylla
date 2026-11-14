@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
-// These five files are regenerable: `pnpm dlx shadcn add` and the ai-elements generator
-// overwrite them, and a regeneration would silently restore the semantics each
+// These four files are regenerable: `pnpm dlx shadcn add` overwrites them, and
+// a regeneration would silently restore the semantics each
 // test below pins. Without a lock the loss is invisible — tsc and biome both
 // pass either way. A red test here means the hand-edit was discarded; re-apply
 // it, do not relax the assertion.
@@ -13,7 +13,6 @@ import { afterEach, describe, expect, it } from "vitest";
 // registers and one test's DOM is visible to the next.
 afterEach(cleanup);
 
-import { Tool } from "@/components/ai-elements/tool";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -95,15 +94,5 @@ describe("item.tsx — an item group is not a list", () => {
     );
     expect(screen.queryByRole("list")).toBeNull();
     expect(screen.queryAllByRole("listitem")).toHaveLength(0);
-  });
-});
-
-describe("ai-elements/tool.tsx — the status dot is announced", () => {
-  it("gives the labelled status dot a role that carries its label", () => {
-    // aria-label on a plain span is dropped: the element has no role, so
-    // nothing owns the name. role="img" makes the dot a named object.
-    render(<Tool toolName="read_file" state="output-error" />);
-    const dot = screen.getByRole("img", { name: "error" });
-    expect(dot.getAttribute("aria-label")).toBe("error");
   });
 });

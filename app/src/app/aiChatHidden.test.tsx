@@ -8,9 +8,6 @@ import {
 } from "@/modules/terminal/terminalBoundary.test-support";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-// Every render here uses the REAL availability module: these tests are the
-// shipped build's answer, not a mocked one.
-import { AI_CHAT_ON_THIS_BUILD } from "./lib/availability";
 
 vi.mock(
   "@xterm/addon-webgl",
@@ -32,23 +29,11 @@ const { BlockWatermark } = await import(
 const { ShortcutsSection } = await import(
   "@/settings/sections/ShortcutsSection"
 );
-const { AiOpenButton, AiStatusBarControls } = await import(
-  "./components/AiStatusBarControls"
-);
-const { AiInputBarConnect, AiMiniWindow, SelectionAskAi } = await import(
-  "./components/lazy"
-);
 
 afterEach(() => {
   cleanup();
   vi.unstubAllEnvs();
 });
-
-async function freshAvailability(mode: string): Promise<boolean> {
-  vi.stubEnv("MODE", mode);
-  vi.resetModules();
-  return (await import("./lib/availability")).AI_CHAT_ON_THIS_BUILD;
-}
 
 async function freshSettingsTabs(mode: string): Promise<string[]> {
   vi.stubEnv("MODE", mode);
@@ -58,38 +43,12 @@ async function freshSettingsTabs(mode: string): Promise<string[]> {
   ).visibleSettingsTabs();
 }
 
-describe("the in-app AI chat is off on every build", () => {
-  it("is off on desktop and on the phone", async () => {
-    expect(AI_CHAT_ON_THIS_BUILD).toBe(false);
-    expect(await freshAvailability("development")).toBe(false);
-    expect(await freshAvailability("production")).toBe(false);
-    expect(await freshAvailability("mobile")).toBe(false);
-  });
-
+describe("no build offers an in-app AI chat", () => {
   it("settings has no Agents tab; the desktop keeps Models for Hylla's own", async () => {
     const desktop = await freshSettingsTabs("production");
     expect(desktop).not.toContain("agents");
     expect(desktop).toContain("models");
     expect(await freshSettingsTabs("mobile")).not.toContain("agents");
-  });
-
-  it("the chat's own mounts render nothing", () => {
-    const { container } = render(
-      <>
-        <AiOpenButton onOpen={() => {}} />
-        <AiStatusBarControls />
-        <AiInputBarConnect onAdd={() => {}} />
-        <AiMiniWindow state="open" />
-        <SelectionAskAi
-          state="open"
-          x={0}
-          y={0}
-          onAsk={() => {}}
-          onDismiss={() => {}}
-        />
-      </>,
-    );
-    expect(container.innerHTML).toBe("");
   });
 
   it("the block terminal's first-run hints never mention AI", async () => {
@@ -108,8 +67,8 @@ describe("the in-app AI chat is off on every build", () => {
     }
   });
 
-  // Pinned here, not read from AI_CHAT_SHORTCUTS: shrinking that set must turn
-  // this red, not shrink what it checks.
+  // Pinned here, not read from any list of chat keys: a key brought back must
+  // turn this red.
   it("the shortcut list offers no key that only reaches the chat", () => {
     const view = render(<ShortcutsSection />);
     for (const label of [
