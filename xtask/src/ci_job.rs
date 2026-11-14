@@ -15,8 +15,8 @@ use anyhow::{Context, Result, bail};
 
 use crate::{
     COVERAGE_FLOOR, advisory_ignores, case_guard, dep_hygiene, env_guard, exact_pins, fmt_gate,
-    foundation, gate_checkout, gate_map, incremental_cap, licences, prepush, test_doubles_guard,
-    tree_leaks,
+    foundation, gate_checkout, gate_map, incremental_cap, job_times, licences, prepush,
+    test_doubles_guard, tree_leaks,
 };
 
 /// Every lockfile we ship, scanned by `deps-security`. A lockfile missing here is never scanned,
@@ -1928,7 +1928,9 @@ fn run_jobs_reusing_with(
         bail!("{} ci-job prerequisite(s) missing", missing.len());
     }
 
-    let mut results = job_verdicts_recording(plan, keep_going, ledger, |j| {
+    let started = std::time::Instant::now();
+    let (mut job_took, mut step_took) = (Vec::new(), Vec::new());
+    let mut run_one = |j: &'static Job| {
         println!("\n\x1b[1m■ ci-job {}\x1b[0m", j.name);
         let kept: Vec<Step> = match mapped {
             Some(m) => steps_with_packages(j, root, Some(m)),
@@ -1970,12 +1972,30 @@ fn run_jobs_reusing_with(
         } else {
             None
         };
-        run_job_steps(root, j.name, target.as_deref(), &uncovered, &mut *runner)
+        run_job_steps(
+            root,
+            j.name,
+            target.as_deref(),
+            &uncovered,
+            &mut *runner,
+            &mut step_took,
+        )
+    };
+    let mut results = job_verdicts_recording(plan, keep_going, ledger, |j| {
+        let start = std::time::Instant::now();
+        let verdict = run_one(j);
+        job_took.push((j.name, start.elapsed()));
+        verdict
     });
     for (j, why) in not_selected {
         results.push((j.name, Verdict::NotSelected(why.clone())));
     }
-    report(&results)?;
+    let times = job_times::Times {
+        jobs: job_took,
+        steps: step_took,
+        total: started.elapsed(),
+    };
+    report(&results, &times)?;
     Ok(results
         .into_iter()
         .map(|(name, verdict)| (name.to_owned(), verdict))
@@ -1984,20 +2004,22 @@ fn run_jobs_reusing_with(
 
 /// Runs the steps of job `name` that this run executes. The e2e job holds the gate's e2e mark
 /// ([`gate_checkout::e2e_running`], beside build folder `target_dir`) for exactly that span, on
-/// pass and on failure alike, so other sessions start no heavy run while it runs.
+/// pass and on failure alike, so other sessions start no heavy run while it runs. Each step's
+/// time goes into `took`.
 fn run_job_steps(
     root: &Path,
     name: &str,
     target_dir: Option<&Path>,
     steps: &[Step],
     runner: &mut CommandRunner<'_>,
+    took: &mut Vec<job_times::StepTime>,
 ) -> Verdict {
     let _e2e_running = if name == E2E {
         gate_checkout::e2e_running(root, target_dir)
     } else {
         None
     };
-    match run_steps_with(root, steps, runner) {
+    match run_steps_with(root, name, steps, runner, took) {
         Ok(()) => Verdict::Pass,
         Err(e) => Verdict::Fail(format!("{e:#}")),
     }
@@ -2067,31 +2089,18 @@ fn job_verdicts_recording(
     })
 }
 
-/// Prints the summary and its `CI_JOB_RESULT` token; any failed job is an error.
-fn report(results: &[(&str, Verdict)]) -> Result<()> {
+/// Prints the summary, its wall times and its `CI_JOB_RESULT` token; any failed job is an error.
+fn report(results: &[(&str, Verdict)], times: &job_times::Times) -> Result<()> {
     println!("\nci-job summary:");
-    let (mut failed, mut skipped, mut not_run) = (0, 0, 0);
+    let count = |f: fn(&Verdict) -> bool| results.iter().filter(|(_, v)| f(v)).count();
+    let failed = count(|v| matches!(v, Verdict::Fail(_)));
+    let skipped = count(|v| matches!(v, Verdict::Skip(_)));
+    let not_run = count(|v| matches!(v, Verdict::NotRun(_)));
     for (name, v) in results {
-        match v {
-            Verdict::Pass => println!("  PASS          {name}"),
-            Verdict::Reused(from) => println!("  REUSED        {name} — {from}"),
-            Verdict::Fail(e) => {
-                failed += 1;
-                println!(
-                    "  FAIL          {name} — {}",
-                    e.lines().next().unwrap_or("")
-                );
-            }
-            Verdict::Skip(why) => {
-                skipped += 1;
-                println!("  SKIP          {name} — {why}");
-            }
-            Verdict::NotSelected(why) => println!("  NOT SELECTED  {name} — {why}"),
-            Verdict::NotRun(why) => {
-                not_run += 1;
-                println!("  NOT RUN       {name} — {why}");
-            }
-        }
+        println!("{}", summary_line(name, v, times));
+    }
+    for line in times.tail() {
+        println!("{line}");
     }
     if failed > 0 {
         if not_run > 0 {
@@ -2114,23 +2123,46 @@ fn report(results: &[(&str, Verdict)]) -> Result<()> {
     Ok(())
 }
 
+/// A job's summary line: a job that ran shows its time, a reused one `reused`, the rest none.
+fn summary_line(name: &str, v: &Verdict, times: &job_times::Times) -> String {
+    let took = || times.job(name).map(job_times::duration).unwrap_or_default();
+    let (word, time, why) = match v {
+        Verdict::Pass => ("PASS", took(), None),
+        Verdict::Reused(from) => ("REUSED", "reused".to_owned(), Some(from.as_str())),
+        Verdict::Fail(e) => ("FAIL", took(), Some(e.lines().next().unwrap_or(""))),
+        Verdict::Skip(why) => ("SKIP", String::new(), Some(why.as_str())),
+        Verdict::NotSelected(why) => ("NOT SELECTED", String::new(), Some(why.as_str())),
+        Verdict::NotRun(why) => ("NOT RUN", String::new(), Some(why.as_str())),
+    };
+    job_times::job_line(word, &time, name, why)
+}
+
 #[cfg(test)]
 fn run_steps(root: &Path, steps: &[Step]) -> Result<()> {
     run_steps_with(
         root,
+        "test",
         steps,
         &mut CommandRunner {
             status: &mut Command::status,
             output: &mut Command::output,
         },
+        &mut Vec::new(),
     )
 }
 
-fn run_steps_with(root: &Path, steps: &[Step], runner: &mut CommandRunner<'_>) -> Result<()> {
+fn run_steps_with(
+    root: &Path,
+    job: &str,
+    steps: &[Step],
+    runner: &mut CommandRunner<'_>,
+    took: &mut Vec<job_times::StepTime>,
+) -> Result<()> {
     let mut failed: Vec<&str> = Vec::new();
     for step in steps {
         println!("\n\x1b[1m▶ {}\x1b[0m", step.label);
-        if let Err(e) = run_step(root, step, runner) {
+        let ran = job_times::timed(took, job, &step.label, || run_step(root, step, runner));
+        if let Err(e) = ran {
             eprintln!("\x1b[31m{e:#}\x1b[0m");
             failed.push(&step.label);
             if !step.independent {
@@ -2682,7 +2714,9 @@ pub(crate) mod tests {
         };
         assert_eq!(why, "deps-security failed first; --keep-going runs it");
         assert_eq!(
-            report(&stopped).unwrap_err().to_string(),
+            report(&stopped, &Default::default())
+                .unwrap_err()
+                .to_string(),
             "1 ci-job(s) failed"
         );
         let owned: Vec<(String, Verdict)> = stopped
@@ -2712,7 +2746,11 @@ pub(crate) mod tests {
                 ("tauri-suites", "SKIP"),
             ]
         );
-        assert_eq!(report(&kept).unwrap_err().to_string(), "1 ci-job(s) failed");
+        let times = Default::default();
+        assert_eq!(
+            report(&kept, &times).unwrap_err().to_string(),
+            "1 ci-job(s) failed"
+        );
 
         // A run with no failure is unchanged: every job runs and the run passes.
         let mut ran = Vec::new();
@@ -2722,7 +2760,30 @@ pub(crate) mod tests {
         });
         assert_eq!(ran, ["deps-security", "lint", TEST]);
         assert!(clean.iter().all(|(_, v)| !matches!(v, Verdict::NotRun(_))));
-        assert!(report(&clean).is_ok());
+        assert!(report(&clean, &times).is_ok());
+    }
+
+    /// Each summary line starts with its verdict word; a job that ran shows its time, a reused
+    /// job `reused`, and a job not selected keeps its reason with no time.
+    #[test]
+    fn summary_lines_show_a_ran_jobs_time_or_why_it_did_not_run() {
+        let times = job_times::Times {
+            jobs: vec![(TEST, std::time::Duration::from_secs(724))],
+            ..Default::default()
+        };
+        let line = |name, v| summary_line(name, &v, &times);
+        assert_eq!(
+            line(TEST, Verdict::Pass),
+            format!("  PASS           12m 04s  {TEST}")
+        );
+        assert_eq!(
+            line("lint", Verdict::Reused("run 3".into())),
+            "  REUSED          reused  lint — run 3"
+        );
+        assert_eq!(
+            line("e2e", Verdict::NotSelected("no app change".into())),
+            "  NOT SELECTED            e2e — no app change"
+        );
     }
 
     /// A ledger in `dir` keyed by a tree and base of one repeated hex digit each. `moved` makes
@@ -2828,7 +2889,10 @@ pub(crate) mod tests {
             panic!("lint was not reused");
         };
         assert!(from.contains(&first_run) && from.contains("UTC"), "{from}");
-        assert!(report(&got).is_ok(), "a reused job is a pass");
+        assert!(
+            report(&got, &Default::default()).is_ok(),
+            "a reused job is a pass"
+        );
         let reused: Vec<_> = second
             .credited()
             .iter()
@@ -4241,6 +4305,7 @@ pub(crate) mod tests {
                     status: &mut status,
                     output: &mut output,
                 },
+                &mut Vec::new(),
             );
             assert_eq!(seen, [name == E2E], "{name} fails {fails}");
             assert_eq!(matches!(verdict, Verdict::Fail(_)), fails, "{name}");

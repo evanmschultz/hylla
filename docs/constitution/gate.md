@@ -871,6 +871,9 @@ host is a NAMED SKIP.
 - `all`, `changed` and `release-check` stop at the first failed job. The summary names each later
   job NOT RUN, never PASS or SKIP, and the run fails with no receipt. `--keep-going` runs every job
   and reports every red.
+- Each summary line starts with its verdict word, then the job's wall time (`reused` for a reused
+  job), then the job. The run's total and its 8 slowest steps follow; `step done:` lines mark each
+  step's end in the live log (`xtask/src/job_times.rs`).
 - **`changed` keeps each job's PASS, so a fix run does not repeat the jobs that passed.**
   - The job loop records each job's real PASS as it happens, in
     `<git common dir>/hylla-gate-stamps/<tree>-<base>.jobs.json` (`JobLedger` in
