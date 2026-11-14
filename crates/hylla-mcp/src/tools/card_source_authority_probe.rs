@@ -1250,7 +1250,7 @@ async fn history_control_thread_reads_keep_a_comment_written_while_private() {
     let read = server
         .run_card_get(CardGetParams {
             card_id: "thread".into(),
-            include_threads: None,
+            ..Default::default()
         })
         .await
         .expect("orch reads the card");
@@ -1342,7 +1342,7 @@ async fn card_read(server: &HyllaServer, key: &str) -> CardDto {
     server
         .run_card_get(CardGetParams {
             card_id: key.into(),
-            include_threads: None,
+            ..Default::default()
         })
         .await
         .expect("an agent reads the sent card")
@@ -5164,7 +5164,7 @@ async fn write_route_prefix_resolves_only_over_what_the_reader_sees() {
     }
     let getting = |named: &str| CardGetParams {
         card_id: named.to_owned(),
-        include_threads: None,
+        ..Default::default()
     };
     let children = |named: &str| CardChildrenParams {
         card_key: named.to_owned(),
@@ -5369,7 +5369,7 @@ async fn write_route_every_listed_route_refuses_without_a_private_mark() {
         let got = orch
             .run_card_get(CardGetParams {
                 card_id: named.to_owned(),
-                include_threads: None,
+                ..Default::default()
             })
             .await;
         replies.push(("hylla_card_get", said(got)));
@@ -5396,7 +5396,7 @@ async fn write_route_every_listed_route_refuses_without_a_private_mark() {
             pinned
                 .run_card_get(CardGetParams {
                     card_id: private_key(),
-                    include_threads: None,
+                    ..Default::default()
                 })
                 .await,
         ),
@@ -6506,7 +6506,7 @@ async fn write_route_prefix_reads_a_run_card_by_the_column_its_body_holds() {
     step_card_with_a_note(&rig, "stepshown", "backlog").await;
     let getting = |named: &str| CardGetParams {
         card_id: named.to_owned(),
-        include_threads: None,
+        ..Default::default()
     };
     assert_eq!(
         said(orch.run_card_get(getting("stepcovert")).await).replace("stepcovert", "<named>"),
@@ -6534,7 +6534,7 @@ async fn write_route_prefix_leaves_out_a_card_a_recorded_decision_takes_private(
     let question = asked_on(&rig, "aheadnamed").await;
     let getting = |named: &str| CardGetParams {
         card_id: named.to_owned(),
-        include_threads: None,
+        ..Default::default()
     };
     assert_eq!(
         orch.run_card_get(getting("aheadnam"))
@@ -7237,13 +7237,13 @@ async fn board_reads_agree(server: &HyllaServer, since: &[Option<i64>]) -> i64 {
                             card_ids: None,
                             changed_since: *changed_since,
                             include_threads,
+                            include_position: Some(true),
                         };
                         let text = |read: Result<BoardOutput, CardToolError>| {
                             read.map(|out| serde_json::to_string(&out).expect("json"))
                                 .map_err(|error| error.to_string())
                         };
-                        // The scoped read is forced: this board is small, so the
-                        // served read would take the whole-graph read for most pages.
+                        // Forced: a board this small is mostly served by the whole-graph read.
                         let scoped = text(server.run_board_get_scoped(params()).await);
                         let whole = text(server.run_board_get_whole(params()).await);
                         assert_eq!(
