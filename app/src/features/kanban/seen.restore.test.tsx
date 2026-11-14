@@ -123,6 +123,24 @@ describe("a card archived and restored", () => {
   });
 });
 
+describe("the limit of what a restore keeps", () => {
+  // Stated, not wanted: a card that is gone cannot be told as archived or
+  // deleted, so its ids are kept only among the last `GONE_KEPT` to go.
+  it("shows a restored card's old entries as new once more ids than the bound left after it", () => {
+    seenThenArchived();
+    const later = Array.from(
+      { length: GONE_KEPT },
+      (_, i) => `hylla.work@main/comment/swept-${i}`,
+    );
+    markSeen(later);
+    read(boardOf([OTHER]));
+
+    const restored = boardOf([OTHER, KEPT]);
+    read(restored);
+    expect(marked(restored)).toBe(1);
+  });
+});
+
 describe("a card deleted", () => {
   it("does not keep its seen ids once more ids than the bound are gone", () => {
     read(boardOf([OTHER, card("kept")]));
