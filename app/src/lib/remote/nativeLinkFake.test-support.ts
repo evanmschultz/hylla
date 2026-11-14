@@ -251,6 +251,8 @@ export class FakeNativeLink {
         this.sendLinkIds.push(named);
         this.sendPaces.push(pace);
         if (this.lock.locked) throw LOCKED;
+        // Ahead of the link id, as the phone shell's `link_send` reads it.
+        if (pace !== null && pace !== QUIET_PACE) throw BAD_PACE;
         // Ahead of the live-link check: with nothing open, a bug must still read as
         // a bug. An id once minted stays an id, so a replaced or abandoned link
         // answers `not-open`, as `link_commands.rs` pins after an abandon.
@@ -261,7 +263,6 @@ export class FakeNativeLink {
         ) {
           throw NOT_OPEN;
         }
-        if (pace !== null && pace !== QUIET_PACE) throw BAD_PACE;
         const frame = Uint8Array.from(args);
         const finish = () => {
           this.sent.push(frame);
