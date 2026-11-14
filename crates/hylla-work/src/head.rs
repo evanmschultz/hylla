@@ -21,8 +21,10 @@ use super::{
 use crate::Reader;
 
 mod cursor;
+mod saved_order;
 
 pub use cursor::{CursorAdvance, CursorWake, FullReadReason, RecipientCursor};
+pub use saved_order::SavedOrders;
 
 type QuestionWordResult = Result<(Option<String>, String), Arc<WorkError>>;
 
@@ -963,12 +965,7 @@ impl WorkHead {
         &self,
         entries: impl IntoIterator<Item = OrderEntry<'a>>,
     ) -> Result<BoardOrder, WorkError> {
-        let mut lists: HashMap<String, (Vec<NodeId>, Snapshot)> = HashMap::new();
-        for id in self.ids_of(WorkNodeKind::Order) {
-            let read = self.version(&id)?;
-            let order = read.node.order.unwrap_or_default();
-            lists.insert(read.node.body, (order, read.window.version_start));
-        }
+        let saved = self.saved_orders(None)?;
         let mut members: BTreeMap<String, Vec<(NodeId, bool, Snapshot)>> = BTreeMap::new();
         let mut archived: Vec<(Snapshot, NodeId)> = Vec::new();
         for entry in entries {
@@ -990,30 +987,27 @@ impl WorkHead {
         };
         let mut columns = BTreeMap::new();
         for (column, cards) in members {
-            let (list, placed_at) = lists
-                .get(&column)
-                .map_or((&[][..], None), |(list, at)| (list.as_slice(), Some(*at)));
-            // A placed card keeps its place only until its next activity: the
-            // write that placed it is its latest until something else lands.
-            let listed: std::collections::HashSet<&NodeId> = list.iter().collect();
-            let kept = |id: &NodeId, active: Snapshot| {
-                listed.contains(id) && placed_at.is_some_and(|at| active <= at)
+            // The one rule a board read's `saved_order_index` also follows.
+            let saved = saved.column(&column);
+            let kept = |id: &NodeId, pin: bool, active: Snapshot| {
+                saved.is_some_and(|saved| saved.kept(id, pin, active).is_some())
             };
             let mut pinned: Vec<&(NodeId, bool, Snapshot)> =
                 cards.iter().filter(|(_, pin, _)| *pin).collect();
             pinned.sort_by(latest_first);
             let mut arrived: Vec<&(NodeId, bool, Snapshot)> = cards
                 .iter()
-                .filter(|(id, pin, active)| !*pin && !kept(id, *active))
+                .filter(|(id, pin, active)| !*pin && !kept(id, *pin, *active))
                 .collect();
             arrived.sort_by(latest_first);
             let by_id: HashMap<&NodeId, &(NodeId, bool, Snapshot)> =
                 cards.iter().map(|card| (&card.0, card)).collect();
+            let list = saved.map_or(&[][..], |saved| saved.list.as_slice());
             let placed = list.iter().filter_map(|id| {
                 by_id
                     .get(id)
                     .copied()
-                    .filter(|(card, pin, active)| !*pin && kept(card, *active))
+                    .filter(|(card, pin, active)| kept(card, *pin, *active))
             });
             let order = pinned
                 .into_iter()
@@ -1604,18 +1598,18 @@ impl WorkGraph {
 
     /// "Your order" as far as `cards` need it, with `ahead` laid over it: the columns
     /// they sit in, the column a decision ahead sends a card to, and the cards it
-    /// sends. No other column is read, so the answer names only these columns and
-    /// says nothing of the rest.
+    /// sends; and the saved orders of those columns. No other column is read, so the
+    /// answer names only these columns and says nothing of the rest.
     ///
     /// # Errors
     /// Invalid stored facts of a card read, a malformed order row, a card a decision
     /// names with no row at the pin, or storage failure.
-    pub async fn board_order_around_at(
+    pub async fn board_places_around_at(
         &self,
         cards: &[hylla_storage::WorkCardFacts],
         ahead: &crate::settings_request::DecisionsAhead,
         at: Snapshot,
-    ) -> Result<BoardOrder, WorkError> {
+    ) -> Result<(BoardOrder, SavedOrders), WorkError> {
         let mut columns: BTreeSet<String> = cards
             .iter()
             .filter(|fact| !fact.archived)
@@ -1640,12 +1634,10 @@ impl WorkGraph {
                 .entry(&fact.id)
                 .or_insert_with(|| OrderEntry::from(fact));
         }
-        let mut order = self
-            .column_orders_head_at(&columns, at)
-            .await?
-            .order_of(entries.values().copied())?;
+        let rows = self.column_orders_head_at(&columns, at).await?;
+        let mut order = rows.order_of(entries.values().copied())?;
         ahead.reorder_from_entries(&entries, &mut order)?;
-        Ok(order)
+        Ok((order, rows.saved_orders(None)?))
     }
 
     fn orders_head(&self, nodes: Vec<Node>, at: Snapshot) -> WorkHead {

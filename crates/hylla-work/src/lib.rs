@@ -57,7 +57,7 @@ pub use draft::{
 pub use embed::{BoardEmbedder, BoardVectors};
 pub use head::{
     BoardHead, BoardOrder, CardAt, CursorAdvance, CursorWake, FullReadReason, RecipientCursor,
-    WorkHead, added_order,
+    SavedOrders, WorkHead, added_order,
 };
 pub use link::{
     Changed, FilePlace, ItemLinks, LINK_KEY_MAX_CHARS, LineRange, Link, LinkError, LinkPin,

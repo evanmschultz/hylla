@@ -73,6 +73,12 @@ test("browser preview retains the illustrative inspector pair across the whole m
   page,
   request,
 }, testInfo) => {
+  // The preview page is built only with this switch on; without it the graph
+  // itself shows. Card tests-full-matrix-reds-that-are-test-faults-2026-11-14.
+  test.skip(
+    process.env.VITE_GRAPH_INSPECTION_COMPARISON !== "true",
+    "the comparison preview is built only with VITE_GRAPH_INSPECTION_COMPARISON=true",
+  );
   const backend = await request.get(`http://${BACKEND}/graph_stats`);
   expect(backend.ok()).toBe(true);
   await page.goto("/graph.html?inspection=compare");

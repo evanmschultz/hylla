@@ -367,7 +367,9 @@ export async function installTauriShellBridge(
 
       const callbacks = new Map<number, (data: unknown) => unknown>();
       const bellKept = new Map<string, Record<string, unknown>>();
-      let readSync: Record<string, unknown> | null = null;
+      // What the Mac ships (crates/hylla-settings/seed/notice_read_sync.json):
+      // a desktop always holds a value, so Settings never shows "not set".
+      let readSync: Record<string, unknown> | null = { sync: true };
       w.__TAURI_INTERNALS__.invoke = async (
         cmd: string,
         payload:
@@ -488,8 +490,8 @@ export async function installTauriShellBridge(
           // No Notices row for this context (see noticesUndeclared).
           case "hylla_notices_get":
             return notices;
-          // `NoticeReadSyncView` in src-tauri/src/notices/mod.rs: no row until
-          // this context saves one, then the row it saved.
+          // `NoticeReadSyncView` in src-tauri/src/notices/mod.rs: the shipped
+          // value until this context saves one, then the row it saved.
           case "hylla_notice_read_sync_get":
             return { preference: readSync };
           case "hylla_notice_read_sync_set":
