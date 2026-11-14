@@ -60,14 +60,12 @@ import {
 import { Fold, FoldBar } from "@/components/ui/fold-bar";
 import { More } from "@/components/ui/fold-more";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import { useAttachmentPlace } from "@/features/attachments/AddFiles";
 import { useBack } from "@/lib/back";
 import {
   clearFieldDraft,
   fieldDraftKey,
   readFieldDraft,
-  readFieldDraftsUnder,
   useFieldDraft,
 } from "@/lib/fieldDraft";
 import {
@@ -152,13 +150,13 @@ import {
   linkTargetWhat,
   questionText,
 } from "./board";
+import { useBoardDraft } from "./boardDraft";
 import {
   DraftClashNotice,
   DraftNotKeptNotice,
   DraftUnreachedNotice,
   notKept,
-  useBoardDraft,
-} from "./boardDraft";
+} from "./boardDraftNotices";
 import { BoardNamesContext } from "./boardNames";
 import { CardBreadcrumb } from "./CardBreadcrumb";
 import { CardEditText } from "./CardEditText";
@@ -195,6 +193,15 @@ import {
   keepRecipients,
   readKept,
 } from "./keptRecipients";
+import {
+  answerDraftKey,
+  asideUnlike,
+  KeptList,
+  keptOn,
+  keptOutsideTheBox,
+  strandedOn,
+  useAsidesOf,
+} from "./keptText";
 import {
   type LinkedFileOpening,
   type LinkedLines,
@@ -245,6 +252,7 @@ import {
 import { SubCardRow } from "./SubCardRow";
 import { othersCommentsOn } from "./seen";
 import { type SendContent, sameSendContent, useSendKeys } from "./sendKeys";
+import { UnsentComment } from "./UnsentComment";
 import { leavesTooLittleRoom, useCardHeader } from "./useCardHeader";
 import { WritesOffNote } from "./WritesOff";
 import { WrittenTime } from "./WrittenTime";
@@ -428,14 +436,6 @@ function BackToBoard({
 export function markTightPanel(panel: HTMLElement): void {
   delete panel.dataset.cardTight;
   if (leavesTooLittleRoom(panel)) panel.dataset.cardTight = "";
-}
-
-/** The surface every kept answer is named under, then its card and question. */
-const ANSWER_SURFACE = "board-answer";
-
-/** One open question's answer, kept until it is sent (`fieldDraft.ts`). */
-export function answerDraftKey(cardId: string, questionId: string): string {
-  return fieldDraftKey(ANSWER_SURFACE, cardId, questionId);
 }
 
 /**
@@ -889,19 +889,6 @@ function linkAway(err: unknown): boolean {
   return err instanceof HyllaClientError && neverSent(err.cause);
 }
 
-/**
- * Whether `text`, kept for `question`, is stranded on it: the question has
- * answers and none of them is this text. An answer of the same words is the
- * text having landed, as a slow send can.
- */
-export function strandedOn(question: KanbanQuestion, text: string): boolean {
-  if (question.answers.length === 0 || text.trim() === "") return false;
-  // A decision's words are the person's comment, under the board's own line.
-  return !question.answers.some(
-    (a) => (a.settings_decision?.comment ?? a.body).trim() === text.trim(),
-  );
-}
-
 /** How the pinned box is shown: its fold, and its way back to a comment. */
 interface DockShape {
   fold: { folded: boolean; onToggle: () => void; what: string };
@@ -987,6 +974,9 @@ function AnswerForm({
   const [text, setText, draftSent] = useFieldDraft(
     answerDraftKey(cardId, question.id),
   );
+  // The box's words now, for a send that settles after the person typed on.
+  const textNow = useRef(text);
+  textNow.current = text;
   const closed = threadHeld && question.answers.length > 0;
   const [state, setState] = useState<AnswerState>({ kind: "idle" });
   // Files saved on the desktop for this reply, sent with it.
@@ -1127,6 +1117,19 @@ function AnswerForm({
           ? await decisionOn(client, cardId, question.id)
           : null;
       if (decision !== undefined && decided !== null) {
+        // Decided with other words, as on another device: the box's are set
+        // aside first, and stay in the box when they cannot be. Words that
+        // reached the box while the aside was written are not the ones set
+        // aside, so they stay in the box too.
+        const boxText = textNow.current;
+        if (
+          !(await asideUnlike(cardId, question, decided.answer, boxText)) ||
+          textNow.current !== boxText
+        ) {
+          setState({ kind: "idle" });
+          onStale?.();
+          return;
+        }
         draftSent();
         void board.sent();
         keepRecipients(toKey, null);
@@ -1247,6 +1250,15 @@ function AnswerForm({
       // (`namedBy`).
       // Short, so a narrow box shows it whole.
       label={asks ? "Reason (optional)" : "Your reply"}
+      // The card's comment, out of sight while the box is on a question.
+      fields={
+        dock.commentInstead !== undefined && (
+          <UnsentComment
+            draftKey={commentDraftKey(cardId)}
+            onShow={dock.commentInstead}
+          />
+        )
+      }
       labelExtra={
         // The reply's own ×, as a chat app's reply line has: it leaves the
         // label the line's width on a narrow phone.
@@ -3471,139 +3483,6 @@ function CardActions({
 }
 
 /**
- * Text typed for a question and still kept. `headline` is the question's, or
- * `null` when the card no longer holds the question the text was typed for.
- * Whether it reached the desktop is not held: a send that got no reply may
- * have landed, and a question that is gone may have taken an answer first, so
- * nothing shown from this may say the text was not sent.
- */
-interface KeptText {
-  questionId: string;
-  headline: string | null;
-  text: string;
-}
-
-/**
- * Every text kept for a card that its questions do not show as answered:
- * what was typed for an open question, what was left stranded on one that
- * closed with other words, and what was typed for a question the card no
- * longer holds.
- * Read from the device's store, not from the card's questions: a card read
- * while it was being deleted holds no questions, and the text typed for them
- * is kept all the same.
- *
- * @returns `null` when the store could not be read, which is not "nothing
- *   kept"
- */
-export function keptOn(card: DetailCard): KeptText[] | null {
-  const drafts = readFieldDraftsUnder(fieldDraftKey(ANSWER_SURFACE, card.id));
-  if (drafts === null) return null;
-  const stored = new Map(
-    drafts
-      .filter((d) => d.ids.length === 1 && d.text.trim() !== "")
-      .map((d) => [d.ids[0], d.text]),
-  );
-  const asked: KeptText[] = [];
-  for (const question of card.questions) {
-    const text = stored.get(question.id);
-    stored.delete(question.id);
-    if (
-      text !== undefined &&
-      (question.answers.length === 0 || strandedOn(question, text))
-    )
-      asked.push({
-        questionId: question.id,
-        // Shown as plain words, never rendered, so a link is its label.
-        headline: plainWords(questionText(question).headline),
-        text,
-      });
-  }
-  return [
-    ...asked,
-    ...[...stored].map(([questionId, text]) => ({
-      questionId,
-      headline: null,
-      text,
-    })),
-  ];
-}
-
-/**
- * Kept text no box shows: text whose question the card no longer holds, and
- * text left on a question that closed with other words, unless the pinned
- * box is replying to that question. Text typed for an open question waits in
- * its own draft until that question's Reply brings it back. Empty when the
- * store could not be read: there is then no text to show.
- */
-export function keptOutsideTheBox(
-  card: DetailCard,
-  replyingTo: string | null,
-): KeptText[] {
-  const closed = new Set(
-    card.questions.filter((q) => q.answers.length > 0).map((q) => q.id),
-  );
-  return (
-    keptOn(card)?.filter(
-      (k) =>
-        k.questionId !== replyingTo &&
-        (k.headline === null || closed.has(k.questionId)),
-    ) ?? []
-  );
-}
-
-/**
- * Kept text, each in a box that is read-only and never disabled, so it can
- * be selected and copied by hand where the clipboard refuses.
- *
- * @param onDiscard throws text away; without it the list only shows and
- *   copies
- */
-function KeptList({
-  kept,
-  onDiscard,
-}: {
-  kept: KeptText[];
-  onDiscard?: (questionId: string) => void;
-}): ReactElement {
-  const orphans = kept.filter((k) => k.headline === null);
-  return (
-    <ul className="flex flex-col gap-3">
-      {kept.map((k) => (
-        <li key={k.questionId} className="flex flex-col gap-1.5">
-          <p className="text-body break-words">
-            {k.headline ?? "Its question is no longer shown."}
-          </p>
-          <Textarea
-            readOnly
-            value={k.text}
-            aria-label={
-              k.headline !== null
-                ? `Your text for: ${k.headline}`
-                : orphans.length === 1
-                  ? "Your kept text"
-                  : `Your kept text, ${orphans.indexOf(k) + 1} of ${orphans.length}`
-            }
-          />
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <CopyText text={k.text} />
-            {onDiscard !== undefined && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="touch"
-                onClick={() => onDiscard(k.questionId)}
-              >
-                Discard my text
-              </Button>
-            )}
-          </div>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-/**
  * Said over a card that someone else archived or deleted while it was open.
  * The card is not closed for the reader: they are told, shown what they typed
  * so it can be copied, and choose. Keeping it open holds focus, so Enter on a
@@ -3620,7 +3499,10 @@ function CardGone({
   onKeep: () => void;
   onClose: () => void;
 }): ReactElement {
-  const kept = open ? keptOn(card) : [];
+  const typed = open ? keptOn(card) : [];
+  // Words set aside from the card's boxes are its text too.
+  const asides = useAsidesOf(open ? card.id : null);
+  const kept = typed === null ? null : [...typed, ...asides];
   // A comment typed stays in its own box, which stays open under this.
   const commented =
     open && readFieldDraft(commentDraftKey(card.id)).trim() !== "";
@@ -3847,27 +3729,6 @@ export function KanbanCardDetail({
   // The pinned box's text box, whichever question or comment it is on.
   const dockBox = useRef<HTMLTextAreaElement | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
-  const recipientsTrigger = useRef<HTMLButtonElement>(null);
-  const recipientsFocus = useRef<{ cardId: string; version: string } | null>(
-    null,
-  );
-  const recipientsVersion =
-    card !== null && isBoardCard(card) ? card.version : null;
-  useLayoutEffect(() => {
-    const pending = recipientsFocus.current;
-    if (pending === null) return;
-    if (pending.cardId !== card?.id) {
-      recipientsFocus.current = null;
-      return;
-    }
-    if (pending.version !== recipientsVersion) return;
-    recipientsFocus.current = null;
-    // The saved version replaces the dialog's old return target. A poll
-    // must not take focus from another control the reader has since chosen.
-    if (document.activeElement === document.body) {
-      recipientsTrigger.current?.focus({ preventScroll: true });
-    }
-  }, [card?.id, recipientsVersion]);
   const titleId = useId();
   const titleTypingField = useRef<HTMLElement | null>(null);
   const titlePressHidden = useRef<boolean | null>(null);
@@ -4158,12 +4019,17 @@ export function KanbanCardDetail({
   // A discard changes only the device's store, which no render watches: the
   // questions whose text this reader threw away are held here to leave it out.
   const [discarded, setDiscarded] = useState<string[]>([]);
+  // Words set aside from this card's boxes, listed with the rest.
+  const asides = useAsidesOf(card?.id ?? null);
   const orphaned =
     card === null
       ? []
-      : keptOutsideTheBox(card, replyTo?.id ?? null).filter(
-          (k) => !discarded.includes(k.questionId),
-        );
+      : [
+          ...keptOutsideTheBox(card, replyTo?.id ?? null).filter(
+            (k) => !discarded.includes(k.questionId),
+          ),
+          ...asides,
+        ];
 
   // This reader's own archive or delete takes the card off the board too, a
   // moment before the panel closes on it; that is not someone else's doing.
@@ -4196,6 +4062,7 @@ export function KanbanCardDetail({
     /** The card it went under, `null` for none; absent when unchanged. */
     parent?: string | null;
     pinned?: boolean;
+    edit?: Partial<Pick<KanbanFreeCard, "title" | "body" | "to">>;
   } | null>(null);
   const keeps =
     card !== null &&
@@ -4210,6 +4077,7 @@ export function KanbanCardDetail({
     keeps && card !== null && isBoardCard(card) && moved !== null
       ? {
           ...card,
+          ...moved.edit,
           version: moved.outcome.version,
           column: moved.outcome.column,
           pinned: moved.pinned ?? card.pinned,
@@ -4223,6 +4091,7 @@ export function KanbanCardDetail({
     outcome: CardChangeOutcome,
     words?: string,
     parent?: string | null,
+    edit?: Partial<Pick<KanbanFreeCard, "title" | "body" | "to">>,
   ): void => {
     if (card === null || !isBoardCard(card)) return;
     setActionFailure(null);
@@ -4237,6 +4106,12 @@ export function KanbanCardDetail({
       outcome,
       parent: parent !== undefined ? parent : before?.parent,
       pinned: outcome.pinned ?? before?.pinned,
+      // The desktop's title when it says one; the rest as the person sent it.
+      edit: {
+        ...before?.edit,
+        ...edit,
+        ...(outcome.title != null && { title: outcome.title }),
+      },
     });
     setSaved({
       cardId: card.id,
@@ -4517,8 +4392,8 @@ export function KanbanCardDetail({
     panel.focus({ preventScroll: true });
   }, [panel, cardId, threadHeld, threadLoaded]);
 
-  if (card === null) return null;
-  const title = isBoardCard(card) ? card.title : card.step_key;
+  if (card === null || shownCard === null) return null;
+  const title = isBoardCard(shownCard) ? shownCard.title : shownCard.step_key;
   // Folded, the bar is ONE line (DL-607 item 1: it never wraps before it is
   // pressed). On a narrow bar the title takes whatever the controls leave,
   // cut short, and a press shows it whole; on a wide one it keeps at least
@@ -4609,7 +4484,10 @@ export function KanbanCardDetail({
       </span>
     </h2>
   );
-  const cardWords = { title, body: isBoardCard(card) ? card.body : null };
+  const cardWords = {
+    title,
+    body: isBoardCard(shownCard) ? shownCard.body : null,
+  };
   const replyName =
     replyTo === null
       ? null
@@ -4949,36 +4827,35 @@ export function KanbanCardDetail({
               className="flex flex-wrap gap-2 pb-2"
             >
               {/* Only who made a card changes its words (the desktop checks
-                  it too); a reader no board names cannot be told apart. */}
-              {isBoardCard(card) &&
+                  it too); a reader no board names cannot be told apart. Both
+                  editors get the card as the last save left it, so the next
+                  save goes on that version and over those words. */}
+              {isBoardCard(shownCard) &&
                 !removed &&
                 person !== null &&
-                currentName(card.author, { aliases }) ===
+                currentName(shownCard.author, { aliases }) ===
                   currentName(person, { aliases }) && (
                   <CardEditText
-                    key={card.id}
-                    card={card}
+                    key={`${shownCard.id}\ntext`}
+                    card={shownCard}
                     client={client}
                     phone={isPhoneBuild()}
-                    onChanged={afterMove}
+                    onChanged={(o, words, edit) =>
+                      afterMove(o, words, undefined, edit)
+                    }
                   />
                 )}
-              {isBoardCard(card) && !removed && (
+              {isBoardCard(shownCard) && !removed && (
                 <CardRecipients
-                  key={`${card.id}\n${card.version}`}
-                  card={card}
+                  key={`${shownCard.id}\nrecipients`}
+                  card={shownCard}
                   choices={choices}
                   aliases={aliases}
                   client={client}
                   phone={isPhoneBuild()}
-                  triggerRef={recipientsTrigger}
-                  onChanged={(outcome, words) => {
-                    recipientsFocus.current = {
-                      cardId: card.id,
-                      version: outcome.version,
-                    };
-                    afterMove(outcome, words);
-                  }}
+                  onChanged={(o, words, edit) =>
+                    afterMove(o, words, undefined, edit)
+                  }
                 />
               )}
             </div>
@@ -5038,12 +4915,12 @@ export function KanbanCardDetail({
             // and Send then all need the room.
             className="relative flex min-h-[min(6rem,25%)] flex-[1_1_6rem] flex-col gap-4 overflow-y-auto px-4 [&>:first-child:not([data-testid=kanban-card-details])]:mt-3 [[data-card-panel]:has([data-composer-squeezed])_&]:min-h-0 [[data-card-panel]:has([data-composer-squeezed])_&]:basis-0 [[data-card-panel]:has([data-composer-line][data-composer-writing])_&]:min-h-0 [[data-card-panel]:has([data-composer-line][data-composer-writing])_&]:basis-0 [[data-card-panel]:has([data-composer-line]_[aria-haspopup=menu][aria-expanded=true])_&]:min-h-0 [[data-card-panel]:has([data-composer-line]_[aria-haspopup=menu][aria-expanded=true])_&]:basis-0"
           >
-            {isBoardCard(card) && card.body.trim() !== "" && (
+            {isBoardCard(shownCard) && shownCard.body.trim() !== "" && (
               <CardDetails
-                key={`${card.id}\ndetails`}
+                key={`${shownCard.id}\ndetails`}
                 startsFolded={startsFolded(openOn, "details")}
-                text={card.body}
-                links={card.links}
+                text={shownCard.body}
+                links={shownCard.links}
               />
             )}
             {shownCard !== null && isBoardCard(shownCard) && (
@@ -5224,7 +5101,8 @@ export function KanbanCardDetail({
                   </Section>
                 )}
                 {/* No box shows this text: its question is gone, or closed with
-              other words while the box is on another. */}
+              other words while the box is on another, or a choice set it
+              aside. */}
                 {orphaned.length > 0 && (
                   <Section
                     key={`${card.id}\nkept`}

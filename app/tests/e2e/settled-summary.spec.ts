@@ -184,12 +184,14 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   // Its `ready` is the board's Ready column, never the graph renderer.
   "board-card-actions.spec.ts": "not-readiness",
   "board-card-delete.spec.ts": "not-readiness",
+  "board-card-edit-draft.spec.ts": "not-readiness",
   // Its `ready` is the board's Ready column, never the graph renderer.
   "board-card-in-place.spec.ts": "not-readiness",
   "board-card-load-error.spec.ts": "not-readiness",
   "board-card-markdown.spec.ts": "not-readiness",
   "board-columns-focus.spec.ts": "not-readiness",
   "board-control-client.spec.ts": "not-readiness",
+  "board-draft-asides.spec.ts": "not-readiness",
   "board-drafts.spec.ts": "not-readiness",
   "board-drafts.ts": "not-readiness",
   "board-edit-stale-base.spec.ts": "not-readiness",
