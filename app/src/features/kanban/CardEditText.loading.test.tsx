@@ -51,6 +51,15 @@ const BEGUN = JSON.stringify({
 const KEPT_WORDS = "Your unsaved changes from before are shown.";
 const STALE_UNKEPT_WORDS =
   "This card changed on the other device, so your words were not saved. They are not kept on this device, only on this page.";
+const STALE_KEPT_WORDS =
+  "This card changed on the other device, so your words were not saved. They are kept on this device.";
+const STALE_SAVING_WORDS =
+  "This card changed on the other device, so your words were not saved. They are being kept on this device.";
+const OLDER = {
+  title: "Older words",
+  body: "from an earlier session",
+  begun: BEGUN,
+};
 const DRIFT =
   'the card\'s text changed since it was read, so card "hylla.work@main/card/idea" was not changed; reload and try again';
 
@@ -77,9 +86,33 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/**
+ * The same, whose writes of the card's box wait while it is `shut`, and are
+ * answered once it is released: refused when `failWith` is set by then.
+ */
+class GatedStore extends CountingStore {
+  private gate: Promise<void> | null = null;
+  private openGate = (): void => {};
+  shut(): void {
+    this.gate = new Promise((r) => {
+      this.openGate = r;
+    });
+  }
+  release(fail: Error | null = null): void {
+    this.failWith = fail;
+    this.gate = null;
+    this.openGate();
+  }
+  override async recoveryWrite(record: StoreRecord) {
+    if (record.key === BOX && this.gate !== null) await this.gate;
+    return super.recoveryWrite(record);
+  }
+}
+
 /** A store still opening, until `open`. */
-function opening() {
-  const store = new CountingStore();
+function opening<S extends CountingStore = CountingStore>(
+  store: S = new CountingStore() as S,
+) {
   let answer = (): void => {};
   const answered = new Promise<void>((r) => {
     answer = r;
@@ -388,5 +421,180 @@ describe("words that cannot be kept", () => {
       `${STALE_UNKEPT_WORDS} ${DRIFT}`,
     );
     expect(toastError).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a refused save says the words are kept only once the store answered", () => {
+  /** A refused save while the card's box is still being written. */
+  async function refusedWhileWriting() {
+    const store = new GatedStore();
+    store.epoch = 1;
+    installDeviceDrafts(DeviceDrafts.loaded(store, 1));
+    store.shut();
+    const { rerender } = panel(() => {
+      throw DRIFT;
+    });
+    const dialog = openEdit();
+    type(dialog, "On its way", "not on disk yet");
+    rerender({ ...draft(), version: "v8", body: "typed on the phone" });
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    });
+    expect(installedDeviceDrafts()?.state(BOX).kind).toBe("saving");
+    return { store, dialog };
+  }
+
+  it("while the write is on its way: being kept, then kept once it is answered", async () => {
+    const { store, dialog } = await refusedWhileWriting();
+    expect(within(dialog).getByRole("alert").textContent).toBe(
+      `${STALE_SAVING_WORDS} ${DRIFT}`,
+    );
+    store.release();
+    await flushed();
+    expect(installedDeviceDrafts()?.state(BOX).kind).toBe("kept");
+    expect(within(dialog).getByRole("alert").textContent).toBe(
+      `${STALE_KEPT_WORDS} ${DRIFT}`,
+    );
+  });
+
+  it("when the write on its way is refused: not kept, and said once", async () => {
+    const { store, dialog } = await refusedWhileWriting();
+    store.release(new Error("disk full"));
+    await flushed();
+    expect(installedDeviceDrafts()?.state(BOX).kind).toBe("not-kept");
+    expect(within(dialog).getByRole("alert").textContent).toBe(
+      `${STALE_UNKEPT_WORDS} ${DRIFT}`,
+    );
+    expect(toastError).toHaveBeenCalledTimes(1);
+  });
+
+  it("once the write was answered: kept", async () => {
+    const store = new CountingStore();
+    store.epoch = 1;
+    installDeviceDrafts(DeviceDrafts.loaded(store, 1));
+    const { rerender } = panel(() => {
+      throw DRIFT;
+    });
+    const dialog = openEdit();
+    type(dialog, "On disk", "answered");
+    await flushed();
+    rerender({ ...draft(), version: "v8", body: "typed on the phone" });
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    });
+    expect(within(dialog).getByRole("alert").textContent).toBe(
+      `${STALE_KEPT_WORDS} ${DRIFT}`,
+    );
+  });
+});
+
+describe("held words whose write fails after the editor is gone", () => {
+  it("are said once, and shown again from this page's memory, never called kept", async () => {
+    const s = opening();
+    panel();
+    type(openEdit(), "Typed, then gone", "the write fails");
+    cleanup();
+    s.store.failWith = new Error("disk full");
+    await s.open();
+    expect(s.store.writes).toBe(1);
+    expect(s.store.body(BOX)).toBeUndefined();
+    expect(installedDeviceDrafts()?.state(BOX).kind).toBe("not-kept");
+    const saidFull = () =>
+      toastError.mock.calls.filter((call: unknown[]) => {
+        const [title, options] = call as [
+          unknown,
+          { description?: string } | undefined,
+        ];
+        const description = options?.description;
+        return (
+          title === "What you type here is not being kept" &&
+          description?.includes("disk full")
+        );
+      }).length;
+    expect(saidFull()).toBe(1);
+    // In the box's memory, which a refused write leaves as it was.
+    expect(installedDeviceDrafts()?.read(BOX)).toEqual({
+      title: "Typed, then gone",
+      body: "the write fails",
+      begun: BEGUN,
+    });
+    panel();
+    const dialog = openEdit();
+    expect(shown(dialog)).toEqual(["Typed, then gone", "the write fails"]);
+    expect(dialog.textContent).not.toContain("kept on this device");
+    await flushed();
+    expect(saidFull()).toBe(1);
+  });
+});
+
+describe("a throw-away while the store is still opening, over an older kept edit", () => {
+  function olderKept() {
+    const store = new CountingStore();
+    store.epoch = 1;
+    store.records.set(BOX, {
+      key: BOX,
+      generation: { epoch: 1, seq: 1 },
+      body: OLDER,
+    });
+    return opening(store);
+  }
+  const deletes = (store: CountingStore) =>
+    store.calls.filter((k) => k === BOX).length;
+
+  it("Cancel deletes the older edit once the store opens, once", async () => {
+    const s = olderKept();
+    panel();
+    let dialog = openEdit();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(readCardEdit(CARD)).toBeNull();
+    await s.open();
+    expect(s.store.body(BOX)).toBeUndefined();
+    expect(deletes(s.store)).toBe(1);
+    expect(s.store.writes).toBe(0);
+    expect(readCardEdit(CARD)).toBeNull();
+    dialog = openEdit();
+    expect(shown(dialog)).toEqual(["An idea", "first words"]);
+    expect(within(dialog).queryByText(KEPT_WORDS)).toBeNull();
+    await flushed();
+    expect(deletes(s.store)).toBe(1);
+  });
+
+  it("words typed back to the card's delete the older edit once the store opens, once", async () => {
+    const s = olderKept();
+    panel();
+    let dialog = openEdit();
+    type(dialog, "Something else", "for a moment");
+    type(dialog, "An idea", "first words");
+    await s.open();
+    expect(shown(dialog)).toEqual(["An idea", "first words"]);
+    expect(s.store.body(BOX)).toBeUndefined();
+    expect(deletes(s.store)).toBe(1);
+    expect(s.store.writes).toBe(0);
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    dialog = openEdit();
+    expect(shown(dialog)).toEqual(["An idea", "first words"]);
+    expect(within(dialog).queryByText(KEPT_WORDS)).toBeNull();
+    await flushed();
+    expect(deletes(s.store)).toBe(1);
+  });
+
+  it("is not carried into another store installed before the first opens", async () => {
+    const s = olderKept();
+    panel();
+    fireEvent.click(within(openEdit()).getByRole("button", { name: "Cancel" }));
+    cleanup();
+    const next = new CountingStore();
+    next.epoch = 1;
+    next.records.set(BOX, {
+      key: BOX,
+      generation: { epoch: 1, seq: 1 },
+      body: OLDER,
+    });
+    installDeviceDrafts(DeviceDrafts.loaded(next, 1));
+    await s.open();
+    await flushed();
+    expect(deletes(next)).toBe(0);
+    expect(next.body(BOX)).toEqual(OLDER);
+    expect(deletes(s.store)).toBe(0);
   });
 });

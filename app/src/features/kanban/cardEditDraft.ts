@@ -19,7 +19,12 @@ import { onPairingEnd } from "@/lib/remote/linkStatus";
  * opened) are held in this page's memory, per card, apart from any dialog:
  * the dialog or the card may close before the store answers. They go into
  * the box once, as soon as it can take them, and are read before the box.
- * Cancel, a typed edit that matches the card, and a pairing's end drop them.
+ * Cancel, or a typed edit that matches the card, holds a delete instead, so
+ * an edit kept from an earlier session does not come back once the store
+ * opens. Until the store answers that write or delete, this page watches
+ * it, so a refusal is said even with no editor open; the refused words stay
+ * in the box's memory, where the editor reads them. A pairing's end, or
+ * another store installed, drops what is held, never carrying it across.
  */
 
 /** The card as the person began from it: a save is checked against it. */
@@ -53,6 +58,8 @@ function read(cardId: string, part: Part): string {
 export function readCardEdit(cardId: string): KeptEdit | null {
   const held = heldFor(cardId);
   if (held !== null) return held;
+  // Thrown away while the box was paused: an older edit there is going.
+  if (deleteOwed(cardId)) return null;
   const title = read(cardId, "title");
   const body = read(cardId, "body");
   const begun = read(cardId, "begun");
@@ -86,8 +93,8 @@ function begunOf(text: string): Begun {
 
 /**
  * Keeps `edit` in one change of the card's box; `null` deletes the box. A
- * box that cannot take it now holds `edit` in memory until it can; `null`
- * drops what is held.
+ * box that cannot take it now holds `edit`, or the delete, in memory until
+ * it can.
  *
  * @throws when the box is paused or no store is installed (`writeParts`), so
  *   the caller can say the words are not kept yet.
@@ -96,98 +103,150 @@ export function keepCardEdit(cardId: string, edit: KeptEdit | null): void {
   try {
     write(cardId, edit);
   } catch (e) {
-    if (edit === null) drop(cardId);
-    else hold(cardId, edit);
+    pend(cardId, edit === null ? { kind: "delete" } : { kind: "held", edit });
     throw e;
   }
-  drop(cardId);
+  pend(cardId, { kind: "watch" });
 }
 
 /**
- * Whether the words typed for the card are kept on this device: not held
- * in memory only, and not refused by the store.
+ * Where the words typed for the card stand with this device: `kept` once
+ * the store answered they are on disk, `saving` while that write is on its
+ * way, else `not-kept` (held in memory, refused, or no store).
  */
-export function cardEditKept(cardId: string): boolean {
-  if (heldFor(cardId) !== null) return false;
+export function cardEditKeeping(
+  cardId: string,
+): "kept" | "saving" | "not-kept" {
+  if (heldFor(cardId) !== null) return "not-kept";
   const drafts = installedDeviceDrafts();
-  if (drafts === null) return false;
-  const state = drafts.state(fieldPlace(cardEditKey(cardId)).box);
-  return state.kind !== "not-kept" && pausedWhy(state) === null;
+  if (drafts === null) return "not-kept";
+  const kind = drafts.state(boxOf(cardId)).kind;
+  return kind === "kept" || kind === "saving" ? kind : "not-kept";
+}
+
+function boxOf(cardId: string): string {
+  return fieldPlace(cardEditKey(cardId)).box;
 }
 
 function write(cardId: string, edit: KeptEdit | null): void {
-  writeParts(fieldPlace(cardEditKey(cardId)).box, [
+  writeParts(boxOf(cardId), [
     ["title", edit?.title ?? ""],
     ["body", edit?.body ?? ""],
     ["begun", edit === null ? "" : JSON.stringify(edit.begun)],
   ]);
 }
 
-interface Held {
-  edit: KeptEdit;
-  /** The store that could not take it; another store never gets it. */
+/**
+ * What this page still owes a card's box: words or a delete the box could
+ * not take yet, or a write on its way, watched until the store answers it.
+ */
+type Owed =
+  | { kind: "held"; edit: KeptEdit }
+  | { kind: "delete" }
+  | { kind: "watch" };
+
+interface Pending {
+  owed: Owed;
+  /** The store it is owed to; another store never gets it. */
   drafts: DeviceDrafts | null;
   stop: () => void;
 }
 
-/** Words typed while their box was paused, by card. */
-const held = new Map<string, Held>();
+const pending = new Map<string, Pending>();
+/** Cards whose refused write is said, until a write of theirs is kept. */
+const said = new Set<string>();
 
 function heldFor(cardId: string): KeptEdit | null {
-  const h = held.get(cardId);
-  if (h === undefined) return null;
-  if (h.drafts !== installedDeviceDrafts()) {
+  const p = pending.get(cardId);
+  if (p === undefined) return null;
+  if (p.drafts !== installedDeviceDrafts()) {
     drop(cardId);
     return null;
   }
-  return h.edit;
+  return p.owed.kind === "held" ? p.owed.edit : null;
 }
 
-function hold(cardId: string, edit: KeptEdit): void {
-  const was = held.get(cardId);
+/** Whether a delete is owed: the card's kept edit reads as none. */
+function deleteOwed(cardId: string): boolean {
+  heldFor(cardId);
+  return pending.get(cardId)?.owed.kind === "delete";
+}
+
+function pend(cardId: string, owed: Owed): void {
   const drafts = installedDeviceDrafts();
+  if (drafts === null) {
+    // Every page installs its store before it renders anything (`main.tsx`,
+    // `features/kanban/main.tsx`, `mobile/main.tsx`), and installs only one.
+    // A page with no store (the demo) never gets one, so words typed there
+    // are held for this page only, and a delete has nothing to delete.
+    drop(cardId);
+    if (owed.kind === "held") pending.set(cardId, { owed, drafts, stop() {} });
+    return;
+  }
+  const was = pending.get(cardId);
   if (was !== undefined && was.drafts === drafts) {
-    was.edit = edit;
+    was.owed = owed;
     return;
   }
   was?.stop();
-  const stop =
-    drafts?.subscribe(fieldPlace(cardEditKey(cardId)).box, () =>
-      flush(cardId),
-    ) ?? (() => {});
-  held.set(cardId, { edit, drafts, stop });
+  const stop = drafts.subscribe(boxOf(cardId), () => settle(cardId));
+  pending.set(cardId, { owed, drafts, stop });
 }
 
 function drop(cardId: string): void {
-  held.get(cardId)?.stop();
-  held.delete(cardId);
+  pending.get(cardId)?.stop();
+  pending.delete(cardId);
 }
 
-/** Writes the held words once their box can take them. */
-function flush(cardId: string): void {
-  const h = held.get(cardId);
-  if (h === undefined) return;
-  if (h.drafts !== installedDeviceDrafts()) {
+/**
+ * Pays what is owed once the box can take it, and watches the write until
+ * the store answers: a refusal is said once, here, so it is said even when
+ * no editor is open.
+ */
+function settle(cardId: string): void {
+  const p = pending.get(cardId);
+  if (p === undefined) return;
+  const drafts = p.drafts;
+  if (drafts === null) return;
+  if (drafts !== installedDeviceDrafts()) {
     drop(cardId);
     return;
   }
-  if (h.drafts === null) return;
-  if (pausedWhy(h.drafts.state(fieldPlace(cardEditKey(cardId)).box)) !== null)
-    return;
-  // Taken out first: the store tells its subscribers of the write before it
-  // returns, and none of them may write the words a second time.
-  held.delete(cardId);
-  try {
-    write(cardId, h.edit);
-  } catch (e) {
-    held.set(cardId, h);
-    warnNotKept(e);
+  const box = boxOf(cardId);
+  const state = drafts.state(box);
+  if (p.owed.kind === "watch") {
+    if (state.kind === "saving") return;
+    drop(cardId);
+    if (state.kind === "kept" || state.kind === "empty") said.delete(cardId);
+    else if (state.kind === "not-kept" || state.kind === "unreadable")
+      sayOnce(cardId, new Error(state.why));
     return;
   }
-  h.stop();
+  if (pausedWhy(state) !== null) return;
+  const owed = p.owed;
+  // Watched first: the store tells its subscribers of the write before it
+  // returns, and none of them may write it a second time.
+  p.owed = { kind: "watch" };
+  if (owed.kind === "delete" && drafts.read(box) === undefined) {
+    drop(cardId);
+    return;
+  }
+  try {
+    write(cardId, owed.kind === "held" ? owed.edit : null);
+  } catch (e) {
+    p.owed = owed;
+    sayOnce(cardId, e);
+  }
+}
+
+function sayOnce(cardId: string, e: unknown): void {
+  if (said.has(cardId)) return;
+  said.add(cardId);
+  warnNotKept(e);
 }
 
 // Signed out: what was typed is the old pairing's, and goes with it.
 onPairingEnd(() => {
-  for (const cardId of [...held.keys()]) drop(cardId);
+  for (const cardId of [...pending.keys()]) drop(cardId);
+  said.clear();
 });

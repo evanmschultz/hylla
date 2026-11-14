@@ -20,13 +20,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import {
-  fieldPaused,
-  fieldPlace,
-  installedDeviceDrafts,
-  useBoxChanges,
-  warnNotKept,
-} from "@/lib/fieldDraft";
+import { fieldPaused, useBoxChanges, warnNotKept } from "@/lib/fieldDraft";
 import {
   type CardChangeOutcome,
   type HyllaClient,
@@ -36,7 +30,7 @@ import {
 import { type ReactElement, useId, useRef, useState } from "react";
 import {
   type Begun,
-  cardEditKept,
+  cardEditKeeping,
   cardEditKey,
   keepCardEdit,
   readCardEdit,
@@ -58,9 +52,25 @@ const STALE = "reload and try again";
 const STALE_LEAD =
   "This card changed on the other device, so your words were not saved. They are kept on this device.";
 
+/** The same, while the device is still writing the words down. */
+const STALE_SAVING_LEAD =
+  "This card changed on the other device, so your words were not saved. They are being kept on this device.";
+
 /** The same, while the device cannot keep the words. */
 const STALE_UNKEPT_LEAD =
   "This card changed on the other device, so your words were not saved. They are not kept on this device, only on this page.";
+
+/** The refusal of a stale save, with where the words stand now. */
+function staleLine(cardId: string, words: string): string {
+  const keeping = cardEditKeeping(cardId);
+  const lead =
+    keeping === "kept"
+      ? STALE_LEAD
+      : keeping === "saving"
+        ? STALE_SAVING_LEAD
+        : STALE_UNKEPT_LEAD;
+  return `${lead} ${words}`;
+}
 
 /** What the dialog says when it opens on words kept from before. */
 const KEPT_LEAD = "Your unsaved changes from before are shown.";
@@ -88,7 +98,14 @@ export function CardEditText({
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [saving, setSaving] = useState(false);
-  const [refused, setRefused] = useState<string | null>(null);
+  const [refused, setRefusedLine] = useState<string | null>(null);
+  // The desktop's words for a stale save while that refusal is shown: its
+  // line says where the typed words stand, and changes as the store answers.
+  const stale = useRef<string | null>(null);
+  const setRefused = (line: string | null): void => {
+    stale.current = null;
+    setRefusedLine(line);
+  };
   // The boxes opened on words kept from before.
   const [fromKept, setFromKept] = useState(false);
   // The card version the person was told their words would go over. A save
@@ -159,11 +176,12 @@ export function CardEditText({
     setTold(kept.begun.version === now.version ? null : now.version);
   };
   // A store that answers after the dialog opened: words typed meanwhile go
-  // in by themselves (`cardEditDraft.ts`); untouched, the dialog shows what
-  // the store keeps.
+  // in by themselves (`cardEditDraft.ts`), which also says a write it
+  // refuses; untouched, the dialog shows what the store keeps.
   useBoxChanges(key, () => {
-    const state = installedDeviceDrafts()?.state(fieldPlace(key).box);
-    if (state?.kind === "not-kept") warnOnce(new Error(state.why));
+    if (stale.current !== null) {
+      setRefusedLine(staleLine(card.id, stale.current));
+    }
     if (latest.current.begun === null || fieldPaused(key)) return;
     if (pausedAtOpen.current && !typed.current) {
       pausedAtOpen.current = false;
@@ -216,8 +234,8 @@ export function CardEditText({
     } catch (e) {
       const words = wordsOf(e);
       if (words.includes(STALE)) {
-        const lead = cardEditKept(card.id) ? STALE_LEAD : STALE_UNKEPT_LEAD;
-        setRefused(`${lead} ${words}`);
+        setRefused(staleLine(card.id, words));
+        stale.current = words;
         setTold(latest.current.card.version);
       } else {
         setRefused(words);
