@@ -55,6 +55,18 @@ export const LOCKED: FakeLinkError = {
   message: "the phone is locked; unlock it to reach the desktop",
 };
 
+/**
+ * The native side's refusal of a send whose pace header it does not know. Its
+ * wording is the native side's, and nothing pins it here.
+ */
+export const BAD_PACE: FakeLinkError = {
+  kind: "bad-pace",
+  message: "this send names a pace the phone does not know",
+};
+
+/** The one pace value the native side knows. */
+const QUIET_PACE = "quiet";
+
 /** `link_send`'s body is the raw frame, so the link it names travels in a header. */
 export const LINK_ID_HEADER = "x-hylla-link-id";
 
@@ -235,8 +247,9 @@ export class FakeNativeLink {
           throw "link_send takes the frame as a raw byte body";
         }
         const named = namedLinks.get(args) ?? null;
+        const pace = namedPaces.get(args) ?? null;
         this.sendLinkIds.push(named);
-        this.sendPaces.push(namedPaces.get(args) ?? null);
+        this.sendPaces.push(pace);
         if (this.lock.locked) throw LOCKED;
         // Ahead of the live-link check: with nothing open, a bug must still read as
         // a bug. An id once minted stays an id, so a replaced or abandoned link
@@ -248,6 +261,7 @@ export class FakeNativeLink {
         ) {
           throw NOT_OPEN;
         }
+        if (pace !== null && pace !== QUIET_PACE) throw BAD_PACE;
         const frame = Uint8Array.from(args);
         const finish = () => {
           this.sent.push(frame);

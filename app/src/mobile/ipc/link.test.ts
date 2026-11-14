@@ -2,12 +2,15 @@
 
 import { desktopSocket as socketPair } from "@/lib/remote/desktopSocket.test-support";
 import { SHIPPED_MAX_FRAME } from "@/lib/remote/frameBound.test-support";
+import { linkStatus } from "@/lib/remote/linkStatus";
 import { openNativeLink } from "@/lib/remote/nativeLink";
 import {
+  BAD_PACE,
   FakeNativeLink,
+  LINK_PACE_HEADER,
   watchLinkIdHeaders,
 } from "@/lib/remote/nativeLinkFake.test-support";
-import { createRpcClient } from "@/lib/remote/rpcClient";
+import { createRpcClient, RemoteError } from "@/lib/remote/rpcClient";
 import { decodePhoneFrame, type PhoneFrame } from "@/lib/remote/rpcFrames";
 import type { InvokeArgs, InvokeOptions } from "@tauri-apps/api/core";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
@@ -16,6 +19,8 @@ import * as shim from "./core";
 import { installRpcLink } from "./link";
 import {
   forgetDesktopListeners,
+  isLinkFailure,
+  neverSent,
   RemoteNotConnected,
   setRemoteInvoker,
 } from "./routes";
@@ -340,5 +345,74 @@ describe("mobile rpc link", () => {
     ]);
     client.close();
     await new Promise((r) => setTimeout(r, 0));
+  });
+
+  // Pins what the page sees today when the native side refuses a send's pace.
+  // The webview only ever sends `quiet`, so the header is rewritten on its way
+  // to the fake, as a native side that knows another value would read it.
+  it("a send the native side refuses as bad-pace fails its call as a dropped link and ends the link", async () => {
+    const native = new FakeNativeLink();
+    mockIPC((cmd, args) => {
+      const answered = native.handle(cmd, args);
+      if (answered === undefined) throw `unexpected IPC command: ${cmd}`;
+      return answered;
+    });
+    watchLinkIdHeaders();
+    type Invoke = (
+      cmd: string,
+      args: unknown,
+      options?: { headers?: HeadersInit },
+    ) => Promise<unknown>;
+    const internals = (
+      window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }
+    ).__TAURI_INTERNALS__;
+    const watched = internals.invoke;
+    internals.invoke = (cmd, args, options) => {
+      if (cmd !== "link_send") return watched(cmd, args, options);
+      const headers = new Headers(options?.headers);
+      if (headers.has(LINK_PACE_HEADER)) headers.set(LINK_PACE_HEADER, "loud");
+      return watched(cmd, args, { ...options, headers });
+    };
+    const socket = openNativeLink("/rpc");
+    await new Promise((r) => setTimeout(r, 0));
+    const client = createRpcClient(socket, BOUND);
+    installRpcLink(client);
+
+    let outcome: unknown = "pending";
+    shim.invoke("hylla_kanban_board_mark").then(
+      (v: unknown) => {
+        outcome = { resolved: v };
+      },
+      (e: unknown) => {
+        outcome = e;
+      },
+    );
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(native.sendPaces).toEqual(["loud"]);
+    expect(native.sent, "a refused send writes nothing").toEqual([]);
+    expect(outcome).toBeInstanceOf(RemoteError);
+    const err = outcome as RemoteError;
+    // The native kind does not reach the caller: it reads as a dropped link.
+    expect({
+      kind: err.kind,
+      unsent: err.unsent,
+      close: err.close,
+    }).toEqual({ kind: "disconnected", unsent: false, close: undefined });
+    expect(err.message).toBe(
+      `link to the computer failed: send failed: ${BAD_PACE.message}`,
+    );
+    expect(isLinkFailure(err)).toBe(true);
+    expect(neverSent(err)).toBe(false);
+
+    // The page's link is gone; the native link it held is left open.
+    expect(client.closed).toBe(true);
+    expect(linkStatus()).toBe("lost");
+    expect(native.live).toBe(true);
+    expect(native.closes).toBe(0);
+    const next = await shim
+      .invoke("hylla_kanban_card", { cardId: "c1" })
+      .catch((e: unknown) => e);
+    expect(next).toBeInstanceOf(RemoteNotConnected);
   });
 });
