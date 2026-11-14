@@ -11,6 +11,8 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+# The board embedding worker, whose ports `board_embed` gives their real form.
+hylla-board-embed = { path = "../hylla-board-embed" }
 hylla-config = { path = "../hylla-config" }
 # Board search resolves its model through the one embedding route corpus
 # content uses, so two resolvers cannot drift.
@@ -23,6 +25,7 @@ hylla-search = { path = "../hylla-search" }
 hylla-settings = { path = "../hylla-settings" }
 hylla-storage = { path = "../hylla-storage" }
 hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
+async-trait = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -39,7 +42,6 @@ tokio = { workspace = true }
 libc = "=0.2.186"
 
 [dev-dependencies]
-async-trait = { workspace = true }
 tempfile = { workspace = true }
 # The loopback provider board search embeds through, over its real HTTP client.
 hylla-test-support = { path = "../hylla-test-support" }

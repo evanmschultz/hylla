@@ -695,7 +695,7 @@ struct Card {
 }
 
 /// A node holding text of one card.
-struct Piece {
+pub(crate) struct Piece {
     card: usize,
     /// The texts a keyword match checks, by field.
     fields: Vec<(MatchField, String)>,
@@ -711,7 +711,7 @@ struct Piece {
 impl Piece {
     /// The text a vector search embeds and scores for this piece; a comment
     /// has none unless `board.search` turns comments on.
-    fn embedded(&self, comments: bool) -> Option<&str> {
+    pub(crate) fn embedded(&self, comments: bool) -> Option<&str> {
         if self.vector_field == MatchField::Comment && !comments {
             return None;
         }
@@ -724,7 +724,7 @@ struct Board {
     pieces: HashMap<NodeId, Piece>,
 }
 
-fn joined(title: Option<&str>, body: &str) -> String {
+pub(crate) fn joined(title: Option<&str>, body: &str) -> String {
     match title {
         Some(title) => format!("{title}\n\n{body}"),
         None => body.to_owned(),
@@ -854,7 +854,7 @@ impl Board {
 /// [`crate::WorkNode::is_board_change`]) is the card's history, not its
 /// thread, and no one's words: every search reads it as holding no text, so
 /// it is never embedded, matches nothing and lends no word to a prefix.
-fn text_piece(card: usize, field: MatchField, node: &WorkNode) -> Piece {
+pub(crate) fn text_piece(card: usize, field: MatchField, node: &WorkNode) -> Piece {
     if node.is_board_change() {
         return Piece {
             card,

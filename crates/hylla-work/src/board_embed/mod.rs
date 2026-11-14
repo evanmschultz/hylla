@@ -1,0 +1,111 @@
+//! The board embedding worker's adapters: its four ports over the board
+//! file, the settings, the declared model and one shared clock.
+//!
+//! Nothing here starts a worker. A host builds one with
+//! [`board_embed_worker`] and runs it.
+
+mod declaration;
+mod model;
+mod pieces;
+mod settings;
+mod store;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use hylla_board_embed::{Settings, Timer, Worker};
+use hylla_settings::SettingsDb;
+use hylla_storage_sqlite::BoardEmbedClock;
+
+pub use declaration::{CascadeSource, CurrentCascade};
+pub use model::{BoardModel, DeclaredEmbedders, EmbedderSource, RequestCounts, failure_class};
+pub use pieces::BoardPieces;
+pub use settings::{EmbedLimits, EmbedSettingsError, worker_settings};
+pub use store::BoardStore;
+
+use crate::{WorkError, WorkGraph};
+
+/// The worker's time: the clock the store reads, so the lease the store
+/// grants and the time the worker measures it by are one.
+pub struct BoardTimer {
+    clock: BoardEmbedClock,
+}
+
+#[async_trait]
+impl Timer for BoardTimer {
+    fn now_ms(&self) -> i64 {
+        (self.clock)()
+    }
+
+    async fn sleep(&self, ms: i64) {
+        tokio::time::sleep(Duration::from_millis(u64::try_from(ms).unwrap_or(0))).await;
+    }
+}
+
+/// The four ports over one board.
+pub struct BoardEmbedPorts<E> {
+    pub store: BoardStore,
+    pub pieces: BoardPieces,
+    pub model: BoardModel<E>,
+    pub timer: BoardTimer,
+}
+
+impl<E: EmbedderSource> BoardEmbedPorts<E> {
+    /// The ports over `graph`'s board file.
+    ///
+    /// # Errors
+    /// [`WorkError::VectorsNeedAFile`] for a graph built over storage alone:
+    /// the queue and the lease live in the file.
+    pub fn new(
+        graph: Arc<WorkGraph>,
+        settings: SettingsDb,
+        cascades: Arc<dyn CascadeSource>,
+        embedders: E,
+        clock: BoardEmbedClock,
+    ) -> Result<Self, WorkError> {
+        let file = graph.file.clone().ok_or(WorkError::VectorsNeedAFile)?;
+        let declaration = declaration::Declaration {
+            settings,
+            cascades: Arc::clone(&cascades),
+        };
+        Ok(Self {
+            store: BoardStore::new(Arc::clone(&graph), file, Arc::clone(&clock), cascades),
+            pieces: BoardPieces::new(graph, declaration.clone()),
+            model: BoardModel::new(declaration, embedders),
+            timer: BoardTimer { clock },
+        })
+    }
+}
+
+/// The worker over the real board, settings and model.
+pub type BoardEmbedWorker<E> = Worker<BoardStore, BoardPieces, BoardModel<E>, BoardTimer>;
+
+/// Builds a worker under a fresh owner id, and the counts of every request
+/// its model makes.
+///
+/// # Errors
+/// As [`BoardEmbedPorts::new`].
+pub fn board_embed_worker<E: EmbedderSource>(
+    graph: Arc<WorkGraph>,
+    settings: SettingsDb,
+    cascades: Arc<dyn CascadeSource>,
+    embedders: E,
+    clock: BoardEmbedClock,
+    worker: Settings,
+) -> Result<(BoardEmbedWorker<E>, Arc<RequestCounts>), WorkError> {
+    let ports = BoardEmbedPorts::new(graph, settings, cascades, embedders, clock)?;
+    let requests = ports.model.requests();
+    let owner = uuid::Uuid::new_v4().to_string();
+    Ok((
+        Worker::new(
+            ports.store,
+            ports.pieces,
+            ports.model,
+            ports.timer,
+            worker,
+            owner,
+        ),
+        requests,
+    ))
+}

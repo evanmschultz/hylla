@@ -264,6 +264,97 @@ async fn the_queue_adds_this_much_to_a_write() {
     }
 }
 
+#[path = "support/seeded_board.rs"]
+mod seeded_board;
+
+/// The size of the developer's own board.
+const BIG_BOARD_CARDS: usize = 3_500;
+
+fn due_index_present(path: &Utf8Path) -> i64 {
+    raw(path)
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_board_embed_queue_due'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("index count")
+}
+
+/// [`timed_comment_writes`] on a board already open.
+async fn timed_writes_on(
+    work: &WorkGraph,
+    path: &Utf8Path,
+    drop_triggers: bool,
+) -> Vec<std::time::Duration> {
+    if drop_triggers {
+        let conn = raw(path);
+        for name in QUEUE_TRIGGERS {
+            conn.execute_batch(&format!("DROP TRIGGER IF EXISTS {name}"))
+                .expect("drop trigger");
+        }
+        assert_eq!(queue_triggers_present(path), 0, "control: triggers dropped");
+    }
+    let card = one_card(work).await;
+    let mut times = Vec::with_capacity(TIMED_WRITES);
+    for i in 0..WARM_UP_WRITES + TIMED_WRITES {
+        let start = std::time::Instant::now();
+        one_comment(work, &card, i).await;
+        if i >= WARM_UP_WRITES {
+            times.push(start.elapsed());
+        }
+    }
+    times
+}
+
+/// [`the_queue_adds_this_much_to_a_write`] on a board of the developer's
+/// size, every card with comments, the due index in place. Each round seeds
+/// its own board. It prints the times and asserts only row counts.
+#[tokio::test]
+async fn the_queue_adds_this_much_to_a_write_on_a_board_his_size() {
+    let shape = seeded_board::BoardShape {
+        columns: vec![("backlog".to_owned(), BIG_BOARD_CARDS)],
+        plain_comments: 2,
+        addressed_comments: 0,
+    };
+    for (round, triggers) in [(1, true), (2, false), (3, true), (4, false)] {
+        let board = seeded_board::seed_in_bulk(&shape).await;
+        assert_eq!(due_index_present(&board.path), 1, "the due index is there");
+        let before = queue_rows(&board.path);
+        assert!(
+            before >= i64::try_from(BIG_BOARD_CARDS).expect("fits"),
+            "the seeded text waits: {before}"
+        );
+        let mut times = timed_writes_on(&board.work, &board.path, !triggers).await;
+        let added = queue_rows(&board.path) - before;
+        if triggers {
+            assert_eq!(
+                added,
+                i64::try_from(1 + WARM_UP_WRITES + TIMED_WRITES).expect("fits"),
+                "round {round}: the card and every comment wait"
+            );
+        } else {
+            assert_eq!(
+                queue_triggers_present(&board.path),
+                0,
+                "round {round}: the triggers came back during the writes, so the measurement is void"
+            );
+            assert_eq!(
+                added, 0,
+                "round {round}: rows were queued without triggers, so the measurement is void"
+            );
+        }
+        times.sort_unstable();
+        println!(
+            "QUEUE-WRITE-COST format={:?} cards={BIG_BOARD_CARDS} round={round} triggers={} median_us={} p95_us={} total_ms={}",
+            board.work.format(),
+            if triggers { "on" } else { "off" },
+            percentile_us(&times, 50),
+            percentile_us(&times, 95),
+            times.iter().sum::<std::time::Duration>().as_millis(),
+        );
+    }
+}
+
 #[tokio::test]
 async fn each_board_text_waits_once_and_moves_drafts_and_old_versions_do_not() {
     for format in BOARD_FORMATS {

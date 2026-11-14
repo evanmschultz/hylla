@@ -10,6 +10,7 @@ mod archive_purge;
 mod assignment;
 mod attachment;
 mod board;
+pub mod board_embed;
 mod declared;
 mod draft;
 mod embed;

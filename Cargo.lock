@@ -3117,6 +3117,7 @@ dependencies = [
  "async-trait",
  "camino",
  "futures",
+ "hylla-board-embed",
  "hylla-config",
  "hylla-ingest",
  "hylla-llm",
