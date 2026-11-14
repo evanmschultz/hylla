@@ -209,10 +209,22 @@ test.describe("with a finger held down outside the list of who gets it", () => {
         reached: [],
         seen: [],
       };
+      // What tells apart why the thread moves: the bar over the keyboard and
+      // the room it takes, the box's height and cap, and the To row.
+      const barSight = () => {
+        const root = document.documentElement;
+        const said = getComputedStyle(root);
+        const box = form.querySelector<HTMLElement>("textarea");
+        const to = form.querySelector<HTMLElement>("[data-composer-to]");
+        return `bar ${document.querySelector("[data-keyboard-bar]") !== null}, bar height ${said.getPropertyValue("--keyboard-bar-height").trim() || "-"} (inline ${root.style.getPropertyValue("--keyboard-bar-height") || "-"}), vv height ${said.getPropertyValue("--vv-height").trim() || "-"} (inline ${root.style.getPropertyValue("--vv-height") || "-"}), box ${box?.offsetHeight ?? "-"} max ${box?.style.maxHeight || "-"}, to row ${to?.offsetHeight ?? "-"}`;
+      };
       const measure = (when: string) =>
         hold.seen.push(
-          `${when}: top ${thread.scrollTop} of ${thread.scrollHeight}, tall ${thread.clientHeight}, card ${card.clientHeight}, form ${form.clientHeight}, writing ${form.hasAttribute("data-composer-writing")}, line ${form.hasAttribute("data-composer-line")}, keyboard ${document.documentElement.getAttribute("data-keyboard")}, focus ${document.activeElement?.tagName}`,
+          `${when}: top ${thread.scrollTop} of ${thread.scrollHeight}, tall ${thread.clientHeight}, card ${card.clientHeight}, form ${form.clientHeight}, writing ${form.hasAttribute("data-composer-writing")}, line ${form.hasAttribute("data-composer-line")}, keyboard ${document.documentElement.getAttribute("data-keyboard")}, focus ${document.activeElement?.tagName}, ${barSight()}`,
         );
+      (
+        window as unknown as { __holdMeasure: (when: string) => void }
+      ).__holdMeasure = measure;
       (window as unknown as { __hold: Hold }).__hold = hold;
       (window as unknown as { __holdThread: HTMLElement }).__holdThread =
         thread;
@@ -262,7 +274,9 @@ test.describe("with a finger held down outside the list of who gets it", () => {
         { capture: true, once: true },
       );
       const lifted = () => {
-        if (hold.end < 0) hold.end = performance.now();
+        if (hold.end >= 0) return;
+        hold.end = performance.now();
+        measure("lift");
       };
       window.addEventListener("pointerup", lifted, { capture: true });
       window.addEventListener("touchend", lifted, { capture: true });
@@ -329,12 +343,29 @@ test.describe("with a finger held down outside the list of who gets it", () => {
         .__holdThread;
       return { top: thread.scrollTop, tall: thread.clientHeight };
     });
+    // One more record, two frames after focus came back: a failure then
+    // shows where the thread rests beside where it was.
+    const seen = await page.evaluate(
+      () =>
+        new Promise<string[]>((done) =>
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              const w = window as unknown as {
+                __hold: Hold;
+                __holdMeasure: (when: string) => void;
+              };
+              w.__holdMeasure("rest");
+              done(w.__hold.seen);
+            }),
+          ),
+        ),
+    );
     expect(
       held.thread.filter(
         (f) =>
           Math.abs(f.top - rest.top) > 1 || Math.abs(f.tall - rest.tall) > 1,
       ).length,
-      `frames, the finger still down, where the thread was not yet where it rests after the lift (top ${rest.top}, tall ${rest.tall})\n${held.seen.join("\n")}`,
+      `frames, the finger still down, where the thread was not yet where it rests after the lift (top ${rest.top}, tall ${rest.tall})\n${seen.join("\n")}`,
     ).toBe(0);
     await expect(
       who,
