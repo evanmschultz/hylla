@@ -19,14 +19,14 @@ use crate::dto::{
 const PLANNER: &str = "0b7a4e9e-3a52-4c5e-9d0e-6f1a2b3c4d5e";
 const ALL_MODES: [LinkMode; 3] = [LinkMode::File, LinkMode::Card, LinkMode::Comment];
 
-struct World {
+pub(super) struct World {
     _dir: tempfile::TempDir,
     repo: GitRepo,
     work: WorkGraph,
-    settings: SettingsDb,
+    pub(super) settings: SettingsDb,
 }
 
-async fn world(files: &[(&str, &[u8])]) -> World {
+pub(super) async fn world(files: &[(&str, &[u8])]) -> World {
     world_on(files, None).await
 }
 
@@ -132,7 +132,7 @@ fn mode_kind(mode: LinkMode) -> &'static str {
 }
 
 impl World {
-    async fn card(&self, key: &str, title: &str, column: &str, to: &[&str]) -> String {
+    pub(super) async fn card(&self, key: &str, title: &str, column: &str, to: &[&str]) -> String {
         card_create(
             &self.work,
             &self.settings,
@@ -166,7 +166,7 @@ impl World {
 
     /// One page in `mode`; `in_card` names the card whose comments comment
     /// mode offers.
-    async fn page_in(
+    pub(super) async fn page_in(
         &self,
         mode: LinkMode,
         in_card: Option<&str>,
@@ -1362,7 +1362,7 @@ fn whole_board_cards(
         }
         let Some(column) = c.column else { continue };
         let title = c.title.unwrap_or_default();
-        if let Some(at) = rank(query, &title, "") {
+        if let Some(at) = rank_title(query, &title) {
             cards.push((at, title, id.as_str().to_owned(), column));
         }
     }
