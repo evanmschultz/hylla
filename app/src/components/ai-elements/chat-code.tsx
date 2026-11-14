@@ -2,7 +2,7 @@
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { useChatStore } from "@/modules/ai/store/chatStore";
+import { writeToActiveTerminal } from "@/modules/terminal/lib/activeTerminal";
 import {
   ArrowRight01Icon,
   CheckmarkCircle01Icon,
@@ -10,27 +10,12 @@ import {
   TerminalIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { memo, useEffect, useRef, useState } from "react";
 import {
-  createContext,
-  memo,
-  useContext,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
-
-import { Shimmer } from "./shimmer";
-import {
+  type HighlightedNode,
   highlight,
   isHighlightable,
-  type HighlightedNode,
 } from "./chat-code-lezer";
-
-// True while the parent message is still streaming from the model. We hide
-// fenced-code contents during this phase: parsing partial code is wasted
-// work and a flashing skeleton is calmer UI than text that grows char-by-char.
-const StreamingCtx = createContext(false);
-export const ChatStreamingProvider = StreamingCtx.Provider;
 
 const POSIX_SHELL = new Set([
   "bash",
@@ -72,29 +57,13 @@ export type ChatCodeBlockProps = {
 };
 
 export function ChatCodeBlock({ code, lang }: ChatCodeBlockProps) {
-  const streaming = useContext(StreamingCtx);
   const label = normalizeLangLabel(lang ?? "");
-
-  if (streaming) {
-    return <GeneratingPlaceholder label={label} />;
-  }
 
   if (SHELL_LANGS.has(label)) {
     return <CommandCard code={code} lang={label} />;
   }
 
   return <FinalizedCodeBlock code={code} lang={label} />;
-}
-
-function GeneratingPlaceholder({ label }: { label: string }) {
-  return (
-    <div className="not-prose my-2 flex items-center gap-2 rounded-lg border border-border/50 bg-muted/30 px-3 py-2 text-small text-muted-foreground">
-      <span className="inline-block size-1.5 animate-pulse rounded-full bg-muted-foreground/60" />
-      <Shimmer duration={1.2}>
-        {label === "text" ? "Generating code…" : `Generating ${label}…`}
-      </Shimmer>
-    </div>
-  );
 }
 
 function BlockChrome({
@@ -230,7 +199,7 @@ function RunInTerminalButton({ command }: { command: string }) {
   const tRef = useRef<number>(0);
   useEffect(() => () => window.clearTimeout(tRef.current), []);
   const onRun = () => {
-    const ok = useChatStore.getState().live.injectIntoActivePty(command);
+    const ok = writeToActiveTerminal(command);
     if (!ok) return;
     setSent(true);
     tRef.current = window.setTimeout(() => setSent(false), 1500);

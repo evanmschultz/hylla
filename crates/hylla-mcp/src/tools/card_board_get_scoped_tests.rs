@@ -24,7 +24,10 @@ use crate::ScopeBinding;
 /// cards by id carries two comments, one addressed to [`READER`] with its receipt,
 /// and one question with its answer, whatever the board's size, so a page of them
 /// reads the same rows on either size. The file is of `format`.
-async fn sized_board(cards: usize, format: BoardFormat) -> (tempfile::TempDir, HyllaServer) {
+pub(super) async fn sized_board(
+    cards: usize,
+    format: BoardFormat,
+) -> (tempfile::TempDir, HyllaServer) {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut cascade = Cascade::new();
     cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage definition"));
@@ -71,16 +74,18 @@ async fn sized_board(cards: usize, format: BoardFormat) -> (tempfile::TempDir, H
     (dir, server)
 }
 
+/// A page of twenty cards that also counts each card's place.
 fn page(include_threads: Option<bool>) -> BoardGetParams {
     BoardGetParams {
         limit: Some(20),
         include_threads,
+        include_position: Some(true),
         ..BoardGetParams::default()
     }
 }
 
 /// Payload rows and VM steps the store ran for one read.
-async fn cost<T>(
+pub(super) async fn cost<T>(
     server: &HyllaServer,
     read: impl std::future::Future<Output = T>,
 ) -> (T, u64, u64) {
@@ -129,9 +134,9 @@ async fn measure(server: &HyllaServer, params: impl Fn() -> BoardGetParams) -> M
 }
 
 /// The smaller of the two boards a page is read on.
-const SMALL: usize = 500;
+pub(super) const SMALL: usize = 500;
 /// The larger of the two boards a page is read on.
-const LARGE: usize = 3_500;
+pub(super) const LARGE: usize = 3_500;
 
 /// The most VM steps a page may add, from `SMALL` cards to `LARGE`, for each
 /// card added to the columns its cards sit in.
@@ -263,11 +268,12 @@ fn assert_page_cost(what: &str, small: &Measured, large: &Measured, ceiling: u64
     );
 }
 
-/// A page of twenty cards reads the same payload rows on 500 cards and on 3,500,
-/// with threads, without, and of one column, and runs fewer VM steps than the
-/// whole-graph read on both. Its steps grow with the cards in the columns the
-/// page's cards sit in, because the order read counts each card's place in its
-/// column, by no more than the format's `StepCeiling` for each card added there.
+/// A page of twenty cards that counts places (`include_position: true`) reads the same
+/// payload rows on 500 cards and on 3,500, with threads, without, and of one column, and
+/// runs fewer VM steps than the whole-graph read on both. Its steps grow with the cards in
+/// the columns the page's cards sit in, because the order read counts each card's place in
+/// its column, by no more than the format's `StepCeiling` for each card added there.
+/// The default page, which counts no place, is `card_position_tests`'s.
 /// Cards in other columns cost the page nothing: the storage test
 /// `a_card_orders_read_costs_its_own_column_and_threads_alone` holds that. On both
 /// board-file formats.

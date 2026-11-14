@@ -749,7 +749,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // only the orchestrator's unpinned serve reads it.
     ToolSpec {
         wire_name: "hylla_card_get",
-        summary: "Reads one kanban card with its comments, questions (and answers) and outcomes. The lines recording a move, pin, style, archive, edit, re-parent or recipients change are its history, not its thread: the orchestrator reads them with hylla_card_history. A card-pinned agent reads only its pinned card: the reply's card_id is your own card's key, the one a link to your card names. The orchestrator reads any card, by its whole key or the start of exactly one key; a start several keys share is refused naming them. include_threads false leaves the comments, questions and outcomes out, keeping their counts, the card's own text and parent_card_id, and threads_omitted says so.",
+        summary: "Reads one kanban card with its comments, questions (and answers) and outcomes. The lines recording a move, pin, style, archive, edit, re-parent or recipients change are its history, not its thread: the orchestrator reads them with hylla_card_history. A card-pinned agent reads only its pinned card: the reply's card_id is your own card's key, the one a link to your card names. The orchestrator reads any card, by its whole key or the start of exactly one key; a start several keys share is refused naming them. include_threads false leaves the comments, questions and outcomes out, keeping their counts, the card's own text and parent_card_id, and threads_omitted says so. include_position true also gives the card's position, its place in its column counted from 0; counting it reads every card in that column. Without it, pinned, saved_order_index and updated_seq still order the column, as saved_order_index says.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::O,
@@ -827,7 +827,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_board_get",
-        summary: "Orch-only: lists kanban cards with their comments, questions and outcomes; the lines recording each card's moves and other changes are in hylla_card_history. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out; under card_ids it holds no on_board or archived count, because no other card is read, and naming an archived card without include_archived refuses the read.",
+        summary: "Orch-only: lists kanban cards with their comments, questions and outcomes; the lines recording each card's moves and other changes are in hylla_card_history. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out; under card_ids it holds no on_board or archived count, because no other card is read, and naming an archived card without include_archived refuses the read. include_position true also gives each card's position, its place in its column counted from 0; counting it reads every card in those columns. Without it, pinned, saved_order_index and updated_seq still order each column, as saved_order_index says.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -929,7 +929,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // for its own card.
     ToolSpec {
         wire_name: "hylla_card_move",
-        summary: "Orch-only: moves a board card to a declared column, or to another place in its own column with position (0 is the top of the column's order). Without position a card entering a column arrives on top. Refuses an undeclared column and a column private to the person. Records who moved it in the card's history (hylla_card_history), never in its thread. Entering a column declared needs_human makes the card ask the developer, once while that question is open.",
+        summary: "Orch-only: moves a board card to a declared column, or to another place in its own column with position (0 is the top of the column's order). A move with position, by a person or an agent, saves the column's whole order: each card keeps that place until its next activity. To get the places, first read with include_position true. Without position a card entering a column arrives on top. Refuses an undeclared column and a column private to the person. Records who moved it in the card's history (hylla_card_history), never in its thread. Entering a column declared needs_human makes the card ask the developer, once while that question is open.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,

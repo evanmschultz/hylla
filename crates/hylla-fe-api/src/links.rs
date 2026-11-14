@@ -102,7 +102,8 @@ pub struct LinkCandidatesRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column: Option<String>,
     /// What the person typed after `[[`; matched case-blind anywhere in a
-    /// candidate's name. Empty offers everything.
+    /// candidate's name, and a card also by the words of its title. Empty
+    /// offers everything.
     #[serde(default)]
     pub query: String,
     /// Where this page starts: the previous page's `next`; absent for the
@@ -189,6 +190,44 @@ fn rank(query: &str, name: &str, other: &str) -> Option<u8> {
     } else {
         None
     }
+}
+
+/// How well `query`, already trimmed and lower-cased, names a card by its
+/// title, best first: the title starts with the query (0), holds it unbroken
+/// (1), or holds its words, in the typed order (2) or in any order (3). A
+/// word matches a title word it equals; the last word may also be just the
+/// start of one, as it is still being typed. Title words split at anything
+/// that is not a letter or a digit. `None` when nothing matches. An empty
+/// query matches all alike, so the list keeps its own order.
+fn rank_title(query: &str, title: &str) -> Option<u8> {
+    if let Some(at) = rank(query, title, "") {
+        return Some(at);
+    }
+    let typed: Vec<&str> = query.split_whitespace().collect();
+    let lower = title.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let last = typed.len().checked_sub(1)?;
+    let fits = |i: usize, word: &str| {
+        if i == last {
+            word.starts_with(typed[i])
+        } else {
+            word == typed[i]
+        }
+    };
+    if !(0..typed.len()).all(|i| words.iter().any(|w| fits(i, w))) {
+        return None;
+    }
+    // The earliest fitting word for each typed word, left to right, finds
+    // the typed order whenever the title holds it.
+    let mut from = 0;
+    let in_order = (0..typed.len()).all(|i| {
+        let found = words[from..].iter().position(|w| fits(i, w));
+        found.inspect(|at| from += at + 1).is_some()
+    });
+    Some(if in_order { 2 } else { 3 })
 }
 
 /// The candidates that match, best match first; equal matches keep their
@@ -389,7 +428,8 @@ async fn file_candidates(
     Ok((files, project))
 }
 
-/// The board's open cards in `places` that match `query`, best first, never
+/// The board's open cards in `places` whose titles match `query` by
+/// [`rank_title`], best first and then by title, never
 /// `here`, the card being written on, and only those `sight` sees, each asked
 /// before its title is matched.
 fn card_candidates(
@@ -413,7 +453,7 @@ fn card_candidates(
             continue;
         }
         let title = place.title.unwrap_or_default();
-        if let Some(at) = rank(query, &title, "") {
+        if let Some(at) = rank_title(query, &title) {
             cards.push((at, title, place.id.as_str().to_owned(), column));
         }
     }
@@ -584,3 +624,6 @@ pub async fn link_status(
 #[cfg(test)]
 #[path = "links_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "links_words_tests.rs"]
+mod words_tests;

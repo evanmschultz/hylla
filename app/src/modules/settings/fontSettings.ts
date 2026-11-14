@@ -123,7 +123,6 @@ export function tabFontSurface(
     case "terminal":
       return "terminal";
     case "editor":
-    case "ai-diff":
     case "git-diff":
     case "git-commit-file":
       return "editor";

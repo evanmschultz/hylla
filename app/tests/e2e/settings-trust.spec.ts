@@ -30,6 +30,8 @@ async function installTauriMock(page: Page): Promise<void> {
     answers: {
       ...SETTINGS_WINDOW,
       hylla_notices_get: { value: noticesUndeclared() },
+      // The value the Mac ships (crates/hylla-settings/seed/notice_read_sync.json).
+      hylla_notice_read_sync_get: { value: { preference: { sync: true } } },
       // General, where Settings opens, lists these on mount.
       hylla_app_store_entries: { value: [] },
       pty_list_shells: { value: [] },

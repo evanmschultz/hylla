@@ -6,12 +6,12 @@ import {
 } from "@/components/ui/popover";
 import { Spinner } from "@/components/ui/spinner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { cn } from "@/lib/utils";
 import {
   type GitCommitFileChange,
   type GitLogEntry,
   native,
-} from "@/modules/ai/lib/native";
+} from "@/lib/native";
+import { cn } from "@/lib/utils";
 import { fileIconUrl, useIconMode } from "@/modules/explorer/lib/iconResolver";
 import { useWorkspaceEnvStore, workspaceScopeKey } from "@/modules/workspace";
 import {
