@@ -11,8 +11,8 @@ pub const BOARD_EMBED_KEY: &str = "board.embed";
 const SEED_BOARD_EMBED: &str = include_str!("../seed/board_embed.json");
 
 /// All limits are required declarations, not Rust defaults. The lease they
-/// fit inside lives in `board.catchup`; the worker's caller checks the two
-/// rows against each other.
+/// fit inside lives in `board.catchup`; the lease margin is checked against
+/// it where both rows are read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BoardEmbedSettings {
@@ -37,7 +37,11 @@ pub struct BoardEmbedSettings {
 }
 
 impl BoardEmbedSettings {
-    /// Refuses unusable limits before publication.
+    /// Refuses unusable limits before publication. It covers what this one
+    /// row can show: each value is positive and fits the worker's types
+    /// (`i64` milliseconds, `u32` counts), and the first delay is not past
+    /// the longest. The lease margin against the lease is checked where both
+    /// rows are read.
     ///
     /// # Errors
     /// [`SettingsError::InvalidBoardDeclaration`] names the invalid field.
@@ -58,19 +62,24 @@ impl BoardEmbedSettings {
             name: field.to_owned(),
             reason: reason.to_owned(),
         };
-        for (field, value) in [
-            ("lease_margin_ms", lease_margin_ms),
-            ("request_timeout_ms", request_timeout_ms),
-            ("batch_pieces", batch_pieces),
-            ("first_delay_ms", first_delay_ms),
-            ("max_delay_ms", max_delay_ms),
-            ("max_tries", max_tries),
-            ("no_key_wait_ms", no_key_wait_ms),
-            ("idle_wait_ms", idle_wait_ms),
-            ("held_wait_ms", held_wait_ms),
+        let millis = i64::MAX.unsigned_abs();
+        let count = u64::from(u32::MAX);
+        for (field, value, largest) in [
+            ("lease_margin_ms", lease_margin_ms, millis),
+            ("request_timeout_ms", request_timeout_ms, millis),
+            ("batch_pieces", batch_pieces, count),
+            ("first_delay_ms", first_delay_ms, millis),
+            ("max_delay_ms", max_delay_ms, millis),
+            ("max_tries", max_tries, count),
+            ("no_key_wait_ms", no_key_wait_ms, millis),
+            ("idle_wait_ms", idle_wait_ms, millis),
+            ("held_wait_ms", held_wait_ms, millis),
         ] {
             if value == 0 {
                 return Err(invalid(field, "must be positive"));
+            }
+            if value > largest {
+                return Err(invalid(field, "is too large"));
             }
         }
         if first_delay_ms > max_delay_ms {
@@ -298,6 +307,63 @@ mod tests {
             Err(SettingsError::InvalidBoardDeclaration { name, .. }) if name == "first_delay_ms"
         ));
         assert_eq!(db.require_board_embed().await.expect("unchanged"), good);
+    }
+
+    /// The largest value the worker can represent for each field.
+    fn largest(field: &str) -> u64 {
+        if field.ends_with("_ms") {
+            i64::MAX.unsigned_abs()
+        } else {
+            u64::from(u32::MAX)
+        }
+    }
+
+    #[test]
+    fn the_largest_value_the_worker_can_hold_is_accepted() {
+        let good = shipped_board_embed().expect("seed");
+        for field in FIELDS {
+            let mut value = serde_json::to_value(good).expect("json");
+            value[field] = serde_json::json!(largest(field));
+            if field == "first_delay_ms" {
+                value["max_delay_ms"] = serde_json::json!(largest("max_delay_ms"));
+            }
+            let declared: BoardEmbedSettings = serde_json::from_value(value).expect("decode");
+            declared.validate().expect(field);
+        }
+    }
+
+    #[tokio::test]
+    async fn each_value_the_worker_cannot_hold_is_refused_without_writing() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let good = shipped_board_embed().expect("seed");
+        db.board_embed_set(&good).await.expect("control");
+        let good_value = serde_json::to_value(good).expect("json");
+        for field in FIELDS {
+            let mut value = good_value.clone();
+            value[field] = serde_json::json!(largest(field) + 1);
+            let bad: BoardEmbedSettings = serde_json::from_value(value.clone()).expect("decode");
+            let err = db.board_embed_set(&bad).await.expect_err(field);
+            assert!(
+                matches!(
+                    &err,
+                    SettingsError::InvalidBoardDeclaration { name, reason, .. }
+                        if name == field && reason == "is too large"
+                ),
+                "{field}: {err}"
+            );
+            assert_eq!(db.require_board_embed().await.expect("unchanged"), good);
+            db.setting_set(BOARD_EMBED_KEY, &value)
+                .await
+                .expect("raw row");
+            assert!(
+                matches!(
+                    db.require_board_embed().await,
+                    Err(SettingsError::CorruptRow(_))
+                ),
+                "{field}"
+            );
+            db.board_embed_set(&good).await.expect("restore");
+        }
     }
 
     #[tokio::test]
