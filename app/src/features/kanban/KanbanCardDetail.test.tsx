@@ -51,6 +51,7 @@ import {
   threadSummary,
 } from "./KanbanCardDetail";
 import { answerDraftKey, keptOn } from "./keptText";
+import { THREAD_WAITING } from "./LoadError";
 import { openPinnedBox } from "./pinnedBox.test-support";
 import {
   ASKER,
@@ -3085,6 +3086,25 @@ describe("retained thread freshness", () => {
       "Only after the thread read",
       ["builder"],
     );
+  });
+
+  it("says it still waits for the latest thread, not Loading", () => {
+    render(
+      <KanbanCardDetail
+        card={{ ...card(), thread_held: false }}
+        threadWaiting
+        client={clientWith(vi.fn())}
+        onAnswered={vi.fn()}
+        onClose={vi.fn()}
+        onDeleted={vi.fn()}
+        onArchived={vi.fn()}
+        onMoved={vi.fn()}
+      />,
+    );
+    const notice = screen.getByTestId("kanban-card-thread-error");
+    expect(notice.getAttribute("role")).toBe("status");
+    expect(notice.textContent).toContain(THREAD_WAITING);
+    expect(screen.queryByTestId("kanban-thread-loading")).toBeNull();
   });
 });
 
