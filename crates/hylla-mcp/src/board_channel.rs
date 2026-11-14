@@ -458,7 +458,7 @@ fn due_items(
         // A card sent out of the person's own column reaches each reader
         // as the line that sent it, which carries the whole card; the card
         // itself would tell them twice.
-        if item.kind == WorkNodeKind::Card && sent_whole_to(head, &card_id, &me)? {
+        if item.kind == WorkNodeKind::Card && head.sent_whole_to(&card_id, names)? {
             continue;
         }
         let current_column = head.column_of(&card_id)?;
@@ -768,24 +768,6 @@ fn added_at(
         }
     }
     Ok(newest)
-}
-
-/// Whether a line sent `card` whole, out of the person's own column, to a
-/// reader going by `me`.
-fn sent_whole_to(
-    head: &WorkHead,
-    card: &NodeId,
-    me: &impl Fn(&str) -> bool,
-) -> Result<bool, WorkError> {
-    for id in head.sources_into(card, WorkEdgeKind::On) {
-        let line = head.node(&id)?;
-        if matches!(line.change, Some(BoardChange::Moved { revealed: true, .. }))
-            && line.to.iter().any(|to| me(to))
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// Who last added a reader going by `me` to `card`'s own recipients, from
@@ -1368,7 +1350,7 @@ mod tests {
 
     mod cursor_faults;
     mod cursor_poll;
-
+    mod reveal_once;
     mod question_words_measure {
         include!("question_words_measure.rs");
     }
