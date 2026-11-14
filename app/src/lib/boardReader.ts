@@ -23,19 +23,23 @@
  */
 
 import {
+  currentTo,
+  historyApartIn,
+  lostEntries,
+  readsDifferently,
+  stamp,
+  unchangedSince,
+  type WholeCard,
+} from "@/lib/boardCardState";
+import {
   applyChanges,
   askOf,
   type BoardCopy,
   boardOf,
   digestOf,
 } from "@/lib/boardSync";
-import type {
-  HyllaClient,
-  KanbanBoard,
-  KanbanCard,
-  KanbanFreeCard,
-} from "@/lib/hylla";
-import { createHyllaClient, HyllaClientError, historyApart } from "@/lib/hylla";
+import type { HyllaClient, KanbanBoard } from "@/lib/hylla";
+import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
 import { onLinkStatus, onPairingEnd } from "@/lib/remote/linkStatus";
 import { isLinkFailure } from "@/mobile/ipc/routes";
 
@@ -56,6 +60,13 @@ export interface BoardReadState {
   threadReads: ReadonlyMap<string, number>;
   /** Monotonic whole-read sequence, including reads not yet laid into the board. */
   threadReadSequence: number;
+  /** Why the last whole read of a held card failed, by id, until one lands. */
+  threadFailures: ReadonlyMap<string, string>;
+  /**
+   * The last whole read of each held card that is off the board, by id: the
+   * card as archived, or null once deleted. Absent until a read lands.
+   */
+  offBoard: ReadonlyMap<string, WholeCard | null>;
   /**
    * Reads that failed with the link up. That is the board failing, so a
    * caller waiting on the next read gives up on it. A read that failed on a
@@ -82,6 +93,8 @@ const NO_BOARD_READ: BoardReadState = {
   reads: 0,
   threadReads: new Map(),
   threadReadSequence: 0,
+  threadFailures: new Map(),
+  offBoard: new Map(),
   misses: 0,
   stale: false,
   savedAt: null,
@@ -110,13 +123,6 @@ type Watcher = {
   intervalMs: number | null;
 };
 
-type WholeCard = KanbanFreeCard | KanbanCard;
-
-/** Which state of a card a read holds: a board card's version, a run card's last write. */
-function stamp(c: WholeCard): string {
-  return "version" in c ? `version ${c.version}` : `write ${c.updated_seq}`;
-}
-
 /** How many closed cards keep their threads in memory. */
 export const KEPT_THREADS_MAX = 30;
 
@@ -130,88 +136,8 @@ type KeptThread = {
   asOf: WholeCard | null;
 };
 
-/**
- * Whether a whole read is current to a light card: the same state, and the
- * same touched number, which moves with every write to the card, its
- * thread, its files and its receipts. A card without one is never current.
- */
-function currentTo(whole: WholeCard, light: WholeCard): boolean {
-  return (
-    stamp(whole) === stamp(light) &&
-    whole.touched_seq !== undefined &&
-    whole.touched_seq === light.touched_seq
-  );
-}
-
-/** Every entry a card lists, by id. */
-function entryIds(c: WholeCard): string[] {
-  return [
-    ...c.comments.map((e) => e.id),
-    ...c.questions.flatMap((q) => [q.id, ...q.answers.map((a) => a.id)]),
-    ...c.outcomes.map((e) => e.id),
-  ];
-}
-
-/**
- * Whether `kept` holds an entry the board's card no longer lists. An entry
- * goes only with its card (`lostThread` in `KanbanCardDetail.tsx`), so the
- * card is being deleted: shown, the kept thread would hold what is gone.
- */
-function lostEntries(kept: WholeCard, now: WholeCard): boolean {
-  const listed = new Set(entryIds(now));
-  return entryIds(kept).some((id) => !listed.has(id));
-}
-
-/**
- * `copy` with every card's history apart from its comments: a copy saved
- * before the desktop kept them apart holds its board-change lines among the
- * comments of every card not changed since, and the client's reads never
- * pass through it.
- */
-function historyApartIn(copy: BoardCopy): BoardCopy {
-  const each = <T extends WholeCard>(
-    cards: Record<string, T>,
-  ): Record<string, T> =>
-    Object.fromEntries(
-      Object.entries(cards).map(([id, c]) => [id, historyApart(c)]),
-    );
-  return { ...copy, free: each(copy.free), runCards: each(copy.runCards) };
-}
-
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
-}
-
-/**
- * Whether a light card reads differently from the one held before. Its seq
- * moves with every write to it; a decision the desktop holds before the
- * card's own row does changes its column, body and answers with no write, so
- * those are compared too.
- */
-function readsDifferently(was: WholeCard, now: WholeCard): boolean {
-  const answers = (c: WholeCard): string =>
-    c.questions.map((q) => `${q.id}:${q.answers.length}`).join(",");
-  // A run's card carries no body of its own.
-  const body = (c: WholeCard): string | null => ("body" in c ? c.body : null);
-  return (
-    was.touched_seq !== now.touched_seq ||
-    was.column !== now.column ||
-    body(was) !== body(now) ||
-    answers(was) !== answers(now)
-  );
-}
-
-/**
- * Whether the board's light card still reads as it did when a thread was
- * kept. A receipt moves the touched number too, so it costs a spare read,
- * never a missed change.
- */
-function unchangedSince(was: WholeCard, now: WholeCard): boolean {
-  return (
-    currentTo(was, now) &&
-    !readsDifferently(was, now) &&
-    entryIds(was).join("\n") === entryIds(now).join("\n")
-  );
 }
 
 /** The read every board view needs, which a desktop built before it lacks. */
@@ -274,8 +200,14 @@ export class BoardReader {
   private readonly wholeReceipts = new Map<string, number>();
   private nextThreadReceipt = 0;
   private readonly wholeFailed = new Set<string>();
+  /** Why a held card's last whole read failed; kept until one lands. */
+  private readonly failedWhy = new Map<string, string>();
+  /** The last whole read of each held card off the board; null once deleted. */
+  private readonly offRead = new Map<string, WholeCard | null>();
   /** Held cards whose last asked whole read has not settled. */
   private readonly reading = new Set<string>();
+  /** Held cards a board change asked to read while a read was on its way. */
+  private readonly owed = new Set<string>();
   /**
    * Held cards showing a kept thread not known to be current: shown marked
    * as updating until a fresh read lands.
@@ -381,6 +313,9 @@ export class BoardReader {
         this.whole.delete(id);
         this.wholeReceipts.delete(id);
         this.wholeFailed.delete(id);
+        this.failedWhy.delete(id);
+        this.offRead.delete(id);
+        this.owed.delete(id);
         this.unconfirmed.delete(id);
         this.laid.delete(id);
         this.publish({
@@ -389,6 +324,14 @@ export class BoardReader {
         });
       }
     };
+  }
+
+  /**
+   * Reads held card `id` whole again now, for a person who asked to. Nothing
+   * is asked while a read of it is on its way, so presses never stack.
+   */
+  readThread(id: string): void {
+    if (this.held.has(id) && !this.reading.has(id)) void this.readWhole(id);
   }
 
   /**
@@ -416,7 +359,10 @@ export class BoardReader {
     this.wholeAsked.clear();
     this.wholeReceipts.clear();
     this.wholeFailed.clear();
+    this.failedWhy.clear();
+    this.offRead.clear();
     this.reading.clear();
+    this.owed.clear();
     this.unconfirmed.clear();
     this.laid.clear();
     if (this.timer !== null) clearInterval(this.timer);
@@ -549,10 +495,16 @@ export class BoardReader {
       )
         threadReads.set(card.id, receipt);
     }
+    // A read of a card that has come back to the board is that card's thread.
+    const offBoard = new Map<string, WholeCard | null>();
+    for (const [id, card] of this.offRead)
+      if (this.lightCard(id) === undefined) offBoard.set(id, card);
     this.state = {
       ...next,
       threadReads,
       threadReadSequence: this.nextThreadReceipt,
+      threadFailures: new Map(this.failedWhy),
+      offBoard,
     };
     for (const w of this.watchers.values()) w.onState(this.state);
   }
@@ -619,6 +571,8 @@ export class BoardReader {
     const asked = (this.wholeAsked.get(id) ?? 0) + 1;
     this.wholeAsked.set(id, asked);
     this.wholeFailed.delete(id);
+    // Asked after every change seen so far, this read is the one owed.
+    this.owed.delete(id);
     this.reading.add(id);
     const settled = () => {
       if (this.wholeAsked.get(id) === asked) this.reading.delete(id);
@@ -629,6 +583,10 @@ export class BoardReader {
       const card = read.free_card ?? read.card;
       if (!this.held.has(id) || this.wholeAsked.get(id) !== asked) return;
       this.unconfirmed.delete(id);
+      this.failedWhy.delete(id);
+      // Off the board, no light card lays it in: it is told on its own.
+      if (this.lightCard(id) === undefined) this.offRead.set(id, card);
+      else this.offRead.delete(id);
       if (card === null) {
         this.whole.delete(id);
         this.wholeReceipts.delete(id);
@@ -646,7 +604,28 @@ export class BoardReader {
       console.warn(
         `board: the thread of ${id} could not be read: ${message(err)}`,
       );
+      // Said where the card is open, so its thread never waits unexplained.
+      this.failedWhy.set(id, message(err));
+      this.publish({ ...this.state });
+    } finally {
+      // Told first, then read again for the change seen while it was away.
+      if (
+        this.wholeAsked.get(id) === asked &&
+        this.held.has(id) &&
+        this.owed.has(id)
+      )
+        void this.readWhole(id);
     }
+  }
+
+  /**
+   * Reads held card `id` again for a board change. With a read on its way,
+   * one more is owed for when it settles: a read asked on every change of a
+   * busy board would be passed by the next before it landed.
+   */
+  private readAgain(id: string): void {
+    if (this.reading.has(id)) this.owed.add(id);
+    else void this.readWhole(id);
   }
 
   /**
@@ -794,20 +773,19 @@ export class BoardReader {
         if (next.free[id] === undefined && next.runCards[id] === undefined)
           this.kept.delete(id);
       // A held card that changed is read whole again; until it arrives the
-      // thread shown is the one read before.
+      // thread shown is the one read before. One off the board is read on
+      // every board change: the light list cannot say whether it changed.
       for (const id of this.held.keys()) {
         const was = before?.free[id] ?? before?.runCards[id];
         const now = next.free[id] ?? next.runCards[id];
         if (now === undefined) {
           this.whole.delete(id);
           this.unconfirmed.delete(id);
-        } else if (
-          was === undefined ||
-          readsDifferently(was, now) ||
-          !this.whole.has(id) ||
-          this.wholeFailed.has(id)
-        )
+          this.readAgain(id);
+        } else if (was === undefined || readsDifferently(was, now))
           void this.readWhole(id);
+        else if (!this.whole.has(id) || this.wholeFailed.has(id))
+          this.readAgain(id);
       }
       const savedAt = new Date().toISOString();
       const wasStale = this.state.stale;

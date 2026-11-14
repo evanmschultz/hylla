@@ -14,10 +14,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { nextBackOrder, pushBack } from "@/lib/back";
+import type { GitStatusSnapshot } from "@/lib/native";
 import { linkRemoved, onLinkRemoved } from "@/lib/remote/linkStatus";
 import { cn } from "@/lib/utils";
-import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
-import type { GitStatusSnapshot } from "@/modules/ai/lib/native";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { useGlobalShortcuts } from "@/modules/shortcuts";
@@ -82,8 +81,6 @@ type Props = {
   onPathRenamed?: (from: string, to: string) => void;
   onPathDeleted?: (path: string) => void;
   onRevealInTerminal?: (path: string) => void;
-  /** Offered only on a build with the in-app AI chat, which it feeds. */
-  onAttachToAgent?: (path: string) => void;
   gitStatus?: GitStatusSnapshot | null;
   /**
    * Told the folder a person choosing a folder here means: the folder row
@@ -500,7 +497,6 @@ export const FileExplorer = memo(
       onPathRenamed,
       onPathDeleted,
       onRevealInTerminal,
-      onAttachToAgent: attachWhenChatOn,
       gitStatus,
       onFolderShown,
       drill = isPhoneBuild(),
@@ -509,10 +505,6 @@ export const FileExplorer = memo(
     },
     ref,
   ) {
-    // One gate for both menus: the tree's and the search hits'.
-    const onAttachToAgent = AI_CHAT_ON_THIS_BUILD
-      ? attachWhenChatOn
-      : undefined;
     const tree = useFileTree(rootPath, {
       onPathRenamed,
       onPathDeleted,
@@ -1322,7 +1314,6 @@ export const FileExplorer = memo(
             onRequestClose={() => setIsSearchOpen(false)}
             onActiveChange={setIsSearchActive}
             onRevealInTerminal={onRevealInTerminal}
-            onAttachToAgent={onAttachToAgent}
             touch={drill}
           />
         )}
@@ -1601,17 +1592,6 @@ export const FileExplorer = memo(
                   >
                     Copy Relative Path
                   </ContextMenuItem>
-                  {onAttachToAgent && (
-                    <>
-                      <ContextMenuSeparator />
-                      <ContextMenuItem
-                        className={COMPACT_ITEM}
-                        onSelect={() => onAttachToAgent(menuTarget.path)}
-                      >
-                        Attach to Agent
-                      </ContextMenuItem>
-                    </>
-                  )}
                   <ContextMenuSeparator />
                   <ContextMenuItem
                     className={COMPACT_ITEM}

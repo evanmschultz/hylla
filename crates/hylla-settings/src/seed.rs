@@ -7,12 +7,23 @@
 //! row can move to a newer shipped body while an edited one is kept. One
 //! transaction per set: the rows and their records land together, and an open
 //! pays one commit rather than one per row.
+//!
+//! Every open runs every seed, and on a seeded file none has anything to
+//! write. So each seed decides first in a read-only pass that takes no write
+//! lock ([`seed_read_first`]), and only a seed with something to write waits
+//! for the lock.
+
+use std::sync::Arc;
 
 use serde_json::Value as Json;
 
-use crate::db::{Connection, Query, Transaction, Value};
+use crate::db::{Connection, Query, Transaction, TransactionBehavior, Value};
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::{SealDriverError, SettingsError};
+
+#[cfg(test)]
+#[path = "seed_warm_tests.rs"]
+mod warm_tests;
 
 /// FNV-1a 64 over a JSON text. Change detection against the user's own edits, not an adversary,
 /// so a non-cryptographic hash is enough; the prefix names the algorithm so a later change of it
@@ -201,44 +212,44 @@ pub(crate) enum Conffile {
 /// unedited, so every install that predates the record would keep a stale default forever.
 ///
 /// # Errors
-/// Driver failures.
+/// Driver failures; in the read-only pass, the stop for a record to write.
 pub(crate) fn conffile_verdict(
-    tx: &Transaction,
+    s: &Seeding<'_>,
     set: &str,
     key: &str,
     shipped: &str,
     previously_shipped: &[String],
     current: Option<&str>,
     now: &str,
-) -> Result<Conffile, SettingsError> {
+) -> Result<Conffile, Stop> {
     let old_default = |cur: &str| previously_shipped.iter().any(|p| p == cur);
-    let record = seed_record(tx, set, key)?;
+    let record = seed_record(s.tx(), set, key)?;
     Ok(match (record, current) {
         (None, None) => {
-            insert_record(tx, set, key, Some(shipped), now)?;
+            insert_record(s.write()?, set, key, Some(shipped), now)?;
             Conffile::Insert
         }
         (None, Some(cur)) if cur == shipped => {
-            insert_record(tx, set, key, Some(shipped), now)?;
+            insert_record(s.write()?, set, key, Some(shipped), now)?;
             Conffile::Current
         }
         (None, Some(cur)) if old_default(cur) => {
-            insert_record(tx, set, key, Some(shipped), now)?;
+            insert_record(s.write()?, set, key, Some(shipped), now)?;
             Conffile::Replace
         }
         (None, Some(_)) => {
-            insert_record(tx, set, key, None, now)?;
+            insert_record(s.write()?, set, key, None, now)?;
             Conffile::EditedKept
         }
         (Some(_), None) => Conffile::Deleted,
         (Some(recorded), Some(cur)) if cur == shipped => {
             if recorded.as_deref() != Some(shipped) {
-                update_record(tx, set, key, shipped, now)?;
+                update_record(s.write()?, set, key, shipped, now)?;
             }
             Conffile::Current
         }
         (Some(recorded), Some(cur)) if recorded.as_deref() == Some(cur) || old_default(cur) => {
-            update_record(tx, set, key, shipped, now)?;
+            update_record(s.write()?, set, key, shipped, now)?;
             Conffile::Replace
         }
         (Some(_), Some(_)) => Conffile::EditedKept,
@@ -288,13 +299,116 @@ pub(crate) struct SeedRow {
     pub(crate) params: Vec<Value>,
 }
 
+/// Why one pass of a seed stopped before its end: a failure, or — only in the
+/// read-only pass — `None`, for a write the seed reached. Built with `None`
+/// only by [`Seeding::write`], so the write pass can never stop that way.
+#[derive(Debug)]
+pub(crate) struct Stop(Option<SettingsError>);
+
+impl<E> From<E> for Stop
+where
+    SettingsError: From<E>,
+{
+    fn from(error: E) -> Self {
+        Self(Some(SettingsError::from(error)))
+    }
+}
+
+impl Stop {
+    /// The failure the write pass stopped with.
+    fn into_error(self) -> SettingsError {
+        self.0
+            .unwrap_or_else(|| unreachable!("only the read-only pass is refused a write"))
+    }
+}
+
+/// One pass of a seed over its transaction: the read-only pass or the write
+/// pass. A seed reads through [`Seeding::tx`] and writes only through
+/// [`Seeding::write`].
+pub(crate) struct Seeding<'a> {
+    tx: &'a Transaction<'a>,
+    writes: bool,
+}
+
+impl<'a> Seeding<'a> {
+    /// The pass's transaction, for the reads a seed decides by.
+    pub(crate) fn tx(&self) -> &'a Transaction<'a> {
+        self.tx
+    }
+
+    /// The transaction to write through. In the read-only pass, the stop that
+    /// sends the seed to its write pass.
+    ///
+    /// # Errors
+    /// In the read-only pass, always.
+    pub(crate) fn write(&self) -> Result<&'a Transaction<'a>, Stop> {
+        if self.writes {
+            Ok(self.tx)
+        } else {
+            Err(Stop(None))
+        }
+    }
+}
+
+/// Runs the seed `pass` read-only first, and in a write transaction only when
+/// the read-only pass did not settle it.
+///
+/// A seeded file has nothing to write, so its open takes no write lock and
+/// never queues behind a rival's. The read-only pass runs in one deferred
+/// snapshot on the handle's reader. It settles the seed only when it ran to its
+/// end without asking for a write and without changing a row; its answer is
+/// then the one the write pass would give on that snapshot. Anything else, a
+/// failure included, goes to the write pass, where `pass` decides again under
+/// the lock: a rival that seeded meanwhile is seen there, and every error is
+/// the write pass's own.
+///
+/// # Errors
+/// The write pass's failures, or [`SettingsError::LockRetryExhausted`] when it
+/// meets a held lock.
+pub(crate) async fn seed_read_first<T, F>(conn: &Connection, pass: F) -> Result<T, SettingsError>
+where
+    F: Fn(&Seeding<'_>) -> Result<T, Stop> + Send + Sync + 'static,
+    T: Send + 'static,
+{
+    let pass = Arc::new(pass);
+    let probe = Arc::clone(&pass);
+    let settled = conn
+        .with_read(move |conn| {
+            let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred).seal()?;
+            let before = conn.total_changes();
+            let found = probe(&Seeding {
+                tx: &tx,
+                writes: false,
+            });
+            let unchanged = conn.total_changes() == before;
+            tx.rollback().seal()?;
+            Ok::<_, SettingsError>(found.ok().filter(|_| unchanged))
+        })
+        .await;
+    if let Ok(Some(found)) = settled {
+        return Ok(found);
+    }
+    conn.with_conn(move |conn| {
+        let tx = begin_migration_tx(conn)?;
+        let found = pass(&Seeding {
+            tx: &tx,
+            writes: true,
+        })
+        .map_err(Stop::into_error)?;
+        commit_migration_tx(tx)?;
+        Ok(found)
+    })
+    .await
+}
+
 /// Inserts every row of `set` whose key was never seeded, through
 /// `insert_sql` (whose conflict arm must never overwrite a declared value, so
 /// a row present from before the record existed keeps what it holds), and
 /// records each key. Returns the count of rows actually written.
 ///
 /// # Errors
-/// Driver failures, or [`SettingsError::LockRetryExhausted`] under a held lock.
+/// Driver failures, or [`SettingsError::LockRetryExhausted`] under a held lock
+/// when a key is still to seed.
 pub(crate) async fn seed_set(
     conn: &Connection,
     set: &str,
@@ -303,43 +417,38 @@ pub(crate) async fn seed_set(
     now: &str,
 ) -> Result<usize, SettingsError> {
     let (set, insert_sql, now) = (set.to_owned(), insert_sql.to_owned(), now.to_owned());
-    conn.with_conn(move |conn| {
-        let tx = begin_migration_tx(conn)?;
-        let inserted = seed_rows(&tx, &set, &insert_sql, rows, &now)?;
-        commit_migration_tx(tx)?;
-        Ok(inserted)
-    })
-    .await
+    seed_read_first(conn, move |s| seed_rows(s, &set, &insert_sql, &rows, &now)).await
 }
 
-/// [`seed_set`] inside a transaction the caller owns, so a seed whose rows
-/// depend on other reads makes those reads in the same transaction.
+/// [`seed_set`] inside a pass the caller owns, so a seed whose rows depend on
+/// other reads makes those reads in the same transaction.
 ///
 /// # Errors
-/// Driver failures.
+/// Driver failures; in the read-only pass, the stop for a key to seed.
 pub(crate) fn seed_rows(
-    tx: &Transaction,
+    s: &Seeding<'_>,
     set: &str,
     insert_sql: &str,
-    rows: Vec<SeedRow>,
+    rows: &[SeedRow],
     now: &str,
-) -> Result<usize, SettingsError> {
+) -> Result<usize, Stop> {
     let mut inserted = 0usize;
     for row in rows {
-        if recorded(tx, set, &row.key)? {
+        if recorded(s.tx(), set, &row.key)? {
             continue;
         }
+        let tx = s.write()?;
         // Counted from the rows the insert itself returns, never from the
         // connection's change counter.
         inserted += tx
-            .query(&format!("{insert_sql}\n RETURNING 1"), row.params)
+            .query(&format!("{insert_sql}\n RETURNING 1"), row.params.clone())
             .seal()?
             .len();
         tx.execute(
             "INSERT INTO shipped_seed_rows (seed_set, seed_key, seeded_at) VALUES (?1, ?2, ?3)",
             [
                 Value::Text(set.to_string()),
-                Value::Text(row.key),
+                Value::Text(row.key.clone()),
                 Value::Text(now.to_string()),
             ],
         )
@@ -383,9 +492,13 @@ mod tests {
         db.conn()
             .with_conn(|conn| {
                 let tx = begin_migration_tx(conn)?;
+                let s = Seeding {
+                    tx: &tx,
+                    writes: true,
+                };
                 let old = vec!["h-old".to_owned()];
                 let v = |key: &'static str, cur: Option<&'static str>| {
-                    conffile_verdict(&tx, "t", key, "h-new", &old, cur, "now").expect("verdict")
+                    conffile_verdict(&s, "t", key, "h-new", &old, cur, "now").expect("verdict")
                 };
                 assert_eq!(v("absent", None), Conffile::Insert);
                 assert_eq!(v("absent", None), Conffile::Deleted);

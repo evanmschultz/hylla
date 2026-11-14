@@ -142,8 +142,6 @@ async function renderStatusBar() {
         home="/Users/x"
         onCd={() => {}}
         onWorkspaceChange={() => {}}
-        onOpenMini={() => {}}
-        hasComposer={false}
         privateActive={false}
       />,
     );

@@ -1,5 +1,5 @@
+import { native } from "@/lib/native";
 import { create } from "zustand";
-import { native } from "../lib/native";
 
 export type QueuedEdit = {
   id: string;

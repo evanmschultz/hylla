@@ -39,19 +39,18 @@ import {
 } from "./desktop.test-support";
 import { hasBlockRoom, ringOf } from "./focusRing.test-support";
 import {
-  answerDraftKey,
   answeredMessage,
   DELETE_TAKES,
   type DetailCard,
   HOLD_TO_SELECT_MS,
   KanbanCardDetail,
-  keptOn,
   lostThread,
   questionShown,
   refusalReason,
   threadIds,
   threadSummary,
 } from "./KanbanCardDetail";
+import { answerDraftKey, keptOn } from "./keptText";
 import { openPinnedBox } from "./pinnedBox.test-support";
 import {
   ASKER,

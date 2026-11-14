@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 
-import { EditorState } from "@codemirror/state";
+import { usePreferencesStore } from "@/modules/settings/preferences";
+import { ThemeProvider } from "@/modules/theme";
 import { EditorView } from "@codemirror/view";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import { createRef } from "react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import {
   afterEach,
   beforeAll,
@@ -14,17 +14,9 @@ import {
   it,
   vi,
 } from "vitest";
-import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
-import { usePreferencesStore } from "@/modules/settings/preferences";
-import { ThemeProvider } from "@/modules/theme";
-import { EditorPane, type EditorPaneHandle } from "./EditorPane";
-import {
-  inlineCompletion,
-  triggerInlineCompletion,
-} from "./lib/autocomplete/inlineExtension";
+import { EditorPane } from "./EditorPane";
 
-// The editor, its document, its autocomplete and the settings store run for
-// real. Only the desktop answers, through Tauri's own IPC mock, in its reply
+// The editor, its document and the settings store run for real. Only the desktop answers, through Tauri's own IPC mock, in its reply
 // shapes. Installed before any module loads: some listen for desktop events
 // as they are imported.
 await vi.hoisted(async () => {
@@ -33,28 +25,10 @@ await vi.hoisted(async () => {
   mocks.mockIPC(() => null, { shouldMockEvents: true });
 });
 
-// Every completion autocomplete asks a model for. The AI SDK's own call runs;
-// it is only watched. A request then never leaves the app on this build: the
-// model route refuses it before the network, so the ask is the observable.
-const modelAsks = vi.hoisted(() => ({ prompts: [] as unknown[] }));
-vi.mock("ai", async (importOriginal) => {
-  const real = await importOriginal<typeof import("ai")>();
-  const generateText: typeof real.generateText = (options) => {
-    modelAsks.prompts.push(options.prompt);
-    return real.generateText(options);
-  };
-  return { ...real, generateText };
-});
-
 /** Every file the desktop was asked to write, in order. */
 let written: string[];
-/** Every command the app sent the desktop, in order. */
-let sent: string[];
 
 const before = usePreferencesStore.getState();
-
-/** A local model server nothing listens on: only the request is looked at. */
-const MODEL_URL = "http://127.0.0.1:9/v1";
 
 beforeAll(() => {
   // CodeMirror measures text with these; jsdom draws nothing.
@@ -70,24 +44,14 @@ beforeAll(() => {
 
 beforeEach(() => {
   written = [];
-  sent = [];
-  modelAsks.prompts = [];
   usePreferencesStore.setState({
     editorAutoSaveMode: "onFocusChange",
     editorFormatOnSave: false,
-    // A saved "on" from before the chat was switched off, for a model on this
-    // machine that needs no key.
-    autocompleteEnabled: true,
-    autocompleteProvider: "lmstudio",
-    autocompleteTrigger: "auto",
-    lmstudioBaseURL: MODEL_URL,
-    lmstudioModelId: "qwen",
   });
   mockWindows("main");
   mockIPC(
     (cmd, raw) => {
       const args = (raw ?? {}) as Record<string, unknown>;
-      sent.push(cmd);
       switch (cmd) {
         case "fs_read_file":
           return {
@@ -117,16 +81,10 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-function Screen({
-  active,
-  handle,
-}: {
-  active: boolean;
-  handle?: React.Ref<EditorPaneHandle>;
-}) {
+function Screen({ active }: { active: boolean }) {
   return (
     <ThemeProvider>
-      <EditorPane ref={handle} path="/a.ts" active={active} />
+      <EditorPane path="/a.ts" active={active} />
       <button type="button" data-testid="elsewhere" />
     </ThemeProvider>
   );
@@ -181,50 +139,5 @@ describe("editor pane, save when you leave the editor", () => {
     view.rerender(<Screen active={false} />);
     await new Promise((r) => setTimeout(r, 20));
     expect(written).toEqual([]);
-  });
-});
-
-// AI autocomplete calls a model straight from the chat's keys, so it is off
-// wherever the chat is, whatever an older saved setting says.
-describe("editor pane, AI autocomplete", () => {
-  it("control: the same autocomplete, switched on, asks the model", async () => {
-    const view = new EditorView({
-      parent: document.body,
-      state: EditorState.create({
-        doc: "const x = 1;\n",
-        selection: { anchor: 13 },
-        extensions: inlineCompletion({
-          getPrefs: () => ({
-            enabled: true,
-            trigger: "auto",
-            provider: "lmstudio",
-            modelId: "qwen",
-            apiKey: null,
-            lmstudioBaseURL: MODEL_URL,
-          }),
-          getPath: () => "/a.ts",
-          getLanguage: () => "ts",
-        }),
-      }),
-    });
-    try {
-      triggerInlineCompletion(view);
-      await waitFor(() => expect(modelAsks.prompts).toHaveLength(1));
-      expect(String(modelAsks.prompts[0])).toContain("const x = 1;");
-    } finally {
-      view.destroy();
-    }
-  });
-
-  it("stays off even when a saved setting says on", async () => {
-    expect(AI_CHAT_ON_THIS_BUILD).toBe(false);
-    const handle = createRef<EditorPaneHandle>();
-    const view = render(<Screen active handle={handle} />);
-    await typedInto(view.container);
-    act(() => handle.current?.triggerAiComplete());
-    // Past the typing pause after which a suggestion would be asked for.
-    await new Promise((r) => setTimeout(r, 450));
-    expect(modelAsks.prompts).toEqual([]);
-    expect(sent).not.toContain("ai_http_stream");
   });
 });

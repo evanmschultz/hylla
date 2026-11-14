@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { Channel, transformCallback } from "@tauri-apps/api/core";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SocketEventMap, WebSocketLike } from "./connection";
+import type { SendOptions, SocketEventMap, WebSocketLike } from "./connection";
 import { SHIPPED_MAX_FRAME } from "./frameBound.test-support";
 import { CLOSE } from "./frames";
 import { createRpcClient, RemoteError } from "./rpcClient";
@@ -23,6 +23,8 @@ class FakeSocket implements WebSocketLike {
   readonly url = "ws://desktop.test/rpc";
   binaryType: BinaryType = "blob";
   readonly sent: PhoneFrame[] = [];
+  /** What each send was asked beside its frame, by command. */
+  readonly sendOptions: [string, SendOptions | undefined][] = [];
   closedWith: number | undefined;
   private readonly handlers: Handlers = {
     open: [],
@@ -38,8 +40,10 @@ class FakeSocket implements WebSocketLike {
     (this.handlers[type] as ((ev: SocketEventMap[K]) => void)[]).push(fn);
   }
 
-  send(data: Uint8Array<ArrayBuffer>): void {
-    this.sent.push(decodePhoneFrame(data, SHIPPED_MAX_FRAME));
+  send(data: Uint8Array<ArrayBuffer>, options?: SendOptions): void {
+    const frame = decodePhoneFrame(data, SHIPPED_MAX_FRAME);
+    this.sent.push(frame);
+    this.sendOptions.push([frame.cmd, options]);
   }
 
   close(code?: number): void {
@@ -365,6 +369,60 @@ describe("rpc client", () => {
     client.close();
     expect(((await pending) as RemoteError).kind).toBe("disconnected");
     expect(socket.closedWith).toBe(1000);
+  });
+
+  it("a quiet call asks its socket to send quietly, and any other call asks nothing", async () => {
+    const client = createRpcClient(socket, BOUND);
+    const quiet = client
+      .invoke("hylla_kanban_board_mark", {}, { pace: "quiet" })
+      .catch(() => undefined);
+    const typed = client.invoke("hylla_draft_save", {}).catch(() => undefined);
+    expect(socket.sendOptions).toEqual([
+      ["hylla_kanban_board_mark", { pace: "quiet" }],
+      ["hylla_draft_save", undefined],
+    ]);
+    client.close();
+    await Promise.all([quiet, typed]);
+  });
+
+  // A part is the rest of the same answer, so it is as quiet as the call it belongs to.
+  it("the parts of a quiet call's held answer are asked for quietly, and the parts of any other are not", async () => {
+    const body = new TextEncoder().encode(JSON.stringify({ at: 3 }));
+    const sha256 = createHash("sha256").update(body).digest("hex");
+    const client = createRpcClient(socket, BOUND);
+    for (const [cmd, options] of [
+      ["hylla_kanban_board_since", { pace: "quiet" }],
+      ["hylla_kanban_card", undefined],
+    ] as const) {
+      const answer = client.invoke(cmd, {}, options);
+      const call = socket.sent[socket.sent.length - 1];
+      const asked = socket.sent.length + 1;
+      socket.deliver({
+        kind: "OK_SPLIT",
+        id: call.id,
+        split: {
+          token: 4,
+          kind: "json",
+          total_bytes: body.length,
+          part_bytes: body.length,
+          sha256,
+        },
+      });
+      await vi.waitFor(() => expect(socket.sent.length).toBe(asked));
+      socket.deliver({
+        kind: "OK_RAW",
+        id: socket.sent[asked - 1].id,
+        bytes: body,
+      });
+      expect(await answer).toEqual({ at: 3 });
+    }
+    expect(socket.sendOptions).toEqual([
+      ["hylla_kanban_board_since", { pace: "quiet" }],
+      ["rpc_part", { pace: "quiet" }],
+      ["hylla_kanban_card", undefined],
+      ["rpc_part", undefined],
+    ]);
+    client.close();
   });
 
   /**

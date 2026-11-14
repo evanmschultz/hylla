@@ -212,6 +212,20 @@ describe("native link", () => {
     expect(link.sent).toEqual([Uint8Array.from([1])]);
   });
 
+  it("a quiet send says so in x-hylla-link-pace beside its link id, and any other send says nothing", async () => {
+    const socket = openNativeLink("/rpc");
+    await settle();
+    socket.send(Uint8Array.from([1]), { pace: "quiet" });
+    socket.send(Uint8Array.from([2]));
+    await settle();
+    expect(link.sendLinkIds).toEqual(["0", "0"]);
+    expect(
+      link.sendPaces,
+      "only a quiet send may carry header x-hylla-link-pace, and only as quiet",
+    ).toEqual(["quiet", null]);
+    expect(link.sent).toEqual([Uint8Array.from([1]), Uint8Array.from([2])]);
+  });
+
   // The old socket's frames carry that session's protocol state, so writing them
   // into the link that replaced it would act on them as the new session's.
   it("a send from a socket whose link was replaced fails that socket alone and never reaches the live link", async () => {

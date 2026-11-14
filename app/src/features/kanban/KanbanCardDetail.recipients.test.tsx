@@ -2395,6 +2395,8 @@ describe("the pinned box's To row on a narrow screen", () => {
       restore();
       cleanup();
     }
+    // A device of its own: the words kept above are no draft of this one's.
+    stubDraftStorage();
     // The bar drawn over the area's last 40 px: that is no room, and the
     // words give it up, 111 px, so Send's foot meets the bar's top.
     const area = { room: 349 } as { room: number; box?: number };

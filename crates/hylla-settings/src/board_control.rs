@@ -44,43 +44,51 @@ impl SettingsDb {
             checked_name("colour", colour)?;
         }
         let now = util::now_rfc3339()?;
-        self.conn().with_conn(move |conn| {
-            let tx = crate::migrate::begin_migration_tx(conn)?;
+        crate::seed::seed_read_first(self.conn(), move |s| {
+            let tx = s.tx();
             let mut report = BoardColumnColourSeedReport::default();
             let mut rows = Vec::new();
-            for (name, colour) in colours {
-                if crate::seed::seed_record(&tx, "board_column_colours", &name)?.is_some() {
+            for (name, colour) in &colours {
+                if crate::seed::seed_record(tx, "board_column_colours", name)?.is_some() {
                     continue;
                 }
-                match column_on(&tx, &name) {
+                match column_on(tx, name) {
                     Ok(column) if column.colour.is_none() => {}
                     Ok(_) | Err(SettingsError::UnknownBoardDeclaration { .. }) => {
-                        crate::seed::insert_record(&tx, "board_column_colours", &name, None, &now)?;
+                        crate::seed::insert_record(
+                            s.write()?,
+                            "board_column_colours",
+                            name,
+                            None,
+                            &now,
+                        )?;
                         continue;
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => return Err(error.into()),
                 }
-                match offered_colour(&tx, Some(&colour)) {
+                match offered_colour(tx, Some(colour.as_str())) {
                     Ok(()) => {}
                     Err(error @ SettingsError::UnknownBoardDeclaration { .. }) => {
-                        report.skipped.push((name, error.to_string()));
+                        report.skipped.push((name.clone(), error.to_string()));
                         continue;
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => return Err(error.into()),
                 }
                 rows.push(crate::seed::SeedRow {
                     key: name.clone(),
-                    params: vec![crate::db::Value::Text(name), crate::db::Value::Text(colour)],
+                    params: vec![name.clone().into(), colour.clone().into()],
                 });
             }
             report.updated = crate::seed::seed_rows(
-                &tx, "board_column_colours",
+                s,
+                "board_column_colours",
                 "UPDATE workflow_board_columns SET colour = ?2 WHERE name = ?1 AND colour IS NULL",
-                rows, &now,
+                &rows,
+                &now,
             )?;
-            crate::migrate::commit_migration_tx(tx)?;
             Ok(report)
-        }).await
+        })
+        .await
     }
 }
 

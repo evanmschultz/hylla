@@ -1259,35 +1259,20 @@ async fn through_the_gate_waiting_items_arrive_and_are_acknowledged_every_time()
 }
 
 /// A session that ends on an error exits non-zero on its own, its client still holding stdin, and
-/// closes its audit run as `failed`. The watcher is broken after a tool call opened the run: a
-/// question row it can no longer decode, then a write that moves the head so the next poll reads
-/// it.
+/// closes its audit run as `failed`. The watcher is broken after a tool call opened the run, as
+/// [`break_the_held_item`] breaks it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_that_fails_closes_its_audit_run_as_failed() {
     let fixture = Fixture::new();
     let work = fixture.work().await;
     card(&work, CARD).await;
-    ask(&work, "a-mine", ASKER).await;
+    let held = raw_comment(&work, CARD, "a-held", PERSON, &[ASKER]).await;
 
     let mut serve = Serve::spawn(&fixture.data_dir, true);
     serve.initialize();
+    handed(&mut serve, &work, &held).await;
     serve.call("hylla_board_get", json!({}));
-
-    // Counted from the rows the statement itself returned.
-    let corrupted: Vec<String> = rusqlite::Connection::open(fixture.work_db.as_std_path())
-        .expect("open work.db")
-        .prepare("UPDATE nodes SET content = 'not a payload' WHERE kind = ?1 RETURNING kind")
-        .expect("prepare the corruption")
-        .query_map([WorkNodeKind::Question.as_str()], |row| row.get(0))
-        .expect("corrupt the question")
-        .collect::<Result<_, _>>()
-        .expect("corrupted rows");
-    assert_eq!(
-        corrupted,
-        [WorkNodeKind::Question.as_str()],
-        "exactly the one question row"
-    );
-    ask(&work, "b-moves-the-head", "someone-else").await;
+    break_the_held_item(&fixture, &work).await;
 
     serve
         .io
@@ -1635,27 +1620,47 @@ fn the_one_error_line(stderr: &str, says: &str, cause: &str) -> String {
     line.to_owned()
 }
 
+/// Waits until the session was handed `held` and recorded it, so its read holds the item: each
+/// later poll that a change reaches reads the item's row again.
+async fn handed(serve: &mut Serve, work: &WorkGraph, held: &WorkNode) {
+    let event = serve.next_event();
+    assert_eq!(
+        event["meta"]["item_id"],
+        json!(held.id.to_string()),
+        "{event}"
+    );
+    await_receipt(work, held.id.as_str(), ReceiptStage::Delivered).await;
+}
+
+/// Breaks `work.db` under a running session at a row its next poll must read. The one comment,
+/// which the session holds, is overwritten in place, so no change names it; then a new comment
+/// to the session makes that poll read every row the session holds again.
+async fn break_the_held_item(fixture: &Fixture, work: &WorkGraph) {
+    // Counted from the rows the statement itself returned.
+    let damaged: Vec<String> = rusqlite::Connection::open(fixture.work_db.as_std_path())
+        .expect("open work.db")
+        .prepare("UPDATE nodes SET content = 'not a payload' WHERE kind = ?1 RETURNING kind")
+        .expect("prepare the damage")
+        .query_map([WorkNodeKind::Comment.as_str()], |row| row.get(0))
+        .expect("damage the held comment")
+        .collect::<Result<_, _>>()
+        .expect("damaged rows");
+    assert_eq!(damaged, [WorkNodeKind::Comment.as_str()]);
+    raw_comment(work, CARD, "b-reads-again", PERSON, &[ASKER]).await;
+}
+
 /// A `work.db` that fails while the session runs ends the serve with one plain line.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_serve_whose_work_db_fails_says_why_in_one_plain_line() {
     let fixture = Fixture::new();
     let work = fixture.work().await;
     card(&work, CARD).await;
-    ask(&work, "a-mine", ASKER).await;
+    let held = raw_comment(&work, CARD, "a-held", PERSON, &[ASKER]).await;
     let mut serve = Serve::spawn_logged(&fixture.data_dir, true);
     serve.initialize();
+    handed(&mut serve, &work, &held).await;
     serve.call("hylla_board_get", json!({}));
-
-    let corrupted: Vec<String> = rusqlite::Connection::open(fixture.work_db.as_std_path())
-        .expect("open work.db")
-        .prepare("UPDATE nodes SET content = 'not a payload' WHERE kind = ?1 RETURNING kind")
-        .expect("prepare the corruption")
-        .query_map([WorkNodeKind::Question.as_str()], |row| row.get(0))
-        .expect("corrupt the question")
-        .collect::<Result<_, _>>()
-        .expect("corrupted rows");
-    assert_eq!(corrupted, [WorkNodeKind::Question.as_str()]);
-    ask(&work, "b-moves-the-head", "someone-else").await;
+    break_the_held_item(&fixture, &work).await;
 
     let stderr = serve.failed_stderr();
     assert_eq!(
@@ -1879,22 +1884,13 @@ async fn a_failed_session_whose_audit_run_cannot_close_says_each_failure_once() 
     let fixture = Fixture::new();
     let work = fixture.work().await;
     card(&work, CARD).await;
-    ask(&work, "a-mine", ASKER).await;
+    let held = raw_comment(&work, CARD, "a-held", PERSON, &[ASKER]).await;
     let mut serve = Serve::spawn_logged(&fixture.data_dir, true);
     serve.initialize();
+    handed(&mut serve, &work, &held).await;
     serve.call("hylla_board_get", json!({}));
     let run_id = close_the_live_run_elsewhere(&fixture).await;
-
-    let corrupted: Vec<String> = rusqlite::Connection::open(fixture.work_db.as_std_path())
-        .expect("open work.db")
-        .prepare("UPDATE nodes SET content = 'not a payload' WHERE kind = ?1 RETURNING kind")
-        .expect("prepare the corruption")
-        .query_map([WorkNodeKind::Question.as_str()], |row| row.get(0))
-        .expect("corrupt the question")
-        .collect::<Result<_, _>>()
-        .expect("corrupted rows");
-    assert_eq!(corrupted, [WorkNodeKind::Question.as_str()]);
-    ask(&work, "b-moves-the-head", "someone-else").await;
+    break_the_held_item(&fixture, &work).await;
 
     let stderr = serve.failed_stderr();
     let errors = error_lines(&stderr);
@@ -2095,9 +2091,12 @@ async fn a_close_that_read_no_state_claims_none(left: LeftAs, session_fails: boo
     let fixture = Fixture::new();
     let work = fixture.work().await;
     card(&work, CARD).await;
-    ask(&work, "a-mine", ASKER).await;
+    let held = raw_comment(&work, CARD, "a-held", PERSON, &[ASKER]).await;
     let mut serve = Serve::spawn_logged(&fixture.data_dir, session_fails);
     serve.initialize();
+    if session_fails {
+        handed(&mut serve, &work, &held).await;
+    }
     serve.call("hylla_board_get", json!({}));
     let (audit, run_id) = raw_audit(&fixture).await;
     let set = match left {
@@ -2115,14 +2114,7 @@ async fn a_close_that_read_no_state_claims_none(left: LeftAs, session_fails: boo
         .expect("another writer changes the run");
     let before = the_stored_run(&audit, &run_id);
     if session_fails {
-        rusqlite::Connection::open(fixture.work_db.as_std_path())
-            .expect("open work.db")
-            .execute(
-                "UPDATE nodes SET content = 'not a payload' WHERE kind = ?1",
-                [WorkNodeKind::Question.as_str()],
-            )
-            .expect("corrupt the question");
-        ask(&work, "b-moves-the-head", "someone-else").await;
+        break_the_held_item(&fixture, &work).await;
     } else {
         drop(serve.stdin.take());
     }

@@ -48,6 +48,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useFirstRowOnNewWords } from "./linkPickerChoice";
 
 /**
  * What a composer that links needs from its caller. A card being written on
@@ -606,24 +607,8 @@ export function LinkPicker({
     );
   };
 
-  // cmdk chooses its first row as the query changes, before the page for
-  // that query lands; once it has, a choice no longer on the list is moved
-  // to the first row, by cmdk's own Home key, so Return picks what is seen
-  // and the combobox names it. A row refused at the pick leaves the list too.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: runs as the rows shown change.
-  useLayoutEffect(() => {
-    const field = input.current;
-    if (shown === null || field === null) return;
-    const active = field.getAttribute("aria-activedescendant");
-    const list = document.getElementById(
-      field.getAttribute("aria-controls") ?? "",
-    );
-    const row = active === null ? null : document.getElementById(active);
-    if (row !== null && list?.contains(row)) return;
-    field.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "Home", bubbles: true }),
-    );
-  }, [shown, gone]);
+  // A page for new words chooses its first row, the best match.
+  useFirstRowOnNewWords(input, shown, gone);
 
   // Back from the line chooser, focus is the list's again, on the row that
   // opened it. The list stays drawn, hidden, while the chooser shows: drawn

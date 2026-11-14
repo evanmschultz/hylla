@@ -39,7 +39,7 @@ fn named_read() -> BoardGetParams {
 fn card_get() -> CardGetParams {
     CardGetParams {
         card_id: NAMED.to_owned(),
-        include_threads: None,
+        ..Default::default()
     }
 }
 

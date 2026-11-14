@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use hylla_remote_link::client::{ClientError, PinnedDesktop, SealedClient};
 use hylla_remote_link::handshake::{Mode, PSK_LEN, StaticKeypair};
-use hylla_remote_link::pacing::KeystrokePolicy;
+use hylla_remote_link::pacing::{KeystrokePolicy, Pace};
 use hylla_remote_link::record::{Inbound, LinkBounds, RecordBuckets};
 use hylla_remote_link::test_responder::{
-    Admitted, InProcessDesktop, PhoneRecord, REJECT_CODE, REJECT_REASON,
+    Admitted, DesktopLink, InProcessDesktop, PhoneRecord, REJECT_CODE, REJECT_REASON, SeenRecord,
 };
 use tokio::net::TcpListener;
 
@@ -437,10 +437,14 @@ fn chaffing_bounds() -> LinkBounds {
     }
 }
 
-/// An admitted client, one paced frame sent, its chaff tail running. Returns the desktop too,
-/// because its listener and handles stay alive only with it.
+/// An admitted client on the chaffing bounds. Returns the desktop too, because its listener and
+/// handles stay alive only with it.
 async fn chaffing_client() -> (SealedClient, Admitted, InProcessDesktop) {
-    let mut desktop = InProcessDesktop::start(PATH, chaffing_bounds(), Some(PSK)).await;
+    client_with(chaffing_bounds()).await
+}
+
+async fn client_with(bounds: LinkBounds) -> (SealedClient, Admitted, InProcessDesktop) {
+    let mut desktop = InProcessDesktop::start(PATH, bounds, Some(PSK)).await;
     let phone = StaticKeypair::generate().expect("phone key");
     let client = SealedClient::pair(&desktop.link(*desktop.public(), PSK), &phone, "phone", PATH)
         .await
@@ -524,4 +528,116 @@ async fn a_healthy_close_under_the_same_bound_seals_and_completes_its_handshake(
             reason: "done".to_owned(),
         })
     );
+}
+
+/// ChaCha20-Poly1305 tag: ciphertext length is plaintext length plus this.
+const TAG: usize = 16;
+/// The declared bounds' paced record (777) and smallest bucket (61), on the wire.
+const PACED_LEN: usize = 777 + TAG;
+const SMALL_LEN: usize = 61 + TAG;
+
+/// The declared bounds on a 3 ms tick with a fixed tail: zero ends a burst on the tick after
+/// its key; an hour keeps it running for the whole test.
+fn paced_bounds(tail_ms: u64) -> LinkBounds {
+    let bounds = declared_bounds();
+    LinkBounds {
+        keystrokes: KeystrokePolicy::from_millis(3, tail_ms, tail_ms, 777, &bounds.buckets)
+            .expect("policy"),
+        ..bounds
+    }
+}
+
+const HOUR_MS: u64 = 3_600_000;
+
+fn seen(len: usize, flagged: bool, frame: &[u8]) -> SeenRecord {
+    SeenRecord {
+        len,
+        flagged,
+        frame: Some(frame.to_vec()),
+    }
+}
+
+/// A send that does not return within the responder's own bound has hung.
+async fn returns<T>(send: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(5), send)
+        .await
+        .expect("the send returned")
+}
+
+/// `send` is the keystroke entry: a small frame through it starts the beat, paced and flagged,
+/// where a quiet one would leave small and unflagged.
+#[tokio::test]
+async fn send_paces_a_small_frame_as_typing() {
+    let (mut client, mut admitted, _desktop) = client_with(paced_bounds(HOUR_MS)).await;
+    returns(client.send(b"k")).await.expect("send");
+    let expected = [seen(PACED_LEN, true, b"k")];
+    assert_eq!(read(&mut admitted.link, expected.len()).await, expected);
+    client.close(1000, "done").await.expect("close");
+}
+
+/// The next `n` records the phone sent.
+async fn read(link: &mut DesktopLink, n: usize) -> Vec<SeenRecord> {
+    let mut records = Vec::with_capacity(n);
+    for _ in 0..n {
+        records.push(link.next_record().await);
+    }
+    records
+}
+
+/// Inside a burst a quiet send returns once its record has left, paced and flagged on the next
+/// tick, behind the key ahead of it.
+#[tokio::test]
+async fn a_quiet_send_inside_a_burst_returns_after_its_record_left_on_a_tick() {
+    let (mut client, mut admitted, _desktop) = client_with(paced_bounds(HOUR_MS)).await;
+    returns(client.send(b"k")).await.expect("key");
+    returns(client.send_with(b"q", Pace::Quiet))
+        .await
+        .expect("quiet");
+    let expected = [seen(PACED_LEN, true, b"k"), seen(PACED_LEN, true, b"q")];
+    assert_eq!(read(&mut admitted.link, expected.len()).await, expected);
+    client.close(1000, "done").await.expect("close");
+}
+
+/// A quiet send waiting as the tail runs out rides the burst's last, unflagged record and
+/// returns; the burst is over, so the next quiet send leaves at once, small.
+#[tokio::test]
+async fn a_quiet_send_as_the_tail_runs_out_returns_and_the_burst_ends() {
+    let (mut client, mut admitted, _desktop) = client_with(paced_bounds(0)).await;
+    returns(client.send(b"k")).await.expect("key");
+    returns(client.send_with(b"q", Pace::Quiet))
+        .await
+        .expect("quiet");
+    returns(client.send_with(b"r", Pace::Quiet))
+        .await
+        .expect("after");
+    let expected = [
+        seen(PACED_LEN, true, b"k"),
+        seen(PACED_LEN, false, b"q"),
+        seen(SMALL_LEN, false, b"r"),
+    ];
+    assert_eq!(read(&mut admitted.link, expected.len()).await, expected);
+    client.close(1000, "done").await.expect("close");
+}
+
+/// A bulk send inside a burst leaves at once and keeps the burst; a quiet send after it still
+/// rides a tick, in order.
+#[tokio::test]
+async fn a_bulk_send_inside_a_burst_then_a_quiet_one_keep_their_order_and_the_beat() {
+    let (mut client, mut admitted, _desktop) = client_with(paced_bounds(HOUR_MS)).await;
+    let bulk = patterned(1000);
+    returns(client.send(b"k")).await.expect("key");
+    returns(client.send_with(&bulk, Pace::Quiet))
+        .await
+        .expect("bulk");
+    returns(client.send_with(b"q", Pace::Quiet))
+        .await
+        .expect("quiet");
+    // 1000 bytes fit the 40 009 bucket in one record.
+    let expected = [
+        seen(PACED_LEN, true, b"k"),
+        seen(40_009 + TAG, true, &bulk),
+        seen(PACED_LEN, true, b"q"),
+    ];
+    assert_eq!(read(&mut admitted.link, expected.len()).await, expected);
+    client.close(1000, "done").await.expect("close");
 }

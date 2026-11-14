@@ -184,12 +184,14 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   // Its `ready` is the board's Ready column, never the graph renderer.
   "board-card-actions.spec.ts": "not-readiness",
   "board-card-delete.spec.ts": "not-readiness",
+  "board-card-edit-draft.spec.ts": "not-readiness",
   // Its `ready` is the board's Ready column, never the graph renderer.
   "board-card-in-place.spec.ts": "not-readiness",
   "board-card-load-error.spec.ts": "not-readiness",
   "board-card-markdown.spec.ts": "not-readiness",
   "board-columns-focus.spec.ts": "not-readiness",
   "board-control-client.spec.ts": "not-readiness",
+  "board-draft-asides.spec.ts": "not-readiness",
   "board-drafts.spec.ts": "not-readiness",
   "board-drafts.ts": "not-readiness",
   "board-edit-stale-base.spec.ts": "not-readiness",
@@ -205,6 +207,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-nesting.spec.ts": "not-readiness",
   "board-new-attachment.spec.ts": "not-readiness",
   "board-open-card-stays.spec.ts": "not-readiness",
+  "board-open-card.spec.ts": "not-readiness",
   // A card helper; it writes one card and reads no renderer state.
   "board-own-card.ts": "not-readiness",
   // A column helper; it filters the board and reads no renderer state.
@@ -277,6 +280,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "kanban.spec.ts": "not-readiness",
   "keyring-toast.spec.ts": "not-readiness",
   "launch-command-dialog.spec.ts": "not-readiness",
+  "link-picker-words.spec.ts": "not-readiness",
   "listen-refused.spec.ts": "not-readiness",
   "mount/boardFinder.tsx": "not-readiness",
   // Mounts a card's files with a stand-in desk; it reads no renderer state.

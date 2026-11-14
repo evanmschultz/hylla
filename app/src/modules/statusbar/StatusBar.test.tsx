@@ -34,8 +34,6 @@ const base = {
   home: "/Users/x",
   onCd: () => {},
   onWorkspaceChange: () => {},
-  onOpenMini: () => {},
-  hasComposer: false,
   privateActive: false,
 };
 
