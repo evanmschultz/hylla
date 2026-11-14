@@ -26,7 +26,7 @@ function tabLabel(tab: Tab | undefined): string {
  *
  * Format: `<project> — <tab>` (e.g. `hylla — src`), collapsing to just the
  * project when the focused terminal sits at the project root. Falls back to the
- * running build's productName (so a dev build reads "Hylla Dev") when there's
+ * running build's productName (so a test build reads its own name) when there's
  * nothing to show; until that resolves the title is left untouched.
  */
 export function useWindowTitle(

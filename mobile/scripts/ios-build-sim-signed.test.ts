@@ -23,7 +23,7 @@ const signed = join(scripts, "ios-build-sim-signed.sh");
 const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 const productOf = (conf: string) => json(join(mobile, "src-tauri", conf)).productName as string;
 
-/** A build dir shaped like `gen/apple/build` after a dev AND a prod build. */
+/** A build dir shaped like `gen/apple/build` after builds of two products. */
 function buildTree(): string {
   const root = mkdtempSync(join(tmpdir(), "ios-clear-"));
   roots.push(root);
@@ -31,11 +31,11 @@ function buildTree(): string {
     mkdirSync(dirname(join(root, rel)), { recursive: true });
     writeFileSync(join(root, rel), "x");
   };
-  file("arm64-sim/Hylla Dev.app/Hylla Dev");
+  file("arm64-sim/Hylla Test.app/Hylla Test");
   file("arm64-sim/Hylla.app/Hylla");
-  file("hylla-mobile_iOS.xcarchive/Products/Applications/Hylla Dev.app/Hylla Dev");
+  file("hylla-mobile_iOS.xcarchive/Products/Applications/Hylla Test.app/Hylla Test");
   file("hylla-mobile_iOS.xcarchive/Info.plist");
-  file("arm64/Hylla Dev.ipa");
+  file("arm64/Hylla Test.ipa");
   file("ExportOptions.plist");
   return root;
 }
@@ -43,20 +43,20 @@ function buildTree(): string {
 describe("ios-clear-sim-output.sh", () => {
   it("removes only the named product's simulator app and the scheme archive", () => {
     const root = buildTree();
-    const run = spawnSync("bash", [clear, root, "Hylla Dev"], { encoding: "utf8" });
+    const run = spawnSync("bash", [clear, root, "Hylla Test"], { encoding: "utf8" });
     expect(run.stderr).toBe("");
     expect(run.status).toBe(0);
-    expect(existsSync(join(root, "arm64-sim/Hylla Dev.app"))).toBe(false);
+    expect(existsSync(join(root, "arm64-sim/Hylla Test.app"))).toBe(false);
     expect(existsSync(join(root, "hylla-mobile_iOS.xcarchive"))).toBe(false);
     expect(existsSync(join(root, "arm64-sim/Hylla.app/Hylla"))).toBe(true);
-    expect(existsSync(join(root, "arm64/Hylla Dev.ipa"))).toBe(true);
+    expect(existsSync(join(root, "arm64/Hylla Test.ipa"))).toBe(true);
     expect(existsSync(join(root, "ExportOptions.plist"))).toBe(true);
   });
 
   it("succeeds on a first build where nothing exists yet", () => {
     const root = mkdtempSync(join(tmpdir(), "ios-clear-"));
     roots.push(root);
-    const run = spawnSync("bash", [clear, join(root, "build"), "Hylla Dev"], { encoding: "utf8" });
+    const run = spawnSync("bash", [clear, join(root, "build"), "Hylla Test"], { encoding: "utf8" });
     expect(run.status).toBe(0);
   });
 
@@ -65,7 +65,7 @@ describe("ios-clear-sim-output.sh", () => {
     const run = spawnSync("bash", [clear, root, name], { encoding: "utf8" });
     expect(run.status).toBe(2);
     expect(run.stderr).toContain("product name");
-    expect(existsSync(join(root, "arm64-sim/Hylla Dev.app/Hylla Dev"))).toBe(true);
+    expect(existsSync(join(root, "arm64-sim/Hylla Test.app/Hylla Test"))).toBe(true);
     expect(existsSync(join(root, "hylla-mobile_iOS.xcarchive/Info.plist"))).toBe(true);
   });
 });
@@ -85,7 +85,7 @@ function noCertificateEnv(team?: string): NodeJS.ProcessEnv {
 
 describe("ios-build-sim-signed.sh", () => {
   it("refuses with no team and no signing certificate, before clearing anything", () => {
-    const run = spawnSync("bash", [signed, "Hylla Dev"], { encoding: "utf8", env: noCertificateEnv() });
+    const run = spawnSync("bash", [signed, "Hylla Test"], { encoding: "utf8", env: noCertificateEnv() });
     expect(run.status).toBe(2);
     expect(run.stderr).toContain("no valid 'Apple Development' signing certificate");
     expect(run.stderr).toContain("Manage Certificates");
@@ -94,7 +94,7 @@ describe("ios-build-sim-signed.sh", () => {
   });
 
   it("treats an empty APPLE_DEVELOPMENT_TEAM as unset", () => {
-    const run = spawnSync("bash", [signed, "Hylla Dev"], { encoding: "utf8", env: noCertificateEnv("") });
+    const run = spawnSync("bash", [signed, "Hylla Test"], { encoding: "utf8", env: noCertificateEnv("") });
     expect(run.status).toBe(2);
     expect(run.stderr).toContain("no valid 'Apple Development' signing certificate");
   });
@@ -115,7 +115,7 @@ function grepIn(root: string, ...scope: string[]): string {
 }
 
 function runIn(root: string, env: NodeJS.ProcessEnv = {}) {
-  return spawnSync("bash", [join(root, "mobile/scripts/ios-build-sim-signed.sh"), "Hylla Dev"], {
+  return spawnSync("bash", [join(root, "mobile/scripts/ios-build-sim-signed.sh"), "Hylla Test"], {
     encoding: "utf8",
     env: { ...process.env, APPLE_DEVELOPMENT_TEAM: TEAM, ...env },
   });
@@ -328,7 +328,7 @@ describe("ios-build-sim-signed.sh with the team read from the keychain", () => {
 
   // With an App Store Connect key in the environment, tauri hands it to
   // xcodebuild and the simulator app fails its signature check.
-  it.each([["Hylla Dev"], ["--device"]])("hands tauri no App Store Connect key on a %s build", (arg) => {
+  it.each([["Hylla Test"], ["--device"]])("hands tauri no App Store Connect key on a %s build", (arg) => {
     const { run, apiEnv } = runDerivedWith(
       { APPLE_API_KEY: "KEYIDSENTINEL", APPLE_API_ISSUER: "ISSUERSENTINEL", APPLE_API_KEY_PATH: "/nowhere/AuthKey.p8" },
       arg,
@@ -339,9 +339,9 @@ describe("ios-build-sim-signed.sh with the team read from the keychain", () => {
 
   // A simulator build has no device to register and never reaches the portal.
   it.each([
-    [["Hylla Dev", "--register-devices"]],
+    [["Hylla Test", "--register-devices"]],
     [["--register-devices"]],
-    [["Hylla Dev", "--config", "src-tauri/tauri.dev.conf.json", "--register-devices"]],
+    [["Hylla Test", "--verbose","--register-devices"]],
   ])("refuses --register-devices off the device path: %j", (argv) => {
     const { run, args } = runDerived(...argv);
     expect(run.status).toBe(2);
@@ -351,25 +351,25 @@ describe("ios-build-sim-signed.sh with the team read from the keychain", () => {
   });
 
   it("hands a simulator build the keychain's team, and prints it nowhere", () => {
-    const { run, team, codesign, releaseDebug } = runDerived("Hylla Dev");
+    const { run, team, codesign, releaseDebug } = runDerived("Hylla Test");
     expect(team).toBe(KEYCHAIN_TEAM);
     expect(run.stdout + run.stderr).not.toContain(KEYCHAIN_TEAM);
-    expect(codesign).toBe("--verify --strict src-tauri/gen/apple/build/arm64-sim/Hylla Dev.app\n");
-    expect(run.stdout).toContain("signed src-tauri/gen/apple/build/arm64-sim/Hylla Dev.app");
+    expect(codesign).toBe("--verify --strict src-tauri/gen/apple/build/arm64-sim/Hylla Test.app\n");
+    expect(run.stdout).toContain("signed src-tauri/gen/apple/build/arm64-sim/Hylla Test.app");
     expect(run.status).toBe(0);
     // A simulator build is a debug build already, so it needs no profile override.
     expect(releaseDebug).toBe("unset");
   });
 
   it("runs a device build signed, with the caller's args and no simulator target", () => {
-    const { run, team, args, root, releaseDebug } = runDerived("--device", "--config", "src-tauri/tauri.dev.conf.json");
+    const { run, team, args, root, releaseDebug } = runDerived("--device", "--verbose");
     expect(run.stderr).not.toContain("not starting");
     expect(run.status).toBe(0);
     expect(team).toBe(KEYCHAIN_TEAM);
     // Without debug info in the release profile the Swift runtime's C exports
     // stay local on Xcode 27 and the device build fails at link.
     expect(releaseDebug).toBe("line-tables-only");
-    expect(args).toBe("ios build --config src-tauri/tauri.dev.conf.json");
+    expect(args).toBe("ios build --verbose");
     expect(run.stdout).not.toContain("clearing");
     expect(run.stdout + run.stderr).not.toContain(KEYCHAIN_TEAM);
     // tauri stamped the id into the tracked project; none of it survives.
@@ -381,20 +381,13 @@ describe("ios-build-sim-signed.sh with the team read from the keychain", () => {
 describe("package.json signed simulator scripts", () => {
   const scriptsOf = json(join(mobile, "package.json")).scripts as Record<string, string>;
   const prod = productOf("tauri.conf.json");
-  const dev = productOf("tauri.dev.conf.json");
 
-  it("build the product the config names, signed, dev with the dev config", () => {
+  it("build the product the config names, signed", () => {
     expect(scriptsOf["ios:build:sim:signed"]).toBe(`bash scripts/ios-build-sim-signed.sh '${prod}'`);
-    expect(scriptsOf["ios:build:sim:dev:signed"]).toBe(
-      `bash scripts/ios-build-sim-signed.sh '${dev}' --config src-tauri/tauri.dev.conf.json`,
-    );
   });
 
   it("build for a device through the same team lookup and leak guard", () => {
     expect(scriptsOf["ios:build"]).toBe("bash scripts/ios-build-sim-signed.sh --device");
-    expect(scriptsOf["ios:build:dev"]).toBe(
-      "bash scripts/ios-build-sim-signed.sh --device --config src-tauri/tauri.dev.conf.json",
-    );
   });
 
   it("never call tauri's signed build directly, which would skip both", () => {
@@ -404,7 +397,6 @@ describe("package.json signed simulator scripts", () => {
   });
 
   it("install the path tauri moves the signed product to", () => {
-    expect(scriptsOf["ios:run:sim:dev"]).toContain(`'src-tauri/gen/apple/build/arm64-sim/${dev}.app'`);
     expect(scriptsOf["ios:run:sim"]).toContain(`'src-tauri/gen/apple/build/arm64-sim/${prod}.app'`);
   });
 });

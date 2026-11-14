@@ -460,12 +460,12 @@ describe("the hylla command", () => {
     cli = () => ({
       ...base,
       state: "other_hylla",
-      pointsAt: "/Applications/Hylla Dev.app/Contents/MacOS/Hylla",
+      pointsAt: "/Applications/Hylla Test.app/Contents/MacOS/Hylla",
     });
     render(<CliCommandCard />);
     const status = await screen.findByTestId("about-cli-status");
     expect(status.textContent).toContain("opens another Hylla app");
-    expect(status.textContent).toContain("Hylla Dev.app");
+    expect(status.textContent).toContain("Hylla Test.app");
     expect(
       screen.getByRole("button", { name: "Install hylla command" }),
     ).toBeTruthy();

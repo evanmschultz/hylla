@@ -67,7 +67,7 @@ function fakeXcrun(listOutput: string, runtimes: string): { dir: string; app: st
   writeFileSync(join(root, "devices.json"), listOutput);
   writeFileSync(join(root, "runtimes.json"), runtimes);
   linkStubTool(bin, "xcrun");
-  const app = join(root, "Hylla Dev.app");
+  const app = join(root, "Hylla Test.app");
   mkdirSync(app, { recursive: true });
   return { dir: bin, app };
 }
@@ -92,7 +92,7 @@ function run(
   const base = { ...process.env };
   delete base.SIM_RUNTIME;
   delete base.SIM_DEVICE_TYPE;
-  return spawnSync("bash", [simRun, app, "io.hylla.mobile.dev", ...args], {
+  return spawnSync("bash", [simRun, app, "io.hylla.mobile.test", ...args], {
     encoding: "utf8",
     env: {
       ...base,

@@ -4,10 +4,9 @@
 //! of the two as its `link`, and the webview opens that question on the board
 //! or that desktop terminal.
 //!
-//! The scheme is this BUILD's, read from its Tauri config (`plugins.hylla-link`,
-//! overridden by `tauri.dev.conf.json`) — the same build config that registers it
-//! in the Info.plist — so a stable phone app reads a dev link as unknown and the
-//! reverse, never as a question.
+//! The scheme is this BUILD's, read from its Tauri config (`plugins.hylla-link`)
+//! — the same build config that registers it in the Info.plist — so a link under
+//! any other scheme reads as unknown, never as a question.
 //!
 //! A link can arrive before the webview listens (a cold start), so the latest
 //! one is held until the webview takes it, as well as announced.
@@ -158,15 +157,16 @@ mod tests {
         ))
     }
 
+    /// A link under any other scheme, such as one an older `-dev` root
+    /// seeded, is unknown to this build.
     #[test]
-    fn each_build_opens_its_own_link_and_reads_the_others_as_unknown() {
-        for (own, other) in [("hylla", "hylla-dev"), ("hylla-dev", "hylla")] {
-            assert_eq!(
-                parse(&sent(own), own),
-                OpenedLink::Question { id: ID_TEXT.into() },
-                "{own}"
-            );
-            assert_eq!(parse(&sent(other), own), OpenedLink::Unknown, "{own}");
+    fn the_build_opens_its_own_link_and_reads_another_scheme_as_unknown() {
+        assert_eq!(
+            parse(&sent("hylla"), "hylla"),
+            OpenedLink::Question { id: ID_TEXT.into() }
+        );
+        for other in ["hylla-dev", "other"] {
+            assert_eq!(parse(&sent(other), "hylla"), OpenedLink::Unknown, "{other}");
         }
     }
 
@@ -193,13 +193,13 @@ mod tests {
     /// sends, for this build only.
     #[test]
     fn a_terminal_link_opens_that_desktop_session_on_its_own_build() {
-        let sent = "hylla-dev://terminal?id=42&pid=81234";
+        let sent = "hylla://terminal?id=42&pid=81234";
         let opened = OpenedLink::Terminal { id: 42, pid: 81234 };
-        assert_eq!(parse(&url(sent), "hylla-dev"), opened);
-        assert_eq!(parse(&url(sent), "hylla"), OpenedLink::Unknown);
+        assert_eq!(parse(&url(sent), "hylla"), opened);
+        assert_eq!(parse(&url(sent), "other"), OpenedLink::Unknown);
         // The order of the two parameters is not part of the link.
-        let swapped = "hylla-dev://terminal?pid=81234&id=42";
-        assert_eq!(parse(&url(swapped), "hylla-dev"), opened);
+        let swapped = "hylla://terminal?pid=81234&id=42";
+        assert_eq!(parse(&url(swapped), "hylla"), opened);
         assert_eq!(
             parse(
                 &url("hylla://terminal?id=4294967295&pid=4294967295"),
@@ -247,11 +247,11 @@ mod tests {
     fn the_scheme_is_read_from_the_build_config() {
         let mut config = tauri::Config::default();
         assert_eq!(scheme_of(&config), None);
-        config.plugins.0.insert(
-            CONFIG_KEY.into(),
-            serde_json::json!({"scheme": "hylla-dev"}),
-        );
-        assert_eq!(scheme_of(&config).as_deref(), Some("hylla-dev"));
+        config
+            .plugins
+            .0
+            .insert(CONFIG_KEY.into(), serde_json::json!({"scheme": "my-hylla"}));
+        assert_eq!(scheme_of(&config).as_deref(), Some("my-hylla"));
     }
 
     /// The webview names the variants; renaming one silently breaks it.
