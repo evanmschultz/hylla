@@ -5,7 +5,6 @@
 #   [SIM_RUNTIME=<runtime>] [SIM_DEVICE_TYPE=<type>] \
 #     sim-run.sh <path/to/App.app> <bundle-identifier> [simulator-udid]
 #   e.g. sim-run.sh 'src-tauri/gen/apple/build/arm64-sim/Hylla.app' io.hylla.mobile
-#        sim-run.sh 'src-tauri/gen/apple/build/arm64-sim/Hylla Dev.app' io.hylla.mobile.dev
 #
 # Signed (ios:build:sim*:signed) and unsigned builds land on the same path.
 # Only a signed build can reach the Keychain; installing an unsigned one over
