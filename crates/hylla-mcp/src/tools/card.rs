@@ -8933,8 +8933,6 @@ impl HyllaServer {
         tool: &'static str,
         params: CardAckParams,
     ) -> Result<(String, hylla_model::NodeId), CardToolError> {
-        let tool_name = tool;
-        check_card_key(tool_name, "card_key", &params.card_key)?;
         let (card_key, item) = self.validate_ack_item(tool, params).await?;
         Ok((card_key, item.id))
     }
