@@ -294,7 +294,7 @@ export function CardEditText({
                 <summary className="cursor-pointer text-body">
                   Show the card now
                 </summary>
-                <p className="text-body font-medium [overflow-wrap:anywhere]">
+                <p className="text-body font-bold [overflow-wrap:anywhere]">
                   {card.title}
                 </p>
                 <p className="text-body whitespace-pre-wrap [overflow-wrap:anywhere]">
