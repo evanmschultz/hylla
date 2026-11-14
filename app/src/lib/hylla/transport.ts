@@ -523,6 +523,41 @@ export async function tauriInvoke<T>(
   args?: Record<string, unknown>,
   timeoutMs: number = HTTP_TIMEOUT_MS,
 ): Promise<T> {
+  return tauriInvokeWatched<T>(command, args, timeoutMs).answer;
+}
+
+/**
+ * {@link tauriInvoke} as `answer`, with `settled` for when the `invoke`
+ * itself ends, answered or refused. The deadline stops the wait, never the
+ * call: on the phone's link a call given up on can still be running, so a
+ * caller that counts calls still running waits for `settled`, which never
+ * rejects.
+ */
+export function tauriInvokeWatched<T>(
+  command: string,
+  args?: Record<string, unknown>,
+  timeoutMs: number = HTTP_TIMEOUT_MS,
+): { answer: Promise<T>; settled: Promise<void> } {
+  let call: Promise<T>;
+  try {
+    call = invoke<T>(command, args);
+  } catch (cause) {
+    call = Promise.reject(cause);
+  }
+  return {
+    answer: raced(call, command, timeoutMs),
+    settled: call.then(
+      () => {},
+      () => {},
+    ),
+  };
+}
+
+async function raced<T>(
+  call: Promise<T>,
+  command: string,
+  timeoutMs: number,
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(
@@ -538,7 +573,7 @@ export async function tauriInvoke<T>(
     );
   });
   try {
-    return await Promise.race([invoke<T>(command, args), deadline]);
+    return await Promise.race([call, deadline]);
   } catch (cause) {
     throw invokeFailure(cause);
   } finally {
