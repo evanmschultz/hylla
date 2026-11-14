@@ -197,6 +197,12 @@ passes a thread or job count, and the recipe sets none.
   holds the gate's build folder, and removes it when the job ends, on pass or fail. A job reused
   from an earlier pass writes nothing. While the file exists, other sessions start no heavy run. A
   file left by a killed gate is stale: remove it once no gate runs.
+- **Every `ci-job` run bounds cargo's incremental state first** (`xtask/src/incremental_cap.rs`).
+  Cargo never trims `<build folder>/<profile>/incremental`. When those folders together pass the
+  limit, the run deletes exactly them, never anything else and never by `cargo clean`; the next
+  build is then not incremental for our crates. It checks the checkout's build folder and, with a
+  declared `CARGO_TARGET_DIR`, its `-tauri` and `-mobile` siblings, and prints one line for each.
+  The limit is 20 GiB; `XTASK_INCREMENTAL_CAP_GIB=<whole GiB>` changes it, and `0` turns it off.
 - cargo: the worktrunk pre-start hook (`.config/wt.toml`) writes `[build] jobs` as half the cores
   into each new worktree's `.hylla/cargo-build.toml`. The gate's fixed checkout (folder `wt-batch3`)
   and the main checkout carry no cap. The hook matches the folder name: the marker cannot exist

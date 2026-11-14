@@ -107,6 +107,7 @@ mod gate_flakes;
 mod gate_map;
 mod gate_run;
 mod gate_stamp;
+mod incremental_cap;
 mod licences;
 mod no_fonts;
 mod owned_pins;

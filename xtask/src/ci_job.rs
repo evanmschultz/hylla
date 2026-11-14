@@ -15,7 +15,8 @@ use anyhow::{Context, Result, bail};
 
 use crate::{
     COVERAGE_FLOOR, advisory_ignores, case_guard, dep_hygiene, env_guard, exact_pins, fmt_gate,
-    foundation, gate_checkout, gate_map, licences, prepush, test_doubles_guard, tree_leaks,
+    foundation, gate_checkout, gate_map, incremental_cap, licences, prepush, test_doubles_guard,
+    tree_leaks,
 };
 
 /// Every lockfile we ship, scanned by `deps-security`. A lockfile missing here is never scanned,
@@ -935,11 +936,34 @@ fn with_sibling_target(mut step: Step, suffix: &str) -> Step {
     if let (Action::Cmd { target_dir, .. }, Some(base)) =
         (&mut step.action, std::env::var_os("CARGO_TARGET_DIR"))
     {
-        let mut dir: OsString = base;
-        dir.push(suffix);
-        *target_dir = Some(PathBuf::from(dir));
+        *target_dir = Some(sibling_target_dir(base, suffix));
     }
     step
+}
+
+/// The Tauri crate's build folder beside the declared `CARGO_TARGET_DIR` `base`.
+fn sibling_target_dir(mut base: OsString, suffix: &str) -> PathBuf {
+    base.push(suffix);
+    PathBuf::from(base)
+}
+
+/// The build folders whose incremental state a ci-job run caps: the checkout's own, and with a
+/// declared `CARGO_TARGET_DIR` each Tauri crate's sibling. Undeclared, the Tauri crates build in
+/// their own `target/`, which is no build folder of the machine's.
+fn capped_target_dirs(root: &Path) -> Vec<PathBuf> {
+    let env = std::env::var_os("CARGO_TARGET_DIR").filter(|d| !d.is_empty());
+    let Some(base) = gate_checkout::target_dir(root, env.as_deref()) else {
+        return Vec::new();
+    };
+    let mut out = vec![base];
+    if let Some(declared) = env {
+        out.extend(
+            TAURI_MANIFESTS
+                .iter()
+                .map(|(_, suffix)| sibling_target_dir(declared.clone(), suffix)),
+        );
+    }
+    out
 }
 
 fn foundation_locked(root: &Path) -> Result<()> {
@@ -1608,6 +1632,10 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>, shard: Option<(u32, u32)>
 
 /// Entry point for `cargo xtask ci-job <args>`.
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
+    // Cargo never trims its incremental state, so every run that builds bounds it first.
+    if !matches!(args.first().map(String::as_str), None | Some("list")) {
+        incremental_cap::apply(&capped_target_dirs(root));
+    }
     match args.first().map(String::as_str) {
         Some("all") => run_jobs(
             root,
