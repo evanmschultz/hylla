@@ -194,6 +194,7 @@ import { WorkspaceInputBar } from "./components/WorkspaceInputBar";
 import { WorkspaceSurface } from "./components/WorkspaceSurface";
 import { useAppCloseGuard } from "./hooks/useAppCloseGuard";
 import { usePhoneNewTerminal } from "./hooks/usePhoneNewTerminal";
+import { usePreferencesBoot } from "./hooks/usePreferencesBoot";
 import { useTabCloseGuards } from "./hooks/useTabCloseGuards";
 import {
   closeClosedTerminal,
@@ -780,6 +781,7 @@ export default function App() {
   const panelOpen = useChatStore((s) => s.panelOpen);
   const respondToApproval = useChatStore((s) => s.respondToApproval);
 
+  usePreferencesBoot();
   const { hasComposer } = useAiBootstrap();
 
   const activeTab = tabs.find((t) => t.id === activeId);
