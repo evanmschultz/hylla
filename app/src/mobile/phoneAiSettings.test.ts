@@ -53,8 +53,6 @@ function ctx(): CommandPaletteActionContext {
     focusSearch: noop,
     focusExplorerSearch: noop,
     toggleSidebar: noop,
-    toggleAi: noop,
-    askAiSelection: noop,
     openSettings: noop,
     openKeyboardShortcuts: noop,
     saveActiveFile: noop,
