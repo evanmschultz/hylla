@@ -55,7 +55,10 @@ pub use draft::{
     DraftVersion, draft_version,
 };
 pub use embed::{BoardEmbedder, BoardVectors};
-pub use head::{BoardHead, BoardOrder, CardAt, WorkHead, added_order};
+pub use head::{
+    BoardHead, BoardOrder, CardAt, CursorAdvance, CursorWake, FullReadReason, RecipientCursor,
+    WorkHead, added_order,
+};
 pub use link::{
     Changed, FilePlace, ItemLinks, LINK_KEY_MAX_CHARS, LineRange, Link, LinkError, LinkPin,
     LinkTarget, NewLink, NewLinkTarget, PinnedFile, PinnedRead, RevisionReason, UnknownReason,
