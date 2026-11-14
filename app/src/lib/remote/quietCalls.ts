@@ -1,9 +1,11 @@
 /**
- * The desktop calls the phone sends quiet: the native link sends a cover beat
- * after each frame to hide typing rhythm, and a quiet frame does not lengthen
- * it. A call left off this list only costs speed; a call put on it wrongly
- * shows when the person typed. So only a call no key press ever causes is
- * here, each with the reason.
+ * The desktop calls the phone sends marked quiet. The native link sends a
+ * cover beat after an unmarked small frame to hide typing rhythm; a marked
+ * frame does not start or extend it. The mark is by call, not by cause: a
+ * call on this list is quiet whatever led to it, and a quiet frame queued
+ * ahead of a typed one can delay that frame and its tail. A call left off the
+ * list only costs speed; a call put on it wrongly shows when the person
+ * typed. So the list is fixed and named, each call with the reason.
  */
 export const QUIET_CALLS: ReadonlyMap<string, string> = new Map([
   [
