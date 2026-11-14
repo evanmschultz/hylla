@@ -133,6 +133,28 @@ describe("typed while the drafts were opening", () => {
     );
     expect(await drafts.flush()).toEqual([]);
   });
+
+  // Nothing else may change the box, so typing on is what tries again.
+  it("tries again as the person types on, once the kept words can be set aside", async () => {
+    const { drafts, store, open } = await opensLater("The long kept body");
+    const { result } = renderHook(() => useFieldDraft(KEY));
+    act(() => result.current[1]("A new line"));
+    refuse.aside = true;
+    await act(open);
+    refuse.aside = false;
+    act(() => result.current[1]("A new line, and more"));
+
+    expect(asidesOf(drafts, CARD)?.map((a) => a.text)).toEqual([
+      "The long kept body",
+    ]);
+    await waitFor(() =>
+      expect(store.body(fieldPlace(KEY).box)).toEqual({
+        text: "A new line, and more",
+      }),
+    );
+    expect(result.current[0]).toBe("A new line, and more");
+    expect(await drafts.flush()).toEqual([]);
+  });
 });
 
 describe("typed while opening, the kept words' aside on its way", () => {
@@ -195,6 +217,86 @@ describe("typed while opening, the kept words' aside on its way", () => {
       "What you type here is not being kept",
       expect.anything(),
     );
+  });
+
+  describe("the field moves to another box before the aside is on disk", () => {
+    const OTHER = "hylla.work@main/card/other";
+    const KEY_B = fieldDraftKey("board-comment", OTHER);
+    const boxA = fieldPlace(KEY).box;
+    const boxB = fieldPlace(KEY_B).box;
+
+    /** Typed "A typed" while opening, the aside of "A kept" held, then moved to B and typed "B typed". */
+    async function movedToB() {
+      const s = await opensLater("A kept");
+      s.store.holdIf = isAside;
+      const writes = vi.spyOn(s.store, "recoveryWrite");
+      const hook = renderHook(({ k }) => useFieldDraft(k), {
+        initialProps: { k: KEY },
+      });
+      act(() => hook.result.current[1]("A typed"));
+      await act(s.open);
+      await settle();
+      expect(s.store.heldCount).toBe(1);
+      hook.rerender({ k: KEY_B });
+      act(() => hook.result.current[1]("B typed"));
+      return { ...s, writes, hook };
+    }
+
+    it("writes B's words at once, and A's once A's aside is on disk", async () => {
+      const { drafts, store, writes, hook } = await movedToB();
+      expect(hook.result.current[0]).toBe("B typed");
+      expect(drafts.read(boxB)).toEqual({ text: "B typed" });
+      expect(drafts.read(boxA)).toEqual({ text: "A kept" });
+
+      await act(async () => store.answerHeld());
+      await waitFor(() =>
+        expect(store.body(boxA)).toEqual({ text: "A typed" }),
+      );
+      expect(asidesOf(drafts, CARD)?.map((a) => a.text)).toEqual(["A kept"]);
+      expect(await drafts.flush()).toEqual([]);
+      expect(store.body(boxB)).toEqual({ text: "B typed" });
+      expect(hook.result.current[0]).toBe("B typed");
+      // One aside, one write of each box: nothing wrote in a loop.
+      expect(writes).toHaveBeenCalledTimes(3);
+    });
+
+    it("writes A's words once A's aside is on disk, though the field is gone", async () => {
+      const { drafts, store, hook } = await movedToB();
+      hook.unmount();
+      await act(async () => store.answerHeld());
+      await waitFor(() =>
+        expect(store.body(boxA)).toEqual({ text: "A typed" }),
+      );
+      expect(asidesOf(drafts, CARD)?.map((a) => a.text)).toEqual(["A kept"]);
+      expect(await drafts.flush()).toEqual([]);
+      expect(store.body(boxB)).toEqual({ text: "B typed" });
+    });
+
+    it("writes nothing over A's kept words when A's aside fails, says so once, and keeps B", async () => {
+      const { drafts, store, hook } = await movedToB();
+      await act(async () => store.answerHeld(new Error("the disk is full")));
+      await settle();
+      expect(drafts.read(boxA)).toEqual({ text: "A kept" });
+      // Only the failed aside is not on disk.
+      expect((await drafts.flush()).every((k) => k.startsWith("aside/"))).toBe(
+        true,
+      );
+      expect(store.body(boxA)).toEqual({ text: "A kept" });
+      expect(store.body(boxB)).toEqual({ text: "B typed" });
+      expect(hook.result.current[0]).toBe("B typed");
+      expect(
+        toastError.mock.calls.filter(
+          ([title]) => title === "What you type here is not being kept",
+        ),
+      ).toHaveLength(1);
+      // A's typed words still wait: the next change of A's box keeps them.
+      store.holdIf = null;
+      act(() => drafts.update(boxA, (was) => was));
+      await waitFor(() =>
+        expect(store.body(boxA)).toEqual({ text: "A typed" }),
+      );
+      expect(asidesOf(drafts, CARD)?.map((a) => a.text)).toContain("A kept");
+    });
   });
 
   it("clears the box for a send only once the kept words are on disk", async () => {

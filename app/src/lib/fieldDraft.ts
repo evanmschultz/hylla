@@ -30,6 +30,7 @@ let installed: DeviceDrafts | null = null;
 
 /** The page's recovery store, installed once as the page starts. */
 export function installDeviceDrafts(drafts: DeviceDrafts | null): void {
+  dropAllHeld();
   installed = drafts;
 }
 
@@ -212,6 +213,7 @@ export const NOT_DELETED_TITLE = "Hylla could not delete your unsent text";
  */
 export async function forgetDeviceDrafts(): Promise<void> {
   const drafts = installed;
+  dropAllHeld();
   const left: string[] = [];
   try {
     forgetOlderCopies(webStorage());
@@ -455,6 +457,122 @@ export function fieldPaused(key: string): boolean {
 }
 
 /**
+ * Words the person typed into a field that the store has not taken: typed
+ * while the box was paused (still opening, or its store not opened), or
+ * waiting for the box's kept words to be set aside. They are the newest text
+ * of the box: a page writes nothing until its load answers, so whatever the
+ * store held was written before them.
+ *
+ * Held here by field, not by the field on screen: they go to their own box
+ * once it can take them, though the field shows another box by then, or is
+ * gone. A new store, or a pairing's end, drops them with the rest.
+ */
+interface Held {
+  /** The newest typed words; `null` once the page put other words in. */
+  words: string | null;
+  /** The kept words are on their way to disk as an aside. */
+  asiding: boolean;
+  /** The kept words on disk as an aside, which the typed words may go over. */
+  keptAside: string | null;
+  /** Whether it was said that these words are not kept. */
+  warned: boolean;
+  stop: () => void;
+}
+
+const held = new Map<string, Held>();
+
+/** What a field of `key` shows: its held words, or what its box keeps. */
+function shownText(key: string): string {
+  return held.get(key)?.words ?? readFieldDraft(key);
+}
+
+/** Holds `words` for `key`, kept on its box's next change. */
+function hold(key: string, words: string): Held {
+  const h: Held = {
+    words,
+    asiding: false,
+    keptAside: null,
+    warned: false,
+    stop: () => {},
+  };
+  held.set(key, h);
+  if (installed !== null) {
+    h.stop = installed.subscribe(fieldPlace(key).box, () => {
+      if (held.get(key) !== h || h.asiding) return;
+      // Typed and wiped again, or put in by the page: nothing waits.
+      if (h.words === null || h.words === "") drop(key, h);
+      else keepHeld(key, h);
+    });
+  }
+  return h;
+}
+
+function drop(key: string, h: Held): void {
+  if (held.get(key) !== h) return;
+  held.delete(key);
+  h.stop();
+}
+
+function dropAllHeld(): void {
+  for (const h of held.values()) h.stop();
+  held.clear();
+}
+
+/**
+ * Writes the held words of `key` over what the store keeps for its box, once
+ * the kept words, when other and not blank, are set aside on disk. They stop
+ * being held before they are written, so the write's own change of the box
+ * finds nothing to keep and no write calls this again.
+ */
+function keepHeld(key: string, h: Held): void {
+  const typed = h.words;
+  if (held.get(key) !== h || h.asiding || installed === null) return;
+  if (typed === null) {
+    drop(key, h);
+    return;
+  }
+  if (fieldPaused(key)) return;
+  const kept = readFieldDraft(key);
+  if (kept === typed || kept.trim() === "" || kept === h.keptAside) {
+    drop(key, h);
+    try {
+      if (kept !== typed) writeFieldDraft(key, typed);
+    } catch (e) {
+      const again = hold(key, typed);
+      again.warned = h.warned;
+      warnHeld(again, e);
+    }
+    return;
+  }
+  h.asiding = true;
+  setAsideKept(
+    installed,
+    asideOwner(fieldPlace(key).box),
+    kept,
+    "kept-before-typing",
+  ).then(
+    () => {
+      h.asiding = false;
+      h.keptAside = kept;
+      // Kept words that changed meanwhile are set aside in their turn.
+      keepHeld(key, h);
+    },
+    (e: unknown) => {
+      // The words stay held: the box's next change tries again.
+      h.asiding = false;
+      if (held.get(key) === h) warnHeld(h, e);
+    },
+  );
+}
+
+/** Says, once for these held words, that they are not kept. */
+function warnHeld(h: Held, e: unknown): void {
+  if (h.warned) return;
+  h.warned = true;
+  warnNotKept(e);
+}
+
+/**
  * How a field's text was set. `typed: false` is text the page put there,
  * such as the board's copy taken into the box: it is not the person's, so it
  * never goes into the store over what the store keeps once it opens.
@@ -472,98 +590,43 @@ export interface FieldSet {
 export function useFieldDraft(
   key: string,
 ): [string, (text: string, how?: FieldSet) => void, () => void] {
-  const [text, setText] = useState(() => readFieldDraft(key));
+  const [text, setText] = useState(() => shownText(key));
   const warned = useRef(false);
-  // What the person typed while the box was paused (still opening, or its
-  // store not opened), which the store has not taken. It is the newest text
-  // of this box: a page writes nothing until its load answers, so whatever
-  // the store held was written before these words were typed. Text the page
-  // put in is never this: the store's kept words may be newer than it.
-  const unkept = useRef<string | null>(null);
-  // The kept words are on their way to disk as an aside: the typed words
-  // wait as unkept, and nothing is written over the kept ones meanwhile.
-  const asiding = useRef(false);
-  // The kept words on disk as an aside, which the typed words may go over.
-  const keptAside = useRef<string | null>(null);
-  // A field re-used for another key shows that key's text, never the last one's.
+  // This field's typed words were held (`hold`): once they are kept, a later
+  // failure is said again.
+  const holding = useRef(false);
+  // A field re-used for another key shows that key's text, never the last
+  // one's. The last key's held words stay held, and are kept in their turn.
   const shownKey = useRef(key);
   useEffect(() => {
     if (shownKey.current === key) return;
     shownKey.current = key;
-    unkept.current = null;
-    keptAside.current = null;
-    setText(readFieldDraft(key));
+    holding.current = held.has(key);
+    setText(shownText(key));
   }, [key]);
-  const warnOnce = useCallback((e: unknown): void => {
-    if (warned.current) return;
-    warned.current = true;
-    warnNotKept(e);
-  }, []);
-  /**
-   * Writes the unkept typed words over what the store keeps for the box,
-   * once the kept words, when other and not blank, are set aside on disk.
-   * Runs from the box's listener and from the aside's answer, never within
-   * a write of its own box's, so no write calls it again.
-   */
-  const keepTyped = useCallback((): void => {
-    const typed = unkept.current;
-    if (typed === null || asiding.current || installed === null) return;
-    if (fieldPaused(key)) return;
-    const kept = readFieldDraft(key);
-    if (kept === typed || kept.trim() === "" || kept === keptAside.current) {
-      try {
-        if (kept !== typed) writeFieldDraft(key, typed);
-        unkept.current = null;
-        keptAside.current = null;
-        warned.current = false;
-      } catch (e) {
-        warnOnce(e);
-      }
-      return;
-    }
-    asiding.current = true;
-    setAsideKept(
-      installed,
-      asideOwner(fieldPlace(key).box),
-      kept,
-      "kept-before-typing",
-    ).then(
-      () => {
-        asiding.current = false;
-        // Shown for another key since: this box's words wait for its turn.
-        if (shownKey.current !== key) return;
-        keptAside.current = kept;
-        // Kept words that changed meanwhile are set aside in their turn.
-        keepTyped();
-      },
-      (e: unknown) => {
-        asiding.current = false;
-        warnOnce(e);
-      },
-    );
-  }, [key, warnOnce]);
   // A field shown before the store answered shows what it then holds; a
   // write the store refused or failed is said, once, as a refused write is.
   useBoxChanges(key, () => {
-    // The aside's answer decides what the box keeps; until then the screen
-    // shows what was typed.
-    if (asiding.current) return;
-    const box = fieldPlace(key).box;
-    const typed = unkept.current;
-    if (typed !== null && typed !== "") {
+    const h = held.get(key);
+    if (h !== undefined) {
+      // The aside's answer decides what the box keeps; until then the
+      // screen shows what was typed.
+      if (h.asiding) return;
       // Still paused, the store shows nothing for the box yet, and what is
-      // on screen is the only copy of the words, so it stays. Open, the
-      // typed words go into the store and stay on screen; what it held may
-      // be other words of the person's, so they are set aside first.
-      keepTyped();
-      setText(typed);
-      return;
+      // on screen is the only copy of the words, so it stays. Open, the held
+      // words are kept by their own listener (`hold`).
+      if (h.words !== null && h.words !== "") {
+        setText(h.words);
+        return;
+      }
+    } else if (holding.current) {
+      holding.current = false;
+      warned.current = false;
     }
     // Nothing typed while paused, or typed and wiped again: nothing of the
     // person's is lost by showing what the store keeps.
-    unkept.current = null;
     setText(readFieldDraft(key));
-    const state = installed?.state(box);
+    const state = installed?.state(fieldPlace(key).box);
     if (state?.kind === "not-kept" && !warned.current) {
       warned.current = true;
       warnNotKept(new Error(state.why));
@@ -576,20 +639,25 @@ export function useFieldDraft(
       // something else along is still the person typing.
       const typed = how?.typed !== false;
       setText(next);
-      // The kept words are not on disk as an aside yet: the newest typed
-      // words wait for them, and are written once they are.
-      if (asiding.current) {
-        unkept.current = typed ? next : null;
+      // Words already wait for the box: the newest wait with them, and
+      // nothing is written over the kept ones meanwhile. Put in by the page,
+      // the words are no longer the person's, and none are held.
+      const h = held.get(key);
+      if (h !== undefined) {
+        h.words = typed ? next : null;
+        // No other change of the box may come, so typing on tries again.
+        if (typed) keepHeld(key, h);
         return;
       }
       try {
         writeFieldDraft(key, next);
-        unkept.current = null;
       } catch (e) {
         // Put in by the page, the words on screen are no longer the person's:
         // once the store opens it shows what it keeps.
-        unkept.current = typed ? next : null;
         if (!typed) return;
+        const kept = hold(key, next);
+        holding.current = true;
+        kept.warned = true;
         if (warned.current) return;
         warned.current = true;
         warnNotKept(e);
@@ -598,9 +666,14 @@ export function useFieldDraft(
     [key],
   );
   const sent = useCallback(() => {
+    const h = held.get(key);
     // Sent while the kept words go to disk: the box is cleared once they are.
-    if (asiding.current) unkept.current = "";
-    else clearFieldDraft(key);
+    if (h?.asiding) {
+      h.words = "";
+      return;
+    }
+    if (h !== undefined) drop(key, h);
+    clearFieldDraft(key);
   }, [key]);
   return [text, set, sent];
 }

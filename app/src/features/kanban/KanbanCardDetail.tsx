@@ -1118,14 +1118,13 @@ function AnswerForm({
           : null;
       if (decision !== undefined && decided !== null) {
         // Decided with other words, as on another device: the box's are set
-        // aside first, and stay in the box when they cannot be.
+        // aside first, and stay in the box when they cannot be. Words that
+        // reached the box while the aside was written are not the ones set
+        // aside, so they stay in the box too.
+        const boxText = textNow.current;
         if (
-          !(await asideUnlike(
-            cardId,
-            question,
-            decided.answer,
-            textNow.current,
-          ))
+          !(await asideUnlike(cardId, question, decided.answer, boxText)) ||
+          textNow.current !== boxText
         ) {
           setState({ kind: "idle" });
           onStale?.();

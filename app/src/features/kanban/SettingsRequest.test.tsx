@@ -12,6 +12,7 @@ import {
   fieldDraftKey,
   installedDeviceDrafts,
   readFieldDraft,
+  writeFieldDraft,
 } from "@/lib/fieldDraft";
 import {
   type MemoryRecoveryStore,
@@ -603,6 +604,30 @@ describe("a settings request on a card", () => {
         expect(readFieldDraft(fieldDraftKey("board-answer", CARD, Q))).toBe(
           MINE,
         );
+      });
+
+      it("typed while the aside's write waits: keeps the new words in the box", async () => {
+        recovery.holdIf = isAside;
+        const { onAnswered } = await denied("Raise it to 50 MB.");
+        await waitFor(() => expect(recovery.heldCount).toBe(1));
+        // The box is read-only while it sends, so the new words reach it
+        // through its kept copy, as another field of the same box writes it.
+        const LATER = "Use 30 MB instead.";
+        act(() =>
+          writeFieldDraft(fieldDraftKey("board-answer", CARD, Q), LATER),
+        );
+        expect(replyBox().value).toBe(LATER);
+        await act(async () => recovery.answerHeld());
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(100);
+        });
+        expect(replyBox().value).toBe(LATER);
+        expect(readFieldDraft(fieldDraftKey("board-answer", CARD, Q))).toBe(
+          LATER,
+        );
+        expect(asides()).toEqual([MINE]);
+        expect(recovery.records.get(asideKey())?.body.text).toBe(MINE);
+        expect(onAnswered).not.toHaveBeenCalled();
       });
 
       /** The one aside's key. */
