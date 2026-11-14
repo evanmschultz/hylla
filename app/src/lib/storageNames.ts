@@ -14,8 +14,6 @@ export const LOCAL_KEYS = {
   backgroundKind: "hylla-ui-bg-kind-shadow",
   backgroundImage: "hylla-ui-bg-image-shadow",
   backgroundCleanupLedger: "hylla-background-cleanup-ledger",
-  demoState: "hylla-demo-state",
-  demoTheme: "hylla-demo-theme",
 } as const;
 
 export type LocalKey = (typeof LOCAL_KEYS)[keyof typeof LOCAL_KEYS];
@@ -24,14 +22,9 @@ export type LocalKey = (typeof LOCAL_KEYS)[keyof typeof LOCAL_KEYS];
 export const FORKED_APP_NAME = /terax/i;
 
 /** Keys the forked app never wrote, so no older name can hold their value. */
-type NewLocalKey =
-  | typeof LOCAL_KEYS.themeRecord
-  | typeof LOCAL_KEYS.demoState
-  | typeof LOCAL_KEYS.demoTheme;
+type NewLocalKey = typeof LOCAL_KEYS.themeRecord;
 export const NEW_LOCAL_KEYS: ReadonlySet<LocalKey> = new Set<NewLocalKey>([
   LOCAL_KEYS.themeRecord,
-  LOCAL_KEYS.demoState,
-  LOCAL_KEYS.demoTheme,
 ]);
 
 /**

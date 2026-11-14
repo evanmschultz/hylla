@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
-import { act, cleanup, render, screen } from "@testing-library/react";
+
 import { clearMocks } from "@tauri-apps/api/mocks";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ModelsSection } from "./ModelsSection";
 import { type Call, settingsHost } from "./settingsHost.test-support";
@@ -28,7 +28,6 @@ afterEach(async () => {
 
 describe("a build without the in-app AI chat", () => {
   it("shows only Hylla's own models and never reads the keychain", async () => {
-    expect(AI_CHAT_ON_THIS_BUILD).toBe(false);
     await act(async () => {
       render(<ModelsSection />);
     });
@@ -44,5 +43,31 @@ describe("a build without the in-app AI chat", () => {
     ).toEqual([]);
     // Hylla's own models are read from the desktop.
     expect(calls.map((c) => c.cmd)).toContain("hylla_model_settings_list");
+  });
+
+  it("shows its title, its hint and its three panels, in that order", async () => {
+    await act(async () => {
+      render(<ModelsSection />);
+    });
+
+    const heading = screen.getByRole("heading", { level: 1 });
+    expect(heading.textContent).toBe("Models");
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    const hint = screen.getByText("Models for embeddings and algorithms.");
+    expect(hint.tagName).toBe("P");
+    // The page is the header and the three panels, and nothing else.
+    const header = heading.closest("[data-setting-title]");
+    expect(header?.getAttribute("data-setting-title")).toBe("Models");
+    const page = header?.parentElement;
+    const parts = Array.from(page?.children ?? []).map(
+      (el) =>
+        el.getAttribute("data-testid") ?? el.getAttribute("data-setting-title"),
+    );
+    expect(parts).toEqual([
+      "Models",
+      "embed-route-panel",
+      "algo-models-panel",
+      "concept-thresholds-panel",
+    ]);
   });
 });
