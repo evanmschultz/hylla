@@ -71,6 +71,15 @@ describe("fieldPlace", () => {
     expect(fieldPlace(fieldDraftKey("board-links", details)).box).toBe(
       fieldPlace(details).box,
     );
+    // A card's edit is one box of its own: its title, text and the card it
+    // was typed over are kept together.
+    const edit = `card-edit/${encodeURIComponent(card)}`;
+    for (const part of ["title", "body", "begun"]) {
+      expect(fieldPlace(fieldDraftKey("board-card-edit", card, part))).toEqual({
+        box: edit,
+        part,
+      });
+    }
   });
 });
 
