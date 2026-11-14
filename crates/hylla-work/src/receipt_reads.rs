@@ -1,7 +1,8 @@
-//! Where the work graph reads receipts: the receipts on an item, and which
-//! items a reader has received. Every board format reads them here, from
-//! receipt nodes and their `receipt_of` edges, so a format that stores
-//! receipts another way changes this file and no reader.
+//! Where the work graph answers two questions about receipts: which receipts
+//! an item has, and which items a reader has received. Both are read from
+//! receipt nodes and their `receipt_of` edges. Code that treats a receipt as
+//! a member of the graph (what a card's change count includes, what a purge
+//! or a delete closes, the route projection) reads those nodes itself.
 
 use std::collections::{BTreeMap, HashMap};
 
