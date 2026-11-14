@@ -1,4 +1,5 @@
 use super::*;
+use crate::WorkEdgeKind;
 
 /// A version written after the pin is no part of a read at that pin.
 #[tokio::test]
