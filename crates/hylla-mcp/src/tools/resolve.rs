@@ -1,5 +1,5 @@
 //! Version/git-hash RANGE → snapshot-bound resolution — the MCP-layer half of
-//! the typed temporal predicates (SPEC §3.1.2, F12).
+//! the typed temporal predicates (F12).
 //!
 //! Storage stays snapshot-domain: it filters node/edge history by
 //! [`hylla_model::SnapshotPredicate`] over the raw [`Snapshot`](hylla_model::Snapshot) axis and knows
@@ -211,7 +211,7 @@ pub enum ResolveError {
 ///
 /// Each bound is a scheme-tagged [`ReleaseBound`] checked against the resolved
 /// `scheme` — a cross-scheme bound is [`ResolveError::SchemeMismatch`], never a
-/// silent reinterpretation. Rows with `version: None` (§3.1.2.1) are SKIPPED for
+/// silent reinterpretation. Rows with `version: None` are SKIPPED for
 /// version resolution (git-hash only). `mappings` need not be pre-sorted. A
 /// fully-open range (`min` and `max` both `None`) has nothing to order: with
 /// `scheme: None` it returns unbounded without inspecting `mappings` (no
@@ -499,7 +499,7 @@ mod tests {
 
     /// A three-release fixture: committed snapshots 1/2/3 carrying releases
     /// v1.0.0 / v1.5.0 / v2.0.0, each with a distinct git hash. One extra
-    /// version-less git ingest at snapshot 4 (§3.1.2.1) proves those rows are
+    /// version-less git ingest at snapshot 4 proves those rows are
     /// skipped for version resolution but usable for hash resolution.
     fn fixture() -> Vec<SnapshotVersion> {
         let row = |snap: i64, ver: Option<(u32, u32, u32)>, hash: &str| SnapshotVersion {

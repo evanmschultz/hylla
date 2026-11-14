@@ -1,5 +1,4 @@
-//! The file-first, two-phase GDD edit leg (SPEC §6.7.5/§6.7.6, CLAUDE.md "GDD
-//! edit leg ships IN SLICE ONE"): `hylla_graph_edit` +
+//! The file-first, two-phase GDD edit leg: `hylla_graph_edit` +
 //! `hylla_graph_edit_{add_node,add_edge,update_metadata,remove_edge}`,
 //! promoted/discarded/adopted through `hylla_gdd_{commit,abandon,resume}` —
 //! `hylla_gdd_commit` being the sole commit surface. `hylla_gdd_read` is the
@@ -20,7 +19,7 @@
 //! advances + contained-child closes, no committed mint) so the graph reflects
 //! the edit in the same call. Sharing one coordinator
 //! is load-bearing: its `bage::session::Session` per-file lock map serializes
-//! concurrent same-file edits (SPEC §6.7.6.1), which a fresh per-call session
+//! concurrent same-file edits, which a fresh per-call session
 //! could not.
 //!
 //! The three whole-file legs drive bage's self-contained file-lifecycle ops
@@ -728,7 +727,7 @@ pub(crate) enum GddToolError {
         root: String,
     },
     /// The target node has no [`hylla_model::Locator`] — it is not
-    /// byte-addressable (e.g. a PDF page, SPEC §6.6), so there is no region
+    /// byte-addressable (e.g. a PDF page), so there is no region
     /// a file-leg edit can anchor against.
     #[error("node `{0}` has no locator to edit (not byte-addressable)")]
     NotByteAddressable(String),
@@ -787,7 +786,7 @@ pub(crate) enum GddToolError {
     },
     /// A `delete_file`/`move_file` `expected_raw_hash` no longer matched the
     /// live bytes — bage refused to discard/relocate content the caller did
-    /// not see. Hard reject: neither disk nor graph is touched (SPEC §8.1).
+    /// not see. Hard reject: neither disk nor graph is touched.
     #[error("raw_hash drift for {path:?}: live bytes no longer match expected")]
     Drift { path: String },
     /// A `create_file` (or `move_file` destination) path already exists —
@@ -1115,7 +1114,7 @@ pub(crate) enum GddToolError {
     /// self-refuse on the second edit (the guard then probes `head_band`), AND
     /// orphan the band-`band` rows below the head. Fail LOUD to `hylla_gdd_abandon`
     /// (discard the orphan, restoring committed head) — never a silent misreport.
-    /// Ingest refuses on the orphan too and never sweeps it (SPEC INV-077).
+    /// Ingest refuses on the orphan too and never sweeps it (DL-234).
     #[error(
         "stranded GDD working band {band} on {artifact}@{branch} sits BEHIND committed \
          head band {head_band} ({rows} orphaned row(s)) — resume cannot continue a band \
@@ -1531,7 +1530,7 @@ fn parse_confidence_tier(token: Option<&str>) -> Result<ConfidenceTier, GddToolE
 }
 
 /// Wire params for `hylla_graph_edit_add_node` (mode-2 graph-only node mint).
-/// `repo_path` is a REQUIRED trust anchor on every mode-2 leg (§0/DL-1): a
+/// `repo_path` is a REQUIRED trust anchor on every mode-2 leg (DL-1): a
 /// path-less mode-2 mint still gates on an explicit trusted repo, keeping the
 /// path-keyed trust store fail-closed and branch-free.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1718,7 +1717,7 @@ pub struct GddAbandonParams {
 }
 
 /// `hylla_gdd_abandon` output — the storage [`hylla_storage::AbandonReport`]
-/// counts surfaced VERBATIM (NO SILENT CAPS, SPEC §1.1.22) PLUS the file-side
+/// counts surfaced VERBATIM (NO SILENT CAPS) PLUS the file-side
 /// restore result. The restore ran BEFORE the graph abandon (ordering: a restore
 /// failure must not strand a wiped band — a restored-files-but-band-alive state is
 /// resumable, the inverse is not), so a populated `restored_paths` with these
@@ -1766,8 +1765,8 @@ impl GddAbandonOutput {
 }
 
 /// `hylla_gdd_commit` output — the git commit hash + the storage
-/// [`hylla_storage::PromoteReport`] surfaced VERBATIM (NO SILENT CAPS,
-/// SPEC §1.1.22): every promote count the caller may need is passed through.
+/// [`hylla_storage::PromoteReport`] surfaced VERBATIM (NO SILENT CAPS):
+/// every promote count the caller may need is passed through.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct GddCommitOutput {
     /// The landed (or, on an idempotent retry, reused) git commit hash, or
@@ -1856,7 +1855,7 @@ pub struct GddReadOutput {
 
 #[tool_router(router = gdd_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
-    /// Runs one file-leg GDD edit op (SPEC §6.7.5/§6.7.6).
+    /// Runs one file-leg GDD edit op.
     #[tool(
         name = "hylla_graph_edit",
         description = "File-first GDD edit leg: edit_region lands a region-anchored edit; create_file/delete_file/move_file drive bage's whole-file lifecycle ops. Every path is relative to the artifact root; absolute paths and escapes are refused. Every leg reflects its change in the graph in the same call. After the trust gate, edit_region and create_file/move_file DESTINATION refuse (lsp-unavailable) on CODE-language targets with no configured LSP; doc-class files (.txt/LICENSE/.env/Dockerfile/Cargo.lock/.md) proceed in bage whole-file/markdown mode, and delete_file/move_file SOURCE are unaffected."
@@ -1874,7 +1873,7 @@ impl HyllaServer {
 
     /// Mode-2 graph-only node mint: opens a working-band node with NO file leg
     /// (shadow metadata), so it is VISIBLE at HEAD yet uncommitted until
-    /// `hylla_gdd_commit` (SPEC §1.1.3, DL-9). `locator` is always absent.
+    /// `hylla_gdd_commit` (DL-9). `locator` is always absent.
     #[tool(
         name = "hylla_graph_edit_add_node",
         description = "Mode-2 metadata: mints a working-band node (graph-only, no file leg). locator is always absent; opens at working(head_band, seq), uncommitted until hylla_gdd_commit."
@@ -2629,7 +2628,7 @@ impl HyllaServer {
     /// scope, resolve its locator, run `Coordinator::apply_edit`, then fold the
     /// result into the graph as a GDD WORKING-BAND op set
     /// (`reingest_intersection_working_set`) — every open node of the edited
-    /// file, not just the one bage rewrote (§6.7.5:1623) — landed through ONE
+    /// file, not just the one bage rewrote — landed through ONE
     /// atomic `advance_working_set` (DL-5/DL-9/DL-11). A mid-session edit
     /// advances the file's open rows IN PLACE (no per-edit committed mint, no
     /// per-edit history row); a contained-child deletion closes in the SAME
@@ -2666,7 +2665,7 @@ impl HyllaServer {
         let node_id = super::search::parse_node_id(node_id_raw);
         let node = self.storage().get_node(&scope, &node_id).await?;
 
-        // SPEC §1.1.16: writes are symmetrically scope-gated — a node whose
+        // Writes are symmetrically scope-gated — a node whose
         // `kind` this server's binding denies is rejected BEFORE any file or
         // graph write is attempted.
         self.scope().check_write(node.core.kind.as_str())?;
@@ -2727,7 +2726,7 @@ impl HyllaServer {
         // serializes a concurrent same-file edit behind this one — the second
         // either waits and re-resolves under the lock or, if this one already
         // rewrote the region, hard-rejects `RegionConflict`, never a silent
-        // interleave (SPEC §6.7.6.1). The resolver is request-scoped; the
+        // interleave. The resolver is request-scoped; the
         // WAL-backed session lives on `HyllaServer`.
         //
         // F3 (sol r2): drive it OUT of the settle body so the settle learns whether
@@ -2758,7 +2757,7 @@ impl HyllaServer {
             let mut edit_result = applied.result;
             edit_result.path = graph_path.as_str().to_owned();
 
-            // Intersection re-ingest (SPEC §6.7.5:1621-1623): one edit shifts the
+            // Intersection re-ingest: one edit shifts the
             // byte offsets of every node AFTER it, changes the CONTENT of every
             // enclosing ancestor and contained child, and invalidates the
             // denormalized file_raw/norm_hash of EVERY node in the file. Pull the
@@ -2821,7 +2820,7 @@ impl HyllaServer {
     ///
     /// The file node's `kind` is classified from the path
     /// ([`file_node_kind`]); scope-gated on that kind BEFORE any write
-    /// (SPEC §1.1.16). A pre-existing path hard-rejects ([`GddToolError::Exists`],
+    /// (symmetric write gate). A pre-existing path hard-rejects ([`GddToolError::Exists`],
     /// no clobber). Sub-file structure of the created file is a separate
     /// structural-ingest concern (G3), not part of a bare create.
     ///
@@ -2973,7 +2972,7 @@ impl HyllaServer {
     /// stale `expected_raw_hash` touching NEITHER graph NOR disk; (3) the atomic
     /// working-band fold closes the graph — a rejected fold (CAS drift) leaves the
     /// file PRESENT and the node OPEN; (4) only then does bage unlink. Every open
-    /// node's kind is scope-gated BEFORE any mutation (SPEC §1.1.16).
+    /// node's kind is scope-gated BEFORE any mutation.
     async fn run_delete_file(
         &self,
         scope: Scope,
@@ -2999,7 +2998,7 @@ impl HyllaServer {
         let LegPath { rel: path, disk } = self.resolve_leg_path(&artifact, &path).await?;
         let plan = self.trust_gate(&disk, &artifact).await?;
         let nodes = self.open_nodes_at(&scope, &path).await?;
-        // Scope-gate every kind before ANY mutation (SPEC §1.1.16).
+        // Scope-gate every kind before ANY mutation.
         for n in &nodes {
             self.scope().check_write(n.core.kind.as_str())?;
         }
@@ -3270,7 +3269,7 @@ impl HyllaServer {
 
     /// The `add_node` leg: mints ONE graph-only working-band node (no file leg,
     /// `locator: None` always — a located node comes from ingest / the file
-    /// legs, never a shadow-metadata mint). Trust-gates `repo_path` (§0), scope-
+    /// legs, never a shadow-metadata mint). Trust-gates `repo_path` (DL-1), scope-
     /// gates `kind`, V7-guards a pre-existing identity, then OPENs above any
     /// closed history the identity holds (V2b-F1, via `next_working`'s fresh-id
     /// consult) through the atomic working-band leg — NOT `apply` (whose V7
@@ -7867,7 +7866,7 @@ mod tests {
 
     /// A BOUND `ScopeBinding` pinning `artifact` + a fixed GDD `session_id` — the
     /// lagom-minted authority shape a spawned agent carries (its writes land only
-    /// in this session's band; it cannot forge another identity, §6.7.6.2).
+    /// in this session's band; it cannot forge another identity).
     fn bound_binding(artifact: &ArtifactRef, session_id: &str) -> ScopeBinding {
         use crate::authority::{AuthorityBinding, ShadowSessionIdentity, VersionPin};
         ScopeBinding::unrestricted().with_authority(Some(AuthorityBinding {
@@ -10948,7 +10947,7 @@ mod tests {
         );
     }
 
-    /// G2 same-file cross-call serialization (SPEC §6.7.6.1): two edit_region
+    /// G2 same-file cross-call serialization: two edit_region
     /// calls racing the SAME node/file through ONE server (cloned handles
     /// share the one long-lived `Coordinator`) never interleave. bage's
     /// per-file lock (in the shared session) serializes their commits;
@@ -11035,7 +11034,7 @@ mod tests {
         );
     }
 
-    /// SPEC §1.1.16: a write targeting a `kind` outside the caller's scope
+    /// A write targeting a `kind` outside the caller's scope
     /// binding is rejected as `out-of-scope-write`, and neither the file nor
     /// the graph is touched.
     #[tokio::test]
@@ -16344,8 +16343,8 @@ mod tests {
             "post-promote edit mints the CURRENT band, never the retired one"
         );
 
-        // (4b) A BOUND CREATE leg crosses the SAME session into promote (spec §0a
-        // item 3 "graph_edit create+edit→hylla_gdd_commit"): the authority-pinned
+        // (4b) A BOUND CREATE leg crosses the SAME session into promote (the
+        // "graph_edit create+edit→hylla_gdd_commit" path): the authority-pinned
         // server creates helper.go, minting a fresh whole-file working node that
         // the SAME commit-2 promotes — the bound-create×promote seam, untested
         // where create+commit only ran UNBOUND.

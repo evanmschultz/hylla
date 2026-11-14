@@ -4,9 +4,10 @@
 //! Orch-only authority is enforced once at the shared
 //! [`rmcp::ServerHandler::call_tool`] dispatch boundary, not in these handlers.
 //!
-//! A read miss is a typed refusal rather than an empty success, because INV-101
-//! forbids a fallback body: a caller that read a miss as a blank template would
-//! run the wrong prompt instead of stopping.
+//! A read miss is a typed refusal rather than an empty success, because a
+//! missing template fails loud and never falls back to another body: a caller
+//! that read a miss as a blank template would run the wrong prompt instead of
+//! stopping.
 
 use hylla_settings::ProfileName;
 use rmcp::handler::server::wrapper::{Json, Parameters};
@@ -20,8 +21,9 @@ use crate::HyllaServer;
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AdminPromptToolError {
     /// No template is declared under the exact key. A typed miss rather than a
-    /// blank body, because INV-101 forbids a fallback: a caller that read a miss
-    /// as an empty template would run the wrong prompt instead of stopping.
+    /// blank body, because a missing template never falls back: a caller that
+    /// read a miss as an empty template would run the wrong prompt instead of
+    /// stopping.
     #[error("no prompt template declared under ({prompt_group}, {node_type}, {action})")]
     NotFound {
         /// Group half of the key the lookup used.
@@ -249,7 +251,7 @@ impl HyllaServer {
         })
     }
 
-    /// Reads the body verbatim; a miss is the typed refusal INV-101 requires.
+    /// Reads the body verbatim; a miss is a typed refusal, never a fallback body.
     async fn run_admin_prompt_get(
         &self,
         params: AdminPromptKeyParams,

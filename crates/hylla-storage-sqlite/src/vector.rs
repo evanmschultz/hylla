@@ -291,7 +291,7 @@ impl SqliteStorage {
     ///
     /// When a width IS configured, OPENING AN EXISTING `node_embeddings` table
     /// whose `embedding` column enforces a different width fails LOUD with
-    /// [`SqliteError::VectorDimMismatch`] (SPEC §6.3.2.5 — never a silent
+    /// [`SqliteError::VectorDimMismatch`] (never a silent
     /// re-create or a mixed-width table), detected by reading the on-disk
     /// table DDL from `sqlite_master`.
     ///
@@ -3676,8 +3676,7 @@ mod tests {
 
     /// Acceptance (d): opening a database whose EXISTING `node_embeddings` table
     /// was built for a DIFFERENT width than this store is configured for fails
-    /// LOUD on schema ensure (never a silent re-create / mixed-dimension index,
-    /// SPEC §6.3.2.5).
+    /// LOUD on schema ensure (never a silent re-create / mixed-dimension index).
     #[tokio::test]
     async fn preexisting_table_of_wrong_width_fails_loud_on_ensure() {
         let storage = SqliteStorage::open_in_memory().await.expect("open");

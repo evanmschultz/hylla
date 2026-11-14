@@ -20,6 +20,10 @@ use super::{
 };
 use crate::Reader;
 
+mod cursor;
+
+pub use cursor::{CursorAdvance, CursorWake, FullReadReason, RecipientCursor};
+
 type QuestionWordResult = Result<(Option<String>, String), Arc<WorkError>>;
 
 /// Every work node and edge open at one snapshot.
@@ -1167,6 +1171,23 @@ pub fn added_order<'a>(edges: impl Iterator<Item = &'a Edge>) -> Vec<NodeId> {
     from.into_iter().map(|e| e.from.clone()).collect()
 }
 
+/// Whether a recipient head reads the row an outgoing `edge` points at: what
+/// renders an item, never what merely names it.
+fn follows(edge: &Edge) -> bool {
+    edge.relation_kind.as_deref().is_some_and(|relation| {
+        [
+            WorkEdgeKind::ChildOf,
+            WorkEdgeKind::On,
+            WorkEdgeKind::Answers,
+            WorkEdgeKind::AttachedTo,
+            WorkEdgeKind::CopyOf,
+            WorkEdgeKind::CausedBy,
+        ]
+        .iter()
+        .any(|kind| kind.as_str() == relation)
+    })
+}
+
 /// A bad row a facts read names is a row failure, whichever read met it.
 fn facts_error(error: StorageError) -> WorkError {
     match error {
@@ -1859,15 +1880,53 @@ impl WorkGraph {
             .await?;
         let addressed = started.elapsed();
         let started = std::time::Instant::now();
+        let rows = self.validation_rows_at(&ids, at).await?;
+        let (candidates, provenance_ids) = self.not_by_reader(ids, &rows, recipients)?;
+        let validation = started.elapsed();
+        let started = std::time::Instant::now();
+        let (ids, stages, counts) = self
+            .without_received(candidates, recipients, at, &provenance_ids, receipt_rows)
+            .await?;
+        Ok((
+            ids,
+            addressed,
+            validation,
+            started.elapsed(),
+            stages,
+            counts,
+        ))
+    }
+
+    /// The validation rows of `ids` at `at`, by id. An id with no row open at
+    /// `at` is left out.
+    async fn validation_rows_at(
+        &self,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> Result<HashMap<NodeId, Node>, WorkError> {
         let rows: Vec<Node> = self
             .storage
-            .work_validation_nodes_at(&self.scope, &ids, at)
+            .work_validation_nodes_at(&self.scope, ids, at)
             .try_collect()
             .await?;
-        let rows: HashMap<_, _> = rows
+        Ok(rows
             .into_iter()
             .map(|row| (row.core.id.clone(), row))
-            .collect();
+            .collect())
+    }
+
+    /// Of `ids`, the items the reader did not write, and those that add the
+    /// reader as a recipient, which stay owed whoever wrote them; the second
+    /// set names the latter. Keeps the order given.
+    ///
+    /// # Errors
+    /// An id with no row in `rows`, or a row that does not decode.
+    fn not_by_reader(
+        &self,
+        ids: Vec<NodeId>,
+        rows: &HashMap<NodeId, Node>,
+        recipients: &[String],
+    ) -> Result<(Vec<NodeId>, std::collections::HashSet<NodeId>), WorkError> {
         let mut candidates = Vec::new();
         let mut provenance_ids = std::collections::HashSet::new();
         for id in ids {
@@ -1884,19 +1943,32 @@ impl WorkGraph {
                 candidates.push(id);
             }
         }
-        let validation = started.elapsed();
-        let started = std::time::Instant::now();
-        let (ids, stages, counts) = self
-            .without_received(candidates, recipients, at, &provenance_ids, receipt_rows)
+        Ok((candidates, provenance_ids))
+    }
+
+    /// The candidate rule of [`recipient_ids_at`](Self::recipient_ids_at)
+    /// after the addressed read, run on `ids` alone: each must be addressed to
+    /// `recipients` at `at`, with its validation row at `at` in `rows`. Of
+    /// those it keeps exactly the ids the full read keeps, in the order given,
+    /// because each id is judged by its own row and receipts only. The
+    /// receipt rows read on the way go into `receipt_rows`, for hydration.
+    ///
+    /// # Errors
+    /// As the full read: a missing or malformed row or receipt, or storage
+    /// failure.
+    async fn owed_among_at(
+        &self,
+        ids: Vec<NodeId>,
+        rows: &HashMap<NodeId, Node>,
+        recipients: &[String],
+        at: Snapshot,
+        receipt_rows: &mut HashMap<NodeId, Node>,
+    ) -> Result<Vec<NodeId>, WorkError> {
+        let (kept, provenance) = self.not_by_reader(ids, rows, recipients)?;
+        let (owed, _, _) = self
+            .without_received(kept, recipients, at, &provenance, Some(receipt_rows))
             .await?;
-        Ok((
-            ids,
-            addressed,
-            validation,
-            started.elapsed(),
-            stages,
-            counts,
-        ))
+        Ok(owed)
     }
 
     async fn without_received(
@@ -2204,12 +2276,7 @@ impl WorkGraph {
                 }
                 let outgoing = outgoing_by_id.remove(&id).unwrap_or_default();
                 for edge in &outgoing {
-                    if matches!(
-                        edge.relation_kind.as_deref(),
-                        Some(
-                            "child_of" | "on" | "answers" | "attached_to" | "copy_of" | "caused_by"
-                        )
-                    ) {
+                    if follows(edge) {
                         support.push(edge.to.clone());
                     }
                 }

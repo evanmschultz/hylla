@@ -522,7 +522,7 @@ pub fn launch_cascade() -> Result<Cascade, StartupError> {
     tauri::async_runtime::block_on(build_cascade_with_settings(None)).map_err(StartupError)
 }
 
-/// PERSISTENT-SEAM entry point (INV-010; the persistence split):
+/// PERSISTENT-SEAM entry point (the persistence split):
 /// builds the real, on-disk-backed [`HyllaState`] from an optional fed
 /// `app_data_dir` base.
 ///
@@ -787,7 +787,7 @@ async fn open_corpus(
     Ok(storage)
 }
 
-/// Idempotently seeds the default harness profiles (INV-204 — so the FE
+/// Idempotently seeds the default harness profiles (so the FE
 /// harness list is never empty on first run) and the shipped workflow
 /// definitions and prompts, and returns one row as the
 /// [`HyllaState::harness_ts_donor`]. Seeding always leaves ≥3 rows, so the

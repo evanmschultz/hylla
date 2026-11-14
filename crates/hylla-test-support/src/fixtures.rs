@@ -28,8 +28,7 @@ pub fn test_artifact() -> ArtifactRef {
 ///
 /// `locator: None` deliberately — this is a storage-port fixture, not a
 /// byte-addressability fixture, and `hylla_model::node` already proves
-/// `None` is a valid locator state (non-byte-addressable content, SPEC
-/// §6.6).
+/// `None` is a valid locator state (non-byte-addressable content).
 pub fn make_node(artifact: &ArtifactRef, segment: &str, version: i64) -> Node {
     Node {
         core: NodeCore {

@@ -6,7 +6,7 @@
 //!   the registry through [`crate::view::visible_tools`] and hands the result to
 //!   [`hylla_agent_skill`], which owns the body. Byte-parity CI-locked here by
 //!   `agent_skill_generated_block_is_byte_parity_with_visible_registry`, so hand-editing the
-//!   tool table (a §1.1.26 GENERATED-TOOL-DOCS violation) drifts the build.
+//!   tool table (a GENERATED-TOOL-DOCS violation) drifts the build.
 //!   The body lives BELOW this crate because `hylla-runtime` renders the same skill from a
 //!   spawn's PROBED `tools/list` when it seeds a RunDir, and DL-286 bars it an `hylla-mcp` edge.
 //! - [`render_onboarding_skill`] — Hs2: the human onboarding skill (workflow +
@@ -77,7 +77,7 @@ mod tests {
     use super::*;
     use crate::registry::REGISTRY;
 
-    /// The load-bearing §1.1.26 lock: the protected generated block contains
+    /// The load-bearing generated-tool-docs lock: the protected generated block contains
     /// EXACTLY one line per visible tool, verbatim wire name + summary, and
     /// nothing else — so the tool table can never be hand-edited or drift.
     #[test]

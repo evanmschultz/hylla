@@ -63,7 +63,7 @@ pub struct BoundedRead {
     pub artifact_ref: ArtifactRef,
     /// The resolved point-in-time read predicate — `As-of` the concrete pinned
     /// snapshot. `At` (not an inequality) because the pin fixes THE snapshot a
-    /// bound spawn reads at (`version_pin` doc, SPEC §3.1.3).
+    /// bound spawn reads at (see the `version_pin` doc).
     pub at: SnapshotPredicate,
     /// The optional resolved diff window (`version_range` → snapshot bounds);
     /// `None` when the call carried no range.
@@ -465,7 +465,7 @@ fn map_storage_err(e: StorageError) -> McpError {
 ///   the live graph;
 /// - bound with a NON-HOLLOW `identity == Some(id)` → `Ok(Some(id.clone()))` — the
 ///   fixed identity the leg threads into its working-band write (the agent cannot
-///   forge another; §6.7.6.2).
+///   forge another).
 ///
 /// # Errors
 /// [`McpError::ArtifactOutOfScope`] / [`McpError::BranchMismatch`] /
@@ -501,7 +501,7 @@ pub(crate) fn enforce_write_authority(
     }
 }
 
-/// Authority write-BAND ceiling gate (DL-92, §1.1.30 — lagom bounds gate WRITES
+/// Authority write-BAND ceiling gate (DL-92 — lagom bounds gate WRITES
 /// too, not just reads) — the ONE shared helper every `Wm` write handler that
 /// mints at a band NOT fixed by the read pin routes, so the whole class is closed
 /// at a single funnel and a per-tool omission can never reopen it.
@@ -551,7 +551,7 @@ pub(crate) fn enforce_write_band_ceiling(
 /// EM4B orch-only settings-admin refusal (DL-89): a lagom-BOUND spawn — a gated
 /// agent — reached an [`AuthorityClass::Sm`](crate::registry::AuthorityClass::Sm)
 /// settings tool. The model-tiering settings family (`hylla_settings_model_*`) is
-/// orch-only + config-mutation-free (§7.7/§5.4): a bound spawn can never read OR
+/// orch-only + config-mutation-free: a bound spawn can never read OR
 /// mint it, so it is refused LOUD before any settings.db touch. Carries the wire
 /// name for the caller to branch on.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -577,7 +577,7 @@ pub(crate) struct SettingsAdminForbidden {
 /// dimension a lagom policy could grant. The shared MCP dispatcher applies this
 /// predicate to every registry-classified Sm call, so the class is orch-only BY
 /// CONSTRUCTION and a gated agent cannot self-grant settings-admin authority no
-/// matter how its policy is minted (§7.7/§5.4).
+/// matter how its policy is minted.
 ///
 /// # Errors
 /// [`SettingsAdminForbidden`] naming `wire_name` when a bound spawn calls the tool.

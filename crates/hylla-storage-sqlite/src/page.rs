@@ -2,7 +2,7 @@
 //! a "fetch `limit + 1` rows" batch — the standard way to detect whether
 //! more rows remain without a separate `COUNT(*)` round trip.
 //!
-//! SPEC §1.1.22 NO SILENT CAPS requires every bounded read to say, loudly,
+//! NO SILENT CAPS requires every bounded read to say, loudly,
 //! whether it was cut short. `reads.rs` always issues its SQL with
 //! `LIMIT limit + 1`; this module is the one place that turns that
 //! over-fetched batch into the honest `Page<T>` shape — either every row
