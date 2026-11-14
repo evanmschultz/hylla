@@ -30,7 +30,7 @@ import type {
   KanbanDraft,
   LinkRequest,
 } from "@/lib/hylla";
-import { type AsideFrom, setAside } from "@/lib/setAside";
+import { type AsideFrom, setAsideKept } from "@/lib/setAside";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 /** How long typing rests before the board copy follows. */
@@ -183,9 +183,14 @@ function signatureOf(draft: KanbanDraft): string {
   });
 }
 
+/** Whether a box or a board copy holds anything of the person's: words or links. */
+function holds(c: { text: string; links?: readonly LinkRequest[] }): boolean {
+  return c.text.trim() !== "" || (c.links?.length ?? 0) > 0;
+}
+
 /** Whether `c` holds anything the board does not have as `meta` says. */
 function changed(c: Content, meta: Meta): boolean {
-  if (meta.synced === null) return c.text.trim() !== "";
+  if (meta.synced === null) return holds(c);
   return signature(c) !== meta.synced;
 }
 
@@ -211,6 +216,11 @@ export interface BoardDraft {
    * once the card is unarchived.
    */
   archived: string | null;
+  /**
+   * A clash choice waits for the words it drops to be kept on this device;
+   * neither choice acts again meanwhile.
+   */
+  choosing: boolean;
   /** Saves this device's text over the board's. */
   keepMine: () => void;
   /** Takes the board's text into this device's box. */
@@ -317,8 +327,12 @@ export function useBoardDraft({
     timer.current = undefined;
   }, []);
 
+  // The clash shown now, for a choice that waited to tell it is still the one
+  // it was made on.
+  const shownClash = useRef<DraftClash | null>(null);
   const showClash = useCallback((next: DraftClash | null): void => {
     clashing.current = next !== null;
+    shownClash.current = next;
     setClash(next);
   }, []);
 
@@ -343,14 +357,13 @@ export function useBoardDraft({
   );
 
   /**
-   * Whether taking `draft` in would leave nothing where the box holds words.
-   * This device's copy goes with the box's, so such words are shown and the
-   * person chooses: an answer of "no draft" may be wrong.
+   * Whether taking `draft` in would leave nothing where the box holds words
+   * or links. This device's copy goes with the box's, so they are shown and
+   * the person chooses: an answer of "no draft" may be wrong.
    */
   const wipes = useCallback(
     (draft: KanbanDraft | null): boolean =>
-      content.current.text.trim() !== "" &&
-      (draft === null || draft.text.trim() === ""),
+      holds(content.current) && (draft === null || !holds(draft)),
     [],
   );
 
@@ -434,7 +447,7 @@ export function useBoardDraft({
         writeMeta(key, NO_META);
         // Read now, not when the removal began: a send empties the box only
         // on the render after it.
-        if (content.current.text.trim() === "") adopt(out.current);
+        if (!holds(content.current)) adopt(out.current);
         else showClash({ current: out.current });
         return false;
       }
@@ -495,7 +508,7 @@ export function useBoardDraft({
         return;
       }
       const base = meta.base;
-      if (now.text.trim() === "" && now.links.length === 0) {
+      if (!holds(now)) {
         // Nothing left to keep: the board's copy goes too.
         if (base !== null) {
           const out = await client.kanbanDraftClear(on, base);
@@ -671,7 +684,7 @@ export function useBoardDraft({
       if (on === null) return null;
       const now = content.current;
       // Nothing typed here is left to lose.
-      if (now.text.trim() === "" && now.links.length === 0) return null;
+      if (!holds(now)) return null;
       const left = (why: string): UnsavedDraft => ({
         id: `${on.card_id}|${on.question_id ?? ""}`,
         what: labelRef.current,
@@ -789,7 +802,7 @@ export function useBoardDraft({
         void save();
         return;
       }
-      if (!dirty || now.text.trim() === "") follows(board);
+      if (!dirty || !holds(now)) follows(board);
       else showClash({ current: board });
       opened.current = true;
     };
@@ -850,8 +863,8 @@ export function useBoardDraft({
       // Sent from here, its board copy still to go: that copy is no draft.
       if (meta.sent !== null || meta.posted === true) return;
       if ((board?.version ?? null) === meta.base) return;
-      // An empty box takes what another device wrote: no words here to keep.
-      if (content.current.text.trim() === "") {
+      // An empty box takes what another device wrote: nothing here to keep.
+      if (!holds(content.current)) {
         if (!clashing.current) adopt(board);
         return;
       }
@@ -869,50 +882,92 @@ export function useBoardDraft({
     };
   }, [targetKey, client, key, save]);
 
+  // A clash choice waiting for its dropped words to be on disk: a second
+  // press does nothing meanwhile, and the clash stays shown.
+  const [choosing, setChoosing] = useState(false);
+  const choosingRef = useRef(false);
+
   /**
-   * Sets aside, under the card, words a choice is about to drop. `false`
-   * when they cannot be kept: the choice is not made then, and that is said.
+   * Makes a clash choice that drops `drop`: the words are set aside under the
+   * card first, and the choice is made once the store has them on disk. When
+   * they cannot be kept the choice is not made, and that is said. A choice
+   * whose clash ended meanwhile (the box was sent, or opened again) is not
+   * made; `still` says whether it still drops only the words set aside.
    */
-  const putAside = useCallback((text: string, from: AsideFrom): boolean => {
-    const on = targetRef.current;
-    if (on === null) return true;
-    try {
-      setAside(installedDeviceDrafts(), on.card_id, text, from);
-      return true;
-    } catch (e) {
-      warnNotKept(e);
-      return false;
-    }
-  }, []);
+  const choose = useCallback(
+    (
+      drop: string,
+      from: AsideFrom,
+      still: () => boolean,
+      make: () => void,
+    ): void => {
+      if (choosingRef.current) return;
+      const on = targetRef.current;
+      if (on === null || drop.trim() === "") {
+        make();
+        return;
+      }
+      const alive = awake();
+      const shown = shownClash.current;
+      choosingRef.current = true;
+      setChoosing(true);
+      setAsideKept(installedDeviceDrafts(), on.card_id, drop, from)
+        .then(
+          () => {
+            // Typed into meanwhile: those words are not set aside, so the
+            // clash stays for the person to choose again.
+            if (alive() && shownClash.current === shown && still()) make();
+          },
+          (e: unknown) => warnNotKept(e),
+        )
+        .finally(() => {
+          choosingRef.current = false;
+          setChoosing(false);
+        });
+    },
+    [awake],
+  );
 
   const keepMine = useCallback((): void => {
     const current = clash?.current ?? null;
     // The board's other version is saved over: it stays on this device.
     const theirs = current?.text ?? "";
-    if (theirs !== content.current.text && !putAside(theirs, "board-version")) {
-      return;
-    }
-    const meta = readMeta(key);
-    writeMeta(key, {
-      base: current?.version ?? null,
-      synced: meta.synced,
-      sent: null,
-    });
-    showClash(null);
-    // Saved even when the box holds just what it last saved, as when its
-    // draft was sent or removed elsewhere.
-    probe.current = true;
-    void save();
-  }, [clash, key, putAside, save, showClash]);
+    const drop = theirs !== content.current.text ? theirs : "";
+    choose(
+      drop,
+      "board-version",
+      () => true,
+      () => {
+        const meta = readMeta(key);
+        writeMeta(key, {
+          base: current?.version ?? null,
+          synced: meta.synced,
+          sent: null,
+        });
+        showClash(null);
+        // Saved even when the box holds just what it last saved, as when its
+        // draft was sent or removed elsewhere.
+        probe.current = true;
+        void save();
+      },
+    );
+  }, [clash, key, choose, save, showClash]);
 
   const takeTheirs = useCallback((): void => {
     const current = clash?.current ?? null;
     // The box's words are replaced, or cleared: they stay on this device.
     const mine = content.current.text;
-    if (mine !== (current?.text ?? "") && !putAside(mine, "box-text")) return;
-    adopt(current);
-    showClash(null);
-  }, [clash, adopt, putAside, showClash]);
+    const drop = mine !== (current?.text ?? "") ? mine : "";
+    choose(
+      drop,
+      "box-text",
+      () => content.current.text === mine,
+      () => {
+        adopt(current);
+        showClash(null);
+      },
+    );
+  }, [clash, adopt, choose, showClash]);
 
   const sent = useCallback(async (): Promise<void> => {
     stopTimer();
@@ -962,5 +1017,14 @@ export function useBoardDraft({
     take,
   ]);
 
-  return { clash, unsaved, gone, archived, keepMine, takeTheirs, sent };
+  return {
+    clash,
+    unsaved,
+    gone,
+    archived,
+    choosing,
+    keepMine,
+    takeTheirs,
+    sent,
+  };
 }

@@ -71,7 +71,8 @@ function card(): KanbanFreeCard {
   };
 }
 
-function panel(): void {
+/** The card, open; `gone` once someone else archived or deleted it. */
+function panel(gone = false): void {
   const board = new DraftBoard();
   const d = desktop({
     ...board.answers(),
@@ -80,6 +81,7 @@ function panel(): void {
   render(
     <KanbanCardDetail
       card={card()}
+      gone={gone}
       person={ME}
       recipientsDefault={[]}
       participants={["planner", ME]}
@@ -162,6 +164,20 @@ describe("a card's asides", () => {
   it("show no section on a card with none", () => {
     panel();
     expect(screen.queryByRole("heading", { name: KEPT })).toBe(null);
+  });
+
+  it("are listed to copy where the card is said to be gone", () => {
+    setAside(installedDeviceDrafts(), CARD, "Set aside before", "box-text");
+    panel(true);
+    const ask = screen.getByTestId("kanban-card-gone-ask");
+    expect(ask.textContent).toContain("What you typed is kept here to copy.");
+    expect(ask.textContent).toContain(FROM_BOX);
+    const boxes = within(ask).getAllByRole("textbox") as HTMLTextAreaElement[];
+    expect(boxes.map((b) => b.value)).toEqual(["Set aside before"]);
+    expect(boxes[0].readOnly && !boxes[0].disabled).toBe(true);
+    expect(
+      within(ask).getByRole("button", { name: "Copy my text" }),
+    ).toBeTruthy();
   });
 
   it("of another card are not shown", () => {

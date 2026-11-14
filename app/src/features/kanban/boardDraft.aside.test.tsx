@@ -6,7 +6,10 @@ import {
   readFieldDraft,
   useFieldDraft,
 } from "@/lib/fieldDraft";
-import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import {
+  type MemoryRecoveryStore,
+  stubDraftStorage,
+} from "@/lib/fieldDraft.test-support";
 import type { DraftTarget, HyllaClient, LinkRequest } from "@/lib/hylla";
 import { asidesOf } from "@/lib/setAside";
 import { clearMocks } from "@tauri-apps/api/mocks";
@@ -34,10 +37,10 @@ vi.mock("@/lib/setAside", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/setAside")>();
   return {
     ...actual,
-    setAside: (...args: Parameters<typeof actual.setAside>) => {
-      if (refuse.aside) throw new Error("your saved drafts are still opening");
-      return actual.setAside(...args);
-    },
+    setAsideKept: (...args: Parameters<typeof actual.setAsideKept>) =>
+      refuse.aside
+        ? Promise.reject(new Error("your saved drafts are still opening"))
+        : actual.setAsideKept(...args),
   };
 });
 
@@ -57,7 +60,10 @@ await vi.hoisted(async () => {
  * whose words cannot be set aside is not made.
  */
 
-beforeEach(() => stubDraftStorage());
+let recovery: MemoryRecoveryStore;
+beforeEach(() => {
+  recovery = stubDraftStorage().recovery;
+});
 afterEach(() => {
   refuse.aside = false;
   toastError.mockReset();
@@ -192,7 +198,7 @@ describe("a clash choice sets aside what it drops", () => {
       screen.getByRole("button", { name: "Use the other device's text" }),
     );
     expect(asides()).toEqual([{ text: "The Mac's version", from: "box-text" }]);
-    expect(box().value).toBe("The phone's version");
+    await waitFor(() => expect(box().value).toBe("The phone's version"));
     expect(readFieldDraft(KEY)).toBe("The phone's version");
     expect(screen.queryByTestId("draft-clash")).toBe(null);
   });
@@ -203,7 +209,7 @@ describe("a clash choice sets aside what it drops", () => {
     expect(asides()).toEqual([
       { text: "Words sent on the phone", from: "box-text" },
     ]);
-    expect(box().value).toBe("");
+    await waitFor(() => expect(box().value).toBe(""));
     expect(readFieldDraft(KEY)).toBe("");
   });
 
@@ -265,6 +271,101 @@ describe("a clash choice whose words cannot be set aside", () => {
     expect(screen.getByTestId("draft-clash")).toBeTruthy();
     expect(box().value).toBe("Words sent on the phone");
     expect(everyBox()).toEqual(kept);
-    expect(toastError).toHaveBeenCalled();
+    await waitFor(() => expect(toastError).toHaveBeenCalled());
   });
+});
+
+describe("a clash choice waits until the words it drops are on disk", () => {
+  const isAside = (key: string) => key.startsWith("aside/");
+  const settle = () => act(() => new Promise((r) => setTimeout(r, 0)));
+  const choices = [
+    {
+      name: "Keep my text",
+      dropped: { text: "The phone's version", from: "board-version" },
+      made: async (board: DraftBoard) => {
+        await waitFor(() =>
+          expect(board.read(TARGET)?.text).toBe("The Mac's version"),
+        );
+        expect(box().value).toBe("The Mac's version");
+      },
+    },
+    {
+      name: "Use the other device's text",
+      dropped: { text: "The Mac's version", from: "box-text" },
+      made: async () => {
+        await waitFor(() => expect(box().value).toBe("The phone's version"));
+        expect(readFieldDraft(KEY)).toBe("The phone's version");
+      },
+    },
+  ];
+
+  /** The clash, both texts where they were: nothing dropped yet. */
+  async function nothingDropped(board: DraftBoard): Promise<void> {
+    expect(screen.getByTestId("draft-clash")).toBeTruthy();
+    expect(box().value).toBe("The Mac's version");
+    expect(readFieldDraft(KEY)).toBe("The Mac's version");
+    expect(board.read(TARGET)?.text).toBe("The phone's version");
+  }
+
+  for (const { name, dropped, made } of choices) {
+    it(`${name}: drops nothing while the aside's write is on its way, then is made once it is written`, async () => {
+      const { board, d } = await changedElsewhere(
+        "start",
+        "The phone's version",
+        "The Mac's version",
+      );
+      const saves = d.calls("hylla_draft_save").length;
+      recovery.holdIf = isAside;
+      fireEvent.click(screen.getByRole("button", { name }));
+      await settle();
+      expect(recovery.heldCount).toBe(1);
+      await nothingDropped(board);
+      expect(d.calls("hylla_draft_save")).toHaveLength(saves);
+      for (const b of screen.getAllByRole("button", {
+        name: /Keep my text|Use the other device's text/,
+      })) {
+        expect(b.getAttribute("aria-disabled")).toBe("true");
+      }
+      // A second press, of either choice, makes no second aside.
+      fireEvent.click(screen.getByRole("button", { name: "Keep my text" }));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Use the other device's text" }),
+      );
+      await settle();
+      expect(recovery.heldCount).toBe(1);
+      expect(asides()).toEqual([dropped]);
+
+      await act(async () => recovery.answerHeld());
+      await made(board);
+      expect(screen.queryByTestId("draft-clash")).toBe(null);
+      expect(asides()).toEqual([dropped]);
+    });
+
+    it(`${name}: drops nothing when the aside's write fails, and keeps the clash`, async () => {
+      const { board } = await changedElsewhere(
+        "start",
+        "The phone's version",
+        "The Mac's version",
+      );
+      recovery.holdIf = isAside;
+      fireEvent.click(screen.getByRole("button", { name }));
+      await settle();
+      await act(async () => recovery.answerHeld(new Error("the disk is full")));
+      await waitFor(() =>
+        expect(toastError).toHaveBeenCalledWith(
+          "What you type here is not being kept",
+          expect.objectContaining({
+            description: expect.stringContaining("the disk is full"),
+          }),
+        ),
+      );
+      await act(() => new Promise((r) => setTimeout(r, 800)));
+      await nothingDropped(board);
+      expect(
+        screen
+          .getByRole("button", { name: "Keep my text" })
+          .getAttribute("aria-disabled"),
+      ).toBe(null);
+    });
+  }
 });

@@ -47,6 +47,10 @@ const KEY = "keeps-box";
 const WORDS = "Thirty-five minutes of an answer";
 const REMOVED =
   "This draft was sent or removed on the other device. Your text is kept here.";
+const LINK: LinkRequest = {
+  key: "plan",
+  target: { kind: "card", id: "hylla.work@main/card/plan" },
+};
 
 function Box({ client }: { client: HyllaClient }): ReactElement {
   const [text, setText, textSent] = useFieldDraft(KEY);
@@ -80,6 +84,10 @@ function Box({ client }: { client: HyllaClient }): ReactElement {
       >
         Send
       </button>
+      <button type="button" onClick={() => setLinks([LINK])}>
+        Pick a link
+      </button>
+      <output data-testid="links">{links.map((l) => l.key).join(" ")}</output>
       <DraftConflict draft={draft} />
     </div>
   );
@@ -233,7 +241,8 @@ describe("words in a box are never replaced by nothing unasked", () => {
     render(<Box client={d.client} />);
     await kept(REMOVED);
     fireEvent.click(screen.getByRole("button", { name: "Clear it here too" }));
-    expect(typed()).toBe("");
+    // Cleared once the words are set aside on this device.
+    await waitFor(() => expect(typed()).toBe(""));
     expect(readFieldDraft(KEY)).toBe("");
     expect(screen.queryByTestId("draft-clash")).toBe(null);
     await pause(800);
@@ -256,6 +265,65 @@ describe("words in a box are never replaced by nothing unasked", () => {
     expect(lastSaveBase(d)).toBe(null);
     expect(screen.queryByTestId("draft-clash")).toBe(null);
     expect(typed()).toBe(WORDS);
+  });
+});
+
+describe("a box that holds only links is never replaced by nothing unasked", () => {
+  const shownLinks = () => screen.getByTestId("links").textContent;
+
+  /** A box holding one link and no words, saved as the board's draft. */
+  async function linksSaved(): Promise<ReturnType<typeof setUp>> {
+    const s = setUp();
+    render(
+      <>
+        <Watch client={s.d.client} />
+        <Box client={s.d.client} />
+      </>,
+    );
+    await waitFor(() => expect(s.d.calls("hylla_draft_get")).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "Pick a link" }));
+    await waitFor(() => expect(s.board.read(TARGET)?.links).toEqual([LINK]));
+    const saved = s.board.read(TARGET)?.version;
+    await waitFor(() =>
+      expect(
+        JSON.parse(localStorage.getItem(`hylla:board-draft:${KEY}`) ?? "null")
+          ?.base,
+      ).toBe(saved),
+    );
+    return s;
+  }
+
+  it("sent on another device: the link stays and the clash asks", async () => {
+    const { board, d } = await linksSaved();
+    board.deleteDraft(TARGET);
+    d.wrote();
+    const clash = await screen.findByTestId(
+      "draft-clash",
+      {},
+      { timeout: 3000 },
+    );
+    expect(clash.textContent).toContain(REMOVED);
+    await pause(800);
+    expect(shownLinks()).toBe("plan");
+  });
+
+  it("saved blank on another device: the link stays and the clash asks", async () => {
+    const { board, d } = await linksSaved();
+    board.put(TARGET, "");
+    d.wrote();
+    await screen.findByTestId("draft-clash", {}, { timeout: 3000 });
+    await pause(800);
+    expect(shownLinks()).toBe("plan");
+  });
+
+  it("cleared only when the person says so", async () => {
+    const { board, d } = await linksSaved();
+    board.deleteDraft(TARGET);
+    d.wrote();
+    await screen.findByTestId("draft-clash", {}, { timeout: 3000 });
+    fireEvent.click(screen.getByRole("button", { name: "Clear it here too" }));
+    await waitFor(() => expect(shownLinks()).toBe(""));
+    expect(screen.queryByTestId("draft-clash")).toBe(null);
   });
 });
 

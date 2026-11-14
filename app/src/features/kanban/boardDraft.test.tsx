@@ -128,6 +128,7 @@ describe("the notices beside a draft, as a card's box says them", () => {
     unsaved: null,
     gone: false,
     archived: null,
+    choosing: false,
     keepMine: () => {},
     takeTheirs: () => {},
     sent: async () => {},
@@ -256,7 +257,8 @@ describe("a comment draft on the board (DL-738)", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Use the other device's text" }),
     );
-    expect(typed()).toBe("Theirs");
+    // Taken once this box's words are set aside on this device.
+    await waitFor(() => expect(typed()).toBe("Theirs"));
     expect(screen.queryByRole("alert")).toBeNull();
     // Taken, it is no change of this device's: nothing is saved over it.
     const saves = d.calls("hylla_draft_save").length;
@@ -483,7 +485,7 @@ describe("a comment draft on the board (DL-738)", () => {
     fireEvent.change(box(), { target: { value: "start, and more" } });
     await screen.findByRole("alert");
     fireEvent.click(screen.getByRole("button", { name: "Clear it here too" }));
-    expect(typed()).toBe("");
+    await waitFor(() => expect(typed()).toBe(""));
     await act(() => new Promise((r) => setTimeout(r, 900)));
     expect(board.read(TARGET)).toBeUndefined();
   });

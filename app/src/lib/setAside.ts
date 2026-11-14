@@ -82,6 +82,50 @@ export function setAside(
 }
 
 /**
+ * Keeps `text` under `owner` as `setAside` does, and answers once the store
+ * has it on disk. Words count as set aside only then: until the store
+ * answers, they are in this page alone, and a caller drops nothing before.
+ *
+ * @returns the aside's key, or `null` when the text is blank
+ * @throws (rejects) when the store refuses or fails the write, or cannot
+ *   take it at all; nothing the caller holds is dropped then
+ */
+export function setAsideKept(
+  drafts: DeviceDrafts | null,
+  owner: string,
+  text: string,
+  from: AsideFrom,
+): Promise<string | null> {
+  let key: string | null;
+  try {
+    key = setAside(drafts, owner, text, from);
+  } catch (e) {
+    return Promise.reject(e);
+  }
+  if (key === null) return Promise.resolve(null);
+  const store = storeOf(drafts);
+  const aside = key;
+  return new Promise((resolve, reject) => {
+    // Whether the store has answered for the aside; once it has, the promise
+    // is settled.
+    const answered = (): boolean => {
+      const state = store.state(aside);
+      if (state.kind === "kept") resolve(aside);
+      else if (state.kind === "not-kept" || state.kind === "unreadable") {
+        reject(new Error(state.why));
+      } else if (state.kind === "saving") return false;
+      // Nothing on its way for it: the store keeps no change now.
+      else reject(new Error("your saved drafts are not being kept now"));
+      return true;
+    };
+    if (answered()) return;
+    const stop = store.subscribe(aside, () => {
+      if (answered()) stop();
+    });
+  });
+}
+
+/**
  * Every aside of `owner`, oldest first.
  *
  * @returns `null` when the store cannot be read, which is not "none"

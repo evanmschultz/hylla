@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DeviceDrafts } from "./deviceDrafts";
 import {
@@ -22,10 +22,10 @@ vi.mock("./setAside", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./setAside")>();
   return {
     ...actual,
-    setAside: (...args: Parameters<typeof actual.setAside>) => {
-      if (refuse.aside) throw new Error("the disk is full");
-      return actual.setAside(...args);
-    },
+    setAsideKept: (...args: Parameters<typeof actual.setAsideKept>) =>
+      refuse.aside
+        ? Promise.reject(new Error("the disk is full"))
+        : actual.setAsideKept(...args),
   };
 });
 
@@ -127,7 +127,92 @@ describe("typed while the drafts were opening", () => {
     expect(asidesOf(drafts, CARD)?.map((a) => a.text)).toEqual([
       "The long kept body",
     ]);
+    // Written once the aside is on disk, which the store answers in turn.
+    await waitFor(() =>
+      expect(store.body(fieldPlace(KEY).box)).toEqual({ text: "A new line" }),
+    );
     expect(await drafts.flush()).toEqual([]);
-    expect(store.body(fieldPlace(KEY).box)).toEqual({ text: "A new line" });
+  });
+});
+
+describe("typed while opening, the kept words' aside on its way", () => {
+  const isAside = (key: string) => key.startsWith("aside/");
+  const settle = () => act(() => new Promise((r) => setTimeout(r, 0)));
+
+  async function typedWhileOpening() {
+    const s = await opensLater("The long kept body");
+    s.store.holdIf = isAside;
+    const writes = vi.spyOn(s.store, "recoveryWrite");
+    const hook = renderHook(() => useFieldDraft(KEY));
+    act(() => hook.result.current[1]("A new line"));
+    await act(s.open);
+    await settle();
+    return { ...s, writes, result: hook.result };
+  }
+
+  it("writes nothing over the kept words until the aside is on disk, then writes the newest typed words", async () => {
+    const { drafts, store, writes, result } = await typedWhileOpening();
+    expect(store.heldCount).toBe(1);
+    expect(result.current[0]).toBe("A new line");
+    expect(drafts.read(fieldPlace(KEY).box)).toEqual({
+      text: "The long kept body",
+    });
+    // Typed on meanwhile: those words wait too, and no second aside is made.
+    act(() => result.current[1]("A new line, and more"));
+    await settle();
+    expect(store.heldCount).toBe(1);
+    expect(drafts.read(fieldPlace(KEY).box)).toEqual({
+      text: "The long kept body",
+    });
+
+    await act(async () => store.answerHeld());
+    await waitFor(() =>
+      expect(store.body(fieldPlace(KEY).box)).toEqual({
+        text: "A new line, and more",
+      }),
+    );
+    expect(result.current[0]).toBe("A new line, and more");
+    expect(
+      asidesOf(drafts, CARD)?.map(({ text, from }) => ({ text, from })),
+    ).toEqual([{ text: "The long kept body", from: "kept-before-typing" }]);
+    expect(await drafts.flush()).toEqual([]);
+    // One aside, one write of the box: no listener wrote in a loop.
+    expect(writes).toHaveBeenCalledTimes(2);
+  });
+
+  it("writes nothing over the kept words when the aside's write fails, and says the typed words are not kept", async () => {
+    const { drafts, store, result } = await typedWhileOpening();
+    await act(async () => store.answerHeld(new Error("the disk is full")));
+    await settle();
+    expect(result.current[0]).toBe("A new line");
+    expect(drafts.read(fieldPlace(KEY).box)).toEqual({
+      text: "The long kept body",
+    });
+    expect(store.body(fieldPlace(KEY).box)).toEqual({
+      text: "The long kept body",
+    });
+    expect(toastError).toHaveBeenCalledWith(
+      "What you type here is not being kept",
+      expect.anything(),
+    );
+  });
+
+  it("clears the box for a send only once the kept words are on disk", async () => {
+    const { drafts, store, result } = await typedWhileOpening();
+    act(() => {
+      result.current[2]();
+      result.current[1]("");
+    });
+    await settle();
+    expect(drafts.read(fieldPlace(KEY).box)).toEqual({
+      text: "The long kept body",
+    });
+    await act(async () => store.answerHeld());
+    await waitFor(() =>
+      expect(store.body(fieldPlace(KEY).box)).toBeUndefined(),
+    );
+    expect(asidesOf(drafts, CARD)?.map((a) => a.text)).toEqual([
+      "The long kept body",
+    ]);
   });
 });

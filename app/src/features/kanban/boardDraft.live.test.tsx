@@ -166,7 +166,7 @@ describe("an open draft box hears what another device did", () => {
     await screen.findByTestId("draft-clash", {}, { timeout: 3000 });
     expect(box().value).toBe("Thrown away on the iPad");
     fireEvent.click(screen.getByRole("button", { name: "Clear it here too" }));
-    expect(box().value).toBe("");
+    await waitFor(() => expect(box().value).toBe(""));
     expect(screen.queryByTestId("draft-clash")).toBe(null);
   });
 

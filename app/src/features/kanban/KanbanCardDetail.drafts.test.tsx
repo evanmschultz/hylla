@@ -280,7 +280,8 @@ for (const build of ["desktop", "phone"] as const) {
       fireEvent.click(
         within(form).getByRole("button", { name: "Clear it here too" }),
       );
-      expect(box("kanban-comment-form").value).toBe("");
+      // Cleared once the words are set aside on this device.
+      await waitFor(() => expect(box("kanban-comment-form").value).toBe(""));
       expect(within(form).queryByTestId("draft-clash")).toBe(null);
 
       // A new draft typed, then sent elsewhere while more is typed here.

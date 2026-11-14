@@ -6,12 +6,13 @@ import {
   readFieldDraftsUnder,
   warnNotKept,
 } from "@/lib/fieldDraft";
-import type { KanbanQuestion } from "@/lib/hylla";
+import type { KanbanEntry, KanbanQuestion } from "@/lib/hylla";
 import {
   type Aside,
   type AsideFrom,
   asidesOf,
   discardAside,
+  setAsideKept,
 } from "@/lib/setAside";
 import { plainWords } from "@/modules/markdown/plainWords";
 import { type ReactElement, useMemo, useSyncExternalStore } from "react";
@@ -38,6 +39,30 @@ export function strandedOn(question: KanbanQuestion, text: string): boolean {
   return !question.answers.some(
     (a) => (a.settings_decision?.comment ?? a.body).trim() === text.trim(),
   );
+}
+
+/**
+ * Before a box's words are cleared for `answer`, recorded on `question`:
+ * words other than the answer's, as another device's decision has, are set
+ * aside under the card and on disk first.
+ *
+ * @returns whether the box may be cleared: `false` when its words could not
+ *   be kept, which is said
+ */
+export async function asideUnlike(
+  cardId: string,
+  question: KanbanQuestion,
+  answer: KanbanEntry,
+  text: string,
+): Promise<boolean> {
+  if (!strandedOn({ ...question, answers: [answer] }, text)) return true;
+  try {
+    await setAsideKept(installedDeviceDrafts(), cardId, text, "box-text");
+    return true;
+  } catch (e) {
+    warnNotKept(e);
+    return false;
+  }
 }
 
 /**

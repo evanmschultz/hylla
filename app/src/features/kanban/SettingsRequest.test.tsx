@@ -8,13 +8,22 @@
  * the decision is proven in `crates/hylla-cli/tests/serve_settings_approval.rs`.
  */
 
-import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import {
+  fieldDraftKey,
+  installedDeviceDrafts,
+  readFieldDraft,
+} from "@/lib/fieldDraft";
+import {
+  type MemoryRecoveryStore,
+  stubDraftStorage,
+} from "@/lib/fieldDraft.test-support";
 import type {
   HyllaClient,
   KanbanFreeCard,
   KanbanSettingsRequest,
 } from "@/lib/hylla";
 import { HTTP_TIMEOUT_MS } from "@/lib/hylla/transport";
+import { asidesOf } from "@/lib/setAside";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
@@ -48,8 +57,9 @@ await vi.hoisted(async () => {
   });
 });
 
+let recovery: MemoryRecoveryStore;
 beforeEach(() => {
-  stubDraftStorage();
+  recovery = stubDraftStorage().recovery;
   useWorkingFolder.getState().set("/work/hylla/app");
 });
 afterEach(() => {
@@ -523,6 +533,82 @@ describe("a settings request on a card", () => {
         ),
       );
       expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    describe("the card holds a decision with other words than the box's", () => {
+      const MINE = "Use 20 MB instead.";
+      const isAside = (key: string) => key.startsWith("aside/");
+      const asides = () =>
+        asidesOf(installedDeviceDrafts(), CARD)?.map((a) => a.text);
+      const replyBox = () =>
+        within(screen.getByTestId("kanban-answer-form")).getByRole(
+          "textbox",
+        ) as HTMLTextAreaElement;
+
+      /** Denies with `MINE` typed; the card then holds `comment` as the decision's words. */
+      async function denied(comment: string | null) {
+        const d = desktop({
+          hylla_card_answer: () => new Promise(() => {}),
+          hylla_kanban_card: () => {
+            const card = decidedCard(false);
+            const answer = card.questions[0].answers[0];
+            answer.settings_decision = { approved: false, comment, changed: 0 };
+            return { card: null, free_card: card };
+          },
+        });
+        const onAnswered = panel(d.client);
+        fireEvent.change(replyBox(), { target: { value: MINE } });
+        fireEvent.click(
+          within(screen.getByTestId("kanban-answer-form")).getByRole("button", {
+            name: "Deny",
+          }),
+        );
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(HTTP_TIMEOUT_MS);
+        });
+        return { onAnswered };
+      }
+
+      it("sets the box's words aside on disk, then clears the box", async () => {
+        const { onAnswered } = await denied("Raise it to 50 MB.");
+        await waitFor(() => expect(onAnswered).toHaveBeenCalled());
+        expect(asides()).toEqual([MINE]);
+        expect(recovery.records.get(asideKey())?.body.text).toBe(MINE);
+        expect(readFieldDraft(fieldDraftKey("board-answer", CARD, Q))).toBe("");
+      });
+
+      it("clears the box with nothing set aside when the words are the same", async () => {
+        const { onAnswered } = await denied(MINE);
+        await waitFor(() => expect(onAnswered).toHaveBeenCalled());
+        expect(asides()).toEqual([]);
+        expect(readFieldDraft(fieldDraftKey("board-answer", CARD, Q))).toBe("");
+      });
+
+      it("keeps the box's words until the aside is on disk, and clears nothing when it fails", async () => {
+        recovery.holdIf = isAside;
+        const { onAnswered } = await denied("Raise it to 50 MB.");
+        await waitFor(() => expect(recovery.heldCount).toBe(1));
+        expect(readFieldDraft(fieldDraftKey("board-answer", CARD, Q))).toBe(
+          MINE,
+        );
+        expect(onAnswered).not.toHaveBeenCalled();
+        await act(async () =>
+          recovery.answerHeld(new Error("the disk is full")),
+        );
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(100);
+        });
+        expect(onAnswered).not.toHaveBeenCalled();
+        expect(replyBox().value).toBe(MINE);
+        expect(readFieldDraft(fieldDraftKey("board-answer", CARD, Q))).toBe(
+          MINE,
+        );
+      });
+
+      /** The one aside's key. */
+      function asideKey(): string {
+        return asidesOf(installedDeviceDrafts(), CARD)?.[0]?.key ?? "";
+      }
     });
 
     it("says no decision is shown yet when the card holds none, and keeps the words", async () => {

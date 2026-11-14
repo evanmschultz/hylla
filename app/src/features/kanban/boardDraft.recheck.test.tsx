@@ -201,7 +201,7 @@ describe("two devices on one card, the mark moving only on writes", () => {
     expect(screen.queryByTestId("draft-card-archived")).toBe(null);
     await asked("Sent on the phone");
     fireEvent.click(screen.getByRole("button", { name: "Clear it here too" }));
-    expect(box().value).toBe("");
+    await waitFor(() => expect(box().value).toBe(""));
     expect(screen.queryByTestId("draft-card-archived")).toBe(null);
   });
 

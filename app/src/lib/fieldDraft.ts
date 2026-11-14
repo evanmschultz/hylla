@@ -10,7 +10,7 @@ import {
 } from "./deviceDrafts";
 import { sayPairingEndLeft } from "./pairingEndLeft";
 import { onPairingEnd } from "./remote/linkStatus";
-import { asideOwner, setAside } from "./setAside";
+import { asideOwner, setAsideKept } from "./setAside";
 
 /**
  * Text typed into a field is kept until it is sent or the user deletes it
@@ -480,40 +480,82 @@ export function useFieldDraft(
   // the store held was written before these words were typed. Text the page
   // put in is never this: the store's kept words may be newer than it.
   const unkept = useRef<string | null>(null);
+  // The kept words are on their way to disk as an aside: the typed words
+  // wait as unkept, and nothing is written over the kept ones meanwhile.
+  const asiding = useRef(false);
+  // The kept words on disk as an aside, which the typed words may go over.
+  const keptAside = useRef<string | null>(null);
   // A field re-used for another key shows that key's text, never the last one's.
   const shownKey = useRef(key);
   useEffect(() => {
     if (shownKey.current === key) return;
     shownKey.current = key;
     unkept.current = null;
+    keptAside.current = null;
     setText(readFieldDraft(key));
   }, [key]);
+  const warnOnce = useCallback((e: unknown): void => {
+    if (warned.current) return;
+    warned.current = true;
+    warnNotKept(e);
+  }, []);
+  /**
+   * Writes the unkept typed words over what the store keeps for the box,
+   * once the kept words, when other and not blank, are set aside on disk.
+   * Runs from the box's listener and from the aside's answer, never within
+   * a write of its own box's, so no write calls it again.
+   */
+  const keepTyped = useCallback((): void => {
+    const typed = unkept.current;
+    if (typed === null || asiding.current || installed === null) return;
+    if (fieldPaused(key)) return;
+    const kept = readFieldDraft(key);
+    if (kept === typed || kept.trim() === "" || kept === keptAside.current) {
+      try {
+        if (kept !== typed) writeFieldDraft(key, typed);
+        unkept.current = null;
+        keptAside.current = null;
+        warned.current = false;
+      } catch (e) {
+        warnOnce(e);
+      }
+      return;
+    }
+    asiding.current = true;
+    setAsideKept(
+      installed,
+      asideOwner(fieldPlace(key).box),
+      kept,
+      "kept-before-typing",
+    ).then(
+      () => {
+        asiding.current = false;
+        // Shown for another key since: this box's words wait for its turn.
+        if (shownKey.current !== key) return;
+        keptAside.current = kept;
+        // Kept words that changed meanwhile are set aside in their turn.
+        keepTyped();
+      },
+      (e: unknown) => {
+        asiding.current = false;
+        warnOnce(e);
+      },
+    );
+  }, [key, warnOnce]);
   // A field shown before the store answered shows what it then holds; a
   // write the store refused or failed is said, once, as a refused write is.
   useBoxChanges(key, () => {
+    // The aside's answer decides what the box keeps; until then the screen
+    // shows what was typed.
+    if (asiding.current) return;
     const box = fieldPlace(key).box;
     const typed = unkept.current;
     if (typed !== null && typed !== "") {
-      // Still paused: the store shows nothing for the box yet, and what is
-      // on screen is the only copy of the words, so it stays.
-      if (installed === null || fieldPaused(key)) return;
-      // Open now: the typed words go into the store and stay on screen. What
-      // it held may be other words of the person's, so they are set aside
-      // first; when they cannot be, nothing is written over them.
-      try {
-        const kept = readFieldDraft(key);
-        if (kept !== typed) {
-          setAside(installed, asideOwner(box), kept, "kept-before-typing");
-          writeFieldDraft(key, typed);
-        }
-        unkept.current = null;
-        warned.current = false;
-      } catch (e) {
-        if (!warned.current) {
-          warned.current = true;
-          warnNotKept(e);
-        }
-      }
+      // Still paused, the store shows nothing for the box yet, and what is
+      // on screen is the only copy of the words, so it stays. Open, the
+      // typed words go into the store and stay on screen; what it held may
+      // be other words of the person's, so they are set aside first.
+      keepTyped();
       setText(typed);
       return;
     }
@@ -534,6 +576,12 @@ export function useFieldDraft(
       // something else along is still the person typing.
       const typed = how?.typed !== false;
       setText(next);
+      // The kept words are not on disk as an aside yet: the newest typed
+      // words wait for them, and are written once they are.
+      if (asiding.current) {
+        unkept.current = typed ? next : null;
+        return;
+      }
       try {
         writeFieldDraft(key, next);
         unkept.current = null;
@@ -549,6 +597,10 @@ export function useFieldDraft(
     },
     [key],
   );
-  const sent = useCallback(() => clearFieldDraft(key), [key]);
+  const sent = useCallback(() => {
+    // Sent while the kept words go to disk: the box is cleared once they are.
+    if (asiding.current) unkept.current = "";
+    else clearFieldDraft(key);
+  }, [key]);
   return [text, set, sent];
 }

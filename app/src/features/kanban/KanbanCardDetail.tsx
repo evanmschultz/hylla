@@ -195,6 +195,7 @@ import {
 } from "./keptRecipients";
 import {
   answerDraftKey,
+  asideUnlike,
   KeptList,
   keptOn,
   keptOutsideTheBox,
@@ -251,6 +252,7 @@ import {
 import { SubCardRow } from "./SubCardRow";
 import { othersCommentsOn } from "./seen";
 import { type SendContent, sameSendContent, useSendKeys } from "./sendKeys";
+import { UnsentComment } from "./UnsentComment";
 import { leavesTooLittleRoom, useCardHeader } from "./useCardHeader";
 import { WritesOffNote } from "./WritesOff";
 import { WrittenTime } from "./WrittenTime";
@@ -972,6 +974,9 @@ function AnswerForm({
   const [text, setText, draftSent] = useFieldDraft(
     answerDraftKey(cardId, question.id),
   );
+  // The box's words now, for a send that settles after the person typed on.
+  const textNow = useRef(text);
+  textNow.current = text;
   const closed = threadHeld && question.answers.length > 0;
   const [state, setState] = useState<AnswerState>({ kind: "idle" });
   // Files saved on the desktop for this reply, sent with it.
@@ -1112,6 +1117,20 @@ function AnswerForm({
           ? await decisionOn(client, cardId, question.id)
           : null;
       if (decision !== undefined && decided !== null) {
+        // Decided with other words, as on another device: the box's are set
+        // aside first, and stay in the box when they cannot be.
+        if (
+          !(await asideUnlike(
+            cardId,
+            question,
+            decided.answer,
+            textNow.current,
+          ))
+        ) {
+          setState({ kind: "idle" });
+          onStale?.();
+          return;
+        }
         draftSent();
         void board.sent();
         keepRecipients(toKey, null);
@@ -1232,6 +1251,15 @@ function AnswerForm({
       // (`namedBy`).
       // Short, so a narrow box shows it whole.
       label={asks ? "Reason (optional)" : "Your reply"}
+      // The card's comment, out of sight while the box is on a question.
+      fields={
+        dock.commentInstead !== undefined && (
+          <UnsentComment
+            draftKey={commentDraftKey(cardId)}
+            onShow={dock.commentInstead}
+          />
+        )
+      }
       labelExtra={
         // The reply's own ×, as a chat app's reply line has: it leaves the
         // label the line's width on a narrow phone.
@@ -3472,7 +3500,10 @@ function CardGone({
   onKeep: () => void;
   onClose: () => void;
 }): ReactElement {
-  const kept = open ? keptOn(card) : [];
+  const typed = open ? keptOn(card) : [];
+  // Words set aside from the card's boxes are its text too.
+  const asides = useAsidesOf(open ? card.id : null);
+  const kept = typed === null ? null : [...typed, ...asides];
   // A comment typed stays in its own box, which stays open under this.
   const commented =
     open && readFieldDraft(commentDraftKey(card.id)).trim() !== "";

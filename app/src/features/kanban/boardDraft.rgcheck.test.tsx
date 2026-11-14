@@ -340,7 +340,7 @@ describe("check G entropy: two devices on one card", () => {
         name: "Clear it here too",
       }),
     );
-    expect(box("mac").value).toBe("");
+    await waitFor(() => expect(box("mac").value).toBe(""));
     expect(notices("mac")).toEqual([]);
   });
 });

@@ -259,7 +259,7 @@ describe("round D check: send and save entropy", () => {
     expect(board.read(TARGET)).toBeUndefined();
     expect(box("mac").value).toBe("");
     fireEvent.click(phone.getByRole("button", { name: "Clear it here too" }));
-    expect(box("phone").value).toBe("");
+    await waitFor(() => expect(box("phone").value).toBe(""));
   }, 10_000);
 
   it("the other device saves while this one sends: its words are kept, the sent ones go", async () => {

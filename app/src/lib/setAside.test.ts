@@ -2,7 +2,13 @@ import { describe, expect, it } from "vitest";
 import { DeviceDrafts } from "./deviceDrafts";
 import { fieldDraftKey, fieldPlace } from "./fieldDraft";
 import { MemoryRecoveryStore } from "./fieldDraft.test-support";
-import { asideOwner, asidesOf, discardAside, setAside } from "./setAside";
+import {
+  asideOwner,
+  asidesOf,
+  discardAside,
+  setAside,
+  setAsideKept,
+} from "./setAside";
 
 const CARD = "hylla.work@main/card/aside";
 const OTHER = "hylla.work@main/card/other";
@@ -98,6 +104,78 @@ describe("setAside", () => {
     const later = DeviceDrafts.loaded(store, 2);
     expect(await later.forgetAll()).toEqual([]);
     expect(store.records.size).toBe(0);
+  });
+});
+
+describe("setAsideKept", () => {
+  const isAside = (key: string) => key.startsWith("aside/");
+  /** Lets every answer the store gave run on. */
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  it("answers only once the store has the words on disk", async () => {
+    const { drafts, store } = loaded();
+    store.holdIf = isAside;
+    let key: string | null | undefined;
+    void setAsideKept(drafts, CARD, "Words to keep", "box-text").then((k) => {
+      key = k;
+    });
+    await settle();
+    expect(store.heldCount).toBe(1);
+    expect(key).toBeUndefined();
+
+    store.answerHeld();
+    await settle();
+    expect(key).toMatch(/^aside\//);
+    expect(store.body(key ?? "")).toEqual({
+      text: "Words to keep",
+      from: "box-text",
+    });
+  });
+
+  it("fails when the store fails the write, so the caller drops nothing", async () => {
+    const { drafts, store } = loaded();
+    store.holdIf = isAside;
+    const kept = setAsideKept(drafts, CARD, "Words to keep", "box-text");
+    let failed: unknown = null;
+    kept.catch((e) => {
+      failed = e;
+    });
+    await settle();
+    expect(failed).toBe(null);
+    store.answerHeld(new Error("the disk is full"));
+    await expect(kept).rejects.toThrow("the disk is full");
+  });
+
+  it("fails when the store keeps a newer copy of the box", async () => {
+    const { drafts, store } = loaded();
+    store.recoveryWrite = async () => ({
+      kind: "stale",
+      kept: { epoch: 9, seq: 1 },
+    });
+    await expect(
+      setAsideKept(drafts, CARD, "Words to keep", "box-text"),
+    ).rejects.toThrow("newer copy");
+  });
+
+  it("fails at once while the store is opening, and answers null for blank words", async () => {
+    await expect(
+      setAsideKept(opening(), CARD, "words", "box-text"),
+    ).rejects.toThrow("still opening");
+    await expect(
+      setAsideKept(null, CARD, "words", "box-text"),
+    ).rejects.toThrow();
+    const { drafts } = loaded();
+    await expect(setAsideKept(drafts, CARD, "  ", "box-text")).resolves.toBe(
+      null,
+    );
+  });
+
+  it("fails while the store keeps nothing, as after a pairing's end", async () => {
+    const { drafts } = loaded();
+    await drafts.forgetAll();
+    await expect(
+      setAsideKept(drafts, CARD, "words", "box-text"),
+    ).rejects.toThrow();
   });
 });
 

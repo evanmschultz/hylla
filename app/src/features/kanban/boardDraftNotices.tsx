@@ -58,11 +58,14 @@ export function DraftClashNotice({
             </blockquote>
           </>
         )}
+        {/* Kept focusable while a choice waits for its words to be kept;
+            neither acts again meanwhile. */}
         <div className="flex flex-wrap gap-2">
           <Button
             type="button"
             variant="outline"
             className={CLASH_CHOICE}
+            aria-disabled={draft.choosing || undefined}
             onClick={draft.keepMine}
           >
             Keep my text
@@ -71,6 +74,7 @@ export function DraftClashNotice({
             type="button"
             variant="outline"
             className={CLASH_CHOICE}
+            aria-disabled={draft.choosing || undefined}
             onClick={draft.takeTheirs}
           >
             {clash.current === null
