@@ -13,8 +13,13 @@
  */
 
 import type { KanbanBoard, KanbanCard, KanbanFreeCard } from "@/lib/hylla";
+import { sayPairingEndLeft } from "@/lib/pairingEndLeft";
 import { onPairingEnd } from "@/lib/remote/linkStatus";
-import { addsDeveloper, DEVELOPER_AUTHOR } from "@/modules/notices/text";
+import {
+  addsDeveloper,
+  DEVELOPER_AUTHOR,
+  keepRecentGone,
+} from "@/modules/notices/text";
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
 
@@ -36,7 +41,6 @@ const COMMENTS_COUNTED_KEY = "hylla:board-seen-comments-counted";
 const ADDS_COUNTED_KEY = "hylla:board-seen-adds-counted";
 const NOT_KEPT_ID = "board-seen-not-kept";
 const NOT_READ_ID = "board-seen-not-read";
-const NOT_FORGOTTEN_ID = "board-seen-not-forgotten";
 
 const NONE: ReadonlySet<string> = new Set();
 
@@ -122,12 +126,14 @@ export function markSeen(ids: readonly string[]): void {
 }
 
 /**
- * Forgets every seen id that can no longer wear a bubble, so the store holds
- * only what is still on the board and never grows with its history.
+ * Forgets the oldest seen ids that can no longer wear a bubble, beyond
+ * `GONE_KEPT`, so the store never grows with the board's history. An
+ * archived card is absent from `open` as a deleted one is; its ids stay, so a
+ * restore shows nothing seen before as new.
  */
 export function forgetClosed(open: ReadonlySet<string>): void {
   const was = seenQuestions();
-  const kept = [...was].filter((id) => open.has(id));
+  const kept = keepRecentGone(was, open);
   if (kept.length === was.size) return;
   save(new Set(kept));
 }
@@ -212,13 +218,15 @@ function flagged(key: string, here: boolean): boolean {
 /**
  * The ids seen were the paired computer's board's, so they go with that
  * pairing: the next one reads its board as on a first start. Only the phone
- * ends a pairing.
+ * ends a pairing. Exported for the phone's entry, which signs out before the
+ * board may have loaded this module.
  */
-function forgetAllSeen(): void {
+export function forgetAllSeen(): void {
   last = null;
   held = null;
   countedHere = false;
   addsCountedHere = false;
+  let stays: string | null = null;
   try {
     const store = storage();
     store?.removeItem(KEY);
@@ -227,11 +235,10 @@ function forgetAllSeen(): void {
   } catch (e) {
     // Hidden for this session; the old ids stay on the device.
     held = NONE;
-    toast.error("Hylla could not forget which cards you opened", {
-      id: NOT_FORGOTTEN_ID,
-      description: `They stay on this device. ${why(e)}`,
-    });
+    stays = `They stay on this device. ${why(e)}`;
   }
+  // Said on the screen a sign-out lands on, where no toast draws.
+  sayPairingEndLeft("seen", stays);
   for (const l of listeners) l();
 }
 onPairingEnd(forgetAllSeen);

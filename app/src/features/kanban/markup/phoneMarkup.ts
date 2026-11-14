@@ -141,3 +141,30 @@ export async function readCopy(id: string, name: string): Promise<Blob> {
 export async function discardMarkup(id: string): Promise<void> {
   await invoke("markup_discard", { id });
 }
+
+/**
+ * Deletes every markup the phone keeps: each file from a card and every copy
+ * marked on it. The listing itself removes a markup with no copy. Answers why
+ * each one that stays was not deleted, empty when none stays.
+ */
+export async function forgetPhoneMarkups(): Promise<string[]> {
+  let kept: PhoneMarkup[];
+  try {
+    kept = await pendingMarkups();
+  } catch (e) {
+    return [`The files could not be listed: ${messageOf(e)}`];
+  }
+  const left: string[] = [];
+  for (const m of kept) {
+    try {
+      await discardMarkup(m.id);
+    } catch (e) {
+      left.push(`${m.file_name}: ${messageOf(e)}`);
+    }
+  }
+  return left;
+}
+
+function messageOf(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}

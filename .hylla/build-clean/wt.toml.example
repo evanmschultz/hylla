@@ -5,7 +5,16 @@
 #
 # post-remove runs after the worktree is gone. release asks git, in the repository
 # {{ repo_path }} names, whether the worktree is still listed. It deletes only the folder claim
-# made, and only when the worktree folder is gone and git no longer lists it.
+# made and that folder's -tauri and -mobile siblings (xtask's targets for the two Tauri crates),
+# and only when the worktree folder is gone and git no longer lists it. It refuses a folder whose
+# owner marker names another worktree. worktrunk runs post-remove in the background, so a refusal
+# is not shown where wt remove ran.
+#
+# Anything release left behind goes with `hylla-build sweep --repo <repo>`, run by hand. It
+# deletes a build folder only when no listed worktree has its name, its marker names no listed
+# worktree and none still on disk, it is not on the keep list (add names with --keep), and lsof
+# shows no file open in it. It prints one line per folder: deleted or kept, and why. --dry-run
+# only lists.
 #
 # Worktrunk shell-escapes each template variable itself, so the variables stay unquoted here:
 # quoting them again would hand the tool a path with the escape characters in it.

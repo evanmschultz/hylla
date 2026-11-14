@@ -488,6 +488,15 @@ pub const RULES: &[Rule] = &[
         why: "the fe-api board-sync tests hold the app's test desktop to these vectors",
     },
     Rule {
+        pat: Pat::File("app/src/lib/recovery-purge-vectors.json"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            PackageAt("crates/hylla-recovery/"),
+        ],
+        why: "the recovery store's test holds the app's purge answer type to these vectors",
+    },
+    Rule {
         pat: Pat::File("app/src/modules/notices/private-words.json"),
         effects: &[
             T(Tier::FrontendStatic),
@@ -929,6 +938,39 @@ pub fn prebuilt_backend(changed: &[String]) -> Result<String, String> {
         "{} path(s), each prose or front end by the gate map",
         changed.len()
     ))
+}
+
+/// Whether the change can alter what lint's whole-workspace clippy and rustdoc check see. It
+/// cannot only when the plan reaches no workspace package and the map calls every changed path
+/// prose or front end. The Tauri crates are outside the workspace (`exclude` in the root
+/// `Cargo.toml`), so a front-end file only they read leaves both builds as they were; the
+/// `tauri-suites` job runs their own. A Rust file, a Cargo manifest or lock, Cargo or toolchain
+/// configuration, and a path the map cannot place always can.
+pub fn reaches_workspace_builds(p: &Plan) -> bool {
+    p.everything.is_some()
+        || p.decisions
+            .iter()
+            .any(|(t, r)| matches!(t, Tier::Clippy | Tier::Doctests) && r.is_ok())
+        || p.routes.iter().any(|(path, _)| {
+            builds_rust(path) || !rule_for(path).is_some_and(|r| is_prose(r) || is_front_end(r))
+        })
+}
+
+/// A path whose shape alone says it feeds a Rust build, whatever rule the map gives it.
+fn builds_rust(path: &str) -> bool {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    path.ends_with(".rs")
+        || path.starts_with(".cargo/")
+        || path.contains("/.cargo/")
+        || matches!(
+            file,
+            "Cargo.toml"
+                | "Cargo.lock"
+                | "rust-toolchain"
+                | "rust-toolchain.toml"
+                | "clippy.toml"
+                | ".clippy.toml"
+        )
 }
 
 /// How much of one vitest project runs.
@@ -2483,6 +2525,18 @@ mod tests {
         assert!(p.everything.is_none(), "{:?}", p.everything);
         let got = ws_names(&pkgs, &p);
         assert!(got.contains("hylla-work"), "{got:?}");
+        assert!(run_set(&p).contains("tests"), "{:?}", run_set(&p));
+    }
+
+    /// The app's purge answer type and `hylla-recovery` hold one file of vectors: a change to it
+    /// alone runs the Rust test that writes it, not only the app's.
+    #[test]
+    fn the_recovery_purge_vectors_alone_select_hylla_recoverys_tests() {
+        let pkgs = real();
+        let p = of(&pkgs, &["app/src/lib/recovery-purge-vectors.json"]);
+        assert!(p.everything.is_none(), "{:?}", p.everything);
+        let got = ws_names(&pkgs, &p);
+        assert!(got.contains("hylla-recovery"), "{got:?}");
         assert!(run_set(&p).contains("tests"), "{:?}", run_set(&p));
     }
 
