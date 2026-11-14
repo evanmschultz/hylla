@@ -1503,17 +1503,17 @@ export interface KanbanDraft extends DraftTarget {
 
 /**
  * What a draft save did — mirror of `hylla_fe_api::drafts::DraftSaveOutcome`.
- * `stale`: another device saved or removed it since this one read it, and
- * nothing was written; `current` is what is there now. `gone`: the card was
- * deleted, so no draft for it is kept; nothing was written. `archived`: the
- * card is archived, so nothing is written until it is unarchived; `message`
- * is what the person reads.
+ * Only `saved` writes. `stale`: `current` is what another device left there;
+ * `gone`: the card was deleted. `message` is said to the person as it is. A
+ * refusal's `kind` is `run_card`, `not_on_board`, `not_a_card`, `bad_version`,
+ * `bad_draft`, `bad_recipient`, `bad_link`, `archived`, or a newer one.
  */
 export type DraftSaveOutcome =
   | { outcome: "saved"; draft: KanbanDraft }
   | { outcome: "stale"; current?: KanbanDraft }
   | { outcome: "gone" }
-  | { outcome: "archived"; message: string };
+  | { outcome: "archived"; message: string }
+  | { outcome: "refused"; kind: string; message: string };
 
 /** What a draft removal did — mirror of `hylla_fe_api::drafts::DraftClearOutcome`. */
 export type DraftClearOutcome =

@@ -128,6 +128,7 @@ describe("the notices beside a draft, as a card's box says them", () => {
     unsaved: null,
     gone: false,
     archived: null,
+    refused: null,
     choosing: false,
     keepMine: () => {},
     takeTheirs: () => {},

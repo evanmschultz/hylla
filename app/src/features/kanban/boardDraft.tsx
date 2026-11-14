@@ -217,6 +217,11 @@ export interface BoardDraft {
    */
   archived: string | null;
   /**
+   * Why the board refused the box's last save, in its own sentence. Nothing
+   * was written; it is tried again when the box changes or opens again.
+   */
+  refused: { kind: string; message: string } | null;
+  /**
    * A clash choice waits for the words it drops to be kept on this device;
    * neither choice acts again meanwhile.
    */
@@ -267,6 +272,12 @@ export function useBoardDraft({
   const setUnsaved = useCallback((why: string | null): void => {
     unsavedRef.current = why;
     showUnsaved(why);
+  }, []);
+  const [refused, showRefused] = useState<BoardDraft["refused"]>(null);
+  const refusedRef = useRef<BoardDraft["refused"]>(null);
+  const setRefused = useCallback((why: BoardDraft["refused"]): void => {
+    refusedRef.current = why;
+    showRefused(why);
   }, []);
   const labelRef = useRef(label);
   labelRef.current = label;
@@ -525,6 +536,7 @@ export function useBoardDraft({
         // No words are left here for an archived card to refuse.
         archivedRef.current = false;
         setArchived(null);
+        setRefused(null);
         setUnsaved(null);
         return;
       }
@@ -542,6 +554,15 @@ export function useBoardDraft({
       // these words as this device's own if the board took them.
       if (!alive()) return;
       const after = readMeta(key);
+      if (out.outcome === "refused") {
+        // Nothing was written, and the same save is refused again: no timer
+        // tries it; a change to the box or its next opening does.
+        writeMeta(key, { ...after, pending: lost });
+        setRefused({ kind: out.kind, message: out.message });
+        setUnsaved(null);
+        return;
+      }
+      setRefused(null);
       if (out.outcome === "gone") {
         // Nothing of it is on the board, so nothing is left to remove.
         writeMeta(key, NO_META);
@@ -652,6 +673,7 @@ export function useBoardDraft({
     follow,
     follows,
     removeSent,
+    setRefused,
     setUnsaved,
     showClash,
     stopTimer,
@@ -716,6 +738,7 @@ export function useBoardDraft({
         );
       }
       if (!changed(now, meta)) return null;
+      if (refusedRef.current !== null) return left(refusedRef.current.message);
       return left(
         reach === null
           ? "It was not saved yet."
@@ -742,6 +765,7 @@ export function useBoardDraft({
     setGone(false);
     archivedRef.current = false;
     setArchived(null);
+    setRefused(null);
     stopTimer();
     life.current = {};
     const close = (): void => {
@@ -817,6 +841,8 @@ export function useBoardDraft({
   // biome-ignore lint/correctness/useExhaustiveDependencies: what is typed is read through `content`
   useEffect(() => {
     if (!opened.current || clashing.current || target === null) return;
+    // An empty box holds nothing for the board to refuse.
+    if (!holds(content.current)) setRefused(null);
     // An archived card takes nothing until it is unarchived; a board read
     // tries again (below), never each key.
     if (archivedRef.current) return;
@@ -1027,6 +1053,7 @@ export function useBoardDraft({
     unsaved,
     gone,
     archived,
+    refused,
     choosing,
     keepMine,
     takeTheirs,
