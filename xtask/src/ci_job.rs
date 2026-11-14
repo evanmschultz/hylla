@@ -4000,7 +4000,7 @@ pub(crate) mod tests {
         let pkgs = gate_map::Packages::load(&root()).unwrap();
         let builds: Vec<String> = steps(job("lint").unwrap(), &root())
             .into_iter()
-            .filter(|s| is_workspace_build(s))
+            .filter(is_workspace_build)
             .map(|s| s.label)
             .collect();
         assert_eq!(builds.len(), 2);
