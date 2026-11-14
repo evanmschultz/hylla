@@ -2,8 +2,14 @@
 
 import { desktopSocket as socketPair } from "@/lib/remote/desktopSocket.test-support";
 import { SHIPPED_MAX_FRAME } from "@/lib/remote/frameBound.test-support";
+import { openNativeLink } from "@/lib/remote/nativeLink";
+import {
+  FakeNativeLink,
+  watchLinkIdHeaders,
+} from "@/lib/remote/nativeLinkFake.test-support";
 import { createRpcClient } from "@/lib/remote/rpcClient";
-import type { PhoneFrame } from "@/lib/remote/rpcFrames";
+import { decodePhoneFrame, type PhoneFrame } from "@/lib/remote/rpcFrames";
+import type { InvokeArgs, InvokeOptions } from "@tauri-apps/api/core";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as shim from "./core";
@@ -277,5 +283,62 @@ describe("mobile rpc link", () => {
     old.fire("close", { code: 1006, reason: "" });
     void shim.invoke("get_launch_dir").catch(() => {});
     expect(fresh.sent.map((f) => f.cmd)).toEqual(["get_launch_dir"]);
+  });
+
+  // The native side keeps its cover beat going after any frame not marked
+  // quiet, so a timer's call left unmarked keeps it going for ever.
+  it("a call no key press makes reaches the native link marked quiet, and a typed one does not", async () => {
+    const native = new FakeNativeLink();
+    mockIPC((cmd, args) => {
+      const answered = native.handle(cmd, args);
+      if (answered === undefined) throw `unexpected IPC command: ${cmd}`;
+      return answered;
+    });
+    watchLinkIdHeaders();
+    const socket = openNativeLink("/rpc");
+    await new Promise((r) => setTimeout(r, 0));
+    const client = createRpcClient(socket, BOUND);
+    installRpcLink(client);
+
+    const calls: [string, InvokeArgs?, InvokeOptions?][] = [
+      ["hylla_kanban_board_mark"],
+      ["hylla_kanban_board_since", { request: { at: 0 } }],
+      ["hylla_workflow_events", { after: "0" }],
+      ["pty_pause", { id: 1 }],
+      ["pty_resume", { id: 1 }],
+      ["remote_sessions"],
+      ["hylla_graph_head", { scope: null }],
+      [
+        "pty_write",
+        Uint8Array.from([104, 105]),
+        { headers: { "x-pty-id": "1" } },
+      ],
+      ["hylla_draft_save", { request: { text: "hi" } }],
+      ["hylla_card_comment", { request: { text: "hi" } }],
+      ["hylla_kanban_card", { cardId: "c1" }],
+    ];
+    for (const [cmd, args, options] of calls)
+      void shim.invoke(cmd, args, options).catch(() => {});
+    await new Promise((r) => setTimeout(r, 0));
+
+    const paced = native.sent.map((frame, i) => [
+      decodePhoneFrame(frame, SHIPPED_MAX_FRAME).cmd,
+      native.sendPaces[i],
+    ]);
+    expect(paced).toEqual([
+      ["hylla_kanban_board_mark", "quiet"],
+      ["hylla_kanban_board_since", "quiet"],
+      ["hylla_workflow_events", "quiet"],
+      ["pty_pause", "quiet"],
+      ["pty_resume", "quiet"],
+      ["remote_sessions", "quiet"],
+      ["hylla_graph_head", "quiet"],
+      ["pty_write", null],
+      ["hylla_draft_save", null],
+      ["hylla_card_comment", null],
+      ["hylla_kanban_card", null],
+    ]);
+    client.close();
+    await new Promise((r) => setTimeout(r, 0));
   });
 });

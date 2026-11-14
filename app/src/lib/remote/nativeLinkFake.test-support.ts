@@ -58,6 +58,9 @@ export const LOCKED: FakeLinkError = {
 /** `link_send`'s body is the raw frame, so the link it names travels in a header. */
 export const LINK_ID_HEADER = "x-hylla-link-id";
 
+/** A frame no key press caused says so here, and the native side does not lengthen its beat. */
+export const LINK_PACE_HEADER = "x-hylla-link-pace";
+
 /** The native commands a spec can leave stuck, as a link that stopped answering does. */
 type Holdable = "link_send" | "link_close";
 
@@ -69,9 +72,11 @@ type Invoke = (
 
 /** The link each frame's `link_send` named, by the frame object `invoke` carried. */
 const namedLinks = new WeakMap<Uint8Array, string>();
+/** The pace each frame's `link_send` named, by the same frame object. */
+const namedPaces = new WeakMap<Uint8Array, string>();
 
 /**
- * Lets the fake read `link_send`'s link id. `mockIPC`'s own `invoke` takes the
+ * Lets the fake read `link_send`'s link id and pace. `mockIPC`'s own `invoke` takes the
  * options argument and passes the handler only the command and its body, so the
  * headers are read here, on the real `invoke` path, one step before they are
  * dropped. Call it after `mockIPC`, which replaces `invoke`. A send with no
@@ -87,8 +92,11 @@ export function watchLinkIdHeaders(): void {
   const installed = internals.invoke;
   internals.invoke = (cmd, args, options) => {
     if (cmd === "link_send" && args instanceof Uint8Array) {
-      const named = new Headers(options?.headers).get(LINK_ID_HEADER);
+      const headers = new Headers(options?.headers);
+      const named = headers.get(LINK_ID_HEADER);
       if (named !== null) namedLinks.set(args, named);
+      const pace = headers.get(LINK_PACE_HEADER);
+      if (pace !== null) namedPaces.set(args, pace);
     }
     return installed(cmd, args, options);
   };
@@ -103,6 +111,8 @@ export class FakeNativeLink {
   closes = 0;
   /** The link id each `link_send` named, in order; `null` is a send naming none. */
   readonly sendLinkIds: (string | null)[] = [];
+  /** The pace each `link_send` named, in order; `null` is a send naming none. */
+  readonly sendPaces: (string | null)[] = [];
   /** Commands that do not return, until `link_abandon` or {@link releaseHeld}. */
   readonly holdCalls = new Set<Holdable>();
   /** Every `link_abandon`: the link it named and how many calls were stuck on that link. */
@@ -226,6 +236,7 @@ export class FakeNativeLink {
         }
         const named = namedLinks.get(args) ?? null;
         this.sendLinkIds.push(named);
+        this.sendPaces.push(namedPaces.get(args) ?? null);
         if (this.lock.locked) throw LOCKED;
         // Ahead of the live-link check: with nothing open, a bug must still read as
         // a bug. An id once minted stays an id, so a replaced or abandoned link

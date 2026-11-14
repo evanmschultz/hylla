@@ -16,6 +16,15 @@ export interface SocketEventMap {
   error: unknown;
 }
 
+export interface SendOptions {
+  /**
+   * `quiet`: no key press caused this frame. The native link sends a cover
+   * beat after each frame to hide typing rhythm; a quiet frame does not
+   * lengthen it. A socket that is not the sealed link ignores it.
+   */
+  pace?: "quiet";
+}
+
 /** The subset of the browser WebSocket this module drives, so tests need no socket. */
 export interface WebSocketLike {
   readonly url: string;
@@ -24,7 +33,7 @@ export interface WebSocketLike {
     type: K,
     fn: (ev: SocketEventMap[K]) => void,
   ): void;
-  send(data: Uint8Array<ArrayBuffer>): void;
+  send(data: Uint8Array<ArrayBuffer>, options?: SendOptions): void;
   close(code?: number, reason?: string): void;
   /**
    * Once open, the largest frame the desktop declared in its sealed ADMIT;
