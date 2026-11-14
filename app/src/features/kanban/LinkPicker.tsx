@@ -46,6 +46,7 @@ import {
 } from "react";
 import { baseName, LineChooser, wordsOf } from "./LinkLineChooser";
 import { useFirstRowOnNewWords } from "./linkPickerChoice";
+import { ArchivedMark, useLinkPickerFilters } from "./linkPickerFilters";
 
 /**
  * What a composer that links needs from its caller. A card being written on
@@ -252,6 +253,7 @@ function Row({
             {detail}
           </span>
         )}
+        {c.kind === "card" && c.archived === true && <ArchivedMark />}
       </span>
     </CommandItem>
   );
@@ -332,6 +334,17 @@ export function LinkPicker({
     }
     if (focusTab) tabs.current.get(next)?.focus();
   };
+  // A filter changed is a new list, as a mode is.
+  const filters = useLinkPickerFilters({
+    client,
+    phone,
+    applies: mode === "card" || (mode === "comment" && inCard === null),
+    onChange: () => {
+      askNow(query);
+      setGone(new Set());
+      setRefused(null);
+    },
+  });
   const ask = useCallback(
     (q: string, cursor?: number) =>
       client.linkCandidates({
@@ -342,13 +355,14 @@ export function LinkPicker({
           : {}),
         ...(cardId === undefined ? {} : { card_id: cardId }),
         ...(cardId === undefined && column !== undefined ? { column } : {}),
+        ...filters.request,
         query: q,
         ...(cursor === undefined ? {} : { cursor }),
         limit: PAGE_LIMIT,
       }),
-    [client, cardId, column, mode, inCard],
+    [client, cardId, column, mode, inCard, filters.request],
   );
-  const listKey = `${mode}:${inCard?.id ?? ""}`;
+  const listKey = `${mode}:${inCard?.id ?? ""}${filters.key}`;
   // A page of another list is never shown under this one's tab.
   const page = shown !== null && shown.k === listKey ? shown.page : null;
   // Only the newest ask's answer is shown.
@@ -447,7 +461,13 @@ export function LinkPicker({
       .then(
         (read) => {
           if (!mounted.current) return;
-          if (read.card !== null || read.free_card?.archived === false) {
+          // An archived card is linked only when it was offered as one.
+          const archived = c.archived === true && read.free_card !== null;
+          if (
+            read.card !== null ||
+            read.free_card?.archived === false ||
+            archived
+          ) {
             onPick(labelOf(c), { kind: "card", id: c.id });
             return;
           }
@@ -688,18 +708,16 @@ export function LinkPicker({
               className={`${RING} ${phone ? "scroll-mt-[calc(var(--composer-top,0px)+3.75rem)]" : "scroll-mt-[calc(var(--composer-top,0px)+3rem)]"}`}
             />
           </div>
+          {filters.button}
           {close}
         </div>
+        {filters.row}
         <CommandList
           label="What you can link"
           aria-busy={searching || undefined}
           // A finger scrolling past the list's end moves nothing under it.
           className="overscroll-contain"
-          style={
-            listMax === null
-              ? undefined
-              : { maxHeight: `min(18rem, ${listMax}px)` }
-          }
+          style={filters.listStyle(listMax)}
         >
           {!thisCard && <CommandEmpty>{empty}</CommandEmpty>}
           {thisCard && (

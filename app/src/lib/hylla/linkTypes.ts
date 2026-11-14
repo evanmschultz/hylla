@@ -16,6 +16,10 @@ export interface LinkCandidatesRequest {
   card_id?: string;
   /** The column a new card is being made in. */
   column?: string;
+  /** Only cards in this column; absent for every column. */
+  in_column?: string;
+  /** Archived cards the person may see, too; absent is `false`. */
+  archived?: boolean;
   query: string;
   cursor?: number;
   limit: number;
@@ -24,7 +28,13 @@ export interface LinkCandidatesRequest {
 /** One thing the picker may link — `hylla_fe_api::links::LinkCandidate`. */
 export type LinkCandidate =
   | { kind: "file"; path: string; relative: string }
-  | { kind: "card"; id: string; title: string; column: string }
+  | {
+      kind: "card";
+      id: string;
+      title: string;
+      column: string;
+      archived?: boolean;
+    }
   | {
       kind: "comment";
       id: string;
