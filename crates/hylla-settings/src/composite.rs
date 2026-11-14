@@ -29,7 +29,8 @@ use crate::db::{Query, Row, Transaction, Value};
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
 use crate::seed::{
-    Conffile, ShippedDifference, canonical_hash, conffile_verdict, record_shipped, unreadable,
+    Conffile, ShippedDifference, canonical_hash, conffile_verdict, record_shipped, seed_read_first,
+    unreadable,
 };
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
@@ -114,26 +115,25 @@ impl SettingsDb {
     ) -> Result<CompositeSeedReport, SettingsError> {
         let now = util::now_rfc3339()?;
         let composites = composites.to_vec();
-        self.conn()
-            .with_conn(move |conn| {
-                let tx = begin_migration_tx(conn)?;
-                let mut report = CompositeSeedReport::default();
-                for (name, body) in &composites {
-                    let shipped_text = serde_json::to_string(body)?;
-                    let shipped_hash = canonical_hash(body)?;
-                    let current = current_body_hash(&tx, name)?;
-                    let verdict = conffile_verdict(
-                        &tx,
-                        SEED_SET,
-                        name,
-                        &shipped_hash,
-                        &[],
-                        current.as_deref(),
-                        &now,
-                    )?;
-                    match verdict {
-                        Conffile::Insert => {
-                            tx.execute(
+        seed_read_first(self.conn(), move |s| {
+            let mut report = CompositeSeedReport::default();
+            for (name, body) in &composites {
+                let shipped_text = serde_json::to_string(body)?;
+                let shipped_hash = canonical_hash(body)?;
+                let current = current_body_hash(s.tx(), name)?;
+                let verdict = conffile_verdict(
+                    s,
+                    SEED_SET,
+                    name,
+                    &shipped_hash,
+                    &[],
+                    current.as_deref(),
+                    &now,
+                )?;
+                match verdict {
+                    Conffile::Insert => {
+                        s.write()?
+                            .execute(
                                 "INSERT INTO workflow_composites
                                      (name, body, created_at, updated_at)
                                  VALUES (?1, ?2, ?3, ?3)",
@@ -144,10 +144,11 @@ impl SettingsDb {
                                 ],
                             )
                             .seal()?;
-                            report.inserted += 1;
-                        }
-                        Conffile::Replace => {
-                            tx.execute(
+                        report.inserted += 1;
+                    }
+                    Conffile::Replace => {
+                        s.write()?
+                            .execute(
                                 "UPDATE workflow_composites SET body = ?2, updated_at = ?3
                                  WHERE name = ?1",
                                 [
@@ -157,16 +158,15 @@ impl SettingsDb {
                                 ],
                             )
                             .seal()?;
-                            report.updated.push(name.clone());
-                        }
-                        Conffile::EditedKept => report.edited_kept.push(name.clone()),
-                        Conffile::Current | Conffile::Deleted => {}
+                        report.updated.push(name.clone());
                     }
+                    Conffile::EditedKept => report.edited_kept.push(name.clone()),
+                    Conffile::Current | Conffile::Deleted => {}
                 }
-                commit_migration_tx(tx)?;
-                Ok(report)
-            })
-            .await
+            }
+            Ok(report)
+        })
+        .await
     }
 
     /// Every composite in `shipped` whose stored body is not the shipped one. A composite the
@@ -284,8 +284,7 @@ impl SettingsDb {
         Ok(affected > 0)
     }
 
-    /// Lists stored composites ordered by name (drain / reported-truncation per
-    /// SPEC §1.1.22).
+    /// Lists stored composites ordered by name, drained, or truncated and reported.
     ///
     /// # Errors
     /// Reconstruction or driver failures.

@@ -1,5 +1,5 @@
-//! The `workflow_defs` repo: declarative typed-DAG workflow envelopes
-//! (INV-209). `definition` is stored as JSON gated by
+//! The `workflow_defs` repo: declarative typed-DAG workflow envelopes.
+//! `definition` is stored as JSON gated by
 //! `CHECK(json_valid(definition))`; the typed API round-trips a
 //! [`serde_json::Value`], and the DB `CHECK` rejects any malformed raw insert
 //! loudly (acceptance (f)) — no silently-stored garbage envelope.
@@ -87,7 +87,9 @@ impl SettingsDb {
     /// when a row was written.
     ///
     /// The seeding write: an existing row — shipped or user-edited — is left
-    /// byte-identical, so re-seeding can never revert a user's edit.
+    /// byte-identical, so re-seeding can never revert a user's edit. Presence
+    /// is read first, on the reader, so a seeded file takes no write lock; a
+    /// failed read leaves the decision to the insert's own conflict arm.
     ///
     /// # Errors
     /// JSON serialization, timestamp formatting, or driver failures.
@@ -100,6 +102,16 @@ impl SettingsDb {
     ) -> Result<bool, SettingsError> {
         let def_text = serde_json::to_string(definition)?;
         let now = util::now_rfc3339()?;
+        let present = self
+            .conn()
+            .read(
+                "SELECT 1 FROM workflow_defs WHERE id = ?1",
+                [Value::Text(id.to_string())],
+            )
+            .await;
+        if present.is_ok_and(|mut rows| rows.next().is_some()) {
+            return Ok(false);
+        }
         let params = vec![
             Value::Text(id.to_string()),
             Value::Text(name.to_string()),
@@ -162,8 +174,8 @@ impl SettingsDb {
         Ok(affected > 0)
     }
 
-    /// Lists workflow definitions ordered by id (drain / reported-truncation
-    /// per SPEC §1.1.22).
+    /// Lists workflow definitions ordered by id, drained, or truncated and
+    /// reported.
     ///
     /// # Errors
     /// Reconstruction or driver failures.
