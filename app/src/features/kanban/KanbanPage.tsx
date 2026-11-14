@@ -108,7 +108,7 @@ import { keepScroll, scrolledFromTop, scrollToTop } from "./keepScroll";
 import { BOARD_DOWN, FEED_DOWN, LoadError } from "./LoadError";
 import { UnsentMarkup } from "./markup/PhoneMarkupViews";
 import { NewCardPanel } from "./NewCard";
-import { useOpenCard } from "./openCard";
+import { openThreadNotice, useOpenCard } from "./openCard";
 import { sentTo } from "./recipients";
 import {
   countCommentsOnce,
@@ -377,6 +377,7 @@ export default function KanbanPage({
 
   // By id, so each poll's fresh card replaces the one shown.
   const [openCardId, setOpenCardId] = useState<string | null>(null);
+  const threadNoticeId = removed || linkDown ? null : openCardId;
   const [openThread, setOpenThread] = useState<{
     id: string | null;
     after: number;
@@ -1463,11 +1464,7 @@ export default function KanbanPage({
           threadLoaded={threadLoaded}
           gone={openCardGone}
           deleted={openCardDeleted}
-          threadFailed={
-            linkDown || removed || openCardId === null
-              ? null
-              : (threadFailures.get(openCardId) ?? null)
-          }
+          {...openThreadNotice(threadFailures, threadNoticeId)}
           onThreadRetry={() => openCardId !== null && readThread(openCardId)}
           columns={board?.columns}
           kinds={board?.card_kinds}
