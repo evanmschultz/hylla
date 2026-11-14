@@ -191,6 +191,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-card-markdown.spec.ts": "not-readiness",
   "board-columns-focus.spec.ts": "not-readiness",
   "board-control-client.spec.ts": "not-readiness",
+  "board-draft-asides.spec.ts": "not-readiness",
   "board-drafts.spec.ts": "not-readiness",
   "board-drafts.ts": "not-readiness",
   "board-edit-stale-base.spec.ts": "not-readiness",

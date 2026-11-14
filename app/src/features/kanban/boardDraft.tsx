@@ -9,14 +9,15 @@
  *
  * Each save names the version this device last read. A save another device
  * overtook is refused with that device's text: this device keeps its own and
- * shows both, and the person picks which stays. Neither is lost.
+ * shows both, and the person picks which stays. The other is set aside on
+ * this device (`setAside.ts`), so neither is lost.
  */
 
-import { Button } from "@/components/ui/button";
 import { onBoardRead } from "@/lib/boardReader";
 import {
   type FieldSet,
   fieldPaused,
+  installedDeviceDrafts,
   placeOf,
   readPart,
   useBoxChanges,
@@ -29,13 +30,8 @@ import type {
   KanbanDraft,
   LinkRequest,
 } from "@/lib/hylla";
-import {
-  type ReactElement,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { type AsideFrom, setAsideKept } from "@/lib/setAside";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 /** How long typing rests before the board copy follows. */
 const SAVE_AFTER_MS = 600;
@@ -187,9 +183,14 @@ function signatureOf(draft: KanbanDraft): string {
   });
 }
 
+/** Whether a box or a board copy holds anything of the person's: words or links. */
+function holds(c: { text: string; links?: readonly LinkRequest[] }): boolean {
+  return c.text.trim() !== "" || (c.links?.length ?? 0) > 0;
+}
+
 /** Whether `c` holds anything the board does not have as `meta` says. */
 function changed(c: Content, meta: Meta): boolean {
-  if (meta.synced === null) return c.text.trim() !== "";
+  if (meta.synced === null) return holds(c);
   return signature(c) !== meta.synced;
 }
 
@@ -215,6 +216,11 @@ export interface BoardDraft {
    * once the card is unarchived.
    */
   archived: string | null;
+  /**
+   * A clash choice waits for the words it drops to be kept on this device;
+   * neither choice acts again meanwhile.
+   */
+  choosing: boolean;
   /** Saves this device's text over the board's. */
   keepMine: () => void;
   /** Takes the board's text into this device's box. */
@@ -321,8 +327,12 @@ export function useBoardDraft({
     timer.current = undefined;
   }, []);
 
+  // The clash shown now, for a choice that waited to tell it is still the one
+  // it was made on.
+  const shownClash = useRef<DraftClash | null>(null);
   const showClash = useCallback((next: DraftClash | null): void => {
     clashing.current = next !== null;
+    shownClash.current = next;
     setClash(next);
   }, []);
 
@@ -344,6 +354,30 @@ export function useBoardDraft({
       });
     },
     [key],
+  );
+
+  /**
+   * Whether taking `draft` in would leave nothing where the box holds words
+   * or links. This device's copy goes with the box's, so they are shown and
+   * the person chooses: an answer of "no draft" may be wrong.
+   */
+  const wipes = useCallback(
+    (draft: KanbanDraft | null): boolean =>
+      holds(content.current) && (draft === null || !holds(draft)),
+    [],
+  );
+
+  /**
+   * Takes the board's copy into a box that holds only what it last saved, or
+   * shows the clash where that would empty it. The place with the board is
+   * left as it is, so each opening asks again until the person chooses.
+   */
+  const follows = useCallback(
+    (draft: KanbanDraft | null): void => {
+      if (wipes(draft)) showClash({ current: draft });
+      else adopt(draft);
+    },
+    [adopt, showClash, wipes],
   );
 
   /**
@@ -413,7 +447,7 @@ export function useBoardDraft({
         writeMeta(key, NO_META);
         // Read now, not when the removal began: a send empties the box only
         // on the render after it.
-        if (content.current.text.trim() === "") adopt(out.current);
+        if (!holds(content.current)) adopt(out.current);
         else showClash({ current: out.current });
         return false;
       }
@@ -474,7 +508,7 @@ export function useBoardDraft({
         return;
       }
       const base = meta.base;
-      if (now.text.trim() === "" && now.links.length === 0) {
+      if (!holds(now)) {
         // Nothing left to keep: the board's copy goes too.
         if (base !== null) {
           const out = await client.kanbanDraftClear(on, base);
@@ -532,8 +566,9 @@ export function useBoardDraft({
         ) {
           // Nothing typed here since it was last saved: the other device's
           // send, clear or newer save is the draft now, and no words of this
-          // box's are refused.
-          adopt(board);
+          // box's are refused. Words it would empty are asked about first;
+          // kept, their save says the archive.
+          follows(board);
           archivedRef.current = false;
           setArchived(null);
           setUnsaved(null);
@@ -585,9 +620,12 @@ export function useBoardDraft({
           sent: null,
         });
         again.current = true;
-      } else if (!changed(content.current, after)) {
+      } else if (
+        !changed(content.current, after) &&
+        !wipes(out.current ?? null)
+      ) {
         // Nothing typed here since it was last saved: the other device's
-        // send, clear or newer save is the draft now.
+        // newer save is the draft now.
         adopt(out.current ?? null);
       } else {
         writeMeta(key, { ...after, pending: null });
@@ -612,11 +650,13 @@ export function useBoardDraft({
     adopt,
     awake,
     follow,
+    follows,
     removeSent,
     setUnsaved,
     showClash,
     stopTimer,
     take,
+    wipes,
   ]);
   latestSave.current = save;
 
@@ -644,7 +684,7 @@ export function useBoardDraft({
       if (on === null) return null;
       const now = content.current;
       // Nothing typed here is left to lose.
-      if (now.text.trim() === "" && now.links.length === 0) return null;
+      if (!holds(now)) return null;
       const left = (why: string): UnsavedDraft => ({
         id: `${on.card_id}|${on.question_id ?? ""}`,
         what: labelRef.current,
@@ -748,8 +788,9 @@ export function useBoardDraft({
       }
       const dirty = changed(now, meta);
       if (board === null) {
-        // Sent or thrown away on another device: not to be brought back.
-        if (meta.base !== null && !dirty) adopt(null);
+        // Sent or thrown away on another device: not to be brought back,
+        // and words still here are shown before they go.
+        if (meta.base !== null && !dirty) follows(null);
         opened.current = true;
         if (dirty) void save();
         return;
@@ -761,7 +802,7 @@ export function useBoardDraft({
         void save();
         return;
       }
-      if (!dirty || now.text.trim() === "") adopt(board);
+      if (!dirty || !holds(now)) follows(board);
       else showClash({ current: board });
       opened.current = true;
     };
@@ -822,8 +863,8 @@ export function useBoardDraft({
       // Sent from here, its board copy still to go: that copy is no draft.
       if (meta.sent !== null || meta.posted === true) return;
       if ((board?.version ?? null) === meta.base) return;
-      // An empty box takes what another device wrote: no words here to keep.
-      if (content.current.text.trim() === "") {
+      // An empty box takes what another device wrote: nothing here to keep.
+      if (!holds(content.current)) {
         if (!clashing.current) adopt(board);
         return;
       }
@@ -841,22 +882,97 @@ export function useBoardDraft({
     };
   }, [targetKey, client, key, save]);
 
+  // A clash choice waiting for its dropped words to be on disk: a second
+  // press does nothing meanwhile, and the clash stays shown.
+  const [choosing, setChoosing] = useState(false);
+  const choosingRef = useRef(false);
+
+  /**
+   * Makes a clash choice that drops `drop`, the whole draft: it is set aside
+   * under the card first, and the choice is made once the store has it on
+   * disk. When it cannot be kept the choice is not made, and that is said. A
+   * choice whose clash ended meanwhile (the box was sent, or opened again) is
+   * not made; `still` says whether it still drops only what was set aside.
+   */
+  const choose = useCallback(
+    (
+      drop: Content | null,
+      from: AsideFrom,
+      still: () => boolean,
+      make: () => void,
+    ): void => {
+      if (choosingRef.current) return;
+      const on = targetRef.current;
+      if (on === null || drop === null || !holds(drop)) {
+        make();
+        return;
+      }
+      const alive = awake();
+      const shown = shownClash.current;
+      choosingRef.current = true;
+      setChoosing(true);
+      setAsideKept(installedDeviceDrafts(), on.card_id, drop, from)
+        .then(
+          () => {
+            // Changed meanwhile (words, a link, a recipient): that is not set
+            // aside, so the clash stays for the person to choose again.
+            if (alive() && shownClash.current === shown && still()) make();
+          },
+          (e: unknown) => warnNotKept(e),
+        )
+        .finally(() => {
+          choosingRef.current = false;
+          setChoosing(false);
+        });
+    },
+    [awake],
+  );
+
   const keepMine = useCallback((): void => {
     const current = clash?.current ?? null;
-    const meta = readMeta(key);
-    writeMeta(key, {
-      base: current?.version ?? null,
-      synced: meta.synced,
-      sent: null,
-    });
-    showClash(null);
-    void save();
-  }, [clash, key, save, showClash]);
+    // The board's other version is saved over: it stays on this device.
+    const theirs: Content | null =
+      current === null
+        ? null
+        : { text: current.text, to: current.to, links: current.links ?? [] };
+    const same =
+      theirs !== null && signature(theirs) === signature(content.current);
+    choose(
+      same ? null : theirs,
+      "board-version",
+      () => true,
+      () => {
+        const meta = readMeta(key);
+        writeMeta(key, {
+          base: current?.version ?? null,
+          synced: meta.synced,
+          sent: null,
+        });
+        showClash(null);
+        // Saved even when the box holds just what it last saved, as when its
+        // draft was sent or removed elsewhere.
+        probe.current = true;
+        void save();
+      },
+    );
+  }, [clash, key, choose, save, showClash]);
 
   const takeTheirs = useCallback((): void => {
-    adopt(clash?.current ?? null);
-    showClash(null);
-  }, [clash, adopt, showClash]);
+    const current = clash?.current ?? null;
+    // The box's draft is replaced, or cleared: it stays on this device.
+    const mine = content.current;
+    const pressed = signature(mine);
+    const same = current !== null && signatureOf(current) === pressed;
+    choose(
+      same ? null : mine,
+      "box-text",
+      () => signature(content.current) === pressed,
+      () => {
+        adopt(current);
+        showClash(null);
+      },
+    );
+  }, [clash, adopt, choose, showClash]);
 
   const sent = useCallback(async (): Promise<void> => {
     stopTimer();
@@ -906,159 +1022,14 @@ export function useBoardDraft({
     take,
   ]);
 
-  return { clash, unsaved, gone, archived, keepMine, takeTheirs, sent };
-}
-
-/**
- * Says where the board's copy stands when it needs the person, each notice
- * as a card's box says it: another device wrote on since, with its text
- * beside this one's; the board keeps none of the words, as the card is
- * deleted or archived; or the board could not be reached yet.
- */
-export function DraftConflict({ draft }: { draft: BoardDraft }): ReactElement {
-  return (
-    <>
-      <DraftClashNotice draft={draft} />
-      <DraftNotKeptNotice draft={draft} />
-      <DraftUnreachedNotice draft={draft} />
-    </>
-  );
-}
-
-/** A clash choice: as wide as the notice at most, its words wrapping. */
-const CLASH_CHOICE =
-  "h-auto min-h-(--touch-target) max-w-full whitespace-normal py-1 text-left [overflow-wrap:anywhere]";
-
-/**
- * Another device wrote on the draft since this one read it: its text beside
- * this one's, and the two ways on. `null` while they agree.
- */
-export function DraftClashNotice({
-  draft,
-}: {
-  draft: BoardDraft;
-}): ReactElement | null {
-  const { clash } = draft;
-  if (clash !== null) {
-    return (
-      // Shown whole over the box (`data-composer-whole`): the person chooses
-      // between two texts, so each is read whole, never through a small
-      // scrolling box; the thread above gives way instead.
-      <div
-        role="alert"
-        data-testid="draft-clash"
-        data-composer-whole=""
-        className="flex flex-col gap-2 rounded-md border border-border p-3 text-body"
-      >
-        <p>
-          {clash.current === null
-            ? "This draft was sent or removed on the other device. Your text is kept here."
-            : "This draft changed on the other device. Your text is kept here."}
-        </p>
-        {clash.current !== null && (
-          <>
-            <p className="text-small text-muted-foreground">
-              The other device's text:
-            </p>
-            <blockquote className="whitespace-pre-wrap break-words border-l-2 border-border pl-3">
-              {clash.current.text}
-            </blockquote>
-          </>
-        )}
-        <div className="flex flex-wrap gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            className={CLASH_CHOICE}
-            onClick={draft.keepMine}
-          >
-            Keep my text
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            className={CLASH_CHOICE}
-            onClick={draft.takeTheirs}
-          >
-            {clash.current === null
-              ? "Clear it here too"
-              : "Use the other device's text"}
-          </Button>
-        </div>
-      </div>
-    );
-  }
-  return null;
-}
-
-/** The board keeps none of the box's words: the card is deleted or archived. */
-export function notKept(draft: BoardDraft): boolean {
-  return draft.gone || draft.archived !== null;
-}
-
-/**
- * The board keeps none of the words: the card was deleted, or is archived.
- * Said over the box, as a refusal is (`Composer`'s `refused`), and read
- * whole: the words it speaks of then stay in sight beside it, the thread
- * giving way where the card is short. Under Send, a short card would scroll
- * the box under the held "To" row to show it. `null` otherwise.
- */
-export function DraftNotKeptNotice({
-  draft,
-}: {
-  draft: BoardDraft;
-}): ReactElement | null {
-  if (draft.gone) {
-    return (
-      <p
-        role="status"
-        data-testid="draft-card-gone"
-        data-composer-whole=""
-        className="text-small text-muted-foreground"
-      >
-        This card was deleted, so this draft is no longer kept on the board.
-        Your words are still here: copy them before you leave.
-      </p>
-    );
-  }
-  if (draft.archived !== null) {
-    return (
-      <p
-        role="status"
-        data-testid="draft-card-archived"
-        data-composer-whole=""
-        className="text-small text-muted-foreground"
-      >
-        {draft.archived}
-      </p>
-    );
-  }
-  return null;
-}
-
-/**
- * The board could not be reached for the last save, while the card still
- * keeps drafts: the text is kept here and saved once it can be. `null`
- * otherwise.
- */
-export function DraftUnreachedNotice({
-  draft,
-}: {
-  draft: BoardDraft;
-}): ReactElement | null {
-  const { unsaved } = draft;
-  if (notKept(draft)) return null;
-  if (unsaved !== null) {
-    return (
-      <p
-        role="status"
-        data-testid="draft-unsaved"
-        className="text-small text-muted-foreground"
-      >
-        Saved on this device. It reaches your other devices once the board can
-        be reached ({unsaved}).
-      </p>
-    );
-  }
-  return null;
+  return {
+    clash,
+    unsaved,
+    gone,
+    archived,
+    choosing,
+    keepMine,
+    takeTheirs,
+    sent,
+  };
 }
