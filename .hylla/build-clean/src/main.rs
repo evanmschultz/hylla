@@ -3,7 +3,9 @@
 use anyhow::{Context as _, bail};
 use camino::Utf8PathBuf;
 use clap::{Parser, Subcommand};
-use hylla_build_clean::{ScratchRoot, SweepEntry, claim, release, sweep_dry_run};
+use hylla_build_clean::{
+    FOLDER_PREFIX, Kept, Outcome, ScratchRoot, SweepOptions, claim, lsof_open_files, release, sweep,
+};
 
 /// Environment variable the machine uses to declare its scratch root.
 const ROOT_ENV: &str = "CASCADE_SCRATCH_ROOT";
@@ -14,7 +16,8 @@ const ROOT_ENV: &str = "CASCADE_SCRATCH_ROOT";
     about = "Per-worktree scratch build folders for worktrunk hooks"
 )]
 struct Cli {
-    /// Scratch root holding the build folders; defaults to $CASCADE_SCRATCH_ROOT.
+    /// Scratch root holding the build folders; defaults to $CASCADE_SCRATCH_ROOT. An empty
+    /// path, `/` and the home folder are refused.
     #[arg(long, global = true)]
     root: Option<Utf8PathBuf>,
     #[command(subcommand)]
@@ -25,21 +28,33 @@ struct Cli {
 enum Cmd {
     /// Create or confirm the worktree's build folder and print `CARGO_TARGET_DIR=<folder>`.
     Claim { worktree: Utf8PathBuf },
-    /// Delete the build folder of a worktree that is gone and that git no longer lists.
+    /// Delete the build folder of a worktree that is gone and that git no longer lists, with
+    /// its `-tauri` and `-mobile` siblings.
     Release {
+        /// The worktree's full path as it was; a bare name is read from the current folder.
         worktree: Utf8PathBuf,
         /// Repository git is asked about (worktrunk's `{{ repo_path }}`).
         #[arg(long)]
         repo: Utf8PathBuf,
     },
-    /// List folders whose worktree is gone or that have no owner marker.
+    /// Delete every build folder at the root whose worktree is gone, and print one line per
+    /// folder judged: deleted or kept, and why.
+    ///
+    /// Only direct children named `hylla-build-<worktree>` (or its `-tauri`/`-mobile` sibling)
+    /// are judged. One is deleted only when no --repo lists a worktree of that name; its owner
+    /// marker names no listed worktree and no worktree still on disk (or it has no marker); it is
+    /// not on the keep list; and `lsof +D` shows no file open in it. If a check cannot be made,
+    /// the folder is kept. An unreadable root entry is skipped with a note.
     Sweep {
-        /// Only list. A deleting sweep is not built: it needs the developer's yes.
+        /// Only list what would be deleted, with sizes; delete nothing.
         #[arg(long)]
         dry_run: bool,
         /// Repository to ask git about; repeat for each repository that owns folders here.
         #[arg(long = "repo", required = true)]
         repos: Vec<Utf8PathBuf>,
+        /// A folder name at the root never to delete, on top of the built-in keep list; repeat.
+        #[arg(long = "keep")]
+        keep: Vec<String>,
     },
 }
 
@@ -58,33 +73,51 @@ fn declared_root(flag: Option<Utf8PathBuf>) -> anyhow::Result<Option<Utf8PathBuf
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    if let Cmd::Sweep { dry_run: false, .. } = cli.command {
-        bail!(
-            "a deleting sweep is not built: deleting these folders needs the developer's yes; run with --dry-run"
-        );
-    }
     let root = ScratchRoot::open(declared_root(cli.root)?.as_deref())?;
     match cli.command {
         Cmd::Claim { worktree } => {
             let made = claim(&root, &worktree)?;
             println!("CARGO_TARGET_DIR={}", made.folder);
         }
-        Cmd::Release { worktree, repo } => match release(&root, &worktree, &repo)? {
-            Some(gone) => println!("deleted {} {} bytes", gone.folder, gone.bytes),
-            None => eprintln!("no build folder for {worktree}"),
-        },
-        Cmd::Sweep { repos, .. } => {
-            for entry in sweep_dry_run(&root, &repos).context("sweep --dry-run")? {
-                match entry {
-                    SweepEntry::Orphan {
-                        folder,
-                        worktree,
-                        bytes,
-                    } => println!("orphan {folder} {bytes} bytes (worktree {worktree} is gone)"),
-                    SweepEntry::Unmarked { folder, bytes } => {
-                        println!("unmarked {folder} {bytes} bytes")
-                    }
-                }
+        Cmd::Release { worktree, repo } => {
+            let gone = release(&root, &worktree, &repo)?;
+            if gone.is_empty() {
+                eprintln!("no build folder for {worktree}");
+            }
+            for folder in gone {
+                println!("deleted {} {} bytes", folder.folder, folder.bytes);
+            }
+        }
+        Cmd::Sweep {
+            dry_run,
+            repos,
+            keep,
+        } => {
+            let opts = SweepOptions {
+                repos: &repos,
+                keep: &keep,
+                dry_run,
+            };
+            let report = sweep(&root, &opts, &lsof_open_files).context("sweep")?;
+            for note in &report.notes {
+                eprintln!("note: {note}");
+            }
+            for folder in &report.folders {
+                println!("{folder}");
+            }
+            if report.skipped > 0 {
+                eprintln!(
+                    "skipped {} root entries not named {FOLDER_PREFIX}<worktree>",
+                    report.skipped
+                );
+            }
+            let failed = report
+                .folders
+                .iter()
+                .filter(|f| matches!(f.outcome, Outcome::Kept(Kept::DeleteFailed(_))))
+                .count();
+            if failed > 0 {
+                bail!("{failed} build folders could not be deleted");
             }
         }
     }
