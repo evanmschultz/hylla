@@ -104,8 +104,13 @@ async function openPanel(page: Page, card: FreeCard) {
   await expect(detail).toBeVisible();
   // A card opens on its comment or Details; its files are folded unless they
   // are all it holds (DL-613), and a person opens them by their fold.
-  const show = detail.getByRole("button", { name: "Show linked files" });
-  if ((await show.count()) > 0) await show.click();
+  // Every card here has files, so the fold comes, in one state or the other.
+  const fold = detail.getByRole("button", {
+    name: /^(Show|Hide) linked files$/,
+  });
+  await expect(fold).toBeVisible();
+  if ((await fold.getAttribute("aria-expanded")) !== "true") await fold.click();
+  await expect(fold).toHaveAttribute("aria-expanded", "true");
   return { button, detail };
 }
 
