@@ -1,5 +1,4 @@
 import { VIEW_NAME } from "@/lib/viewNames";
-import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import type { SearchTarget } from "@/modules/header";
 import { MAX_PANES_PER_TAB, type Tab } from "@/modules/tabs";
 import { leafIds } from "@/modules/terminal";
@@ -22,7 +21,6 @@ import {
   Settings01Icon,
   SidebarLeftIcon,
   SourceCodeIcon,
-  SparklesIcon,
   TerminalIcon,
 } from "@hugeicons/core-free-icons";
 import type { PaletteItem } from "./types";
@@ -37,7 +35,6 @@ export const COMMAND_GROUPS = [
   "Hylla",
   "Search",
   "View",
-  "AI",
 ] as const;
 
 export type CommandPaletteActionContext = {
@@ -68,8 +65,6 @@ export type CommandPaletteActionContext = {
   openGraph: () => void;
   /** The only route to the kanban board outside the phone drawer. */
   openKanban: () => void;
-  toggleAi: () => void;
-  askAiSelection: () => void;
   openSettings: () => void;
   openKeyboardShortcuts: () => void;
   /** The active editor's own save path, conflict check included. */
@@ -190,13 +185,7 @@ export function createCommandItems(
       id: "tab.newPrivate",
       title: "New private terminal",
       group: "Tabs",
-      keywords: [
-        "privacy",
-        "private",
-        "incognito",
-        "not saved",
-        ...(AI_CHAT_ON_THIS_BUILD ? ["hidden from ai"] : []),
-      ],
+      keywords: ["privacy", "private", "incognito", "not saved"],
       icon: IncognitoIcon,
       shortcutId: "tab.newPrivate",
       run: ctx.openNewPrivate,
@@ -364,27 +353,6 @@ export function createCommandItems(
       shortcutId: "sidebar.toggle",
       run: ctx.toggleSidebar,
     },
-    {
-      id: "ai.toggle",
-      title: "Toggle AI agent",
-      group: "AI",
-      keywords: ["assistant", "chat", "agent"],
-      icon: SparklesIcon,
-      shortcutId: "ai.toggle",
-      run: ctx.toggleAi,
-    },
-    {
-      id: "ai.askSelection",
-      title: "Ask AI about selection",
-      group: "AI",
-      keywords: ["selection", "explain", "assistant", "chat"],
-      icon: SparklesIcon,
-      shortcutId: "ai.askSelection",
-      run: ctx.askAiSelection,
-    },
   ];
-  // No build ships the AI chat, so its commands would only reach settings.
-  return AI_CHAT_ON_THIS_BUILD
-    ? items
-    : items.filter((item) => item.group !== "AI");
+  return items;
 }

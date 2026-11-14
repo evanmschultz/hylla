@@ -1,7 +1,5 @@
 import { resolveFontFamily, useMonoFontDetected } from "@/lib/fonts";
-import { fmtShortcut, MOD_KEY } from "@/lib/platform";
 import { cn } from "@/lib/utils";
-import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
   terminalBaseFontSize,
@@ -86,9 +84,7 @@ export default function ShellInput({
       fontFamily: fontRef.current.fontFamily,
       fontSize: fontRef.current.fontSize,
       fontWeight: fontRef.current.fontWeight,
-      placeholderText: AI_CHAT_ON_THIS_BUILD
-        ? `Run a command  -  ↑ history  ${fmtShortcut(MOD_KEY, "U")} switch to AI`
-        : "Run a command  -  ↑ history",
+      placeholderText: "Run a command  -  ↑ history",
       commandNames: () => commandsRef.current,
       getCwd: () => cbRef.current.getCwd(),
       onChange: (text) =>
