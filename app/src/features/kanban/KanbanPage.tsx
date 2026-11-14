@@ -102,13 +102,13 @@ import { KanbanBoardView } from "./KanbanBoardView";
 import {
   type DetailCard,
   KanbanCardDetail,
-  lostThread,
   refusalReason,
 } from "./KanbanCardDetail";
 import { keepScroll, scrolledFromTop, scrollToTop } from "./keepScroll";
 import { BOARD_DOWN, FEED_DOWN, LoadError } from "./LoadError";
 import { UnsentMarkup } from "./markup/PhoneMarkupViews";
 import { NewCardPanel } from "./NewCard";
+import { useOpenCard } from "./openCard";
 import { sentTo } from "./recipients";
 import {
   countCommentsOnce,
@@ -438,31 +438,7 @@ export default function KanbanPage({
           ],
     [board],
   );
-  const read: DetailCard | null =
-    openCardId === null || board === null
-      ? null
-      : (board.cards.find((c) => c.id === openCardId) ??
-        board.free_cards.find((c) => c.id === openCardId) ??
-        null);
-  // A card the person has open never closes because the board changed under
-  // it: archived or deleted by someone else, it leaves the board and stays on
-  // screen as it last was, with what was typed into it. Only the person
-  // closes it.
-  const [lastOpen, setLastOpen] = useState<DetailCard | null>(null);
-  // A read that holds the card with less of its thread was taken while the
-  // card was being deleted (`lostThread`). Shown, it would take the answer
-  // box and its text off the screen, and be the card kept once it is gone.
-  const onBoard =
-    read !== null && lastOpen?.id === read.id && lostThread(lastOpen, read)
-      ? lastOpen
-      : read;
-  // Kept in step while rendering, so no frame shows the card missing.
-  if (openCardId === null) {
-    if (lastOpen !== null) setLastOpen(null);
-  } else if (onBoard !== null && onBoard !== lastOpen) setLastOpen(onBoard);
-  const kept = lastOpen?.id === openCardId ? lastOpen : null;
-  const openCard = onBoard ?? kept;
-  const openCardGone = board !== null && onBoard === null && kept !== null;
+  const { openCard, openCardGone } = useOpenCard(openCardId, board);
   const shownId = openCard?.id ?? null;
   // The card the board must draw wherever it sits in its column: the one open
   // now, which the way back focuses. The board draws only the cards near view
