@@ -8,7 +8,7 @@
 //! terminal's.
 //!
 //! Only a link this function can prove harmless to replace is ever replaced: a missing one, one
-//! whose target is gone, or one into another Hylla app, such as Hylla Dev beside Hylla (DL-409
+//! whose target is gone, or one into another Hylla app, such as a test build beside Hylla (DL-409
 //! item 4). Anything else at that path is someone's and is refused, named.
 
 use std::collections::HashMap;
@@ -487,14 +487,18 @@ mod tests {
     #[test]
     fn a_link_into_another_hylla_app_is_pointed_at_this_one() {
         let b = sandbox();
-        let dev = app_bundle(&b.home.join("Applications"), "Hylla Dev", "app.hylla.dev");
-        link_to(&b, &dev);
+        let other = app_bundle(
+            &b.home.join("Applications"),
+            "Hylla Test",
+            "app.hylla.test.slot1",
+        );
+        link_to(&b, &other);
         let (state, points_at) = inspect(&b.link, &b.exe).unwrap();
         assert_eq!(state, LinkState::OtherHylla);
-        assert_eq!(points_at.as_deref(), Some(dev.as_path()));
+        assert_eq!(points_at.as_deref(), Some(other.as_path()));
         install_at(&b.link, &b.exe, &b.home).unwrap();
         assert_eq!(std::fs::read_link(&b.link).unwrap(), b.exe);
-        assert_eq!(std::fs::read(&dev).unwrap(), b"another app");
+        assert_eq!(std::fs::read(&other).unwrap(), b"another app");
     }
 
     #[cfg(target_os = "macos")]
@@ -520,17 +524,16 @@ mod tests {
         }
     }
 
-    /// The release, dev and lane test builds all carry an identifier under `HYLLA_BUNDLE_ID`, so a
-    /// link from one of them is recognised by any other.
+    /// The release and lane test builds all carry an identifier under `HYLLA_BUNDLE_ID`, so a link
+    /// from one of them is recognised by any other.
     #[test]
     fn every_desktop_build_identifier_is_a_hylla_one() {
-        for conf in ["tauri.conf.json", "tauri.dev.conf.json"] {
-            let path = Path::new(hylla_config::source_root::test_package_dir_str()).join(conf);
-            let v: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            let id = v["identifier"].as_str().unwrap();
-            assert!(is_hylla_bundle_id(id), "{conf}: {id}");
-        }
+        let path =
+            Path::new(hylla_config::source_root::test_package_dir_str()).join("tauri.conf.json");
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let id = v["identifier"].as_str().unwrap();
+        assert!(is_hylla_bundle_id(id), "tauri.conf.json: {id}");
         // Slot and named test builds must recognise each other's CLI links.
         assert!(is_hylla_bundle_id("app.hylla.test.slot1"));
         assert!(is_hylla_bundle_id("app.hylla.test.aboutcli"));

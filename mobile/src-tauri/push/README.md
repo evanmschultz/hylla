@@ -13,11 +13,11 @@ Swift test target, so the Swift side is checked by hand, below.
 
 ## Manual check (signed build, real iPhone)
 
-Needs: a signed dev build installed on the phone, the phone paired, and the desktop declaring
+Needs: a development-signed build installed on the phone, the phone paired, and the desktop declaring
 `apns` (README, "Phone alerts for questions"). Check each line and write down what you saw.
 
 1. **The build is signed for push.** On the Mac:
-   `codesign -d --entitlements - "<the built Hylla Dev.app>"` lists `aps-environment` =
+   `codesign -d --entitlements - "<the built Hylla.app>"` lists `aps-environment` =
    `development`. For a TestFlight export, the same command on the exported app says
    `production`.
 2. **Permission is asked once.** Open the app. When it connects to the desktop, iOS asks to
@@ -39,7 +39,7 @@ Needs: a signed dev build installed on the phone, the phone paired, and the desk
    appears; tapping it opens the card.
 7. **No means no.** Delete the app, reinstall, pair, and tap "Don't Allow". The app stays
    connected and shows no red error, only a grey line: "Notifications are off. Turn them on in
-   Settings > Notifications > Hylla Dev." The desktop's next alert says no phone has registered.
+   Settings > Notifications > Hylla." The desktop's next alert says no phone has registered.
 8. **Turning them on works.** Follow that line: Settings > Notifications > the app > Allow
    Notifications. Swipe the app away and open it again; the grey line is gone and step 3's row
    appears on the desktop.

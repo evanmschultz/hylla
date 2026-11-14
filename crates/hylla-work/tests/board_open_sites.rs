@@ -48,12 +48,6 @@ const INVENTORY: &[(&str, usize, &str)] = &[
         1,
         "hylla.db, corpus",
     ),
-    // The search benchmark's corpus.
-    (
-        "crates/hylla-bench/src/bin/hylla-bench-search.rs",
-        1,
-        "hylla.db, corpus",
-    ),
 ];
 
 fn repo_root() -> PathBuf {

@@ -210,34 +210,30 @@ async fn disabled_makes_no_request() {
     assert!(log.lock().unwrap().is_empty());
 }
 
-/// Each build's link reads back to the same question under that build's scheme
-/// only, and reaches the wire as the Click header.
+/// The stable root's link reads back to the same question under the stable
+/// scheme, and reaches the wire as the Click header.
 #[tokio::test]
-async fn each_builds_link_round_trips_and_rides_the_click_header() {
+async fn the_stable_link_round_trips_and_rides_the_click_header() {
     use hylla_config::DataFlavor;
     use hylla_settings::shipped_question_link;
 
     let id = "hylla-work@main/question/9f1c a&b=c";
-    for (flavor, scheme) in [
-        (DataFlavor::Stable, "hylla"),
-        (DataFlavor::Dev, "hylla-dev"),
-    ] {
-        let url = question_url(&shipped_question_link(flavor), id).unwrap();
-        assert_eq!(url.scheme(), scheme);
-        assert_eq!(url.host_str(), Some("question"));
-        let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
-        assert_eq!(pairs, [("id".to_owned(), id.to_owned())]);
+    let link = shipped_question_link(DataFlavor::Stable).expect("a stable link");
+    let url = question_url(&link, id).unwrap();
+    assert_eq!(url.scheme(), "hylla");
+    assert_eq!(url.host_str(), Some("question"));
+    let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+    assert_eq!(pairs, [("id".to_owned(), id.to_owned())]);
 
-        let (base, log) = spawn_recording_fixture_server(200, Vec::new());
-        let q = QuestionSummary::new("Merge lane i3a?", Some(url.clone())).unwrap();
-        notify_question(&ApnsSender::apple(), &config(&base, "", 5_000), None, &q)
-            .await
-            .expect("sent");
-        assert_eq!(
-            log.lock().unwrap()[0].header_values("click"),
-            [url.as_str()]
-        );
-    }
+    let (base, log) = spawn_recording_fixture_server(200, Vec::new());
+    let q = QuestionSummary::new("Merge lane i3a?", Some(url.clone())).unwrap();
+    notify_question(&ApnsSender::apple(), &config(&base, "", 5_000), None, &q)
+        .await
+        .expect("sent");
+    assert_eq!(
+        log.lock().unwrap()[0].header_values("click"),
+        [url.as_str()]
+    );
 }
 
 /// A terminal notice rides the same sink under its own fixed heading, and its
@@ -249,8 +245,9 @@ async fn a_terminal_notice_carries_its_heading_and_session_link() {
     use hylla_mcp::notify::{NotifyHeading, notify_push_via, terminal_url};
     use hylla_settings::shipped_question_link;
 
-    let url = terminal_url(&shipped_question_link(DataFlavor::Dev), 42, 81234).unwrap();
-    assert_eq!(url.as_str(), "hylla-dev://terminal?id=42&pid=81234");
+    let link = shipped_question_link(DataFlavor::Stable).expect("a stable link");
+    let url = terminal_url(&link, 42, 81234).unwrap();
+    assert_eq!(url.as_str(), "hylla://terminal?id=42&pid=81234");
 
     for (heading, title) in [
         (NotifyHeading::Attention, "A terminal needs you"),

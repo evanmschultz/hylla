@@ -1,1 +1,0 @@
-The parser builds a syntax tree from the token stream.

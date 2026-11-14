@@ -28,15 +28,15 @@ use crate::cmd::common;
 /// `hylla settings import-toml --help`, after the arguments.
 pub const HELP: &str = "\
 Which app this changes:
-  The data folder HYLLA_DATA_DIR names. Without it: Hylla's folder, or Hylla
-  Dev's from a debug build. Name it, so the right app changes.
+  The data folder HYLLA_DATA_DIR names. Without it: Hylla's folder, or a
+  debug build's own folder. Name it, so the right app changes.
 
 For Hylla:
   HYLLA_DATA_DIR=\"$HOME/Library/Application Support/io.hylla.app\" \\
     hylla settings import-toml \\
     \"$HOME/Library/Application Support/io.hylla.app/desktop-settings.toml\"
 
-For Hylla Dev:
+For a debug build:
   HYLLA_DATA_DIR=\"$HOME/Library/Application Support/io.hylla.app-dev\" \\
     hylla settings import-toml \\
     \"$HOME/Library/Application Support/io.hylla.app-dev/desktop-settings.toml\"

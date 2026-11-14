@@ -1,4 +1,0 @@
-q1 0 alpha.txt 0
-q1 0 beta.txt 2
-q1 0 delta.txt 1
-q2 0 alpha.txt 1

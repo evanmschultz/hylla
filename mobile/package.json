@@ -10,13 +10,9 @@
   "scripts": {
     "tauri": "tauri",
     "ios:build:sim": "rm -rf 'src-tauri/gen/apple/build/arm64-sim/Hylla.app' && tauri ios build --debug --target aarch64-sim --no-sign",
-    "ios:build:sim:dev": "rm -rf 'src-tauri/gen/apple/build/arm64-sim/Hylla Dev.app' && tauri ios build --debug --target aarch64-sim --no-sign --config src-tauri/tauri.dev.conf.json",
     "ios:build:sim:signed": "bash scripts/ios-build-sim-signed.sh 'Hylla'",
-    "ios:build:sim:dev:signed": "bash scripts/ios-build-sim-signed.sh 'Hylla Dev' --config src-tauri/tauri.dev.conf.json",
     "ios:run:sim": "scripts/sim-run.sh 'src-tauri/gen/apple/build/arm64-sim/Hylla.app' io.hylla.mobile",
-    "ios:run:sim:dev": "scripts/sim-run.sh 'src-tauri/gen/apple/build/arm64-sim/Hylla Dev.app' io.hylla.mobile.dev",
     "ios:build": "bash scripts/ios-build-sim-signed.sh --device",
-    "ios:build:dev": "bash scripts/ios-build-sim-signed.sh --device --config src-tauri/tauri.dev.conf.json",
     "ios:testflight": "bash scripts/ios-testflight.sh",
     "ios:icons": "bash scripts/ios-icons.sh"
   },
