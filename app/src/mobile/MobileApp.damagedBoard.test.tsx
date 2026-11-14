@@ -246,7 +246,7 @@ describe("the saved board at the forget of a damaged pairing", () => {
     ]);
   });
 
-  it("says the saved board may stay when the phone cannot read which boards it saved, then resets the list", async () => {
+  it("says the saved board may stay when the phone cannot read which boards it saved, and leaves the list as it is", async () => {
     const files: Files = {
       [PHONE_STORE]: {
         ...offline,
@@ -273,7 +273,7 @@ describe("the saved board at the forget of a damaged pairing", () => {
         true,
         `${MAY_STAY_EARLIER} Hylla could not read which computers it saved boards for: its list of saved boards is damaged`,
       ],
-      [],
+      "not a list",
     ]);
   });
 });

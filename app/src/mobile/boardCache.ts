@@ -94,17 +94,6 @@ export function readOfflineDecl(get: (key: string) => unknown): OfflineDecl {
  */
 export const KEY_SAVED_BOARDS = "saved_boards";
 
-/**
- * The list's value is not a list of fingerprints. Only a sign-out resets it,
- * once it has said the list could not be read; until then no board is saved,
- * as a board saved past an unread list could outlive the next sign-out.
- */
-class DamagedList extends Error {
-  constructor() {
-    super("its list of saved boards is damaged");
-  }
-}
-
 /** The newest change to that list; the next one runs after it. */
 let listTurn: Promise<unknown> = Promise.resolve();
 
@@ -123,7 +112,8 @@ let listUnsaved = false;
 
 /**
  * The list; empty when this phone has never listed a saved board. Throws what
- * the store throws, or a `DamagedList`.
+ * the store throws, or that the value is no list of fingerprints: then no
+ * board is saved, as one saved past an unread list could outlive a sign-out.
  */
 async function readSavedList(s: LazyStore): Promise<string[]> {
   const kept = await s.get<unknown>(KEY_SAVED_BOARDS);
@@ -132,7 +122,7 @@ async function readSavedList(s: LazyStore): Promise<string[]> {
     console.error(
       `hylla: ${KEY_SAVED_BOARDS} is ${JSON.stringify(kept)}; it must be a list of fingerprints`,
     );
-    throw new DamagedList();
+    throw new Error("its list of saved boards is damaged");
   }
   return kept;
 }
@@ -404,7 +394,9 @@ export async function forgetBoards(
  * earlier build saved unlisted, for a computer no name here finds, may stay,
  * and the front end cannot list the files to know.
  *
- * A damaged list is reset to empty here, after its reason is in the answer.
+ * A list that cannot be read is left as it is. What it named is not known,
+ * and an empty list in its place would let a later sign-out say nothing of a
+ * board it left.
  */
 export async function forgetEverySavedBoard(
   named: readonly string[],
@@ -414,11 +406,9 @@ export async function forgetEverySavedBoard(
   const unreadable: string[] = [];
   if (unread !== null) unreadable.push(unread);
   let listed: string[] = [];
-  let damaged = false;
   try {
     listed = await inListTurn(readSavedList);
   } catch (e) {
-    damaged = e instanceof DamagedList;
     unreadable.push(why(e));
   }
   const files = new Map<string, BoardDesktop>();
@@ -449,13 +439,6 @@ export async function forgetEverySavedBoard(
   }
   if (reasons.length > 0) {
     console.error("hylla: a saved board may stay:", reasons);
-  }
-  // Said in the answer already, so a failed reset is only logged: the next
-  // sign-out reads the same damage and says it again.
-  if (damaged) {
-    await inListTurn((s) => saveList(s, [])).catch((e: unknown) => {
-      console.error("hylla: the damaged list of saved boards stays:", e);
-    });
   }
   return {
     stays:

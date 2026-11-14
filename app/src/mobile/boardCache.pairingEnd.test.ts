@@ -343,7 +343,9 @@ describe("a pairing's end leaves no board of it on the phone", () => {
     ]);
   });
 
-  it("a damaged list keeps no copy until a sign-out has said so, and is then reset", async () => {
+  // Never written anew: what it named is not known, and an empty list in its
+  // place would let a later sign-out say nothing of a board it left.
+  it("a damaged list keeps no copy, and each sign-out says so and leaves the list as it is", async () => {
     const files: Record<string, Record<string, unknown>> = {
       [PHONE_STORE]: { ...offline, [KEY_SAVED_BOARDS]: "not a list" },
     };
@@ -360,36 +362,35 @@ describe("a pairing's end leaves no board of it on the phone", () => {
     const listAfterSignOut = structuredClone(
       files[PHONE_STORE]?.[KEY_SAVED_BOARDS],
     );
-    await phoneBoardCopyStore(DESKTOP)?.save(
-      copyAt(2),
-      "2026-11-13T00:00:01.000Z",
-    );
+    await expect(
+      phoneBoardCopyStore(DESKTOP)?.save(copyAt(2), "2026-11-13T00:00:01.000Z"),
+    ).rejects.toThrow("its list of saved boards is damaged");
+    endPairing();
+    phoneBoardCopyStore(null);
+    const leftAgain = await forgetEverySavedBoard([DESKTOP.fingerprint], null);
 
+    const said = {
+      stays: null,
+      mayStay:
+        "It may stay on this device. Hylla could not read which computers it saved boards for: its list of saved boards is damaged",
+    };
     expect([
       fileAfterSave,
       listAfterSave,
       left,
       listAfterSignOut,
+      leftAgain,
       files[PHONE_STORE]?.[KEY_SAVED_BOARDS],
-      (
-        files[boardCacheFile(DESKTOP)]?.["board.with_adds"] as {
-          copy?: unknown;
-        }
-      )?.copy,
+      files[boardCacheFile(DESKTOP)]?.["board.with_adds"],
     ]).toEqual([
       undefined,
       "not a list",
-      {
-        stays: null,
-        mayStay:
-          "It may stay on this device. Hylla could not read which computers it saved boards for: its list of saved boards is damaged",
-      },
-      [],
-      [DESKTOP.fingerprint],
-      copyAt(2),
+      said,
+      "not a list",
+      said,
+      "not a list",
+      undefined,
     ]);
-
-    await signOut();
   });
 
   it("a new pairing with the same computer opens its file afresh and keeps its board as on a first start", async () => {
