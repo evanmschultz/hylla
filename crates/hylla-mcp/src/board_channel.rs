@@ -31,6 +31,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 mod recipient_read;
+mod send_slice;
 
 /// Experimental capability key Claude Code registers a channel listener for.
 pub const CHANNEL_CAPABILITY: &str = "claude/channel";
@@ -1317,22 +1318,10 @@ impl Watcher {
             let before = (self.last, self.eligibility_completed);
             let fresh = self.poll().await?;
             self.replace_pending(&mut pending, before, fresh);
-            let mut handed = Vec::new();
-            let started = std::time::Instant::now();
-            while !pending.is_empty() {
-                let event = pending.remove(0);
-                let replay = event.replay;
-                match peer.send_notification(event.notification()).await {
-                    Ok(()) => handed.push(event),
-                    Err(ServiceError::TransportClosed) => return Ok(()),
-                    Err(other) => return Err(BoardChannelError::Send(other)),
-                }
-                // Replay yields at each item so a new message gets the next poll.
-                if replay || started.elapsed() >= self.channel.poll_interval {
-                    break;
-                }
+            let send = |event: &ChannelEvent| peer.send_notification(event.notification());
+            if self.send_slice(&mut pending, send).await? == send_slice::Slice::Closed {
+                return Ok(());
             }
-            self.delivered_batch(&handed).await?;
         }
     }
 }
@@ -1351,6 +1340,7 @@ mod tests {
     mod cursor_faults;
     mod cursor_poll;
     mod reveal_once;
+    mod send_faults;
     mod question_words_measure {
         include!("question_words_measure.rs");
     }
