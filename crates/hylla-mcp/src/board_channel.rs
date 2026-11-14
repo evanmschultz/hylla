@@ -2059,7 +2059,7 @@ mod tests {
         let read = server
             .run_card_get(crate::tools::card::CardGetParams {
                 card_id: "large-0".to_owned(),
-                include_threads: None,
+                ..Default::default()
             })
             .await
             .expect("card read");
@@ -5533,7 +5533,7 @@ mod tests {
             let dto = server
                 .run_card_get(crate::tools::card::CardGetParams {
                     card_id: "target".to_owned(),
-                    include_threads: None,
+                    ..Default::default()
                 })
                 .await
                 .expect("target read");
@@ -5738,7 +5738,7 @@ mod tests {
                             server
                                 .run_card_get(crate::tools::card::CardGetParams {
                                     card_id: format!("card-{}", size - 1),
-                                    include_threads: None,
+                                    ..Default::default()
                                 })
                                 .await
                                 .expect("narrow card")
@@ -5763,7 +5763,7 @@ mod tests {
                 let card_read = server
                     .run_card_get(crate::tools::card::CardGetParams {
                         card_id: format!("card-{}", size - 1),
-                        include_threads: None,
+                        ..Default::default()
                     })
                     .await
                     .expect("single card");

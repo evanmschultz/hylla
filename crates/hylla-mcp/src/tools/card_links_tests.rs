@@ -120,7 +120,7 @@ impl World {
         server
             .run_card_get(CardGetParams {
                 card_id: CARD.into(),
-                include_threads: None,
+                ..Default::default()
             })
             .await
             .expect("the card")
@@ -388,7 +388,7 @@ async fn a_card_question_answer_and_follow_up_carry_links() {
     let made = orch
         .run_card_get(CardGetParams {
             card_id: "made".into(),
-            include_threads: None,
+            ..Default::default()
         })
         .await
         .expect("made");
@@ -886,7 +886,7 @@ async fn an_agent_cannot_read_or_write_a_private_card() {
         let read = server
             .run_card_get(CardGetParams {
                 card_id: "mine-card".into(),
-                include_threads: None,
+                ..Default::default()
             })
             .await
             .map(|_| ())
@@ -1075,7 +1075,7 @@ async fn board_batch_items_carry_links() {
     let made = orch
         .run_card_get(CardGetParams {
             card_id: "made".into(),
-            include_threads: None,
+            ..Default::default()
         })
         .await
         .expect("made");

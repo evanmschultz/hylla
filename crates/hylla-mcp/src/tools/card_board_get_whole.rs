@@ -23,8 +23,9 @@ impl HyllaServer {
             .await
             .map_err(work_err)?;
         let ahead = self.decisions_ahead(TOOL, work, &head).await?;
-        let mut order = head.board_order(&created).map_err(work_err)?;
-        ahead.reorder(&head, &mut order).map_err(work_err)?;
+        let order = Places::asked(params.include_position)
+            .whole(&head, &created, &ahead)
+            .map_err(work_err)?;
         // The person's own columns are not an agent's to see: their cards are
         // neither listed nor counted.
         let sight = self.sight(TOOL).await?;
@@ -94,10 +95,7 @@ impl HyllaServer {
                     reason: "card at HEAD has no first version".to_owned(),
                 })
             })?;
-            let position = card
-                .column
-                .as_deref()
-                .and_then(|column| order.position(column, &card.id));
+            let position = place_of(order.as_ref(), card.column.as_deref(), &card.id);
             let mut view = card_view(
                 &head,
                 &key,
@@ -114,7 +112,7 @@ impl HyllaServer {
             .map_err(work_err)?;
             // A decision ahead of the card's row changed what it reads, though
             // its seq has not moved yet.
-            let decided = lay_decisions(&mut view, &card.id, &ahead, &order);
+            let decided = lay_decisions(&mut view, &card.id, &ahead, order.as_ref());
             if params
                 .changed_since
                 .is_some_and(|since| view.updated_seq <= since)

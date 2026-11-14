@@ -1387,7 +1387,7 @@ impl From<CardToolError> for rmcp::ErrorData {
 }
 
 /// `hylla_card_get` input.
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CardGetParams {
     /// The card key, as `card_id` in `hylla_board_get`, or for a card-pinned
@@ -1402,6 +1402,10 @@ pub struct CardGetParams {
     /// `hylla_board_entry_get`. Omitted: `true`.
     #[serde(default)]
     pub include_threads: Option<bool>,
+    /// `true` also gives the card's `position`: its place in its column, counted from 0.
+    /// Counting it reads every card in that column. Omitted: `false`.
+    #[serde(default)]
+    pub include_position: Option<bool>,
 }
 
 /// `hylla_board_entry_get` input. The entry is named `entry_id`, never
@@ -1584,6 +1588,10 @@ pub struct BoardGetParams {
     /// keeping their `counts`; `filtered.threads_omitted` then says so.
     /// Omitted: `true`.
     pub include_threads: Option<bool>,
+    /// `true` also gives each card's `position`: its place in its column, counted from 0.
+    /// Counting it reads every card in the columns of the cards returned. Omitted: `false`.
+    #[serde(default)]
+    pub include_position: Option<bool>,
 }
 
 /// `hylla_card_move` input.
@@ -1596,9 +1604,9 @@ pub struct CardMoveParams {
     pub author: String,
     /// A declared board column; its own column to reorder within it.
     pub column: String,
-    /// Where in the column, counted from 0 at the top of the column's order
-    /// (`position` in `hylla_board_get`); past the end is the end. Omitted: a
-    /// card entering the column arrives on top, and one already there stays.
+    /// Where in the column, counted from 0 at the top; past the end is the end. To get the
+    /// places, first read with `include_position: true`. Omitted: a card entering the column
+    /// arrives on top, and one already there stays.
     #[serde(default)]
     pub position: Option<u32>,
 }
@@ -3427,8 +3435,8 @@ pub enum BoardBatchItem {
         card_key: String,
         /// A declared board column.
         column: String,
-        /// Where in the column, counted from 0 at the top; omitted arrives on
-        /// top.
+        /// Where in the column, counted from 0 at the top; omitted arrives on top. To get
+        /// the places, first read with `include_position: true`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         position: Option<u32>,
     },
@@ -3911,7 +3919,7 @@ pub struct CardDto {
     pub parent_card_id: Option<String>,
     /// Hidden from the default board read; nothing on it is deleted.
     pub archived: bool,
-    /// Pinned to the top of its column.
+    /// Pinned to the top of its column, above every card not pinned.
     pub pinned: bool,
     /// Its declared kind, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3919,10 +3927,8 @@ pub struct CardDto {
     /// Its colour, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub colour: Option<String>,
-    /// Its place in its column's order ("Your order": pinned cards first,
-    /// then new arrivals newest first, then the cards in the order the person
-    /// put them), counted from 0; absent for an archived card and for a run's
-    /// card.
+    /// Its place in its column's order, counted from 0. Given only when the read asks with
+    /// `include_position: true`; never for an archived card or a run's card.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub position: Option<usize>,
     /// The card version this read saw; a new one on every change to the card.
@@ -3933,9 +3939,11 @@ pub struct CardDto {
     /// The `work.db` write that put the card on top: its creation, or the
     /// latest escalation on it. "Newest first" orders by it.
     pub topped_seq: i64,
-    /// The latest `work.db` write to the card or its thread: an edit, a move,
-    /// an archive, a comment, a question, an answer or an outcome. Files
-    /// attached later do not count.
+    /// The latest `work.db` write to the card or its thread: an edit, a move, an archive, a
+    /// comment, a question, an answer or an outcome. Files attached later do not count. A
+    /// column's order is its pinned cards, then the others, each newest `updated_seq` first,
+    /// ties in `node_id` order. A card a person placed by hand comes after them, in that place,
+    /// until its next activity; only `position` shows that place.
     pub updated_seq: i64,
     /// How much hangs on the card, given even when the thread is left out.
     pub counts: ThreadCounts,
@@ -4390,14 +4398,14 @@ async fn named_card_facts(
 
 /// `view`, card `id`, as it reads with the decisions in `ahead`: each decided
 /// request answered, and a board card's body the outcome, in the column and
-/// place the answer's write gives it. `settings.db` is the truth about a
-/// decision, so an agent reads it as the person's screens do. True when a
+/// place the answer's write gives it, the place only when `order` was read. `settings.db` is
+/// the truth about a decision, so an agent reads it as the person's screens do. True when a
 /// decision was laid on it.
 fn lay_decisions(
     view: &mut CardDto,
     id: &NodeId,
     ahead: &DecisionsAhead,
-    order: &hylla_work::BoardOrder,
+    order: Option<&hylla_work::BoardOrder>,
 ) -> bool {
     let Some(latest) = ahead.on_card(id) else {
         return false;
@@ -4432,11 +4440,8 @@ fn lay_decisions(
         view.column = ahead
             .column_of(id, view.column.as_deref())
             .map(str::to_owned);
-        view.position = view
-            .column
-            .as_deref()
-            .and_then(|column| order.position(column, id))
-            .filter(|_| !view.archived);
+        let place = place_of(order, view.column.as_deref(), id);
+        view.position = place.filter(|_| !view.archived);
     }
     true
 }
@@ -4800,20 +4805,15 @@ impl HyllaServer {
             .window
             .version_start;
         let ahead = self.decisions_ahead(TOOL, work, &head).await?;
-        let mut order = head.board_order(&created).map_err(work_err)?;
-        ahead.reorder(&head, &mut order).map_err(work_err)?;
-        let position = card
-            .column
-            .as_deref()
-            .and_then(|column| order.position(column, &card.id));
         let names = self.names_for_links(TOOL).await?;
         let sight = self.sight(TOOL).await?;
+        // As `hylla_card_get` reads by default: no place is counted.
         let mut view = card_view(
             &head,
             &key,
             &card.id,
             first,
-            position,
+            None,
             CardViewOptions {
                 names: names.as_ref(),
                 sight: &sight,
@@ -4822,7 +4822,7 @@ impl HyllaServer {
         )
         .await
         .map_err(work_err)?;
-        lay_decisions(&mut view, &card.id, &ahead, &order);
+        lay_decisions(&mut view, &card.id, &ahead, None);
         Ok(view)
     }
 
@@ -4897,14 +4897,11 @@ impl HyllaServer {
         between().await;
         let card = head.node(&card.id).map_err(work_err)?;
         let ahead = self.decisions_ahead(TOOL, work, &head).await?;
-        let order = work
-            .board_order_around_at(std::slice::from_ref(&fact), &ahead, at)
+        let order = Places::asked(params.include_position)
+            .around(work, std::slice::from_ref(&fact), &ahead, at)
             .await
             .map_err(work_err)?;
-        let position = card
-            .column
-            .as_deref()
-            .and_then(|column| order.position(column, &card.id));
+        let position = place_of(order.as_ref(), card.column.as_deref(), &card.id);
         let names = self.names_for_links(TOOL).await?;
         let sight = self.sight(TOOL).await?;
         let mut view = card_view(
@@ -4922,7 +4919,7 @@ impl HyllaServer {
         .await
         .map_err(work_err)?;
         // Decisions land first, so `counts.open_questions` is true either way.
-        lay_decisions(&mut view, &card.id, &ahead, &order);
+        lay_decisions(&mut view, &card.id, &ahead, order.as_ref());
         if !include_threads {
             view.omit_threads();
         }
@@ -5519,9 +5516,9 @@ impl HyllaServer {
     /// [`run_board_get`](Self::run_board_get) for every card the caller sees, at
     /// one write: a card deleted, or a thread written, while this runs is either
     /// all there or not there. It reads where every card sits, to count and
-    /// filter them; under `changed_since`, each kept card's latest write; the
-    /// order facts of the columns the returned cards sit in, to place them; and
-    /// the threads of the returned cards alone. No other card's thread is read,
+    /// filter them; under `changed_since`, each kept card's latest write; under
+    /// `include_position`, the order facts of the columns the returned cards sit in,
+    /// to place them; and the threads of the returned cards alone. No other card's thread is read,
     /// so a page costs its own cards, not the board.
     ///
     /// A reply that holds much of the board is read from the whole graph
@@ -5632,7 +5629,8 @@ impl HyllaServer {
         };
         let mut cards = Vec::with_capacity(returned.len());
         if !returned.is_empty() {
-            let order = match work.board_order_around_at(&returned, &ahead, at).await {
+            let places = Places::asked(params.include_position);
+            let order = match places.around(work, &returned, &ahead, at).await {
                 Ok(order) => order,
                 Err(error) => return Err(work_err(thread_fault_named(work, error, at).await)),
             };
@@ -5647,10 +5645,7 @@ impl HyllaServer {
             let names = self.names_for_links(TOOL).await?;
             let shows = shows_in(&head, &ahead, &sight);
             for fact in &returned {
-                let position = fact
-                    .column
-                    .as_deref()
-                    .and_then(|column| order.position(column, &fact.id));
+                let position = place_of(order.as_ref(), fact.column.as_deref(), &fact.id);
                 let mut view = card_view(
                     &head,
                     &fact.key,
@@ -5665,7 +5660,7 @@ impl HyllaServer {
                 )
                 .await
                 .map_err(work_err)?;
-                lay_decisions(&mut view, &fact.id, &ahead, &order);
+                lay_decisions(&mut view, &fact.id, &ahead, order.as_ref());
                 if filtered.threads_omitted {
                     view.omit_threads();
                 }
@@ -5710,8 +5705,8 @@ impl HyllaServer {
             .collect()
     }
 
-    /// [`run_board_get`](Self::run_board_get) for cards named by key: the same
-    /// cards at one write, costing what those cards and their columns hold. No
+    /// [`run_board_get`](Self::run_board_get) for cards named by key: the same cards at one
+    /// write, costing what those cards hold, and their columns under `include_position`. No
     /// other card is read, so its report holds no count of the board and a damaged card
     /// elsewhere costs it nothing.
     async fn board_get_named(
@@ -5761,8 +5756,8 @@ impl HyllaServer {
                 card_id: fact.key.clone(),
             });
         }
-        let order = work
-            .board_order_around_at(&read, &ahead, at)
+        let order = Places::asked(params.include_position)
+            .around(work, &read, &ahead, at)
             .await
             .map_err(work_err)?;
         let mut filtered = BoardFilterReport {
@@ -5792,10 +5787,7 @@ impl HyllaServer {
                 .card_thread_head_at(&fact.id, at)
                 .await
                 .map_err(work_err)?;
-            let position = fact
-                .column
-                .as_deref()
-                .and_then(|column| order.position(column, &fact.id));
+            let position = place_of(order.as_ref(), fact.column.as_deref(), &fact.id);
             let mut view = card_view(
                 &head,
                 &fact.key,
@@ -5810,7 +5802,7 @@ impl HyllaServer {
             )
             .await
             .map_err(work_err)?;
-            let decided = lay_decisions(&mut view, &fact.id, &ahead, &order);
+            let decided = lay_decisions(&mut view, &fact.id, &ahead, order.as_ref());
             if params
                 .changed_since
                 .is_some_and(|since| view.updated_seq <= since)
@@ -10282,7 +10274,7 @@ impl HyllaServer {
     /// Reads one card with its comments, questions and outcomes.
     #[tool(
         name = "hylla_card_get",
-        description = "Reads one kanban card with its comments, questions (and answers) and outcomes. The lines recording a move, pin, style, archive, edit, re-parent or recipients change are its history, not its thread: the orchestrator reads them with hylla_card_history. A card-pinned agent reads only its pinned card: the reply's card_id is your own card's key, the one a link to your card names. The orchestrator reads any card, by its whole key or the start of exactly one key; a start several keys share is refused naming them. include_threads false leaves the comments, questions and outcomes out, keeping their counts, the card's own text and parent_card_id, and threads_omitted says so."
+        description = "Reads one kanban card with its comments, questions (and answers) and outcomes. The lines recording a move, pin, style, archive, edit, re-parent or recipients change are its history, not its thread: the orchestrator reads them with hylla_card_history. A card-pinned agent reads only its pinned card: the reply's card_id is your own card's key, the one a link to your card names. The orchestrator reads any card, by its whole key or the start of exactly one key; a start several keys share is refused naming them. include_threads false leaves the comments, questions and outcomes out, keeping their counts, the card's own text and parent_card_id, and threads_omitted says so. include_position true also gives the card's position, its place in its column counted from 0; counting it reads every card in that column."
     )]
     async fn hylla_card_get_tool(
         &self,
@@ -10415,7 +10407,7 @@ impl HyllaServer {
     /// Lists the cards on the board with their comments and questions.
     #[tool(
         name = "hylla_board_get",
-        description = "Orch-only: lists kanban cards with their comments, questions and outcomes; the lines recording each card's moves and other changes are in hylla_card_history. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out; under card_ids it holds no on_board or archived count, because no other card is read, and naming an archived card without include_archived refuses the read."
+        description = "Orch-only: lists kanban cards with their comments, questions and outcomes; the lines recording each card's moves and other changes are in hylla_card_history. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out; under card_ids it holds no on_board or archived count, because no other card is read, and naming an archived card without include_archived refuses the read. include_position true also gives each card's position, its place in its column counted from 0; counting it reads every card in those columns."
     )]
     async fn hylla_board_get_tool(
         &self,
@@ -10445,7 +10437,7 @@ impl HyllaServer {
     /// Moves a board card to a declared column, at a place in its order.
     #[tool(
         name = "hylla_card_move",
-        description = "Orch-only: moves a board card to a declared column, or to another place in its own column with position (0 is the top of the column's order). Without position a card entering a column arrives on top. Refuses an undeclared column and a column private to the person. Records who moved it in the card's history (hylla_card_history), never in its thread. Entering a column declared needs_human makes the card ask the developer, once while that question is open."
+        description = "Orch-only: moves a board card to a declared column, or to another place in its own column with position (0 is the top of the column's order). To get the places, first read with include_position true. Without position a card entering a column arrives on top. Refuses an undeclared column and a column private to the person. Records who moved it in the card's history (hylla_card_history), never in its thread. Entering a column declared needs_human makes the card ask the developer, once while that question is open."
     )]
     async fn hylla_card_move_tool(
         &self,
@@ -10867,9 +10859,17 @@ const WHOLE_READ_CARDS_PER_SCOPED_CARD: usize = 4;
 #[path = "card_board_get_whole.rs"]
 mod board_get_whole;
 
+#[path = "card_position.rs"]
+mod counted_place;
+use counted_place::{Places, place_of};
+
 #[cfg(test)]
 #[path = "card_board_get_scoped_tests.rs"]
 mod board_get_scoped_tests;
+
+#[cfg(test)]
+#[path = "card_position_tests.rs"]
+mod position_tests;
 
 #[cfg(test)]
 #[path = "card_read_cost_tests.rs"]
@@ -12167,7 +12167,7 @@ mod tests {
                 agent
                     .run_card_get(CardGetParams {
                         card_id: CARD.into(),
-                        include_threads: None,
+                        ..Default::default()
                     })
                     .map(|r| r.map(drop))
                     .boxed_local(),
@@ -12607,7 +12607,7 @@ mod tests {
         let card = server
             .run_card_get(CardGetParams {
                 card_id: CARD.into(),
-                include_threads: None,
+                ..Default::default()
             })
             .await
             .expect("read");
@@ -12645,7 +12645,7 @@ mod tests {
         let card = orch
             .run_card_get(CardGetParams {
                 card_id: CARD.into(),
-                include_threads: None,
+                ..Default::default()
             })
             .await
             .expect("read");
@@ -12681,7 +12681,7 @@ mod tests {
         let card = pinned
             .run_card_get(CardGetParams {
                 card_id: CARD.into(),
-                include_threads: None,
+                ..Default::default()
             })
             .await
             .expect("get");
@@ -14430,7 +14430,7 @@ mod tests {
         let thread = orch
             .run_card_get(CardGetParams {
                 card_id: "plan".into(),
-                include_threads: None,
+                ..Default::default()
             })
             .await
             .expect("read");
@@ -14503,7 +14503,7 @@ mod tests {
         let thread = orch
             .run_card_get(CardGetParams {
                 card_id: "plan".into(),
-                include_threads: None,
+                ..Default::default()
             })
             .await
             .expect("read");
@@ -14706,7 +14706,7 @@ mod tests {
         let read = || async {
             orch.run_card_get(CardGetParams {
                 card_id: "plan".into(),
-                include_threads: None,
+                ..Default::default()
             })
             .await
             .expect("read")
@@ -15419,7 +15419,7 @@ mod tests {
     fn get(card_id: &str) -> CardGetParams {
         CardGetParams {
             card_id: card_id.into(),
-            include_threads: None,
+            ..Default::default()
         }
     }
 
@@ -15760,7 +15760,7 @@ mod tests {
         let read = orch
             .run_card_get(CardGetParams {
                 card_id: "edited-question".into(),
-                include_threads: None,
+                ..Default::default()
             })
             .await
             .unwrap();
@@ -15792,7 +15792,7 @@ mod tests {
         let answered = orch
             .run_card_get(CardGetParams {
                 card_id: "edited-question".into(),
-                include_threads: None,
+                ..Default::default()
             })
             .await
             .unwrap();
@@ -15862,7 +15862,7 @@ mod tests {
             .await
             .run_card_get(CardGetParams {
                 card_id: CARD.into(),
-                include_threads: None,
+                ..Default::default()
             })
             .await
             .expect("card");
@@ -16128,7 +16128,7 @@ mod tests {
             .card_get_after_view(
                 CardGetParams {
                     card_id: "c00".into(),
-                    include_threads: None,
+                    ..Default::default()
                 },
                 || async {
                     let card = work.node(&id).await.expect("card");
@@ -16152,7 +16152,7 @@ mod tests {
             matches!(
                 orch.run_card_get(CardGetParams {
                     card_id: "c00".into(),
-                    include_threads: None,
+                    ..Default::default()
                 })
                 .await,
                 Err(CardToolError::CardNotFound { .. })
@@ -16548,7 +16548,7 @@ mod tests {
         let card = orch
             .run_card_get(CardGetParams {
                 card_id: "almanac-x".into(),
-                include_threads: None,
+                ..Default::default()
             })
             .await
             .expect("read");
@@ -16755,7 +16755,7 @@ mod tests {
         let read = orch
             .run_card_get(CardGetParams {
                 card_id: "qwords-private".into(),
-                include_threads: None,
+                ..Default::default()
             })
             .await
             .expect("read");
@@ -16976,7 +16976,7 @@ mod tests {
         let read = orch
             .run_card_get(CardGetParams {
                 card_id: "qwords-pin".into(),
-                include_threads: None,
+                ..Default::default()
             })
             .await
             .expect("read");
@@ -17082,7 +17082,7 @@ mod tests {
         let read = orch
             .run_card_get(CardGetParams {
                 card_id: "private-answered-all-routes".into(),
-                include_threads: None,
+                ..Default::default()
             })
             .await
             .unwrap();
@@ -17167,7 +17167,7 @@ mod tests {
                 columns: None,
                 card_ids: None,
                 changed_since: None,
-                include_threads: None,
+                ..Default::default()
             })
             .await;
         match read {

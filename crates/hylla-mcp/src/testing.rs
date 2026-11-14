@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::num::{NonZeroU32, NonZeroUsize};
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering::SeqCst};
 
 use futures::stream::BoxStream;
 use hylla_ingest::embedding::ContentEmbeddingRuntime;
@@ -278,21 +278,19 @@ pub(crate) enum RowFault {
     Double,
 }
 
-/// A REAL store with one injected fault. Every [`hylla_storage::Storage`]
-/// method forwards to `inner`; only the call a field names behaves otherwise,
-/// so a guard is proven against the adapter's own answers everywhere else.
-/// Each test using it names the real-path test of the same code. It is a fault
-/// injector, not a stand-in: each fault is one the real adapter cannot be made
-/// to produce on demand, and nothing else about the store is replaced.
+/// A REAL store with one injected fault. Every [`hylla_storage::Storage`] method forwards to
+/// `inner`; only the call a field names behaves otherwise, so a guard is proven against the
+/// adapter's own answers everywhere else. Each test using it names the real-path test of the
+/// same code. It is a fault injector, not a stand-in: each fault is one the real adapter
+/// cannot be made to produce on demand, and nothing else about the store is replaced.
 pub(crate) struct Faulty {
     pub(crate) inner: Arc<dyn Storage>,
     pub(crate) nodes: Option<RowFault>,
     /// A second writer's batch, landed on `inner` the first time `high_water`
     /// is read: the gap a real concurrent caller can hit.
     pub(crate) rival_at_high_water: std::sync::Mutex<Option<ChangeSet>>,
-    /// Holds an addressed work write after every read of its caller and before
-    /// the adapter admits it, the one gap a second writer's change cannot be
-    /// timed into from outside the process.
+    /// Holds an addressed work write after every read of its caller and before the adapter admits
+    /// it, the one gap a second writer's change cannot be timed into from outside the process.
     pub(crate) addressed_gate: Option<Arc<AddressedGate>>,
     /// A second writer's call, run once when `high_water` is next read: a write
     /// landing after what the caller read so far and before its pin.
@@ -300,13 +298,13 @@ pub(crate) struct Faulty {
     /// A second writer's call, run once when `high_water` next returns: a write
     /// landing above the pin the caller just took, before it reads anything at it.
     pub(crate) after_high_water: OneShot,
-    /// A second writer's call, run once when a card facts read or a column's order
-    /// read next returns: a write landing after the caller took its pin and read
-    /// its facts.
+    /// A second writer's call, run once when a card facts read or a column's order read
+    /// next returns: a write landing after the caller took its pin and read its facts.
     pub(crate) after_card_facts: OneShot,
-    /// Reads that take the whole work graph or every card's body. Their cost
-    /// grows with the whole board whatever the caller asked for.
+    /// Reads of the whole work graph or every card's body: they cost the whole board.
     pub(crate) bulk_reads: std::sync::atomic::AtomicUsize,
+    /// Column order reads (`work_card_orders_in`), each of every card in its columns.
+    pub(crate) order_reads: std::sync::atomic::AtomicUsize,
     /// Requests for one selected payload row expose repeated hydration without unrelated reads.
     pub(crate) tracked_node_reads: std::sync::Mutex<Option<(NodeId, usize)>>,
     /// A writer at one selected payload read can change settings between pending batches.
@@ -340,6 +338,7 @@ impl Faulty {
             after_high_water: std::sync::Mutex::new(None),
             after_card_facts: std::sync::Mutex::new(None),
             bulk_reads: std::sync::atomic::AtomicUsize::new(0),
+            order_reads: std::sync::atomic::AtomicUsize::new(0),
             tracked_node_reads: std::sync::Mutex::new(None),
             before_selected_node: std::sync::Mutex::new(None),
         }
@@ -389,7 +388,6 @@ impl AddressedGate {
     }
 
     async fn pass(&self) {
-        use std::sync::atomic::Ordering::SeqCst;
         if !self.armed.load(SeqCst) {
             return;
         }
@@ -717,6 +715,7 @@ impl Storage for Faulty {
         at: Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardOrder>, StorageError> {
         // A column's order read is the facts read a move takes of its column.
+        self.order_reads.fetch_add(1, SeqCst);
         let orders = self.inner.work_card_orders_in(scope, columns, at).await;
         run_one_shot(&self.after_card_facts).await;
         orders

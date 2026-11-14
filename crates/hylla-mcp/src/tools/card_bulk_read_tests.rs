@@ -124,12 +124,9 @@ impl Rig {
         let read = self
             .server
             .run_board_get(BoardGetParams {
-                limit: None,
                 include_archived: true,
-                columns: None,
-                card_ids: None,
-                changed_since: None,
-                include_threads: None,
+                include_position: Some(true),
+                ..BoardGetParams::default()
             })
             .await
             .expect("board");
@@ -459,8 +456,8 @@ async fn named_cards_take_no_bulk_read_and_read_as_the_whole_board_does() {
             include_archived: true,
             columns: None,
             card_ids: Some(vec!["parent".into()]),
-            changed_since: None,
-            include_threads: None,
+            include_position: Some(true),
+            ..BoardGetParams::default()
         }))
         .await;
     let named = serde_json::to_value(named.expect("named")).expect("json");
@@ -543,6 +540,7 @@ fn named(keys: &[&str]) -> BoardGetParams {
     BoardGetParams {
         include_archived: true,
         card_ids: Some(keys.iter().map(|key| (*key).to_owned()).collect()),
+        include_position: Some(true),
         ..BoardGetParams::default()
     }
 }
@@ -1915,7 +1913,8 @@ async fn an_entry_whose_on_edge_names_no_card_stays_not_found() {
 fn get_card(key: &str) -> CardGetParams {
     CardGetParams {
         card_id: key.into(),
-        include_threads: None,
+        include_position: Some(true),
+        ..CardGetParams::default()
     }
 }
 
@@ -3542,7 +3541,8 @@ async fn card_read(rig: &Rig, key: &str) -> serde_json::Value {
         .server
         .run_card_get(CardGetParams {
             card_id: key.to_owned(),
-            include_threads: None,
+            include_position: Some(true),
+            ..CardGetParams::default()
         })
         .await
         .expect("the card read");
