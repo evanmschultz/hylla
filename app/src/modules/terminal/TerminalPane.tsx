@@ -59,8 +59,6 @@ const NO_SHELL_GRID = { opacity: 0 } as const;
 export type TerminalPaneHandle = {
   write: (data: string) => void;
   focus: () => void;
-  getBuffer: (maxLines?: number) => string | null;
-  getSelection: () => string | null;
 };
 
 type Props = {
@@ -263,8 +261,6 @@ export const TerminalPane = memo(
       () => ({
         write: (data: string) => session.write(data),
         focus: () => session.focus(),
-        getBuffer: (max?: number) => session.getBuffer(max),
-        getSelection: () => session.getSelection(),
       }),
       [session],
     );
