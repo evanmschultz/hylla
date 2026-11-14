@@ -74,16 +74,16 @@ describe("CardReads", () => {
       return pair.map((n) => n ?? 0);
     };
     const [a, b] = two();
-    expect(r.land(K, b, true).use).toBe(true);
-    expect(r.land(K, a, true).use).toBe(false);
+    expect(r.land(K, b).use).toBe(true);
+    expect(r.land(K, a).use).toBe(false);
     const [c, d] = two();
-    expect(r.land(K, c, true).use).toBe(true);
-    // An older failure after a newer success is dropped; a newer one is not.
-    expect(r.land(K, d, false).use).toBe(true);
+    expect(r.land(K, c).use).toBe(true);
+    // An answer or failure asked later is used; one asked earlier is not.
+    expect(r.land(K, d).use).toBe(true);
     const [e, f] = two();
     expect([e, f]).toEqual([5, 6]);
-    expect(r.land(K, f, true).use).toBe(true);
-    expect(r.land(K, e, false).use).toBe(false);
+    expect(r.land(K, f).use).toBe(true);
+    expect(r.land(K, e).use).toBe(false);
     r.end();
   });
 
@@ -93,24 +93,23 @@ describe("CardReads", () => {
     r.changed(K);
     const b = r.start(K) ?? 0;
     expect(r.answering(K)).toBe(true);
-    expect(r.land(K, a, true)).toEqual({ use: true, moved: true });
-    expect(r.land(K, b, true)).toEqual({ use: true, moved: false });
+    expect(r.land(K, a)).toEqual({ use: true, moved: true });
+    expect(r.land(K, b)).toEqual({ use: true, moved: false });
     expect(r.answering(K)).toBe(false);
   });
 
-  for (const ok of [true, false])
-    it(`counts no older ask as answering once a newer ${ok ? "answer" : "failure"} is used`, () => {
-      const { r } = reads();
-      r.start(K);
-      const b = r.start(K) ?? 0;
-      expect(r.land(K, b, ok).use).toBe(true);
-      // Ask 1 is still away, but its answer can never be used.
-      expect(r.answering(K)).toBe(false);
-      r.settle(K);
-      r.start(K);
-      expect(r.answering(K)).toBe(true);
-      r.end();
-    });
+  it("counts no older ask as answering once a newer landing is used", () => {
+    const { r } = reads();
+    r.start(K);
+    const b = r.start(K) ?? 0;
+    expect(r.land(K, b).use).toBe(true);
+    // Ask 1 is still away, but its answer can never be used.
+    expect(r.answering(K)).toBe(false);
+    r.settle(K);
+    r.start(K);
+    expect(r.answering(K)).toBe(true);
+    r.end();
+  });
 
   it("drops every answer asked before a card was let go, and keeps its places taken", () => {
     const { r, places, started } = reads();
@@ -122,12 +121,12 @@ describe("CardReads", () => {
     expect(r.answering(K)).toBe(false);
     r.settle(K);
     expect(started).toEqual([]);
-    expect(r.land(K, a, true).use).toBe(false);
-    expect(r.land(K, b, false).use).toBe(false);
+    expect(r.land(K, a).use).toBe(false);
+    expect(r.land(K, b).use).toBe(false);
     expect(r.start(K)).toBe(3);
   });
 
-  it("says a card still waits once both places stay taken the declared time, until an answer is used", async () => {
+  it("says a card still waits only while both places stay taken past the declared time", async () => {
     const { r, told } = reads();
     expect(STILL_WAITING_MS).toBe(2_000);
     const a = r.start(K) ?? 0;
@@ -136,16 +135,28 @@ describe("CardReads", () => {
     expect([r.waiting().has(K), told()]).toEqual([false, 0]);
     await vi.advanceTimersByTimeAsync(1);
     expect([r.waiting().has(K), told()]).toEqual([true, 1]);
-    // A place freeing alone is not the newest version.
+    // A place frees: nothing waits on both, and that is told at once.
     r.settle(K);
-    expect(r.waiting().has(K)).toBe(true);
-    expect(r.land(K, a, false).use).toBe(true);
-    expect(r.waiting().has(K)).toBe(true);
-    const c = r.start(K) ?? 0;
-    expect(r.land(K, c, true).use).toBe(true);
+    expect([r.waiting().has(K), told()]).toEqual([false, 2]);
+    expect(r.land(K, a).use).toBe(true);
     expect(r.waiting().has(K)).toBe(false);
+    // Both taken again: it waits again only after the declared time.
+    r.start(K);
+    await vi.advanceTimersByTimeAsync(STILL_WAITING_MS - 1);
+    expect([r.waiting().has(K), told()]).toEqual([false, 2]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect([r.waiting().has(K), told()]).toEqual([true, 3]);
     r.end();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("tells nothing when a place frees for a card that was not waiting", () => {
+    const { r, told } = reads();
+    r.start(K);
+    r.start(K);
+    r.settle(K);
+    expect([r.waiting().has(K), told()]).toEqual([false, 0]);
+    r.end();
   });
 
   it("says nothing when a place frees in time, and leaves no timer after a release or the end", async () => {

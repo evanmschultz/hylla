@@ -599,7 +599,7 @@ export class BoardReader {
     void call.settled.then(() => this.reads.settle(id));
     try {
       const read = await call.read;
-      const landing = this.reads.land(id, asked, true);
+      const landing = this.reads.land(id, asked);
       if (!this.held.has(id) || !landing.use) return;
       const card = read.free_card ?? read.card;
       // Asked before a change seen since, it stays marked until a later read lands.
@@ -620,7 +620,7 @@ export class BoardReader {
         this.publish({ ...this.state, board: this.shown(this.copy) });
       }
     } catch (err) {
-      if (!this.reads.land(id, asked, false).use || !this.held.has(id)) return;
+      if (!this.reads.land(id, asked).use || !this.held.has(id)) return;
       this.wholeFailed.add(id);
       console.warn(
         `board: the thread of ${id} could not be read: ${message(err)}`,

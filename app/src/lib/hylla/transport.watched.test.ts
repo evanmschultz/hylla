@@ -131,4 +131,49 @@ describe("watchedCardRead", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     fetch.mockRestore();
   });
+
+  /** A desktop over HTTP whose headers arrive at once and whose body stays open. */
+  function heldBody() {
+    let body: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        body = c;
+      },
+    });
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(stream, {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const call = watchedCardRead(
+      { kind: "http", baseUrl: "http://127.0.0.1:9" },
+      "k",
+    );
+    return { call, fetch, body: () => body };
+  }
+
+  it("over HTTP, keeps settled pending while the body is held, and settles with the answer", async () => {
+    vi.useFakeTimers();
+    const { call, fetch, body } = heldBody();
+    expect(await settledYet(call.read)).toBe(false);
+    expect(await settledYet(call.settled)).toBe(false);
+    body()?.enqueue(
+      new TextEncoder().encode(JSON.stringify({ card: null, free_card: null })),
+    );
+    body()?.close();
+    await expect(call.read).resolves.toEqual({ card: null, free_card: null });
+    await expect(call.settled).resolves.toBeUndefined();
+    fetch.mockRestore();
+  });
+
+  it("over HTTP, fails the read and settles when the body breaks", async () => {
+    vi.useFakeTimers();
+    const { call, fetch, body } = heldBody();
+    expect(await settledYet(call.settled)).toBe(false);
+    body()?.error(new TypeError("the link broke"));
+    await expect(call.read).rejects.toMatchObject({ kind: "network" });
+    await expect(call.settled).resolves.toBeUndefined();
+    fetch.mockRestore();
+  });
 });

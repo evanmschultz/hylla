@@ -100,7 +100,10 @@ export class CardReads {
     private readonly on: { start: (id: string) => void; publish: () => void },
   ) {
     this.unheard = places.onFree((id) => {
-      if (this.places.busy(id) < CARD_READ_PLACES) this.unarm(id);
+      if (this.places.busy(id) < CARD_READ_PLACES) {
+        this.unarm(id);
+        if (this.waits.delete(id)) this.on.publish();
+      }
       if (this.owed.has(id)) this.on.start(id);
     });
   }
@@ -131,15 +134,14 @@ export class CardReads {
     this.places.free(id);
   }
 
-  /** The answer to ask `n` of `id` landed, `ok` or failed. */
-  land(id: string, n: number, ok: boolean): Landing {
+  /** The answer to ask `n` of `id` landed, an answer or a failure alike. */
+  land(id: string, n: number): Landing {
     const away = this.away.get(id);
     const moved = away?.get(n) ?? false;
     away?.delete(n);
     if (away?.size === 0) this.away.delete(id);
     if (n <= (this.used.get(id) ?? 0)) return { use: false, moved };
     this.used.set(id, n);
-    if (ok) this.waits.delete(id);
     return { use: true, moved };
   }
 

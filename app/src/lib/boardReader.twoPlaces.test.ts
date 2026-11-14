@@ -545,6 +545,12 @@ describe("BoardReader's two places for a held card's whole reads", () => {
     b.calls[0].answer();
     await settle();
     expect(b.reads()).toBe(3);
+    // The owed read takes the freed place: it waits again only after the declared time.
+    expect(w.last().threadWaits.has(K)).toBe(false);
+    await vi.advanceTimersByTimeAsync(STILL_WAITING_MS - 1);
+    expect(w.last().threadWaits.has(K)).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(w.last().threadWaits.has(K)).toBe(true);
     await vi.advanceTimersByTimeAsync(POLL * 3);
     expect(b.reads()).toBe(3);
     b.calls[2].answer();
@@ -583,5 +589,36 @@ describe("BoardReader's two places for a held card's whole reads", () => {
     b.calls[0].answer();
     await settle();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("G: after two real failures past the declared time, waits for nothing, says it failed, and Try again starts one read", async () => {
+    const b = board();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader);
+    await settle();
+    b.world.slow = true;
+    const release = reader.hold(K);
+    await settle();
+    b.say("second");
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(b.reads()).toBe(2);
+    await vi.advanceTimersByTimeAsync(STILL_WAITING_MS);
+    expect(w.last().threadWaits.has(K)).toBe(true);
+
+    b.calls[0].fail();
+    b.calls[1].fail();
+    await settle();
+    expect([
+      b.away(),
+      w.last().threadWaits.has(K),
+      w.last().threadFailures.has(K),
+    ]).toEqual([0, false, true]);
+
+    reader.readThread(K);
+    await settle();
+    expect(b.reads()).toBe(3);
+    release();
+    w.stop();
+    b.calls[2].answer();
   });
 });
