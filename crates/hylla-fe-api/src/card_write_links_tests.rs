@@ -1899,3 +1899,6 @@ async fn a_link_read_answers_as_the_whole_board_check_answered() {
         "control: the agent's check hides a file in a column it may not see"
     );
 }
+
+#[path = "card_write_archived_link_tests.rs"]
+mod archived_link_tests;
