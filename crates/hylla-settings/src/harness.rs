@@ -1,4 +1,4 @@
-//! The `harness_profiles` repo: the harness tuple (INV-204), fully
+//! The `harness_profiles` repo: the declared harness tuple, fully
 //! user-customizable, FE-editable. Ships defaults for `claude` / `codex` /
 //! `omp`, declared in `seed/harness_profiles.json`.
 //!
@@ -30,7 +30,7 @@ use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
 use crate::seed::{
     Conffile, ShippedDifference, ShippedSeedReport, canonical_hash, conffile_verdict,
-    record_shipped, shipped_row_id, unreadable,
+    record_shipped, seed_read_first, shipped_row_id, unreadable,
 };
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
@@ -81,7 +81,7 @@ impl OutputMode {
     }
 }
 
-/// How a spawned harness authenticates (INV-205 keeps the VALUE out of this row).
+/// How a spawned harness authenticates. A key's VALUE is never in this row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApiAuthMode {
     /// Uses the harness's own subscription/OAuth (claude, codex) — no key.
@@ -149,7 +149,7 @@ pub struct HarnessProfile {
     /// harness found through `PATH` or logged in under `HOME` declares both. A
     /// name the spawning environment does not hold refuses the spawn, naming it.
     pub env_names: Vec<String>,
-    /// Working directory; `None` = per-run tmp dir (INV-200 isolation).
+    /// Working directory; `None` = per-run tmp dir, so runs stay isolated.
     pub cwd: Option<Utf8PathBuf>,
     /// Config dir seeded with a clean MCP profile (defeats parent inherit).
     pub config_dir: Utf8PathBuf,
@@ -334,8 +334,7 @@ impl SettingsDb {
         Ok(classify_delete(affected, present, agent_types))
     }
 
-    /// Lists profiles ordered by name (drain / reported-truncation per
-    /// SPEC §1.1.22).
+    /// Lists profiles ordered by name, drained, or truncated and reported.
     ///
     /// # Errors
     /// Reconstruction or driver failures.
@@ -353,7 +352,7 @@ impl SettingsDb {
     }
 
     /// Seeds the shipped profiles in [`SEED_HARNESS_PROFILES`] under the dpkg conffile rule, in
-    /// ONE transaction (INV-204).
+    /// ONE transaction, taken only when a profile or record is still to write.
     ///
     /// A name never seeded is inserted. A row still holding what a seed wrote — or what an older
     /// release shipped, listed as `previously_shipped` — was never edited, so a changed shipped
@@ -367,36 +366,34 @@ impl SettingsDb {
     pub async fn seed_default_harness_profiles(&self) -> Result<ShippedSeedReport, SettingsError> {
         let shipped = shipped_profiles()?;
         let now = util::now_rfc3339()?;
-        self.conn()
-            .with_conn(move |conn| {
-                let tx = begin_migration_tx(conn)?;
-                let mut report = ShippedSeedReport::default();
-                for seed in shipped {
-                    let profile = &seed.profile;
-                    reject_env_values(profile)?;
-                    reject_non_name_key_var(profile)?;
-                    reject_non_name_env_names(profile)?;
-                    let shipped_hash = canonical_hash(&declared_json(profile))?;
-                    let current = current_profile_hash(&tx, &profile.name)?;
-                    let verdict = conffile_verdict(
-                        &tx,
-                        PROFILE_SEED_SET,
-                        &profile.name,
-                        &shipped_hash,
-                        &seed.previously_shipped,
-                        current.as_deref(),
-                        &now,
-                    )?;
-                    if matches!(verdict, Conffile::Insert | Conffile::Replace) {
-                        tx.run(PROFILE_UPSERT_SQL, profile_params(profile, &now)?)
-                            .seal()?;
-                    }
-                    report.note(profile.name.clone(), verdict);
+        seed_read_first(self.conn(), move |s| {
+            let mut report = ShippedSeedReport::default();
+            for seed in &shipped {
+                let profile = &seed.profile;
+                reject_env_values(profile)?;
+                reject_non_name_key_var(profile)?;
+                reject_non_name_env_names(profile)?;
+                let shipped_hash = canonical_hash(&declared_json(profile))?;
+                let current = current_profile_hash(s.tx(), &profile.name)?;
+                let verdict = conffile_verdict(
+                    s,
+                    PROFILE_SEED_SET,
+                    &profile.name,
+                    &shipped_hash,
+                    &seed.previously_shipped,
+                    current.as_deref(),
+                    &now,
+                )?;
+                if matches!(verdict, Conffile::Insert | Conffile::Replace) {
+                    s.write()?
+                        .run(PROFILE_UPSERT_SQL, profile_params(profile, &now)?)
+                        .seal()?;
                 }
-                commit_migration_tx(tx)?;
-                Ok(report)
-            })
-            .await
+                report.note(profile.name.clone(), verdict);
+            }
+            Ok(report)
+        })
+        .await
     }
 
     /// Every shipped profile whose stored row is not this release's declaration. A profile the
