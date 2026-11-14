@@ -107,7 +107,7 @@ import {
   relinkRestored,
   viewMentions,
 } from "./mentionView";
-import { OutsideOnlyShuts, swallowPress } from "./OutsideOnlyShuts";
+import { OutsideOnlyShuts } from "./OutsideOnlyShuts";
 
 /** Marks every composer, so the card treats typing in any of them alike. */
 export const COMPOSER = "[data-composer]";
@@ -1120,9 +1120,9 @@ function useToPicker(
   };
   // A press outside the list: it shuts, and the finger's lift gives focus
   // back to the box where the list was opened from writing.
-  const pressedOutside = (touch: boolean): void => {
+  const pressedOutside = (touch: boolean): (() => void) | null => {
     outside.current = touch ? "touch" : "press";
-    swallowPress(touch && fromBox.current, giveBack);
+    return touch && fromBox.current ? giveBack : null;
   };
   const menu = (trigger: ReactElement, edge: "start" | "end" = "start") => (
     <OutsideOnlyShuts

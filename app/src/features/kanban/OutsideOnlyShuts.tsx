@@ -24,9 +24,14 @@ const ENDS = ["pointerdown", "keydown"] as const;
  * what lies under it must not act. `onLift` runs as a finger lifts, where iOS
  * still lets focus raise the keyboard. Ends at the click, at the next press
  * or key, at a cancelled press, as a scroll is, or once no click can still
- * come: a key's click, or a later press's, is never taken.
+ * come: a key's click, or a later press's, is never taken. `onEnd` runs once,
+ * as it ends by any of these.
  */
-export function swallowPress(finger: boolean, onLift: () => void): void {
+function swallowPress(
+  finger: boolean,
+  onLift: () => void,
+  onEnd: () => void,
+): void {
   const stop = (e: Event): void => {
     e.stopPropagation();
     if (e.cancelable) e.preventDefault();
@@ -47,7 +52,11 @@ export function swallowPress(finger: boolean, onLift: () => void): void {
     ["click", click],
   ];
   let next = 0;
+  let ended = false;
   const end = (): void => {
+    if (ended) return;
+    ended = true;
+    onEnd();
     window.clearTimeout(timer);
     window.clearTimeout(next);
     for (const [kind, on] of kinds)
@@ -83,22 +92,48 @@ export function OutsideOnlyShuts({
 }: {
   trigger: ReactElement;
   onOpenChange: (open: boolean) => void;
-  /** A press outside shut it; `touch` where a finger or pen made it. */
-  onPressOutside: (touch: boolean) => void;
+  /**
+   * A press outside shut it; `touch` where a finger or pen made it. Returns
+   * what gives focus back as the finger lifts, or null where nothing does.
+   */
+  onPressOutside: (touch: boolean) => (() => void) | null;
   contentRef: RefObject<HTMLDivElement | null>;
 } & Omit<ComponentProps<typeof DropdownMenuContent>, "ref">): ReactElement {
   const [open, setOpen] = useState(false);
   // Open, or shut and still drawn until its close puts focus back: what gave
   // way for the list stays away until then (`data-list-active`).
   const [active, setActive] = useState(false);
+  // A finger's tap outside gives focus back only as it lifts, after the
+  // close: the mark stays until the lift, or until the press ends without one.
+  const held = useRef(false);
+  const closed = useRef(false);
+  const release = (): void => {
+    held.current = false;
+    if (closed.current) setActive(false);
+  };
   const list = useRef<HTMLDivElement | null>(null);
   const change = (next: boolean): void => {
     setOpen(next);
-    if (next) setActive(true);
+    if (next) {
+      closed.current = false;
+      setActive(true);
+    }
     onOpenChange(next);
   };
-  const latest = useRef({ change, onPressOutside });
-  latest.current = { change, onPressOutside };
+  const pressedOutside = (touch: boolean): void => {
+    const giveBack = onPressOutside(touch);
+    held.current = giveBack !== null;
+    swallowPress(
+      giveBack !== null,
+      () => {
+        giveBack?.();
+        release();
+      },
+      release,
+    );
+  };
+  const latest = useRef({ change, pressedOutside });
+  latest.current = { change, pressedOutside };
   useEffect(() => {
     if (!open) return;
     const onDown = (e: PointerEvent): void => {
@@ -114,7 +149,7 @@ export function OutsideOnlyShuts({
         return;
       e.stopPropagation();
       if (e.cancelable) e.preventDefault();
-      latest.current.onPressOutside(
+      latest.current.pressedOutside(
         e.pointerType === "touch" || e.pointerType === "pen",
       );
       latest.current.change(false);
@@ -139,7 +174,8 @@ export function OutsideOnlyShuts({
         // done, with or without its animation.
         onCloseAutoFocus={(e) => {
           onCloseAutoFocus?.(e);
-          setActive(false);
+          closed.current = true;
+          if (!held.current) setActive(false);
         }}
       >
         {children}
