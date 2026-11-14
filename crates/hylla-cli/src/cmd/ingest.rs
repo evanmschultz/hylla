@@ -26,7 +26,7 @@
 //! `HYLLA_DOC__PDFIUM_LIB_PATH` env convention) and, when set, binds
 //! [`PdfiumDocLoader`] at that path so PDFs in the walk are actually loaded.
 //! When the key is unset, `doc_loader` stays `None` and a PDF in the walk
-//! refuses the whole ingest before any write, naming the key (SPEC INV-218).
+//! refuses the whole ingest before any write, naming the key.
 
 use std::num::{NonZeroU32, NonZeroUsize};
 
@@ -349,7 +349,7 @@ impl std::error::Error for SplitSizeUnusable {}
 /// exist at HEAD), so a bind failure must NOT erase the truthful record of the
 /// nodes/edges already written. It is REPORTED here — surfaced in both `--json`
 /// (an additive `doi_bind_error` field) and the human line — while the process
-/// still exits non-zero (fail-loud, DL-46 / SPEC §1.1.22 NO SILENT CAPS; see
+/// still exits non-zero (fail-loud, DL-46 / NO SILENT CAPS; see
 /// [`crate::report::Report::exit_code`]). `#[serde(flatten)]` keeps the
 /// committed counts at the top level so a harness reading `nodes_written` etc.
 /// is unbroken; `doi_bind_error` is omitted entirely on a clean run.
@@ -410,7 +410,7 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
         .map(Version::value);
     let call_ignore = hylla_ingest::CallIgnore::new(&args.ignore)?;
 
-    // Locations resolve through the app_data_dir model (INV-010, INV-011):
+    // Locations resolve through the app_data_dir model:
     // corpus db
     // + blob root come from the resolved data-dir set, never a cwd-relative
     // `.hylla/…` path. The SAME cascade also resolves the corpus vector width
@@ -466,7 +466,7 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
     // so snapshots stay dense + monotonic per (artifact_id, branch).
     let snapshot = next_committed_snapshot(&storage, &artifact).await?;
     // Blob root = the resolved data-dir `blobs/`, NOT a cwd-relative
-    // `.hylla/blobs` (INV-010): a `data_dir`/`HYLLA_DATA_DIR` override or
+    // `.hylla/blobs`: a `data_dir`/`HYLLA_DATA_DIR` override or
     // the platform default owns it, so ingest never writes under `pwd`.
     let blobs = FsBlobStore::new(dirs.blobs.path.clone());
 
@@ -711,7 +711,7 @@ impl std::error::Error for DoiBindError {}
 /// fails loud ([`DoiBindError`]) when there is not exactly one.
 ///
 /// Probes HEAD for `doc.Doc` nodes with an EXPLICIT `limit` of 2 (never an
-/// unbounded drain, SPEC §1.1.22): one page of ≤2 is all the single-vs-many
+/// unbounded drain): one page of ≤2 is all the single-vs-many
 /// decision needs — `len >= 2` (or a truncated page) is unambiguously
 /// multi-root, `len == 1` is the bind target, `len == 0` is none. The DOI is
 /// normalized before the write so it keys identically to the retraction match
@@ -972,7 +972,7 @@ mod tests {
     /// Real, no-Docker fast-tier smoke test: ingests a tiny real fixture
     /// repo (one Rust source file, real bage parsing — no mocks) into an
     /// in-memory SQLite-backed store and asserts real, non-zero counts
-    /// (SPEC §1.1.22 — the whole point of `IngestReport` existing is to
+    /// (no silent caps — the whole point of `IngestReport` existing is to
     /// never report a placeholder zero on a successful ingest).
     #[tokio::test]
     async fn ingest_smoke_on_a_real_fixture_repo_reports_non_zero_counts() {
@@ -2971,7 +2971,7 @@ mod tests {
         );
     }
 
-    /// THE §1 ROUTE ON THIS SURFACE: an operator's stored node-type row
+    /// THE HARDCODES-NOTHING ROUTE ON THIS SURFACE (DL-157): an operator's stored node-type row
     /// reaches the taxonomy the CLI ingest enforces coverage against. The
     /// declaration files a kind under a key the shipped taxonomy never names,
     /// so a profile covering only the shipped coordinates is REFUSED naming

@@ -82,7 +82,7 @@ impl SqliteStorage {
     }
 
     /// Reads every [`ExternalFact`] recorded for `doi`, cursor-drained to
-    /// completion (NO implicit cap — SPEC §1.1.22), ascending by
+    /// completion (NO implicit cap), ascending by
     /// `(retrieved_at, rowid)` so same-instant appends keep insertion order.
     ///
     /// # Errors

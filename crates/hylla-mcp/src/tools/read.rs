@@ -1,5 +1,4 @@
-//! `hylla_node_full` — full detail for a single node, scope-filtered per
-//! SPEC §1.1.16.
+//! `hylla_node_full` — full detail for a single node, scope-filtered.
 //!
 //! A direct id lookup bypasses `hylla-search`'s ranking entirely (a caller
 //! already has an exact id, from a prior search/nav hit). It is a thin wrapper
@@ -18,15 +17,15 @@ use crate::HyllaServer;
 /// Wire params for `hylla_node_full`.
 ///
 /// `deny_unknown_fields`: an extra/misspelled param is a loud deserialization
-/// error, never a silently-dropped no-op (SPEC §1.1.22 NO SILENT CAPS).
+/// error, never a silently-dropped no-op (NO SILENT CAPS).
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NodeFullParams {
     /// The exact node id to look up (as returned by `hylla_search`/
     /// `hylla_graph_nav`).
     pub id: String,
-    /// The bound artifact this lookup reads — MANDATORY authority (SPEC
-    /// §3.1.3); the read is artifact/branch/snapshot-pinned before storage.
+    /// The bound artifact this lookup reads — MANDATORY authority; the read is
+    /// artifact/branch/snapshot-pinned before storage.
     pub artifact_id: String,
     /// The bound artifact's branch — MANDATORY; branch is an identity key.
     pub branch: String,

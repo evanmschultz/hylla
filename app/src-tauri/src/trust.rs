@@ -48,7 +48,7 @@ pub struct TrustEntryWire {
 /// The wire form of a `trust_list`: the projected rows PLUS the crate's
 /// truncation flag.
 ///
-/// WHY carry `truncated` to the wire (SPEC §1.1.22, NO SILENT CAPS): the
+/// WHY carry `truncated` to the wire (NO SILENT CAPS): the
 /// underlying [`hylla_settings::Listing`] reports whether an explicit `limit`
 /// cut off rows that otherwise exist. Returning a bare `Vec` would drop that —
 /// when the stored count equals `limit` exactly, `items.len() == limit` is
@@ -216,7 +216,7 @@ async fn trust_list_impl(
 
 /// Lists trust decisions ordered by path (drain by default; an explicit `limit`
 /// truncates — reported via [`TrustListWire::truncated`], NOT inferred from
-/// length, per SPEC §1.1.22). Each entry carries its wire kind/decision +
+/// length: no silent caps). Each entry carries its wire kind/decision +
 /// RFC 3339 `decided_at` for the trust-management UI.
 #[tauri::command]
 pub async fn hylla_trust_list(
@@ -427,7 +427,7 @@ mod tests {
     }
 
     /// Acceptance (3b): an explicit `limit` truncates AND reports it via the
-    /// `truncated` flag (NOT inferred from length — SPEC §1.1.22); default
+    /// `truncated` flag (NOT inferred from length); default
     /// drains fully with `truncated == false` (no silent cap).
     #[tokio::test]
     async fn list_limit_truncates_default_drains() {
