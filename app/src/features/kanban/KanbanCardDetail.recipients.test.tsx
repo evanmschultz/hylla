@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
-import type { KanbanFreeCard } from "@/lib/hylla";
 import { loadAppDesign } from "@/styles/tailwindDesign";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
@@ -20,6 +19,18 @@ import { type AnswerDesk, replyDesktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
 import { answerToKey, commentToKey, keepRecipients } from "./keptRecipients";
 import { openPinnedBox } from "./pinnedBox.test-support";
+import {
+  boardCard,
+  built,
+  CARD,
+  client,
+  DEFAULT_TO,
+  ME,
+  opened,
+  panel,
+  pinnedAreaOf,
+  tellOnOpen,
+} from "./recipients.test-support";
 
 // The card and Hylla's own client run for real; only the desktop answers,
 // through Tauri's own IPC mock (`desktop.test-support.ts`). Installed before
@@ -48,105 +59,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-const CARD = "hylla.work@main/card/send";
-const ME = "developer";
-const DEFAULT_TO = ["lead"];
 const AT = "2026-10-07T12:00:00Z";
-
-function boardCard(over: Partial<KanbanFreeCard> = {}): KanbanFreeCard {
-  return {
-    id: CARD,
-    title: "Ship the board",
-    column: "todo",
-    branch: null,
-    body: "",
-    version: "v1",
-    author: "lead",
-    created_seq: 1,
-    topped_seq: 1,
-    updated_seq: 3,
-    comments: [
-      { id: "c-builder", author: "builder", body: "Built it." },
-      { id: "c-mine", author: ME, body: "Thanks." },
-      { id: "c-planner", author: "planner", body: "Planned it." },
-    ],
-    questions: [],
-    outcomes: [],
-    writers: ["lead", "builder", ME, "planner"],
-    // Made for the defaults, as a card made with no one else picked is.
-    to: [...DEFAULT_TO],
-    ...over,
-  };
-}
-
-/**
- * The desktop behind Hylla's own client: its comment and reply commands save
- * and are handed what the client sent, field by field, so a test reads who
- * each send went to as the desktop received it.
- */
-function client() {
-  const comment = vi.fn(
-    (
-      _card: string,
-      _key: string,
-      _text: string,
-      _to: string[],
-      _attachments: string[],
-    ) => ({
-      node_id: "hylla.work@main/comment/new",
-      card_id: CARD,
-      attached: 0,
-    }),
-  );
-  const answer = vi.fn<AnswerDesk>(() => ({
-    answer_id: "hylla.work@main/answer/new",
-    run_id: null,
-    step_key: null,
-    run_status: null,
-  }));
-  const d = replyDesktop(answer, undefined, {
-    hylla_card_comment: ({ request }) => {
-      const r = request as {
-        card_id: string;
-        key: string;
-        text: string;
-        to: string[];
-        attachments?: string[];
-      };
-      return comment(r.card_id, r.key, r.text, r.to, r.attachments ?? []);
-    },
-  });
-  return { client: d.client, comment, answer };
-}
-
-function panel(
-  card: KanbanFreeCard,
-  c = client(),
-  known: {
-    participants?: readonly string[];
-    aliases?: Record<string, string>;
-    defaults?: readonly string[];
-  } = {},
-) {
-  render(
-    <KanbanCardDetail
-      card={card}
-      person={ME}
-      recipientsDefault={known.defaults ?? DEFAULT_TO}
-      participants={known.participants}
-      aliases={known.aliases}
-      client={c.client}
-      onAnswered={vi.fn()}
-      onClose={vi.fn()}
-      onDeleted={vi.fn()}
-      onArchived={vi.fn()}
-      onMoved={vi.fn()}
-    />,
-  );
-  // The box starts folded; the person opens it to write.
-  openPinnedBox();
-  return c;
-}
 
 const entry = (id: string) =>
   document.querySelector<HTMLElement>(`[data-entry-id="${id}"]`) as HTMLElement;
@@ -1222,67 +1135,6 @@ describe("the pinned box's To row on a narrow screen", () => {
     }
   });
 
-  /** Tells every observer the pinned area was resized, as opening the box does. */
-  let opened = () => {};
-  /** Every observer `pinnedAreaOf` built: what it watches, and whether it let go. */
-  let built: { watched: Element[]; gone: boolean }[] = [];
-
-  /**
-   * A pinned area `room` px tall, under lines 44 px tall, measured as a
-   * browser would: jsdom measures nothing and has no ResizeObserver. Each
-   * observer is told of a resize as the box opens, as a browser's is.
-   * `sendAway`: Send's row not drawn, as at rest with nothing written in a
-   * card too short for it (`SEND_ROW_AWAY_AT_REST`).
-   */
-  function pinnedAreaOf(
-    room: number | (() => number),
-    { sendAway = false }: { sendAway?: boolean } = {},
-  ): () => void {
-    const roomNow = typeof room === "number" ? () => room : room;
-    const told: (() => void)[] = [];
-    built = [];
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        seen = { watched: [] as Element[], gone: false };
-        constructor(cb: ResizeObserverCallback) {
-          told.push(() => cb([], this as unknown as ResizeObserver));
-          built.push(this.seen);
-        }
-        observe(target: Element) {
-          this.seen.watched.push(target);
-        }
-        unobserve(target: Element) {
-          this.seen.watched = this.seen.watched.filter((t) => t !== target);
-        }
-        disconnect() {
-          this.seen.gone = true;
-        }
-      },
-    );
-    opened = () =>
-      act(() => {
-        for (const tell of told) tell();
-      });
-    const height = vi
-      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
-      .mockImplementation(function (this: HTMLElement) {
-        // A phone's tab bar on the page covers none of the area: it is
-        // drawn here only to say the page is a phone's.
-        if (this.dataset.phoneTabBar !== undefined) return 0;
-        return sendAway && this.dataset.composerSendRow !== undefined ? 0 : 44;
-      });
-    const client = vi
-      .spyOn(HTMLElement.prototype, "clientHeight", "get")
-      .mockImplementation(function (this: HTMLElement) {
-        return this.dataset.cardDock === undefined ? 0 : roomNow();
-      });
-    return () => {
-      height.mockRestore();
-      client.mockRestore();
-    };
-  }
-
   it("holds the To row alone where the area is too short for it and the label's line both", () => {
     const restore = pinnedAreaOf(120);
     try {
@@ -1551,190 +1403,6 @@ describe("the pinned box's To row on a narrow screen", () => {
     }
   });
 
-  /** The label line's list opened while writing, by its key, focus still in the box. */
-  async function openLineFromBox() {
-    const form = screen.getByTestId("kanban-comment-form");
-    const box = within(form).getByRole("textbox", { name: "Comment" });
-    act(() => box.focus());
-    fireEvent.change(box, { target: { value: "Half written" } });
-    const line = within(form).getByTestId("composer-to-line");
-    fireEvent.keyDown(line, { key: "Enter" });
-    const menu = await screen.findByRole("menu");
-    await waitFor(() =>
-      expect(menu.contains(document.activeElement)).toBe(true),
-    );
-    // Focus in the list, drawn outside the form: the form is not written in.
-    await waitFor(() =>
-      expect(form.hasAttribute("data-composer-writing")).toBe(false),
-    );
-    // Radix listens for a press outside from the next tick on.
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 0));
-    });
-    return { form, box, line };
-  }
-
-  const FINGER_AT = { clientX: 5, clientY: 5 };
-  const fingerDown = () =>
-    fireEvent.pointerDown(document.body, {
-      pointerType: "touch",
-      pointerId: 7,
-      button: 0,
-      ...FINGER_AT,
-    });
-
-  // A finger's tap outside gives focus back to the box only as it lifts. Until
-  // then the mark stays, so the rows that gave way do not come back for that
-  // moment and the box's layout does not unfold.
-  it("keeps the mark on the list's button after a finger's tap outside shuts it, until the finger lifts", async () => {
-    const area = { room: 80 };
-    const restore = pinnedAreaOf(() => area.room);
-    try {
-      panel(boardCard());
-      opened();
-      const { form, box, line } = await openLineFromBox();
-      expect(form.hasAttribute("data-composer-line")).toBe(true);
-      fingerDown();
-      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 20));
-      });
-      // The close is done; the finger is still down, focus not back.
-      expect(form.contains(document.activeElement)).toBe(false);
-      expect(line.hasAttribute("data-list-active")).toBe(true);
-      // What the box's layout reads as its list being open.
-      expect(
-        form.querySelector('[aria-haspopup="menu"][data-list-active]'),
-      ).toBe(line);
-      area.room = 600;
-      opened();
-      expect(form.hasAttribute("data-composer-line")).toBe(true);
-      fireEvent.touchEnd(document.body, { changedTouches: [FINGER_AT] });
-      expect(document.activeElement).toBe(box);
-      expect(line.hasAttribute("data-list-active")).toBe(false);
-      // The tap's click ends what the tap holds back.
-      fireEvent.click(document.body, FINGER_AT);
-    } finally {
-      restore();
-    }
-  });
-
-  // The thread gives the box its room while the form is written in. Until the
-  // finger's lift gives focus back, the form still counts as written in, or
-  // the thread takes its room back for that moment and scrolls away.
-  it("keeps the form written in after a finger's tap outside shuts the list, through the lift", async () => {
-    const restore = pinnedAreaOf(80);
-    try {
-      panel(boardCard());
-      opened();
-      const { form, box } = await openLineFromBox();
-      fingerDown();
-      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 20));
-      });
-      // The close is done; the finger is still down, focus not back.
-      expect(form.contains(document.activeElement)).toBe(false);
-      expect(form.hasAttribute("data-composer-writing")).toBe(true);
-      fireEvent.touchEnd(document.body, { changedTouches: [FINGER_AT] });
-      expect(document.activeElement).toBe(box);
-      await act(async () => {
-        await new Promise((r) => requestAnimationFrame(() => r(null)));
-      });
-      expect(form.hasAttribute("data-composer-writing")).toBe(true);
-      fireEvent.click(document.body, FINGER_AT);
-    } finally {
-      restore();
-    }
-  });
-
-  // A press that ends with no lift, as a scroll cancels it, gives no focus
-  // back: the mark goes then, so it never stays for good.
-  it("drops the held mark as the finger's press is cancelled", async () => {
-    const restore = pinnedAreaOf(80);
-    try {
-      panel(boardCard());
-      opened();
-      const { form, line } = await openLineFromBox();
-      fingerDown();
-      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 20));
-      });
-      expect(line.hasAttribute("data-list-active")).toBe(true);
-      expect(form.hasAttribute("data-composer-writing")).toBe(true);
-      fireEvent.pointerCancel(document.body, {
-        pointerType: "touch",
-        pointerId: 7,
-      });
-      expect(line.hasAttribute("data-list-active")).toBe(false);
-      expect(form.contains(document.activeElement)).toBe(false);
-      expect(form.hasAttribute("data-composer-writing")).toBe(false);
-    } finally {
-      restore();
-    }
-  });
-
-  it("drops the held mark once no lift can still come", async () => {
-    const restore = pinnedAreaOf(80);
-    try {
-      panel(boardCard());
-      opened();
-      const { form, line } = await openLineFromBox();
-      vi.useFakeTimers();
-      fingerDown();
-      // The list's close, done in a later tick.
-      act(() => {
-        vi.advanceTimersByTime(20);
-      });
-      expect(screen.queryByRole("menu")).toBeNull();
-      expect(line.hasAttribute("data-list-active")).toBe(true);
-      expect(form.hasAttribute("data-composer-writing")).toBe(true);
-      act(() => {
-        vi.advanceTimersByTime(1000);
-      });
-      expect(line.hasAttribute("data-list-active")).toBe(false);
-      expect(form.contains(document.activeElement)).toBe(false);
-      expect(form.hasAttribute("data-composer-writing")).toBe(false);
-    } finally {
-      vi.useRealTimers();
-      restore();
-    }
-  });
-
-  // Opened from its button, not from writing, a finger's tap gives nothing
-  // back as it lifts: the mark goes as the close is done, as for a mouse.
-  it("drops the mark at the close after a finger's tap on a list not opened from writing", async () => {
-    const restore = pinnedAreaOf(80);
-    try {
-      panel(boardCard());
-      opened();
-      const form = screen.getByTestId("kanban-comment-form");
-      const line = within(form).getByTestId("composer-to-line");
-      act(() => line.focus());
-      fireEvent.keyDown(line, { key: "Enter" });
-      const menu = await screen.findByRole("menu");
-      await waitFor(() =>
-        expect(menu.contains(document.activeElement)).toBe(true),
-      );
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 0));
-      });
-      fingerDown();
-      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-      await waitFor(() =>
-        expect(line.hasAttribute("data-list-active")).toBe(false),
-      );
-      await waitFor(() =>
-        expect(form.hasAttribute("data-composer-writing")).toBe(false),
-      );
-      fireEvent.touchEnd(document.body, { changedTouches: [FINGER_AT] });
-      fireEvent.click(document.body, FINGER_AT);
-    } finally {
-      restore();
-    }
-  });
-
   // Measured in that moment, focus on the page and the list shut, the box
   // was neither written in nor its list open: the row unfolded, and folded
   // again once focus came back, so the same keys ended in either layout.
@@ -1948,10 +1616,7 @@ describe("the pinned box's To row on a narrow screen", () => {
         disconnect() {}
       },
     );
-    opened = () =>
-      act(() => {
-        for (const tell of told) tell();
-      });
+    tellOnOpen(told);
     const SAID = 360;
     const said = (el: HTMLElement) => el.dataset.composerAlerts !== undefined;
     const height = vi
