@@ -35,8 +35,6 @@ function ctx(
     focusSearch: noop,
     focusExplorerSearch: noop,
     toggleSidebar: noop,
-    toggleAi: noop,
-    askAiSelection: noop,
     openSettings: noop,
     openKeyboardShortcuts: noop,
     saveActiveFile,
