@@ -5,7 +5,6 @@
     "src/features/graph/main.tsx",
     "src/features/kanban/main.tsx",
     "src/mobile/main.tsx",
-    "src/demo/openui/main.tsx",
     "src/modules/lsp/lib/protocolShim.ts",
     "scripts/*.mjs",
     "src/styles/globals.css"
