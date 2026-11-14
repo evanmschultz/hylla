@@ -91,7 +91,11 @@ export function CardEditText({
   card: KanbanFreeCard;
   client: HyllaClient;
   phone: boolean;
-  onChanged: (outcome: CardChangeOutcome, words: string) => void;
+  onChanged: (
+    outcome: CardChangeOutcome,
+    words: string,
+    edit: Partial<Pick<KanbanFreeCard, "title" | "body">>,
+  ) => void;
 }): ReactElement {
   const id = useId();
   const [begun, setBegun] = useState<Begun | null>(null);
@@ -239,7 +243,7 @@ export function CardEditText({
       );
       forget();
       setBegun(null);
-      onChanged(outcome, SAVED_WORDS);
+      onChanged(outcome, SAVED_WORDS, edit);
     } catch (e) {
       const words = wordsOf(e);
       if (words.includes(STALE)) {

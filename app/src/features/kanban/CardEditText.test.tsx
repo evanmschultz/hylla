@@ -19,6 +19,7 @@ import {
 import axe from "axe-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { wordsOf } from "./CardEditText";
+import { pickCardAction } from "./cardActions.test-support";
 import { type Answer, desktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
 
@@ -97,7 +98,15 @@ const SAVED: Answer = () => ({
 });
 
 function panel(edit: Answer = SAVED, card: KanbanFreeCard = draft()) {
-  const d = desktop({ hylla_card_edit: edit });
+  const d = desktop({
+    hylla_card_edit: edit,
+    hylla_card_move: ({ request }) => ({
+      card_id: CARD,
+      column: (request as { column: string }).column,
+      version: "moved",
+      archived: false,
+    }),
+  });
   const onMoved = vi.fn();
   const view = (shown: KanbanFreeCard) => (
     <KanbanCardDetail
@@ -343,6 +352,114 @@ describe("the person's own card", () => {
       answer(SAVED({}));
     });
     expect(screen.queryByRole("dialog", { name: "Title and text" })).toBeNull();
+  });
+
+  it("reopens with accepted text and version before a board read", async () => {
+    let version = 7;
+    const { d } = panel(() => ({
+      card_id: CARD,
+      column: "drafts",
+      version: `v${++version}`,
+      archived: false,
+    }));
+    let dialog = openEdit();
+    type(dialog, "Accepted title", "Accepted text");
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    });
+    dialog = openEdit();
+    expect(shown(dialog)).toEqual(["Accepted title", "Accepted text"]);
+    fireEvent.change(within(dialog).getByLabelText("Text"), {
+      target: { value: "Second text" },
+    });
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    });
+    expect(d.calls("hylla_card_edit")[1]).toEqual({
+      request: { card_id: CARD, card_version: "v8", body: "Second text" },
+    });
+    expect(screen.queryByRole("dialog", { name: "Title and text" })).toBeNull();
+  });
+
+  it("does not say the card changed when a board read brings the person's own save", async () => {
+    // As the desktop does: a save on any version but the newest is refused.
+    let version = 7;
+    const { d, rerender } = panel(({ request }) => {
+      if ((request as { card_version: string }).card_version !== `v${version}`)
+        throw "the card changed since it was read; reload and try again";
+      return {
+        card_id: CARD,
+        column: "drafts",
+        version: `v${++version}`,
+        archived: false,
+      };
+    });
+    let dialog = openEdit();
+    type(dialog, "An idea", "Saved once");
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    });
+    dialog = openEdit();
+    type(dialog, "An idea", "Saved twice");
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    });
+    // The board's read of the first save lands after the second.
+    rerender({ ...draft(), version: "v8", body: "Saved once" });
+    expect(screen.queryByText(CHANGED_WORDS)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(d.calls("hylla_card_edit").map((c) => c.request)).toEqual([
+      { card_id: CARD, card_version: "v7", body: "Saved once" },
+      { card_id: CARD, card_version: "v8", body: "Saved twice" },
+    ]);
+  });
+
+  it("opens both editors on an acknowledged move before a board read", async () => {
+    const { d, onMoved } = panel(SAVED, {
+      ...draft(),
+      column: "todo",
+      to: ["lead"],
+    });
+    await act(async () => {
+      await pickCardAction("Move right to Drafts");
+    });
+    expect(onMoved).toHaveBeenCalledTimes(1);
+    let dialog = openEdit();
+    fireEvent.change(within(dialog).getByLabelText("Text"), {
+      target: { value: "After moving" },
+    });
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Change who gets this card" }),
+    );
+    dialog = screen.getByRole("dialog", { name: "Who gets this card" });
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "planner" }));
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    });
+    expect(d.calls("hylla_card_edit").map((c) => c.request)).toEqual([
+      { card_id: CARD, card_version: "moved", body: "After moving" },
+      { card_id: CARD, card_version: "v8", to: ["lead", "planner"] },
+    ]);
+  });
+
+  it("shows the saved title and text in the header and Details with no board read", async () => {
+    const { d } = panel();
+    const dialog = openEdit();
+    type(dialog, "A saved title", "Saved details");
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    });
+    expect(d.calls("hylla_kanban_board")).toEqual([]);
+    expect(d.calls("hylla_kanban_card")).toEqual([]);
+    expect(screen.getByTestId("kanban-card-head-toggle").textContent).toBe(
+      "A saved title",
+    );
+    const details = screen.getByTestId("kanban-card-details");
+    expect(details.textContent).toContain("Saved details");
+    expect(details.textContent).not.toContain("first words");
   });
 
   it("offers no edit on a card someone else made", () => {
