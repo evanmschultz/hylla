@@ -12,8 +12,10 @@ import { AxeBuilder } from "./a11y-scan";
 import { boardTile } from "./board-tile";
 import { openPinnedBox, recipientWordsSight } from "./card-box";
 import {
+  addTheBar,
   fakeKeyboard,
   mountPhoneHandling,
+  phoneAndTabletOnly,
   showKeyboard,
 } from "./fake-keyboard";
 import { ownedLongCard } from "./owned-long-card";
@@ -67,13 +69,6 @@ async function picture(
   }
 }
 
-function phoneAndTabletOnly(info: TestInfo): void {
-  test.skip(
-    /1280x800/.test(info.project.name),
-    "the phone bar is judged at the phone and tablet sizes",
-  );
-}
-
 async function turn(page: Page, sideways: boolean): Promise<void> {
   const size = page.viewportSize();
   if (!size) throw new Error("no viewport");
@@ -81,15 +76,6 @@ async function turn(page: Page, sideways: boolean): Promise<void> {
   await page.setViewportSize(
     sideways ? { width: long, height: short } : { width: short, height: long },
   );
-}
-
-async function addTheBar(page: Page): Promise<void> {
-  await page.addScriptTag({
-    type: "module",
-    content:
-      'import { mountKeyboardBar } from "/tests/e2e/mount/keyboardBar.tsx"; mountKeyboardBar();',
-  });
-  await expect(page.getByTestId("keyboard-bar-host")).toBeAttached();
 }
 
 /**
