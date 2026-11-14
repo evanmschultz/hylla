@@ -36,7 +36,6 @@ export type ElsewhereTarget = {
 
 type Props = {
   onActivate: (tabId: number, leafId: number) => void;
-  onActivateLocal: () => void;
   /** Opens the terminal of a notice another page kept, or says it is gone. */
   onOpenElsewhere: (target: ElsewhereTarget) => void;
   /** On a phone: a word button sized to tap, beside Commands and Settings. */
@@ -316,7 +315,6 @@ function NotificationRow({
 
 export function NotificationBell({
   onActivate,
-  onActivateLocal,
   onOpenElsewhere,
   touch = false,
   onWent,
@@ -325,7 +323,6 @@ export function NotificationBell({
   const [hooks, setHooks] = useState<Record<string, boolean>>({});
   const [installing, setInstalling] = useState<string | null>(null);
   const sessions = useAgentStore((s) => s.sessions);
-  const localAgent = useAgentStore((s) => s.localAgent);
   const notifications = useAgentStore((s) => s.notifications);
   const barred = useAgentStore((s) => s.notificationsBarred);
   const changesBarred = useAgentStore((s) => s.notificationChangesBarred);
@@ -337,7 +334,7 @@ export function NotificationBell({
   const dismissNotification = useAgentStore((s) => s.dismissNotification);
 
   const active = useMemo(() => Object.values(sessions), [sessions]);
-  const activeCount = active.length + (localAgent ? 1 : 0);
+  const activeCount = active.length;
   const badge = useAgentAttention();
 
   const refreshHooks = () => {
@@ -402,19 +399,16 @@ export function NotificationBell({
     onWent?.();
   };
 
-  const activateLocal = () => {
-    wentSomewhere.current = true;
-    onActivateLocal();
-    setOpen(false);
-    onWent?.();
-  };
-
   // An opened notice has done its job, so it leaves the list.
   const activateNotification = (n: AgentNotification) => {
     wentSomewhere.current = true;
     dismissNotification(n.id);
-    if (n.source === "local") activateLocal();
-    else if (n.questionId !== undefined) {
+    // A notice from no terminal and no question has nowhere to take the
+    // person: the list closes, as after any other.
+    if (n.source === "local") {
+      setOpen(false);
+      onWent?.();
+    } else if (n.questionId !== undefined) {
       setOpen(false);
       openQuestion(n.questionId);
       onWent?.();
@@ -534,14 +528,6 @@ export function NotificationBell({
               </div>
             ) : null}
             <div className="max-h-80 overflow-y-auto border-t border-border/60 p-1">
-              {localAgent ? (
-                <StatusRow
-                  agent={localAgent.agent}
-                  status={localAgent.status}
-                  touch={touch}
-                  onClick={activateLocal}
-                />
-              ) : null}
               {active.map((s) => (
                 <StatusRow
                   key={s.leafId}

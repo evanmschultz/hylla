@@ -53,7 +53,6 @@ const notice = (
 describe("what wants the reader, counted one way", () => {
   const state = {
     sessions: { 10: waiting(10, 1), 20: working(20, 2), 30: waiting(30, 3) },
-    localAgent: { status: "waiting" },
     notifications: [
       notice("a", 2, "finished"),
       // The notice that an agent waits is that same wait: never counted twice.
@@ -65,12 +64,12 @@ describe("what wants the reader, counted one way", () => {
   };
 
   it("counts every waiting agent and every unread notice for the bell and the sidebar button", () => {
-    // Waiting: tabs 1 and 3 and the local agent. Unread: a, c, e.
-    expect(attentionCount(state)).toBe(6);
+    // Waiting: tabs 1 and 3. Unread: a, c, e.
+    expect(attentionCount(state)).toBe(5);
   });
 
   it("leaves board notices to the board's own count on the phone's Terminals item", () => {
-    expect(terminalAttention(state)).toBe(5);
+    expect(terminalAttention(state)).toBe(4);
   });
 
   it("says it per terminal tab, leaving out tabs with nothing", () => {
@@ -84,7 +83,7 @@ describe("what wants the reader, counted one way", () => {
   it("counts a notice another page kept, in no tab here: its numbers are that page's", () => {
     const away = { ...notice("z", 2, "finished"), elsewhere: true };
     const s = { ...state, notifications: [away] };
-    expect(attentionCount(s)).toBe(4);
+    expect(attentionCount(s)).toBe(3);
     expect([...attentionByTab(s).entries()].sort()).toEqual([
       [1, 1],
       [3, 1],

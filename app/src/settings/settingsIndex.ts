@@ -479,7 +479,6 @@ export const TAB_LABELS: Record<SettingsTab, string> = {
   themes: "Themes",
   shortcuts: "Shortcuts",
   models: "Models",
-  agents: "Agents",
   harness: "Harnesses",
   prompts: "Prompts",
   pairing: "Pairing",
