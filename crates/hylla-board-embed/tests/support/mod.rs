@@ -496,9 +496,12 @@ pub struct PiecesRow {
     pub read_fails: HashSet<NodeId>,
     /// Runs at the start of each piece read, with the piece read.
     pub on_read: Option<ReadHook>,
+    /// Runs at the start of each revision read.
+    pub on_revision: Option<RevisionHook>,
 }
 
 pub type ReadHook = Box<dyn FnMut(&NodeId, &mut PiecesRow) + Send>;
+pub type RevisionHook = Box<dyn FnMut(&mut PiecesRow) + Send>;
 
 #[derive(Clone)]
 pub struct FakePieces {
@@ -529,6 +532,10 @@ impl Pieces for FakePieces {
     async fn revision(&self) -> Result<u64, PortError> {
         self.log.push("pieces.revision");
         let mut row = self.row();
+        if let Some(mut hook) = row.on_revision.take() {
+            hook(&mut row);
+            row.on_revision = Some(hook);
+        }
         if row.revision_fails || std::mem::take(&mut row.revision_fails_once) {
             return Err(PortError::new("policy revision unreadable"));
         }
@@ -615,10 +622,11 @@ impl Rig {
                 pieces: HashMap::new(),
                 read_fails: HashSet::new(),
                 on_read: None,
+                on_revision: None,
             })),
             log: log.clone(),
         };
-        let model = FakeModel::new(timer.clone(), log.clone());
+        let model = FakeModel::new(timer.clone(), store.row.clone(), log.clone());
         Self {
             log,
             timer,
@@ -675,6 +683,18 @@ impl Rig {
             .iter()
             .map(|q| (name_of(&q.node_id), q.tries))
             .collect()
+    }
+}
+
+/// Every model call was given no more time than the stored lease had left
+/// at the call, less the margin.
+pub fn assert_calls_end_inside_the_lease(rig: &Rig) {
+    let margin = settings().lease_margin_ms;
+    for call in &rig.model.row().at {
+        assert!(
+            call.at_ms + call.timeout_ms <= call.lease_until_ms - margin,
+            "a model call may outlive the lease: {call:?}"
+        );
     }
 }
 

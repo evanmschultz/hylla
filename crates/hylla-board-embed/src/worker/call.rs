@@ -41,6 +41,10 @@ pub(super) struct Answers {
 
 type Answer = Result<Vec<TextResult>, ModelFailure>;
 
+/// How many times a request's policy check may use up the lease's room
+/// before the turn gives the request up.
+const ROUNDS: u32 = 2;
+
 impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
     /// Sends one batch. A provider-wide failure pauses the provider and ends
     /// the turn. A refused batch of several is sent again one piece at a
@@ -104,22 +108,44 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
         Ok(())
     }
 
-    /// One model call, with a timeout that ends inside the lease. Policy
-    /// clears the request after the lease is renewed, as the last step
-    /// before the call; `None` when it left nothing to send. No store call
-    /// is open while the model runs. An answer of the wrong length is a
-    /// failure of this request.
+    /// One model call. Each round renews a lease with no room left, then
+    /// policy clears the request as the last await before the call; `None`
+    /// when it left nothing to send. The timeout is the lease's time left,
+    /// less the margin, measured after that check. When the check used the
+    /// room up, the next round renews and checks policy again; after
+    /// `ROUNDS` the turn ends as `NoRoom` and nothing is sent. No store
+    /// call is open while the model runs.
     async fn send(
         &mut self,
         generation: &str,
-        batch: Vec<Candidate>,
+        mut batch: Vec<Candidate>,
         answers: &mut Answers,
     ) -> Step<Option<(Vec<Candidate>, Answer)>> {
-        let timeout_ms = self.call_timeout().await?;
-        let batch = self.clear(batch, answers).await?;
-        if batch.is_empty() {
-            return Ok(None);
+        for _ in 0..ROUNDS {
+            self.make_room().await?;
+            batch = self.clear(batch, answers).await?;
+            if batch.is_empty() {
+                return Ok(None);
+            }
+            if let Some(timeout_ms) = self.timeout_now()? {
+                return Ok(Some(
+                    self.call(generation, batch, timeout_ms, answers).await,
+                ));
+            }
         }
+        Err(Turn::NoRoom)
+    }
+
+    /// Sends the batch at once: nothing is awaited before the model call,
+    /// so the timeout still fits the lease. An answer of the wrong length
+    /// is a failure of this request.
+    async fn call(
+        &self,
+        generation: &str,
+        batch: Vec<Candidate>,
+        timeout_ms: i64,
+        answers: &mut Answers,
+    ) -> (Vec<Candidate>, Answer) {
         let texts = batch.iter().map(|piece| piece.text.clone()).collect();
         let wanted = batch.len();
         answers.called = true;
@@ -136,13 +162,14 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
                 })
             }
         });
-        Ok(Some((batch, answer)))
+        (batch, answer)
     }
 
-    /// The model call, raced against the timer so a hung call never
-    /// outlives the lease. The call is polled first, so an answer that is
-    /// ready wins. When the timer ends first the call is dropped, which
-    /// abandons the request.
+    /// The model call, raced against the worker's own timer, so the worker
+    /// stops waiting when the timeout ends. The call is polled first, so an
+    /// answer that is ready wins. When the timer ends first the call is
+    /// dropped; the adapter must then end the underlying request. This
+    /// bounds the call only while this task's executor keeps running it.
     async fn embed_within(&self, generation: &str, texts: Vec<String>, timeout_ms: i64) -> Answer {
         let mut call = pin!(self.model.embed(generation, texts, timeout_ms));
         let mut timer = pin!(self.timer.sleep(timeout_ms));

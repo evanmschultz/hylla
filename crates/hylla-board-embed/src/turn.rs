@@ -37,6 +37,9 @@ pub enum Turn {
     },
     /// Policy kept moving right before a request; nothing more was sent.
     PolicyMoving,
+    /// The policy check right before a request kept using up the lease's
+    /// time, even after a renewal; nothing more was sent.
+    NoRoom,
     /// The model was bound to another generation; nothing was stored, and
     /// the next turn prepares it again.
     ModelChanged,
@@ -69,6 +72,7 @@ impl Turn {
             | Self::NothingSent { .. }
             | Self::Published { .. }
             | Self::PolicyMoving
+            | Self::NoRoom
             | Self::ModelChanged
             | Self::FenceLost
             | Self::Refused(_)

@@ -49,8 +49,9 @@ pub trait Model: Send + Sync {
     /// - return `OtherModel`, sending nothing, when `generation` is not the
     ///   one it was last prepared with;
     /// - bound the whole external request by `timeout_ms`;
-    /// - be safe to drop mid-call: the worker drops the call when its own
-    ///   timer ends first, and treats that as a provider-wide failure.
+    /// - be safe to drop mid-call, and end the underlying request when
+    ///   dropped: the worker drops the call when its own timer ends first,
+    ///   and treats that as a provider-wide failure.
     async fn embed(
         &self,
         generation: &str,

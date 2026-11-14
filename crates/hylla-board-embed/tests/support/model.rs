@@ -5,9 +5,18 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
-use hylla_board_embed::{Model, ModelFailure, PortError, Prepared, TextResult};
+use hylla_board_embed::{Model, ModelFailure, PortError, Prepared, TextResult, Timer};
 
-use super::{FakeTimer, Hook, Log, lock};
+use super::{FakeTimer, Hook, Log, StoreRow, lock};
+
+/// When a call came, the time it was given, and when the stored lease ended
+/// at that moment.
+#[derive(Debug, Clone, Copy)]
+pub struct CallAt {
+    pub at_ms: i64,
+    pub timeout_ms: i64,
+    pub lease_until_ms: i64,
+}
 
 pub struct ModelRow {
     pub prepared: Prepared,
@@ -17,6 +26,8 @@ pub struct ModelRow {
     pub bound: Option<String>,
     /// Every batch of texts sent and the timeout it came with.
     pub calls: Vec<(Vec<String>, i64)>,
+    /// The clock and the lease at every batch sent.
+    pub at: Vec<CallAt>,
     /// The generation of every batch sent.
     pub generations: Vec<String>,
     /// The generation of every request refused as another model's.
@@ -38,17 +49,20 @@ pub struct ModelRow {
 pub struct FakeModel {
     pub row: Arc<Mutex<ModelRow>>,
     timer: FakeTimer,
+    /// The store's row, read for the lease at each call.
+    store: Arc<Mutex<StoreRow>>,
     log: Log,
 }
 
 impl FakeModel {
-    pub(super) fn new(timer: FakeTimer, log: Log) -> Self {
+    pub(super) fn new(timer: FakeTimer, store: Arc<Mutex<StoreRow>>, log: Log) -> Self {
         Self {
             row: Arc::new(Mutex::new(ModelRow {
                 prepared: Prepared::Ready,
                 prepares: Vec::new(),
                 bound: None,
                 calls: Vec::new(),
+                at: Vec::new(),
                 generations: Vec::new(),
                 other_model: Vec::new(),
                 down: None,
@@ -59,6 +73,7 @@ impl FakeModel {
                 hook: None,
             })),
             timer,
+            store,
             log,
         }
     }
@@ -97,6 +112,11 @@ impl Model for FakeModel {
         timeout_ms: i64,
     ) -> Result<Vec<TextResult>, ModelFailure> {
         self.log.push("model.embed");
+        let at = CallAt {
+            at_ms: self.timer.now_ms(),
+            timeout_ms,
+            lease_until_ms: lock(&self.store).lease_until_ms,
+        };
         let (takes, hook) = {
             let mut row = self.row();
             if row.bound.as_deref() != Some(generation) {
@@ -104,6 +124,7 @@ impl Model for FakeModel {
                 return Err(ModelFailure::OtherModel);
             }
             row.calls.push((texts.clone(), timeout_ms));
+            row.at.push(at);
             row.generations.push(generation.to_owned());
             (row.takes_ms, row.hook.take())
         };

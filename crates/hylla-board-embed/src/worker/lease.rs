@@ -82,21 +82,28 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
         Ok(renewed)
     }
 
-    /// The timeout for the next model call: the request timeout, cut so the
-    /// call ends a margin before the lease does. A lease with no room left
-    /// is renewed first.
-    pub(super) async fn call_timeout(&mut self) -> Step<i64> {
-        let mut fence = self.fence_now()?;
-        if self.room(&fence) <= 0 {
-            fence = self.renew(&fence).await?;
+    /// Renews a lease that leaves no room for a model call. The store
+    /// refuses to renew a lease that has ended.
+    pub(super) async fn make_room(&mut self) -> Step<()> {
+        let fence = self.fence_now()?;
+        if self.room(&fence) > 0 {
+            return Ok(());
         }
-        let room = self.room(&fence);
-        if room <= 0 {
+        let fence = self.renew(&fence).await?;
+        if self.room(&fence) <= 0 {
             return Err(Turn::PortError {
                 message: "the lease leaves no room for a model call: lease_ms must exceed lease_margin_ms".to_owned(),
             });
         }
-        Ok(room.min(self.settings.request_timeout_ms))
+        Ok(())
+    }
+
+    /// The timeout for a model call made now: the request timeout, cut to
+    /// the lease's time left now less the margin. `None` when no room is
+    /// left. It awaits nothing, so the caller can call the model at once.
+    pub(super) fn timeout_now(&self) -> Step<Option<i64>> {
+        let room = self.room(&self.fence_now()?);
+        Ok((room > 0).then(|| room.min(self.settings.request_timeout_ms)))
     }
 
     fn room(&self, fence: &Fence) -> i64 {
