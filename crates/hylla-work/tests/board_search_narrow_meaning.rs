@@ -654,7 +654,9 @@ async fn a_search_by_meaning_reads_what_it_returns_on(format: BoardFormat) {
 /// same payload rows on 500 cards and on 3,500, though every comment has a vector
 /// and every card holds a board-change line: no comment's row is read to know
 /// whether it is a line. Each line holds a vector on the query, as an old board
-/// may, and none scores. It seeds 4,000 cards.
+/// may, and none scores. Its VM steps grow with the thread edges and a seek per
+/// comment in the index of lines, by less than half of what the whole read's grow
+/// by. It seeds 4,000 cards.
 #[tokio::test]
 async fn a_search_by_meaning_with_comments_reads_what_it_returns_on_any_compact_board_size() {
     let format = BoardFormat::Compact;
@@ -668,16 +670,12 @@ async fn a_search_by_meaning_with_comments_reads_what_it_returns_on_any_compact_
         .zip(measured[0].iter().zip(&measured[1]))
     {
         let leg = format!("{format}, {leg}, comments on");
-        let (rows, whole_rows) = *small;
-        let (large_rows, large_whole_rows) = *large;
-        assert!(
-            large_whole_rows > 5 * whole_rows,
-            "{leg}: control {whole_rows} -> {large_whole_rows}"
-        );
-        assert_eq!(
-            rows, large_rows,
-            "{leg}: payload rows on 500 cards {rows}, on 3,500 {large_rows}"
-        );
+        // Each is (payload rows, VM steps, the whole read's rows, its steps).
+        let grew = large.1.saturating_sub(small.1);
+        let whole_grew = large.3.saturating_sub(small.3);
+        assert!(large.2 > 5 * small.2, "{leg}: {small:?} -> {large:?}");
+        assert_eq!(small.0, large.0, "{leg}: payload rows");
+        assert!(2 * grew < whole_grew, "{leg}: steps {grew}, {whole_grew}");
     }
 }
 
@@ -694,12 +692,12 @@ async fn a_search_by_meaning_with_comments_still_answers_on_a_legacy_board() {
 /// Seeds `cards` cards in `format`, each with a board-change line holding a
 /// vector on the query, and runs a vector and a mixed search with comments
 /// embedded. Each answers as the whole board read does and no line scores.
-/// Returns each leg's (payload rows, the whole read's payload rows).
+/// Returns each leg's (payload rows, VM steps), then the whole read's two.
 async fn search_by_meaning_with_comments_on(
     format: BoardFormat,
     cards: usize,
     fixture: &BagOfWordsServer,
-) -> Vec<(u64, u64)> {
+) -> Vec<(u64, u64, u64, u64)> {
     // One card's number, a whole word, so the keyword leg's hits are that
     // card's rows on either board.
     let text = "00042 ".to_owned();
@@ -745,12 +743,9 @@ async fn search_by_meaning_with_comments_on(
         )
         .await
         .expect("embedding search");
-    assert_eq!(
-        first.report.embedded_now,
-        3 * cards,
-        "each card's text and its two comments that are no line: {:?}",
-        first.report
-    );
+    // Each card's text and its two comments that are no line.
+    let report = &first.report;
+    assert_eq!(report.embedded_now, 3 * cards, "{report:?}");
     let lines = store_change_line_vectors(&vectors, &on_the_query).await;
     assert_eq!(lines.len(), cards, "one line a card");
     let mut costs = Vec::new();
@@ -766,7 +761,7 @@ async fn search_by_meaning_with_comments_on(
             limit: NonZeroUsize::new(20),
             ..BoardSearch::default()
         };
-        let (page, rows, _) = cost(work, async {
+        let (page, rows, steps) = cost(work, async {
             work.search_board_deciding(&req, Some(&vectors), Some(&board.settings))
                 .await
                 .expect("search")
@@ -782,15 +777,15 @@ async fn search_by_meaning_with_comments_on(
             "a line scored: {:?}",
             page.cards
         );
-        let (whole, whole_rows, _) = cost(work, async {
+        let (whole, whole_rows, whole_steps) = cost(work, async {
             work.search_board_whole_read_by_meaning(&req, Some(&vectors), Some(&board.settings))
                 .await
                 .expect("whole")
         })
         .await;
         assert_eq!(reply(&page), reply(&whole), "{format} {cards} cards");
-        costs.push((rows, whole_rows));
+        costs.push((rows, steps, whole_rows, whole_steps));
     }
-    println!("{format} {cards} cards, comments on: (payload rows, whole rows) {costs:?}");
+    println!("{format} {cards} cards, comments on: (rows, steps, whole rows, steps) {costs:?}");
     costs
 }

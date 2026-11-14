@@ -902,26 +902,6 @@ pub(crate) const WORK_LIVE_END: &str = "(CASE WHEN version_end IS NULL OR versio
 /// text exactly to be allowed the partial index that holds it.
 pub(crate) const WORK_QUESTION_IS_REQUEST: &str = "CASE WHEN json_valid(content) THEN json_extract(content, '$.settings_approval.state') = 'request' ELSE 1 END";
 
-/// What makes a row a board-change line: a comment whose payload holds a `change` that
-/// is not JSON null, as the board's decoder reads it. Every other kind is settled by its
-/// kind alone, so a write of one parses no JSON here. A row of bad JSON is no line: its
-/// decoder refuses it wherever its row is read.
-///
-/// `idx_work_change_lines` holds this both as its condition, so it holds the lines
-/// alone, and as a key, so a read that repeats this text exactly is answered from the
-/// index and never reads a row's content.
-pub(crate) const WORK_COMMENT_IS_CHANGE: &str = "(CASE WHEN kind <> 'work.comment' THEN 0 WHEN json_valid(content) THEN COALESCE(json_type(content, '$.change'), 'null') <> 'null' ELSE 0 END)";
-
-/// The statement that makes `idx_work_change_lines`, a second time a no-op. A
-/// Compact file's alone: a Legacy file keeps no index of its lines.
-pub(crate) fn work_change_lines_index_sql() -> String {
-    format!(
-        "CREATE INDEX IF NOT EXISTS idx_work_change_lines ON nodes
-         (scope_kind, artifact_id, branch, node_id, {WORK_COMMENT_IS_CHANGE}, version_start, version_end)
-         WHERE {WORK_COMMENT_IS_CHANGE};"
-    )
-}
-
 /// Finds a column's open cards, a card's open windows, a card's thread, a question's
 /// answers and the settings requests with no read of any other card, closed version,
 /// receipt or ordinary question. SQLite maintains these in the same write as the row, so
@@ -1127,14 +1107,12 @@ fn ensure_work_receipt_projection(conn: &mut Connection) -> Result<(), SqliteErr
     Ok(())
 }
 
-/// The board objects a Compact file holds beside the graph tables. The board
-/// read indexes serve both shapes; the index of board-change lines and the
-/// bell's notices table are a Compact file's alone. The routes filled by
-/// trigger are created here when they land; the Legacy projection tables and
-/// triggers never are.
+/// The board objects a Compact file holds beside the graph tables. The board read indexes serve
+/// both shapes; the board-change lines' index, the bell's notices table and, once they land, the
+/// routes filled by trigger are a Compact file's alone, and no Legacy projection is made here.
 fn ensure_compact_work_schema(conn: &mut Connection) -> Result<(), SqliteError> {
     ensure_work_board_read_indexes(conn)?;
-    conn.execute_batch(&work_change_lines_index_sql())?;
+    crate::reads::change_lines::ensure_index(conn)?;
     conn.execute_batch(&compact_receipt_schema_sql())?;
     crate::work_notices::ensure_schema(conn)
 }
