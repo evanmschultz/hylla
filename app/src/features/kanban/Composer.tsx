@@ -17,13 +17,10 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
-  DropdownMenu,
   DropdownMenuCheckboxItem,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
-  DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { FoldBar } from "@/components/ui/fold-bar";
 import { More } from "@/components/ui/fold-more";
@@ -42,7 +39,11 @@ import {
 } from "@/lib/hylla";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
-import { KEYBOARD_BAR, useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
+import {
+  KEYBOARD_BAR,
+  KEYBOARD_BAR_HIDE,
+  useKeyboardKeys,
+} from "@/mobile/KeyboardKeysBar";
 import type { HeadingLevel } from "@/modules/markdown/MarkdownText";
 import { applyMark, type MarkdownMark } from "@/modules/markdown/markdownMarks";
 import { PHONE_TAB_BAR } from "@/modules/phoneNav/PhoneTabBar";
@@ -63,7 +64,6 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
-  type ComponentProps,
   type CSSProperties,
   type Dispatch,
   type FormEvent,
@@ -111,6 +111,7 @@ import {
   relinkRestored,
   viewMentions,
 } from "./mentionView";
+import { OutsideOnlyShuts } from "./OutsideOnlyShuts";
 
 /** Marks every composer, so the card treats typing in any of them alike. */
 export const COMPOSER = "[data-composer]";
@@ -997,142 +998,6 @@ export function wrapsLines(items: readonly HTMLElement[]): boolean {
   return items.some((el) => el !== first && el.offsetTop >= firstBottom);
 }
 
-/** How long the rest of a press may still come: past WebKit's double-tap wait. */
-const PRESS_REST_MS = 1000;
-
-/** What ends a press's rest: the next press or key. */
-const ENDS = ["pointerdown", "keydown"] as const;
-
-/**
- * Keeps the rest of a press already stopped as it went down, its lift and
- * the click after, from everything on the page: the press shut a list, and
- * what lies under it must not act. `onLift` runs as a finger lifts, where iOS
- * still lets focus raise the keyboard. Ends at the click, at the next press
- * or key, at a cancelled press, as a scroll is, or once no click can still
- * come: a key's click, or a later press's, is never taken.
- */
-function swallowPress(finger: boolean, onLift: () => void): void {
-  const stop = (e: Event): void => {
-    e.stopPropagation();
-    if (e.cancelable) e.preventDefault();
-  };
-  const lift = (e: Event): void => {
-    stop(e);
-    if (finger) onLift();
-  };
-  const click = (e: Event): void => {
-    stop(e);
-    end();
-  };
-  const kinds: [string, (e: Event) => void][] = [
-    ["pointerup", stop],
-    ["mousedown", stop],
-    ["mouseup", stop],
-    ["touchend", lift],
-    ["click", click],
-  ];
-  let next = 0;
-  const end = (): void => {
-    window.clearTimeout(timer);
-    window.clearTimeout(next);
-    for (const [kind, on] of kinds)
-      document.removeEventListener(kind, on, true);
-    for (const kind of ENDS) document.removeEventListener(kind, end, true);
-    document.removeEventListener("pointercancel", end, true);
-  };
-  for (const [kind, on] of kinds) document.addEventListener(kind, on, true);
-  // Added once this press is over, so only the next one ends it.
-  next = window.setTimeout(() => {
-    for (const kind of ENDS) document.addEventListener(kind, end, true);
-  }, 0);
-  document.addEventListener("pointercancel", end, true);
-  const timer = window.setTimeout(end, PRESS_REST_MS);
-}
-
-/**
- * A menu a press outside only shuts: what is under the press never hears
- * it, its lift or its click, so a tap meant to shut the list never acts on
- * the page beneath, as it folded the card's thread on the phone. Heard
- * before the page's own handlers, while the list is open. Each opens and
- * shuts on its own, as a second one drawn hidden for a narrower layout must
- * not open with it.
- */
-function OutsideOnlyShuts({
-  trigger,
-  onOpenChange,
-  onPressOutside,
-  contentRef,
-  onCloseAutoFocus,
-  children,
-  ...content
-}: {
-  trigger: ReactElement;
-  onOpenChange: (open: boolean) => void;
-  /** A press outside shut it; `touch` where a finger or pen made it. */
-  onPressOutside: (touch: boolean) => void;
-  contentRef: RefObject<HTMLDivElement | null>;
-} & Omit<ComponentProps<typeof DropdownMenuContent>, "ref">): ReactElement {
-  const [open, setOpen] = useState(false);
-  // Open, or shut and still drawn until its close puts focus back: what gave
-  // way for the list stays away until then (`data-list-active`).
-  const [active, setActive] = useState(false);
-  const list = useRef<HTMLDivElement | null>(null);
-  const change = (next: boolean): void => {
-    setOpen(next);
-    if (next) setActive(true);
-    onOpenChange(next);
-  };
-  const latest = useRef({ change, onPressOutside });
-  latest.current = { change, onPressOutside };
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: PointerEvent): void => {
-      const at = e.target;
-      const shown = list.current;
-      if (!(at instanceof Node) || shown === null || shown.contains(at)) return;
-      // Its own button opens and shuts it as it always does.
-      if (
-        at instanceof Element &&
-        shown.id !== "" &&
-        at.closest(`[aria-controls="${CSS.escape(shown.id)}"]`) !== null
-      )
-        return;
-      e.stopPropagation();
-      if (e.cancelable) e.preventDefault();
-      latest.current.onPressOutside(
-        e.pointerType === "touch" || e.pointerType === "pen",
-      );
-      latest.current.change(false);
-    };
-    document.addEventListener("pointerdown", onDown, true);
-    return () => document.removeEventListener("pointerdown", onDown, true);
-  }, [open]);
-  return (
-    <DropdownMenu modal={false} open={open} onOpenChange={change}>
-      <DropdownMenuTrigger asChild data-list-active={active ? "" : undefined}>
-        {trigger}
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
-        ref={(el) => {
-          // Cleared only where it still names this list, not another's.
-          if (el !== null || contentRef.current === list.current)
-            contentRef.current = el;
-          list.current = el;
-        }}
-        {...content}
-        // Called once the list is gone, as focus is put back: the close is
-        // done, with or without its animation.
-        onCloseAutoFocus={(e) => {
-          onCloseAutoFocus?.(e);
-          setActive(false);
-        }}
-      >
-        {children}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
 /**
  * The list of who gets it, opened from the "To" row or from the box's label
  * line where that row is folded into it (DL-641): one list, so the label
@@ -1144,11 +1009,10 @@ function OutsideOnlyShuts({
 interface ToPicker {
   menu: (trigger: ReactElement, edge?: "start" | "end") => ReactElement;
   said: ReactNode;
-  /**
-   * The list is open, or shut with its close not yet done: the box's area is
-   * measured again as it opens and once focus is back, not in between.
-   */
+  /** Open, or shut with its close or a finger's lift owed (`data-list-active`). */
   open: boolean;
+  /** Shut by a finger from writing, its lift owed: the form is written in. */
+  lifting: boolean;
 }
 
 function useToPicker(
@@ -1161,9 +1025,10 @@ function useToPicker(
   // stopped. Opened from its button by a key, it goes back to the button.
   const fromBox = useRef(false);
   // What outside the list shut it: a finger's tap, any other press or focus
-  // moving out, or nothing, as Escape. After either press Radix gives its
-  // button no focus: focus is where the press put it, or the box's.
-  const outside = useRef<"none" | "press" | "touch">("none");
+  // moving out, the keyboard bar's Hide keyboard, or nothing, as Escape.
+  // After any press Radix gives its button no focus: focus is where the
+  // press put it, or the box's. Hide keyboard gives the box nothing back.
+  const outside = useRef<"none" | "press" | "touch" | "hide">("none");
   const content = useRef<HTMLDivElement | null>(null);
   // Who was picked as the list opened.
   const [pickedAtOpen, setPickedAtOpen] = useState<readonly string[]>([]);
@@ -1210,7 +1075,7 @@ function useToPicker(
   // The same list turns to the sessions to take off, in place: a second list
   // beside it would run off a phone's screen.
   const [removing, setRemoving] = useState(false);
-  const [open, setOpen] = useState(false);
+  const [list, setList] = useState<"open" | "lifting" | "shut">("shut");
   const firstSession = useRef<HTMLDivElement | null>(null);
   const removeEntry = useRef<HTMLDivElement | null>(null);
   const [turned, setTurned] = useState(0);
@@ -1231,8 +1096,9 @@ function useToPicker(
       fromBox.current =
         box.current !== null && document.activeElement === box.current;
       outside.current = "none";
-      setOpen(true);
     }
+    const lift = outside.current === "touch" && fromBox.current;
+    setList((l) => (next ? "open" : l === "open" && lift ? "lifting" : l));
     setPickedAtOpen(next ? picked : []);
     if (!next) setRemoving(false);
   };
@@ -1259,13 +1125,18 @@ function useToPicker(
   };
   // A press outside the list: it shuts, and the finger's lift gives focus
   // back to the box where the list was opened from writing.
-  const pressedOutside = (touch: boolean): void => {
+  const pressedOutside = (touch: boolean, at: Node): (() => void) | null => {
+    if (at instanceof Element && at.closest(KEYBOARD_BAR_HIDE) !== null) {
+      outside.current = "hide";
+      return null;
+    }
     outside.current = touch ? "touch" : "press";
-    swallowPress(touch && fromBox.current, giveBack);
+    return touch && fromBox.current ? giveBack : null;
   };
   const menu = (trigger: ReactElement, edge: "start" | "end" = "start") => (
     <OutsideOnlyShuts
       onOpenChange={onOpenChange}
+      onActiveChange={(on) => setList(on ? "open" : "shut")}
       onPressOutside={pressedOutside}
       trigger={trigger}
       contentRef={content}
@@ -1286,8 +1157,7 @@ function useToPicker(
         if (how !== "none" || back) e.preventDefault();
         // A finger's tap gives it back as it lifts, not now: iOS would
         // draw the box focused with no keyboard.
-        if (back && how !== "touch") giveBack();
-        setOpen(false);
+        if (back && how !== "touch" && how !== "hide") giveBack();
       }}
     >
       {removing ? (
@@ -1358,7 +1228,8 @@ function useToPicker(
 
   return {
     menu,
-    open,
+    open: list !== "shut",
+    lifting: list === "lifting",
     said:
       said === null ? null : said.error ? (
         <p
@@ -2424,11 +2295,10 @@ export function Composer({
   // held leaves it and the box room, or the first frame puts the box out of
   // sight.
   const refusing = Boolean(refused);
-  // Measured again as writing starts or ends, as who it goes to's list
-  // opens, and once its close is done: folded into the label line, the row is kept there only
-  // while one of them lasts, and its end resizes nothing, so no observer
-  // hears it. Unmeasured, a fold made while typing would outlast the writing
-  // in a window grown meanwhile.
+  // Measured again as writing starts or ends and as who it goes to's list
+  // opens and ends: the row folded into the label line is kept there while
+  // one lasts, and its end resizes nothing, so no observer hears it.
+  // Unmeasured, a fold made in typing outlasts it in a window grown meanwhile.
   const pickerOpen = picker.open;
   // The measure below, for measuring again without a new observer: one built
   // inside the browser's resize step, as a pick in the open list can cause
@@ -3084,10 +2954,10 @@ export function Composer({
       data-composer-squeezed={squeezed ? "" : undefined}
       // The "To" row is on the label line: the thread gives way while the box
       // is written in (`KanbanCardDetail`). Written in while focus is in the
-      // form, as the page says it, not the window: a window behind others
-      // matches no `:focus` and still has the box being typed in.
+      // form, as the page says it, not the window (a window behind others
+      // matches no `:focus`), or while a finger's lift gives focus back to it.
       data-composer-line={lineShown ? "" : undefined}
-      data-composer-writing={writing ? "" : undefined}
+      data-composer-writing={writing || picker.lifting ? "" : undefined}
       onFocus={() => setWriting(true)}
       onBlur={(e) => {
         const form = e.currentTarget;

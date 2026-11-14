@@ -1,4 +1,5 @@
-import { expect, type Page } from "@playwright/test";
+import type { Page, TestInfo } from "@playwright/test";
+import { expect, test } from "./strict-page";
 
 /**
  * The phone's on-screen keyboard, stood in for where no browser raises one.
@@ -98,4 +99,22 @@ const PHONE_SHELL_CSS = `
 /** Frames the board page as the phone's shell frames its screen. */
 export async function framePhoneShell(page: Page): Promise<void> {
   await page.addStyleTag({ content: PHONE_SHELL_CSS });
+}
+
+/** The phone's bar over the keyboard is judged at the phone and tablet sizes. */
+export function phoneAndTabletOnly(info: TestInfo): void {
+  test.skip(
+    /1280x800/.test(info.project.name),
+    "the phone bar is judged at the phone and tablet sizes",
+  );
+}
+
+/** Adds the app's own bar over the keyboard to the page, as the phone's shell does. */
+export async function addTheBar(page: Page): Promise<void> {
+  await page.addScriptTag({
+    type: "module",
+    content:
+      'import { mountKeyboardBar } from "/tests/e2e/mount/keyboardBar.tsx"; mountKeyboardBar();',
+  });
+  await expect(page.getByTestId("keyboard-bar-host")).toBeAttached();
 }
