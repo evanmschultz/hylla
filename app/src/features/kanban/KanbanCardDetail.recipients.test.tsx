@@ -1563,6 +1563,10 @@ describe("the pinned box's To row on a narrow screen", () => {
     await waitFor(() =>
       expect(menu.contains(document.activeElement)).toBe(true),
     );
+    // Focus in the list, drawn outside the form: the form is not written in.
+    await waitFor(() =>
+      expect(form.hasAttribute("data-composer-writing")).toBe(false),
+    );
     // Radix listens for a press outside from the next tick on.
     await act(async () => {
       await new Promise((r) => setTimeout(r, 0));
@@ -1615,6 +1619,35 @@ describe("the pinned box's To row on a narrow screen", () => {
     }
   });
 
+  // The thread gives the box its room while the form is written in. Until the
+  // finger's lift gives focus back, the form still counts as written in, or
+  // the thread takes its room back for that moment and scrolls away.
+  it("keeps the form written in after a finger's tap outside shuts the list, through the lift", async () => {
+    const restore = pinnedAreaOf(80);
+    try {
+      panel(boardCard());
+      opened();
+      const { form, box } = await openLineFromBox();
+      fingerDown();
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      // The close is done; the finger is still down, focus not back.
+      expect(form.contains(document.activeElement)).toBe(false);
+      expect(form.hasAttribute("data-composer-writing")).toBe(true);
+      fireEvent.touchEnd(document.body, { changedTouches: [FINGER_AT] });
+      expect(document.activeElement).toBe(box);
+      await act(async () => {
+        await new Promise((r) => requestAnimationFrame(() => r(null)));
+      });
+      expect(form.hasAttribute("data-composer-writing")).toBe(true);
+      fireEvent.click(document.body, FINGER_AT);
+    } finally {
+      restore();
+    }
+  });
+
   // A press that ends with no lift, as a scroll cancels it, gives no focus
   // back: the mark goes then, so it never stays for good.
   it("drops the held mark as the finger's press is cancelled", async () => {
@@ -1629,12 +1662,14 @@ describe("the pinned box's To row on a narrow screen", () => {
         await new Promise((r) => setTimeout(r, 20));
       });
       expect(line.hasAttribute("data-list-active")).toBe(true);
+      expect(form.hasAttribute("data-composer-writing")).toBe(true);
       fireEvent.pointerCancel(document.body, {
         pointerType: "touch",
         pointerId: 7,
       });
       expect(line.hasAttribute("data-list-active")).toBe(false);
       expect(form.contains(document.activeElement)).toBe(false);
+      expect(form.hasAttribute("data-composer-writing")).toBe(false);
     } finally {
       restore();
     }
@@ -1654,11 +1689,13 @@ describe("the pinned box's To row on a narrow screen", () => {
       });
       expect(screen.queryByRole("menu")).toBeNull();
       expect(line.hasAttribute("data-list-active")).toBe(true);
+      expect(form.hasAttribute("data-composer-writing")).toBe(true);
       act(() => {
         vi.advanceTimersByTime(1000);
       });
       expect(line.hasAttribute("data-list-active")).toBe(false);
       expect(form.contains(document.activeElement)).toBe(false);
+      expect(form.hasAttribute("data-composer-writing")).toBe(false);
     } finally {
       vi.useRealTimers();
       restore();
@@ -1687,6 +1724,9 @@ describe("the pinned box's To row on a narrow screen", () => {
       await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
       await waitFor(() =>
         expect(line.hasAttribute("data-list-active")).toBe(false),
+      );
+      await waitFor(() =>
+        expect(form.hasAttribute("data-composer-writing")).toBe(false),
       );
       fireEvent.touchEnd(document.body, { changedTouches: [FINGER_AT] });
       fireEvent.click(document.body, FINGER_AT);

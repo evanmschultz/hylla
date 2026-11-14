@@ -822,7 +822,7 @@ test.describe("with a finger held down outside the list of who gets it", () => {
   }, info) => {
     phoneAndTabletOnly(info);
     test.skip(
-      info.project.use.browserName !== "chromium",
+      info.project.name.startsWith("webkit-"),
       "a held touch is made with Chromium's CDP; WebKit's driver has none",
     );
     const key = `e2e-bar-held-${info.project.name}-${Date.now().toString(36)}`;

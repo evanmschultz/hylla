@@ -1005,11 +1005,10 @@ export function wrapsLines(items: readonly HTMLElement[]): boolean {
 interface ToPicker {
   menu: (trigger: ReactElement, edge?: "start" | "end") => ReactElement;
   said: ReactNode;
-  /**
-   * The list is open, or shut with its close not yet done: the box's area is
-   * measured again as it opens and once focus is back, not in between.
-   */
+  /** Open, or shut with its close or a finger's lift owed (`data-list-active`). */
   open: boolean;
+  /** Shut by a finger from writing, its lift owed: the form is written in. */
+  lifting: boolean;
 }
 
 function useToPicker(
@@ -1071,7 +1070,7 @@ function useToPicker(
   // The same list turns to the sessions to take off, in place: a second list
   // beside it would run off a phone's screen.
   const [removing, setRemoving] = useState(false);
-  const [open, setOpen] = useState(false);
+  const [list, setList] = useState<"open" | "lifting" | "shut">("shut");
   const firstSession = useRef<HTMLDivElement | null>(null);
   const removeEntry = useRef<HTMLDivElement | null>(null);
   const [turned, setTurned] = useState(0);
@@ -1092,8 +1091,9 @@ function useToPicker(
       fromBox.current =
         box.current !== null && document.activeElement === box.current;
       outside.current = "none";
-      setOpen(true);
     }
+    const lift = outside.current === "touch" && fromBox.current;
+    setList((l) => (next ? "open" : l === "open" && lift ? "lifting" : l));
     setPickedAtOpen(next ? picked : []);
     if (!next) setRemoving(false);
   };
@@ -1127,6 +1127,7 @@ function useToPicker(
   const menu = (trigger: ReactElement, edge: "start" | "end" = "start") => (
     <OutsideOnlyShuts
       onOpenChange={onOpenChange}
+      onActiveChange={(on) => setList(on ? "open" : "shut")}
       onPressOutside={pressedOutside}
       trigger={trigger}
       contentRef={content}
@@ -1148,7 +1149,6 @@ function useToPicker(
         // A finger's tap gives it back as it lifts, not now: iOS would
         // draw the box focused with no keyboard.
         if (back && how !== "touch") giveBack();
-        setOpen(false);
       }}
     >
       {removing ? (
@@ -1219,7 +1219,8 @@ function useToPicker(
 
   return {
     menu,
-    open,
+    open: list !== "shut",
+    lifting: list === "lifting",
     said:
       said === null ? null : said.error ? (
         <p
@@ -2285,11 +2286,10 @@ export function Composer({
   // held leaves it and the box room, or the first frame puts the box out of
   // sight.
   const refusing = Boolean(refused);
-  // Measured again as writing starts or ends, as who it goes to's list
-  // opens, and once its close is done: folded into the label line, the row is kept there only
-  // while one of them lasts, and its end resizes nothing, so no observer
-  // hears it. Unmeasured, a fold made while typing would outlast the writing
-  // in a window grown meanwhile.
+  // Measured again as writing starts or ends and as who it goes to's list
+  // opens and ends: the row folded into the label line is kept there while
+  // one lasts, and its end resizes nothing, so no observer hears it.
+  // Unmeasured, a fold made in typing outlasts it in a window grown meanwhile.
   const pickerOpen = picker.open;
   // The measure below, for measuring again without a new observer: one built
   // inside the browser's resize step, as a pick in the open list can cause
@@ -2945,10 +2945,10 @@ export function Composer({
       data-composer-squeezed={squeezed ? "" : undefined}
       // The "To" row is on the label line: the thread gives way while the box
       // is written in (`KanbanCardDetail`). Written in while focus is in the
-      // form, as the page says it, not the window: a window behind others
-      // matches no `:focus` and still has the box being typed in.
+      // form, as the page says it, not the window (a window behind others
+      // matches no `:focus`), or while a finger's lift gives focus back to it.
       data-composer-line={lineShown ? "" : undefined}
-      data-composer-writing={writing ? "" : undefined}
+      data-composer-writing={writing || picker.lifting ? "" : undefined}
       onFocus={() => setWriting(true)}
       onBlur={(e) => {
         const form = e.currentTarget;

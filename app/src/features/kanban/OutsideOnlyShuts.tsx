@@ -84,6 +84,7 @@ function swallowPress(
 export function OutsideOnlyShuts({
   trigger,
   onOpenChange,
+  onActiveChange,
   onPressOutside,
   contentRef,
   onCloseAutoFocus,
@@ -92,6 +93,8 @@ export function OutsideOnlyShuts({
 }: {
   trigger: ReactElement;
   onOpenChange: (open: boolean) => void;
+  /** The mark (`data-list-active`) comes or goes, in the same render. */
+  onActiveChange: (active: boolean) => void;
   /**
    * A press outside shut it; `touch` where a finger or pen made it. Returns
    * what gives focus back as the finger lifts, or null where nothing does.
@@ -103,20 +106,24 @@ export function OutsideOnlyShuts({
   // Open, or shut and still drawn until its close puts focus back: what gave
   // way for the list stays away until then (`data-list-active`).
   const [active, setActive] = useState(false);
+  const mark = (on: boolean): void => {
+    setActive(on);
+    onActiveChange(on);
+  };
   // A finger's tap outside gives focus back only as it lifts, after the
   // close: the mark stays until the lift, or until the press ends without one.
   const held = useRef(false);
   const closed = useRef(false);
   const release = (): void => {
     held.current = false;
-    if (closed.current) setActive(false);
+    if (closed.current) mark(false);
   };
   const list = useRef<HTMLDivElement | null>(null);
   const change = (next: boolean): void => {
     setOpen(next);
     if (next) {
       closed.current = false;
-      setActive(true);
+      mark(true);
     }
     onOpenChange(next);
   };
@@ -175,7 +182,7 @@ export function OutsideOnlyShuts({
         onCloseAutoFocus={(e) => {
           onCloseAutoFocus?.(e);
           closed.current = true;
-          if (!held.current) setActive(false);
+          if (!held.current) mark(false);
         }}
       >
         {children}
