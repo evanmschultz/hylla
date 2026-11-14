@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 
+import { KeyboardBar } from "@/mobile/KeyboardKeysBar";
+import { ThemeProvider } from "@/modules/theme";
 import { EditorView } from "@codemirror/view";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -9,7 +12,6 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   afterEach,
   beforeAll,
@@ -19,8 +21,6 @@ import {
   it,
   vi,
 } from "vitest";
-import { KeyboardBar } from "@/mobile/KeyboardKeysBar";
-import { ThemeProvider } from "@/modules/theme";
 import { EditorPane } from "./EditorPane";
 
 // The editor, its document, the theme and the keyboard bar run for real. Only
@@ -121,6 +121,58 @@ describe("the editor's Undo and Redo keys", () => {
       ]),
     );
     expect(view.state.doc.toString()).toBe("deep file");
+  });
+});
+
+describe("the editor's Tab, Escape and Mod-ArrowRight keys", () => {
+  /** The editor once its file is read, its caret at `at`. */
+  async function editorAt(at: number) {
+    const { container } = render(
+      <ThemeProvider>
+        <EditorPane path="/w/deep.txt" />
+      </ThemeProvider>,
+    );
+    const content = await waitFor(() => {
+      const el = container.querySelector(".cm-content");
+      if (!(el instanceof HTMLElement)) throw new Error("editor not up yet");
+      return el;
+    });
+    const view = EditorView.findFromDOM(content);
+    if (!view) throw new Error("no editor view");
+    act(() => {
+      content.focus();
+      view.dispatch({ selection: { anchor: at } });
+    });
+    return { content, view };
+  }
+
+  it("Tab indents the line", async () => {
+    const { content, view } = await editorAt(9);
+    const passedOn = fireEvent.keyDown(content, { key: "Tab", keyCode: 9 });
+    expect(passedOn).toBe(false);
+    expect(view.state.doc.toString()).toBe("  deep file");
+  });
+
+  it("Escape with nothing open does nothing and is passed on", async () => {
+    const { content, view } = await editorAt(4);
+    const passedOn = fireEvent.keyDown(content, {
+      key: "Escape",
+      keyCode: 27,
+    });
+    expect(passedOn).toBe(true);
+    expect(view.state.doc.toString()).toBe("deep file");
+    expect(view.state.selection.main.head).toBe(4);
+  });
+
+  it("Mod-ArrowRight moves the caret past the next word", async () => {
+    const { content, view } = await editorAt(0);
+    fireEvent.keyDown(content, {
+      key: "ArrowRight",
+      keyCode: 39,
+      ctrlKey: true,
+    });
+    expect(view.state.doc.toString()).toBe("deep file");
+    expect(view.state.selection.main.head).toBe(4);
   });
 });
 
