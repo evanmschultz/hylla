@@ -16,12 +16,11 @@
 use std::collections::BTreeSet;
 
 use crate::db::{Query, Transaction, Value};
-use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::prompt::checked_body;
 use crate::prompt_profile::{
     BodyOverlap, ProfileClash, body_clashes, body_overlaps, components_json,
 };
-use crate::seed::{SeedRow, recorded, seed_rows};
+use crate::seed::{SeedRow, Seeding, Stop, recorded, seed_read_first, seed_rows};
 use crate::{Description, ProfileName, SealDriverError, SettingsDb, SettingsError, util};
 
 /// One shipped body inside a component.
@@ -146,25 +145,22 @@ impl SettingsDb {
         // component a rival deletes between the presence read and the insert
         // would otherwise gain a dangling body or profile that is then
         // recorded and never repaired.
-        self.conn()
-            .with_conn(move |conn| {
-                let tx = begin_migration_tx(conn)?;
-                let report = seed_prompt_defaults_in(&tx, &components, &profiles, &now)?;
-                commit_migration_tx(tx)?;
-                Ok(report)
-            })
-            .await
+        seed_read_first(self.conn(), move |s| {
+            seed_prompt_defaults_in(s, &components, &profiles, &now)
+        })
+        .await
     }
 }
 
-/// [`SettingsDb::seed_prompt_defaults`] inside the transaction that makes its
-/// reads and writes one.
+/// [`SettingsDb::seed_prompt_defaults`] inside the pass that makes its reads
+/// and writes one.
 fn seed_prompt_defaults_in(
-    tx: &Transaction,
+    s: &Seeding<'_>,
     components: &[ComponentSeed],
     profiles: &[ProfileSeed],
     now: &str,
-) -> Result<PromptSeedReport, SettingsError> {
+) -> Result<PromptSeedReport, Stop> {
+    let tx = s.tx();
     let mut report = PromptSeedReport::default();
     let group_rows = components
         .iter()
@@ -176,16 +172,16 @@ fn seed_prompt_defaults_in(
                 Value::Text(now.to_owned()),
             ],
         })
-        .collect();
+        .collect::<Vec<_>>();
     report.components_inserted = seed_rows(
-        tx,
+        s,
         "prompt_groups",
         // Fills ONLY a missing description: a row that predates the
         // record keeps any text a user gave it.
         "INSERT INTO prompt_groups (name, description, updated_at) VALUES (?1, ?2, ?3)
          ON CONFLICT(name) DO UPDATE SET description = excluded.description
          WHERE prompt_groups.description = ''",
-        group_rows,
+        &group_rows,
         now,
     )?;
     // Every shipped body not yet written stands beneath the rows already,
@@ -214,13 +210,13 @@ fn seed_prompt_defaults_in(
                 continue;
             }
             report.bodies_inserted += seed_rows(
-                tx,
+                s,
                 "prompt_templates",
                 "INSERT INTO prompt_templates
                      (prompt_group, node_type, action, template, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(prompt_group, node_type, action) DO NOTHING",
-                vec![SeedRow {
+                &[SeedRow {
                     key,
                     params: vec![
                         Value::Text(c.name.as_str().to_owned()),
@@ -274,12 +270,12 @@ fn seed_prompt_defaults_in(
         });
     }
     report.profiles_inserted = seed_rows(
-        tx,
+        s,
         "prompt_profiles",
         "INSERT INTO prompt_profiles (name, description, components, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?4)
          ON CONFLICT(name) DO NOTHING",
-        profile_rows,
+        &profile_rows,
         now,
     )?;
     Ok(report)

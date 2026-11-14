@@ -26,7 +26,7 @@ use crate::retry::{
 };
 use crate::seed::{
     Conffile, SeedRow, ShippedDifference, canonical_hash, conffile_verdict, record_shipped,
-    seed_rows, shipped_row_id, unreadable,
+    seed_read_first, seed_rows, shipped_row_id, unreadable,
 };
 use crate::util::{self, Listing, list_drained};
 use crate::{Description, ProfileName, SealDriverError, SettingsDb, SettingsError};
@@ -586,44 +586,40 @@ impl SettingsDb {
                     Value::Text(t.as_str().to_owned()),
                 ],
             })
-            .collect();
-        self.conn()
-            .with_conn(move |conn| {
-                let tx = begin_migration_tx(conn)?;
-                let mut written = 0;
-                for t in &types {
-                    let shipped = canonical_hash(&seed_body(t))?;
-                    let current = current_type_hash(&tx, &t.name)?;
-                    let verdict = conffile_verdict(
-                        &tx,
-                        ARTIFACT_TYPE_SEED_SET,
-                        t.name.as_str(),
-                        &shipped,
-                        &t.previously_shipped,
-                        current.as_deref(),
-                        &now,
-                    )?;
-                    if matches!(verdict, Conffile::Insert | Conffile::Replace) {
-                        tx.run(TYPE_UPSERT, type_params(t, &now)?).seal()?;
-                        written += 1;
-                    }
-                }
-                // A served row whose type the user deleted cannot land; it is
-                // skipped by the WHERE and still recorded, so the deletion
-                // holds.
-                written += seed_rows(
-                    &tx,
-                    "prompt_group_types",
-                    "INSERT INTO prompt_group_types (prompt_group, artifact_type)
-                     SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM artifact_types WHERE name = ?2)
-                     ON CONFLICT DO NOTHING",
-                    served_rows,
+            .collect::<Vec<_>>();
+        seed_read_first(self.conn(), move |s| {
+            let mut written = 0;
+            for t in &types {
+                let shipped = canonical_hash(&seed_body(t))?;
+                let current = current_type_hash(s.tx(), &t.name)?;
+                let verdict = conffile_verdict(
+                    s,
+                    ARTIFACT_TYPE_SEED_SET,
+                    t.name.as_str(),
+                    &shipped,
+                    &t.previously_shipped,
+                    current.as_deref(),
                     &now,
                 )?;
-                commit_migration_tx(tx)?;
-                Ok(written)
-            })
-            .await
+                if matches!(verdict, Conffile::Insert | Conffile::Replace) {
+                    s.write()?.run(TYPE_UPSERT, type_params(t, &now)?).seal()?;
+                    written += 1;
+                }
+            }
+            // A served row whose type the user deleted cannot land; it is
+            // skipped by the WHERE and still recorded, so the deletion holds.
+            written += seed_rows(
+                s,
+                "prompt_group_types",
+                "INSERT INTO prompt_group_types (prompt_group, artifact_type)
+                 SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM artifact_types WHERE name = ?2)
+                 ON CONFLICT DO NOTHING",
+                &served_rows,
+                &now,
+            )?;
+            Ok(written)
+        })
+        .await
     }
 
     /// Every shipped type whose stored row is not this release's body. A type
