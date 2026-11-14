@@ -722,6 +722,15 @@ impl Storage for StorageAdapter {
         self.0.work_card_facts_of(scope, cards, at).await
     }
 
+    async fn work_card_orders_in(
+        &self,
+        scope: &Scope,
+        columns: &[String],
+        at: hylla_model::Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardOrder>, StorageError> {
+        self.0.work_card_orders_in(scope, columns, at).await
+    }
+
     async fn work_card_places(
         &self,
         scope: &Scope,

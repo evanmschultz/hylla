@@ -936,12 +936,32 @@ impl WorkHead {
         &self,
         facts: &[hylla_storage::WorkCardFacts],
     ) -> Result<BoardOrder, WorkError> {
-        self.order_of(facts)
+        self.order_of(facts.iter().map(OrderEntry::from))
+    }
+
+    /// Orders the cards a column's order read returned with the manual order rows
+    /// held at this pin: the same order [`board_order_from_facts`] gives their
+    /// facts.
+    ///
+    /// # Errors
+    /// A malformed manual order row, or an archived card, which no column's order
+    /// read returns.
+    ///
+    /// [`board_order_from_facts`]: Self::board_order_from_facts
+    pub fn board_order_from_orders(
+        &self,
+        orders: &[hylla_storage::WorkCardOrder],
+    ) -> Result<BoardOrder, WorkError> {
+        let entries = orders
+            .iter()
+            .map(OrderEntry::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
+        self.order_of(entries)
     }
 
     fn order_of<'a>(
         &self,
-        facts: impl IntoIterator<Item = &'a hylla_storage::WorkCardFacts>,
+        entries: impl IntoIterator<Item = OrderEntry<'a>>,
     ) -> Result<BoardOrder, WorkError> {
         let mut lists: HashMap<String, (Vec<NodeId>, Snapshot)> = HashMap::new();
         for id in self.ids_of(WorkNodeKind::Order) {
@@ -951,18 +971,18 @@ impl WorkHead {
         }
         let mut members: BTreeMap<String, Vec<(NodeId, bool, Snapshot)>> = BTreeMap::new();
         let mut archived: Vec<(Snapshot, NodeId)> = Vec::new();
-        for fact in facts {
-            let Some(column) = fact.column.as_ref().or(fact.step_column.as_ref()) else {
+        for entry in entries {
+            let Some(column) = entry.place() else {
                 continue;
             };
-            if fact.archived {
-                archived.push((fact.current_start, fact.id.clone()));
+            if let Some(since) = entry.archived_since {
+                archived.push((since, entry.id.clone()));
                 continue;
             }
-            members.entry(column.clone()).or_default().push((
-                fact.id.clone(),
-                fact.pinned,
-                fact.first_start.max(fact.thread_latest),
+            members.entry(column.to_owned()).or_default().push((
+                entry.id.clone(),
+                entry.pinned,
+                entry.active,
             ));
         }
         let latest_first = |a: &&(NodeId, bool, Snapshot), b: &&(NodeId, bool, Snapshot)| {
@@ -1007,6 +1027,68 @@ impl WorkHead {
         Ok(BoardOrder {
             columns,
             archived: archived.into_iter().map(|(_, id)| id).collect(),
+        })
+    }
+}
+
+/// What order reads of one card, borrowed from its full facts or from a column's
+/// order read, so both order the same way and neither is copied.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OrderEntry<'a> {
+    /// Stable card identity.
+    pub(crate) id: &'a NodeId,
+    /// The card's own column: the one a decision ahead moves it from.
+    pub(crate) column: Option<&'a str>,
+    /// A run card's column, from its body under a step edge.
+    pub(crate) step_column: Option<&'a str>,
+    /// Whether the card is pinned.
+    pub(crate) pinned: bool,
+    /// Its latest activity, compared with its column's order row.
+    pub(crate) active: Snapshot,
+    /// For an archived card, its current version's start, which orders the
+    /// archived list newest first. `None` for a card that is not archived.
+    pub(crate) archived_since: Option<Snapshot>,
+}
+
+impl OrderEntry<'_> {
+    /// The column the card's order is in.
+    pub(crate) fn place(&self) -> Option<&str> {
+        self.column.or(self.step_column)
+    }
+}
+
+impl<'a> From<&'a hylla_storage::WorkCardFacts> for OrderEntry<'a> {
+    fn from(fact: &'a hylla_storage::WorkCardFacts) -> Self {
+        Self {
+            id: &fact.id,
+            column: fact.column.as_deref(),
+            step_column: fact.step_column.as_deref(),
+            pinned: fact.pinned,
+            active: fact.first_start.max(fact.thread_latest),
+            archived_since: fact.archived.then_some(fact.current_start),
+        }
+    }
+}
+
+impl<'a> TryFrom<&'a hylla_storage::WorkCardOrder> for OrderEntry<'a> {
+    type Error = WorkError;
+
+    /// An archived card's place in the archived list needs its current version,
+    /// which an order read does not hold, so one is refused rather than guessed.
+    fn try_from(order: &'a hylla_storage::WorkCardOrder) -> Result<Self, WorkError> {
+        if order.archived {
+            return Err(WorkError::Corrupt {
+                id: order.id.clone(),
+                reason: "a column's order read returned an archived card".into(),
+            });
+        }
+        Ok(Self {
+            id: &order.id,
+            column: order.column.as_deref(),
+            step_column: order.step_column.as_deref(),
+            pinned: order.pinned,
+            active: order.active,
+            archived_since: None,
         })
     }
 }
@@ -1083,7 +1165,10 @@ impl BoardHead {
                 None => facts.remove(&card),
             };
         }
-        self.order = Arc::new(self.head.order_of(self.facts.values())?);
+        self.order = Arc::new(
+            self.head
+                .order_of(self.facts.values().map(OrderEntry::from))?,
+        );
         Ok(())
     }
 
@@ -1385,6 +1470,25 @@ impl WorkGraph {
             .await
     }
 
+    /// What each open card of these columns gives its column's order, at the caller's
+    /// pin: the cards [`card_facts_in_columns_at`](Self::card_facts_in_columns_at)
+    /// reads, with only the fields order uses, so a column costs less to place a
+    /// card in.
+    ///
+    /// # Errors
+    /// Invalid stored order fields of one of them, a missing thread endpoint or
+    /// storage failure.
+    pub async fn card_orders_in_columns_at(
+        &self,
+        columns: &[String],
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardOrder>, WorkError> {
+        self.storage
+            .work_card_orders_in(&self.scope, columns, at)
+            .await
+            .map_err(facts_error)
+    }
+
     async fn selected_card_facts(
         &self,
         cards: WorkCardSelection,
@@ -1520,17 +1624,27 @@ impl WorkGraph {
             .collect();
         columns.extend(ahead.column.iter().cloned());
         let columns: Vec<String> = columns.into_iter().collect();
-        let mut facts = self.card_facts_in_columns_at(&columns, at).await?;
+        // A column's cards give only what order reads; `cards` were read in full by
+        // the caller, and a card a decision moves is read in full here.
+        let orders = self.card_orders_in_columns_at(&columns, at).await?;
         let moved: Vec<NodeId> = ahead.cards().into_iter().collect();
-        facts.extend(self.card_facts_of_at(&moved, at).await?);
+        let moved = self.card_facts_of_at(&moved, at).await?;
+        let mut entries: BTreeMap<&NodeId, OrderEntry<'_>> = BTreeMap::new();
+        for order in &orders {
+            let entry = OrderEntry::try_from(order)?;
+            entries.insert(entry.id, entry);
+        }
         // A card a decision sends can sit in a column read above.
-        facts.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
-        facts.dedup_by(|a, b| a.id == b.id);
+        for fact in &moved {
+            entries
+                .entry(&fact.id)
+                .or_insert_with(|| OrderEntry::from(fact));
+        }
         let mut order = self
             .column_orders_head_at(&columns, at)
             .await?
-            .board_order_from_facts(&facts)?;
-        ahead.reorder_from_facts(&facts, &mut order)?;
+            .order_of(entries.values().copied())?;
+        ahead.reorder_from_entries(&entries, &mut order)?;
         Ok(order)
     }
 

@@ -615,8 +615,8 @@ impl<'a> Board<'a> {
         };
         let head = self.work.column_orders_head_at(&touched, at).await?;
         let now = if place.is_some() {
-            let facts = self.work.card_facts_in_columns_at(&target, at).await?;
-            head.board_order_from_facts(&facts)?
+            let orders = self.work.card_orders_in_columns_at(&target, at).await?;
+            head.board_order_from_orders(&orders)?
                 .columns
                 .remove(column)
                 .unwrap_or_default()
