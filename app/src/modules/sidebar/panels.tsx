@@ -27,7 +27,6 @@ export type SidebarPanelContext = {
   onPathRenamed: (from: string, to: string) => void;
   onPathDeleted: (path: string) => void;
   onRevealInTerminal: (path: string) => void;
-  onAttachFileToAgent: (path: string) => void;
   onOpenDiff: ComponentProps<typeof SourceControlPanel>["onOpenDiff"];
   onOpenGitGraph: () => void;
   onNavigateToPath: (path: string) => void;
@@ -60,7 +59,6 @@ export const SIDEBAR_PANELS: readonly HyllaSidebarPanel[] = [
         onPathRenamed={ctx.onPathRenamed}
         onPathDeleted={ctx.onPathDeleted}
         onRevealInTerminal={ctx.onRevealInTerminal}
-        onAttachToAgent={ctx.onAttachFileToAgent}
       />
     ),
   },

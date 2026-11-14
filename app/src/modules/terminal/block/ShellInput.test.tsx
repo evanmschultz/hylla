@@ -12,7 +12,6 @@ ipc.answer = (cmd) => {
   throw new Error(`unexpected ${cmd}`);
 };
 
-const { AI_CHAT_ON_THIS_BUILD } = await import("@/modules/ai/lib/availability");
 const { default: ShellInput } = await import("./ShellInput");
 const { usePreferencesStore } = await import("@/modules/settings/preferences");
 
@@ -22,7 +21,6 @@ afterEach(() => {
 
 describe("the block terminal's prompt", () => {
   it("never offers a switch to the AI chat", () => {
-    expect(AI_CHAT_ON_THIS_BUILD).toBe(false);
     const { container } = render(
       <ShellInput
         leafId={1}

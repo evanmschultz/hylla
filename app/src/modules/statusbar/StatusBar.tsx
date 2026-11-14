@@ -7,13 +7,6 @@ import {
 import { PhoneLinkDot } from "@/lib/remote/PhoneLinkDot";
 import { PhoneLinkFault } from "@/lib/remote/PhoneLinkFault";
 import { PhoneWaiting } from "@/lib/remote/PhoneWaiting";
-import { useChatStore } from "@/modules/ai";
-import { AgentStatusPill } from "@/modules/ai/components/AgentStatusPill";
-import {
-  AiOpenButton,
-  AiStatusBarControls,
-} from "@/modules/ai/components/AiStatusBarControls";
-import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { LspStatusPill } from "@/modules/lsp";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
 import {
@@ -40,9 +33,6 @@ type Props = {
    */
   showsFolder?: boolean;
   onWorkspaceChange: (env: WorkspaceEnv) => void;
-  onOpenMini: () => void;
-  /** Only rendered when the AI panel is open and a key is loaded. */
-  hasComposer: boolean;
   privateActive: boolean;
   /**
    * The phone: no status strip (DL-559 item 2). What stays is the terminal's
@@ -56,13 +46,9 @@ type Props = {
 };
 
 // What a private tab really does: it is never saved, so it never comes back.
-// Only a build with the chat has an AI to hide its output from.
-const PRIVATE_LABEL = AI_CHAT_ON_THIS_BUILD
-  ? "Private: hidden from AI"
-  : "Private: not saved";
-const PRIVATE_DETAIL = AI_CHAT_ON_THIS_BUILD
-  ? "Not saved, and AI can't see its output. Use it for secrets or SSH."
-  : "This tab is not saved. It won't come back after a restart.";
+const PRIVATE_LABEL = "Private: not saved";
+const PRIVATE_DETAIL =
+  "This tab is not saved. It won't come back after a restart.";
 
 // A button that took focus would drop the soft keyboard mid-edit.
 const keepFocus = (e: { preventDefault: () => void }) => e.preventDefault();
@@ -75,16 +61,11 @@ export function StatusBar({
   fallbackLabel,
   showsFolder = true,
   onWorkspaceChange,
-  onOpenMini,
-  hasComposer,
   privateActive,
   compact = false,
   saveDirty = false,
   onSave,
 }: Props) {
-  const panelOpen = useChatStore((s) => s.panelOpen);
-  const openPanel = useChatStore((s) => s.openPanel);
-
   // Shared chrome, like the tab strip: the window's base, whichever view is
   // open, on the phone as on the desktop.
   if (compact) {
@@ -198,12 +179,6 @@ export function StatusBar({
         />
         <PhoneWaiting onOpen={() => void openSettingsWindow("pairing")} />
         <PhoneLinkDot />
-        <AgentStatusPill onClick={onOpenMini} />
-        {panelOpen && hasComposer ? (
-          <AiStatusBarControls />
-        ) : (
-          <AiOpenButton onOpen={openPanel} />
-        )}
       </div>
     </footer>
   );

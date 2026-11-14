@@ -19,8 +19,6 @@ await vi.hoisted(async () => {
   disconnect() {}
 };
 
-// The real availability module: this is the shipped build's answer.
-import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { StatusBar } from "./StatusBar";
 
 const base = {
@@ -29,8 +27,6 @@ const base = {
   home: "/Users/x",
   onCd: () => {},
   onWorkspaceChange: () => {},
-  onOpenMini: () => {},
-  hasComposer: false,
 };
 
 // The phone indicators are the real ones: a desktop with no phone, no fault
@@ -60,14 +56,10 @@ afterEach(async () => {
   clearMocks();
 });
 
-// With the chat off, nothing in the app reads terminal output for a model, so
-// a label about AI would describe a feature that is not there and imply that
-// ordinary terminals ARE sent to one.
-describe("the private terminal pill on a build without the chat", () => {
-  it("the shipped build has the chat off", () => {
-    expect(AI_CHAT_ON_THIS_BUILD).toBe(false);
-  });
-
+// Nothing in the app reads terminal output for a model, so a label about AI
+// would describe a feature that is not there and imply that ordinary
+// terminals ARE sent to one.
+describe("the private terminal pill", () => {
   it("desktop: the pill and its detail say what is true, and never AI", () => {
     render(<StatusBar {...base} privateActive />);
     // Control: the pill rendered, so a missing AI word means something.
