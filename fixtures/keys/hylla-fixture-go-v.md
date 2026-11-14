@@ -281,7 +281,7 @@ nothing: every existing line keeps its bytes (the c5 diff of `fixture.go` is two
 ## Doc links (answer key seed, DL-485 item 1)
 
 All from `README.md`. gopls is asked with `symbolStyle: Package`, so spans are written
-`pkg.Name` (DOC_LINKING_PLAN F13).
+`pkg.Name`.
 
 ### c1, c2, c3 (README unchanged)
 

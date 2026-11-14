@@ -236,11 +236,6 @@ pub const RULES: &[Rule] = &[
         why: "captured evidence",
     },
     Rule {
-        pat: Pat::Under("docs/reference/"),
-        effects: &[Prose],
-        why: "reference docs and benchmark baselines that rules cite; no test reads them",
-    },
-    Rule {
         pat: Pat::UnderExt("fixtures/keys/", ".md"),
         effects: &[Prose],
         why: "the fixture repos' answer keys, prose no test reads",
@@ -2588,7 +2583,7 @@ mod tests {
                 "docs/notes.md",
                 "docs/constitution/process.md",
                 "docs/evidence/run.json",
-                "docs/reference/benchmarks/golden-fusion/README.md",
+                "docs/BOARD_SETUP.md",
                 "fixtures/keys/hylla-fixture-docs.md",
                 "CLAUDE.md",
                 "AGENTS.md",

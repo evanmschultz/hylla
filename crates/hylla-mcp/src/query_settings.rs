@@ -7,10 +7,10 @@
 //! where it came from, so a caller can tell a shipped default from a declaration.
 //!
 //! **DECLARED DEFAULTS, MEASURED BUT NOT TUNED.** One golden run measured the leg
-//! weights and hop decay against judged queries (DL-374 item 4,
-//! `docs/reference/benchmarks/golden-fusion/`). On its one 40-query set, the point
-//! chosen on either half scored below them on the other half; a set that small
-//! cannot tune them.
+//! weights and hop decay against judged queries (DL-374 item 4). On its one
+//! 40-query set, the point chosen on either half scored below them on the other
+//! half; a set that small cannot tune them. No test holds these values; the
+//! measurements are in git history.
 
 use std::num::NonZeroU32;
 
