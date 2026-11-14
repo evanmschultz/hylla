@@ -125,7 +125,8 @@ describe("a card archived and restored", () => {
 
 describe("the limit of what a restore keeps", () => {
   // Stated, not wanted: a card that is gone cannot be told as archived or
-  // deleted, so its ids are kept only among the last `GONE_KEPT` to go.
+  // deleted, so of the ids off the board only the `GONE_KEPT` most recently
+  // first seen are kept, whenever they left.
   it("shows a restored card's old entries as new once more ids than the bound left after it", () => {
     seenThenArchived();
     const later = Array.from(
