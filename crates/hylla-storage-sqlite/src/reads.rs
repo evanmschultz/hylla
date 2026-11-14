@@ -6,7 +6,7 @@
 //! Two rules drive every query built here:
 //!
 //! - **Cursor-drained by default, explicit-limit truncation only**
-//!   (SPEC §1.1.22 NO SILENT CAPS): [`SqliteStorage::nodes`]/[`SqliteStorage::edges`]
+//!   (NO SILENT CAPS): [`SqliteStorage::nodes`]/[`SqliteStorage::edges`]
 //!   stream every matching row with no page-size cap of their own — a
 //!   caller draining the stream to completion sees everything. Only
 //!   `nodes_page`/`edges_page` ever return fewer than all matching rows, and
@@ -2204,7 +2204,7 @@ fn node_predicates(q: &NodeQuery) -> (Vec<String>, Vec<Value>) {
         }
     }
 
-    // Denormalized `file_path` equality (SPEC §6.7.5:1589) — with `scope`
+    // Denormalized `file_path` equality — with `scope`
     // present this rides `idx_nodes_open_by_file` (scope triple + file_path,
     // partial on `version_end IS NULL`), the index backing the GDD
     // intersection re-ingest's "every open node in this file" read.
@@ -2347,8 +2347,8 @@ fn committed_successor_exists_sql(id: SnapshotIdentity) -> String {
     )
 }
 
-/// Shared HEAD-vs-typed-[`SnapshotPredicate`] filter (SPEC §3.1.2 typed
-/// temporal predicates). `None` selects the open (HEAD) window (`version_end
+/// Shared HEAD-vs-typed-[`SnapshotPredicate`] filter (typed temporal
+/// predicates). `None` selects the open (HEAD) window (`version_end
 /// IS NULL`); a `Some(pred)` maps each comparator to bound-parameterized SQL:
 ///
 /// - [`At(v)`](SnapshotPredicate::At) — POINT-IN-TIME: the row whose half-open
@@ -7848,7 +7848,7 @@ mod tests {
     /// BOTH the `false` default AND a set-`true`. The `true` half is the
     /// previously-missing `row_to_node` hydration — before it, the column was
     /// written but reads returned the field's construction default, so a stored
-    /// `true` was invisible (SPEC §1.1.17 queryable-reject flag would silently
+    /// `true` was invisible (the queryable-reject flag would silently
     /// read `false`). Two distinct identities in one store prove the read is
     /// per-row, not a constant.
     #[tokio::test]
@@ -8104,7 +8104,7 @@ mod tests {
     /// The GDD intersection-re-ingest read: a `file_path` filter returns
     /// EVERY open node whose locator points at that file, and no node from a
     /// sibling file — the "pull the whole file's nodes to refresh their drift
-    /// hashes" query (SPEC §6.7.5:1623).
+    /// hashes" query.
     #[tokio::test]
     async fn file_path_filter_selects_only_that_files_nodes() {
         use hylla_model::{HashHex, Locator, NodeCore, NodeIdBuilder};

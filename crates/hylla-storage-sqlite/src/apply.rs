@@ -10,8 +10,8 @@
 //! place — a re-apply of the same version is idempotent, not a new history
 //! entry). Both steps for every node/edge in the batch, plus any
 //! `evict_file_paths` closes, run inside ONE transaction so the whole
-//! `ChangeSet` lands atomically or not at all (SPEC "the sole atomic write
-//! primitive" ruling).
+//! `ChangeSet` lands atomically or not at all (`apply` is the sole atomic
+//! write primitive).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -213,10 +213,10 @@ impl SqliteStorage {
     /// lock the transaction holds forbids any concurrent commit from slipping
     /// between the predicate check and the row mutation (single-writer TOCTOU
     /// closure). A failed predicate is a LOUD [`SqliteError::CasDrift`] with
-    /// zero writes — never the silent 0-rows no-op SPEC §6.7.6.2 forbids.
+    /// zero writes — never a silent 0-rows no-op.
     ///
     /// Enrichment channel: `hylla_submit_summary` writes enrichment IN PLACE
-    /// at the node's SAME `version_start` (§1.1.24's ratified
+    /// at the node's SAME `version_start` (the ratified
     /// enrichment-in-place), which the version/region gate cannot see. So the
     /// batch's `enrichment` fields are NOT trusted from the caller's
     /// (possibly stale) read — [`graft_open_carryforward`] re-reads every batch
@@ -228,7 +228,7 @@ impl SqliteStorage {
     ///
     /// Intent ([`CasExpectation::intent`]): `Structural` is the GDD re-ingest
     /// above — gates ONE node on `version_start` + `region_hash`. `VeracityWrite`
-    /// (§14.4 external-fact path) differs on four axes — the gate keys a PER-NODE
+    /// (the external-fact path) differs on four axes — the gate keys a PER-NODE
     /// anchor MAP (DL-46.1): every anchored id (gated root + authoritative
     /// siblings) is checked in-txn on `version_start` + `content_hash` (a
     /// locator-less paper root has no `region_hash`, so its
@@ -278,7 +278,7 @@ impl SqliteStorage {
     ///   version, backend), plus [`SqliteError::WriteContention`] if lock
     ///   contention outlives the declared
     ///   [`WriteContention`](crate::WriteContention) attempts. Each attempt is a
-    ///   FRESH transaction (SPEC §6.7.6.2), so a racer that waited out the
+    ///   FRESH transaction, so a racer that waited out the
     ///   winner re-reads committed state and reports `CasDrift`, never the lock.
     pub async fn apply_cas(
         &self,
@@ -729,7 +729,7 @@ impl SqliteStorage {
             validate_create_group_batch(&cs, &expect.node_id, anchors, moves)?;
         }
 
-        // A VeracityWrite (§14.4) targets a COMMITTED paper root, so — unlike the
+        // A VeracityWrite targets a COMMITTED paper root, so — unlike the
         // legitimate working-band Structural GDD edit this CAS otherwise exempts —
         // a working-band snapshot in its batch is a caller bug that `reconcile`
         // would silently destroy (or an unrelated `promote` would re-stamp): DL-43
@@ -3057,7 +3057,7 @@ pub(crate) const GRAFT_CARRYFORWARD_SQL: &str =
 /// so their supplied values are KEPT — grafting the open row's veracity over them
 /// would revert the very write this call exists to make. For every
 /// non-`EnrichmentSubmit` intent, enrichment AND `embedding_rejected` are
-/// grafted. The over-cap embed-reject flag (SPEC §1.1.17/§6.3.2) is set by a
+/// grafted. The over-cap embed-reject flag is set by a
 /// separate in-place embed pass at the SAME `version_start` (invisible to the
 /// CAS gate, no VeracityWrite-style authority carve-out), so a structural batch
 /// built from a stale `embedding_rejected = false` read would silently REVERT a
@@ -3562,7 +3562,7 @@ fn gate_initialize_content(
     Ok(())
 }
 
-/// The compare-and-set predicate (SPEC §6.7.6.2), run inside the same
+/// The compare-and-set predicate, run inside the same
 /// `IMMEDIATE` transaction as the write it gates, dispatching on
 /// [`CasExpectation::intent`]:
 ///
@@ -3575,9 +3575,9 @@ fn gate_initialize_content(
 /// - [`CasIntent::CreateGroup`] — the `Missing` gate on every batch node, with
 ///   each edge target outside the batch read for an open row.
 /// - [`CasIntent::Structural`] — gates the SINGLE node `expect.node_id` on BOTH
-///   `version_start` (§3.1.2 monotonic lineage — closes ABA, since content
+///   `version_start` (monotonic lineage — closes ABA, since content
 ///   A→B→A restores `region_hash` but never `version_start`) AND the intent's
-///   `expected_region_hash` (content anchor, §6.7.6.1).
+///   `expected_region_hash` (content anchor).
 /// - [`CasIntent::VeracityWrite`] — gates EVERY id in the per-node `anchors` map
 ///   (DL-46.1: the gated root AND every authoritative sibling), each on its own
 ///   `version_start` + `content_hash` ([`hylla_model::content_fingerprint`], the
@@ -3599,8 +3599,8 @@ fn gate_initialize_content(
 /// `region_hash`/content live inside the `locator_json`/`content` columns (not a
 /// dedicated hash column), so they are compared in-code after reading the stored
 /// row rather than as a raw `WHERE ... = ?` clause; inside `IMMEDIATE` (write
-/// lock held) this read-then-compare is race-free, exactly as SPEC §6.7.6.2's
-/// index-key-uniqueness argument guarantees for the `WHERE`-predicate form.
+/// lock held) this read-then-compare is race-free, exactly as index-key
+/// uniqueness guarantees for the `WHERE`-predicate form.
 ///
 /// # Errors
 /// [`SqliteError::CasDrift`] on drift/missing/duplicate open row;
@@ -5049,7 +5049,7 @@ fn node_row(
     // Durable external-fact weight (DL-33 OQ1); `None` stores SQL NULL — the
     // truthful "no fact asserted" legacy value, never a fabricated number.
     let veracity = node.core.veracity.map(f64::from);
-    // Over-cap embed-reject flag (E4C-0, SPEC §1.1.17/§6.3.2). `bool`→`i64`
+    // Over-cap embed-reject flag (E4C-0). `bool`→`i64`
     // (0/1) for the INTEGER column; round-trips back through `row_to_node`'s
     // `!= 0` hydration. Written on EVERY upsert (never left to the column
     // DEFAULT) so a re-embed that clears it overwrites a prior `1`.
@@ -5086,7 +5086,7 @@ fn node_row(
 /// identity tuple. [`close_open_edge_window`] shares the node function's
 /// open-only blind spot, so an edge write landing inside its identity's closed
 /// history is equally invisible there and equally able to commit two windows
-/// covering one snapshot. §1 closes an edge and opens a new one whenever a
+/// covering one snapshot. An edge is closed and a new one opened whenever a
 /// dependency changes, so edge windows are read temporally on the same terms as
 /// node windows.
 ///
@@ -6769,8 +6769,8 @@ mod tests {
     /// landing INSIDE an edge identity's already-closed window is refused.
     /// `close_open_edge_window` reads only open rows, so the closed `[1,5)` is
     /// invisible to it and only this refusal stops the unconditional insert
-    /// committing `[(1,Some(5)), (3,None)]`. §1 closes an EDGE and opens a new
-    /// one whenever a dependency changes, so edge windows carry the same
+    /// committing `[(1,Some(5)), (3,None)]`. An EDGE is closed and a new one
+    /// opened whenever a dependency changes, so edge windows carry the same
     /// non-overlap duty as node windows.
     #[tokio::test]
     async fn apply_overlapping_a_closed_edge_window_is_refused_and_commits_nothing() {
@@ -7130,7 +7130,7 @@ mod tests {
         );
     }
 
-    // --- SPEC §6.7.6.2 graph-leg CAS (`apply_cas`) --------------------------
+    // --- graph-leg CAS (`apply_cas`) -----------------------------------------
 
     const REGION_A: &str = "aaaaaaaaaaaaaaaa";
     const REGION_B: &str = "bbbbbbbbbbbbbbbb";
@@ -8993,7 +8993,7 @@ mod tests {
         assert_eq!(rc.committed_rows_reopened, 0, "no resurrection");
     }
 
-    /// G5 regression (§1.1.24 enrichment-in-place × §6.7.6.2): a concurrent
+    /// G5 regression (enrichment-in-place × graph-leg CAS): a concurrent
     /// `hylla_submit_summary` writes enrichment IN PLACE at the same
     /// `version_start` — invisible to the CAS gate. The same-transaction
     /// graft must carry that fresh enrichment into the structural batch
@@ -9236,7 +9236,7 @@ mod tests {
     /// gate exactly like an enrichment/veracity submit. The same-transaction
     /// graft must carry it into the structural batch (built from a STALE
     /// `embedding_rejected = false` read) so HEAD never silently REVERTS the
-    /// queryable reject (SPEC §1.1.17/§6.3.2).
+    /// queryable reject.
     #[tokio::test]
     async fn apply_cas_grafts_a_concurrent_in_place_embedding_rejected_write() {
         let storage = store().await;
@@ -9289,7 +9289,7 @@ mod tests {
     }
 
     /// A [`CasExpectation`] for the LOCATOR-LESS `node_at` identity ("thing") —
-    /// the docload.rs paper-root shape a §14.4 veracity write targets — under a
+    /// the docload.rs paper-root shape a veracity write targets — under a
     /// chosen [`CasIntent`]. `expected_version_start` is consulted only under
     /// `Structural`; a `VeracityWrite` carries per-node versions in its anchors.
     fn paper_expectation(version_start: i64, intent: CasIntent) -> CasExpectation {
@@ -9336,7 +9336,7 @@ mod tests {
         }
     }
 
-    /// ACCEPTANCE (Wt2c2c): the §14.4 external-fact pipeline CAS-writes a paper
+    /// ACCEPTANCE (Wt2c2c): the external-fact pipeline CAS-writes a paper
     /// root's `veracity` through `apply_cas` under [`CasIntent::VeracityWrite`].
     /// Read HEAD at v1, a concurrent enrichment/apply write advances it to v2,
     /// then a STALE-expectation veracity CAS must fail LOUD (never a stale

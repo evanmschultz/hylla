@@ -17,7 +17,7 @@ pub enum ConfigAction {
 }
 
 /// `hylla config show`'s typed result: every resolved on-disk location
-/// (INV-010: every resolved value records its layer) paired with a human
+/// (every resolved value records its layer) paired with a human
 /// string explaining WHY it has that value
 /// — the whole point of `config show` is to answer "where does my state
 /// live, and what set it there" (an explicit `data_dir`/`HYLLA_DATA_DIR`,

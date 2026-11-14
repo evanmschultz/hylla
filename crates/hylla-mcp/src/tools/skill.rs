@@ -1,5 +1,5 @@
 //! `hylla_skill_run` / `hylla_skill_list` — the deterministic skill-def
-//! layer (SPEC §6.13/§1.1.20).
+//! layer.
 //!
 //! `hylla-skill` is pure domain logic with no filesystem skill-def loader yet
 //! (`.hylla/skills/*.toml` config-cascade loading is a later build unit,
@@ -13,7 +13,8 @@
 //!
 //! Every field [`hylla_skill::SkillResult`] carries maps straight onto
 //! the wire output below (group + findings + suggested_next + unknowns) —
-//! by construction there is no verdict/decision field to add (SPEC §1.1.20).
+//! by construction there is no verdict/decision field to add (a skill never
+//! returns a verdict).
 
 use async_trait::async_trait;
 use futures::TryStreamExt;
@@ -52,7 +53,7 @@ pub(crate) enum SkillToolError {
     /// The call's authority tuple (`artifact_id`/`branch`/`version_pin`/
     /// `version_range`) was partial, unresolvable, or out of the spawn's bound
     /// — resolved through the shared [`HyllaServer::resolve_authority`] funnel
-    /// BEFORE any traversal, exactly like every other read tool (INV-201).
+    /// BEFORE any traversal, exactly like every other read tool.
     #[error(transparent)]
     Authority(#[from] super::search::ToolError),
     /// `skill_name` did not match any entry in [`BUILTIN_SKILLS`].
@@ -140,7 +141,7 @@ impl From<SkillToolError> for rmcp::ErrorData {
     fn from(err: SkillToolError) -> Self {
         match err {
             // Reuse `ToolError`'s own precise mapping so an authority refusal
-            // keeps its SPEC-named `hylla_error` tag (authority-missing /
+            // keeps its named `hylla_error` tag (authority-missing /
             // artifact-out-of-scope / branch-mismatch), not a flat internal.
             SkillToolError::Authority(inner) => inner.into(),
             other => match read_only_view_method(&other) {
@@ -707,7 +708,7 @@ impl hylla_skill::CheckRegistry for Tier2CheckRegistry<'_> {
         let check = declared(units.clone());
 
         // Run the check at the call's pin: the checks issue HEAD queries, so the
-        // view supplies the read point and storage decides the band (§14.1).
+        // view supplies the read point and storage decides the band.
         let committed = CommittedOnlyReads(self.0, self.1);
         let findings = check.run(&committed, artifact).await.map_err(|err| {
             hylla_skill::CheckRunError::Failed {
@@ -743,7 +744,7 @@ fn skill_finding_from(check: &str, f: hylla_findings::Finding) -> hylla_skill::F
 /// Projects a `hylla-deps` [`hylla_deps::CrossSurfaceFinding`] targeting a CI
 /// workflow onto the provider-pure [`hylla_skill::Finding`]: `message`/`check`
 /// = the JOIN check's rule id, `reasons` names WHICH finding flags WHICH
-/// workflow node (falsifiable, never a verdict — §1.1.20), `source_location`
+/// workflow node (falsifiable, never a verdict), `source_location`
 /// absent since the JOIN carries node ids, not file spans.
 fn ci_workflow_exposure_finding(
     check: &str,
@@ -843,16 +844,16 @@ pub struct SkillListOutput {
 /// `branch`, optional `version_pin` and `version_range`): the
 /// traversal is artifact/branch/snapshot-pinned through the shared
 /// [`HyllaServer::resolve_authority`] funnel BEFORE any storage touch, so a
-/// bound spawn structurally cannot walk another branch or a later snapshot
-/// (INV-201). `deny_unknown_fields`: a misspelled/extra param is a loud
-/// deserialization error, never a silently-ignored no-op (SPEC §1.1.22).
+/// bound spawn structurally cannot walk another branch or a later snapshot.
+/// `deny_unknown_fields`: a misspelled/extra param is a loud
+/// deserialization error, never a silently-ignored no-op (no silent caps).
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SkillRunParams {
     /// The skill to run, by name (see `hylla_skill_list`).
     pub skill_name: String,
     /// The bound artifact the skill's `scope_key` resolves to — MANDATORY
-    /// authority (SPEC §3.1.3).
+    /// authority.
     pub artifact_id: String,
     /// The bound artifact's branch — MANDATORY; branch is an identity key,
     /// never a wildcard.
@@ -881,12 +882,12 @@ pub struct GraphGroupDto {
     /// The bound this walk was run with.
     pub bound: u32,
     /// True when more nodes were reachable than `bound` allowed in — the
-    /// explicit, non-silent truncation signal (SPEC §1.1.22).
+    /// explicit, non-silent truncation signal.
     pub truncated: bool,
 }
 
 /// One suggested follow-up, wire-shaped — never a verdict, just "this edge
-/// leads somewhere the bounded walk didn't go" (SPEC §1.1.20).
+/// leads somewhere the bounded walk didn't go".
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SuggestedNextDto {
     /// The node just outside the group's boundary.
@@ -909,7 +910,7 @@ pub struct SourceLocationDto {
 
 /// One finding from a skill's composed check-pack, wire-shaped — mirrors
 /// [`hylla_skill::Finding`]. Carries `reasons` + `source_location` so it is
-/// FALSIFIABLE (why + where), never a verdict (§1.1.20).
+/// FALSIFIABLE (why + where), never a verdict.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct FindingDto {
     /// One-line headline (the check's rule id, or a plain walk observation).
@@ -952,7 +953,7 @@ impl HyllaServer {
 
     /// Runs a named skill: a bounded, scope-resolved graph pull
     /// returning a `GraphGroup` + findings + `suggested_next` + unknowns —
-    /// never a verdict (SPEC §1.1.20/§6.13).
+    /// never a verdict.
     #[tool(
         name = "hylla_skill_run",
         description = "Runs a named skill: a bounded graph pull plus its composed check-pack findings."
@@ -4451,7 +4452,7 @@ mod tests {
         );
     }
 
-    /// §14.1 hygiene, and the other half of the same rule: a check run reads AT
+    /// Read-point hygiene, and the other half of the same rule: a check run reads AT
     /// the call's pin, so a `code.ResourceAcquisition` living in another
     /// session's SCALED working overlay yields NO finding at a committed pin,
     /// while a LEGACY band-0 raw site at the same pin DOES — exactly what the

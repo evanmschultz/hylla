@@ -5,7 +5,7 @@
 //! module doc): only the adapter that produced a token may interpret it.
 //! A token carries EVERY key the page's read orders by — the same keys its
 //! stream resumes on — so a page resumes exactly where the previous one left
-//! off (SPEC §1.1.22 NO SILENT CAPS: `truncated` + `next_cursor` must let a
+//! off (NO SILENT CAPS: `truncated` + `next_cursor` must let a
 //! caller walk the whole result set). A token naming only the identity would
 //! skip every later window of that identity in a history read.
 

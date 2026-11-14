@@ -1,7 +1,7 @@
 //! The typed `Report` seam: every non-`serve` subcommand produces one of
 //! these, and this is the ONE place that decides how it prints — either a
-//! human-readable line (default) or machine-readable JSON (`--json`,
-//! SPEC-adjacent CLI convention every Hylla subcommand shares).
+//! human-readable line (default) or machine-readable JSON (`--json`, the
+//! CLI convention every Hylla subcommand shares).
 //!
 //! `serve` deliberately never produces a `Report` — see `cmd::run`'s doc for
 //! why (stdout protocol purity: only the MCP JSON-RPC stream may touch
@@ -105,7 +105,7 @@ impl Report {
                 );
                 // Surface the V7 pre-ingest sweep whenever it cleaned anything —
                 // a destructive removal of crashed/abandoned GDD edit residue is
-                // never silent (SPEC §1.1.22 NO SILENT CAPS). Steady-state clean
+                // never silent (NO SILENT CAPS). Steady-state clean
                 // sweeps stay quiet so the common line is uncluttered.
                 if !r.ingest.reconcile.is_clean() {
                     line.push_str(&format!(
@@ -123,7 +123,7 @@ impl Report {
                     // anomalies (DL-73 ruling 3 — conflicting later committed truth)
                     // must be visible on the human line too, not only in --json — a
                     // silently-not-reopened committed node is a fail-loud signal the
-                    // operator must see (SPEC §1.1.22 NO SILENT CAPS). Same
+                    // operator must see (NO SILENT CAPS). Same
                     // conditional-append shape as the bands-ahead precedent above.
                     if !r.ingest.reconcile.reopen_anomalies.is_empty() {
                         line.push_str(&format!(
@@ -251,7 +251,7 @@ impl Report {
                 }
                 // A unit that became several nodes no longer answers to the id
                 // it had: the operator declared a size and must see what it did
-                // (SPEC §1.1.22 NO SILENT CAPS).
+                // (NO SILENT CAPS).
                 if !r.ingest.content_splits.is_empty() {
                     let pieces: usize = r
                         .ingest
@@ -478,8 +478,8 @@ impl Report {
             Report::Retraction(r) => {
                 // L4: counts for ALL outcome vectors ALWAYS appear (a `0` is a
                 // truthful "none", never an omission), then every non-empty
-                // vector's DOIs are echoed VERBATIM below (NO SILENT CAPS, SPEC
-                // §1.1.22) — a scripting operator sees WHICH DOIs, not just a
+                // vector's DOIs are echoed VERBATIM below (NO SILENT CAPS)
+                // — a scripting operator sees WHICH DOIs, not just a
                 // number. `cas_retries` + the split window counts are surfaced
                 // so a contended/time-travel run is auditable from the line.
                 let mut line = format!(
@@ -816,7 +816,7 @@ mod tests {
 
     /// THE PREVIEW CAP IS ANNOUNCED, NEVER SILENT. The human search line lists
     /// [`SEARCH_PREVIEW`] hits out of a larger set; a cap nobody stated would be
-    /// exactly the silent cap §1 forbids, so the line must SAY it is previewing,
+    /// exactly the silent cap Hylla forbids, so the line must SAY it is previewing,
     /// name how many it showed, and name the way to the rest. The control below
     /// shows a set that fits printing no notice at all — so the notice tracks a
     /// cut that happened rather than the cap's existence.
@@ -914,7 +914,7 @@ mod tests {
     }
 
     /// F2 (DL-46): `Report::Retraction.human()` surfaces the conflict DOIs and
-    /// the unmatched DOIs VERBATIM (NO SILENT CAPS, SPEC §1.1.22) — a human-line
+    /// the unmatched DOIs VERBATIM (NO SILENT CAPS) — a human-line
     /// operator sees WHICH DOIs disagreed / had no binding, not just counts.
     #[test]
     fn retraction_human_surfaces_conflict_and_unmatched_dois_verbatim() {

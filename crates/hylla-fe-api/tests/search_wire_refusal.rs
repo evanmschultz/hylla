@@ -214,7 +214,7 @@ fn search_refuses_every_input_vector_mode_cannot_carry_naming_it() {
 }
 
 /// A zero neighbour count is not a bound. Defaulting or clamping it is the
-/// silent cap SPEC §1.1.22 forbids, so it is a named refusal.
+/// forbidden silent cap, so it is a named refusal.
 #[test]
 fn search_refuses_a_zero_neighbour_count() {
     let server = start_devserver();

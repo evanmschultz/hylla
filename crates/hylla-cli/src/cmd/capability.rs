@@ -24,8 +24,8 @@ pub struct MintArgs {
     /// empty key is a credential nothing can be attributed to.
     #[arg(value_parser = NonEmptyStringValueParser::new())]
     pub workflow_id: String,
-    /// Corpus artifact the capability is granted over. Hylla infers NO default
-    /// (HYLLA §1): a guessed scope grants authority nobody declared.
+    /// Corpus artifact the capability is granted over. Hylla infers NO default:
+    /// a guessed scope grants authority nobody declared.
     #[arg(long, value_parser = NonEmptyStringValueParser::new())]
     pub artifact_id: String,
     /// Branch within the artifact — mandatory non-empty, like `ArtifactRef`.

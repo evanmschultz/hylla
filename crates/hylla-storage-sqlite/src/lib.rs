@@ -304,8 +304,8 @@ pub enum SqliteError {
     WorkEmbeddingJobSchemaRequired,
 
     /// `get_artifact` was asked for a key with no row — never a
-    /// silently-returned zero-value `ArtifactMeta` (SPEC identity-triple
-    /// round-trip contract).
+    /// silently-returned zero-value `ArtifactMeta` (the identity triple must
+    /// round-trip).
     #[error("artifact not found: {0}")]
     ArtifactNotFound(ArtifactRef),
 
@@ -1513,7 +1513,7 @@ impl SqliteStorage {
     }
 
     /// Opens a purely in-memory database — the fast test tier's substrate
-    /// (SPEC "embedded SQLite should be in-process-testable without Docker").
+    /// (embedded SQLite is testable in-process, without Docker).
     /// Nothing survives past the returned value being dropped.
     ///
     /// The vector-index width is UNSET until

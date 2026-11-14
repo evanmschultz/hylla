@@ -1,7 +1,7 @@
 //! `SqliteStorage::reconcile_working_band` — a sweep that removes every GDD
 //! working-band row and restores committed HEAD.
 //!
-//! **Ingest never calls it (SPEC INV-077).** No row records whether its
+//! **Ingest never calls it (DL-234).** No row records whether its
 //! session is alive, so the sweep cannot tell a crashed session's residue from
 //! an agent's open edit. Ingest refuses on working rows instead; an explicit
 //! discard is [`SqliteStorage::abandon_working_band`].

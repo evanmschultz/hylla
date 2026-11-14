@@ -518,9 +518,9 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
         .map_err(|why| why.naming_unreadable(&unreadable));
     // The durable, config-resolved WAL root. Every serve on this data dir
     // shares it, so this one claims its own locked directory under it and
-    // recovery replays only the logs of serves that are gone (SPEC §6.7.6, G2).
+    // recovery replays only the logs of serves that are gone (G2).
     let wal_root = common::resolve_gdd_wal_dir(&cascade)?;
-    // Resolve the weighted-graph rerank tuning (INV-117) through the ONE
+    // Resolve the weighted-graph rerank tuning through the ONE
     // config cascade and inject it — WITHOUT this the served rank silently
     // falls back to `HyllaServer`'s compiled-in defaults and the operator's
     // `weights` row is dead. Fail-loud here (before serving a byte) on any
@@ -826,7 +826,7 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
         None => server,
     };
     // Startup crash-recovery: converge any edit-session intent a prior
-    // process left dangling BEFORE serving (SPEC §6.7.6 step 5). Fail loud —
+    // process left dangling BEFORE serving. Fail loud —
     // a WAL that cannot be recovered must not be silently served over.
     //
     // `recover_gdd` converges the WAL edit INTENT only; the working GRAPH rows a

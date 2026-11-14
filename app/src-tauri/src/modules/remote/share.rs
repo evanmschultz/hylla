@@ -388,7 +388,7 @@ pub fn on_owner_change(watch: Watcher) {
 /// The declared hold, kept where the paths that set a holder can read it. They
 /// are reached from the desktop's own keyboard as well as from a connection, and
 /// that path carries no declaration; taking one from thin air would compile the
-/// number §1 requires the user to declare.
+/// number the user must declare (DL-157: Hylla hardcodes nothing).
 static HOLD: LazyLock<Mutex<Option<Duration>>> = LazyLock::new(Mutex::default);
 
 fn declared_hold() -> Option<Duration> {
