@@ -160,6 +160,41 @@ export function newItems<T extends { id: string }>(
 }
 
 /**
+ * How many ids no longer on the board stay known. An archived card leaves the
+ * board as a deleted one does, and what was known on it must outlast the
+ * archive, so a restore brings nothing old back as news. The bound keeps a
+ * deleted card's ids from piling up.
+ */
+export const GONE_KEPT = 5000;
+
+/**
+ * `ids`, oldest first, less the oldest of those absent from `live` beyond
+ * `GONE_KEPT`.
+ */
+export function keepRecentGone(
+  ids: Iterable<string>,
+  live: ReadonlySet<string>,
+): string[] {
+  const all = [...ids];
+  let over = all.filter((id) => !live.has(id)).length - GONE_KEPT;
+  if (over <= 0) return all;
+  return all.filter((id) => {
+    if (live.has(id) || over === 0) return true;
+    over -= 1;
+    return false;
+  });
+}
+
+/** What is known after a read: what is there now, and what went, bounded. */
+export function knownAfter(
+  known: Set<string> | null,
+  now: readonly { id: string }[],
+): Set<string> {
+  const live = new Set(now.map((item) => item.id));
+  return new Set(keepRecentGone(new Set([...(known ?? []), ...live]), live));
+}
+
+/**
  * The questions, comments and adds of the developer on a card in a column
  * that is the person's alone. A notice about one would carry a draft's words off the desktop, to
  * a phone's lock screen among other places (DL-574 item 3, DL-648).
