@@ -216,10 +216,8 @@ export interface BoardDraft {
    * once the card is unarchived.
    */
   archived: string | null;
-  /**
-   * Why the board refused the box's last save, in its own sentence. Nothing
-   * was written; it is tried again when the box changes or opens again.
-   */
+  /** Why the board refused the box's last save, in its own sentence. Nothing
+   * was written; it is tried again when the box changes or opens again. */
   refused: { kind: string; message: string } | null;
   /**
    * A clash choice waits for the words it drops to be kept on this device;
@@ -555,9 +553,12 @@ export function useBoardDraft({
       if (!alive()) return;
       const after = readMeta(key);
       if (out.outcome === "refused") {
-        // Nothing was written, and the same save is refused again: no timer
-        // tries it; a change to the box or its next opening does.
-        writeMeta(key, { ...after, pending: lost });
+        // Nothing was written, and no timer tries it: a change to the box or
+        // its opening does. A base that is no version is damaged: it goes.
+        const base = out.kind === "bad_version" ? null : after.base;
+        again.current = base !== after.base;
+        writeMeta(key, { ...after, base, pending: lost });
+        if (again.current) return;
         setRefused({ kind: out.kind, message: out.message });
         setUnsaved(null);
         return;

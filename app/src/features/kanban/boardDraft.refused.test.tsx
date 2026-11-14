@@ -262,6 +262,48 @@ describe("a draft the board refuses", () => {
   });
 });
 
+// The board hands out no base that is not a version, so one it calls bad is
+// damaged on this device: the words go again as a first draft.
+describe("a save the board refuses for its base", () => {
+  it("drops the base and saves again as a first draft, with no refusal said", async () => {
+    const board = new DraftBoard();
+    const answers = board.answers();
+    let damaged = false;
+    const d = desktop({
+      ...answers,
+      hylla_kanban_board: () => emptyBoard(),
+      hylla_draft_save: (r: unknown) => {
+        const base =
+          (r as { request: { base?: string | null } }).request.base ?? null;
+        if (damaged && base !== null) {
+          return { outcome: "refused", kind: "bad_version", message: MESSAGE };
+        }
+        return answers.hylla_draft_save(r as never);
+      },
+    });
+    const saves = () => d.calls("hylla_draft_save");
+    render(<Box client={d.client} />);
+    await waitFor(() => expect(d.calls("hylla_draft_get")).toHaveLength(1));
+    fireEvent.change(box(), { target: { value: WORDS } });
+    await waitFor(() => expect(board.read(TARGET)?.text).toBe(WORDS));
+    // The base this device holds is refused as no version; no draft is open.
+    damaged = true;
+    board.deleteDraft(TARGET);
+    fireEvent.change(box(), { target: { value: `${WORDS}, and more` } });
+    await waitFor(
+      () => expect(board.read(TARGET)?.text).toBe(`${WORDS}, and more`),
+      { timeout: 3000 },
+    );
+    const bases = saves().map(
+      (c) => (c.request as { base?: string | null }).base ?? null,
+    );
+    expect(bases.slice(-2)).toEqual([expect.any(String), null]);
+    expect(screen.queryByTestId("draft-refused")).toBe(null);
+    expect(screen.queryByTestId("draft-clash")).toBe(null);
+    expect(typed()).toBe(`${WORDS}, and more`);
+  });
+});
+
 describe("a save that cannot reach the board", () => {
   it("is still tried again every 3 s, with no refusal said", async () => {
     const s = setUp();
