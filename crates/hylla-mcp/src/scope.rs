@@ -1,15 +1,15 @@
-//! `ScopeBinding` — the mandatory per-spawn gate SPEC §1.1.16 requires on
-//! every MCP read/write/tool-list.
+//! `ScopeBinding` — the mandatory per-spawn gate on every MCP
+//! read/write/tool-list.
 //!
-//! §1.1.6 ("consumer-defined gating") + §1.1.16 ("search-result + graph-nav
-//! consumer-gate invariant") say the CONSUMER chooses which node `kind`s and
+//! Gating is consumer-defined, and the search-result + graph-nav consumer
+//! gate is an invariant: the CONSUMER chooses which node `kind`s and
 //! `language`s it may see, and Hylla enforces that choice server-side on
 //! every read AND write — never trusting an agent to self-police. A binding
 //! is allow-list-first (an explicit `*_allow` set narrows to exactly that
 //! set) with a deny-list applied on top (so an allow-list can still carve
-//! out an exception), matching the SPEC's `kinds_allow`/`kinds_deny` naming.
+//! out an exception), matching the `kinds_allow`/`kinds_deny` naming.
 //! `tools_allow`/`tools_deny` is the tool-identity half of the same
-//! contract: §1.1.7 says a disallowed tool must never even appear in
+//! contract: a disallowed tool must never even appear in
 //! `tools/list`, which is a coarser gate than per-result kind filtering.
 
 use std::collections::HashSet;
@@ -43,7 +43,7 @@ pub struct ScopeBinding {
     pub tools_allow: Option<HashSet<String>>,
     /// Wire names excluded even if present in `tools_allow`.
     pub tools_deny: HashSet<String>,
-    /// The joined per-spawn AUTHORITY binding (SPEC §3.1.3): allowed
+    /// The joined per-spawn AUTHORITY binding: allowed
     /// artifact+branch, resolved snapshot ceiling/base, optional fixed range,
     /// optional shadow/session identity. `None` = UNBOUND (manual unrestricted
     /// serving); `Some` = a lagom-pinned spawn the G14-B/C handlers enforce the
@@ -55,8 +55,8 @@ pub struct ScopeBinding {
 impl ScopeBinding {
     /// A binding with no `_allow` narrowing and no `_deny` exclusions —
     /// every kind, language, and tool is permitted. The default for a
-    /// consumer that opts out of gating entirely (§1.1.6: Hylla supports
-    /// gating, it never forces it).
+    /// consumer that opts out of gating entirely (Hylla supports gating, it
+    /// never forces it).
     pub fn unrestricted() -> Self {
         Self::default()
     }
@@ -64,7 +64,7 @@ impl ScopeBinding {
     /// Attaches (or clears) the per-spawn [`AuthorityBinding`], returning the
     /// binding for a builder-style bind path (`hylla serve` AC5). Kept separate
     /// from the kind/language/tool sets because authority is a DISTINCT gate
-    /// dimension (SPEC §3.1.3) the G14-B/C handlers own, not a fourth allow/deny
+    /// dimension the G14-B/C handlers own, not a fourth allow/deny
     /// list.
     #[must_use]
     pub fn with_authority(mut self, authority: Option<AuthorityBinding>) -> Self {
@@ -88,8 +88,8 @@ impl ScopeBinding {
         allows(tool, &self.tools_allow, &self.tools_deny)
     }
 
-    /// Gates a write op by `kind`, per SPEC §1.1.16 ("write ops... raising
-    /// `out-of-scope-write` rather than silently succeeding").
+    /// Gates a write op by `kind`: write ops raise `out-of-scope-write`
+    /// rather than silently succeeding.
     pub fn check_write(&self, kind: &str) -> Result<(), McpError> {
         if self.allows_kind(kind) {
             Ok(())
@@ -98,8 +98,8 @@ impl ScopeBinding {
         }
     }
 
-    /// Gates a direct tool call by wire name, per SPEC §1.1.7's tool-level
-    /// half of the gate.
+    /// Gates a direct tool call by wire name: the tool-level half of the
+    /// gate.
     pub fn check_tool(&self, wire_name: &str) -> Result<(), McpError> {
         if self.allows_tool(wire_name) {
             Ok(())

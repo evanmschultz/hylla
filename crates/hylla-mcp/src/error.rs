@@ -1,10 +1,10 @@
 //! `McpError` — the typed error surface every tool body in this crate
 //! branches on.
 //!
-//! SPEC §1.1.16 requires that scope violations raise a *typed* condition
+//! Scope violations raise a *typed* condition
 //! (`out-of-scope-write`, `traversal-error: filtered-cycle-detected`) rather
 //! than a stringly-encoded message an agent has to substring-match. Every
-//! variant here maps 1:1 onto an invariant named in the spec digest so a
+//! variant here maps 1:1 onto one named invariant so a
 //! future tool body can `match` on the variant instead of grepping
 //! `to_string()`. [`McpError`] also converts into rmcp's wire-level
 //! [`rmcp::ErrorData`] so tool handlers can `?`-propagate it directly.
@@ -33,9 +33,9 @@ pub enum McpError {
     },
 
     /// A write op (`hylla_graph_edit*`) targeted a `kind` the caller's
-    /// [`crate::scope::ScopeBinding`] does not permit — SPEC §1.1.16: write
-    /// ops are "symmetrically scope-gated, raising `out-of-scope-write`
-    /// rather than silently succeeding."
+    /// [`crate::scope::ScopeBinding`] does not permit. Write ops are
+    /// symmetrically scope-gated, raising `out-of-scope-write` rather than
+    /// silently succeeding.
     #[error("out-of-scope-write: kind `{kind}` is not writable under the current scope binding")]
     OutOfScopeWrite {
         /// The node/edge `kind` the write attempted to touch.
@@ -44,7 +44,7 @@ pub enum McpError {
 
     /// A wire-name was called that the caller's `tools_allow`/`tools_deny`
     /// binding does not enable — the tool-level half of the "disallowed
-    /// tools never appear in `tools/list`" contract (SPEC §1.1.7); this
+    /// tools never appear in `tools/list`" contract; this
     /// variant is what a direct `call_tool` (bypassing the advertised list)
     /// is rejected with.
     #[error("tool `{wire_name}` is not enabled for the current scope binding")]
@@ -53,7 +53,7 @@ pub enum McpError {
         wire_name: String,
     },
 
-    /// Graph-nav tunneling (SPEC §1.1.16) walked into a cycle composed
+    /// Graph-nav tunneling walked into a cycle composed
     /// entirely of scope-filtered nodes, so it can never reach a visible
     /// node again — this must terminate loudly rather than loop forever or
     /// silently truncate.
@@ -64,7 +64,7 @@ pub enum McpError {
     },
 
     // --- Authority-gate wire errors (G14-A CONTRACT; enforced by G14-B/C).
-    // Stable machine tags mirror the SPEC §3.1.3 authority pin dimensions so a
+    // Stable machine tags mirror the authority pin dimensions so a
     // bound-spawn client branches on the typed condition, never the message.
     /// A partial per-spawn authority tuple reached the bind path: the required
     /// `artifact_id` + `branch` + `version_pin` triple is all-or-none, and a
@@ -121,7 +121,7 @@ pub enum McpError {
     },
 
     /// A GDD working-band write landed outside the snapshot band the spawn's
-    /// session identity owns (SPEC §6.7.6.2) — writes stay inside the fixed
+    /// session identity owns — writes stay inside the fixed
     /// session's band, never another session's.
     #[error(
         "working-band-mismatch: write band `{requested_band}` != session band `{session_band}`"
@@ -134,7 +134,7 @@ pub enum McpError {
     },
 
     /// A shadow/session-scoped tool was called with an identity other than the
-    /// one the spawn is pinned to (SPEC §6.7) — the id cannot be forged.
+    /// one the spawn is pinned to — the id cannot be forged.
     #[error("shadow-session-mismatch: identity `{requested}` != pinned identity `{pinned}`")]
     ShadowSessionMismatch {
         /// The shadow/session id the caller supplied.
@@ -145,8 +145,8 @@ pub enum McpError {
 
     /// A bound `WgS`-class write (`hylla_graph_edit*`) reached the authority-write
     /// gate ([`crate::authority_gate::enforce_write_authority`], D4a) with NO fixed
-    /// session/shadow identity — a working-band write MUST land in a pinned band
-    /// (§6.7.6.2), so a bound spawn missing its identity is refused LOUD rather
+    /// session/shadow identity — a working-band write MUST land in a pinned band,
+    /// so a bound spawn missing its identity is refused LOUD rather
     /// than defaulting to a live-graph write. Carries no field: the refusal IS the
     /// message — the gate never guesses which band the write meant.
     #[error("write-identity-required: bound write requires a fixed session/shadow identity")]

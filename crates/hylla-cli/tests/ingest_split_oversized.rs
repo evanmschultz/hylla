@@ -400,7 +400,7 @@ fn widest_piece(nodes: &BTreeMap<String, Row>, pieces: &[String]) -> i64 {
         .expect("a split unit has pieces")
 }
 
-/// SPEC DES-120: the `_N` enumeration is scoped to the ONE parent unit being
+/// The `_N` enumeration is scoped to the ONE parent unit being
 /// split, so inserting a sibling ABOVE it renumbers nothing. A document-wide
 /// counter would fail here, which is the point.
 ///

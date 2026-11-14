@@ -1,4 +1,4 @@
-//! Parse-or-refuse, the declared artifact type (DL-383 item 3, SPEC INV-218)
+//! Parse-or-refuse, the declared artifact type (DL-383 item 3)
 //! and the open-edit-session refusal (DL-234), put to all three ingest hosts:
 //! the CLI binary, `hylla_ingest` over the real `hylla serve` stdio binary, and
 //! the FE contract crate's `ingest_start`, over one on-disk corpus and one

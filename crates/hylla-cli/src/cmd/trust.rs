@@ -111,7 +111,7 @@ pub struct TrustEntry {
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum TrustReport {
     /// `trust list` — the recorded decisions + whether an explicit limit
-    /// truncated the drain (SPEC §1.1.22).
+    /// truncated the drain (no silent caps).
     List {
         /// The listed rows (deepest-prefix semantics are a query concern; this
         /// is the raw stored set, path-ordered).

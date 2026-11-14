@@ -8,7 +8,7 @@
 //! the caller's scope binding. A hidden node is never shown; a visible node
 //! reached THROUGH hidden ones is, with a tunnel entry naming how many hidden
 //! hops it crossed, and a directed cycle made only of hidden nodes is the loud
-//! [`crate::McpError::FilteredCycleDetected`] (SPEC INV-142). Every bound that
+//! [`crate::McpError::FilteredCycleDetected`]. Every bound that
 //! cut the answer is reported. `hylla_imports_find` is a thinner wrapper,
 //! mirroring `hylla_search`'s own structure.
 
@@ -57,14 +57,14 @@ impl ScopedItem for NavHop {
 /// Wire params for `hylla_graph_nav`.
 ///
 /// `deny_unknown_fields`: an extra/misspelled param is a loud deserialization
-/// error, never a silently-dropped no-op (SPEC §1.1.22 NO SILENT CAPS).
+/// error, never a silently-dropped no-op (NO SILENT CAPS).
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GraphNavParams {
     /// The traversal's starting node id.
     pub start: String,
-    /// The bound artifact this traversal walks — MANDATORY authority (SPEC
-    /// §3.1.3); the whole walk is artifact/branch/snapshot-pinned, so the
+    /// The bound artifact this traversal walks — MANDATORY authority; the
+    /// whole walk is artifact/branch/snapshot-pinned, so the
     /// frontier can never cross into another branch or past the ceiling.
     pub artifact_id: String,
     /// The bound artifact's branch — MANDATORY; branch is an identity key.
@@ -204,14 +204,14 @@ pub struct GraphNavOutput {
 /// Wire params for `hylla_imports_find`.
 ///
 /// `deny_unknown_fields`: an extra/misspelled param is a loud deserialization
-/// error, never a silently-dropped no-op (SPEC §1.1.22 NO SILENT CAPS).
+/// error, never a silently-dropped no-op (NO SILENT CAPS).
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImportsFindParams {
     /// The imported package/module name to find importers of.
     pub import_name: String,
-    /// The bound artifact this lookup reads — MANDATORY authority (SPEC
-    /// §3.1.3); artifact/branch/snapshot-pinned before storage.
+    /// The bound artifact this lookup reads — MANDATORY authority;
+    /// artifact/branch/snapshot-pinned before storage.
     pub artifact_id: String,
     /// The bound artifact's branch — MANDATORY; branch is an identity key.
     pub branch: String,
@@ -228,7 +228,7 @@ pub struct ImportsFindParams {
 
 #[tool_router(router = link_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
-    /// One-call multi-hop subgraph, scope-tunneling (SPEC §1.1.16, DL-358).
+    /// One-call multi-hop subgraph, scope-tunneling (DL-358).
     #[tool(
         name = "hylla_graph_nav",
         description = "Returns the neighbourhood of a start node in one call: nodes AND the edges \
@@ -249,7 +249,7 @@ impl HyllaServer {
             .map_err(rmcp::ErrorData::from)
     }
 
-    /// Reverse-lookup: artifacts importing a given import path (SPEC §5.9).
+    /// Reverse-lookup: artifacts importing a given import path.
     #[tool(
         name = "hylla_imports_find",
         description = "Finds every node with an imports edge targeting the given import name, scope-filtered."
@@ -377,7 +377,7 @@ pub(crate) fn read_at(at: hylla_model::SnapshotPredicate) -> i64 {
 /// edge touching one are withheld and counted, and a visible node reached only
 /// through hidden ones gets a tunnel entry instead of a dangling edge.
 ///
-/// A directed cycle made only of hidden nodes is refused (SPEC INV-142); a
+/// A directed cycle made only of hidden nodes is refused; a
 /// hidden dead end is not.
 pub(crate) fn project_subgraph(
     scope: &crate::ScopeBinding,

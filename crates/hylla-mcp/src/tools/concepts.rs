@@ -1,7 +1,6 @@
 //! `hylla_submit_concepts` / `hylla_link_corpus` +
 //! `hylla_concept_extract_{ready,mark_done}` — the storage-backed halves of
-//! the cross-domain concept-group killer feature (SPEC §1.1.18/§1.1.21,
-//! §4.10, §7).
+//! the cross-domain concept-group killer feature.
 //!
 //! `hylla_submit_concepts` is a thin wrapper over
 //! [`hylla_concept::handlers::submit_selected_concepts`] — that function's
@@ -15,8 +14,7 @@
 //! providers and the per-model thresholds themselves are read from the
 //! user's `settings.db` rows on every call (DL-631 item 5), so what the user
 //! set in Settings is what runs and an agent cannot substitute its own. A row
-//! the call needs and the user never set is refused by name, never defaulted
-//! (SPEC §1.1.25).
+//! the call needs and the user never set is refused by name, never defaulted.
 use std::num::NonZeroUsize;
 
 use hylla_chat_client::{DeclaredClientError, declared_client};
@@ -59,12 +57,12 @@ pub(crate) enum ConceptToolError {
     /// The declared model or provider rows failed to resolve, or the
     /// embedding algo has no `max_input_tokens` cap
     /// ([`hylla_config::ConfigError::MissingEmbeddingCap`], fail-loud — never an
-    /// uncapped embed, §1.1.22).
+    /// uncapped embed).
     #[error(transparent)]
     Config(#[from] hylla_config::ConfigError),
     /// The embeddings pre-flight token counter could not be built — an unknown
     /// `models.<algo>.tokenizer` name. Fail-loud: a wrong tokenizer yields wrong
-    /// pre-flight counts (the silent-cap class §1.1.22 forbids).
+    /// pre-flight counts (the forbidden silent-cap class).
     #[error(transparent)]
     Llm(#[from] hylla_llm::LlmError),
     /// The embedding algorithm has no `models.<algo>.tokenizer` configured; the
@@ -88,8 +86,8 @@ pub(crate) enum ConceptToolError {
         algo_id: String,
     },
     /// A declared prompt body was asked for on a server with no `settings.db`
-    /// wired. Fail loud: Hylla ships no compiled body to fall back to (§1
-    /// HARDCODES-NOTHING), so there is nothing to render.
+    /// wired. Fail loud: Hylla ships no compiled body to fall back to (DL-157,
+    /// Hylla hardcodes nothing), so there is nothing to render.
     #[error(
         "no settings.db is wired, so the declared prompt \
          ({group:?}, {node_type:?}, {action:?}) cannot be resolved"
@@ -112,7 +110,7 @@ pub(crate) enum ConceptToolError {
     },
     /// Reading a declared prompt row failed — including the fail-loud
     /// `PromptNotFound`, which names the group, node type and action that
-    /// missed. Never substituted from another key (SPEC `INV-101`).
+    /// missed. Never substituted from another key.
     #[error(transparent)]
     Settings(#[from] hylla_settings::SettingsError),
     /// `ArtifactRef::new` rejected an empty `artifact_id`/`branch`.
@@ -151,7 +149,7 @@ pub(crate) enum ConceptToolError {
     },
     /// A caller-supplied bound (`edge_version`, `resummarize_attempt`)
     /// was invalid — every such bound in this crate's tools is required and
-    /// explicit (SPEC §1.1.22 NO SILENT CAPS).
+    /// explicit (NO SILENT CAPS).
     #[error("`{field}` must be greater than zero")]
     ZeroBound {
         /// Which param was zero.
@@ -199,7 +197,7 @@ pub(crate) enum ConceptToolError {
     /// A declared aggregate batch bound resolved to a value this platform cannot
     /// use as a request-shape bound. Names the KEYPATH, because the operator must
     /// edit the declaration in force — Hylla compiles no batch number to fall back
-    /// to (DL-227, §1 HARDCODES-NOTHING).
+    /// to (DL-227, DL-157 HARDCODES-NOTHING).
     #[error("`{key}` value {value} is not a usable per-request batch bound on this platform")]
     UnusableBatchBound {
         /// Keypath that supplied the unusable value.
@@ -648,7 +646,7 @@ fn submit_error_data(error: hylla_concept::handlers::SubmitConceptsError) -> rmc
         // telling the submitting agent what to do next — the working-clobber
         // and CAS-drift refusals carry a `To proceed:` remedy tail — and
         // dropping it for a constant is a silent cap on the operator surface
-        // (§1 NO SILENT CAPS). Safe to echo: the refusal text is built from
+        // (NO SILENT CAPS). Safe to echo: the refusal text is built from
         // node ids, scopes, snapshots and compiled remedy sentences; no
         // declared env value reaches the storage layer. The code stays
         // INTERNAL_ERROR — the agent cannot fix its own request.
@@ -1038,7 +1036,7 @@ pub struct LinkCorpusParams {
     /// The DECLARED `prompt_templates` key whose body the pairwise judge
     /// renders. Required, with no compiled default: the body is the user's to
     /// own, and a key this tool chose for them would be exactly the compiled
-    /// policy §1 forbids.
+    /// policy DL-157 forbids (Hylla hardcodes nothing).
     ///
     /// The version travels WITH the resolved row, so it cannot diverge from the
     /// body actually rendered — which is why there is no `judge_prompt_version`
@@ -1047,8 +1045,8 @@ pub struct LinkCorpusParams {
     /// Id of the `models.<algo>` settings row for the embedder: its cap,
     /// margin, tokenizer and fallback policy drive the Em1 pre-flight guard,
     /// and a row with no `max_input_tokens` is refused
-    /// ([`hylla_config::ConfigError::MissingEmbeddingCap`]; never uncapped,
-    /// §1.1.22). The thresholds for both models, and the most candidate pairs
+    /// ([`hylla_config::ConfigError::MissingEmbeddingCap`]; never uncapped).
+    /// The thresholds for both models, and the most candidate pairs
     /// the prefilter keeps, come from the `concepts.analogy_policy` settings
     /// row — the one place a user declares them, so no call can run under
     /// another budget than the one Settings shows.
@@ -1057,10 +1055,10 @@ pub struct LinkCorpusParams {
     /// (a plain String; no server-side id minting).
     pub run_id: String,
     /// 1-based resummarize attempt for this pass (default 1). Threaded into the
-    /// §6.3.2.3 fallback phase matrix so a re-run of an over-cap SUMMARY past
+    /// fallback phase matrix so a re-run of an over-cap SUMMARY past
     /// [`hylla_llm::MAX_RESUMMARIZE_ATTEMPTS`] reports terminal `reject` instead
     /// of looping (finding S4). Validated ≥ 1 — a `0` is a loud
-    /// [`ConceptToolError::ZeroBound`], never coerced to "try 1" (§1.1.22).
+    /// [`ConceptToolError::ZeroBound`], never coerced to "try 1".
     #[serde(default = "default_resummarize_attempt")]
     pub resummarize_attempt: u8,
 }
@@ -1073,7 +1071,7 @@ fn default_resummarize_attempt() -> u8 {
 }
 
 /// One REPORTED over-cap embedding fallback, wire-shaped
-/// ([`hylla_llm::FallbackEvent`] projected for MCP output — §6.3.2, §1.1.22).
+/// ([`hylla_llm::FallbackEvent`] projected for MCP output; never silent).
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct FallbackEventDto {
     /// Exact sense id of the over-cap concept.
@@ -1091,7 +1089,7 @@ pub struct FallbackEventDto {
     pub cap: u64,
     /// The canonical fallback-policy token (`resummarize|split|reject`).
     pub policy: String,
-    /// The §6.3.2.3-resolved action token (`resummarize|split|reject`).
+    /// The resolved action token (`resummarize|split|reject`).
     pub outcome: String,
     /// The resummarize attempt number iff `outcome == "resummarize"`.
     pub resummarize_attempt: Option<u8>,
@@ -1115,21 +1113,21 @@ pub struct LinkCorpusOutput {
     /// Whether `budget` cut candidates the embed threshold kept.
     pub prefilter_truncated: bool,
     /// Every over-cap concept the embeddings pre-flight guard rejected —
-    /// REPORTED, never silent (§6.3.2, §1.1.22 NO SILENT CAPS).
+    /// REPORTED, never silent (NO SILENT CAPS).
     pub fallback_events: Vec<FallbackEventDto>,
 }
 
 /// Wire params for `hylla_concept_extract_ready`.
 ///
 /// `deny_unknown_fields`: an extra/misspelled param is a loud deserialization
-/// error, never a silently-dropped no-op (SPEC §1.1.22 NO SILENT CAPS). The
+/// error, never a silently-dropped no-op (NO SILENT CAPS). The
 /// artifact and branch are schema-mandatory and an absent pin is the latest
 /// (this is a bounded READ that funnels the shared `resolve_authority`).
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConceptExtractReadyParams {
-    /// The artifact whose extract-readiness to report — MANDATORY authority
-    /// (SPEC §3.1.3/§14.1); the frontier is artifact/branch/snapshot-pinned.
+    /// The artifact whose extract-readiness to report — MANDATORY authority;
+    /// the frontier is artifact/branch/snapshot-pinned.
     pub artifact_id: String,
     /// The artifact's branch — MANDATORY; branch is an identity key.
     pub branch: String,
@@ -1182,7 +1180,7 @@ pub struct ConceptExtractMarkDoneOutput {
 #[tool_router(router = concepts_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
     /// Converges/mints the corpus-scope concept node for each candidate and
-    /// writes artifact-scoped `expresses` edges (SPEC §1.1.18).
+    /// writes artifact-scoped `expresses` edges.
     #[tool(
         name = "hylla_submit_concepts",
         description = "Submits concepts with auto, exact, or caller-keyed new sense selection and returns each canonical exact sense id."
@@ -1199,8 +1197,7 @@ impl HyllaServer {
     }
 
     /// Runs the embeddings-prefilter + LLM-pairwise-verdict analogy pipeline
-    /// over a caller-supplied concept batch and mints `analogous-to` edges
-    /// (SPEC §4.3.2).
+    /// over a caller-supplied concept batch and mints `analogous-to` edges.
     #[tool(
         name = "hylla_link_corpus",
         description = "Runs the embeddings-prefilter + LLM-pairwise-verdict analogy pipeline and mints analogous-to edges, using the models, providers, per-model thresholds and pair budget the user declared in settings."
@@ -1217,8 +1214,7 @@ impl HyllaServer {
     }
 
     /// Reports whether an artifact is ready for the concept EXTRACT phase:
-    /// its summary frontier is empty AND it is not already marked done
-    /// (SPEC §4.11.1 phase 1).
+    /// its summary frontier is empty AND it is not already marked done.
     #[tool(
         name = "hylla_concept_extract_ready",
         description = "Reports whether an artifact is ready for the concept extract phase: its summary frontier is empty and it is not already marked done."
@@ -1235,7 +1231,7 @@ impl HyllaServer {
     }
 
     /// Writes an artifact's durable extract-done marker so the extract-ready
-    /// feed stops re-emitting it — idempotent (SPEC §4.11.1 phase 1).
+    /// feed stops re-emitting it — idempotent.
     #[tool(
         name = "hylla_concept_extract_mark_done",
         description = "Writes an artifact's durable extract-done marker so the extract-ready feed stops re-emitting it (idempotent)."
@@ -1277,7 +1273,7 @@ impl HyllaServer {
             .await?;
         let artifact = bounded.artifact_ref;
 
-        // Symmetric kind gate (the `Wm` write half, SPEC §1.1.16): the corpus
+        // Symmetric kind gate (the `Wm` write half): the corpus
         // `concept.Concept` node this submission converges/mints (kind minted as
         // `"concept.Concept"` in
         // `hylla_concept::handlers::submit_selected_concepts`) must be in scope,
@@ -1288,7 +1284,7 @@ impl HyllaServer {
         self.scope()
             .check_write("concept.Concept")
             // Route `OutOfScopeWrite` through `Authority`→`ToolError::Scope` so the
-            // SPEC-named `out-of-scope-write` tag survives to the wire unflattened
+            // named `out-of-scope-write` tag survives to the wire unflattened
             // (the same path `resolve_authority`/`mark_done` use for typed tags).
             .map_err(|e| ConceptToolError::Authority(e.into()))?;
 
@@ -1300,7 +1296,7 @@ impl HyllaServer {
         let edge_snapshot = hylla_model::Snapshot::committed(params.edge_version)
             .map_err(ConceptToolError::SnapshotDerive)?;
 
-        // DL-92 (§1.1.30 — lagom bounds gate WRITES too): `edge_version` is a
+        // DL-92 (lagom bounds gate WRITES too): `edge_version` is a
         // CALLER-CHOSEN band independent of the authority pin, so a spawn bound at
         // `Snapshot(N)` could otherwise mint `expresses` edges at `M > N` —
         // committed graph state PAST its ceiling. Route the SHARED write-band
@@ -1633,7 +1629,7 @@ impl HyllaServer {
 
         // Resolve the Em1 pre-flight guard AND its model from ONE
         // `models.<embed_algo_id>` entry BEFORE any network call, so a missing
-        // embedding cap fails loud (§1.1.22, never uncapped) up front rather than
+        // embedding cap fails loud (never uncapped) up front rather than
         // after a doomed round trip. `guard_model` = the model that entry's
         // cap/tokenizer belong to (finding S1).
         let (guard, guard_model, declared_width) = build_embed_guard(
@@ -1776,7 +1772,7 @@ impl HyllaServer {
         self.scope()
             .check_write(hylla_concept::handlers::EXTRACT_DONE_KIND)
             // Route the `OutOfScopeWrite` tag through `Authority`→`ToolError::Scope`
-            // so the SPEC-named `out-of-scope-write` survives to the wire unflattened
+            // so the named `out-of-scope-write` survives to the wire unflattened
             // (same path `resolve_authority` uses for its typed tags).
             .map_err(|e| ConceptToolError::Authority(e.into()))?;
         let outcome =
@@ -1821,7 +1817,7 @@ fn declared_timeout(err: &ConceptToolError) -> Option<bool> {
 /// Narrows a resolved batch bound to the planner's [`NonZeroUsize`].
 ///
 /// Zero is unrepresentable downstream, and coercing it to `1` or to an unbounded
-/// request is exactly the silent cap SPEC §1.1.22 forbids — so it fails loud with
+/// request is exactly a forbidden silent cap — so it fails loud with
 /// the keypaths even though `hylla-config` already gates both bounds `> 0`.
 fn batch_bound(value: u64, key: &str) -> Result<NonZeroUsize, ConceptToolError> {
     usize::try_from(value)
@@ -1847,7 +1843,7 @@ fn batch_bound(value: u64, key: &str) -> Result<NonZeroUsize, ConceptToolError> 
 /// all derive from this one entry, never independently chosen.
 ///
 /// `resummarize_attempt` is the caller's validated (≥ 1) 1-based attempt for this
-/// pass (finding S4), stamped onto the guard so the §6.3.2.3 terminal-reject
+/// pass (finding S4), stamped onto the guard so the terminal-reject
 /// boundary is reachable.
 ///
 /// The aggregate batch bounds resolve from the SAME `models.<embed_algo_id>`
@@ -3661,7 +3657,7 @@ mod tests {
     #[tokio::test]
     async fn submit_concepts_bound_spawn_gates_the_edge_version_against_its_ceiling() {
         use crate::authority::{AuthorityBinding, VersionPin};
-        // DL-92 (§1.1.30 — lagom bounds gate WRITES too): `edge_version` is a
+        // DL-92 (lagom bounds gate WRITES too): `edge_version` is a
         // caller-chosen band independent of the pin. A spawn bound at `Snapshot(N)`
         // may mint at band N but NOT N+1 — the shared write-band ceiling gate refuses
         // a band past the pin, so it cannot stamp committed graph state above its
@@ -3892,7 +3888,7 @@ mod tests {
 
     /// A declared key nobody filed a body under is a LOUD refusal naming the
     /// coordinate that missed — never another key's body, and never a compiled
-    /// one (SPEC `INV-101`).
+    /// one.
     #[tokio::test]
     async fn an_undeclared_judge_key_fails_loud_naming_the_coordinate() {
         let server = server().await;
@@ -4335,7 +4331,7 @@ mod tests {
         // backs the server; `max_input_tokens=1, margin=1` = effective cap 0, so
         // EVERY concept is over-cap pre-flight — the embedder (dead port) is never
         // called, and the judge (no surviving pairs) is never called, yet the run
-        // succeeds and REPORTS all three fallbacks (§6.3.2, §1.1.22).
+        // succeeds and REPORTS all three fallbacks (no silent caps).
         let server = declared(&with(
             over_cap_rows(),
             "models.embed_model",

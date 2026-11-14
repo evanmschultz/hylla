@@ -1,5 +1,5 @@
 //! `hylla_shadow_copy` / `hylla_shadow_diff` / `hylla_shadow_merge` /
-//! `hylla_shadow_delete` — the shadow-workspace lifecycle (SPEC §6.7.6.3).
+//! `hylla_shadow_delete` — the shadow-workspace lifecycle.
 //!
 //! `hylla-storage` has no dedicated shadow schema/namespace (a
 //! prefix-per-shadow storage strategy would be a storage feature that does
@@ -111,7 +111,7 @@ pub(crate) enum ShadowToolError {
     /// (the pinned live branch), the shadow being a read source.
     #[error(transparent)]
     Authority(#[from] McpError),
-    /// §1.1.30 READS-included: the per-lagom READ gate (`resolve_authority`)
+    /// Lagom bounds gate READS too: the per-lagom READ gate (`resolve_authority`)
     /// refused `hylla_shadow_diff`'s live artifact/branch/pin tuple — a bound
     /// spawn straying from its pinned `(artifact, branch)` (`ArtifactOutOfScope`/
     /// `BranchMismatch`) or an unresolvable pin (`AuthorityMissing`). Shadow DIFF
@@ -252,7 +252,7 @@ pub struct ShadowCopyOutput {
     /// themselves in-scope and copied).
     pub edges_copied: u64,
     /// Nodes present live but excluded from the copy by the caller's scope
-    /// binding (SPEC §1.1.16 — symmetrically scope-gated writes).
+    /// binding (writes are symmetrically scope-gated).
     pub nodes_skipped_out_of_scope: u64,
 }
 
@@ -329,7 +329,7 @@ pub struct ShadowDeleteOutput {
 
 #[tool_router(router = shadow_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
-    /// Creates a shadow workspace from a live snapshot (SPEC §6.7.6.3).
+    /// Creates a shadow workspace from a live snapshot.
     #[tool(
         name = "hylla_shadow_copy",
         description = "Creates a shadow workspace (a sibling branch) from a live artifact snapshot."
@@ -518,7 +518,7 @@ impl HyllaServer {
         &self,
         params: ShadowDiffParams,
     ) -> Result<ShadowDiffOutput, ShadowToolError> {
-        // F2 (§1.1.30 READS-included): shadow DIFF is a bounded READ over the pinned
+        // F2 (lagom bounds gate READS too): shadow DIFF is a bounded READ over the pinned
         // live branch — funnel the SAME `resolve_authority` gate every enrich/concept
         // read does so a bound spawn diffing outside its pinned `(artifact, branch)`
         // is a typed refusal BEFORE any `storage.nodes()` drain (binding pins WIN over
@@ -535,7 +535,7 @@ impl HyllaServer {
             )
             .await?;
         let live_scope = Scope::Artifact(bounded.artifact_ref);
-        // §1.1.30 READS-included: `shadow_branch` is agent-controlled, so a bound
+        // Lagom bounds gate READS too: `shadow_branch` is agent-controlled, so a bound
         // spawn whose LIVE read gate PASSES on its pinned branch could still name a
         // SIBLING `shadow_branch` (a REAL other branch, e.g. "dev") and drain ALL
         // its nodes via `collect_by_suffix` — a cross-branch READ leak the live
@@ -617,7 +617,7 @@ impl HyllaServer {
         // branch, so a bound spawn straying from its pinned artifact/branch (or
         // with no fixed identity) is refused before any read or `apply`.
         enforce_write_authority(&live_artifact, self.scope().authority.as_ref())?;
-        // §1.1.30 READS+WRITES: `shadow_branch` is agent-controlled, and merge both
+        // Lagom bounds gate READS and WRITES: `shadow_branch` is agent-controlled, and merge both
         // READS it AND PROMOTES its content onto the pinned live branch. The live
         // write gate above never sees the shadow ref, so a bound `(A,main)` spawn
         // whose live gate PASSES could still name a SIBLING `shadow_branch` ("dev")
@@ -1354,7 +1354,7 @@ mod tests {
         );
     }
 
-    /// §1.1.30 READS-included (F2): `hylla_shadow_diff` is a bounded READ, so a
+    /// Lagom bounds gate READS too (F2): `hylla_shadow_diff` is a bounded READ, so a
     /// spawn bound to a DIFFERENT artifact is refused [`McpError::ArtifactOutOfScope`]
     /// BEFORE any `storage.nodes()` drain — it returns ZERO diff data (the read leg
     /// funnels the same authority gate copy/merge writes do; diff was the one
@@ -1427,7 +1427,7 @@ mod tests {
         );
     }
 
-    /// CLASS FIX (§1.1.30 READS-included): a spawn bound to `(A, main)` whose LIVE
+    /// CLASS FIX (lagom bounds gate READS too): a spawn bound to `(A, main)` whose LIVE
     /// read gate PASSES can still name a SIBLING `shadow_branch` ("dev", a REAL
     /// other branch) and drain ALL its nodes — a cross-branch READ leak. The shadow
     /// read target now routes [`enforce_shadow_dest_authority`]: a non-`shadow/`

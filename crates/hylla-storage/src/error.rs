@@ -511,7 +511,7 @@ pub enum StorageError {
 
     /// The artifact holds GDD working rows inside the candidate-application
     /// transaction: an edit session is open. The candidate writes nothing and
-    /// the rows are left exactly as found (SPEC INV-077).
+    /// the rows are left exactly as found (DL-234).
     #[error(
         "ingest working-state drift for {artifact}: {rows} working rows in band {band} at candidate apply"
     )]
@@ -632,8 +632,8 @@ pub enum StorageError {
     },
 
     /// `record_snapshot_version` was asked to record a mapping for an
-    /// `(artifact_id, branch, snapshot)` key that already has a row (SPEC
-    /// §3.1.2.2, F4 ruling). The snapshot↔version mapping is WRITE-ONCE: a
+    /// `(artifact_id, branch, snapshot)` key that already has a row (F4
+    /// ruling). The snapshot↔version mapping is WRITE-ONCE: a
     /// re-record is a caller bug (double-ingest / double-commit at one
     /// snapshot), surfaced LOUD with zero overwrite so a wrong version/hash can
     /// never silently replace the durable mapping a time-travel deps query
@@ -765,7 +765,7 @@ pub enum StorageError {
     /// [`crate::traits::Storage::record_external_facts`] /
     /// `list_external_facts` / `record_doi_binding` / `doi_bindings`'s DEFAULT
     /// reject: an adapter that does not back the external-fact + DOI-binding
-    /// side-store (INV-117's poisoning defense: `veracity` derives from
+    /// side-store (the poisoning defense: `veracity` derives from
     /// external DOI-keyed facts only)
     /// inherits a fail-loud "unsupported" rather than a silent success (write
     /// legs) or a silent empty `Vec` (read legs — which would falsely assert "no
@@ -777,7 +777,7 @@ pub enum StorageError {
 
     /// [`crate::traits::Storage::record_activation`] / `activations`'s DEFAULT
     /// reject: an adapter that does not back the NON-VERSIONED activation
-    /// side-table (INV-118's third axis — the usage signal owned by
+    /// side-table (the third weight axis — the usage signal owned by
     /// `hylla-search`, never carried through `apply()`) inherits a fail-loud
     /// "unsupported" rather than a silent success (write leg) or a silent
     /// empty map (read leg, which would falsely assert "no node was ever
@@ -1054,7 +1054,7 @@ pub enum StorageError {
 
 /// The typed discriminant of a [`StorageError::WorkingAdvance`] — the specific
 /// invariant the open row violated when [`crate::traits::Storage::advance_working`]
-/// ran its compare-and-set (SPEC §6.7.6.1/§6.7.6.2, DL-5). Kept a separate,
+/// ran its compare-and-set (DL-5). Kept a separate,
 /// exhaustively-branchable enum (never a free-text `detail` string) so a GDD
 /// caller can react per case — retry on `StaleSeq`, re-anchor on `RegionHash`,
 /// fail the session on a corrupt-lineage `MultipleOpenRows` — without ever
@@ -1073,8 +1073,8 @@ pub enum WorkingAdvanceConflict {
         actual: i64,
     },
     /// The open row's locator anchors a different `region_hash` than the
-    /// caller resolved against — a concurrent edit changed this node's content
-    /// (§6.7.6.1). Raised for a LOCATED node (one with a byte span).
+    /// caller resolved against — a concurrent edit changed this node's content.
+    /// Raised for a LOCATED node (one with a byte span).
     #[error("region_hash drift: open row anchors {actual}, caller expected {expected}")]
     RegionHash {
         /// The `region_hash` the caller's expectation carried.

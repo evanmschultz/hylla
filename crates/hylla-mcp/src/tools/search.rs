@@ -1,5 +1,5 @@
-//! `hylla_search` — the search-first MCP tool (SPEC §5.9/§1.1.23): keyword or
-//! vector search over the graph, scope-filtered server-side per §1.1.16.
+//! `hylla_search` — the search-first MCP tool: keyword or
+//! vector search over the graph, scope-filtered server-side.
 //!
 //! This is a thin `#[tool]` wrapper over `hylla-search` — it does not
 //! reimplement ranking or the imports facet (both already live there), it only
@@ -40,15 +40,15 @@ pub(crate) enum ToolError {
     /// A `hylla-search` projection call failed.
     #[error(transparent)]
     Search(#[from] hylla_search::SearchError),
-    /// Embedding a caller's query text failed. Surfaced UNCHANGED: SPEC
-    /// §6.3.2's resummarize/split/reject fallback governs CONTENT nodes, and
+    /// Embedding a caller's query text failed. Surfaced UNCHANGED: the
+    /// resummarize/split/reject fallback governs CONTENT nodes, and
     /// rewriting what the user asked for is not a recovery.
     #[error(transparent)]
     Llm(#[from] hylla_llm::LlmError),
     /// Vector retrieval cannot honour one of the caller's request inputs. The
     /// vector capability is HEAD-only and unpaged, so a historical pin, a
     /// carried diff window or a resume cursor could only be silently dropped —
-    /// the input-was-ignored half of SPEC §1.1.22 NO SILENT CAPS. The refused
+    /// the input-was-ignored half of NO SILENT CAPS. The refused
     /// input travels as the [`VectorRefusal`] itself: a caller BRANCHES on it,
     /// never on a substring of the rendered sentence.
     #[error("vector mode cannot honour `{}` — {}", .refusal.param(), .refusal.why())]
@@ -78,7 +78,7 @@ pub(crate) enum ToolError {
     #[error(transparent)]
     Scope(#[from] crate::McpError),
     /// A node was found but its `kind`/`language` is not visible under the
-    /// caller's scope binding — SPEC §1.1.16 requires this to look like "not
+    /// caller's scope binding — the scope gate requires this to look like "not
     /// found", not to leak the node's existence/kind.
     #[error("node `{id}` is not visible under the current scope binding")]
     NodeNotVisible {
@@ -87,7 +87,7 @@ pub(crate) enum ToolError {
     },
     /// A caller-supplied bound (`max_hops`, `limit`) was zero — every such
     /// bound in this crate's tools is a required, explicit, strictly-positive
-    /// cap (SPEC §1.1.22 NO SILENT CAPS: a bound must be a real limit, not a
+    /// cap (NO SILENT CAPS: a bound must be a real limit, not a
     /// degenerate no-op one).
     #[error("`{field}` must be greater than zero")]
     ZeroBound {
@@ -111,7 +111,7 @@ pub(crate) enum ToolError {
 }
 
 impl From<ToolError> for rmcp::ErrorData {
-    /// [`ToolError::Scope`] already carries a precise SPEC-named variant tag
+    /// [`ToolError::Scope`] already carries a precise named variant tag
     /// via [`crate::McpError`]'s own conversion — reused verbatim rather than
     /// flattened, so a client that branches on `data.hylla_error` still sees
     /// `out-of-scope-write`/`tool-not-enabled`/`filtered-cycle-detected`
@@ -338,7 +338,7 @@ pub(crate) fn parse_node_id(raw: impl Into<String>) -> hylla_model::NodeId {
 
 /// True if `kind`/`language` pass `scope`'s gates — the shared scope-result
 /// filter every tool in this crate applies to whatever it read before
-/// returning it (SPEC §1.1.16).
+/// returning it.
 pub(crate) fn visible(scope: &crate::ScopeBinding, kind: &str, language: Option<&str>) -> bool {
     scope.allows_kind(kind) && language.is_none_or(|l| scope.allows_language(l))
 }
@@ -353,7 +353,7 @@ const fn reinforce_by_default() -> bool {
 ///
 /// `k` is a REQUIRED plain `u32` with no serde default: a neighbour count is
 /// the caller's explicit bound, and a defaulted one would be exactly the
-/// silent cap SPEC §1.1.22 forbids. Positivity is enforced in the tool body
+/// forbidden silent cap. Positivity is enforced in the tool body
 /// against [`ToolError::ZeroBound`], matching the crate's other bounds, so the
 /// wire type stays a plain integer.
 ///
@@ -377,8 +377,8 @@ macro_rules! vector_refusals {
         /// A request input vector mode cannot honour. `VectorIndex::top_k`
         /// takes an embedding, a `k` and a scope and nothing else, so any of
         /// these could only be dropped while the caller believes it was
-        /// honoured — the input-was-ignored half of SPEC §1.1.22 NO SILENT
-        /// CAPS. One variant per wire param, and every refusal the vector arm
+        /// honoured — the input-was-ignored half of NO SILENT CAPS. One variant
+        /// per wire param, and every refusal the vector arm
         /// raises lives HERE rather than bespoke at its return site: the
         /// inventory is what makes the advertised set and the raised set
         /// provably the same.
@@ -449,7 +449,7 @@ fn refused_vector_filter(params: &SearchParams) -> Option<VectorRefusal> {
 /// `deny_unknown_fields`: an extra/misspelled param (e.g. a caller sending
 /// `cursor` back before this unit added the field, or any future typo) must
 /// be a loud deserialization error, never a silently-dropped no-op field —
-/// SPEC §1.1.22 NO SILENT CAPS applies just as much to "the input you sent
+/// NO SILENT CAPS applies just as much to "the input you sent
 /// was ignored" as it does to output truncation.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -460,7 +460,7 @@ pub struct SearchParams {
     /// storage adapter's default field set.
     #[serde(default)]
     pub fields: Vec<String>,
-    /// Import-site facet filter (SPEC §5.9): when set, this is a dedicated
+    /// Import-site facet filter: when set, this is a dedicated
     /// import-site reverse lookup, not free text.
     #[serde(default)]
     pub imports: Option<String>,
@@ -479,8 +479,8 @@ pub struct SearchParams {
     /// non-reinforcing research.
     #[serde(default = "reinforce_by_default")]
     pub reinforce: bool,
-    /// The bound artifact this search reads — MANDATORY authority (SPEC
-    /// §3.1.3): the read is artifact/branch/snapshot-pinned before any storage
+    /// The bound artifact this search reads — MANDATORY authority: the read is
+    /// artifact/branch/snapshot-pinned before any storage
     /// touch, never the old partial-pair silent widening.
     pub artifact_id: String,
     /// The bound artifact's branch — MANDATORY; branch is an identity key,
@@ -530,7 +530,7 @@ pub struct SearchHitDto {
 }
 
 /// `hylla_search` output: the scope-filtered hit page plus the storage
-/// adapter's own truncation signal (SPEC §1.1.22 NO SILENT CAPS — this tool
+/// adapter's own truncation signal (NO SILENT CAPS — this tool
 /// never re-truncates on top of what storage already reported).
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SearchOutput {
@@ -549,8 +549,8 @@ pub struct SearchOutput {
 
 #[tool_router(router = search_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
-    /// Keyword-or-vector search over the graph (SPEC §5.9/§1.1.23
-    /// search-first). Absent `mode`: the imports facet when `imports` is set,
+    /// Keyword-or-vector search over the graph (search-first). Absent `mode`:
+    /// the imports facet when `imports` is set,
     /// else qualified-identifier-aware keyword search — see
     /// [`hylla_search::search`] for the full ranking contract this wraps.
     /// Present `mode`: [`hylla_search::vector_search_weighted`], whose refusals are
@@ -614,7 +614,7 @@ impl HyllaServer {
             other => unreachable!("resolve_bounded_read always yields At(_): {other:?}"),
         };
         let artifact_scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
-        // Weighted rank (INV-117): both legs fold the durable veracity and the
+        // Weighted rank: both legs fold the durable veracity and the
         // non-versioned activation axes into the ranking with the server's
         // resolved weights.
         let weights = self.blend_weights();
@@ -2262,7 +2262,7 @@ mod tests {
         n
     }
 
-    /// INV-117's `g(veracity)` factor, end-to-end through the MCP tool over real SQLite:
+    /// The blend's `g(veracity)` factor, end-to-end through the MCP tool over real SQLite:
     /// a retracted paper (`veracity 0.0`) drops BELOW an otherwise-equal-scored
     /// clean hit once the weighted blend gates it.
     #[tokio::test]

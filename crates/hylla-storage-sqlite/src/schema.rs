@@ -2,8 +2,8 @@
 //!
 //! Four tables carry the write side: `artifacts` (bookkeeping, keyed by the
 //! identity-triple foundation key), `nodes`, `edges`, and `snapshot_versions`
-//! (the write-once snapshot↔release-identity mapping, SPEC §3.1.2.2 / F4
-//! ruling — keyed by `(artifact_id, branch, snapshot)`, nullable
+//! (the write-once snapshot↔release-identity mapping, F4 ruling — keyed by
+//! `(artifact_id, branch, snapshot)`, nullable
 //! `version`/`scheme`/`label`/`git_hash` (`scheme` = the DL-25 release-encoding
 //! discriminator, NULL-paired with `version`); served by [`crate::mapping`]).
 //! Both graph
@@ -12,8 +12,7 @@
 //! that lets [`crate::apply`]'s window-closing upsert coexist with a real
 //! history row: closing a window only ever touches `version_end` on the
 //! prior row, it never deletes it, so a second `apply()` for the same
-//! identity leaves BOTH rows physically present (SPEC "real time-travel"
-//! ruling).
+//! identity leaves BOTH rows physically present (real time-travel).
 //!
 //! `file_path` is denormalized onto `nodes` (pulled out of the node's
 //! optional [`hylla_model::Locator`] when present) purely so
@@ -30,8 +29,8 @@
 //! promoted columns are a redundant filter/index surface only, written from
 //! the SAME record on every upsert so they can never drift.
 //!
-//! Two further tables carry the veracity side-store (INV-117's poisoning
-//! defense: DOI-keyed external facts only; served by
+//! Two further tables carry the veracity side-store (its poisoning defense:
+//! DOI-keyed external facts only; served by
 //! [`crate::external_facts`]): `external_facts` (append-only DOI-keyed evidence
 //! `veracity` is derived FROM) and `doi_nodes` (the DOI↔node binding). Both are
 //! DELIBERATELY outside the graph write path — never touched by
@@ -39,7 +38,7 @@
 //! like the non-versioned activation side-table — so a fact fetch or a `--doi`
 //! bind never mints a graph snapshot.
 //!
-//! A third such side-table, `activation` (INV-118's third axis, served
+//! A third such side-table, `activation` (the third weight axis, served
 //! by [`crate::activation`]), holds the NON-VERSIONED usage signal
 //! (`usage_count`, `last_used_snapshot`) UPSERTed in place — likewise never
 //! through `apply()`, so a reinforce mints no snapshot and leaves temporal
@@ -654,8 +653,7 @@ const EDGE_SPAN_COLUMNS: &[&str] = &["span_ordinal", "span_start", "span_end"];
 /// would reference a not-yet-added column on upgrade.
 ///
 /// `review_due` earns an index because the refutation bubble writes it and the
-/// ready feed filters on it (INV-029: a field Hylla filters on is an indexed
-/// column).
+/// ready feed filters on it, and a field Hylla filters on is an indexed column.
 const ENRICHMENT_INDEX_SQL: &str = r#"
 CREATE INDEX IF NOT EXISTS idx_nodes_enrichment_status
     ON nodes (scope_kind, artifact_id, branch, enrichment_status);
@@ -1621,8 +1619,8 @@ fn ensure_edge_span_check(conn: &mut Connection) -> Result<(), SqliteError> {
 }
 
 /// Additively grows a pre-existing `nodes` table with the
-/// `embedding_rejected INTEGER NOT NULL DEFAULT 0` column (E4C-0, SPEC
-/// §1.1.17 / §6.3.2 — the queryable "over-cap embed rejected" flag). Fresh
+/// `embedding_rejected INTEGER NOT NULL DEFAULT 0` column (E4C-0 — the
+/// queryable "over-cap embed rejected" flag). Fresh
 /// databases already carry it from `CREATE TABLE nodes`; this only fires on
 /// a database shaped before the column existed.
 ///

@@ -105,7 +105,7 @@ impl HostEnv {
 /// where the data root is, and the policy that opens the file. Every other
 /// read goes through [`build_cascade_with_settings`], so a row reaches it.
 ///
-/// No path is defaulted here (INV-010's one path authority): every on-disk
+/// No path is defaulted here (`hylla-config` is the one path authority): every on-disk
 /// location resolves under the data root through [`resolve_data_dirs`], never
 /// the caller's cwd.
 pub fn build_cascade(env: &HostEnv) -> anyhow::Result<Cascade> {
@@ -333,7 +333,7 @@ impl std::fmt::Display for BrokenRow {
 
 impl std::error::Error for BrokenRow {}
 
-/// Resolves the weighted-graph rerank tuning parameters (INV-117) from
+/// Resolves the weighted-graph rerank tuning parameters from
 /// `cascade`, fail-loud + provenance-tracked (out-of-domain / missing /
 /// non-numeric = typed `ConfigError`, never a silent clamp). `hylla serve`
 /// injects the result into `HyllaServer::with_weights` so the served rank uses
@@ -342,10 +342,10 @@ pub fn resolve_weights(cascade: &Cascade) -> anyhow::Result<WeightsConfig> {
     resolve_weights_config(cascade).context("resolve weighted-graph rerank tuning")
 }
 
-/// Resolves the durable ROOT the GDD edit-session WAL lives under (SPEC
-/// §6.7.6): a declared `gdd.wal_dir` verbatim, else `gdd-wal/` under the data
-/// root. Never a path under the working dir, which is whatever checkout the
-/// process was started from.
+/// Resolves the durable ROOT the GDD edit-session WAL lives under: a declared
+/// `gdd.wal_dir` verbatim, else `gdd-wal/` under the data root. Never a path
+/// under the working dir, which is whatever checkout the process was started
+/// from.
 ///
 /// Every serve on one data dir resolves the same root, so none writes into it
 /// directly: each claims its own locked directory under it
@@ -539,8 +539,8 @@ pub async fn open_trust_gate(env: &HostEnv) -> anyhow::Result<TrustGate> {
 
 /// Resolves the full [`DataDirs`] set (corpus db, settings db, blob root)
 /// through every declaration, feeding NO Tauri base (`None`) — the CLI is the
-/// non-Tauri edge, so the root is `HYLLA_DATA_DIR` or the platform default
-/// (INV-010), and the corpus moves only by a `storage` row. The corpus-opening
+/// non-Tauri edge, so the root is `HYLLA_DATA_DIR` or the platform
+/// default, and the corpus moves only by a `storage` row. The corpus-opening
 /// callers use [`resolve_dirs_and_embedding_dim`], which resolves the SAME
 /// `resolve_data_dirs` off one cascade alongside the vector width — so the
 /// corpus opener and ingest cannot disagree about where state lives.
@@ -564,7 +564,7 @@ const EMBED_CONTENT_ALGO: &str = "embed_content";
 /// The CLI's surface-specific vector-less diagnostic, built from the config
 /// authority's OWN probe inventory ([`models::algo_probe_keys`] +
 /// [`models::MODEL_ENTRY_LEAF_FIELDS`]) so the message can never claim a wider
-/// or narrower probe set than was actually consulted (§1.1.22).
+/// or narrower probe set than was actually consulted (no silent caps).
 fn vectorless_diagnostic() -> anyhow::Result<String> {
     // Built (not probed) FIRST, purely to prove the id is canonical before it
     // is named in operator-facing text; the resolver gates it again.
@@ -607,7 +607,7 @@ pub fn resolve_embed_content_dim(
     if dim.is_none() {
         // Stderr-safe diagnostic (tracing, never `eprintln`, never a failure):
         // vector-less is a legitimate state, so this REPORTS rather than caps
-        // silently (§1.1.22).
+        // silently.
         tracing::info!("{}", vectorless_diagnostic()?);
     }
     Ok(dim)
@@ -876,7 +876,7 @@ mod tests {
     /// The vectorless payload [`resolve_embed_content_dim`] emits: WORDING
     /// spelled out (that is what must not drift), probe inventory taken from the
     /// config authority. A hand-copied leaf list here would lock a set the
-    /// resolver no longer probes (§1.1.22).
+    /// resolver no longer probes.
     fn expected_vectorless_diagnostic() -> String {
         format!(
             "hylla: no models.embed_content model/dimension key resolved from the CLI cascade (probed models.embed_content plus {}); no settings.db row or environment layer declared it; vector capability will not be configured",
@@ -2183,7 +2183,7 @@ mod tests {
 
     /// An out-of-domain `weights` value is a typed fail-loud
     /// [`hylla_config::ConfigError::WeightOutOfDomain`] surfaced BEFORE serving —
-    /// never a silent clamp (SPEC §1.1.22).
+    /// never a silent clamp.
     #[test]
     fn resolve_weights_out_of_domain_value_fails_loud() {
         let err = resolve_weights(&over_rows(&[(

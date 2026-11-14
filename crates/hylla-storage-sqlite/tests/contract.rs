@@ -1,6 +1,6 @@
 //! Runs `hylla_test_support::storage_contract_suite` against a real,
 //! in-process (no Docker) [`SqliteStorage`] — the executable proof that this
-//! adapter honors the `Storage` port (SPEC: ONE trait, ONE adapter).
+//! adapter honors the `Storage` port (ONE trait, ONE adapter).
 //!
 //! This is an integration test (`tests/`, its own binary) rather than a
 //! `#[cfg(test)]` unit test because the contract suite lives in a separate
@@ -224,7 +224,7 @@ async fn edges_all(store: &std::sync::Arc<dyn Storage>, scope: &Scope) -> Vec<Ed
     out
 }
 
-/// INV-118: activation is NON-VERSIONED — writing
+/// Activation is NON-VERSIONED — writing
 /// activations must NOT perturb a temporal read. A snapshot/`as_of` read
 /// returns byte-identical rows before and after `record_activation`, proving
 /// the side-table never opens a window nor touches the graph.
@@ -317,7 +317,7 @@ async fn activation_writes_leave_temporal_reads_byte_identical() {
     assert_eq!(map[&id].last_used_snapshot, Snapshot::new(9));
 }
 
-/// INV-118: the `apply()`/`ChangeSet` path carries
+/// The `apply()`/`ChangeSet` path carries
 /// NO activation — applying a node leaves the activation side-table empty for
 /// it. Only `record_activation` writes it.
 #[tokio::test]

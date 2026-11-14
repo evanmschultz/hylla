@@ -1,5 +1,5 @@
 //! `hylla_settings_model_{set,get,list}` — the ORCH-ONLY settings-admin family
-//! for per-algo model tiering (EM4B, DL-89; SPEC §7.7 / §5.4) — and
+//! for per-algo model tiering (EM4B, DL-89) — and
 //! `hylla_settings_enrichment_claim_policy_{set,get}`, the declared lease and
 //! foreign-submit rule every enrichment claim runs under — and
 //! `hylla_settings_attachment_limits_{set,get}`, the largest file a board card
@@ -19,7 +19,7 @@
 //! ([`crate::registry::AuthorityClass::Sm`]) whose rule is the INVERSE of the
 //! WgS write class: a WgS write REQUIRES a bound session identity, an Sm settings
 //! op FORBIDS a bound spawn entirely. A lagom-gated agent is
-//! config-mutation-free (§7.7/§5.4) AND cannot even enumerate the tiering — so
+//! config-mutation-free AND cannot even enumerate the tiering — so
 //! ALL THREE (set AND the get/list reads) refuse under a bound authority binding
 //! at the shared [`rmcp::ServerHandler::call_tool`] dispatch seam, before wire
 //! parameters are deserialized. Only the orchestrator's own UNBOUND serve (no
@@ -146,7 +146,7 @@ impl From<SettingsModelToolError> for rmcp::ErrorData {
 /// instead of silently vanishing from the wire (the [`crate::tools::audit`]
 /// drift-guard pattern). `deny_unknown_fields` mirrors [`AlgoModelSetting`]'s
 /// own gate: a typo'd/stale wire key (`embeddding_dim`) is a LOUD deserialize
-/// error, never silently dropped into a `stored = true` no-op (§1.1.22, S4).
+/// error, never silently dropped into a `stored = true` no-op (S4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ModelSettingDto {
@@ -268,7 +268,7 @@ pub struct SettingsModelGetParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SettingsModelListParams {
     /// Explicit row cap. Omitted = every `models.*` row (cursor-drained).
-    /// Present = the ONLY truncation source; a cut sets `truncated` (§1.1.22).
+    /// Present = the ONLY truncation source; a cut sets `truncated`.
     pub limit: Option<u32>,
 }
 
@@ -2202,7 +2202,7 @@ mod tests {
         assert!(matches!(err, SettingsModelToolError::SettingsNotConfigured));
     }
 
-    /// NO SILENT CAPS (§1.1.22): default `list` drains every model row; an
+    /// NO SILENT CAPS: default `list` drains every model row; an
     /// explicit `limit` under the row count truncates AND reports it.
     #[tokio::test]
     async fn list_default_drains_and_explicit_limit_reports_truncation() {
@@ -2231,8 +2231,8 @@ mod tests {
         assert!(capped.truncated, "explicit limit must report truncation");
     }
 
-    /// AC (f): the three settings tools appear in the GENERATED tool docs
-    /// (SPEC §1.1.26), driven from `registry::REGISTRY`.
+    /// AC (f): the three settings tools appear in the GENERATED tool docs,
+    /// driven from `registry::REGISTRY`.
     #[test]
     fn generated_docs_include_the_settings_family() {
         let docs = crate::view::generate_docs();
@@ -2270,7 +2270,7 @@ mod tests {
         }
     }
 
-    /// SPEC §1.1.7 per-tool: a `tools_deny`-ed wire name is rejected at the scope
+    /// Tool-identity gate, per tool: a `tools_deny`-ed wire name is rejected at the scope
     /// gate before the orch/settings path (proven on an UNBOUND server so the
     /// refusal is the scope gate, not the orch-only gate).
     #[tokio::test]
