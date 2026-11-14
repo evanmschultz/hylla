@@ -74,11 +74,23 @@ pub enum PhoneRecord {
     Silent,
 }
 
+/// One record the phone sent, as the desktop opened it, so a test can see the pacing on the wire.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SeenRecord {
+    /// Ciphertext length.
+    pub len: usize,
+    /// The desktop codec's `peer_in_burst` after it.
+    pub flagged: bool,
+    /// The frame it completed; `None` for chaff, a fragment or a CLOSE.
+    pub frame: Option<Vec<u8>>,
+}
+
 /// The desktop end of one admitted link. Dropping it leaves the connection open and serving.
 #[derive(Debug)]
 pub struct DesktopLink {
     commands: mpsc::UnboundedSender<Command>,
     inbound: mpsc::UnboundedReceiver<Inbound>,
+    records: mpsc::UnboundedReceiver<SeenRecord>,
 }
 
 impl DesktopLink {
@@ -138,6 +150,14 @@ impl DesktopLink {
     /// left to read, so that is not a failure here.
     pub fn read_again(&self) {
         let _ = self.commands.send(Command::ReadAgain);
+    }
+
+    /// The next record the phone sent, every kind, in order.
+    pub async fn next_record(&mut self) -> SeenRecord {
+        tokio::time::timeout(WAIT, self.records.recv())
+            .await
+            .expect("phone record reached the responder within the bound")
+            .expect("responder connection alive")
     }
 
     /// Like [`Self::next`], for a test that must tell a socket that ended from one still up.
@@ -298,6 +318,7 @@ async fn serve(
     }
     let (commands_tx, mut commands) = mpsc::unbounded_channel();
     let (inbound_tx, inbound) = mpsc::unbounded_channel();
+    let (records_tx, records) = mpsc::unbounded_channel();
     let mode = session.mode();
     let label = session.device_label().map(str::to_owned);
     let handshake_hash = *session.handshake_hash();
@@ -323,6 +344,7 @@ async fn serve(
         link: DesktopLink {
             commands: commands_tx,
             inbound,
+            records,
         },
     });
     let mut driven = true;
@@ -369,7 +391,17 @@ async fn serve(
             },
             record = next_binary(&mut ws), if reading => {
                 let Some(record) = record else { return };
-                match codec.open(&record) {
+                let opened = codec.open(&record);
+                if let Ok(inbound) = &opened {
+                    let frame = match inbound {
+                        Some(Inbound::Frame(frame)) => Some(frame.clone()),
+                        _ => None,
+                    };
+                    let flagged = codec.peer_in_burst();
+                    // A test that reads only frames leaves these unread.
+                    let _ = records_tx.send(SeenRecord { len: record.len(), flagged, frame });
+                }
+                match opened {
                     Ok(None) => {}
                     Ok(Some(frame @ Inbound::Frame(_))) => {
                         let _ = inbound_tx.send(frame);
