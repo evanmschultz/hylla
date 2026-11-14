@@ -86,8 +86,7 @@ Thumbs.db
 
 # --- Transient inspection artifacts ---
 *.log
-# Evidence lives on its card while live work cites it; git history is the archive. Load-bearing
-# documents live in docs/reference/.
+# Evidence lives on its card while live work cites it; git history is the archive.
 /docs/evidence/
 
 # --- Claude Code agent state (personas/hooks/settings tracked selectively) ---

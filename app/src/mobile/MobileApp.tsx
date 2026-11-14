@@ -19,7 +19,7 @@ import { useApplyFonts } from "@/modules/settings/useApplyFonts";
 import { getName } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import * as React from "react";
-import { forgetSavedBoard, phoneBoardCopyStore } from "./boardCache";
+import { forgetBoards, phoneBoardCopyStore } from "./boardCache";
 import { forgetKeptComputerName, loadKeptComputerName } from "./computerName";
 import { RPC_PATH } from "./desktopLink";
 import { ForgetComputerAsk } from "./ForgetComputerAsk";
@@ -348,14 +348,9 @@ async function dropPairing(desktop: Paired | null): Promise<void> {
   endPairing();
   // The saved board was that desktop's; it goes with the pairing.
   keepBoardOf(null);
-  if (desktop !== null) {
-    let stays: string | null = null;
-    await forgetSavedBoard(desktop).catch((e: unknown) => {
-      console.error("hylla: the saved board could not be deleted:", e);
-      stays = `It stays on this device. ${message(e)}`;
-    });
-    sayPairingEndLeft("board", stays);
-  }
+  const boards = await forgetBoards(desktop);
+  sayPairingEndLeft("board", boards.stays);
+  sayPairingEndLeft("boardUnsure", boards.mayStay);
   sayPairingEndLeft("files", await forgetComputerFiles());
 }
 
@@ -396,6 +391,7 @@ const LEFT_TITLES: Record<LeftKind, string> = {
   drafts: NOT_DELETED_TITLE,
   files: "Hylla could not delete everything from that computer",
   board: "Hylla could not delete the saved board from that computer",
+  boardUnsure: "A saved board may still be on this device",
   bell: "Hylla could not delete your notification changes",
   seen: "Hylla could not forget which cards you opened",
 };

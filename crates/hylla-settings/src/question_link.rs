@@ -3,9 +3,10 @@
 //! data root registers.
 //!
 //! Seeded from the ROOT's flavor, never the running binary's, so the installed
-//! app's root sends stable links whichever `hylla` wrote the question, and the
-//! dev app's root sends dev links. The row is the user's once seeded: a later
-//! open never rewrites it.
+//! app's root sends stable links whichever `hylla` wrote the question. A `-dev`
+//! root (a debug build, a test) seeds nothing: no phone app pairs with it, and a
+//! stable link from it would open the real phone app on test data. The row is
+//! the user's once seeded: a later open never rewrites it.
 
 use hylla_config::DataFlavor;
 use serde::{Deserialize, Serialize};
@@ -19,8 +20,6 @@ pub const QUESTION_LINK_KEY: &str = "question_link";
 
 /// The scheme the stable phone build registers (`mobile/src-tauri/ios-template/Info.identity.plist`).
 const STABLE_SCHEME: &str = "hylla";
-/// The scheme the dev phone build registers (`mobile/src-tauri/ios-template/Info.dev.plist`).
-const DEV_SCHEME: &str = "hylla-dev";
 
 /// The declared link: the scheme alone. The rest of the URL is the phone's
 /// parsing contract, not a setting.
@@ -54,28 +53,30 @@ impl QuestionLink {
     }
 }
 
-/// The shipped link for a root of `flavor`.
+/// The shipped link for a root of `flavor`; `None` for a `-dev` root, so its
+/// pushes carry no tap target at all.
 #[must_use]
-pub fn shipped_question_link(flavor: DataFlavor) -> QuestionLink {
-    QuestionLink {
-        scheme: match flavor {
-            DataFlavor::Stable => STABLE_SCHEME,
-            DataFlavor::Dev => DEV_SCHEME,
-        }
-        .to_owned(),
+pub fn shipped_question_link(flavor: DataFlavor) -> Option<QuestionLink> {
+    match flavor {
+        DataFlavor::Stable => Some(QuestionLink {
+            scheme: STABLE_SCHEME.to_owned(),
+        }),
+        DataFlavor::Dev => None,
     }
 }
 
 impl SettingsDb {
     /// Writes the link shipped for a root of `flavor` unless one was seeded
-    /// before, so an edit or a removal survives every later open — and a root
-    /// seeded by one build is never re-seeded by the other. Returns the count
-    /// inserted.
+    /// before, so an edit or a removal survives every later open. A `-dev`
+    /// root has no shipped link and gets no row. Returns the count inserted.
     ///
     /// # Errors
     /// Timestamp or driver failures.
     pub async fn seed_question_link(&self, flavor: DataFlavor) -> Result<usize, SettingsError> {
-        let value = serde_json::to_string(&shipped_question_link(flavor))?;
+        let Some(link) = shipped_question_link(flavor) else {
+            return Ok(0);
+        };
+        let value = serde_json::to_string(&link)?;
         let now = util::now_rfc3339()?;
         seed_set(
             self.conn(),
@@ -123,35 +124,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn each_flavor_seeds_its_own_scheme() {
-        for (flavor, want) in [
-            (DataFlavor::Stable, "hylla"),
-            (DataFlavor::Dev, "hylla-dev"),
-        ] {
-            let s = db().await;
-            assert_eq!(
-                s.question_link().await.unwrap(),
-                None,
-                "reading seeds nothing"
-            );
-            assert_eq!(s.seed_question_link(flavor).await.unwrap(), 1);
-            assert_eq!(s.question_link().await.unwrap().unwrap().scheme(), want);
-        }
+    async fn a_stable_root_seeds_the_stable_scheme() {
+        let s = db().await;
+        assert_eq!(
+            s.question_link().await.unwrap(),
+            None,
+            "reading seeds nothing"
+        );
+        assert_eq!(s.seed_question_link(DataFlavor::Stable).await.unwrap(), 1);
+        assert_eq!(s.question_link().await.unwrap().unwrap().scheme(), "hylla");
     }
 
-    /// A root seeded by one build keeps its scheme when the other build opens
-    /// it: stable and dev never cross through a second seed.
+    /// A debug or test root must never send a link the real phone app opens:
+    /// it seeds no link, so its pushes carry no tap target.
+    #[tokio::test]
+    async fn a_dev_root_seeds_no_link_and_never_the_stable_scheme() {
+        assert_eq!(shipped_question_link(DataFlavor::Dev), None);
+        let s = db().await;
+        assert_eq!(s.seed_question_link(DataFlavor::Dev).await.unwrap(), 0);
+        assert_eq!(s.question_link().await.unwrap(), None);
+    }
+
+    /// A stable root keeps its scheme when a debug build opens it.
     #[tokio::test]
     async fn a_seeded_root_is_never_reseeded_by_the_other_flavor() {
-        for (first, second, want) in [
-            (DataFlavor::Stable, DataFlavor::Dev, "hylla"),
-            (DataFlavor::Dev, DataFlavor::Stable, "hylla-dev"),
-        ] {
-            let s = db().await;
-            s.seed_question_link(first).await.unwrap();
-            assert_eq!(s.seed_question_link(second).await.unwrap(), 0);
-            assert_eq!(s.question_link().await.unwrap().unwrap().scheme(), want);
-        }
+        let s = db().await;
+        s.seed_question_link(DataFlavor::Stable).await.unwrap();
+        assert_eq!(s.seed_question_link(DataFlavor::Dev).await.unwrap(), 0);
+        assert_eq!(s.question_link().await.unwrap().unwrap().scheme(), "hylla");
     }
 
     #[tokio::test]

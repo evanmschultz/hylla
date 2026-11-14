@@ -674,7 +674,8 @@ async fn build_state_from(
     let (harness_ts_donor, kept_edits, skipped_column_colours) =
         seed_and_capture_donor(&settings).await?;
     // This build's own root decides which phone app a question push opens:
-    // Hylla's root seeds the stable scheme, Hylla Dev's `-dev` root the dev one.
+    // Hylla's root seeds the stable scheme; a debug build's `-dev` root seeds
+    // none, so its pushes never open the real phone app.
     settings.seed_question_link(dirs.flavor()).await?;
     let work_path = dirs.work_db().path;
     // Every item the person or the app writes stores its writer's id.
@@ -1449,9 +1450,9 @@ mod tests {
         assert!(dirs.settings_db.path.exists(), "settings.db created");
     }
 
-    /// The desktop seeds its own root's question link: a push from the dev
-    /// app's root opens the dev phone app, from the installed app's root the
-    /// stable one.
+    /// The desktop seeds its own root's question link: the installed app's
+    /// root opens the stable phone app, and a debug build's `-dev` root seeds
+    /// no link, so it never opens the real phone app on test data.
     #[tokio::test]
     async fn build_state_seeds_the_question_link_of_its_own_root() {
         assert_hermetic_env_unset();
@@ -1462,16 +1463,14 @@ mod tests {
         let state = build_state_with(Some(base)).await.expect("open");
 
         let want = match dirs.flavor() {
-            hylla_config::DataFlavor::Stable => "hylla",
-            hylla_config::DataFlavor::Dev => "hylla-dev",
+            hylla_config::DataFlavor::Stable => Some("hylla"),
+            hylla_config::DataFlavor::Dev => None,
         };
-        let link = state
-            .settings
-            .question_link()
-            .await
-            .expect("read")
-            .expect("seeded on launch");
-        assert_eq!(link.scheme(), want);
+        let link = state.settings.question_link().await.expect("read");
+        assert_eq!(
+            link.as_ref().map(hylla_settings::QuestionLink::scheme),
+            want
+        );
     }
 
     #[tokio::test]

@@ -25,9 +25,8 @@ if TS-first/throughput ever dominates; wasmtime = fallback if guest-lang-agnosti
 ### Track F — the founding ingest model (DL-345, DL-346, DL-348 items 1-10)
 
 Credit: the developer's own 2023 fenec/python_parser work and his 2025 PLAN.md (`d726cd0f`), given
-its vocabulary by Code-Craft / HCGS (Sounthiraraj et al., Cisco, arXiv:2504.08975). Unit table (one
-seam, one oracle each), serializers and open questions:
-`docs/reference/INGEST_FOUNDATION_PLAN_2026-09-18.md`. Every oracle is a test in
+its vocabulary by Code-Craft / HCGS (Sounthiraraj et al., Cisco, arXiv:2504.08975). Each unit has
+one seam and one oracle. Every oracle is a test in
 `crates/hylla-foundation`, red until built; `cargo xtask foundation` fails unless the failures are
 exactly `KNOWN_RED.txt`, and that list only shrinks (DL-348 item 10). Only the developer defers or
 drops a unit's scope (DL-348 item 11). Each unit meets its DL clause, never a narrower one:

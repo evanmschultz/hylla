@@ -4,7 +4,7 @@
 #
 #   ios-build-sim-signed.sh <product name> [tauri args...]
 #   ios-build-sim-signed.sh --device [--register-devices] [tauri args...]
-#   e.g. ios-build-sim-signed.sh 'Hylla Dev' --config src-tauri/tauri.dev.conf.json
+#   e.g. ios-build-sim-signed.sh 'Hylla' --verbose
 #
 # --register-devices lets xcodebuild register the connected device with the
 # Apple team, through register-devices/xcodebuild, which says why tauri cannot

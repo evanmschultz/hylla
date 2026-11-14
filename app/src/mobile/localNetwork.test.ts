@@ -7,8 +7,8 @@ describe("the Local Network fix", () => {
     expect(localNetworkFix("Hylla", "iPad")).toBe(
       "On this iPad, turn on Settings › Privacy & Security › Local Network › Hylla.",
     );
-    expect(localNetworkFix("Hylla Dev", "iPhone")).toBe(
-      "On this iPhone, turn on Settings › Privacy & Security › Local Network › Hylla Dev.",
+    expect(localNetworkFix("Hylla Test", "iPhone")).toBe(
+      "On this iPhone, turn on Settings › Privacy & Security › Local Network › Hylla Test.",
     );
   });
 

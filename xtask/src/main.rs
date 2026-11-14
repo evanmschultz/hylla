@@ -31,15 +31,16 @@
 //!              unless ignored with a reason in that manifest's cargo-shear metadata
 //!   duplicate-deps
 //!              cargo-deny bans per graph: two versions of one crate fail unless listed with a reason
-//!   env-guard  deny std::env::var/vars reads outside hylla-config (INV-010)
+//!   env-guard  deny std::env::var/vars reads outside hylla-config
 //!   test-doubles-guard
 //!              deny any non-[dev-dependencies] edge enabling the `test-doubles` feature
 //!   tree-leaks fail on any `*.profraw` or nested `.hylla/` dir a run left in the source tree
 //!   exact-pins deny a dependency requirement that admits more than one version, in the
 //!              Cargo tree AND the package.json tree
-//!   doc-counts the §10 crate table (docs/constitution/crates.md) must match the workspace (DL-203)
+//!   doc-counts the crate table (docs/constitution/crates.md) must match the workspace (DL-203)
 //!   doc-foundation
-//!              HYLLA/SPEC/plan state DL-348's ingest model and its credit, minus superseded text
+//!              the constitution's detail files and the plan state DL-348's ingest model and
+//!              its credit, minus superseded text
 //!   licences  [--check] write the About page's open-source licence lists (Rust + npm) from
 //!              cargo metadata and pnpm; `--check` fails when the committed file is stale
 //!   owned-pins deny a git dep we own being pinned behind its newest upstream release tag.
@@ -47,8 +48,6 @@
 //!   foundation run hylla-foundation; fail unless its failures are exactly KNOWN_RED.txt.
 //!              Needs the declared language servers on PATH, so it is not part of `ci`.
 //!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims (DL-167)
-//!   bench      --declaration <file> --run-dir <dir>: declared retrieval benchmark into a
-//!              fresh run directory (hashes, hardware, commit, raw TREC run, metrics)
 //!   ci-job     <job|all|changed|pre-push|release-check|list>: local check groups (ci_job.rs);
 //!              `changed` runs the groups the gate map selects for the change set; `pre-push`
 //!              checks a clean checkout of the pushed commit; `release-check` runs all per-push
@@ -62,7 +61,7 @@
 //!              [--event <e>]]: the one change map (DL-440, DL-676) — which gate tiers and hosted
 //!              CI jobs the change set since the merge-base can affect, every skip named;
 //!              `--path` asks about named paths instead; `--shell` prints the assignments the
-//!              §2.1 recipe evaluates; `--github-output` prints the `changes` job's outputs;
+//!              gate recipe evaluates; `--github-output` prints the `changes` job's outputs;
 //!              `--backend --path <p>...` prints `shared` or `lane`, the prebuilt-binaries answer
 //!              (gate_map.rs); `--shell` skips a tier a passing
 //!              gate ran on the same clean tree (`--no-stamps` runs it), and `--record` is how
@@ -84,7 +83,6 @@
 //! ```
 
 mod advisory_ignores;
-mod bench;
 mod board_db_report;
 mod cargo_delta;
 mod case_guard;
@@ -107,6 +105,8 @@ mod gate_flakes;
 mod gate_map;
 mod gate_run;
 mod gate_stamp;
+mod incremental_cap;
+mod job_times;
 mod licences;
 mod no_fonts;
 mod owned_pins;
@@ -187,10 +187,6 @@ fn main() -> Result<()> {
             &workspace_root()?,
             std::env::args().any(|a| a == "--execute"),
         ),
-        Some("bench") => bench::bench(
-            &workspace_root()?,
-            &std::env::args().skip(2).collect::<Vec<_>>(),
-        ),
         Some("ci-job") => ci_job::run(
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
@@ -222,7 +218,7 @@ fn main() -> Result<()> {
                  |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation\
                  |owned-pins\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
-                 |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\
+                 |ci-job <job|all|changed|pre-push|release-check|list>\
                  |doctor|board-db-report <path>|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
                  | --github-output [--event <e>]] | --backend [--path <p>...]\
                  |gate-flakes <vitest-app|vitest-mobile|e2e|note> --run <dir> [--keep-in <dir>] [-- <args>] \

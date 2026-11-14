@@ -2541,8 +2541,8 @@ pub fn run() {
             if let Err(e) = quit_guard::install(_app.handle()) {
                 log::error!("quit: Cmd-Q, the menu's Quit and the Dock's Quit will not ask: {e}");
             }
-            // productName is the one source: the dev overlay renames the build, a
-            // compiled title would not follow it.
+            // productName is the one source: a test build's config renames the
+            // build, a compiled title would not follow it.
             if let Some(main) = _app.get_webview_window("main") {
                 main.set_title(&_app.package_info().name)?;
             }

@@ -3,7 +3,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({
-  name: "Hylla Dev",
+  name: "Hylla Test",
   setTitle: vi.fn(async (_t: string) => {}),
 }));
 
@@ -24,8 +24,10 @@ beforeEach(() => {
 describe("useWindowTitle", () => {
   it("falls back to the running build's product name", async () => {
     renderHook(() => useWindowTitle(undefined, null));
-    await waitFor(() => expect(app.setTitle).toHaveBeenCalledWith("Hylla Dev"));
-    expect(document.title).toBe("Hylla Dev");
+    await waitFor(() =>
+      expect(app.setTitle).toHaveBeenCalledWith("Hylla Test"),
+    );
+    expect(document.title).toBe("Hylla Test");
     expect(app.setTitle.mock.calls.flat()).not.toContain("Hylla");
   });
 
@@ -35,13 +37,13 @@ describe("useWindowTitle", () => {
       renderHook(() => useWindowTitle(undefined, null));
       await waitFor(() => expect(app.setTitle).toHaveBeenCalledWith("Hylla"));
     } finally {
-      app.name = "Hylla Dev";
+      app.name = "Hylla Test";
     }
   });
 
   it("prefers the project name over the product name", async () => {
     renderHook(() => useWindowTitle(undefined, "/Users/me/projects/hylla"));
     await waitFor(() => expect(app.setTitle).toHaveBeenCalledWith("hylla"));
-    expect(app.setTitle.mock.calls.flat()).not.toContain("Hylla Dev");
+    expect(app.setTitle.mock.calls.flat()).not.toContain("Hylla Test");
   });
 });

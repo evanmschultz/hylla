@@ -236,11 +236,6 @@ pub const RULES: &[Rule] = &[
         why: "captured evidence",
     },
     Rule {
-        pat: Pat::Under("docs/reference/"),
-        effects: &[Prose],
-        why: "reference docs and benchmark baselines that rules cite; no test reads them",
-    },
-    Rule {
         pat: Pat::UnderExt("fixtures/keys/", ".md"),
         effects: &[Prose],
         why: "the fixture repos' answer keys, prose no test reads",
@@ -668,11 +663,6 @@ pub const READS: &[(&str, &str)] = &[
         "app/tests/e2e/settings-algo-models.spec.ts",
     ),
     ("crates/hylla-config/", "app/src/lib/hylla/types.ts"),
-    // The shipped-defaults test reads the measured golden benchmark.
-    (
-        "crates/hylla-mcp/",
-        "crates/hylla-bench/tests/fixtures/golden/openrouter.json",
-    ),
     // The e2e embedding declaration is the one the fixture tests check against.
     (
         "crates/hylla-test-support/",
@@ -938,6 +928,39 @@ pub fn prebuilt_backend(changed: &[String]) -> Result<String, String> {
         "{} path(s), each prose or front end by the gate map",
         changed.len()
     ))
+}
+
+/// Whether the change can alter what lint's whole-workspace clippy and rustdoc check see. It
+/// cannot only when the plan reaches no workspace package and the map calls every changed path
+/// prose or front end. The Tauri crates are outside the workspace (`exclude` in the root
+/// `Cargo.toml`), so a front-end file only they read leaves both builds as they were; the
+/// `tauri-suites` job runs their own. A Rust file, a Cargo manifest or lock, Cargo or toolchain
+/// configuration, and a path the map cannot place always can.
+pub fn reaches_workspace_builds(p: &Plan) -> bool {
+    p.everything.is_some()
+        || p.decisions
+            .iter()
+            .any(|(t, r)| matches!(t, Tier::Clippy | Tier::Doctests) && r.is_ok())
+        || p.routes.iter().any(|(path, _)| {
+            builds_rust(path) || !rule_for(path).is_some_and(|r| is_prose(r) || is_front_end(r))
+        })
+}
+
+/// A path whose shape alone says it feeds a Rust build, whatever rule the map gives it.
+fn builds_rust(path: &str) -> bool {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    path.ends_with(".rs")
+        || path.starts_with(".cargo/")
+        || path.contains("/.cargo/")
+        || matches!(
+            file,
+            "Cargo.toml"
+                | "Cargo.lock"
+                | "rust-toolchain"
+                | "rust-toolchain.toml"
+                | "clippy.toml"
+                | ".clippy.toml"
+        )
 }
 
 /// How much of one vitest project runs.
@@ -2593,8 +2616,7 @@ mod tests {
                 "docs/notes.md",
                 "docs/constitution/process.md",
                 "docs/evidence/run.json",
-                "docs/reference/benchmarks/graphify-h2h/key/qrels.txt",
-                "docs/reference/benchmarks/graphify-h2h/key/queries.tsv",
+                "docs/BOARD_SETUP.md",
                 "fixtures/keys/hylla-fixture-docs.md",
                 "CLAUDE.md",
                 "AGENTS.md",
@@ -4155,10 +4177,10 @@ GATE_FAILURES=''
             "{unknown:?}"
         );
         assert_eq!(unknown["test_packages"], "--workspace");
-        let leaf = outputs(&pkgs, &of(&pkgs, &["crates/hylla-bench/src/lib.rs"]));
+        let leaf = outputs(&pkgs, &of(&pkgs, &[".hylla/build-clean/src/lib.rs"]));
         assert_eq!(leaf["test"], "true");
         assert_eq!(leaf["tauri_suites"], "false", "{leaf:?}");
-        assert_eq!(leaf["test_packages"], "hylla-bench xtask", "{leaf:?}");
+        assert_eq!(leaf["test_packages"], "hylla-build-clean xtask", "{leaf:?}");
         let mapeq = outputs(&pkgs, &of(&pkgs, &["crates/mapeq/src/lib.rs"]));
         let names: BTreeSet<&str> = mapeq["test_packages"].split(' ').collect();
         assert!(

@@ -14105,9 +14105,9 @@ mod tests {
             .with_settings(settings)
             .with_work_limits(limits)
             .with_notify(notify)
-            .with_question_link(Some(hylla_settings::shipped_question_link(
-                hylla_config::DataFlavor::Dev,
-            )))
+            .with_question_link(hylla_settings::shipped_question_link(
+                hylla_config::DataFlavor::Stable,
+            ))
             .with_apns(std::sync::Arc::new(sender));
         (orch, log)
     }

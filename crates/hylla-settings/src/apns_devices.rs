@@ -215,7 +215,7 @@ mod tests {
             "phone-a",
             TOKEN_A,
             ApnsEnvironment::Sandbox,
-            Some("io.hylla.mobile.dev"),
+            Some("io.hylla.mobile.test"),
         )
         .await
         .expect("a");
@@ -330,7 +330,7 @@ mod tests {
             "phone",
             TOKEN_B,
             ApnsEnvironment::Sandbox,
-            Some("io.hylla.mobile.dev"),
+            Some("io.hylla.mobile.test"),
         )
         .await
         .expect("re-registered");
