@@ -30,6 +30,8 @@ use rmcp::service::{Peer, RoleServer, ServiceError};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+mod recipient_read;
+
 /// Experimental capability key Claude Code registers a channel listener for.
 pub const CHANNEL_CAPABILITY: &str = "claude/channel";
 /// Notification method Claude Code reads a channel event from.
@@ -965,7 +967,8 @@ pub(crate) struct Watcher {
     /// Items this serve handed over: within one session an item goes once.
     sent: HashSet<NodeId>,
     rows_read: usize,
-    view: Option<WorkHead>,
+    /// What the session is owed, carried from one poll to the next.
+    read: recipient_read::RecipientRead,
     #[cfg(test)]
     stages_us: [u128; 3],
     /// When this session last marked its name as still connected.
@@ -1053,7 +1056,7 @@ impl Watcher {
             last: None,
             sent: HashSet::new(),
             rows_read: 0,
-            view: None,
+            read: recipient_read::RecipientRead::new(),
             #[cfg(test)]
             stages_us: [0; 3],
             marked: None,
@@ -1237,7 +1240,9 @@ impl Watcher {
         let poll_started = std::time::Instant::now();
         let written = self.work.high_water().await?;
         let high_water_us = poll_started.elapsed().as_micros();
-        if self.last == Some(written) && settings_same {
+        // The cursor's mark, once held: a skipped read keeps the head, and so
+        // `last`, where they were.
+        if self.read.upto().or(self.last) == Some(written) && settings_same {
             self.work_completed = work_token;
             return Ok(Vec::new());
         }
@@ -1245,107 +1250,32 @@ impl Watcher {
         {
             self.read_calls.head += 1;
         }
-        let head_started = std::time::Instant::now();
-        let initial = self.view.is_none();
-        #[cfg(test)]
-        if self.settings.is_some() {
-            self.read_calls.columns += 1;
-        }
-        let (private, names) = match &self.settings {
-            Some(db) => (
-                hylla_work::board_columns(db).await?.private(),
-                db.board_names()
-                    .await?
-                    .all_names_of(self.channel.author.as_str()),
-            ),
-            None => (
-                BTreeSet::new(),
-                vec![self.channel.author.as_str().to_owned()],
-            ),
-        };
-        let (mut head, projection, hydration) = self
-            .work
-            .recipient_head_cached_at(&names, written, self.view.as_ref())
-            .await?;
-        #[cfg(test)]
-        {
-            self.stages_us[0] = projection.as_micros();
-            self.stages_us[1] = hydration.as_micros();
-        }
-        tracing::info!(
-            projection_us = projection.as_micros(),
-            hydration_us = hydration.as_micros(),
-            "board recipient read"
-        );
-        let rows_read = head.rows_read();
-        let head_us = head_started.elapsed().as_micros();
-        #[cfg(test)]
-        let started = std::time::Instant::now();
-        let decided = match &self.settings {
-            Some(db) => {
-                let scan = (&self.channel, names.as_slice(), &self.sent);
-                decisions_a_scan_needs(&self.work, &head, scan, db).await?
+        let poll = (poll_started, high_water_us);
+        let scan = match self.scan_owed(settings_token, settings_same, poll).await {
+            Ok(scan) => scan,
+            Err(error) => {
+                // What the cursor folded in was never handed over.
+                self.read.forget();
+                return Err(error);
             }
-            None => DecisionsAhead::default(),
         };
-        let policy = match &self.settings {
-            Some(db) => Some(db.require_board_delivery().await?),
-            None => None,
-        };
-        let events = due_events(
-            &mut head,
-            &self.channel,
-            &names,
-            &self.sent,
-            &private,
-            &decided,
-        )
-        .await?;
-        let events = declared_due_events(
-            &self.work,
-            &head,
-            events,
-            &decided,
-            policy.as_ref(),
-            &mut Default::default(),
-        )
-        .await?;
-        // The rows are compared by content, so a write that changed them and
-        // changed them back during the scan would compare equal while the scan
-        // saw the middle state. A moved sample keeps no rows: the next tick
-        // scans again.
-        let settled = match &self.settings {
-            Some(settings) => Some(settings.change_token().await?) == settings_token,
-            None => true,
-        };
-        #[cfg(test)]
-        {
-            self.stages_us[2] = started.elapsed().as_micros();
+        // A read that kept its head changes neither `last` nor the settings
+        // the send queue was built under, so `run` keeps that queue.
+        if let Some(at) = scan.at {
+            self.last = Some(at);
+            self.rows_read = scan.rows_read;
+            self.eligibility_completed = settings_token;
         }
-        tracing::info!(
-            recipient = self.channel.author.as_str(),
-            initial,
-            high_water_us,
-            head_us,
-            elapsed_us = poll_started.elapsed().as_micros(),
-            rows_read,
-            due = events.len(),
-            "board channel poll"
-        );
-        self.last = Some(head.at());
-        self.rows_read = rows_read;
-        self.view = Some(head);
         self.work_completed = work_token;
-        self.eligibility_completed = settings_token;
         self.eligibility_checked = settings_token;
         // No rows sampled means the sample matched the last check, so the
         // rows kept from then still hold.
-        if !settled {
+        if !scan.settled {
             self.eligibility_rows = None;
         } else if rows.is_some() {
             self.eligibility_rows = rows;
         }
-        Ok(events)
+        Ok(scan.events)
     }
 
     /// Records that `event` was handed over, so this serve never sends it
@@ -1429,9 +1359,14 @@ impl Watcher {
 mod tests {
     use camino::Utf8PathBuf;
     use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
-    use hylla_work::{DeclaredColumns, NewCard, NewQuestion, NewWorkNode, WorkLimits};
+    use hylla_test_support::board_format::{BOARD_FORMATS, BoardFormat, prepare_board_file};
+    use hylla_work::{
+        CursorAdvance, DeclaredColumns, NewCard, NewQuestion, NewWorkNode, WorkLimits,
+    };
 
     use super::*;
+
+    mod cursor_poll;
 
     mod question_words_measure {
         include!("question_words_measure.rs");
@@ -4369,6 +4304,8 @@ mod tests {
         reference_pending: Vec<ChannelEvent>,
         /// Every event handed over, by step, for the script's own checks.
         log: Vec<(String, Vec<ChannelEvent>)>,
+        /// Every read the served serve made, oldest first.
+        paths: Vec<CursorAdvance>,
     }
 
     impl Differential {
@@ -4381,15 +4318,18 @@ mod tests {
                 served_pending: Vec::new(),
                 reference_pending: Vec::new(),
                 log: Vec::new(),
+                paths: Vec::new(),
             }
         }
 
         /// A serve restart: both serves start again, the reference still the
-        /// reference. The log is kept.
+        /// reference. The log and the reads are kept.
         fn restart(&mut self, work: &Arc<WorkGraph>, settings: &hylla_settings::SettingsDb) {
             let log = std::mem::take(&mut self.log);
+            let paths = std::mem::take(&mut self.paths);
             *self = Self::start(work, settings);
             self.log = log;
+            self.paths = paths;
         }
 
         /// One tick of both serves; `after_sample` runs inside the served
@@ -4401,10 +4341,11 @@ mod tests {
             Fut: std::future::Future<Output = ()>,
         {
             let served = tick_hands(&mut self.served, &mut self.served_pending, after_sample).await;
+            self.paths.append(&mut self.served.read.advances);
             // A kept view at another write than the one read last costs every
             // later read its decodes and hands over the same events.
             assert_eq!(
-                self.served.view.as_ref().map(WorkHead::at),
+                self.served.read.view().map(WorkHead::at),
                 self.served.last,
                 "step {step}: the served serve keeps the view it read last"
             );
@@ -4455,7 +4396,14 @@ mod tests {
     /// shows there and is not healed by the next write.
     #[tokio::test]
     async fn a_served_poll_hands_over_what_a_full_read_does_after_every_step() {
+        for format in BOARD_FORMATS {
+            differential_script(format).await;
+        }
+    }
+
+    async fn differential_script(format: BoardFormat) {
         let dir = tempfile::tempdir().expect("tempdir");
+        prepare_board_file(&dir.path().join("work.db"), format).expect("board file");
         let work = work(&dir).await;
         let rival = self::work(&dir).await;
         let settings = polling_settings(&dir).await;
@@ -4483,7 +4431,10 @@ mod tests {
         work.record_receipt(&c2.id, &author("planner"), ReceiptStage::Received)
             .await
             .expect("planner received");
+        let mark = both.paths.len();
         both.settle("another recipient's receipt").await;
+        let skipped = both.paths[mark..].iter().all(CursorAdvance::is_skip);
+        assert!(skipped, "{format:?}: {:?}", &both.paths[mark..]);
         work.record_receipt(&c2.id, &author(me), ReceiptStage::Received)
             .await
             .expect("received");
@@ -4685,7 +4636,12 @@ mod tests {
             "the item written on the archived card went by its restore"
         );
 
-        // A commit between the sample and the read.
+        // A commit between the sample and the read of a tick that reads. A
+        // write to no one comes first: a tick that stops at its sample keeps
+        // the commit for the next one, as `cursor_poll` holds on its own.
+        card(&work, "before-between", "developer", &["planner"]).await;
+        let sampled = work.data_version().await.expect("sample");
+        assert_ne!(sampled, both.served.work_completed, "{format:?}: it reads");
         let between = std::cell::OnceCell::new();
         let step = "a commit between sample and read";
         let handed = both
@@ -4714,6 +4670,12 @@ mod tests {
             "a received item is not replayed"
         );
         assert!(both.settle("quiet").await.is_empty());
+        // The served serve ran the cursor: it kept, folded and read whole.
+        let took = |path: fn(&CursorAdvance) -> bool| both.paths.iter().any(path);
+        assert!(took(CursorAdvance::is_skip), "{format:?}: {:?}", both.paths);
+        let folded = took(|a| matches!(a, CursorAdvance::Applied { .. }));
+        assert!(folded, "{format:?}");
+        assert!(took(|a| matches!(a, CursorAdvance::Full(_))), "{format:?}");
     }
 
     /// A re-parent line names a parent as a reader may see it now, and a decision ahead
@@ -5313,13 +5275,13 @@ mod tests {
         watcher
             .sent
             .extend(initial.into_iter().map(|event| event.item));
-        let before = watcher.view.as_ref().expect("retained view").decode_count();
+        let before = watcher.read.view().expect("retained view").decode_count();
         assert!(before >= 24, "initial decode positive control");
         work.record_receipt(&on.id, &author("other"), ReceiptStage::Received)
             .await
             .expect("receipt");
         assert!(watcher.poll().await.expect("refresh").is_empty());
-        let after = watcher.view.as_ref().expect("retained view").decode_count();
+        let after = watcher.read.view().expect("retained view").decode_count();
         assert_eq!(
             after, before,
             "a receipt must not decode unchanged candidate payloads"
@@ -5358,7 +5320,7 @@ mod tests {
                 .expect("changed context poll")
                 .is_empty()
         );
-        let view = watcher.view.as_ref().expect("view");
+        let view = watcher.read.view().expect("view");
         assert_eq!(
             view.node(&on.id).expect("current card").body,
             "changed context"
