@@ -15,7 +15,8 @@ use anyhow::{Context, Result, bail};
 
 use crate::{
     COVERAGE_FLOOR, advisory_ignores, case_guard, dep_hygiene, env_guard, exact_pins, fmt_gate,
-    foundation, gate_checkout, gate_map, licences, prepush, test_doubles_guard, tree_leaks,
+    foundation, gate_checkout, gate_map, incremental_cap, job_times, licences, prepush,
+    test_doubles_guard, tree_leaks,
 };
 
 /// Every lockfile we ship, scanned by `deps-security`. A lockfile missing here is never scanned,
@@ -935,11 +936,34 @@ fn with_sibling_target(mut step: Step, suffix: &str) -> Step {
     if let (Action::Cmd { target_dir, .. }, Some(base)) =
         (&mut step.action, std::env::var_os("CARGO_TARGET_DIR"))
     {
-        let mut dir: OsString = base;
-        dir.push(suffix);
-        *target_dir = Some(PathBuf::from(dir));
+        *target_dir = Some(sibling_target_dir(base, suffix));
     }
     step
+}
+
+/// The Tauri crate's build folder beside the declared `CARGO_TARGET_DIR` `base`.
+fn sibling_target_dir(mut base: OsString, suffix: &str) -> PathBuf {
+    base.push(suffix);
+    PathBuf::from(base)
+}
+
+/// The build folders whose incremental state a ci-job run caps: the checkout's own, and with a
+/// declared `CARGO_TARGET_DIR` each Tauri crate's sibling. Undeclared, the Tauri crates build in
+/// their own `target/`, which is no build folder of the machine's.
+fn capped_target_dirs(root: &Path) -> Vec<PathBuf> {
+    let env = std::env::var_os("CARGO_TARGET_DIR").filter(|d| !d.is_empty());
+    let Some(base) = gate_checkout::target_dir(root, env.as_deref()) else {
+        return Vec::new();
+    };
+    let mut out = vec![base];
+    if let Some(declared) = env {
+        out.extend(
+            TAURI_MANIFESTS
+                .iter()
+                .map(|(_, suffix)| sibling_target_dir(declared.clone(), suffix)),
+        );
+    }
+    out
 }
 
 fn foundation_locked(root: &Path) -> Result<()> {
@@ -1062,13 +1086,16 @@ pub(crate) fn frontend_static_commands() -> serde_json::Value {
     serde_json::json!(commands)
 }
 
-/// What the gate map narrows a merge run to: the test job's packages, the e2e job's specs and
-/// each vitest project's share of the frontend unit job.
+/// What the gate map narrows a merge run to: the test job's packages, the e2e job's specs, each
+/// vitest project's share of the frontend unit job, and whether lint runs its workspace builds.
 struct Mapped<'a> {
     packages: &'a str,
     e2e: &'a gate_map::E2eSpecs,
     app: &'a gate_map::Vitest,
     mobile: &'a gate_map::Vitest,
+    /// [`gate_map::reaches_workspace_builds`]: false drops [`WORKSPACE_CLIPPY`] and
+    /// [`WORKSPACE_DOC`] from `lint`, as [`LINT_NO_CLIPPY`] does.
+    workspace_builds: bool,
 }
 
 impl Mapped<'_> {
@@ -1092,6 +1119,7 @@ fn mapped<'a>(packages: &'a str, plan: &'a gate_map::Plan) -> Mapped<'a> {
         e2e: &plan.e2e,
         app: &plan.app,
         mobile: &plan.mobile,
+        workspace_builds: gate_map::reaches_workspace_builds(plan),
     }
 }
 
@@ -1132,6 +1160,14 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 out.push(independent(cmd(root, "cargo", &args)));
             }
             out.extend(lint_build_steps(root));
+            // Every guard above reads the whole tree, so only the two workspace builds narrow.
+            if mapped.is_some_and(|m| !m.workspace_builds) {
+                println!(
+                    "lint: no changed path reaches a workspace build, so its workspace clippy \
+                     and rustdoc check do not run"
+                );
+                out.retain(|s| !is_workspace_build(s));
+            }
             out
         }
         // Binaries run from node_modules/.bin, never through a pnpm script: the script
@@ -1596,6 +1632,10 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>, shard: Option<(u32, u32)>
 
 /// Entry point for `cargo xtask ci-job <args>`.
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
+    // Cargo never trims its incremental state, so every run that builds bounds it first.
+    if !matches!(args.first().map(String::as_str), None | Some("list")) {
+        incremental_cap::apply(&capped_target_dirs(root));
+    }
     match args.first().map(String::as_str) {
         Some("all") => run_jobs(
             root,
@@ -1888,7 +1928,9 @@ fn run_jobs_reusing_with(
         bail!("{} ci-job prerequisite(s) missing", missing.len());
     }
 
-    let mut results = job_verdicts_recording(plan, keep_going, ledger, |j| {
+    let started = std::time::Instant::now();
+    let (mut job_took, mut step_took) = (Vec::new(), Vec::new());
+    let mut run_one = |j: &'static Job| {
         println!("\n\x1b[1m■ ci-job {}\x1b[0m", j.name);
         let kept: Vec<Step> = match mapped {
             Some(m) => steps_with_packages(j, root, Some(m)),
@@ -1930,12 +1972,30 @@ fn run_jobs_reusing_with(
         } else {
             None
         };
-        run_job_steps(root, j.name, target.as_deref(), &uncovered, &mut *runner)
+        run_job_steps(
+            root,
+            j.name,
+            target.as_deref(),
+            &uncovered,
+            &mut *runner,
+            &mut step_took,
+        )
+    };
+    let mut results = job_verdicts_recording(plan, keep_going, ledger, |j| {
+        let start = std::time::Instant::now();
+        let verdict = run_one(j);
+        job_took.push((j.name, start.elapsed()));
+        verdict
     });
     for (j, why) in not_selected {
         results.push((j.name, Verdict::NotSelected(why.clone())));
     }
-    report(&results)?;
+    let times = job_times::Times {
+        jobs: job_took,
+        steps: step_took,
+        total: started.elapsed(),
+    };
+    report(&results, &times)?;
     Ok(results
         .into_iter()
         .map(|(name, verdict)| (name.to_owned(), verdict))
@@ -1944,20 +2004,22 @@ fn run_jobs_reusing_with(
 
 /// Runs the steps of job `name` that this run executes. The e2e job holds the gate's e2e mark
 /// ([`gate_checkout::e2e_running`], beside build folder `target_dir`) for exactly that span, on
-/// pass and on failure alike, so other sessions start no heavy run while it runs.
+/// pass and on failure alike, so other sessions start no heavy run while it runs. Each step's
+/// time goes into `took`.
 fn run_job_steps(
     root: &Path,
     name: &str,
     target_dir: Option<&Path>,
     steps: &[Step],
     runner: &mut CommandRunner<'_>,
+    took: &mut Vec<job_times::StepTime>,
 ) -> Verdict {
     let _e2e_running = if name == E2E {
         gate_checkout::e2e_running(root, target_dir)
     } else {
         None
     };
-    match run_steps_with(root, steps, runner) {
+    match run_steps_with(root, name, steps, runner, took) {
         Ok(()) => Verdict::Pass,
         Err(e) => Verdict::Fail(format!("{e:#}")),
     }
@@ -2027,31 +2089,18 @@ fn job_verdicts_recording(
     })
 }
 
-/// Prints the summary and its `CI_JOB_RESULT` token; any failed job is an error.
-fn report(results: &[(&str, Verdict)]) -> Result<()> {
+/// Prints the summary, its wall times and its `CI_JOB_RESULT` token; any failed job is an error.
+fn report(results: &[(&str, Verdict)], times: &job_times::Times) -> Result<()> {
     println!("\nci-job summary:");
-    let (mut failed, mut skipped, mut not_run) = (0, 0, 0);
+    let count = |f: fn(&Verdict) -> bool| results.iter().filter(|(_, v)| f(v)).count();
+    let failed = count(|v| matches!(v, Verdict::Fail(_)));
+    let skipped = count(|v| matches!(v, Verdict::Skip(_)));
+    let not_run = count(|v| matches!(v, Verdict::NotRun(_)));
     for (name, v) in results {
-        match v {
-            Verdict::Pass => println!("  PASS          {name}"),
-            Verdict::Reused(from) => println!("  REUSED        {name} — {from}"),
-            Verdict::Fail(e) => {
-                failed += 1;
-                println!(
-                    "  FAIL          {name} — {}",
-                    e.lines().next().unwrap_or("")
-                );
-            }
-            Verdict::Skip(why) => {
-                skipped += 1;
-                println!("  SKIP          {name} — {why}");
-            }
-            Verdict::NotSelected(why) => println!("  NOT SELECTED  {name} — {why}"),
-            Verdict::NotRun(why) => {
-                not_run += 1;
-                println!("  NOT RUN       {name} — {why}");
-            }
-        }
+        println!("{}", summary_line(name, v, times));
+    }
+    for line in times.tail() {
+        println!("{line}");
     }
     if failed > 0 {
         if not_run > 0 {
@@ -2074,23 +2123,46 @@ fn report(results: &[(&str, Verdict)]) -> Result<()> {
     Ok(())
 }
 
+/// A job's summary line: a job that ran shows its time, a reused one `reused`, the rest none.
+fn summary_line(name: &str, v: &Verdict, times: &job_times::Times) -> String {
+    let took = || times.job(name).map(job_times::duration).unwrap_or_default();
+    let (word, time, why) = match v {
+        Verdict::Pass => ("PASS", took(), None),
+        Verdict::Reused(from) => ("REUSED", "reused".to_owned(), Some(from.as_str())),
+        Verdict::Fail(e) => ("FAIL", took(), Some(e.lines().next().unwrap_or(""))),
+        Verdict::Skip(why) => ("SKIP", String::new(), Some(why.as_str())),
+        Verdict::NotSelected(why) => ("NOT SELECTED", String::new(), Some(why.as_str())),
+        Verdict::NotRun(why) => ("NOT RUN", String::new(), Some(why.as_str())),
+    };
+    job_times::job_line(word, &time, name, why)
+}
+
 #[cfg(test)]
 fn run_steps(root: &Path, steps: &[Step]) -> Result<()> {
     run_steps_with(
         root,
+        "test",
         steps,
         &mut CommandRunner {
             status: &mut Command::status,
             output: &mut Command::output,
         },
+        &mut Vec::new(),
     )
 }
 
-fn run_steps_with(root: &Path, steps: &[Step], runner: &mut CommandRunner<'_>) -> Result<()> {
+fn run_steps_with(
+    root: &Path,
+    job: &str,
+    steps: &[Step],
+    runner: &mut CommandRunner<'_>,
+    took: &mut Vec<job_times::StepTime>,
+) -> Result<()> {
     let mut failed: Vec<&str> = Vec::new();
     for step in steps {
         println!("\n\x1b[1m▶ {}\x1b[0m", step.label);
-        if let Err(e) = run_step(root, step, runner) {
+        let ran = job_times::timed(took, job, &step.label, || run_step(root, step, runner));
+        if let Err(e) = ran {
             eprintln!("\x1b[31m{e:#}\x1b[0m");
             failed.push(&step.label);
             if !step.independent {
@@ -2642,7 +2714,9 @@ pub(crate) mod tests {
         };
         assert_eq!(why, "deps-security failed first; --keep-going runs it");
         assert_eq!(
-            report(&stopped).unwrap_err().to_string(),
+            report(&stopped, &Default::default())
+                .unwrap_err()
+                .to_string(),
             "1 ci-job(s) failed"
         );
         let owned: Vec<(String, Verdict)> = stopped
@@ -2672,7 +2746,11 @@ pub(crate) mod tests {
                 ("tauri-suites", "SKIP"),
             ]
         );
-        assert_eq!(report(&kept).unwrap_err().to_string(), "1 ci-job(s) failed");
+        let times = Default::default();
+        assert_eq!(
+            report(&kept, &times).unwrap_err().to_string(),
+            "1 ci-job(s) failed"
+        );
 
         // A run with no failure is unchanged: every job runs and the run passes.
         let mut ran = Vec::new();
@@ -2682,7 +2760,30 @@ pub(crate) mod tests {
         });
         assert_eq!(ran, ["deps-security", "lint", TEST]);
         assert!(clean.iter().all(|(_, v)| !matches!(v, Verdict::NotRun(_))));
-        assert!(report(&clean).is_ok());
+        assert!(report(&clean, &times).is_ok());
+    }
+
+    /// Each summary line starts with its verdict word; a job that ran shows its time, a reused
+    /// job `reused`, and a job not selected keeps its reason with no time.
+    #[test]
+    fn summary_lines_show_a_ran_jobs_time_or_why_it_did_not_run() {
+        let times = job_times::Times {
+            jobs: vec![(TEST, std::time::Duration::from_secs(724))],
+            ..Default::default()
+        };
+        let line = |name, v| summary_line(name, &v, &times);
+        assert_eq!(
+            line(TEST, Verdict::Pass),
+            format!("  PASS           12m 04s  {TEST}")
+        );
+        assert_eq!(
+            line("lint", Verdict::Reused("run 3".into())),
+            "  REUSED          reused  lint — run 3"
+        );
+        assert_eq!(
+            line("e2e", Verdict::NotSelected("no app change".into())),
+            "  NOT SELECTED            e2e — no app change"
+        );
     }
 
     /// A ledger in `dir` keyed by a tree and base of one repeated hex digit each. `moved` makes
@@ -2788,7 +2889,10 @@ pub(crate) mod tests {
             panic!("lint was not reused");
         };
         assert!(from.contains(&first_run) && from.contains("UTC"), "{from}");
-        assert!(report(&got).is_ok(), "a reused job is a pass");
+        assert!(
+            report(&got, &Default::default()).is_ok(),
+            "a reused job is a pass"
+        );
         let reused: Vec<_> = second
             .credited()
             .iter()
@@ -3833,6 +3937,175 @@ pub(crate) mod tests {
         names(files).contains(&"tauri-suites")
     }
 
+    /// One real front-end change: an app module, its test, a test double and two phone tests.
+    const FRONT_END_CHANGE: [&str; 5] = [
+        "app/src/lib/boardReader.ts",
+        "app/src/lib/boardReader.test.ts",
+        "app/src/lib/remote/fakeDesktop.test-support.ts",
+        "app/src/mobile/PhoneDesktop.test.tsx",
+        "app/src/mobile/boardChangeTerminal.test.tsx",
+    ];
+
+    /// The labels of the `lint` steps `ci-job changed` runs for `files`.
+    fn changed_lint_labels(pkgs: &gate_map::Packages, files: &[&str]) -> Vec<String> {
+        let files: Vec<String> = files.iter().map(|s| s.to_string()).collect();
+        let plan = gate_map::plan(pkgs, &files);
+        let packages = gate_map::test_packages(pkgs, &plan);
+        steps_with_packages(
+            job("lint").unwrap(),
+            &root(),
+            Some(&mapped(&packages, &plan)),
+        )
+        .into_iter()
+        .map(|s| s.label)
+        .collect()
+    }
+
+    /// The per-push jobs the gate map runs for `files`, against packages loaded once.
+    fn selected_jobs(pkgs: &gate_map::Packages, files: &[&str]) -> Vec<&'static str> {
+        let files: Vec<String> = files.iter().map(|s| s.to_string()).collect();
+        let (run, _) = partition(&gate_map::plan(pkgs, &files));
+        run.into_iter().map(|j| j.name).collect()
+    }
+
+    /// A front-end change no workspace crate reads runs every lint guard, since each reads the
+    /// whole tree, and drops only lint's workspace clippy and rustdoc check.
+    #[test]
+    fn changed_lint_drops_only_the_workspace_builds_for_a_front_end_change() {
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        let want: Vec<String> = steps(job("lint").unwrap(), &root())
+            .into_iter()
+            .filter(|s| !is_workspace_build(s))
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(changed_lint_labels(&pkgs, &FRONT_END_CHANGE), want);
+        assert!(selected_jobs(&pkgs, &FRONT_END_CHANGE).contains(&"lint"));
+    }
+
+    /// The desktop crate's link contract runs the `desktop-link` specs under vitest, and
+    /// `boardCache.desktop-link.test.ts` imports `boardReader.ts`: that one file holds the change
+    /// to `tauri-suites`. The tests and test double beside it reach no Tauri suite.
+    #[test]
+    fn the_front_end_change_runs_tauri_suites_for_the_file_a_desktop_link_spec_imports() {
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        assert!(selected_jobs(&pkgs, &FRONT_END_CHANGE).contains(&"tauri-suites"));
+        assert!(!selected_jobs(&pkgs, &FRONT_END_CHANGE[1..]).contains(&"tauri-suites"));
+    }
+
+    /// Lint keeps its workspace builds for any path one of them can see: Rust, a manifest, a
+    /// lock, Cargo or toolchain configuration, the gate itself, an unknown path, and every file a
+    /// workspace crate compiles in or its tests read.
+    #[test]
+    fn changed_lint_keeps_the_workspace_builds_wherever_one_can_see_the_change() {
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        let builds: Vec<String> = steps(job("lint").unwrap(), &root())
+            .into_iter()
+            .filter(|s| is_workspace_build(s))
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(builds.len(), 2);
+        let in_workspace = |dir: &str| {
+            pkgs.at(dir)
+                .is_some_and(|i| pkgs.0[i].graph == gate_map::Graph::Workspace)
+        };
+        let mut paths: Vec<&str> = vec![
+            "crates/hylla-bench/src/lib.rs",
+            "crates/hylla-bench/build.rs",
+            "Cargo.toml",
+            "Cargo.lock",
+            "app/src-tauri/Cargo.toml",
+            "app/src-tauri/Cargo.lock",
+            "app/src-tauri/build.rs",
+            "app/src-tauri/src/lib.rs",
+            "mobile/src-tauri/src/lib.rs",
+            "xtask/src/ci_job.rs",
+            ".cargo/config.toml",
+            "rust-toolchain.toml",
+            "clippy.toml",
+            "no/rule/names/this.txt",
+        ];
+        let mut read = 0;
+        for &(reader, file) in gate_map::READS {
+            if in_workspace(reader) {
+                paths.push(file);
+                read += 1;
+            }
+        }
+        let mut compiled = 0;
+        for rule in gate_map::RULES {
+            if let gate_map::Pat::File(file) = rule.pat
+                && rule
+                    .effects
+                    .iter()
+                    .any(|e| matches!(*e, gate_map::Effect::PackageAt(dir) if in_workspace(dir)))
+            {
+                paths.push(file);
+                compiled += 1;
+            }
+        }
+        // Not vacuous: the tables name workspace readers of front-end files today.
+        assert!(
+            read >= 5 && compiled >= 2,
+            "{read} read, {compiled} compiled"
+        );
+        for path in paths {
+            let labels = changed_lint_labels(&pkgs, &[path]);
+            for b in &builds {
+                assert!(labels.contains(b), "{path}: lint lost {b}");
+            }
+            // With a front-end path beside it, a path a build can see still keeps both.
+            let labels = changed_lint_labels(&pkgs, &[FRONT_END_CHANGE[1], path]);
+            for b in &builds {
+                assert!(
+                    labels.contains(b),
+                    "{path} with a front-end test: lint lost {b}"
+                );
+            }
+        }
+    }
+
+    /// Every file a Tauri crate compiles in, reads in its tests, or runs through its vitest
+    /// contract project still selects `tauri-suites`.
+    #[test]
+    fn every_file_a_tauri_crate_reads_still_selects_tauri_suites() {
+        let pkgs = gate_map::Packages::load(&root()).unwrap();
+        let in_tauri = |dir: &str| {
+            pkgs.at(dir)
+                .is_some_and(|i| pkgs.0[i].graph != gate_map::Graph::Workspace)
+        };
+        let mut paths: BTreeSet<&str> = BTreeSet::new();
+        for &(reader, file) in gate_map::READS {
+            if in_tauri(reader) {
+                paths.insert(file);
+            }
+        }
+        for rule in gate_map::RULES {
+            if let gate_map::Pat::File(file) = rule.pat
+                && rule
+                    .effects
+                    .iter()
+                    .any(|e| matches!(*e, gate_map::Effect::PackageAt(dir) if in_tauri(dir)))
+            {
+                paths.insert(file);
+            }
+        }
+        paths.extend(pkgs.1.keys().map(String::as_str));
+        // Not vacuous: the desktop's compiled-in vectors, a test read and a contract import.
+        for want in [
+            "app/src/lib/remote/rpc-vectors.json",
+            "app/src/lib/appStore.ts",
+            "app/src/lib/boardReader.ts",
+        ] {
+            assert!(paths.contains(want), "{want} not among {paths:#?}");
+        }
+        for path in paths {
+            assert!(
+                selected_jobs(&pkgs, &[path]).contains(&"tauri-suites"),
+                "{path} no longer selects tauri-suites"
+            );
+        }
+    }
+
     /// `run`'s selection modes; a job named after one would be unreachable.
     const MODES: [&str; 6] = [
         "all",
@@ -4032,6 +4305,7 @@ pub(crate) mod tests {
                     status: &mut status,
                     output: &mut output,
                 },
+                &mut Vec::new(),
             );
             assert_eq!(seen, [name == E2E], "{name} fails {fails}");
             assert_eq!(matches!(verdict, Verdict::Fail(_)), fails, "{name}");
