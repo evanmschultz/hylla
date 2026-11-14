@@ -432,12 +432,6 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
     keywords: ["threshold", "analogy", "judge", "embed", "budget", "concepts"],
   },
   {
-    tab: "agents",
-    title: "Agents",
-    description: "Personas and snippets for the AI.",
-    keywords: ["personas", "snippets"],
-  },
-  {
     tab: "harness",
     title: "Harnesses",
     description: "Agent launch profiles, key names only.",
