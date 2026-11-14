@@ -5,17 +5,18 @@
 //! from its busy handler. What the rival does before it lets go is what the contender's read
 //! did not see.
 
+use std::cell::RefCell;
 use std::path::Path;
-use std::sync::{Mutex, mpsc};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use camino::Utf8PathBuf;
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction};
 
 use super::{
     SCHEMA_VERSION, apply_step, begin_migration_tx, commit_migration_tx, migrate_on, stamp_sql,
 };
-use crate::{OpenLockBudget, SettingsDb};
+use crate::{OpenLockBudget, SettingsDb, SettingsError};
 
 /// How long a test waits for a contender to reach the held lock: a bound on a hung test only.
 const WAIT: Duration = Duration::from_secs(30);
@@ -38,11 +39,55 @@ fn contender(path: &Path, blocked: mpsc::Sender<()>) -> Connection {
     conn
 }
 
+thread_local! {
+    /// Every version [`recorded_stamp`] has stamped on this thread, in order. Per thread, so each
+    /// contender's record is its own, whatever runs beside it.
+    static STAMPED: RefCell<Vec<i64>> = const { RefCell::new(Vec::new()) };
+}
+
+fn recorded_stamp(version: i64) -> String {
+    STAMPED.with_borrow_mut(|stamped| stamped.push(version));
+    stamp_sql(version)
+}
+
+/// Migrates `conn` and returns the result with every version this migration stamped.
+fn migrate_recorded(conn: &Connection) -> (Result<(), SettingsError>, Vec<i64>) {
+    STAMPED.with_borrow_mut(Vec::clear);
+    let result = migrate_on(conn, recorded_stamp);
+    (result, STAMPED.with_borrow_mut(std::mem::take))
+}
+
+/// Runs a recorded migration on `path` that meets `held` at its first step, then lets `rival`
+/// finish the held transaction and commits it. Returns the migration's result and stamps.
+fn contend(
+    path: &Path,
+    held: Transaction<'_>,
+    rival: impl FnOnce(&Transaction<'_>),
+) -> (Result<(), SettingsError>, Vec<i64>) {
+    let (blocked, waiting) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let run = scope.spawn(move || migrate_recorded(&contender(path, blocked)));
+        waiting
+            .recv_timeout(WAIT)
+            .expect("the contender read the version and reached the held lock");
+        rival(&held);
+        commit_migration_tx(held).expect("rival commit");
+        run.join().expect("no panic")
+    })
+}
+
+/// Runs, inside `tx`, every step from `from` to `to`, then stamps `to`.
+fn steps(tx: &Transaction<'_>, from: i64, to: i64) {
+    for step in from..to {
+        apply_step(tx, step).expect("rival step");
+    }
+    tx.execute_batch(&stamp_sql(to)).expect("rival stamp");
+}
+
 /// Runs the one step that leaves `from`, stamped `from + 1`, as one open would.
 fn step(conn: &Connection, from: i64) {
     let tx = begin_migration_tx(conn).expect("begin");
-    apply_step(&tx, from).expect("step");
-    tx.execute_batch(&stamp_sql(from + 1)).expect("stamp");
+    steps(&tx, from, from + 1);
     commit_migration_tx(tx).expect("commit");
 }
 
@@ -63,6 +108,14 @@ fn schema(conn: &Connection) -> Vec<(String, String, String, Option<String>)> {
     .expect("schema rows")
 }
 
+/// The schema one migration alone makes of a fresh file.
+fn schema_alone() -> Vec<(String, String, String, Option<String>)> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let alone = Connection::open(dir.path().join("settings.db")).expect("open alone");
+    migrate_on(&alone, stamp_sql).expect("one migration alone");
+    schema(&alone)
+}
+
 /// Two migrations that both read a fresh file at version 0 before either takes the lock: each
 /// step runs once, both succeed, and the file is what one migration alone makes.
 #[test]
@@ -76,7 +129,7 @@ fn two_migrations_that_both_read_a_fresh_file_run_each_step_once() {
             .map(|_| {
                 let (blocked, waiting) = mpsc::channel();
                 let path = path.as_path();
-                let run = scope.spawn(move || migrate_on(&contender(path, blocked), stamp_sql));
+                let run = scope.spawn(move || migrate_recorded(&contender(path, blocked)));
                 (run, waiting)
             })
             .collect();
@@ -90,15 +143,19 @@ fn two_migrations_that_both_read_a_fresh_file_run_each_step_once() {
             .map(|(run, _)| run.join().expect("no panic"))
             .collect::<Vec<_>>()
     });
-    for (n, result) in results.iter().enumerate() {
+    let mut stamped = Vec::new();
+    for (n, (result, stamps)) in results.into_iter().enumerate() {
         assert!(result.is_ok(), "migration {n}: {result:?}");
+        stamped.extend(stamps);
     }
+    stamped.sort_unstable();
+    assert_eq!(
+        stamped,
+        (1..=SCHEMA_VERSION).collect::<Vec<_>>(),
+        "each step stamps once"
+    );
     assert_eq!(version(&holder), SCHEMA_VERSION);
-
-    let alone_dir = tempfile::tempdir().expect("tempdir");
-    let alone = Connection::open(alone_dir.path().join("settings.db")).expect("open alone");
-    migrate_on(&alone, stamp_sql).expect("one migration alone");
-    assert_eq!(schema(&holder), schema(&alone));
+    assert_eq!(schema(&holder), schema_alone());
 }
 
 /// The version a stale contender reads. These steps and the rival's are frozen and
@@ -108,14 +165,6 @@ const STALE: i64 = 13;
 
 /// The version the rival takes the file to while the contender waits.
 const AHEAD: i64 = 16;
-
-/// Every version [`recorded_stamp`] has stamped, in order. Only the stale-read test stamps here.
-static STAMPED: Mutex<Vec<i64>> = Mutex::new(Vec::new());
-
-fn recorded_stamp(version: i64) -> String {
-    STAMPED.lock().expect("stamp record").push(version);
-    stamp_sql(version)
-}
 
 /// A contender whose read says [`STALE`] while the file is already at [`AHEAD`] runs no step
 /// below [`AHEAD`], so it never stamps the file lower, and leaves it current.
@@ -128,27 +177,63 @@ fn a_contender_with_a_stale_read_runs_no_step_below_the_file() {
         step(&holder, from);
     }
     let held = begin_migration_tx(&holder).expect("hold the write lock");
-    let (blocked, waiting) = mpsc::channel();
-    let result = std::thread::scope(|scope| {
-        let path = path.as_path();
-        let run = scope.spawn(move || migrate_on(&contender(path, blocked), recorded_stamp));
-        waiting
-            .recv_timeout(WAIT)
-            .expect("the contender read the stale version and reached the held lock");
-        for from in STALE..AHEAD {
-            apply_step(&held, from).expect("rival step");
-        }
-        held.execute_batch(&stamp_sql(AHEAD)).expect("rival stamp");
-        commit_migration_tx(held).expect("rival commit");
-        run.join().expect("no panic")
-    });
+    let (result, stamped) = contend(&path, held, |rival| steps(rival, STALE, AHEAD));
     result.expect("the contender migrates");
     assert_eq!(
-        *STAMPED.lock().expect("stamp record"),
+        stamped,
         (AHEAD + 1..=SCHEMA_VERSION).collect::<Vec<_>>(),
         "the contender stamped a version the file had already passed"
     );
     assert_eq!(version(&holder), SCHEMA_VERSION);
+}
+
+/// A contender that read a fresh file while a rival takes it to current runs nothing and stamps
+/// nothing. Catches a loop that runs or stamps a step on a file a rival already finished.
+#[test]
+fn a_contender_runs_nothing_once_a_rival_makes_the_file_current() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("settings.db");
+    let holder = Connection::open(&path).expect("open holder");
+    let held = begin_migration_tx(&holder).expect("hold the write lock");
+    let (result, stamped) = contend(&path, held, |rival| steps(rival, 0, SCHEMA_VERSION));
+    result.expect("the contender finds the file current");
+    assert_eq!(
+        stamped,
+        Vec::<i64>::new(),
+        "the contender stamped a current file"
+    );
+    assert_eq!(version(&holder), SCHEMA_VERSION);
+    assert_eq!(schema(&holder), schema_alone());
+}
+
+/// A contender whose rival leaves the file at a version this build does not know refuses it and
+/// writes nothing. Catches a loop that does not check the version it reads under the lock.
+#[test]
+fn a_contender_refuses_a_version_a_rival_left_above_this_build() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("settings.db");
+    let holder = Connection::open(&path).expect("open holder");
+    let held = begin_migration_tx(&holder).expect("hold the write lock");
+    let (result, stamped) = contend(&path, held, |rival| {
+        steps(rival, 0, SCHEMA_VERSION);
+        rival
+            .execute_batch(&stamp_sql(SCHEMA_VERSION + 1))
+            .expect("rival stamps a newer version");
+    });
+    assert!(
+        matches!(
+            result,
+            Err(SettingsError::UnsupportedSchemaVersion { found, supported })
+                if found == SCHEMA_VERSION + 1 && supported == SCHEMA_VERSION
+        ),
+        "{result:?}"
+    );
+    assert_eq!(
+        stamped,
+        Vec::<i64>::new(),
+        "the contender stamped a newer file"
+    );
+    assert_eq!(version(&holder), SCHEMA_VERSION + 1);
 }
 
 /// The open budget the shipped `storage.write` declaration names, as production resolves it.

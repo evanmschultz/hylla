@@ -3117,8 +3117,8 @@ fn migrate_on(conn: &rusqlite::Connection, stamp: fn(i64) -> String) -> Result<(
     enable_secure_delete(conn)?;
     // Same reasoning, same place: per-connection, and it must hold before any route write lands.
     enable_foreign_keys(conn)?;
-    // Found at 0, the file is fresh for this whole run: a rival that has run steps since began on
-    // the same empty file, and no seed writes a row before the file is current.
+    // `fresh` is fixed at this first read: right when every opener is this build. An older build
+    // seeding in between is rare, card edge-settings-migration-freshness-mixed-builds-2026-11-14.
     let mut v = user_version(conn)?;
     let fresh = v == 0;
     // Step-wise from the on-disk version to SCHEMA_VERSION, ONE TRANSACTION PER STEP: the DDL and
