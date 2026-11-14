@@ -668,11 +668,6 @@ pub const READS: &[(&str, &str)] = &[
         "app/tests/e2e/settings-algo-models.spec.ts",
     ),
     ("crates/hylla-config/", "app/src/lib/hylla/types.ts"),
-    // The shipped-defaults test reads the measured golden benchmark.
-    (
-        "crates/hylla-mcp/",
-        "crates/hylla-bench/tests/fixtures/golden/openrouter.json",
-    ),
     // The e2e embedding declaration is the one the fixture tests check against.
     (
         "crates/hylla-test-support/",
@@ -2593,8 +2588,7 @@ mod tests {
                 "docs/notes.md",
                 "docs/constitution/process.md",
                 "docs/evidence/run.json",
-                "docs/reference/benchmarks/graphify-h2h/key/qrels.txt",
-                "docs/reference/benchmarks/graphify-h2h/key/queries.tsv",
+                "docs/reference/benchmarks/golden-fusion/README.md",
                 "fixtures/keys/hylla-fixture-docs.md",
                 "CLAUDE.md",
                 "AGENTS.md",
@@ -4155,10 +4149,10 @@ GATE_FAILURES=''
             "{unknown:?}"
         );
         assert_eq!(unknown["test_packages"], "--workspace");
-        let leaf = outputs(&pkgs, &of(&pkgs, &["crates/hylla-bench/src/lib.rs"]));
+        let leaf = outputs(&pkgs, &of(&pkgs, &[".hylla/build-clean/src/lib.rs"]));
         assert_eq!(leaf["test"], "true");
         assert_eq!(leaf["tauri_suites"], "false", "{leaf:?}");
-        assert_eq!(leaf["test_packages"], "hylla-bench xtask", "{leaf:?}");
+        assert_eq!(leaf["test_packages"], "hylla-build-clean xtask", "{leaf:?}");
         let mapeq = outputs(&pkgs, &of(&pkgs, &["crates/mapeq/src/lib.rs"]));
         let names: BTreeSet<&str> = mapeq["test_packages"].split(' ').collect();
         assert!(

@@ -1,1 +1,0 @@
-Entry point: reads the source file and runs the pipeline.

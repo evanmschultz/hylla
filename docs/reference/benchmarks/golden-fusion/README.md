@@ -10,8 +10,11 @@
 
 ## What ran
 
-- **Corpus:** `crates/hylla-bench/tests/fixtures/golden/repo` — a 14-file Python package
-  (`minic`, a toy compiler) written for this set.
+The harness that ran this set is removed. Its inputs (corpus, queries, judgments, grid and
+declarations) are in git history at commit e1b45f0b3, under
+`crates/hylla-bench/tests/fixtures/golden/`.
+
+- **Corpus:** a 14-file Python package (`minic`, a toy compiler) written for this set.
 - **Ingest:** Hylla's real `hylla ingest repo`, `--mode embeddings`, `--type code`,
   `--prompt-profile default`, in a throwaway git repo and data dir.
   - 14 files, 492 nodes, 443 edges; `unserved_languages` empty (the Python server ran).
@@ -75,8 +78,8 @@ In both folds the shipped defaults beat the tuned point on queries the tuning ne
 - The manifests record commit `025ea48d3` with `dirty: true`. The uncommitted changes
   were one test and a doc comment in `hylla-mcp` and this evidence directory; the
   harness, ingest and query code were the commit's own.
-- The shipped-defaults point is `openrouter.json`. A test in `hylla-mcp`
-  (`query_settings.rs`) fails if a shipped default moves without it.
+- The shipped-defaults point is `openrouter.json`. Nothing now holds it to the shipped
+  defaults: if a default moves, these numbers no longer describe it.
 - The TREC `score` column is the fused score. An exact-name match ranks above higher
   scores (tier first), so the column is not monotone in rank. The rank is authoritative.
 
