@@ -11,8 +11,8 @@ import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
- * The bar under a terminal on a build with no chat: the terminal's chips over
- * its shell input. These tests hold its markup and what it hands the shell.
+ * The bar under a terminal: the terminal's chips over its shell input. These
+ * tests hold its markup and what it hands the shell.
  */
 
 type ShellProps = {
@@ -119,18 +119,13 @@ const { WorkspaceInputBar } = await import("./WorkspaceInputBar");
 
 type BarProps = ComponentProps<typeof WorkspaceInputBar>;
 
-// What a build with the chat off passes.
-const CHAT_OFF = { hasComposer: false, keysLoaded: true, onConnect: () => {} };
-
-function blockTab(over: Partial<BarProps> = {}) {
+function blockTab(over: Partial<BarProps> = {}): BarProps {
   return {
-    ...CHAT_OFF,
     isBlockTab: true,
     isTerminalTab: true,
     activeLeafId: 7,
     cwd: "/Users/me/code/hylla",
     home: "/Users/me",
-    panelOpen: false,
     ...over,
   };
 }
@@ -157,7 +152,7 @@ afterEach(() => {
   cleanup();
 });
 
-describe("the input bar on a build with no chat", () => {
+describe("the input bar under a terminal", () => {
   it("draws the terminal's chips over its shell input, and no Shell or AI switch", async () => {
     const props = blockTab();
     render(<WorkspaceInputBar {...props} />);
@@ -238,16 +233,15 @@ describe("the input bar on a build with no chat", () => {
     expect(lastBranchCall()).toEqual(["/Users/me/code/hylla", 0]);
   });
 
-  it("is an empty bar on a tab that is not a terminal, open only with the chat panel flag", () => {
+  it("is a closed, empty bar on a tab that is not a terminal", () => {
     const props = blockTab({
       isBlockTab: false,
       isTerminalTab: false,
       activeLeafId: null,
-      panelOpen: true,
     });
     render(<WorkspaceInputBar {...props} />);
     expect(bar().outerHTML).toMatchInlineSnapshot(
-      `"<div data-ai-input-bar="true" data-state="open" class="hylla-reveal" aria-hidden="false"><div></div></div>"`,
+      `"<div data-ai-input-bar="true" data-state="closed" class="hylla-reveal" aria-hidden="true"><div></div></div>"`,
     );
     expect(lastBranchCall()).toEqual([null, 0]);
   });

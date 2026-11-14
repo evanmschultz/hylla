@@ -173,7 +173,6 @@ function openBell(onActivate = vi.fn(), onOpenElsewhere = vi.fn()) {
   render(
     <NotificationBell
       onActivate={onActivate}
-      onActivateLocal={vi.fn()}
       onOpenElsewhere={onOpenElsewhere}
     />,
   );
@@ -270,12 +269,7 @@ describe("the bell on a phone", () => {
       title: "cargo",
     });
     render(
-      <NotificationBell
-        touch
-        onActivate={vi.fn()}
-        onActivateLocal={vi.fn()}
-        onOpenElsewhere={vi.fn()}
-      />,
+      <NotificationBell touch onActivate={vi.fn()} onOpenElsewhere={vi.fn()} />,
     );
     const trigger = screen.getByRole("button", { name: /^Notifications/ });
     expect(trigger.textContent).toContain("Notifications");
@@ -304,12 +298,7 @@ describe("the bell on a phone", () => {
       title: "cargo",
     });
     render(
-      <NotificationBell
-        touch
-        onActivate={vi.fn()}
-        onActivateLocal={vi.fn()}
-        onOpenElsewhere={vi.fn()}
-      />,
+      <NotificationBell touch onActivate={vi.fn()} onOpenElsewhere={vi.fn()} />,
     );
     fireEvent.click(screen.getByRole("button", { name: /^Notifications/ }));
     await screen.findByText("cargo");
@@ -332,7 +321,6 @@ describe("the bell on a phone", () => {
         <NotificationBell
           touch
           onActivate={vi.fn()}
-          onActivateLocal={vi.fn()}
           onOpenElsewhere={vi.fn()}
         />
       </div>,
@@ -386,12 +374,7 @@ describe("the bell on a phone", () => {
       title: c,
     });
     render(
-      <NotificationBell
-        touch
-        onActivate={vi.fn()}
-        onActivateLocal={vi.fn()}
-        onOpenElsewhere={vi.fn()}
-      />,
+      <NotificationBell touch onActivate={vi.fn()} onOpenElsewhere={vi.fn()} />,
     );
     fireEvent.click(screen.getByRole("button", { name: /^Notifications/ }));
     for (const title of [a, b, c]) {
@@ -424,12 +407,7 @@ describe("the bell on a phone", () => {
       title: "cargo",
     });
     render(
-      <NotificationBell
-        touch
-        onActivate={vi.fn()}
-        onActivateLocal={vi.fn()}
-        onOpenElsewhere={vi.fn()}
-      />,
+      <NotificationBell touch onActivate={vi.fn()} onOpenElsewhere={vi.fn()} />,
     );
     expect(document.body.hasAttribute("data-scroll-locked")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: /^Notifications/ }));
@@ -445,12 +423,7 @@ describe("the bell on a phone", () => {
 
   it("makes every Agent alerts Enable button a 44pt tap target", async () => {
     render(
-      <NotificationBell
-        touch
-        onActivate={vi.fn()}
-        onActivateLocal={vi.fn()}
-        onOpenElsewhere={vi.fn()}
-      />,
+      <NotificationBell touch onActivate={vi.fn()} onOpenElsewhere={vi.fn()} />,
     );
     fireEvent.click(screen.getByRole("button", { name: /^Notifications/ }));
     const enables = await screen.findAllByRole("button", { name: "Enable" });
@@ -476,7 +449,6 @@ describe("the bell on a phone", () => {
       <NotificationBell
         touch
         onActivate={vi.fn()}
-        onActivateLocal={vi.fn()}
         onOpenElsewhere={vi.fn()}
         onWent={onWent}
       />,
