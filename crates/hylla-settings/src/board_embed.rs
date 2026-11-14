@@ -84,6 +84,8 @@ impl BoardEmbedSettings {
 }
 
 /// The editable shipped policy; it is not a measured optimum.
+/// The shipped values, `request_timeout_ms` and `max_tries` among them, are
+/// starting values, not measured.
 ///
 /// # Errors
 /// A malformed or invalid shipped declaration.
