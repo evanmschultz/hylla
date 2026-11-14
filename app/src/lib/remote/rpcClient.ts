@@ -10,7 +10,7 @@ import {
   type InvokeOptions,
   SERIALIZE_TO_IPC_FN,
 } from "@tauri-apps/api/core";
-import type { WebSocketLike } from "./connection";
+import type { SendOptions, WebSocketLike } from "./connection";
 import { CLOSE, type CloseInfo, decodeClose } from "./frames";
 import {
   type DesktopFrame,
@@ -79,11 +79,14 @@ export interface RpcClientOptions {
   acceptSplits?: boolean;
 }
 
+/** Tauri's own invoke options, and how the link paces the call's frame. */
+export type RpcInvokeOptions = Partial<InvokeOptions> & SendOptions;
+
 export interface RpcClient {
   invoke<T>(
     cmd: string,
     args?: InvokeArgs,
-    options?: InvokeOptions,
+    options?: RpcInvokeOptions,
   ): Promise<T>;
   /** Rejects every in-flight call as `disconnected`; later calls reject the same way. */
   close(): void;
@@ -100,6 +103,8 @@ interface Pending {
   reject(reason: unknown): void;
   /** What was called, so an answer read in parts can name it. */
   cmd: string;
+  /** The call's pace, which its parts share: they are the rest of its answer. */
+  send: SendOptions | undefined;
 }
 
 function runtimeRunCallback(): RunCallback {
@@ -218,15 +223,19 @@ export function createRpcClient(
    * terminal's output passes between them. Taken as the answer only when its
    * length and SHA-256 match; anything else fails the call loudly.
    */
-  const readSplit = async (cmd: string, split: RpcSplit): Promise<unknown> => {
+  const readSplit = async (
+    { cmd, send }: Pending,
+    split: RpcSplit,
+  ): Promise<unknown> => {
     const body = new Uint8Array(split.total_bytes);
     let at = 0;
     while (at < split.total_bytes) {
       const part = new Uint8Array(
-        await invoke<ArrayBuffer>(PART_CMD, {
-          token: split.token,
-          offset: at,
-        }),
+        await invoke<ArrayBuffer>(
+          PART_CMD,
+          { token: split.token, offset: at },
+          send,
+        ),
       );
       if (
         part.length === 0 ||
@@ -265,7 +274,7 @@ export function createRpcClient(
         return;
       case "OK_SPLIT": {
         const p = settle(f.id, f.kind);
-        if (p) readSplit(p.cmd, f.split).then(p.resolve, p.reject);
+        if (p) readSplit(p, f.split).then(p.resolve, p.reject);
         return;
       }
       case "OK_RAW":
@@ -346,7 +355,7 @@ export function createRpcClient(
     id: number,
     cmd: string,
     args: InvokeArgs | undefined,
-    invokeOptions: InvokeOptions | undefined,
+    invokeOptions: RpcInvokeOptions | undefined,
     carried: number[],
   ): PhoneFrame => {
     if (args instanceof ArrayBuffer || ArrayBuffer.isView(args)) {
@@ -382,7 +391,7 @@ export function createRpcClient(
   function invoke<T>(
     cmd: string,
     args?: InvokeArgs,
-    invokeOptions?: InvokeOptions,
+    invokeOptions?: RpcInvokeOptions,
   ): Promise<T> {
     if (ended) {
       return Promise.reject(
@@ -405,16 +414,19 @@ export function createRpcClient(
     } catch (e) {
       return Promise.reject(e);
     }
+    const send: SendOptions | undefined =
+      invokeOptions?.pace === "quiet" ? { pace: "quiet" } : undefined;
     return new Promise<T>((resolve, reject) => {
       pending.set(id, {
         resolve: resolve as (value: unknown) => void,
         reject,
         cmd,
+        send,
       });
       // Registered before sending: a stream's first message may overtake the reply.
       for (const c of carried) channels.set(c, 0);
       try {
-        socket.send(bytes);
+        socket.send(bytes, send);
       } catch (e) {
         pending.delete(id);
         reject(

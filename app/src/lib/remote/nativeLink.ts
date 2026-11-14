@@ -132,6 +132,8 @@ function queued<T>(call: () => Promise<T>): Promise<T> {
 
 /** `link_send`'s body is the raw frame, so the link it names travels in a header. */
 const LINK_ID_HEADER = "x-hylla-link-id";
+/** Present only as `quiet`, on a frame no key press caused; the native side refuses any other value. */
+const LINK_PACE_HEADER = "x-hylla-link-pace";
 
 /**
  * How long a close may stay unsettled before its link is abandoned. Null while no
@@ -313,7 +315,7 @@ export function openNativeLink(path: string): WebSocketLike {
     addEventListener(type, fn) {
       listeners[type].push(fn);
     },
-    send(data) {
+    send(data, options) {
       const named = linkId;
       if (phase !== "open" || named === null) {
         throw new Error(`the link to the computer is not open (${phase})`);
@@ -322,9 +324,11 @@ export function openNativeLink(path: string): WebSocketLike {
       const frame = data.slice();
       // Named because this socket's frames carry its session's protocol state,
       // which the link that replaced it must never act on.
-      void queued(() =>
-        invoke("link_send", frame, { headers: { [LINK_ID_HEADER]: named } }),
-      ).catch((e: unknown) => fail(`send failed: ${message(e)}`));
+      const headers: Record<string, string> = { [LINK_ID_HEADER]: named };
+      if (options?.pace === "quiet") headers[LINK_PACE_HEADER] = "quiet";
+      void queued(() => invoke("link_send", frame, { headers })).catch(
+        (e: unknown) => fail(`send failed: ${message(e)}`),
+      );
     },
     close(code = PHONE_CLOSE, reason = "") {
       if (phase === "closed" || phase === "closing") return;
