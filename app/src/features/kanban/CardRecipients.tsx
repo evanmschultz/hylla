@@ -18,7 +18,7 @@ import {
   HyllaClientError,
   type KanbanFreeCard,
 } from "@/lib/hylla";
-import { type ReactElement, type Ref, useId, useState } from "react";
+import { type ReactElement, useId, useState } from "react";
 import { namesInWords } from "./Composer";
 import { type Aliases, currentName, sentTo } from "./recipients";
 
@@ -45,7 +45,6 @@ export function CardRecipients({
   client,
   phone,
   onChanged,
-  triggerRef,
 }: {
   card: KanbanFreeCard;
   /** Everyone who may be picked, as the composers offer them. */
@@ -53,12 +52,20 @@ export function CardRecipients({
   aliases: Aliases;
   client: HyllaClient;
   phone: boolean;
-  triggerRef?: Ref<HTMLButtonElement>;
-  onChanged: (outcome: CardChangeOutcome, words: string) => void;
+  onChanged: (
+    outcome: CardChangeOutcome,
+    words: string,
+    edit: Pick<KanbanFreeCard, "to">,
+  ) => void;
 }): ReactElement {
   const id = useId();
   const now = sentTo(card, aliases);
-  const [open, setOpen] = useState(false);
+  // The card as the person saw it when the picker opened. A save goes on
+  // that version, so a newer one they never saw is refused, not overwritten.
+  const [begun, setBegun] = useState<{
+    version: string;
+    to: readonly string[];
+  } | null>(null);
   const [draft, setDraft] = useState<string[]>(now);
   const [saving, setSaving] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
@@ -69,28 +76,31 @@ export function CardRecipients({
   const offered = [
     ...choices.map((n) => currentName(n, { aliases })),
     ...now,
+    ...(begun?.to ?? []),
+    ...draft,
   ].filter((n, i, all) => n !== maker && all.indexOf(n) === i);
   const begin = (): void => {
     setDraft(now);
     setRefused(null);
-    setOpen(true);
+    setBegun({ version: card.version, to: now });
   };
   const save = async (): Promise<void> => {
-    if (saving) return;
+    if (saving || begun === null) return;
     const same =
-      draft.length === now.length && draft.every((n) => now.includes(n));
+      draft.length === begun.to.length &&
+      draft.every((n) => begun.to.includes(n));
     if (same) {
-      setOpen(false);
+      setBegun(null);
       return;
     }
     setSaving(true);
     setRefused(null);
     try {
-      const outcome = await client.kanbanCardEdit(card.id, card.version, {
+      const outcome = await client.kanbanCardEdit(card.id, begun.version, {
         to: draft,
       });
-      setOpen(false);
-      onChanged(outcome, changedWords(draft));
+      setBegun(null);
+      onChanged(outcome, changedWords(draft), { to: draft });
     } catch (e) {
       setRefused(wordsOf(e));
     } finally {
@@ -100,14 +110,14 @@ export function CardRecipients({
   const size = phone ? "touch" : "sm";
   return (
     <Dialog
-      open={open}
+      open={begun !== null}
       onOpenChange={(next) => {
         if (next) begin();
-        else setOpen(false);
+        else setBegun(null);
       }}
     >
       <DialogTrigger asChild>
-        <Button ref={triggerRef} type="button" variant="outline" size={size}>
+        <Button type="button" variant="outline" size={size}>
           Change who gets this card
         </Button>
       </DialogTrigger>
@@ -173,7 +183,7 @@ export function CardRecipients({
               type="button"
               variant="outline"
               size={size}
-              onClick={() => setOpen(false)}
+              onClick={() => setBegun(null)}
             >
               Cancel
             </Button>
