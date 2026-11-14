@@ -63,6 +63,7 @@ const LOCAL_COMMANDS = new Set([
   "hylla_recovery_load",
   "hylla_recovery_write",
   "hylla_recovery_delete",
+  "hylla_recovery_remove_unreadable",
 ]);
 // `emit` and `emit_to` reach phone-side listeners; `listen` rides the desktop.
 const LOCAL_PREFIXES = [

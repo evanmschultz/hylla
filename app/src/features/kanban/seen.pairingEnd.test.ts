@@ -7,6 +7,7 @@
  */
 
 import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
+import { onPairingEndLeft } from "@/lib/pairingEndLeft";
 import { endPairing } from "@/lib/remote/linkStatus";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -91,6 +92,34 @@ describe("a pairing's end forgets what was seen on that computer's board", () =>
     // Counted only in memory before; the next board is counted afresh.
     countCommentsOnce(boardWith(commented("next-comment")));
     expect([...seenQuestions()]).toEqual(["next-comment"]);
+  });
+
+  it("says what stays to the screen a sign-out lands on, and that nothing does once it goes", () => {
+    const heard: [string, string | null][] = [];
+    const stop = onPairingEndLeft((kind, why) => {
+      if (kind === "seen") heard.push([kind, why]);
+    });
+    const refusing = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {
+        throw new Error("the disk is locked");
+      },
+      clear: () => {},
+      key: () => null,
+      length: 0,
+    } satisfies Storage;
+    vi.stubGlobal("localStorage", refusing);
+    endPairing();
+    vi.unstubAllGlobals();
+    stubDraftStorage();
+    endPairing();
+    stop();
+
+    expect(heard).toEqual([
+      ["seen", "They stay on this device. the disk is locked"],
+      ["seen", null],
+    ]);
   });
 
   it("reads the next pairing's board as on a first start", () => {

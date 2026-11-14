@@ -1,16 +1,28 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { forgetPhoneMarkups } from "@/features/kanban/markup/phoneMarkup";
+import { forgetAllSeen } from "@/features/kanban/seen";
+import { forgetExpandedSubCards } from "@/features/kanban/subCardExpanded";
 import { hasSavedBoard, keepBoardCopiesIn } from "@/lib/boardReader";
+import { NOT_DELETED_TITLE, reopenDeviceDrafts } from "@/lib/fieldDraft";
+import {
+  LEFT_KINDS,
+  type LeftKind,
+  onPairingEndLeft,
+  sayPairingEndLeft,
+} from "@/lib/pairingEndLeft";
 import { endPairing } from "@/lib/remote/linkStatus";
 import { useApplyZoom } from "@/lib/useZoom";
+import { forgetKeptBellChanges } from "@/modules/agents/lib/bellKept";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { useApplyFonts } from "@/modules/settings/useApplyFonts";
 import { getName } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import * as React from "react";
 import { forgetSavedBoard, phoneBoardCopyStore } from "./boardCache";
-import { loadKeptComputerName } from "./computerName";
+import { forgetKeptComputerName, loadKeptComputerName } from "./computerName";
 import { RPC_PATH } from "./desktopLink";
+import { ForgetComputerAsk } from "./ForgetComputerAsk";
 import { LockScreen, PrivacyCover } from "./LockScreen";
 import { localNetworkFix } from "./localNetwork";
 import { useFollowSystemTheme } from "./mobileTheme";
@@ -323,20 +335,109 @@ function keepBoardOf(desktop: Paired | null): void {
 
 /**
  * Forgets the pinned desktop and what this phone kept of it. Throws when the
- * native forget fails, which leaves the pairing in place.
+ * native forget fails, which leaves the pairing in place. Each kind it
+ * deletes says what stays, or that nothing does, through
+ * `sayPairingEndLeft`; the unsent text says its own once its store answers.
  */
 async function dropPairing(desktop: Paired | null): Promise<void> {
   await invoke("link_forget");
   // After, never before: a forget that failed leaves the pairing, and the
-  // typing it lost is still the reader's to see.
+  // typing it lost is still the reader's to see. Every store that holds the
+  // computer's text forgets it on this signal; `forgetComputerFiles` does
+  // the rest.
   endPairing();
   // The saved board was that desktop's; it goes with the pairing.
   keepBoardOf(null);
   if (desktop !== null) {
+    let stays: string | null = null;
     await forgetSavedBoard(desktop).catch((e: unknown) => {
       console.error("hylla: the saved board could not be deleted:", e);
+      stays = `It stays on this device. ${message(e)}`;
+    });
+    sayPairingEndLeft("board", stays);
+  }
+  sayPairingEndLeft("files", await forgetComputerFiles());
+}
+
+/**
+ * Deletes what this device keeps of the computer outside the stores that
+ * forget it themselves as the pairing ends: here, because their own modules
+ * load only with the board, and the sign-out may come before it. The bell's
+ * changes and the cards seen say their own.
+ *
+ * @returns what of the rest stays, and why, or `null` when all of it went
+ */
+async function forgetComputerFiles(): Promise<string | null> {
+  forgetKeptBellChanges();
+  forgetAllSeen();
+  const left = (await forgetPhoneMarkups()).map(
+    (why) => `A file from a card: ${why}`,
+  );
+  const expanded = forgetExpandedSubCards();
+  if (expanded !== null) left.push(`Which cards were expanded: ${expanded}`);
+  // Its fingerprint and name: neither names a computer paired any more.
+  for (const [what, forget] of [
+    ["Its name", forgetKeptComputerName],
+    ["That it removed this device", clearRemoved],
+  ] as const) {
+    await forget().catch((e: unknown) => {
+      left.push(`${what}: ${message(e)}`);
     });
   }
+  if (left.length === 0) return null;
+  console.error("hylla: some of the computer's files stay:", left);
+  return `Some of it stays on this device. ${left.join(" ")}`;
+}
+
+/** What a sign-out could not delete, by what it was, and why. */
+type Left = Partial<Record<LeftKind, string>>;
+
+const LEFT_TITLES: Record<LeftKind, string> = {
+  drafts: NOT_DELETED_TITLE,
+  files: "Hylla could not delete everything from that computer",
+  board: "Hylla could not delete the saved board from that computer",
+  bell: "Hylla could not delete your notification changes",
+  seen: "Hylla could not forget which cards you opened",
+};
+
+/**
+ * Says on the screen a sign-out lands on what it could not delete. Each stays
+ * until he dismisses it or a later deletion leaves nothing of its kind.
+ */
+function LeftOnDevice({
+  left,
+  onDismiss,
+}: {
+  left: Left;
+  onDismiss: (what: LeftKind) => void;
+}): React.ReactElement | null {
+  const said = LEFT_KINDS.filter((what) => left[what] !== undefined);
+  if (said.length === 0) return null;
+  return (
+    <>
+      {said.map((what) => (
+        <Alert
+          key={what}
+          variant="destructive"
+          data-tone="error"
+          data-testid={`left-${what}`}
+        >
+          <AlertTitle>{LEFT_TITLES[what]}</AlertTitle>
+          <AlertDescription className="flex flex-col gap-3">
+            <span>{left[what]}</span>
+            <Button
+              variant="outline"
+              size="touch"
+              className="self-start"
+              onClick={() => onDismiss(what)}
+            >
+              Dismiss
+            </Button>
+          </AlertDescription>
+        </Alert>
+      ))}
+    </>
+  );
 }
 
 export function MobileApp(): React.ReactElement {
@@ -346,6 +447,23 @@ export function MobileApp(): React.ReactElement {
   useFollowSystemTheme(state.kind !== "paired");
   /** What this phone shows while it waits; the computer lists it under the same code. */
   const [matchCode, setMatchCode] = React.useState<string | null>(null);
+  /** Forget computer was tapped, and its ask is open. */
+  const [asking, setAsking] = React.useState(false);
+  /** A new pairing from Pair again waits on the same ask; this answers it. */
+  const answerPairAsk = React.useRef<((yes: boolean) => void) | null>(null);
+  const [askingPair, setAskingPair] = React.useState(false);
+  const [left, setLeft] = React.useState<Left>({});
+
+  // Some stores answer after the screen has changed. Each deletion says what
+  // of its kind it left, or that it left nothing, and that replaces what the
+  // one before said.
+  React.useEffect(
+    () =>
+      onPairingEndLeft((kind, why) =>
+        setLeft((was) => ({ ...was, [kind]: why ?? undefined })),
+      ),
+    [],
+  );
 
   React.useEffect(() => {
     let live = true;
@@ -383,9 +501,10 @@ export function MobileApp(): React.ReactElement {
       return;
     }
     // Opened with Pair again, the old pairing is let go only now, as the new
-    // one starts: until then Back reached it, its board and all. First, so a
-    // drop that fails leaves that pairing still marked removed: unmarked, it
-    // would dial a computer that already said no, and say "Connecting".
+    // one starts and he has said yes to its ask: until then Back reached it,
+    // its board and all. First, so a drop that fails leaves that pairing
+    // still marked removed: unmarked, it would dial a computer that already
+    // said no, and say "Connecting".
     const back = state.kind === "unpaired" ? state.back : undefined;
     if (back !== undefined) {
       try {
@@ -441,6 +560,9 @@ export function MobileApp(): React.ReactElement {
       // app opens straight away. What the old link lost was lost on another
       // pairing, and would read as this one's.
       endPairing();
+      // After the old pairing's end, before this one's screen: what is typed
+      // from here is this pairing's, and kept.
+      reopenDeviceDrafts();
       keepBoardOf(desktop);
       setState({ kind: "paired", desktop, removed: false });
     } catch (e) {
@@ -466,8 +588,37 @@ export function MobileApp(): React.ReactElement {
   }
 
   /**
+   * The new pairing forgets the computer Pair again left in place, and with
+   * it the unsent text, so it asks as Forget computer does. A v1 link is
+   * refused before anything is forgotten, so it asks nothing.
+   */
+  function askBeforePair(link: string): Promise<boolean> {
+    if (isV1Link(link)) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      answerPairAsk.current = resolve;
+      setAskingPair(true);
+    });
+  }
+
+  function answerPair(yes: boolean): void {
+    setAskingPair(false);
+    // The confirm also closes the dialog, which reads as a cancel after it.
+    const answer = answerPairAsk.current;
+    answerPairAsk.current = null;
+    answer?.(yes);
+  }
+
+  const notice = (
+    <LeftOnDevice
+      left={left}
+      onDismiss={(what) => setLeft((was) => ({ ...was, [what]: undefined }))}
+    />
+  );
+
+  /**
    * Pair again: the pair screen, with the way back to this pairing. Nothing
-   * is forgotten yet; that waits for a new pairing to start.
+   * is forgotten yet; that waits for a new pairing to start, and for his
+   * yes to the forget ask it opens.
    */
   async function pairAgain(): Promise<void> {
     if (state.kind !== "paired") return;
@@ -489,35 +640,72 @@ export function MobileApp(): React.ReactElement {
     case "loading":
       return <BootWait words="Opening Hylla…" />;
     case "failed":
-      return <UnreadablePairing stuck={state.stuck} onForget={forget} />;
+      return (
+        <UnreadablePairing
+          stuck={state.stuck}
+          onForget={forget}
+          notice={notice}
+        />
+      );
     case "unpaired":
       return (
-        <PairScreen
-          onPair={pair}
-          onCancel={cancelPair}
-          error={state.error}
-          errorDetail={state.detail}
-          matchCode={matchCode}
-          back={
-            state.back === undefined
-              ? undefined
-              : {
-                  label: state.back.saved ? "Back to saved board" : "Back",
-                  onBack: () => {
-                    if (state.back) void goBack(state.back);
-                  },
-                }
-          }
-        />
+        <>
+          <PairScreen
+            onPair={pair}
+            onCancel={cancelPair}
+            error={state.error}
+            errorDetail={state.detail}
+            matchCode={matchCode}
+            notice={notice}
+            beforePair={state.back === undefined ? undefined : askBeforePair}
+            back={
+              state.back === undefined
+                ? undefined
+                : {
+                    label: state.back.saved ? "Back to saved board" : "Back",
+                    onBack: () => {
+                      if (state.back) void goBack(state.back);
+                    },
+                  }
+            }
+          />
+          <ForgetComputerAsk
+            open={askingPair}
+            action="Forget computer"
+            onCancel={() => answerPair(false)}
+            onConfirm={() => answerPair(true)}
+          />
+        </>
       );
     case "paired":
       return (
-        <PairedPhone
-          desktop={state.desktop}
-          removed={state.removed}
-          onForget={forget}
-          onPairAgain={() => void pairAgain()}
-        />
+        <>
+          <PairedPhone
+            desktop={state.desktop}
+            removed={state.removed}
+            onForget={() => setAsking(true)}
+            onPairAgain={() => void pairAgain()}
+          />
+          {/* What an earlier sign-out left stays said under the next pairing
+              too, until he dismisses it or a later deletion takes it. */}
+          {LEFT_KINDS.some((what) => left[what] !== undefined) ? (
+            <div
+              data-testid="left-over-paired"
+              className="fixed inset-x-0 top-0 z-50 flex flex-col gap-2 p-3 pt-[calc(var(--safe-top)+0.75rem)]"
+            >
+              {notice}
+            </div>
+          ) : null}
+          <ForgetComputerAsk
+            open={asking}
+            action="Forget computer"
+            onCancel={() => setAsking(false)}
+            onConfirm={() => {
+              setAsking(false);
+              void forget();
+            }}
+          />
+        </>
       );
   }
 }
@@ -544,14 +732,20 @@ function BootWait({ words }: { words: string }): React.ReactElement {
  * that did not land — a tap that repaints an identical screen is
  * indistinguishable from a tap the phone never received.
  */
+const FORGET_DAMAGED = "Forget link and pair again";
+
 function UnreadablePairing({
   stuck,
   onForget,
+  notice,
 }: {
   stuck: boolean;
   onForget: () => Promise<void>;
+  /** What a sign-out could not delete, said until dismissed. */
+  notice?: React.ReactNode;
 }): React.ReactElement {
   const [busy, setBusy] = React.useState(false);
+  const [asking, setAsking] = React.useState(false);
 
   return (
     <main className="flex flex-1 flex-col justify-center gap-4 p-6">
@@ -568,15 +762,21 @@ function UnreadablePairing({
           if it still can't, delete Hylla from this device and install it again.
         </p>
       ) : null}
-      <Button
-        disabled={busy}
-        onClick={() => {
+      {notice}
+      <Button disabled={busy} onClick={() => setAsking(true)}>
+        {busy ? "Forgetting…" : FORGET_DAMAGED}
+      </Button>
+      <ForgetComputerAsk
+        open={asking}
+        damaged
+        action={FORGET_DAMAGED}
+        onCancel={() => setAsking(false)}
+        onConfirm={() => {
+          setAsking(false);
           setBusy(true);
           void onForget().finally(() => setBusy(false));
         }}
-      >
-        {busy ? "Forgetting…" : "Forget link and pair again"}
-      </Button>
+      />
     </main>
   );
 }

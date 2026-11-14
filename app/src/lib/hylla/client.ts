@@ -12,6 +12,7 @@
 import type {
   DeleteAnswer,
   Generation,
+  Purged,
   RecoveryLoaded,
   StoreRecord,
   WriteAnswer,
@@ -906,6 +907,11 @@ export interface HyllaClient {
   recoveryWrite(record: StoreRecord): Promise<WriteAnswer>;
   /** Removes a box's record if it still holds the words that were sent. */
   recoveryDelete(key: string, sent: Generation): Promise<DeleteAnswer>;
+  /**
+   * Removes every record that cannot be read, as the phone signs out. Only
+   * the phone's app has this command; anywhere else it rejects.
+   */
+  recoveryRemoveUnreadable(): Promise<Purged>;
   /** The saved desktop layout; `null` when none is saved. A corrupt row rejects. */
   uiLayoutGet(): Promise<WorkbenchLayout | null>;
   /** Saves the layout whole; an invalid one rejects with nothing written. */
@@ -1796,6 +1802,16 @@ class HyllaTransportClient implements HyllaClient {
       : httpRequest<DeleteAnswer>(t.baseUrl, "/recovery_delete", {
           body: { key, sent },
         });
+  }
+
+  async recoveryRemoveUnreadable(): Promise<Purged> {
+    if (this.transport.kind !== "tauri") {
+      // The devserver keeps the desktop's store, which no sign-out reaches.
+      throw new Error(
+        "this app cannot remove the saved drafts that could not be read",
+      );
+    }
+    return tauriInvoke<Purged>("hylla_recovery_remove_unreadable");
   }
 
   async uiLayoutGet(): Promise<WorkbenchLayout | null> {

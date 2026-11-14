@@ -5,6 +5,7 @@
  */
 
 import type { HyllaClient, KanbanAttachment } from "@/lib/hylla";
+import { onPairingEnd } from "@/lib/remote/linkStatus";
 import { create } from "zustand";
 import { newKey } from "../Composer";
 import {
@@ -53,26 +54,45 @@ function messageOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/**
+ * Counts the pairings that ended. A markup begun under an earlier count is
+ * the old computer's file: it is deleted as its viewer closes, and never
+ * offered.
+ */
+let pairingsEnded = 0;
+
 export const useMarkupStore = create<MarkupStore>((set, get) => ({
   pending: [],
   sending: null,
   step: { kind: "idle" },
   load: async () => {
+    const pairing = pairingsEnded;
     const pending = await pendingMarkups();
-    set({ pending });
+    if (pairing === pairingsEnded) set({ pending });
   },
   begin: async (client, cardId, a) => {
     if (get().step.kind === "reading" || get().step.kind === "viewing") return;
+    const pairing = pairingsEnded;
+    const ended = () => pairing !== pairingsEnded;
     const fileName = a.file_name;
     set({ step: { kind: "reading", cardId, fileName } });
     let id: string | null = null;
     try {
       // The file crosses from the desktop once, by id, as any card file does.
       const bytes = await client.attachmentRead(a.attachment_id, a.size);
+      if (ended()) return;
       id = newKey();
       await stageMarkup(id, cardId, a, bytes);
+      if (ended()) {
+        await discardMarkup(id);
+        return;
+      }
       set({ step: { kind: "viewing", cardId, fileName } });
       const done = await openMarkup(id);
+      if (ended()) {
+        await discardMarkup(id);
+        return;
+      }
       if (done.copies.length === 0) {
         await discardMarkup(id);
         set({ step: { kind: "idle" } });
@@ -84,6 +104,13 @@ export const useMarkupStore = create<MarkupStore>((set, get) => ({
         step: { kind: "idle" },
       }));
     } catch (e) {
+      if (ended()) {
+        console.error(
+          `[hylla] markup: a file of the computer no longer paired may stay on this device: ${messageOf(e)}`,
+        );
+        if (id !== null) await discardMarkup(id).catch(() => {});
+        return;
+      }
       // A copy saved before the failure is kept on the phone and offered.
       const kept = await pendingMarkups().catch(() => get().pending);
       set({
@@ -104,3 +131,14 @@ export const useMarkupStore = create<MarkupStore>((set, get) => ({
   },
   dismiss: () => set({ step: { kind: "idle" } }),
 }));
+
+// The files are the paired computer's; they go with the pairing. The phone's
+// files themselves are deleted by `forgetPhoneMarkups` as the pairing ends.
+onPairingEnd(() => {
+  pairingsEnded += 1;
+  useMarkupStore.setState({
+    pending: [],
+    sending: null,
+    step: { kind: "idle" },
+  });
+});
