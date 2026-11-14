@@ -91,7 +91,7 @@ fn type_on_the_phone(keys: &[u64], until_ms: u64) -> Wire {
             assert!(pacer.paces(&frame), "a keystroke frame is paced");
             pacer.enqueue(frame, now);
         }
-        while let Some(record) = pacer.on_tick(now, &mut phone).expect("tick") {
+        for record in pacer.on_tick(now, &mut phone).expect("tick") {
             wire.schedule.push((ms(base, now), record.len()));
             if let Some(Inbound::Frame(frame)) = desktop.open(&record).expect("opens") {
                 wire.frames.push(frame);
@@ -166,7 +166,7 @@ fn during_an_input_burst_desktop_output_records_leave_only_on_tick_boundaries() 
         if keys.contains(&t) {
             input.enqueue(keystroke(0), now);
         }
-        while let Some(record) = input.on_tick(now, &mut phone).expect("tick") {
+        for record in input.on_tick(now, &mut phone).expect("tick") {
             let delay = Duration::from_millis(jitter[sent % jitter.len()]);
             sent += 1;
             last_arrival = last_arrival.max(now + delay);
@@ -321,9 +321,7 @@ fn drive(sends: &[(u64, Pace, Vec<u8>)], until_ms: u64, tail: Box<dyn TailSource
                 }
             }
         }
-        while let Some(record) = pacer.on_tick(now, &mut phone).expect("tick") {
-            records.push(record);
-        }
+        records.extend(pacer.on_tick(now, &mut phone).expect("tick"));
         for record in records {
             let frame = match desktop.open(&record).expect("opens") {
                 Some(Inbound::Frame(frame)) => Some(frame),
@@ -554,4 +552,183 @@ fn a_run_of_quiet_frames_never_puts_the_desktop_into_a_burst() {
     typed.push((500, Pace::Typed, keystroke(0)));
     let sent = drive(&typed, 3_000, Box::new(FixedTail(TAIL)));
     assert!(replay(&sent), "the replay cannot see a burst at all");
+}
+
+/// One keystroke's burst on the fixed tail, nothing else sent: its records and its last instant.
+fn one_key_alone() -> (Vec<Sent>, u64) {
+    let key = [(0, Pace::Typed, keystroke(0))];
+    let alone = drive(&key, 2_000, Box::new(FixedTail(TAIL)));
+    let end = alone.last().expect("records").at;
+    (alone, end)
+}
+
+fn small(at: u64, frame: Vec<u8>) -> Sent {
+    Sent {
+        at,
+        len: TIMER_LEN,
+        flagged: false,
+        frame: Some(frame),
+    }
+}
+
+/// Two quiet frames waiting as the tail runs out do not keep the burst: it ends on the same tick
+/// as alone, its unflagged last record carries the first, and the second leaves right after it.
+#[test]
+fn two_quiet_frames_as_the_tail_runs_out_end_the_burst_on_time_and_both_arrive_in_order() {
+    let (alone, end) = one_key_alone();
+    let sends = [
+        (0, Pace::Typed, keystroke(0)),
+        (end - 10, Pace::Quiet, timer_frame(0)),
+        (end - 10, Pace::Quiet, timer_frame(1)),
+    ];
+    let sent = drive(&sends, 2_000, Box::new(FixedTail(TAIL)));
+    let mut expected = alone.clone();
+    expected.last_mut().expect("records").frame = Some(timer_frame(0));
+    expected.push(small(end, timer_frame(1)));
+    assert_eq!(sent, expected);
+}
+
+/// A 48-byte quiet frame, numbered past what [`timer_frame`] holds.
+fn numbered(n: u16) -> Vec<u8> {
+    let mut frame = vec![0x51; 46];
+    frame.extend(n.to_be_bytes());
+    frame
+}
+
+/// Quiet frames every 5 ms, four to a tick, never keep the beat: the burst ends when the one
+/// key's alone does, and every frame arrives once, in order.
+#[test]
+fn a_stream_of_quiet_frames_faster_than_the_tick_never_keeps_the_burst_going() {
+    let (alone, end) = one_key_alone();
+    let quiet: Vec<(u64, Pace, Vec<u8>)> = (0..2_000u16)
+        .map(|n| (1 + 5 * u64::from(n), Pace::Quiet, numbered(n)))
+        .collect();
+    let mut sends = vec![(0, Pace::Typed, keystroke(0))];
+    sends.extend(quiet.iter().cloned());
+    let sent = drive(&sends, 10_000, Box::new(FixedTail(TAIL)));
+
+    let wire = |s: &[Sent]| s.iter().map(Sent::wire).collect::<Vec<_>>();
+    let (burst, after) = sent.split_at(alone.len());
+    assert_eq!(
+        wire(burst),
+        wire(alone.as_slice()),
+        "the quiet frames changed the burst"
+    );
+    // Quiet frames rode its ticks in order; each one left over is then one small unflagged
+    // record, at the burst's end if it waited for it, else at its own instant.
+    let rode = burst.iter().filter(|s| s.frame.is_some()).count() - 1;
+    assert!(rode > 0, "no quiet frame rode the burst");
+    let expected: Vec<Sent> = quiet[rode..]
+        .iter()
+        .map(|(at, _, frame)| small((*at).max(end), frame.clone()))
+        .collect();
+    assert!(
+        expected.iter().take_while(|s| s.at == end).count() > 1,
+        "too few frames waited for the end; the test proves nothing"
+    );
+    assert_eq!(after, expected.as_slice());
+
+    let arrived: Vec<&Vec<u8>> = sent.iter().flat_map(|s| &s.frame).collect();
+    let all: Vec<&Vec<u8>> = sends.iter().map(|(_, _, frame)| frame).collect();
+    assert_eq!(arrived, all);
+}
+
+/// The tick that ends a burst leaves nothing queued, so the client's loop, "while queued, wait
+/// for the deadline and tick", always has a deadline to wait for and ends.
+#[test]
+fn a_burst_that_ends_with_quiet_frames_waiting_leaves_nothing_queued_and_the_send_loop_ends() {
+    let (mut phone, mut desktop) = codecs();
+    let mut pacer = InputPacer::new(policy(), Box::new(FixedTail(TAIL)));
+    let base = Instant::now();
+    pacer.enqueue(keystroke(0), base);
+    let mut records = pacer.on_tick(base, &mut phone).expect("tick");
+    let late = base + TAIL - Duration::from_millis(10);
+    while let Some(due) = pacer.deadline().filter(|&due| due < late) {
+        records.extend(pacer.on_tick(due, &mut phone).expect("chaff"));
+    }
+    for frame in [timer_frame(0), Vec::new(), timer_frame(1)] {
+        let at_once = pacer.quiet(frame, &mut phone).expect("quiet");
+        assert!(at_once.is_empty(), "a quiet frame left off the tick");
+    }
+    let mut ticks = 0;
+    while pacer.has_queued() {
+        let due = pacer.deadline().expect("queued with no deadline");
+        records.extend(pacer.on_tick(due, &mut phone).expect("tick"));
+        ticks += 1;
+        assert!(ticks <= 3, "the burst outlived its tail");
+    }
+    assert_eq!((pacer.deadline(), pacer.has_queued()), (None, false));
+
+    let lens: Vec<usize> = records[records.len() - 3..].iter().map(Vec::len).collect();
+    assert_eq!(lens, [PACED_LEN, TIMER_LEN, TIMER_LEN]);
+    let arrived: Vec<Vec<u8>> = records
+        .iter()
+        .filter_map(|r| match desktop.open(r).expect("opens") {
+            Some(Inbound::Frame(frame)) => Some(frame),
+            _ => None,
+        })
+        .collect();
+    let sent = [keystroke(0), timer_frame(0), Vec::new(), timer_frame(1)];
+    assert_eq!(arrived, sent);
+    assert!(!desktop.peer_in_burst(), "the burst never ended");
+}
+
+/// A key the instant after a burst ended with quiet frames left over starts a new burst at
+/// once, behind them on the wire, and a quiet frame after it rides the new burst's next tick.
+#[test]
+fn a_key_right_after_a_burst_ended_with_leftovers_starts_a_new_burst_behind_them() {
+    let (alone, end) = one_key_alone();
+    let sends = [
+        (0, Pace::Typed, keystroke(0)),
+        (end - 10, Pace::Quiet, timer_frame(0)),
+        (end - 10, Pace::Quiet, timer_frame(1)),
+        (end + 1, Pace::Typed, keystroke(1)),
+        (end + 2, Pace::Quiet, timer_frame(2)),
+    ];
+    let sent = drive(&sends, end + 21, Box::new(FixedTail(TAIL)));
+    let paced = |at, flagged, frame| Sent {
+        at,
+        len: PACED_LEN,
+        flagged,
+        frame: Some(frame),
+    };
+    let expected = [
+        paced(end, false, timer_frame(0)),
+        small(end, timer_frame(1)),
+        paced(end + 1, true, keystroke(1)),
+        paced(end + 21, true, timer_frame(2)),
+    ];
+    assert_eq!(sent[alone.len() - 1..], expected);
+}
+
+/// An empty frame is one record, quiet or typed: small and unflagged outside a burst, paced and
+/// flagged inside one.
+#[test]
+fn an_empty_frame_quiet_or_typed_takes_one_record() {
+    let sends = [
+        (0, Pace::Quiet, Vec::new()),
+        (100, Pace::Typed, Vec::new()),
+        (101, Pace::Quiet, Vec::new()),
+    ];
+    let sent = drive(&sends, 2_000, Box::new(FixedTail(TAIL)));
+    let tail = u64::try_from(TAIL.as_millis()).expect("small");
+    let paced = |at, flagged, frame| Sent {
+        at,
+        len: PACED_LEN,
+        flagged,
+        frame,
+    };
+    // The empty quiet frame fits the smallest bucket, as the timer frame does.
+    let mut expected = vec![
+        small(0, Vec::new()),
+        paced(100, true, Some(Vec::new())),
+        paced(120, true, Some(Vec::new())),
+    ];
+    expected.extend(
+        (140..100 + tail)
+            .step_by(usize::try_from(TICK_MS).expect("small"))
+            .map(|at| paced(at, true, None)),
+    );
+    expected.push(paced(100 + tail, false, None));
+    assert_eq!(sent, expected);
 }

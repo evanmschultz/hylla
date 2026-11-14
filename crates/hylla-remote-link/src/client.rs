@@ -275,16 +275,17 @@ impl SealedClient {
         Ok(())
     }
 
-    /// Waits for the next paced record's tick and sends it.
+    /// Waits for the next paced record's tick and sends what is due: one record, or the burst's
+    /// last and every quiet frame still queued behind it.
     async fn tick(&mut self) -> Result<(), ClientError> {
         if let Some(due) = self.pacer.deadline() {
             tokio::time::sleep_until(tokio::time::Instant::from_std(due)).await;
         }
-        if let Some(record) = self
+        let records = self
             .pacer
             .on_tick(now(), &mut self.codec)
-            .map_err(ClientError::Pacing)?
-        {
+            .map_err(ClientError::Pacing)?;
+        for record in records {
             send_binary(&mut self.ws, record).await?;
         }
         Ok(())
@@ -338,8 +339,9 @@ impl SealedClient {
         } = self;
         std::future::poll_fn(|cx| {
             futures::ready!(ws.poll_ready_unpin(cx)).map_err(ClientError::WebSocket)?;
-            let sealed = pacer.on_tick(now(), codec).map_err(ClientError::Pacing)?;
-            if let Some(record) = sealed {
+            // Every record sealed here is handed over in this poll: tokio-tungstenite queues a
+            // message even when the socket would block, and the write buffer has no cap.
+            for record in pacer.on_tick(now(), codec).map_err(ClientError::Pacing)? {
                 ws.start_send_unpin(Message::binary(record))
                     .map_err(ClientError::WebSocket)?;
             }

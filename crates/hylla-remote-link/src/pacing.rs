@@ -7,8 +7,9 @@
 //! Sans-IO: every call takes `now`, so a test drives a virtual clock and the socket adapters
 //! supply the real one. The phone's [`InputPacer`] lets a typed small frame out only on a tick,
 //! one fixed-size record per tick, real or chaff, for a random tail after the last typed record.
-//! A [`Pace::Quiet`] frame, one the app sends on its own timer, starts no burst: only typing
-//! needs the beat, and a timer that restarted it every second would keep it running for good.
+//! A [`Pace::Quiet`] frame, one the app sends on its own timer, starts no burst and keeps none
+//! going: only typing needs the beat, and a timer that restarted it every second would keep it
+//! running for good.
 //! The desktop's [`EchoPacer`] holds output to the same tick while the phone is in a burst,
 //! because a shell's echo would otherwise replay the keystroke rhythm the phone just hid.
 
@@ -146,8 +147,8 @@ impl TailSource for OsTail {
 pub enum Pace {
     /// A keystroke: starts a burst, or extends a running one's tail.
     Typed,
-    /// A frame the app sends on its own: inside a burst it rides the next free tick without
-    /// extending the tail; outside one it leaves at once, unflagged, in the smallest declared
+    /// A frame the app sends on its own: inside a burst it rides the next free tick and never
+    /// extends the burst; outside one it leaves at once, unflagged, in the smallest declared
     /// bucket that holds it, so idle traffic is seen as idle.
     Quiet,
 }
@@ -160,8 +161,14 @@ struct Queued {
 /// Phone side. While a burst runs, exactly one `policy.record()`-byte record leaves per tick:
 /// the next fragment of a queued frame, or chaff. The burst starts on the first typed small
 /// frame, whose first record leaves at once, and ends one chaff tail after the last typed record
-/// with an unflagged record that tells the desktop to stop pacing its echo. Outside a burst the
-/// queue is empty.
+/// with an unflagged record that tells the desktop to stop pacing its echo. Only a typed frame
+/// keeps a burst going: once the tail has run out and no typed frame waits, the burst ends on that
+/// tick whatever quiet frames wait.
+///
+/// Outside a burst the queue is empty, by this type's own code: a frame is queued only while a
+/// burst runs ([`Self::enqueue`] starts one, [`Self::quiet`] queues only inside one), and the
+/// tick that ends a burst hands back every frame still queued. So a frame never waits without a
+/// deadline, and a caller's "while queued, tick" loop always sleeps to a deadline and ends.
 pub struct InputPacer {
     policy: KeystrokePolicy,
     tail: Box<dyn TailSource>,
@@ -215,10 +222,11 @@ impl InputPacer {
     }
 
     /// A [`Pace::Quiet`] frame [`Self::paces`] accepted. Inside a burst it is queued, in order
-    /// with typed frames, for [`Self::on_tick`], and no record is returned. Outside a burst its
-    /// records are returned to send at once: sealed like any unpaced frame, in the smallest
-    /// declared bucket that holds it, and unflagged, because every burst ends on an unflagged
-    /// record and the codec carries that flag forward.
+    /// with typed frames, for [`Self::on_tick`], and no record is returned; it never extends the
+    /// burst, and one still queued when the burst ends leaves with that tick's records. Outside a
+    /// burst its records are returned to send at once: sealed like any unpaced frame, in the
+    /// smallest declared bucket that holds it, and unflagged, because every burst ends on an
+    /// unflagged record and the codec carries that flag forward.
     ///
     /// # Errors
     ///
@@ -248,7 +256,9 @@ impl InputPacer {
         !self.queue.is_empty()
     }
 
-    /// The record due at `now`, if one is.
+    /// The records due at `now`, in send order: none, one paced record, or, on the tick that
+    /// ends a burst, its last record followed by every frame still queued, sealed to leave at
+    /// once. Send them all, in this order, before anything sealed later.
     ///
     /// # Errors
     ///
@@ -258,9 +268,9 @@ impl InputPacer {
         &mut self,
         now: Instant,
         codec: &mut RecordCodec,
-    ) -> Result<Option<Vec<u8>>, PacingError> {
+    ) -> Result<Vec<Vec<u8>>, PacingError> {
         let Some(due) = self.next_tick.filter(|&due| due <= now) else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         // A late caller skips the missed ticks rather than bursting to catch up, so records
         // stay on the grid the burst started.
@@ -269,21 +279,27 @@ impl InputPacer {
         while next <= now {
             next += tick;
         }
-        let typed_waiting = self.queue.iter().any(|q| q.pace == Pace::Typed);
-        // Only a typed record restarts the tail. A quiet one left over once the tail has run
-        // out rides the burst's last record instead of chaff, so the burst ends on the same
-        // tick, with the same record, as it would without it.
-        if typed_waiting || due < self.chaff_until || self.queued_records() > 1 {
+        // Only a typed frame keeps the beat: one waiting, even behind quiet ones, holds the
+        // burst open until it has left, and only its own record restarts the tail.
+        if due < self.chaff_until || self.queue.iter().any(|q| q.pace == Pace::Typed) {
             let typed = self.queue.front().is_some_and(|q| q.pace == Pace::Typed);
             let record = self.seal_next_fragment(codec, true)?;
             if typed {
                 self.chaff_until = due + self.tail.tail(&self.policy)?;
             }
             self.next_tick = Some(next);
-            return Ok(Some(record));
+            return Ok(vec![record]);
         }
+        // The first quiet frame waiting rides the burst's last record instead of chaff, so the
+        // burst ends on the same tick as it would without it. The rest leave right after it,
+        // unflagged, as any quiet frame outside a burst does, so none waits without a deadline.
         self.next_tick = None;
-        self.seal_next_fragment(codec, false).map(Some)
+        let mut records = vec![self.seal_next_fragment(codec, false)?];
+        while let Some(q) = self.queue.pop_front() {
+            let rest = &q.frame[std::mem::take(&mut self.sent)..];
+            records.extend(codec.seal_frame(rest).map_err(PacingError::Record)?);
+        }
+        Ok(records)
     }
 
     /// Every queued fragment sealed at once, in order, for when a bulk frame or a close must
@@ -296,20 +312,8 @@ impl InputPacer {
         Ok(records)
     }
 
-    /// Paced records the queue still needs; an empty frame takes one.
-    fn queued_records(&self) -> usize {
-        let body = self.policy.record_body();
-        self.queue
-            .iter()
-            .enumerate()
-            .map(|(i, q)| {
-                let sent = if i == 0 { self.sent } else { 0 };
-                (q.frame.len() - sent).div_ceil(body).max(1)
-            })
-            .sum()
-    }
-
-    /// The front frame's next fragment, or chaff for an empty queue, flagged `burst`.
+    /// The front frame's next fragment, or chaff for an empty queue, flagged `burst`. An empty
+    /// frame is one record carrying no bytes.
     fn seal_next_fragment(
         &mut self,
         codec: &mut RecordCodec,
