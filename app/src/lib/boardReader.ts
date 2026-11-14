@@ -208,6 +208,8 @@ export class BoardReader {
   private readonly reading = new Set<string>();
   /** Held cards a board change asked to read while a read was on its way. */
   private readonly owed = new Set<string>();
+  /** Held cards whose light card changed after their last whole read was asked. */
+  private readonly moved = new Set<string>();
   /**
    * Held cards showing a kept thread not known to be current: shown marked
    * as updating until a fresh read lands.
@@ -316,6 +318,7 @@ export class BoardReader {
         this.failedWhy.delete(id);
         this.offRead.delete(id);
         this.owed.delete(id);
+        this.moved.delete(id);
         this.unconfirmed.delete(id);
         this.laid.delete(id);
         this.publish({
@@ -363,6 +366,7 @@ export class BoardReader {
     this.offRead.clear();
     this.reading.clear();
     this.owed.clear();
+    this.moved.clear();
     this.unconfirmed.clear();
     this.laid.clear();
     if (this.timer !== null) clearInterval(this.timer);
@@ -573,6 +577,7 @@ export class BoardReader {
     this.wholeFailed.delete(id);
     // Asked after every change seen so far, this read is the one owed.
     this.owed.delete(id);
+    this.moved.delete(id);
     this.reading.add(id);
     const settled = () => {
       if (this.wholeAsked.get(id) === asked) this.reading.delete(id);
@@ -582,7 +587,8 @@ export class BoardReader {
       settled();
       const card = read.free_card ?? read.card;
       if (!this.held.has(id) || this.wholeAsked.get(id) !== asked) return;
-      this.unconfirmed.delete(id);
+      // Asked before a change seen since, it stays marked until the next lands.
+      if (!this.moved.has(id)) this.unconfirmed.delete(id);
       this.failedWhy.delete(id);
       // Off the board, no light card lays it in: it is told on its own.
       if (this.lightCard(id) === undefined) this.offRead.set(id, card);
@@ -782,9 +788,14 @@ export class BoardReader {
           this.whole.delete(id);
           this.unconfirmed.delete(id);
           this.readAgain(id);
+        } else if (was !== undefined && readsDifferently(was, now)) {
+          // A decision changes the card with no new version: the read held
+          // is not current to it.
+          this.unconfirmed.add(id);
+          this.moved.add(id);
+          this.readAgain(id);
         } else if (
           was === undefined ||
-          readsDifferently(was, now) ||
           !this.whole.has(id) ||
           this.wholeFailed.has(id)
         )
