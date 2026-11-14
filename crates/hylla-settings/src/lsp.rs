@@ -29,7 +29,7 @@ use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
 use crate::seed::{
     Conffile, ShippedDifference, ShippedSeedReport, canonical_hash, conffile_verdict,
-    record_shipped, shipped_row_id, unreadable,
+    record_shipped, seed_read_first, shipped_row_id, unreadable,
 };
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
@@ -759,7 +759,7 @@ impl SettingsDb {
     }
 
     /// Seeds the shipped server declarations under the dpkg conffile rule, in
-    /// ONE transaction.
+    /// ONE transaction, taken only when a row or record is still to write.
     ///
     /// A language never seeded is inserted. A row still holding what a seed
     /// wrote — or what an older release shipped, listed as
@@ -781,36 +781,34 @@ impl SettingsDb {
         seed: Vec<ShippedLsp>,
     ) -> Result<ShippedSeedReport, SettingsError> {
         let now = util::now_rfc3339()?;
-        self.conn()
-            .with_conn(move |conn| {
-                let tx = begin_migration_tx(conn)?;
-                let mut report = ShippedSeedReport::default();
-                for ShippedLsp {
-                    decl,
+        seed_read_first(self.conn(), move |s| {
+            let mut report = ShippedSeedReport::default();
+            for ShippedLsp {
+                decl,
+                previously_shipped,
+            } in &seed
+            {
+                let shipped = canonical_hash(&declared_json(decl))?;
+                let current = current_declaration_hash(s.tx(), decl.language())?;
+                let verdict = conffile_verdict(
+                    s,
+                    LSP_SEED_SET,
+                    decl.language(),
+                    &shipped,
                     previously_shipped,
-                } in seed
-                {
-                    let shipped = canonical_hash(&declared_json(&decl))?;
-                    let current = current_declaration_hash(&tx, decl.language())?;
-                    let verdict = conffile_verdict(
-                        &tx,
-                        LSP_SEED_SET,
-                        decl.language(),
-                        &shipped,
-                        &previously_shipped,
-                        current.as_deref(),
-                        &now,
-                    )?;
-                    if matches!(verdict, Conffile::Insert | Conffile::Replace) {
-                        tx.run(DECLARATION_UPSERT, declaration_params(&decl, now.clone())?)
-                            .seal()?;
-                    }
-                    report.note(decl.language, verdict);
+                    current.as_deref(),
+                    &now,
+                )?;
+                if matches!(verdict, Conffile::Insert | Conffile::Replace) {
+                    s.write()?
+                        .run(DECLARATION_UPSERT, declaration_params(decl, now.clone())?)
+                        .seal()?;
                 }
-                commit_migration_tx(tx)?;
-                Ok(report)
-            })
-            .await
+                report.note(decl.language.clone(), verdict);
+            }
+            Ok(report)
+        })
+        .await
     }
 
     /// Every shipped language whose stored row is not this release's declaration. A language
@@ -889,8 +887,8 @@ impl SettingsDb {
         }
     }
 
-    /// Lists full declarations ordered by `language` (drain /
-    /// reported-truncation per SPEC §1.1.22).
+    /// Lists full declarations ordered by `language`, drained, or truncated
+    /// and reported.
     ///
     /// # Errors
     /// Reconstruction or driver failures.
@@ -996,8 +994,8 @@ impl SettingsDb {
         Ok(affected > 0)
     }
 
-    /// Lists registrations ordered by `language` (drain / reported-truncation
-    /// per SPEC §1.1.22).
+    /// Lists registrations ordered by `language`, drained, or truncated and
+    /// reported.
     ///
     /// # Errors
     /// Reconstruction or driver failures.
@@ -2317,8 +2315,7 @@ mod tests {
         ));
     }
 
-    /// List drains fully by default; an explicit limit truncates and reports it
-    /// (SPEC §1.1.22).
+    /// List drains fully by default; an explicit limit truncates and reports it.
     #[tokio::test]
     async fn list_drain_vs_limit_truncation() {
         let db = SettingsDb::open_in_memory().await.expect("open");
