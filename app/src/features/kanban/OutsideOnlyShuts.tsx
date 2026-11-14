@@ -96,10 +96,11 @@ export function OutsideOnlyShuts({
   /** The mark (`data-list-active`) comes or goes, in the same render. */
   onActiveChange: (active: boolean) => void;
   /**
-   * A press outside shut it; `touch` where a finger or pen made it. Returns
-   * what gives focus back as the finger lifts, or null where nothing does.
+   * A press outside shut it; `touch` where a finger or pen made it, `at`
+   * what it pressed. Returns what gives focus back as the finger lifts, or
+   * null where nothing does.
    */
-  onPressOutside: (touch: boolean) => (() => void) | null;
+  onPressOutside: (touch: boolean, at: Node) => (() => void) | null;
   contentRef: RefObject<HTMLDivElement | null>;
 } & Omit<ComponentProps<typeof DropdownMenuContent>, "ref">): ReactElement {
   const [open, setOpen] = useState(false);
@@ -127,8 +128,8 @@ export function OutsideOnlyShuts({
     }
     onOpenChange(next);
   };
-  const pressedOutside = (touch: boolean): void => {
-    const giveBack = onPressOutside(touch);
+  const pressedOutside = (touch: boolean, at: Node): void => {
+    const giveBack = onPressOutside(touch, at);
     held.current = giveBack !== null;
     swallowPress(
       giveBack !== null,
@@ -158,6 +159,7 @@ export function OutsideOnlyShuts({
       if (e.cancelable) e.preventDefault();
       latest.current.pressedOutside(
         e.pointerType === "touch" || e.pointerType === "pen",
+        at,
       );
       latest.current.change(false);
     };

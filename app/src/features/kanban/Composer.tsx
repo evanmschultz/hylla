@@ -39,7 +39,11 @@ import {
 } from "@/lib/hylla";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
-import { KEYBOARD_BAR, useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
+import {
+  KEYBOARD_BAR,
+  KEYBOARD_BAR_HIDE,
+  useKeyboardKeys,
+} from "@/mobile/KeyboardKeysBar";
 import type { HeadingLevel } from "@/modules/markdown/MarkdownText";
 import { applyMark, type MarkdownMark } from "@/modules/markdown/markdownMarks";
 import { PHONE_TAB_BAR } from "@/modules/phoneNav/PhoneTabBar";
@@ -1021,9 +1025,10 @@ function useToPicker(
   // stopped. Opened from its button by a key, it goes back to the button.
   const fromBox = useRef(false);
   // What outside the list shut it: a finger's tap, any other press or focus
-  // moving out, or nothing, as Escape. After either press Radix gives its
-  // button no focus: focus is where the press put it, or the box's.
-  const outside = useRef<"none" | "press" | "touch">("none");
+  // moving out, the keyboard bar's Hide keyboard, or nothing, as Escape.
+  // After any press Radix gives its button no focus: focus is where the
+  // press put it, or the box's. Hide keyboard gives the box nothing back.
+  const outside = useRef<"none" | "press" | "touch" | "hide">("none");
   const content = useRef<HTMLDivElement | null>(null);
   // Who was picked as the list opened.
   const [pickedAtOpen, setPickedAtOpen] = useState<readonly string[]>([]);
@@ -1120,7 +1125,11 @@ function useToPicker(
   };
   // A press outside the list: it shuts, and the finger's lift gives focus
   // back to the box where the list was opened from writing.
-  const pressedOutside = (touch: boolean): (() => void) | null => {
+  const pressedOutside = (touch: boolean, at: Node): (() => void) | null => {
+    if (at instanceof Element && at.closest(KEYBOARD_BAR_HIDE) !== null) {
+      outside.current = "hide";
+      return null;
+    }
     outside.current = touch ? "touch" : "press";
     return touch && fromBox.current ? giveBack : null;
   };
@@ -1148,7 +1157,7 @@ function useToPicker(
         if (how !== "none" || back) e.preventDefault();
         // A finger's tap gives it back as it lifts, not now: iOS would
         // draw the box focused with no keyboard.
-        if (back && how !== "touch") giveBack();
+        if (back && how !== "touch" && how !== "hide") giveBack();
       }}
     >
       {removing ? (
