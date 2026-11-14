@@ -2,7 +2,7 @@
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { useChatStore } from "@/modules/ai/store/chatStore";
+import { writeToActiveTerminal } from "@/modules/terminal/lib/activeTerminal";
 import {
   ArrowRight01Icon,
   CheckmarkCircle01Icon,
@@ -18,13 +18,12 @@ import {
   useRef,
   useState,
 } from "react";
-
-import { Shimmer } from "./shimmer";
 import {
+  type HighlightedNode,
   highlight,
   isHighlightable,
-  type HighlightedNode,
 } from "./chat-code-lezer";
+import { Shimmer } from "./shimmer";
 
 // True while the parent message is still streaming from the model. We hide
 // fenced-code contents during this phase: parsing partial code is wasted
@@ -230,7 +229,7 @@ function RunInTerminalButton({ command }: { command: string }) {
   const tRef = useRef<number>(0);
   useEffect(() => () => window.clearTimeout(tRef.current), []);
   const onRun = () => {
-    const ok = useChatStore.getState().live.injectIntoActivePty(command);
+    const ok = writeToActiveTerminal(command);
     if (!ok) return;
     setSent(true);
     tRef.current = window.setTimeout(() => setSent(false), 1500);

@@ -1,4 +1,4 @@
-import { type GitStatusSnapshot, native } from "@/modules/ai/lib/native";
+import { type GitStatusSnapshot, native } from "@/lib/native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   bubbleUpDirectoryStatuses,
