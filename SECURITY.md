@@ -80,7 +80,8 @@ Pre-1.0: only the latest release receives security fixes.
   → no matches) and is filed as roadmap RM16 in `docs/DEFERRED.md`. A security policy must state only
   what exists. **Note the pattern is deliberately narrow: adding `pre-commit` to it returns 8 hits of
   ordinary prose in `crates/hylla-mcp/src/tools/gdd.rs` and would contradict the sentence it is cited
-  to support. A reproducible claim whose command does not reproduce is a §1 comms-rigor violation.**
+  to support. A reproducible claim whose command does not reproduce breaks the evidence rule
+(constitution rule `shared-distinguish-claims-proof-and-inference`).**
 - Branch confinement: lagom policies pin branch + snapshot/version bounds as fixed tool args
   per spawn, so an agent's declared authority cannot reach other branches (one db, branch as
   filterable; never artifact-copy-per-branch). **Designed, not yet demonstrated — see the status
@@ -143,6 +144,7 @@ code or link before it was used or expired. Anyone who saw it can pair in your p
 | Every record is padded to a declared size bucket; nonzero padding is refused | `every_sealed_record_length_is_a_declared_bucket_and_nonzero_padding_is_refused` |
 | While you type, the phone sends one fixed-size record per declared tick, real or dummy, and dummies for a random tail after the last key, so the typing rhythm does not reach the network | `while_typing_the_phone_emits_one_bucketed_record_per_tick_regardless_of_keystroke_timing` |
 | While you type, the desktop's output, including the shell's echo, leaves only on that tick | `during_an_input_burst_desktop_output_records_leave_only_on_tick_boundaries` |
+| A call marked quiet starts no burst and no dummies; inside a burst it rides a tick and does not extend it | `linkquiet_quiet_timer_frames_send_one_record_each_and_no_chaff`, `quiet_frames_during_a_burst_neither_extend_it_nor_add_records_and_leave_at_once_after_it`, `a_run_of_quiet_frames_never_puts_the_desktop_into_a_burst` |
 
 Keystroke pacing follows OpenSSH 9.5's `ObscureKeystrokeTiming` ("sending interactive traffic at
 fixed intervals (default: every 20ms) … fake "chaff" keystrokes for a random interval after the
@@ -156,6 +158,12 @@ stops the server from starting.
 of it. Its echo waits under one more tick. At 20 ms that is under 40 ms per round trip for steady
 typing. A phone message too big for one paced record (a paste) is sent at once, without pacing.
 
+**Only typing starts the beat.** The app also makes small calls on its own timers, such as a board
+check about once a second. A call the app marks quiet (`link_send` with the header
+`x-hylla-link-pace: quiet`) starts no burst and no dummies. Outside a burst it leaves at once, padded to its bucket.
+Inside a burst it takes the next tick in the same fixed-size record and does not extend the tail.
+An unmarked call counts as typing.
+
 **What it does not protect:**
 
 - **Sizes, after bucketing.** An observer sees which bucket each record fits, how many records
@@ -163,7 +171,9 @@ typing. A phone message too big for one paced record (a paste) is sent at once, 
   granularity.
 - **Timing, after chaff.** An observer sees that typing happened, when it started, and roughly when
   it stopped (the last key plus a random 1 to 3 s). A paste is sent unpaced, so its timing is
-  visible. The desktop sends no dummy records: during typing it holds output to the tick but sends
+  visible. Idle traffic is visible as idle: quiet calls outside a burst show their own timing and
+  bucket, and that no typing goes with them. Inside a burst a quiet call looks like any other
+  record. The desktop sends no dummy records: during typing it holds output to the tick but sends
   nothing on a tick with no output. **Which ticks carry an echo is therefore visible, so the gaps
   between keystrokes can still be read from the echo, rounded to the tick (20 ms).** Only sub-tick
   timing is hidden on that side. Closing this needs the desktop to send a dummy record on every

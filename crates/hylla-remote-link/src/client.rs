@@ -5,9 +5,10 @@
 //! The phone compiles no bound of its own: the handshake bound comes from the pairing link (then
 //! from the desktop's last ADMIT), and the frame bound and keystroke pacing from each ADMIT.
 //!
-//! A frame small enough for one paced record leaves on the desktop's declared tick, and chaff
-//! follows it for a random tail (see [`crate::pacing`]). [`SealedClient::send`] returns once its
-//! frame has left; [`SealedClient::recv`] keeps the tail's chaff flowing while it waits.
+//! A typed frame small enough for one paced record leaves on the desktop's declared tick, and
+//! chaff follows it for a random tail (see [`crate::pacing`]); a quiet one starts no burst.
+//! [`SealedClient::send`] returns once its frame has left; [`SealedClient::recv`] keeps the
+//! tail's chaff flowing while it waits.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -21,7 +22,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::handshake::{Initiator, KEY_LEN, LinkError, MAX_NOISE_MESSAGE, Session, StaticKeypair};
 use crate::link::PairingLink;
-use crate::pacing::{InputPacer, OsTail, PacingError};
+use crate::pacing::{InputPacer, OsTail, Pace, PacingError};
 use crate::record::{Inbound, LinkBounds, PAIRING_APPROVED, RecordCodec, RecordError};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -225,10 +226,26 @@ impl SealedClient {
         }
     }
 
-    /// Returns once the frame has left. A paced frame waits for its tick, at most one tick plus
-    /// one per frame queued ahead of it; a bulk frame leaves at once, after anything queued.
-    /// NOT cancel-safe: a caller that cancels it must end the link.
+    /// [`Self::send_with`] for a keystroke: [`Pace::Typed`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::send_with`].
     pub async fn send(&mut self, frame: &[u8]) -> Result<(), ClientError> {
+        self.send_with(frame, Pace::Typed).await
+    }
+
+    /// Returns once the frame has left. A paced frame waits for its tick, at most one tick plus
+    /// one per frame queued ahead of it; a bulk frame leaves at once, after anything queued,
+    /// whatever its `pace`. A small [`Pace::Quiet`] frame waits for a tick only inside a burst
+    /// and never extends it; outside one it leaves at once. NOT cancel-safe: a caller that
+    /// cancels it must end the link.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::Record`] or [`ClientError::Pacing`] when a record cannot be sealed, and
+    /// [`ClientError::WebSocket`] when the socket refuses one.
+    pub async fn send_with(&mut self, frame: &[u8], pace: Pace) -> Result<(), ClientError> {
         if !self.pacer.paces(frame) {
             let mut records = self
                 .pacer
@@ -240,7 +257,18 @@ impl SealedClient {
             }
             return Ok(());
         }
-        self.pacer.enqueue(frame.to_vec(), now());
+        match pace {
+            Pace::Typed => self.pacer.enqueue(frame.to_vec(), now()),
+            Pace::Quiet => {
+                let records = self
+                    .pacer
+                    .quiet(frame.to_vec(), &mut self.codec)
+                    .map_err(ClientError::Pacing)?;
+                for record in records {
+                    send_binary(&mut self.ws, record).await?;
+                }
+            }
+        }
         while self.pacer.has_queued() {
             self.tick().await?;
         }
