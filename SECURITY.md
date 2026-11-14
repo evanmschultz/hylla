@@ -144,7 +144,7 @@ code or link before it was used or expired. Anyone who saw it can pair in your p
 | Every record is padded to a declared size bucket; nonzero padding is refused | `every_sealed_record_length_is_a_declared_bucket_and_nonzero_padding_is_refused` |
 | While you type, the phone sends one fixed-size record per declared tick, real or dummy, and dummies for a random tail after the last key, so the typing rhythm does not reach the network | `while_typing_the_phone_emits_one_bucketed_record_per_tick_regardless_of_keystroke_timing` |
 | While you type, the desktop's output, including the shell's echo, leaves only on that tick | `during_an_input_burst_desktop_output_records_leave_only_on_tick_boundaries` |
-| A call marked quiet starts no burst and no dummies; inside a burst it rides a tick and never keeps the burst going, however many wait | `linkquiet_quiet_timer_frames_send_one_record_each_and_no_chaff`, `quiet_frames_during_a_burst_neither_extend_it_nor_add_records_and_leave_at_once_after_it`, `a_run_of_quiet_frames_never_puts_the_desktop_into_a_burst`, `two_quiet_frames_as_the_tail_runs_out_end_the_burst_on_time_and_both_arrive_in_order`, `a_stream_of_quiet_frames_faster_than_the_tick_never_keeps_the_burst_going` |
+| A call marked quiet starts no burst and no dummies; inside a burst it rides a tick, and once the tail has run out and no typed call waits it cannot keep the burst going, however many wait | `linkquiet_quiet_timer_frames_send_one_record_each_and_no_chaff`, `quiet_frames_during_a_burst_neither_extend_it_nor_add_records_and_leave_at_once_after_it`, `a_run_of_quiet_frames_never_puts_the_desktop_into_a_burst`, `two_quiet_frames_as_the_tail_runs_out_end_the_burst_on_time_and_both_arrive_in_order`, `a_stream_of_quiet_frames_faster_than_the_tick_never_keeps_the_burst_going` |
 
 Keystroke pacing follows OpenSSH 9.5's `ObscureKeystrokeTiming` ("sending interactive traffic at
 fixed intervals (default: every 20ms) … fake "chaff" keystrokes for a random interval after the
@@ -169,7 +169,10 @@ A quiet call outside a burst leaves at once, padded to its bucket, with no dummi
 it takes the next free tick in the same fixed-size record. Only typing keeps a burst going: once
 the tail has run out and no typed call waits, the burst ends on that tick, whatever quiet calls
 wait. The first one waiting rides the burst's last record. Every other one leaves right after it,
-each padded to its bucket, as outside a burst.
+each padded to its bucket, as outside a burst. A quiet call queued ahead of a typed one takes the
+tick the typed one would have had, so that key leaves one tick later and its tail ends one tick
+later. So a quiet call can move a burst's end, by one tick for each one queued ahead of a key; the
+phone sends one call at a time, so that is one tick.
 
 The flow-control calls (`pty_pause`, `pty_resume`) are marked quiet. They follow terminal output
 crossing a large threshold, and output can be the echo of typing, so their timing is not claimed
@@ -183,9 +186,11 @@ to be independent of typing.
 - **Timing, after chaff.** An observer sees that typing happened, when it started, and roughly when
   it stopped (the last key plus a random 1 to 3 s). A paste is sent unpaced, so its timing is
   visible. Idle traffic is visible as idle, for marked calls: quiet calls outside a burst show
-  their own timing and bucket, and that no typing goes with them. An automatic call that is not on
-  the quiet list still starts the beat. Inside a burst a quiet call looks like any other record. The desktop sends no dummy records: during typing it holds output to the tick but sends
-  nothing on a tick with no output. **Which ticks carry an echo is therefore visible, so the gaps
+  their own timing and bucket, and that no paced burst is running. That is not proof that no
+  typing caused them: the mark is by call, not by cause. An automatic call that is not on the
+  quiet list still starts the beat. Inside a burst a quiet call looks like any other record. The
+  desktop sends no dummy records: during typing it holds output to the tick but sends nothing on a
+  tick with no output. **Which ticks carry an echo is therefore visible, so the gaps
   between keystrokes can still be read from the echo, rounded to the tick (20 ms).** Only sub-tick
   timing is hidden on that side. Closing this needs the desktop to send a dummy record on every
   empty tick during typing, which is not built.
