@@ -48,8 +48,6 @@
 //!   foundation run hylla-foundation; fail unless its failures are exactly KNOWN_RED.txt.
 //!              Needs the declared language servers on PATH, so it is not part of `ci`.
 //!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims (DL-167)
-//!   bench      --declaration <file> --run-dir <dir>: declared retrieval benchmark into a
-//!              fresh run directory (hashes, hardware, commit, raw TREC run, metrics)
 //!   ci-job     <job|all|changed|pre-push|release-check|list>: local check groups (ci_job.rs);
 //!              `changed` runs the groups the gate map selects for the change set; `pre-push`
 //!              checks a clean checkout of the pushed commit; `release-check` runs all per-push
@@ -85,7 +83,6 @@
 //! ```
 
 mod advisory_ignores;
-mod bench;
 mod board_db_report;
 mod cargo_delta;
 mod case_guard;
@@ -190,10 +187,6 @@ fn main() -> Result<()> {
             &workspace_root()?,
             std::env::args().any(|a| a == "--execute"),
         ),
-        Some("bench") => bench::bench(
-            &workspace_root()?,
-            &std::env::args().skip(2).collect::<Vec<_>>(),
-        ),
         Some("ci-job") => ci_job::run(
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
@@ -225,7 +218,7 @@ fn main() -> Result<()> {
                  |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation\
                  |owned-pins\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
-                 |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\
+                 |ci-job <job|all|changed|pre-push|release-check|list>\
                  |doctor|board-db-report <path>|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
                  | --github-output [--event <e>]] | --backend [--path <p>...]\
                  |gate-flakes <vitest-app|vitest-mobile|e2e|note> --run <dir> [--keep-in <dir>] [-- <args>] \
