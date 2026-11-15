@@ -1368,6 +1368,7 @@ mod tests {
 
     mod cursor_faults;
     mod cursor_poll;
+    mod receipts_pinned;
 
     mod question_words_measure {
         include!("question_words_measure.rs");

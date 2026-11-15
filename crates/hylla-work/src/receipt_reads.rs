@@ -24,7 +24,9 @@ impl WorkGraph {
     ///
     /// Legacy: receipt nodes found through their `receipt_of` edges. Compact:
     /// the table's rows of `items`, each receipt with the id its node has on
-    /// Legacy.
+    /// Legacy. A row holds every stage recorded when it is read, so a caller
+    /// that sets this answer beside a read pinned earlier can see a stage
+    /// recorded after that pin. A stage once recorded stays.
     ///
     /// # Errors
     /// Malformed row or storage failure.
@@ -59,7 +61,10 @@ impl WorkGraph {
     }
 
     /// The receipt table rows of `items` on a Compact file, each item asked
-    /// for once.
+    /// for once. The read takes no pin: each row holds every stage recorded
+    /// when it is read, whatever pin the caller reads its other rows at. A
+    /// stage once recorded stays, so a later read of a row never has fewer
+    /// stages.
     ///
     /// # Errors
     /// Storage failure, which on a Legacy file is the refusal to read a table
@@ -85,14 +90,22 @@ impl WorkGraph {
     }
 
     /// Of `ids`, in the order given, those no name in `recipients` has a
-    /// Received receipt on at `at`; an id in `provenance_ids` stays whatever
-    /// its receipts say. The read's timings and its edge and row counts come
-    /// back with them.
+    /// Received receipt on; an id in `provenance_ids` stays whatever its
+    /// receipts say. The read's timings and its edge and row counts come back
+    /// with them.
     ///
-    /// Legacy: `receipt_of` edges by recipient, then their receipt nodes,
-    /// which go into `receipt_rows` when given. Compact: the table's rows of
-    /// `ids`, which hold every stage recorded, at `at` or after; no edge is
-    /// read, the node read takes no time, and `receipt_rows` gets nothing.
+    /// Legacy: the receipts at `at`: `receipt_of` edges by recipient, then
+    /// their receipt nodes, which go into `receipt_rows` when given. Compact:
+    /// the table's rows of `ids`; no edge is read, the node read takes no
+    /// time, and `receipt_rows` gets nothing.
+    ///
+    /// On Compact the receipt read is not bounded by `at`: the rows hold
+    /// every stage recorded, at `at` or after. So an id one of `recipients`
+    /// has a Received stage on leaves the answer even when that stage was
+    /// recorded after `at`. Nothing else differs from a read at `at`: an id
+    /// no name in `recipients` has received always stays, a Delivered or
+    /// Pushed stage or another recipient's Received takes nothing out, and a
+    /// stage once recorded stays.
     pub(crate) async fn without_received(
         &self,
         ids: Vec<NodeId>,

@@ -31,6 +31,9 @@ use crate::{
     board_columns,
 };
 
+#[path = "cursor_pinned_tests.rs"]
+mod pinned;
+
 const READER: &str = "reader";
 const OTHER: &str = "planner";
 /// More changes than any step here writes.

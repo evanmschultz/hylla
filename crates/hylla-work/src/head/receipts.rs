@@ -7,6 +7,16 @@
 //! carries one change number, its latest stage's. A row read after a head's
 //! pin can therefore carry a stage written later. A head keeps every stage it
 //! has read and counts a row's change no later than its own pin.
+//!
+//! So on a Compact file a head's receipt reads are not bounded by its pin:
+//! `hold_receipts_of`, `hold_every_receipt` and a refresh read every stage
+//! recorded, at the pin or after. That changes two things. The
+//! receipts a head shows on an item can include a stage recorded after its
+//! pin. A card's change mark counts such a later row, at the pin and no
+//! later. It changes nothing else. A stage once recorded stays, and a head
+//! shows no stage an item does not have, so a read that passes over an item
+//! for a held Received stage by one of the reader's names passes over only
+//! an item that name received. A Legacy head reads its receipts at its pin.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
