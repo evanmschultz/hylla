@@ -3875,6 +3875,9 @@ pub struct QuestionDto {
     /// Nodes this question replies to or arose from (`caused_by`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub caused_by: Vec<String>,
+    /// `true` for the question the card raised about itself; `false` for one
+    /// asked on purpose. From the stored cause edge, never the title or the id.
+    pub raised_by_card: bool,
     /// Questions raised in reply to this one, in id order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub follow_ups: Vec<String>,
@@ -4478,6 +4481,7 @@ async fn card_view(
                     QuestionDto {
                         follow_ups,
                         caused_by: targets_from(head, &node.id, WorkEdgeKind::CausedBy)?,
+                        raised_by_card: head.raised_by_card(&node.id, &card.id)?,
                         work_refs: targets_from(head, &node.id, WorkEdgeKind::RefersTo)?,
                         refs: node.refs.iter().map(CorpusRefWire::of).collect(),
                         attachments: attachments_on(head, &node.id)?,
