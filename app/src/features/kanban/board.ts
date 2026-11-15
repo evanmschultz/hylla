@@ -229,17 +229,20 @@ function itemOn(
 /**
  * The words a card or comment link is shown by in a link row: what the
  * target is, from the board as read, so it names the target even where the
- * linking text does not. `null` when the board holds no such target.
+ * linking text does not. A card the board does not show, such as an archived
+ * one, is named by the title its link carries. `null` when neither names it.
  */
 export function linkTargetName(
-  target: { kind: "card" | "comment"; id: string },
+  target:
+    | { kind: "card"; id: string; title?: string }
+    | { kind: "comment"; id: string },
   here: KanbanCard | KanbanFreeCard,
   board: readonly (KanbanCard | KanbanFreeCard)[],
 ): string | null {
   const cards = [here, ...board.filter((c) => c.id !== here.id)];
   if (target.kind === "card") {
     const card = cards.find((c) => c.id === target.id);
-    return card === undefined ? null : cardName(card);
+    return card === undefined ? (target.title ?? null) : cardName(card);
   }
   for (const card of cards) {
     const item = itemOn(card, target.id);

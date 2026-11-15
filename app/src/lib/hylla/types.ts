@@ -1027,7 +1027,8 @@ export interface KanbanLink {
 
 /** What a link points at — mirror of `hylla_fe_api::KanbanLinkTarget`. */
 export type KanbanLinkTarget =
-  | { kind: "card"; id: string }
+  /** A card; `title` is its title at this read, absent once it is deleted. */
+  | { kind: "card"; id: string; title?: string }
   /**
    * A comment, question, answer or outcome; `entry` says which, so a link to
    * one the board does not show can still name it. Absent when its id does
