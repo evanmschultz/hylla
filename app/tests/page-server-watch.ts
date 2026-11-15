@@ -37,9 +37,10 @@ export function watchPageServerFailure(
     throw new Error(
       `a page-server failure file is already at ${failureFile}; read it and remove it before this run`,
     );
+  // Safe to call twice: a later watch on the same file keeps its own entry.
   const stop = (): void => {
     clearInterval(timer);
-    watching.delete(failureFile);
+    if (watching.get(failureFile) === stop) watching.delete(failureFile);
   };
   const timer = setInterval(() => {
     let text: string;

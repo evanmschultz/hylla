@@ -79,6 +79,24 @@ it("refuses a second watch on one file, and takes one again after a stop", async
   expect(first.interrupt).not.toHaveBeenCalled();
 });
 
+it("an old watch stopped again leaves a newer watch on its file known and running", async () => {
+  const file = failurePath();
+  const old = watchPageServerFailure(file, {
+    interrupt: vi.fn(),
+    intervalMs: 10,
+  });
+  old.stop();
+  const newer = watch(file);
+  old.stop();
+  expect(() => watchPageServerFailure(file, { interrupt: vi.fn() })).toThrow(
+    "already watched",
+  );
+  stopPageServerWatches();
+  writeFileSync(file, JSON.stringify({ message: "late" }));
+  await tick(100);
+  expect(newer.interrupt).not.toHaveBeenCalled();
+});
+
 it("fires nothing after the run's teardown stops every watch", async () => {
   const one = failurePath();
   const two = failurePath();
