@@ -196,6 +196,7 @@ import { runCardAction } from "./cardActionRun";
 import { everyFile, filesAsListed } from "./cardFiles";
 import { useCommentTo } from "./commentTo";
 import { DeliveryLine } from "./Delivery";
+import { EntryBody } from "./EntryBody";
 import { EntryDetails } from "./EntryDetails";
 import {
   type Respond,
@@ -611,21 +612,14 @@ const Entry = memo(function Entry({
         )}
         {entry.author}
       </EntryHead>
-      <div
+      <EntryBody
         id={bodyId}
-        hidden={folded}
-        className="flex flex-col gap-1.5 pr-2 pb-1.5"
-      >
-        <CardText
-          text={entry.body}
-          shownAs={shownAs}
-          under={under}
-          links={entry.links}
-        />
-        <LinkRow links={entry.links} of={kind} />
-        <AttachmentList attachments={entry.attachments} />
-        <DeliveryLine item={entry} />
-      </div>
+        folded={folded}
+        entry={entry}
+        kind={kind}
+        shownAs={shownAs}
+        under={under}
+      />
     </li>
   );
 });

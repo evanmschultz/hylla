@@ -257,6 +257,20 @@ async function openOnThread({ holdable = false } = {}) {
   };
 }
 
+/**
+ * Unfolds comment `n`, which the card opened folded: a folded comment draws
+ * only its first line and its files.
+ */
+function unfold(body: HTMLElement, n: number): void {
+  const row = body.querySelector<HTMLElement>(
+    `li[data-entry-id="hylla.work@main/comment/c${n}"]`,
+  );
+  if (row === null) throw new Error(`no comment ${n}`);
+  fireEvent.click(
+    within(row).getByRole("button", { name: /^Show comment by / }),
+  );
+}
+
 const profiled = { commits: 0 };
 
 type Reads = Record<string, number>;
@@ -400,6 +414,7 @@ describe("KanbanPage draws with a card open on a 30-comment thread", () => {
   // holds: a comment that changed draws once, with what it is now.
   it("one poll that brings new words in an old comment", async () => {
     const { body, changed, reads } = await openOnThread();
+    unfold(body, 4);
     const numbers = await measure(reads, async () => {
       changed(4, { body: "Comment 4: other words now." });
       await act(() => vi.advanceTimersByTimeAsync(POLL));
@@ -415,6 +430,7 @@ describe("KanbanPage draws with a card open on a 30-comment thread", () => {
     const { body, changed, reads } = await openOnThread();
     const row = () =>
       body.querySelector('li[data-entry-id="hylla.work@main/comment/c4"]');
+    unfold(body, 4);
     const before = row()?.textContent;
     const numbers = await measure(reads, async () => {
       changed(4, {
