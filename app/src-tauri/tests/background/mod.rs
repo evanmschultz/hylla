@@ -581,29 +581,38 @@ pub struct Bounds {
 ///
 /// # Errors
 /// `shared` does not resolve, or the wrapper, its `Contents/MacOS` or its
-/// program resolves outside it: a link there would make a match name a
-/// process that is not a test app's.
+/// program resolves anywhere but its own place under it: a link there would
+/// make a match name a process that is not this launch's, outside the shared
+/// folder or in another test's wrapper.
 pub fn wrapper_bounds(wrapper: &Path, shared: &Path) -> Result<Bounds, String> {
     let shared = std::fs::canonicalize(shared)
         .map_err(|e| format!("resolve the shared folder {}: {e}", shared.display()))?;
-    let check = |path: &Path| {
+    // Each path must resolve to its own place under the shared folder, with
+    // no link on the way: a link out names a process that is no test app's,
+    // and a link into another wrapper names another test's.
+    let name = wrapper
+        .file_name()
+        .ok_or_else(|| format!("{} names no wrapper", wrapper.display()))?;
+    let own = shared.join(name);
+    let check = |path: &Path, own: PathBuf| {
         let real = resolved(path);
-        if inside(&real, &shared) {
+        if real == own && inside(&real, &shared) {
             Ok(real)
         } else {
             Err(format!(
-                "{} resolves to {}, outside the shared folder {}: refusing to match or \
-                 signal anything by it",
+                "{} resolves to {}, not to its own place {} in the shared folder {}: \
+                 refusing to match or signal anything by it",
                 path.display(),
                 real.display(),
+                own.display(),
                 shared.display()
             ))
         }
     };
     let macos = wrapper.join("Contents/MacOS");
-    let wrapper = check(wrapper)?;
-    let exe = check(&macos.join("hylla-app"))?;
-    let macos = check(&macos)?;
+    let exe = check(&macos.join("hylla-app"), own.join("Contents/MacOS/hylla-app"))?;
+    let macos = check(&macos, own.join("Contents/MacOS"))?;
+    let wrapper = check(wrapper, own)?;
     Ok(Bounds {
         shared,
         wrapper,

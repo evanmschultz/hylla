@@ -1072,7 +1072,7 @@ fn a_wrapper_linked_outside_the_shared_folder_is_refused() {
     symlink(foreign, program.join("Contents/MacOS/hylla-app")).expect("a linked program");
     let refused = background::wrapper_bounds(&program, shared.path())
         .expect_err("a program linked outside was taken as a key");
-    assert!(refused.contains("outside the shared folder"), "{refused}");
+    assert!(refused.contains("not to its own place"), "{refused}");
 
     let folder = wrapper(2);
     std::fs::create_dir_all(folder.join("Contents")).expect("the wrapper");
@@ -1093,6 +1093,30 @@ fn a_wrapper_linked_outside_the_shared_folder_is_refused() {
     let real = std::fs::canonicalize(own.join("Contents/MacOS/hylla-app")).expect("resolves");
     assert_eq!(keys.exe, real);
     assert_eq!(keys.macos, real.parent().expect("its folder"));
+
+    // Another test's wrapper is inside the shared folder too, and is as
+    // foreign as anything outside it: a link into it gives no key either.
+    let borrowed = wrapper(5);
+    std::fs::create_dir_all(borrowed.join("Contents")).expect("the wrapper");
+    symlink(own.join("Contents/MacOS"), borrowed.join("Contents/MacOS"))
+        .expect("a folder linked into another wrapper");
+    background::wrapper_bounds(&borrowed, shared.path())
+        .expect_err("a Contents/MacOS linked into another wrapper was taken as a key");
+
+    let lent = wrapper(6);
+    std::fs::create_dir_all(lent.join("Contents/MacOS")).expect("the wrapper");
+    symlink(
+        own.join("Contents/MacOS/hylla-app"),
+        lent.join("Contents/MacOS/hylla-app"),
+    )
+    .expect("a program linked into another wrapper");
+    background::wrapper_bounds(&lent, shared.path())
+        .expect_err("a program linked into another wrapper was taken as a key");
+
+    let whole = wrapper(7);
+    symlink(&own, &whole).expect("a wrapper that is a link to another wrapper");
+    background::wrapper_bounds(&whole, shared.path())
+        .expect_err("a wrapper linked to another wrapper was taken as a key");
 }
 
 fn fake_binary(dir: &Path) -> (PathBuf, Vec<u8>) {
