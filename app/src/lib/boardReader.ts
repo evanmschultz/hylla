@@ -46,6 +46,7 @@ import {
 } from "@/lib/cardReadPlaces";
 import type { HyllaClient, KanbanBoard, KanbanCardRead } from "@/lib/hylla";
 import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
+import { keptMap, keptSet } from "@/lib/keptEntries";
 import { onLinkStatus, onPairingEnd } from "@/lib/remote/linkStatus";
 import { isLinkFailure } from "@/mobile/ipc/routes";
 
@@ -515,11 +516,11 @@ export class BoardReader {
       if (this.lightCard(id) === undefined) offBoard.set(id, card);
     this.state = {
       ...next,
-      threadReads,
+      threadReads: keptMap(this.state.threadReads, threadReads),
       threadReadSequence: this.nextThreadReceipt,
-      threadFailures: new Map(this.failedWhy),
-      threadWaits: new Set(this.reads.waiting()),
-      offBoard,
+      threadFailures: keptMap(this.state.threadFailures, this.failedWhy),
+      threadWaits: keptSet(this.state.threadWaits, this.reads.waiting()),
+      offBoard: keptMap(this.state.offBoard, offBoard),
     };
     for (const w of this.watchers.values()) w.onState(this.state);
   }
@@ -544,7 +545,7 @@ export class BoardReader {
       const was = this.laid.get(c.id);
       if (was?.whole === w && was.light === c && was.stale === stale)
         return was.shown as T;
-      const shown = laidOver(w, c, stale);
+      const shown = laidOver(w, c, stale, was?.shown as T | undefined);
       this.laid.set(c.id, { whole: w, light: c, stale, shown });
       return shown;
     };
@@ -793,11 +794,10 @@ export class BoardReader {
       return { ok: true };
     } catch (err) {
       if (this.ended) return this.endedOutcome();
-      this.publish({
-        ...this.state,
-        error: readFailure(err),
-        misses: this.state.misses + (failedOnLink(err) ? 0 : 1),
-      });
+      const error = readFailure(err);
+      const misses = this.state.misses + (failedOnLink(err) ? 0 : 1);
+      if (error !== this.state.error || misses !== this.state.misses)
+        this.publish({ ...this.state, error, misses });
       return { ok: false, err };
     }
   }

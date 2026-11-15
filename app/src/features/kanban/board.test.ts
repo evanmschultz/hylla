@@ -6,7 +6,13 @@ import type {
   WorkflowEventName,
 } from "@/lib/hylla/types";
 import { describe, expect, it } from "vitest";
-import { columnLabel, deriveRuns, layoutBoard, newestRunFirst } from "./board";
+import {
+  columnLabel,
+  deriveRuns,
+  layoutBoard,
+  linkTargetName,
+  newestRunFirst,
+} from "./board";
 
 describe("columnLabel", () => {
   const columns = [
@@ -223,5 +229,50 @@ describe("newestRunFirst", () => {
     ]);
     const order = [...runs].sort(newestRunFirst).map((r) => r.runId);
     expect(order).toEqual(["late_clock", "early_clock"]);
+  });
+});
+
+describe("linkTargetName", () => {
+  const card = (id: string, title: string): KanbanFreeCard => ({
+    id,
+    title,
+    column: "backlog",
+    branch: null,
+    body: "",
+    version: "v1",
+    author: "lead",
+    created_seq: 1,
+    topped_seq: 1,
+    updated_seq: 1,
+    comments: [],
+    questions: [],
+    outcomes: [],
+  });
+  const here = card("hylla.work@main/card/here", "Here");
+  const there = card("hylla.work@main/card/there", "There");
+  const archived = "hylla.work@main/card/archived";
+
+  it("names a card off the board by the title its link carries", () => {
+    expect(
+      linkTargetName({ kind: "card", id: archived, title: "Alpha" }, here, [
+        here,
+        there,
+      ]),
+    ).toBe("Alpha");
+  });
+
+  it("names a card on the board by the board's title, never the link's", () => {
+    expect(
+      linkTargetName({ kind: "card", id: there.id, title: "Old" }, here, [
+        here,
+        there,
+      ]),
+    ).toBe("There");
+  });
+
+  it("names nothing for a card off the board whose link carries no title", () => {
+    expect(
+      linkTargetName({ kind: "card", id: archived }, here, [here, there]),
+    ).toBeNull();
   });
 });

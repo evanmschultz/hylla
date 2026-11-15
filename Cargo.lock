@@ -2446,6 +2446,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hylla-board-embed"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "hylla-model",
+ "pretty_assertions",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "hylla-build-clean"
 version = "0.0.1"
 dependencies = [

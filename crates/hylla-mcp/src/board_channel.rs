@@ -30,7 +30,9 @@ use rmcp::service::{Peer, RoleServer, ServiceError};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+mod delivered;
 mod recipient_read;
+mod send_slice;
 
 /// Experimental capability key Claude Code registers a channel listener for.
 pub const CHANNEL_CAPABILITY: &str = "claude/channel";
@@ -458,7 +460,7 @@ fn due_items(
         // A card sent out of the person's own column reaches each reader
         // as the line that sent it, which carries the whole card; the card
         // itself would tell them twice.
-        if item.kind == WorkNodeKind::Card && sent_whole_to(head, &card_id, &me)? {
+        if item.kind == WorkNodeKind::Card && head.sent_whole_to(&card_id, names)? {
             continue;
         }
         let current_column = head.column_of(&card_id)?;
@@ -768,24 +770,6 @@ fn added_at(
         }
     }
     Ok(newest)
-}
-
-/// Whether a line sent `card` whole, out of the person's own column, to a
-/// reader going by `me`.
-fn sent_whole_to(
-    head: &WorkHead,
-    card: &NodeId,
-    me: &impl Fn(&str) -> bool,
-) -> Result<bool, WorkError> {
-    for id in head.sources_into(card, WorkEdgeKind::On) {
-        let line = head.node(&id)?;
-        if matches!(line.change, Some(BoardChange::Moved { revealed: true, .. }))
-            && line.to.iter().any(|to| me(to))
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// Who last added a reader going by `me` to `card`'s own recipients, from
@@ -1289,11 +1273,9 @@ impl Watcher {
     }
 
     async fn delivered_batch(&mut self, events: &[ChannelEvent]) -> Result<(), BoardChannelError> {
-        let items: Vec<_> = events.iter().map(|event| event.item.clone()).collect();
-        self.work
-            .record_receipts(&items, &self.channel.author, ReceiptStage::Delivered)
-            .await?;
-        self.sent.extend(items);
+        let items = events.iter().map(|event| event.item.clone()).collect();
+        let recorded = self.record_delivered(items).await?;
+        self.sent.extend(recorded);
         Ok(())
     }
 
@@ -1335,22 +1317,10 @@ impl Watcher {
             let before = (self.last, self.eligibility_completed);
             let fresh = self.poll().await?;
             self.replace_pending(&mut pending, before, fresh);
-            let mut handed = Vec::new();
-            let started = std::time::Instant::now();
-            while !pending.is_empty() {
-                let event = pending.remove(0);
-                let replay = event.replay;
-                match peer.send_notification(event.notification()).await {
-                    Ok(()) => handed.push(event),
-                    Err(ServiceError::TransportClosed) => return Ok(()),
-                    Err(other) => return Err(BoardChannelError::Send(other)),
-                }
-                // Replay yields at each item so a new message gets the next poll.
-                if replay || started.elapsed() >= self.channel.poll_interval {
-                    break;
-                }
+            let send = |event: &ChannelEvent| peer.send_notification(event.notification());
+            if self.send_slice(&mut pending, send).await? == send_slice::Slice::Closed {
+                return Ok(());
             }
-            self.delivered_batch(&handed).await?;
         }
     }
 }
@@ -1368,7 +1338,10 @@ mod tests {
 
     mod cursor_faults;
     mod cursor_poll;
-
+    mod delete_mid_send;
+    mod receipts_pinned;
+    mod reveal_once;
+    mod send_faults;
     mod question_words_measure {
         include!("question_words_measure.rs");
     }
@@ -5104,7 +5077,7 @@ mod tests {
         );
         let original = work
             .storage()
-            .get_node(&scope, &written.node.id)
+            .get_node(&scope, &written.id)
             .await
             .expect("receipt row");
         let raw = original.core.content.as_deref().expect("payload");
@@ -5171,7 +5144,7 @@ mod tests {
                 .expect("corrupt routing");
             let result = work.recipient_ids_at(&aliases, at).await;
             assert!(
-                matches!(&result, Err(WorkError::Corrupt { id, .. }) if id == &written.node.id),
+                matches!(&result, Err(WorkError::Corrupt { id, .. }) if id == &written.id),
                 "case {case}: {result:?}"
             );
         }

@@ -1027,7 +1027,8 @@ export interface KanbanLink {
 
 /** What a link points at — mirror of `hylla_fe_api::KanbanLinkTarget`. */
 export type KanbanLinkTarget =
-  | { kind: "card"; id: string }
+  /** A card; `title` is its title at this read, absent once it is deleted. */
+  | { kind: "card"; id: string; title?: string }
   /**
    * A comment, question, answer or outcome; `entry` says which, so a link to
    * one the board does not show can still name it. Absent when its id does
@@ -1154,51 +1155,12 @@ export type LinkRequestTarget =
    */
   | { kind: "person"; name: string; id?: string };
 
-/** The one kind the `[[` picker shows — `hylla_fe_api::links::LinkMode`. */
-export type LinkMode = "file" | "card" | "comment";
-
-/** One page the `[[` picker asks for — `hylla_fe_api::links::LinkCandidatesRequest`. */
-export interface LinkCandidatesRequest {
-  mode: LinkMode;
-  /** In comment mode, the card whose comments are offered. */
-  in_card?: string;
-  /** The card being written on; absent while a new card is written. */
-  card_id?: string;
-  /** The column a new card is being made in. */
-  column?: string;
-  query: string;
-  cursor?: number;
-  limit: number;
-}
-
-/** One thing the picker may link — `hylla_fe_api::links::LinkCandidate`. */
-export type LinkCandidate =
-  | { kind: "file"; path: string; relative: string }
-  | { kind: "card"; id: string; title: string; column: string }
-  | {
-      kind: "comment";
-      id: string;
-      /** The card it is on. */
-      card_id: string;
-      entry: KanbanLinkedEntry;
-      author: string;
-      first_line: string;
-    };
-
-/**
- * One page of candidates in one mode — `hylla_fe_api::links::LinkCandidates`.
- * Every item is of the mode's kind.
- */
-export interface LinkCandidates {
-  mode: LinkMode;
-  items: LinkCandidate[];
-  start: number;
-  /** How many match in all. */
-  total: number;
-  /** Where the next page starts; absent on the last. */
-  next?: number;
-  project?: string;
-}
+export type {
+  LinkCandidate,
+  LinkCandidates,
+  LinkCandidatesRequest,
+  LinkMode,
+} from "./linkTypes";
 
 /** What linking a file would pin — `hylla_fe_api::card_write::LinkProbe`. */
 export interface LinkProbe {
@@ -1503,17 +1465,17 @@ export interface KanbanDraft extends DraftTarget {
 
 /**
  * What a draft save did — mirror of `hylla_fe_api::drafts::DraftSaveOutcome`.
- * `stale`: another device saved or removed it since this one read it, and
- * nothing was written; `current` is what is there now. `gone`: the card was
- * deleted, so no draft for it is kept; nothing was written. `archived`: the
- * card is archived, so nothing is written until it is unarchived; `message`
- * is what the person reads.
+ * Only `saved` writes. `stale`: `current` is what another device left there;
+ * `gone`: the card was deleted. `message` is said to the person as it is. A
+ * refusal's `kind` is `run_card`, `not_on_board`, `not_a_card`, `bad_version`,
+ * `bad_draft`, `bad_recipient`, `bad_link`, `archived`, or a newer one.
  */
 export type DraftSaveOutcome =
   | { outcome: "saved"; draft: KanbanDraft }
   | { outcome: "stale"; current?: KanbanDraft }
   | { outcome: "gone" }
-  | { outcome: "archived"; message: string };
+  | { outcome: "archived"; message: string }
+  | { outcome: "refused"; kind: string; message: string };
 
 /** What a draft removal did — mirror of `hylla_fe_api::drafts::DraftClearOutcome`. */
 export type DraftClearOutcome =

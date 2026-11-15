@@ -295,6 +295,22 @@ pub(crate) struct Faulty {
     pub(crate) after_high_water: OneShot,
     /// A rival's call, run once as a card facts or column order read next returns.
     pub(crate) after_card_facts: OneShot,
+    /// A rival's call, run once before the next receipt table stamp reaches the adapter: on a
+    /// Compact file that write reads no high-water mark this wrapper could hold it at.
+    pub(crate) before_receipt_stamp: OneShot,
+    /// While set, every receipt write, a Legacy receipt batch or a Compact table stamp, is
+    /// refused as a read-only view refusing it, before the store is written.
+    pub(crate) refuse_receipt_writes: std::sync::atomic::AtomicBool,
+    /// The refusal the next receipt writes, a Legacy receipt batch or a Compact table stamp,
+    /// meet before the store is written; `None` refuses none.
+    pub(crate) receipt_refusal: std::sync::Mutex<Option<ReceiptRefusal>>,
+    /// Receipt writes that reached this wrapper, refused or not.
+    pub(crate) receipt_writes: std::sync::atomic::AtomicUsize,
+    /// While set, every read of the rows a write closed after a snapshot is refused as a
+    /// read-only view refusing it, before the store is read.
+    pub(crate) refuse_closed_reads: std::sync::atomic::AtomicBool,
+    /// Reads of closed rows refused while that is set.
+    pub(crate) closed_reads_refused: std::sync::atomic::AtomicUsize,
     /// Reads of the whole work graph or every card's body: they cost the whole board.
     pub(crate) bulk_reads: std::sync::atomic::AtomicUsize,
     /// Column order reads (`work_card_orders_in`), each of every card in its columns.
@@ -334,6 +350,12 @@ impl Faulty {
             at_high_water: std::sync::Mutex::new(None),
             after_high_water: std::sync::Mutex::new(None),
             after_card_facts: std::sync::Mutex::new(None),
+            before_receipt_stamp: std::sync::Mutex::new(None),
+            refuse_receipt_writes: std::sync::atomic::AtomicBool::new(false),
+            receipt_refusal: std::sync::Mutex::new(None),
+            receipt_writes: std::sync::atomic::AtomicUsize::new(0),
+            refuse_closed_reads: std::sync::atomic::AtomicBool::new(false),
+            closed_reads_refused: std::sync::atomic::AtomicUsize::new(0),
             bulk_reads: std::sync::atomic::AtomicUsize::new(0),
             order_reads: std::sync::atomic::AtomicUsize::new(0),
             facts_reads: std::sync::atomic::AtomicUsize::new(0),
@@ -342,6 +364,36 @@ impl Faulty {
             before_selected_node: std::sync::Mutex::new(None),
         }
     }
+
+    /// The refusal armed for the receipt write reaching this wrapper now, if one is; counts
+    /// the write either way.
+    fn receipt_refused(&self) -> Option<StorageError> {
+        self.receipt_writes.fetch_add(1, SeqCst);
+        let mut armed = self
+            .receipt_refusal
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let refusal = armed.as_mut()?;
+        let error = (refusal.error)();
+        let spent = if refusal.left == usize::MAX {
+            false
+        } else {
+            refusal.left = refusal.left.saturating_sub(1);
+            refusal.left == 0
+        };
+        if spent {
+            *armed = None;
+        }
+        Some(error)
+    }
+}
+
+/// What [`Faulty::receipt_refusal`] refuses receipt writes with.
+pub(crate) struct ReceiptRefusal {
+    /// How many writes are refused, at least one; `usize::MAX` refuses every one.
+    pub(crate) left: usize,
+    /// Makes the error each refused write returns.
+    pub(crate) error: Box<dyn Fn() -> StorageError + Send>,
 }
 
 /// Where [`Faulty`] holds an addressed write. Disarmed it only forwards, so a fixture's writes
@@ -958,6 +1010,14 @@ impl Storage for Faulty {
         expect: hylla_storage::CasExpectation,
         routes: &[hylla_storage::WorkReceiptRoute],
     ) -> Result<hylla_model::ApplyReport, StorageError> {
+        if self.refuse_receipt_writes.load(SeqCst) {
+            return Err(StorageError::ReadOnlyView {
+                method: "apply_work_receipts_forward",
+            });
+        }
+        if let Some(error) = self.receipt_refused() {
+            return Err(error);
+        }
         self.inner
             .apply_work_receipts_forward(cs, expect, routes)
             .await
@@ -978,6 +1038,15 @@ impl Storage for Faulty {
         scope: &Scope,
         stamps: &[hylla_storage::WorkReceiptStamp],
     ) -> Result<hylla_storage::WorkReceiptStamped, StorageError> {
+        run_one_shot(&self.before_receipt_stamp).await;
+        if self.refuse_receipt_writes.load(SeqCst) {
+            return Err(StorageError::ReadOnlyView {
+                method: "stamp_work_receipts",
+            });
+        }
+        if let Some(error) = self.receipt_refused() {
+            return Err(error);
+        }
         self.inner.stamp_work_receipts(scope, stamps).await
     }
 
@@ -1021,6 +1090,17 @@ impl Storage for Faulty {
         if q.kinds.is_empty() || q.kinds.iter().any(|kind| kind == "work.card") {
             self.bulk_reads
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        if self.refuse_closed_reads.load(SeqCst)
+            && matches!(
+                q.snapshot,
+                Some(hylla_model::SnapshotPredicate::ClosedAfter(_))
+            )
+        {
+            self.closed_reads_refused.fetch_add(1, SeqCst);
+            return Box::pin(futures::stream::iter([Err(StorageError::ReadOnlyView {
+                method: "nodes",
+            })]));
         }
         faulted(self.inner.nodes(q), self.nodes.as_ref())
     }

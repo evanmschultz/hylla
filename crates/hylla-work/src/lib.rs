@@ -22,10 +22,13 @@ mod queue;
 pub mod queue_holder;
 pub mod queue_holes;
 mod queue_rows;
+mod receipt_reads;
+mod receipt_write;
 mod search;
 /// Settings changes an agent asks for, decided by the person.
 pub mod settings_request;
 mod sight;
+mod unbounded_text;
 mod user_read;
 pub mod write_counter;
 
@@ -75,6 +78,7 @@ pub use queue_holes::{
     UnknownEvidence, UnreceivedItem,
 };
 pub use queue_rows::{QueueCursor, QueueRow, QueueRows};
+pub use receipt_write::ReceiptWrite;
 pub use search::{
     BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, CardHit, CardKind, CardState,
     EntriesFound, EntryWords, MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
@@ -1244,15 +1248,6 @@ pub struct Receipt {
     pub stage: ReceiptStage,
     /// When, RFC 3339 in UTC.
     pub at: String,
-}
-
-/// What [`WorkGraph::record_receipt`] left in place.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ReceiptWrite {
-    /// The receipt node: the one just written, or the one already there.
-    pub node: WorkNode,
-    /// Whether this call wrote it.
-    pub written: bool,
 }
 
 /// A pointer from a work node to one corpus node.
@@ -4181,13 +4176,11 @@ impl WorkGraph {
 
     /// Raises the question a board card asks about ITSELF: the card's title
     /// and text as the question's, hung on the card and `caused_by` it, so the
-    /// card is answerable exactly as any question on it is.
+    /// card is answerable exactly as any question on it is. That text is the
+    /// card's own, carried over, so `limits` never bound its length.
     ///
-    /// Keyed by the card version that raised it: one arrival claims one id, so
-    /// a retry of the same arrival is refused rather than asked twice.
-    ///
-    /// `terminal` names the desktop terminal the mover runs in, when it runs
-    /// in one, as [`NewQuestion::terminal`].
+    /// Keyed by the card version that raised it, so a retry of one arrival is
+    /// refused, not asked twice. `terminal` is as [`NewQuestion::terminal`].
     ///
     /// # Errors
     /// As [`card_question_text`] and [`ask`](Self::ask).
@@ -4199,6 +4192,7 @@ impl WorkGraph {
         terminal: Option<String>,
     ) -> Result<WorkNode, WorkError> {
         expect_kind(card, WorkNodeKind::Card)?;
+        let limits = &limits.without_text_limits();
         let (title, body) = card_question_text(card.title.as_deref(), &card.body)?;
         let new = NewQuestion {
             key: format!("card-{}", card.uuid),
@@ -6718,13 +6712,19 @@ impl WorkGraph {
             .filter(|id| !answers.iter().any(|edge| edge.to == **id))
             .cloned()
             .collect();
-        let receipts = edges_at(
-            open.clone(),
-            true,
-            vec![WorkEdgeKind::ReceiptOf.as_str().to_owned()],
-        )
-        .await?;
-        let outgoing = edges_at(open, false, Vec::new()).await?;
+        // A Compact file's receipts are its table rows, held below.
+        let receipts = match self.format {
+            BoardFormat::Legacy => {
+                edges_at(
+                    open.clone(),
+                    true,
+                    vec![WorkEdgeKind::ReceiptOf.as_str().to_owned()],
+                )
+                .await?
+            }
+            BoardFormat::Compact => Vec::new(),
+        };
+        let outgoing = edges_at(open.clone(), false, Vec::new()).await?;
         let mut named: Vec<NodeId> = receipts.iter().map(|edge| edge.from.clone()).collect();
         named.extend(
             outgoing
@@ -6740,11 +6740,13 @@ impl WorkGraph {
             .try_collect()
             .await?;
         rows.extend(more);
-        Ok(self.view_of(
+        let mut head = self.view_of(
             rows.into_iter(),
             answers.into_iter().chain(receipts).chain(outgoing),
             at,
-        ))
+        );
+        head.hold_receipts_of(self, &open).await?;
+        Ok(head)
     }
 
     /// One mark and every question row open at it. The id range reads what is
@@ -7689,186 +7691,6 @@ impl WorkGraph {
         })??;
         Ok((node, now))
     }
-
-    /// Records that `item` reached `recipient` at `stage`, written by the
-    /// recipient. One node per `(item, recipient, stage)`, never changed: a
-    /// second call writes nothing and returns the first, so a stage is
-    /// recorded once and every stage's history stays.
-    ///
-    /// A receipt is its own node, not an edit of the item, so writing one
-    /// never changes the item's version under a person about to act on it.
-    ///
-    /// # Errors
-    /// [`WorkError::BadRecipient`], [`WorkError::IllegalEdge`] for an item
-    /// that is not a card, comment, question or answer, a missing item, or
-    /// storage failure.
-    pub async fn record_receipt(
-        &self,
-        item: &NodeId,
-        recipient: &Author,
-        stage: ReceiptStage,
-    ) -> Result<ReceiptWrite, WorkError> {
-        Ok(self
-            .record_receipts(std::slice::from_ref(item), recipient, stage)
-            .await?
-            .remove(0))
-    }
-
-    /// All missing receipts land together; existing receipts keep their first timestamp.
-    ///
-    /// # Errors
-    /// Invalid targets, contention exhaustion or storage failure.
-    pub async fn record_receipts(
-        &self,
-        items: &[NodeId],
-        recipient: &Author,
-        stage: ReceiptStage,
-    ) -> Result<Vec<ReceiptWrite>, WorkError> {
-        let name = recipient.as_str().to_owned();
-        check_recipients(std::slice::from_ref(&name))?;
-        let mut unique = BTreeSet::new();
-        let mut requested = Vec::new();
-        for item in items {
-            let to = self.read_node(item).await?.kind;
-            if !WorkEdgeKind::ReceiptOf.admits(WorkNodeKind::Receipt, to) {
-                return Err(WorkError::IllegalEdge {
-                    edge: WorkEdgeKind::ReceiptOf,
-                    from: WorkNodeKind::Receipt,
-                    to,
-                });
-            }
-            if unique.insert(item.clone()) {
-                let key = receipt_key(item.as_str(), &name, stage);
-                requested.push((item.clone(), self.id_for(WorkNodeKind::Receipt, &key)?, key));
-            }
-        }
-        let retry = WriteRetry::new(self.lock);
-        loop {
-            let mut results = BTreeMap::new();
-            let mut missing = Vec::new();
-            for (item, id, key) in &requested {
-                match self.read_node(id).await {
-                    Ok(node) => {
-                        results.insert(
-                            id.clone(),
-                            ReceiptWrite {
-                                node,
-                                written: false,
-                            },
-                        );
-                    }
-                    Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => {
-                        let mut node = WorkNode::fresh(
-                            id.clone(),
-                            WorkNodeKind::Receipt,
-                            recipient.clone(),
-                            stage.as_str().to_owned(),
-                        );
-                        node.receipt = Some(ReceiptRecord {
-                            to: name.clone(),
-                            stage,
-                            at: now_rfc3339().map_err(|reason| WorkError::Clock { reason })?,
-                        });
-                        self.identify(&mut node).await?;
-                        missing.push((item.clone(), key.clone(), node));
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            if let Some((_, _, first)) = missing.first() {
-                let (_, landed) = self
-                    .land_forward(|at| {
-                        let window = SnapshotWindow::open(at);
-                        let nodes = missing
-                            .iter()
-                            .map(|(_, key, node)| self.row(node, key, window))
-                            .collect::<Result<Vec<_>, _>>()?;
-                        let edges = missing
-                            .iter()
-                            .map(|(item, _, node)| {
-                                self.edge(&node.id, WorkEdgeKind::ReceiptOf, item, window)
-                            })
-                            .collect();
-                        Ok((
-                            ChangeSet {
-                                scope: self.scope.clone(),
-                                evict_file_paths: Vec::new(),
-                                nodes,
-                                edges,
-                            },
-                            CasExpectation {
-                                node_id: first.id.clone(),
-                                expected_version_start: at,
-                                intent: CasIntent::CreateGroup {
-                                    anchors: BTreeMap::new(),
-                                    moves: BTreeMap::new(),
-                                },
-                            },
-                        ))
-                    })
-                    .await?;
-                match landed {
-                    Ok(_) => {}
-                    Err(StorageError::CasDrift {
-                        id,
-                        cause: CasDriftCause::AnchorDrift,
-                        ..
-                    }) if missing.iter().any(|(_, _, node)| node.id == id) && retry.again() => {
-                        continue;
-                    }
-                    Err(error) => return Err(error.into()),
-                }
-                for (_, _, node) in missing {
-                    results.insert(
-                        node.id.clone(),
-                        ReceiptWrite {
-                            node,
-                            written: true,
-                        },
-                    );
-                }
-            }
-            return Ok(requested
-                .iter()
-                .map(|(_, id, _)| results.remove(id).expect("receipt partition"))
-                .collect());
-        }
-    }
-
-    /// Every receipt on each of `items` at HEAD, by item; an item with none
-    /// maps to an empty list.
-    ///
-    /// # Errors
-    /// Malformed row or storage failure.
-    pub async fn receipts_of(
-        &self,
-        items: &[NodeId],
-    ) -> Result<BTreeMap<NodeId, Vec<Receipt>>, WorkError> {
-        let mut out = BTreeMap::new();
-        for item in items {
-            let mut list = Vec::new();
-            for id in self.sources_into(item, WorkEdgeKind::ReceiptOf).await? {
-                list.push(receipt_from(item, self.read_node(&id).await?)?);
-            }
-            out.insert(item.clone(), list);
-        }
-        Ok(out)
-    }
-}
-
-/// A receipt node read back with the item its edge names.
-pub(crate) fn receipt_from(item: &NodeId, node: WorkNode) -> Result<Receipt, WorkError> {
-    let record = node.receipt.ok_or_else(|| WorkError::Corrupt {
-        id: node.id.clone(),
-        reason: "a receipt_of edge starts at a node that is not a receipt".to_owned(),
-    })?;
-    Ok(Receipt {
-        id: node.id,
-        item: item.clone(),
-        to: record.to,
-        stage: record.stage,
-        at: record.at,
-    })
 }
 
 #[cfg(test)]
