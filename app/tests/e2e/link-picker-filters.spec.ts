@@ -18,10 +18,9 @@ import { workWrite } from "./work-writes";
  * beside the search field opens one row under it, with a Column list and an
  * "Archived too" switch.
  *
- * The first part chooses no filter, so it sends no new request field and
- * passes on any backend. The second part chooses filters and needs the
- * backend that reads `in_column` and `archived`; it runs only when
- * HYLLA_E2E_LINK_FILTERS=1 is set.
+ * The first part chooses no filter, so it sends no new request field. The
+ * second part chooses filters, which the backend reads as `in_column` and
+ * `archived`.
  *
  * Each test makes its own cards, whose shared word no other card holds.
  */
@@ -457,10 +456,6 @@ test.describe("phone: the [[ picker's filters keep to one row (live devserver)",
 });
 
 test.describe("the [[ picker's filters with the Rust half (live devserver)", () => {
-  test.skip(
-    process.env.HYLLA_E2E_LINK_FILTERS !== "1",
-    "needs the backend with the picker's filters",
-  );
   test.skip(
     ({ viewport }) => viewport?.width === 375,
     "desktop sizes: the 768 and 1280 projects run it",
