@@ -17,6 +17,7 @@ const KANBAN_URL = "/kanban.html";
 interface ReadQuestion {
   node_id: string;
   answers: unknown[];
+  raised_by_card?: boolean;
 }
 
 /** The pinned box's visible label, as one string. */
@@ -58,8 +59,14 @@ test("a second question with the card's title is shown, and the box names which 
   };
   const open = read.questions.filter((q) => q.answers.length === 0);
   expect(open).toHaveLength(2);
-  const own = open.filter((q) => q.node_id.includes("/question/card-"));
-  const other = open.filter((q) => !q.node_id.includes("/question/card-"));
+  // The board says which question the card raised. A read without the marker
+  // fails here, so this spec never passes on the page's reading of an id.
+  expect(
+    open.map((q) => typeof q.raised_by_card),
+    "every question in the read carries raised_by_card",
+  ).toEqual(["boolean", "boolean"]);
+  const own = open.filter((q) => q.raised_by_card === true);
+  const other = open.filter((q) => q.raised_by_card === false);
   expect(own).toHaveLength(1);
   expect(other).toHaveLength(1);
   const ownId = own[0].node_id;
