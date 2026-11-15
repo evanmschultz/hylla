@@ -345,17 +345,29 @@ fn as_rust(action: &str, m: &Measured) -> String {
 /// reuses what one action frees for the next, so the file is judged as a whole.
 const FILE_GROWTH: i64 = 11_468;
 
+// The embed queue: each new piece of board text written leaves one waiting row
+// in `board_embed_queue`, the piece's key and no text, about 120 bytes. The row
+// is deleted when the piece is embedded; a piece held back by policy, failed or
+// too long keeps it. A write that closes a card's version and opens the next
+// moves its row to the new key, so it adds none. A board-change comment holds
+// no text to embed and queues nothing. Card
+// core-board-text-is-embedded-at-write-in-the-background-2026-11-14.
 const WRITE_BUDGETS: [WriteBudget; 8] = [
     WriteBudget {
         action: "card create",
-        used: 2457,
+        // With the embed queue's row and its index pages.
+        used: 2703,
         payload: &[
+            // The embed queue.
+            ("board_embed_queue", 117),
             ("nodes", 1405),
             ("nodes_fts", 320),
             ("snapshots", 173),
             ("work_addressed_versions", 339),
         ],
         rows: &[
+            // The embed queue.
+            ("board_embed_queue", 50),
             ("nodes", 100),
             ("nodes_fts", 100),
             ("nodes_fts_docsize", 100),
@@ -370,6 +382,8 @@ const WRITE_BUDGETS: [WriteBudget; 8] = [
         action: "plain comment",
         used: 2867,
         payload: &[
+            // The embed queue.
+            ("board_embed_queue", 122),
             ("edges", 681),
             ("nodes", 663),
             ("nodes_fts", 192),
@@ -377,6 +391,8 @@ const WRITE_BUDGETS: [WriteBudget; 8] = [
             ("work_addressed_versions", 302),
         ],
         rows: &[
+            // The embed queue.
+            ("board_embed_queue", 50),
             ("edges", 50),
             ("nodes", 50),
             ("nodes_fts", 50),
@@ -391,6 +407,8 @@ const WRITE_BUDGETS: [WriteBudget; 8] = [
         action: "addressed comment + Delivered + Received",
         used: 9175,
         payload: &[
+            // The embed queue.
+            ("board_embed_queue", 126),
             ("edges", 2157),
             ("nodes", 2425),
             ("nodes_fts", 578),
@@ -400,6 +418,8 @@ const WRITE_BUDGETS: [WriteBudget; 8] = [
             ("work_receipt_routes", 843),
         ],
         rows: &[
+            // The embed queue.
+            ("board_embed_queue", 50),
             ("edges", 150),
             ("nodes", 150),
             ("nodes_fts", 150),
