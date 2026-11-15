@@ -2,11 +2,15 @@
 //! desktop and, over the link, the phone and the iPad: read one, save one
 //! over the version the device read, remove one once sent.
 //!
-//! Only the person's own surfaces call these; no agent tool does. A save
-//! another device overtook comes back as
-//! [`DraftSaveOutcome::Stale`](crate::drafts::DraftSaveOutcome::Stale) with
-//! the draft as it is now, an answer rather than an error, so the device
-//! keeps its own text and shows both.
+//! Only the person's own surfaces call these; no agent tool does, so a draft
+//! is never refused for its size. A save another device overtook comes back
+//! as [`DraftSaveOutcome::Stale`](crate::drafts::DraftSaveOutcome::Stale)
+//! with the draft as it is now, an answer rather than an error, so the device
+//! keeps its own text and shows both. A save the board refuses comes back as
+//! [`DraftSaveOutcome::Refused`](crate::drafts::DraftSaveOutcome::Refused)
+//! with its reason, an answer too, so the device keeps the text and stops
+//! trying: no retry changes a refusal. Only a failed read or write is an
+//! error, which a device tries again.
 
 use hylla_work::{
     Draft, DraftError, DraftLines, DraftLink, DraftLinkTarget, DraftTarget, DraftText, WorkError,
@@ -109,6 +113,72 @@ pub enum DraftSaveOutcome {
         /// What the person reads.
         message: String,
     },
+    /// The board read the save and refused it. Nothing was written, and the
+    /// same save is refused again: the device stops trying, keeps its text
+    /// and shows `message`.
+    Refused {
+        /// Which refusal, for a device to branch on.
+        kind: DraftRefusalKind,
+        /// What the person reads.
+        message: String,
+    },
+}
+
+/// Why the board refused a draft call. It names the typed error that refused
+/// it, so no device reads the board's words to tell one from another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftRefusalKind {
+    /// A run's card: it has no board column, so the board keeps no draft
+    /// for it.
+    RunCard,
+    /// The card or question id the request names is none on the board, and
+    /// the card was never deleted.
+    NotOnBoard,
+    /// The card id names a work node that is not a card.
+    NotACard,
+    /// The version the device sent is no draft version.
+    BadVersion,
+    /// The draft does not fit its card, such as a question not asked on it.
+    BadDraft,
+    /// A name picked could not be told apart from another.
+    BadRecipient,
+    /// A link in the text could not be kept.
+    BadLink,
+    /// The card is archived. A save says so as
+    /// [`DraftSaveOutcome::Archived`]; only a removal could name this kind.
+    Archived,
+}
+
+impl DraftRefusalKind {
+    /// What the person reads for this refusal.
+    #[must_use]
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::RunCard => {
+                "This card belongs to a workflow run, so the board keeps no draft for it. Your text is kept here."
+            }
+            Self::NotOnBoard => {
+                "This card or question is not on the board, so the draft was not saved. Your text is kept here."
+            }
+            Self::NotACard => {
+                "This is not a board card, so the draft was not saved. Your text is kept here."
+            }
+            Self::BadVersion => {
+                "The draft's version could not be read, so it was not saved. Your text is kept here."
+            }
+            Self::BadDraft => {
+                "This draft does not answer a question on this card, so it was not saved. Your text is kept here."
+            }
+            Self::BadRecipient => {
+                "A name picked for this draft is not clear, so it was not saved. Your text is kept here."
+            }
+            Self::BadLink => {
+                "A link in this draft could not be kept, so it was not saved. Your text is kept here."
+            }
+            Self::Archived => "This card is archived. Unarchive it to keep writing.",
+        }
+    }
 }
 
 /// What a removal did.
@@ -125,39 +195,80 @@ pub enum DraftClearOutcome {
     },
 }
 
-/// A draft call refused or failed.
+/// A draft call refused or failed. A save answers a refusal as
+/// [`DraftSaveOutcome::Refused`] instead; a read or a removal returns it.
 #[derive(Debug, thiserror::Error)]
 pub enum DraftApiError {
-    /// An id that names no card or question, a question not on the card,
-    /// text over the declared limit or a name a reader could not tell apart:
-    /// the caller's to put right. Nothing was written.
-    #[error("{0}")]
-    Refused(String),
+    /// An id that names no card or question, a question not on the card, or
+    /// a name a reader could not tell apart: the caller's to put right.
+    /// Nothing was written.
+    #[error("{reason}")]
+    Refused {
+        /// Which refusal.
+        kind: DraftRefusalKind,
+        /// The board's own words.
+        reason: String,
+    },
     /// Reading or writing `work.db` failed.
     #[error(transparent)]
     Work(WorkError),
 }
 
+impl DraftApiError {
+    fn refused(kind: DraftRefusalKind, reason: impl Into<String>) -> Self {
+        Self::Refused {
+            kind,
+            reason: reason.into(),
+        }
+    }
+}
+
+/// The refusal `e` is, when the board read the request and refused it;
+/// `None` for a read or write that failed, or a row it could not read.
+fn refusal_kind(e: &WorkError) -> Option<DraftRefusalKind> {
+    use hylla_work::WorkNodeKind;
+    Some(match e {
+        WorkError::NotABoardCard { .. } => DraftRefusalKind::RunCard,
+        WorkError::WrongKind {
+            expected: WorkNodeKind::Card,
+            ..
+        } => DraftRefusalKind::NotACard,
+        // A question id that names no question, or a question not asked on
+        // the card: the draft cannot say what it answers.
+        WorkError::WrongKind {
+            expected: WorkNodeKind::Question,
+            ..
+        }
+        | WorkError::BadDraft { .. } => DraftRefusalKind::BadDraft,
+        WorkError::BadRecipient { .. } => DraftRefusalKind::BadRecipient,
+        WorkError::Link(_) => DraftRefusalKind::BadLink,
+        WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. }) => {
+            DraftRefusalKind::NotOnBoard
+        }
+        _ => return None,
+    })
+}
+
 impl From<WorkError> for DraftApiError {
     fn from(e: WorkError) -> Self {
-        match e {
-            refused @ (WorkError::BadDraft { .. }
-            | WorkError::WrongKind { .. }
-            | WorkError::NotABoardCard { .. }
-            | WorkError::TooLong { .. }
-            | WorkError::BadRecipient { .. }
-            | WorkError::Link(_)) => Self::Refused(refused.to_string()),
+        let Some(kind) = refusal_kind(&e) else {
+            return Self::Work(e);
+        };
+        let reason = match e {
             WorkError::Storage(hylla_storage::StorageError::NodeNotFound { id, .. }) => {
-                Self::Refused(format!("{id} is not on the board"))
+                format!("{id} is not on the board")
             }
-            other => Self::Work(other),
-        }
+            other => other.to_string(),
+        };
+        Self::refused(kind, reason)
     }
 }
 
 fn target_of(request: &DraftTargetRequest) -> Result<DraftTarget, DraftApiError> {
     let id = |raw: &str| {
-        crate::parse_node_id(raw).map_err(|e| DraftApiError::Refused(format!("{raw}: {e}")))
+        crate::parse_node_id(raw).map_err(|e| {
+            DraftApiError::refused(DraftRefusalKind::NotOnBoard, format!("{raw}: {e}"))
+        })
     };
     let card = id(&request.card_id)?;
     Ok(match &request.question_id {
@@ -169,15 +280,18 @@ fn target_of(request: &DraftTargetRequest) -> Result<DraftTarget, DraftApiError>
     })
 }
 
+/// The version a device sent. The board says a bad one as any bad draft, so
+/// its refusal is named here, at the one call that reads a version.
 fn version_of(raw: &str) -> Result<hylla_work::DraftVersion, DraftApiError> {
-    Ok(hylla_work::draft_version(raw)?)
+    hylla_work::draft_version(raw)
+        .map_err(|e| DraftApiError::refused(DraftRefusalKind::BadVersion, e.to_string()))
 }
 
 fn link_in(link: LinkRequest) -> DraftLink {
     DraftLink {
         key: link.key,
         target: match link.target {
-            LinkRequestTarget::Card { id } => DraftLinkTarget::Card { id },
+            LinkRequestTarget::Card { id, title: _ } => DraftLinkTarget::Card { id },
             LinkRequestTarget::Comment { id } => DraftLinkTarget::Comment { id },
             LinkRequestTarget::File {
                 path,
@@ -200,7 +314,7 @@ fn link_out(link: DraftLink) -> LinkRequest {
     LinkRequest {
         key: link.key,
         target: match link.target {
-            DraftLinkTarget::Card { id } => LinkRequestTarget::Card { id },
+            DraftLinkTarget::Card { id } => LinkRequestTarget::Card { id, title: None },
             DraftLinkTarget::Comment { id } => LinkRequestTarget::Comment { id },
             DraftLinkTarget::File {
                 path,
@@ -244,12 +358,29 @@ pub async fn kanban_draft_get(
 
 /// Saves the person's draft over the version the device read; a card
 /// deleted since is answered [`DraftSaveOutcome::Gone`], an archived one
-/// [`DraftSaveOutcome::Archived`].
+/// [`DraftSaveOutcome::Archived`], and a save the board refuses
+/// [`DraftSaveOutcome::Refused`] with its kind. `limits` never bound the
+/// text: it is the person's own.
 ///
 /// # Errors
-/// [`DraftApiError::Refused`] for a target that is no card, a question not
-/// on it, text over `limits` or a bad name; storage failure.
+/// [`DraftApiError::Work`] when reading or writing `work.db` failed, or a
+/// row could not be read; a device tries that again.
 pub async fn kanban_draft_save(
+    work: &WorkGraph,
+    limits: &WorkLimits,
+    request: DraftSaveRequest,
+) -> Result<DraftSaveOutcome, DraftApiError> {
+    match save(work, &limits.without_text_limits(), request).await {
+        Err(DraftApiError::Refused { kind, .. }) => Ok(DraftSaveOutcome::Refused {
+            kind,
+            message: kind.message().to_owned(),
+        }),
+        answered => answered,
+    }
+}
+
+/// [`kanban_draft_save`] with a refusal still an error.
+async fn save(
     work: &WorkGraph,
     limits: &WorkLimits,
     request: DraftSaveRequest,
@@ -295,7 +426,10 @@ pub async fn kanban_draft_clear(
         Err(DraftError::Gone) => Ok(DraftClearOutcome::Cleared),
         // A removal never loses words, so no archive refuses one; said
         // whole should one ever come.
-        Err(archived @ DraftError::Archived) => Err(DraftApiError::Refused(archived.to_string())),
+        Err(archived @ DraftError::Archived) => Err(DraftApiError::refused(
+            DraftRefusalKind::Archived,
+            archived.to_string(),
+        )),
         Err(DraftError::Work(e)) => Err(e.into()),
     }
 }
@@ -323,9 +457,13 @@ mod tests {
     }
 
     async fn card(work: &WorkGraph) -> String {
+        card_keyed(work, "plan").await
+    }
+
+    async fn card_keyed(work: &WorkGraph, key: &str) -> String {
         work.create_card(
             hylla_work::NewCard {
-                key: "plan".into(),
+                key: key.into(),
                 author: hylla_work::Author::new("planner").expect("author"),
                 title: "Plan".into(),
                 column: "todo".into(),
@@ -338,6 +476,23 @@ mod tests {
         .expect("card")
         .id
         .to_string()
+    }
+
+    /// A `kind` node keyed `key`, with `edges` out of it.
+    async fn node(
+        work: &WorkGraph,
+        kind: hylla_work::WorkNodeKind,
+        key: &str,
+        edges: &[(hylla_work::WorkEdgeKind, hylla_model::NodeId)],
+    ) -> hylla_model::NodeId {
+        let new = hylla_work::NewWorkNode {
+            kind,
+            key: key.into(),
+            author: hylla_work::Author::new("planner").expect("author"),
+            body: "a remark".into(),
+            to: Vec::new(),
+        };
+        work.create(new, edges).await.expect("node").id
     }
 
     fn save(card: &str, text: &str, base: Option<&str>) -> DraftSaveRequest {
@@ -503,27 +658,82 @@ mod tests {
         assert!(matches!(saved, DraftSaveOutcome::Saved { .. }), "{saved:?}");
     }
 
-    /// A target that is no card, a question not on the card, or a version
-    /// that is none is the caller's to put right, and writes nothing.
+    /// The person's 60,000-character draft, three times the shipped body
+    /// limit and full of text the wire escapes, is saved and reads back byte
+    /// for byte. Catches a draft sized by the limits an agent's words keep.
     #[tokio::test]
-    async fn a_bad_target_is_refused() {
+    async fn the_persons_long_draft_is_saved_and_read_back_whole() {
+        let work = work().await;
+        let card = card(&work).await;
+        let text = "é\"\n".repeat(20_000);
+        assert_eq!(text.chars().count(), 60_000);
+        let saved = kanban_draft_save(&work, &limits(), save(&card, &text, None))
+            .await
+            .expect("answered");
+        assert!(matches!(saved, DraftSaveOutcome::Saved { .. }), "{saved:?}");
+        let read = kanban_draft_get(
+            &work,
+            &DraftTargetRequest {
+                card_id: card,
+                question_id: None,
+            },
+        )
+        .await
+        .expect("read")
+        .expect("kept");
+        assert_eq!(read.text, text, "read back whole");
+    }
+
+    /// Each save the board refuses is answered `refused` with its kind and
+    /// the words the person reads, on the wire as the devices read it, and
+    /// writes nothing: no card, no question, a comment's id, a bad version,
+    /// an id that is none, a name no reader could tell apart, a link key
+    /// given twice, a run's card and a question asked on another card.
+    /// Catches a refusal sent as an error, which a device retries for ever
+    /// as an unreached board.
+    #[tokio::test]
+    async fn a_refused_save_is_answered_with_its_kind() {
+        use hylla_work::{WorkEdgeKind, WorkNodeKind};
+
         let work = work().await;
         let limits = limits();
         let card = card(&work).await;
+        let card_id = crate::parse_node_id(&card).expect("id");
+        let on = |id| [(WorkEdgeKind::On, id)];
+        let comment = node(&work, WorkNodeKind::Comment, "said", &on(card_id)).await;
+        let run = node(&work, WorkNodeKind::Run, "run", &[]).await;
+        let step = [(WorkEdgeKind::StepOf, run)];
+        let run_card = node(&work, WorkNodeKind::Card, "run:step%3A0", &step).await;
+        let other = card_keyed(&work, "other").await;
+        let other = crate::parse_node_id(&other).expect("id");
+        let elsewhere = node(&work, WorkNodeKind::Question, "q", &on(other)).await;
         let mut on_question = save(&card, "x", None);
         on_question.target.question_id = Some("hylla.work@main/question/none".into());
-        for (request, what) in [
-            (save("hylla.work@main/card/none", "x", None), "no card"),
-            (on_question, "no question"),
-            (save(&card, "x", Some("not-a-version")), "no version"),
+        let mut on_another_cards_question = save(&card, "x", None);
+        on_another_cards_question.target.question_id = Some(elsewhere.as_str().to_owned());
+        let mut unclear_name = save(&card, "x", None);
+        unclear_name.to = vec![String::new()];
+        let mut twice_linked = save(&card, "x", None);
+        twice_linked.links.push(twice_linked.links[0].clone());
+        for (request, kind) in [
+            (save("hylla.work@main/card/none", "x", None), "not_on_board"),
+            (on_question, "not_on_board"),
+            (save(comment.as_str(), "x", None), "not_a_card"),
+            (save(&card, "x", Some("not-a-version")), "bad_version"),
+            (save("not an id", "x", None), "not_on_board"),
+            (unclear_name, "bad_recipient"),
+            (twice_linked, "bad_link"),
+            (save(run_card.as_str(), "x", None), "run_card"),
+            (on_another_cards_question, "bad_draft"),
         ] {
             let refused = kanban_draft_save(&work, &limits, request)
                 .await
-                .expect_err(what);
-            assert!(
-                matches!(refused, DraftApiError::Refused(_)),
-                "{what}: {refused:?}"
-            );
+                .unwrap_or_else(|e| panic!("{kind}: answered, not failed: {e:?}"));
+            let wire = serde_json::to_value(&refused).expect("wire");
+            assert_eq!(wire["outcome"], "refused", "{kind}: {wire}");
+            assert_eq!(wire["kind"], kind, "{kind}: {wire}");
+            let message = wire["message"].as_str().unwrap_or_default();
+            assert!(message.ends_with("Your text is kept here."), "{wire}");
         }
         assert!(
             work.nodes_of(hylla_work::WorkNodeKind::Draft)
@@ -531,5 +741,47 @@ mod tests {
                 .expect("drafts")
                 .is_empty()
         );
+    }
+
+    /// A card row the board cannot read is still an error, never a refusal,
+    /// so a device tries again rather than giving up on a board that could
+    /// not answer. Catches a mapping that turns every failure into `refused`.
+    #[tokio::test]
+    async fn a_row_the_board_cannot_read_is_still_an_error() {
+        use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+
+        let work = work().await;
+        let card = card(&work).await;
+        let id = crate::parse_node_id(&card).expect("id");
+        let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+        let mut row = work.storage().get_node(&scope, &id).await.expect("row");
+        let high = work.high_water().await.expect("mark").value();
+        row.core.content = Some("not a work payload".into());
+        row.version = SnapshotWindow::open(Snapshot::new(high + Snapshot::SCALE));
+        work.storage()
+            .apply(ChangeSet {
+                scope,
+                nodes: vec![row],
+                edges: Vec::new(),
+                evict_file_paths: Vec::new(),
+            })
+            .await
+            .expect("an unreadable card row");
+        let failed = kanban_draft_save(&work, &limits(), save(&card, "x", None)).await;
+        assert!(
+            matches!(failed, Err(DraftApiError::Work(_))),
+            "a failure stays an error: {failed:?}"
+        );
+    }
+
+    /// A store failure that is no missing row, as a driver's I/O error, maps
+    /// to an error, never a refusal, so a device tries it again. Checked at
+    /// the mapping: no test here makes the store itself fail. Catches every
+    /// storage failure read as `not_on_board`.
+    #[test]
+    fn a_storage_failure_is_an_error_not_a_refusal() {
+        let io = hylla_storage::StorageError::Backend(Box::new(std::io::Error::other("disk I/O")));
+        let failed = DraftApiError::from(WorkError::Storage(io));
+        assert!(matches!(failed, DraftApiError::Work(_)), "{failed:?}");
     }
 }

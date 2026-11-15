@@ -140,7 +140,7 @@ async fn receiving_a_whole_line_receives_its_card_and_answers_for_the_line_alone
     };
     assert_eq!(
         received(&line),
-        Some(writes[0].node.id.clone()),
+        Some(writes[0].id.clone()),
         "the answer's write is the line's"
     );
     assert!(

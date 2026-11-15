@@ -4866,7 +4866,6 @@ async fn write_route_approved_by_answers_alike_for_a_receipt_on_a_private_card()
         .record_receipt(&card, &reader, hylla_work::ReceiptStage::Received)
         .await
         .expect("receipt")
-        .node
         .id;
     person
         .made("ackedline", "Acked", "ready", "text", &[AGENT])
@@ -4879,10 +4878,69 @@ async fn write_route_approved_by_answers_alike_for_a_receipt_on_a_private_card()
         .record_receipt(&line, &reader, hylla_work::ReceiptStage::Received)
         .await
         .expect("receipt")
-        .node
         .id;
     assert_private_row_reads_as_missing(&rig, &orch, "ackedcard", &of_card).await;
     assert_private_row_reads_as_missing(&rig, &orch, "ackedline", &of_line).await;
+}
+
+/// `hylla_card_ack` answers alike on both board-file formats: the first ack
+/// records, a second writes nothing and gives the same receipt id and time,
+/// and both formats give the same id for the same item. A Compact file keeps
+/// the receipt in its table and holds no receipt node.
+#[tokio::test]
+async fn card_ack_answers_alike_on_both_formats() {
+    let mut ids = Vec::new();
+    for format in BOARD_FORMATS {
+        let rig = Rig::new_as(format).await;
+        let person = Person::of(&rig);
+        person
+            .made("ackboth", "Acked", "ready", "text", &[AGENT])
+            .await;
+        let line = person
+            .comment("ackboth", "ackbothnote", "A note.", &[AGENT])
+            .await;
+        let reader = rig
+            .rival()
+            .await
+            .with_board_channel(crate::board_channel::BoardChannel::new(
+                Duration::from_millis(1),
+                Author::new(AGENT).expect("reader"),
+                None,
+            ));
+        let ack = || CardAckParams {
+            card_key: "ackboth".to_owned(),
+            item_id: line.to_string(),
+        };
+        let first = reader.run_card_ack(ack()).await.expect("first ack");
+        let again = reader.run_card_ack(ack()).await.expect("second ack");
+        assert!(first.written, "{format}: the first ack records");
+        assert!(!again.written, "{format}: the second writes nothing");
+        assert_eq!(again.receipt_id, first.receipt_id, "{format}");
+        assert_eq!(again.at, first.at, "{format}: the first time stays");
+        let receipt = super::super::search::parse_node_id(first.receipt_id.clone());
+        let stored = rig
+            .witness
+            .storage()
+            .get_node(
+                &hylla_model::Scope::Artifact(
+                    hylla_model::ArtifactRef::new("hylla.work", "main").expect("scope"),
+                ),
+                &receipt,
+            )
+            .await;
+        match format {
+            BoardFormat::Legacy => assert!(stored.is_ok(), "{format}: {stored:?}"),
+            BoardFormat::Compact => assert!(
+                matches!(
+                    stored,
+                    Err(hylla_storage::StorageError::NodeNotFound { .. })
+                ),
+                "{format}: no receipt node: {stored:?}"
+            ),
+        }
+        ids.push(first.receipt_id);
+    }
+    assert_eq!(ids[0], ids[1], "one receipt id on both formats");
 }
 
 /// A draft is the person's alone wherever it was written for, so it reads as missing

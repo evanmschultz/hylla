@@ -1,0 +1,21 @@
+[package]
+name = "hylla-board-embed"
+description = "The board embedding worker's rules and loop, behind ports for the store, the pieces, the model and the clock"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+hylla-model = { path = "../hylla-model" }
+async-trait = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

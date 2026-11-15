@@ -22,6 +22,16 @@ fn write_number(at: hylla_model::Snapshot) -> i64 {
     at.value() / hylla_model::Snapshot::SCALE
 }
 
+/// The limits on what `by` writes: none on the length of the person's own
+/// title and text, the declared `limits` for every other author.
+fn writers_limits(limits: &WorkLimits, by: &Author) -> WorkLimits {
+    if by.is_developer() {
+        limits.without_text_limits()
+    } else {
+        *limits
+    }
+}
+
 /// Pins the card the request names to the top of its column, or unpins it.
 ///
 /// # Errors
@@ -43,9 +53,13 @@ pub async fn kanban_card_pin(
 /// Changes the title or text of the card the request names. The earlier text
 /// stays in the card's history.
 ///
+/// The person's own title and text are never refused for size, so `limits`
+/// bound them only when `by` is someone else.
+///
 /// # Errors
-/// [`CardChangeError`] naming the refusal: a title or text over `limits`, a
-/// title that is not one plain line, or a card changed since it was shown.
+/// [`CardChangeError`] naming the refusal: a title or text over `limits`
+/// from anyone but the person, a title that is not one plain line, or a card
+/// changed since it was shown.
 pub async fn kanban_card_edit(
     work: &WorkGraph,
     settings: &SettingsDb,
@@ -53,6 +67,7 @@ pub async fn kanban_card_edit(
     request: CardEditRequest,
     by: Author,
 ) -> Result<CardChangeOutcome, CardChangeError> {
+    let limits = &writers_limits(limits, &by);
     let card = shown_card(work, &request.card_id, &request.card_version).await?;
     if let Some(editors) = request.editors {
         if request.title.is_some()
@@ -467,3 +482,7 @@ pub async fn board_tag_change(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "board_control_size_tests.rs"]
+mod size_tests;

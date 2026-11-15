@@ -267,12 +267,12 @@ pub(super) async fn prepare_fixture_sized(
         .expect("comment template");
     let delivered_row = work
         .storage()
-        .get_node(&scope, &delivered.node.id)
+        .get_node(&scope, &delivered.id)
         .await
         .expect("delivered template");
     let received_row = work
         .storage()
-        .get_node(&scope, &received.node.id)
+        .get_node(&scope, &received.id)
         .await
         .expect("received template");
     let card_row = work

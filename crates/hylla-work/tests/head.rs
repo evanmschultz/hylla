@@ -496,7 +496,7 @@ async fn recipient_head_does_not_hydrate_receipts_for_filtered_candidates() {
         ordinary.ids_of(WorkNodeKind::Receipt)
     );
     assert!(reused.ids_of(WorkNodeKind::Receipt).is_empty());
-    assert!(reused.node(&receipt.node.id).is_err());
+    assert!(reused.node(&receipt.id).is_err());
     assert!(reused.node(&received.id).is_err());
     assert!(reused.is_delivery_candidate(&pending.id));
 }
@@ -675,7 +675,7 @@ async fn malformed_json_reaches_work_decoding_with_ready_and_incomplete_projecti
             );
             let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
             let id = if receipt_source {
-                receipt.node.id
+                receipt.id
             } else {
                 item.id.clone()
             };
@@ -1109,7 +1109,7 @@ async fn receipt_backfill_ignores_foreign_scope_but_rejects_local_misplaced_reco
     let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
     let original = work
         .storage()
-        .get_node(&scope, &receipt.node.id)
+        .get_node(&scope, &receipt.id)
         .await
         .expect("receipt row");
     let foreign_artifact = ArtifactRef::new("foreign", "main").expect("foreign");
@@ -1163,7 +1163,7 @@ async fn receipt_backfill_ignores_foreign_scope_but_rejects_local_misplaced_reco
         .await
         .expect("misplaced record");
     assert!(
-        matches!(work.refresh_receipt_projection().await, Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id)
+        matches!(work.refresh_receipt_projection().await, Err(WorkError::Corrupt { id, .. }) if id == receipt.id)
     );
 }
 
@@ -1221,7 +1221,7 @@ async fn receipt_backfill_over(cards: usize) -> u64 {
         .expect("card row");
     let receipt_row = work
         .storage()
-        .get_node(&scope, &receipt.node.id)
+        .get_node(&scope, &receipt.id)
         .await
         .expect("receipt row");
     let at =
@@ -1436,7 +1436,7 @@ async fn receipt_projection_reopens_idempotently_and_corruption_keeps_cards_read
     );
     let mut row = work
         .storage()
-        .get_node(&scope, &receipt.node.id)
+        .get_node(&scope, &receipt.id)
         .await
         .expect("receipt row");
     let valid_content = row.core.content.clone();
@@ -1455,7 +1455,7 @@ async fn receipt_projection_reopens_idempotently_and_corruption_keeps_cards_read
         .await
         .expect("legacy corruption");
     assert!(
-        matches!(work.refresh_receipt_projection().await, Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id)
+        matches!(work.refresh_receipt_projection().await, Err(WorkError::Corrupt { id, .. }) if id == receipt.id)
     );
     assert!(
         !work
@@ -1467,13 +1467,13 @@ async fn receipt_projection_reopens_idempotently_and_corruption_keeps_cards_read
     );
     assert!(matches!(
         work.receipt_projection_status().await,
-        Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id
+        Err(WorkError::Corrupt { id, .. }) if id == receipt.id
     ));
     let before = work.reader_payload_row_count().expect("counter");
     for _ in 0..3 {
         assert!(matches!(
             work.refresh_receipt_projection().await,
-            Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id
+            Err(WorkError::Corrupt { id, .. }) if id == receipt.id
         ));
     }
     assert_eq!(
@@ -1491,12 +1491,12 @@ async fn receipt_projection_reopens_idempotently_and_corruption_keeps_cards_read
         item.id
     );
     assert!(matches!(
-        work.node(&receipt.node.id).await,
+        work.node(&receipt.id).await,
         Err(WorkError::Corrupt { .. })
     ));
     let mut repaired = work
         .storage()
-        .get_node(&scope, &receipt.node.id)
+        .get_node(&scope, &receipt.id)
         .await
         .expect("corrupt row");
     repaired.core.content = valid_content;
@@ -1551,7 +1551,7 @@ async fn receipt_edge_without_receipt_payload_fails_before_and_after_refresh() {
     let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
     let mut row = work
         .storage()
-        .get_node(&scope, &receipt.node.id)
+        .get_node(&scope, &receipt.id)
         .await
         .expect("receipt source");
     let mut payload: serde_json::Value =
@@ -1575,12 +1575,12 @@ async fn receipt_edge_without_receipt_payload_fails_before_and_after_refresh() {
     let unprojected = work.head_at(pin).await.expect("unprojected head");
     let fallback = unprojected.receipts_of(&item.id);
     assert!(
-        matches!(&fallback, Err(WorkError::Corrupt { id, .. }) if *id == receipt.node.id),
+        matches!(&fallback, Err(WorkError::Corrupt { id, .. }) if *id == receipt.id),
         "unprojected receipt decoding must fail loudly: {fallback:?}"
     );
     let refresh = work.refresh_receipt_projection().await;
     assert!(
-        matches!(&refresh, Err(WorkError::Corrupt { id, .. }) if *id == receipt.node.id),
+        matches!(&refresh, Err(WorkError::Corrupt { id, .. }) if *id == receipt.id),
         "refresh must refuse corrupt receipt sources: {refresh:?}"
     );
     let state = work
@@ -1593,7 +1593,7 @@ async fn receipt_edge_without_receipt_payload_fails_before_and_after_refresh() {
     assert!(!state.ready);
     let routed = work.recipient_ids_at(&["reader".into()], pin).await;
     assert!(
-        matches!(routed, Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id),
+        matches!(routed, Err(WorkError::Corrupt { id, .. }) if id == receipt.id),
         "refresh must not turn corrupt receipt edges into silent omissions: {refresh:?}"
     );
     assert!(
@@ -1608,7 +1608,7 @@ async fn receipt_edge_without_receipt_payload_fails_before_and_after_refresh() {
     );
     let ready_read = work.recipient_ids_at(&["reader".into()], pin).await;
     assert!(
-        matches!(ready_read, Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id),
+        matches!(ready_read, Err(WorkError::Corrupt { id, .. }) if id == receipt.id),
         "ready routing must retain malformed sources for typed validation"
     );
 }
@@ -1636,14 +1636,14 @@ async fn receipt_source_coverage_case(
     let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
     let original = work
         .storage()
-        .get_node(&scope, &template.node.id)
+        .get_node(&scope, &template.id)
         .await
         .expect("template source");
     let mut edge = work
         .storage()
         .edges(EdgeQuery {
             scope: Some(scope.clone()),
-            from: Some(template.node.id.clone()),
+            from: Some(template.id.clone()),
             kinds: vec!["receipt_of".into()],
             ..Default::default()
         })
@@ -1651,7 +1651,7 @@ async fn receipt_source_coverage_case(
         .await
         .expect("edge query")
         .expect("template edge");
-    let source_id = template.node.id.piece(99);
+    let source_id = template.id.piece(99);
     let base = work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1;
     let pin = |offset| Snapshot::committed(base + offset).expect("pin");
     let window = |start, end: Option<i64>| {
@@ -1892,14 +1892,14 @@ async fn receipt_source_coverage_recovery() {
     let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
     let mut source = work
         .storage()
-        .get_node(&scope, &receipt.node.id)
+        .get_node(&scope, &receipt.id)
         .await
         .expect("template source");
     let mut edge = work
         .storage()
         .edges(EdgeQuery {
             scope: Some(scope.clone()),
-            from: Some(receipt.node.id.clone()),
+            from: Some(receipt.id.clone()),
             kinds: vec!["receipt_of".into()],
             ..Default::default()
         })
@@ -1907,7 +1907,7 @@ async fn receipt_source_coverage_recovery() {
         .await
         .expect("edges")
         .expect("template edge");
-    let source_id = receipt.node.id.piece(99);
+    let source_id = receipt.id.piece(99);
     source.core.id = source_id.clone();
     let base = work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1;
     let pin = |offset| Snapshot::committed(base + offset).expect("pin");
@@ -2089,14 +2089,14 @@ async fn receipt_source_coverage_foreign_source_cannot_fill_local_gap() {
     let foreign_scope = Scope::Artifact(foreign_artifact.clone());
     let mut source = work
         .storage()
-        .get_node(&scope, &receipt.node.id)
+        .get_node(&scope, &receipt.id)
         .await
         .expect("source");
     let mut edge = work
         .storage()
         .edges(EdgeQuery {
             scope: Some(scope.clone()),
-            from: Some(receipt.node.id.clone()),
+            from: Some(receipt.id.clone()),
             kinds: vec!["receipt_of".into()],
             ..Default::default()
         })
@@ -2183,7 +2183,7 @@ async fn receipt_refresh_ignores_foreign_edges_with_local_source_ids() {
     assert_eq!(expected, vec![item.id.clone()]);
     let mut edges = work.storage().edges(EdgeQuery {
         scope: Some(scope.clone()),
-        from: Some(receipt.node.id.clone()),
+        from: Some(receipt.id.clone()),
         kinds: vec!["receipt_of".into()],
         ..Default::default()
     });
@@ -2195,7 +2195,7 @@ async fn receipt_refresh_ignores_foreign_edges_with_local_source_ids() {
     let foreign_scope = Scope::Artifact(ArtifactRef::new("hylla.work", "other").expect("scope"));
     foreign_edge.scope = foreign_scope.clone();
     foreign_edge.from = item.id.clone();
-    foreign_edge.to = receipt.node.id.clone();
+    foreign_edge.to = receipt.id.clone();
     work.storage()
         .apply(ChangeSet {
             scope: foreign_scope,
@@ -2208,7 +2208,7 @@ async fn receipt_refresh_ignores_foreign_edges_with_local_source_ids() {
     let pin = Snapshot::committed(before.value() / Snapshot::SCALE + 1).expect("next pin");
     let mut local = work
         .storage()
-        .get_node(&scope, &receipt.node.id)
+        .get_node(&scope, &receipt.id)
         .await
         .expect("receipt row");
     local.version = SnapshotWindow::open(pin);
@@ -2259,7 +2259,7 @@ async fn receipt_refresh_checks_only_overlapping_source_windows() {
     let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
     let original = work
         .storage()
-        .get_node(&scope, &receipt.node.id)
+        .get_node(&scope, &receipt.id)
         .await
         .expect("source");
     let close_at =
@@ -2267,7 +2267,7 @@ async fn receipt_refresh_checks_only_overlapping_source_windows() {
             .expect("close pin");
     let mut stored_edges = work.storage().edges(hylla_model::EdgeQuery {
         scope: Some(scope.clone()),
-        from: Some(receipt.node.id.clone()),
+        from: Some(receipt.id.clone()),
         ..Default::default()
     });
     use futures::TryStreamExt;
@@ -2325,12 +2325,12 @@ async fn receipt_refresh_validates_historical_source_overlap_and_payload_kinds()
         let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
         let original = work
             .storage()
-            .get_node(&scope, &receipt.node.id)
+            .get_node(&scope, &receipt.id)
             .await
             .expect("source");
         let mut edges = work.storage().edges(EdgeQuery {
             scope: Some(scope.clone()),
-            from: Some(receipt.node.id.clone()),
+            from: Some(receipt.id.clone()),
             ..Default::default()
         });
         let mut edge = edges.try_next().await.expect("query").expect("edge");
@@ -2388,7 +2388,7 @@ async fn receipt_refresh_validates_historical_source_overlap_and_payload_kinds()
             assert!(result.expect(case), "{case}");
         } else {
             assert!(
-                matches!(result, Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id),
+                matches!(result, Err(WorkError::Corrupt { id, .. }) if id == receipt.id),
                 "{case}"
             );
         }
@@ -2407,7 +2407,7 @@ async fn receipt_refresh_validates_historical_source_overlap_and_payload_kinds()
     let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
     let mut row = work
         .storage()
-        .get_node(&scope, &receipt.node.id)
+        .get_node(&scope, &receipt.id)
         .await
         .expect("source");
     row.core.kind = WorkNodeKind::Comment.as_str().into();
@@ -2425,7 +2425,7 @@ async fn receipt_refresh_validates_historical_source_overlap_and_payload_kinds()
         .await
         .expect("misplaced receipt payload");
     assert!(
-        matches!(work.refresh_receipt_projection().await, Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id)
+        matches!(work.refresh_receipt_projection().await, Err(WorkError::Corrupt { id, .. }) if id == receipt.id)
     );
 }
 
@@ -2447,7 +2447,7 @@ async fn receipt_refresh_rejects_unlinked_receipt_without_record() {
     let scope = Scope::Artifact(artifact.clone());
     let mut row = work
         .storage()
-        .get_node(&scope, &receipt.node.id)
+        .get_node(&scope, &receipt.id)
         .await
         .expect("source");
     let id = NodeIdBuilder::new(&artifact)
@@ -2553,7 +2553,7 @@ async fn recipient_ids_validate_foreign_receipts_before_filtering() {
     let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
     let original = work
         .storage()
-        .get_node(&scope, &receipt.node.id)
+        .get_node(&scope, &receipt.id)
         .await
         .expect("row");
     for kind in [WorkNodeKind::Receipt, WorkNodeKind::Comment] {
@@ -2580,7 +2580,7 @@ async fn recipient_ids_validate_foreign_receipts_before_filtering() {
             .await
             .expect("stored corruption");
         assert!(
-            matches!(work.recipient_ids_at(&["reader".into()], at).await, Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id)
+            matches!(work.recipient_ids_at(&["reader".into()], at).await, Err(WorkError::Corrupt { id, .. }) if id == receipt.id)
         );
     }
 }
@@ -2743,7 +2743,7 @@ async fn corrupt_item_already_received_by_the_reader_fails_loud() {
         let pin = overwrite_row(&work, &item.id, "not a payload".into()).await;
         if ready {
             force_addressed_ready(&work, &[]).await;
-            let route = receipt_route(&work, &receipt.node.id, "reader").await;
+            let route = receipt_route(&work, &receipt.id, "reader").await;
             force_receipt_ready(&work, &[route]).await;
         }
         assert_corrupt(
@@ -2784,7 +2784,7 @@ async fn item_the_decoder_rejects_already_received_by_the_reader_fails_loud() {
         let pin = overwrite_row(&work, &item.id, content).await;
         let route = addressed_route(&work, &item.id).await;
         force_addressed_ready(&work, &[route]).await;
-        let route = receipt_route(&work, &receipt.node.id, "reader").await;
+        let route = receipt_route(&work, &receipt.id, "reader").await;
         force_receipt_ready(&work, &[route]).await;
 
         let selected = work.recipient_ids_at(&["reader".into()], pin).await;
@@ -2827,21 +2827,21 @@ async fn corrupt_sibling_receipt_on_a_received_item_fails_loud() {
         let content = if malformed {
             "not a payload".to_owned()
         } else {
-            edited_payload(&work, &sibling.node.id, |payload| {
+            edited_payload(&work, &sibling.id, |payload| {
                 payload["receipt"]["stage"] = serde_json::json!("invalid");
             })
             .await
         };
-        let pin = overwrite_row(&work, &sibling.node.id, content).await;
+        let pin = overwrite_row(&work, &sibling.id, content).await;
         if ready {
             let route = addressed_route(&work, &item.id).await;
             force_addressed_ready(&work, &[route]).await;
-            let route = receipt_route(&work, &own.node.id, "reader").await;
+            let route = receipt_route(&work, &own.id, "reader").await;
             force_receipt_ready(&work, &[route]).await;
         }
         assert_corrupt(
             work.recipient_ids_at(&["reader".into()], pin).await,
-            &sibling.node.id,
+            &sibling.id,
             case,
         );
     }
@@ -3029,18 +3029,18 @@ async fn settled_rows_the_decoder_rejects_fail_loud_under_a_ready_projection() {
         .record_receipt(&item.id, &who("other"), ReceiptStage::Received)
         .await
         .expect("receipt");
-    let content = edited_payload(&work, &receipt.node.id, |payload| {
+    let content = edited_payload(&work, &receipt.id, |payload| {
         payload["receipt"]["to"] = serde_json::json!("reader");
     })
     .await;
-    let pin = overwrite_row(&work, &receipt.node.id, content).await;
+    let pin = overwrite_row(&work, &receipt.id, content).await;
     let route = addressed_route(&work, &item.id).await;
     force_addressed_ready(&work, &[route]).await;
-    let route = receipt_route(&work, &receipt.node.id, "reader").await;
+    let route = receipt_route(&work, &receipt.id, "reader").await;
     force_receipt_ready(&work, &[route]).await;
     assert_corrupt(
         work.recipient_ids_at(&["reader".into()], pin).await,
-        &receipt.node.id,
+        &receipt.id,
         "receipt whose to differs from its author",
     );
 
@@ -4312,7 +4312,7 @@ async fn targeted_thread_retains_follow_up_context_without_its_other_discussion(
         "a support-only question does not expand its follow-ups"
     );
     assert!(
-        head.node(&answer_receipt.node.id).is_ok(),
+        head.node(&answer_receipt.id).is_ok(),
         "non-question thread entries retain their receipts"
     );
     assert!(head.node(&other.id).is_ok(), "ownership context exists");

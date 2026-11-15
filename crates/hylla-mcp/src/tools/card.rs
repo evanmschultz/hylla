@@ -8499,14 +8499,8 @@ impl HyllaServer {
                     card_id,
                     item_id: item.to_string(),
                     recipient: recipient.as_str().to_owned(),
-                    receipt_id: receipt.node.id.to_string(),
-                    at: receipt
-                        .node
-                        .receipt
-                        .as_ref()
-                        .expect("receipt record")
-                        .at
-                        .clone(),
+                    receipt_id: receipt.id.to_string(),
+                    at: receipt.at,
                     written: receipt.written,
                 })
             })
@@ -8746,27 +8740,12 @@ impl HyllaServer {
             .await
             .map_err(|source| CardToolError::refused_or_work(TOOL, source))?
             .remove(0);
-        let at = receipt
-            .node
-            .receipt
-            .as_ref()
-            .ok_or_else(|| {
-                CardToolError::work(
-                    TOOL,
-                    WorkError::Corrupt {
-                        id: receipt.node.id.clone(),
-                        reason: "a receipt node carries no record".into(),
-                    },
-                )
-            })?
-            .at
-            .clone();
         Ok(CardAckOutput {
             card_id: card_key,
             item_id: id.to_string(),
             recipient: recipient.as_str().to_owned(),
-            receipt_id: receipt.node.id.to_string(),
-            at,
+            receipt_id: receipt.id.to_string(),
+            at: receipt.at,
             written: receipt.written,
         })
     }
@@ -10058,15 +10037,15 @@ impl ItemAudit {
 }
 
 /// Refuses a card that could not be asked about as a question, as
-/// [`WorkGraph::ask_about_card`] would.
+/// [`WorkGraph::ask_about_card`] would. Its stored text is carried, never sized.
 fn check_card_question(
     limits: &WorkLimits,
     title: Option<&str>,
     body: &str,
 ) -> Result<(), WorkError> {
     let (title, body) = hylla_work::card_question_text(title, body)?;
-    limits.check_title(&title)?;
-    limits.check_body("body", &body)
+    limits.without_text_limits().check_title(&title)?;
+    limits.without_text_limits().check_body("body", &body)
 }
 
 fn failed_outcome(
@@ -10841,7 +10820,7 @@ mod tests {
         let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
         let mut row = work
             .storage()
-            .get_node(&scope, &receipt.node.id)
+            .get_node(&scope, &receipt.id)
             .await
             .expect("row");
         row.core.content = Some("{".into());
@@ -10882,7 +10861,7 @@ mod tests {
                 .any(|entry| entry.item_id == item.id.as_str())
         );
         let lines = logged.0.lock().expect("log").clone();
-        super::bulk_read_tests::assert_logged(&lines, receipt.node.id.as_str());
+        super::bulk_read_tests::assert_logged(&lines, receipt.id.as_str());
         let warning = output.receipt_projection_warning.expect("visible warning");
         assert!(
             warning.contains("receipt projection not ready"),
@@ -10890,7 +10869,7 @@ mod tests {
         );
         // A session reads this in a successful reply, and the row may be on a
         // card it has no access to.
-        assert!(!warning.contains(receipt.node.id.as_str()), "{warning}");
+        assert!(!warning.contains(receipt.id.as_str()), "{warning}");
         assert_eq!(
             warning,
             "receipt projection not ready: board data failed a check; the server log has the detail",

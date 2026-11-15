@@ -30,6 +30,7 @@ use rmcp::service::{Peer, RoleServer, ServiceError};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+mod delivered;
 mod recipient_read;
 mod send_slice;
 
@@ -1272,11 +1273,9 @@ impl Watcher {
     }
 
     async fn delivered_batch(&mut self, events: &[ChannelEvent]) -> Result<(), BoardChannelError> {
-        let items: Vec<_> = events.iter().map(|event| event.item.clone()).collect();
-        self.work
-            .record_receipts(&items, &self.channel.author, ReceiptStage::Delivered)
-            .await?;
-        self.sent.extend(items);
+        let items = events.iter().map(|event| event.item.clone()).collect();
+        let recorded = self.record_delivered(items).await?;
+        self.sent.extend(recorded);
         Ok(())
     }
 
@@ -1339,6 +1338,8 @@ mod tests {
 
     mod cursor_faults;
     mod cursor_poll;
+    mod delete_mid_send;
+    mod receipts_pinned;
     mod reveal_once;
     mod send_faults;
     mod question_words_measure {
@@ -5076,7 +5077,7 @@ mod tests {
         );
         let original = work
             .storage()
-            .get_node(&scope, &written.node.id)
+            .get_node(&scope, &written.id)
             .await
             .expect("receipt row");
         let raw = original.core.content.as_deref().expect("payload");
@@ -5143,7 +5144,7 @@ mod tests {
                 .expect("corrupt routing");
             let result = work.recipient_ids_at(&aliases, at).await;
             assert!(
-                matches!(&result, Err(WorkError::Corrupt { id, .. }) if id == &written.node.id),
+                matches!(&result, Err(WorkError::Corrupt { id, .. }) if id == &written.id),
                 "case {case}: {result:?}"
             );
         }

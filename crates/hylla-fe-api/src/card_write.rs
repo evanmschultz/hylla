@@ -410,7 +410,7 @@ async fn resolve_item_links(
     let (mut cards, mut entries) = (Vec::new(), Vec::new());
     for LinkRequest { target, .. } in &links {
         match target {
-            LinkRequestTarget::Card { id } => cards.extend(crate::parse_node_id(id).ok()),
+            LinkRequestTarget::Card { id, .. } => cards.extend(crate::parse_node_id(id).ok()),
             LinkRequestTarget::Comment { id } => entries.extend(crate::parse_node_id(id).ok()),
             LinkRequestTarget::Person { .. } | LinkRequestTarget::File { .. } => {}
         }
@@ -442,7 +442,8 @@ async fn resolve_item_links(
             }
         };
         let target = match target {
-            LinkRequestTarget::Card { id } => {
+            // A title sent with the link is the screen's copy, never stored.
+            LinkRequestTarget::Card { id, title: _ } => {
                 let card = node(&id)?;
                 seen(Subject::Card(&card), &id)?;
                 NewLinkTarget::Card(card)

@@ -19,7 +19,7 @@ use hylla_model::{
 use hylla_settings::{BoardRecipients, SettingsDb};
 use hylla_storage::{
     ArtifactMeta, CasExpectation, GraphHead, SnapshotVersion, Storage, StorageError, VectorIndex,
-    WorkChange, WorkChanges,
+    WorkChange, WorkChanges, WorkReceiptRow, WorkReceiptStamp, WorkReceiptStamped,
 };
 use hylla_test_support::board_format::{BOARD_FORMATS, BoardFormat, prepare_board_file};
 
@@ -30,6 +30,9 @@ use crate::{
     NewWorkNode, ReceiptStage, WorkEdgeKind, WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
     board_columns,
 };
+
+#[path = "cursor_pinned_tests.rs"]
+mod pinned;
 
 const READER: &str = "reader";
 const OTHER: &str = "planner";
@@ -1002,6 +1005,34 @@ impl Storage for Faulty {
         at: Snapshot,
     ) -> BoxStream<'_, Result<Edge, StorageError>> {
         self.inner.work_receipt_edges_at(scope, ids, recipients, at)
+    }
+    async fn stamp_work_receipts(
+        &self,
+        scope: &Scope,
+        stamps: &[WorkReceiptStamp],
+    ) -> Result<WorkReceiptStamped, StorageError> {
+        self.inner.stamp_work_receipts(scope, stamps).await
+    }
+    fn work_receipts_of_items(
+        &self,
+        scope: &Scope,
+        items: &[NodeId],
+    ) -> BoxStream<'_, Result<WorkReceiptRow, StorageError>> {
+        self.inner.work_receipts_of_items(scope, items)
+    }
+    fn work_receipts_of_recipients(
+        &self,
+        scope: &Scope,
+        recipients: &[String],
+    ) -> BoxStream<'_, Result<WorkReceiptRow, StorageError>> {
+        self.inner.work_receipts_of_recipients(scope, recipients)
+    }
+    fn work_receipts_changed_since(
+        &self,
+        scope: &Scope,
+        since: Snapshot,
+    ) -> BoxStream<'_, Result<WorkReceiptRow, StorageError>> {
+        self.inner.work_receipts_changed_since(scope, since)
     }
     async fn work_changes_since(
         &self,
