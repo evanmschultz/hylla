@@ -13,6 +13,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -405,6 +406,65 @@ describe("the question a card raises from its own words", () => {
     expect(screen.getAllByRole("listitem", { name: TITLE })).toContain(item);
     // The card's body shows once, in its Details.
     expect(within(item).queryByText(POINTER)).toBeNull();
+  });
+
+  // A card that went back into Waiting on you may keep more than one question
+  // it raised, each in the card's words. Only one of them stands for the card.
+  it.each([
+    ["the first answered, the second open", true, SECOND_Q, OWN_Q],
+    ["both open", false, OWN_Q, SECOND_Q],
+  ])("of two it raised (%s), one stands for the card and the other keeps its heading", (_, firstAnswered, bare, headed) => {
+    show({ ...OBSERVED, firstAnswered }, (card) => {
+      card.questions[0].raised_by_card = true;
+      card.questions[1] = {
+        ...card.questions[1],
+        title: TITLE,
+        body: POINTER,
+        links: [],
+        raised_by_card: true,
+      };
+    });
+    const list = screen.getByTestId("kanban-questions");
+    const item = (id: string) => {
+      const el = list.querySelector<HTMLElement>(`[data-question-id="${id}"]`);
+      if (el === null) throw new Error(`${id} is not drawn`);
+      return el;
+    };
+    expect(within(item(bare)).queryByRole("heading")).toBeNull();
+    expect(
+      within(item(headed)).getByRole("heading", { name: TITLE }),
+    ).toBeTruthy();
+    expect(within(item(headed)).getByText(POINTER)).toBeTruthy();
+  });
+
+  // On a card that raised none, a question under the card's title with a text
+  // of its own loses only the title: its text is there and takes the reply.
+  it("under the card's title with its own text, keeps that text and takes the reply", async () => {
+    const WORDS = "Fjord or Lagom: which one ships?";
+    const { answer } = show({ ...OBSERVED, firstAnswered: false }, (card) => {
+      card.column = "backlog";
+      card.questions = [
+        {
+          ...card.questions[1],
+          title: TITLE,
+          body: WORDS,
+          links: [],
+          raised_by_card: false,
+        },
+      ];
+    });
+    const item = secondItem();
+    expect(within(item).queryByRole("heading")).toBeNull();
+    expect(within(item).getByText(WORDS)).toBeTruthy();
+    openPinnedBox();
+    fireEvent.change(screen.getByLabelText(/^Your reply to:/), {
+      target: { value: "Fjord." },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
+    });
+    await waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
+    expect(JSON.stringify(answer.mock.calls[0])).toContain(SECOND_Q);
   });
 
   it("keeps words that differ from the card's folded behind Full question", () => {

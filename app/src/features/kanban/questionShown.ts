@@ -41,15 +41,19 @@ function repeatsTheCard(q: KanbanQuestion, card: CardWords): boolean {
 
 /**
  * Whether `question` is the one drawn without the words it shares with its
- * card: the question the card raised, or, on a card that raised none, the
- * first that repeats the card. Only one question is, so a second in the same
- * words keeps its own and is never taken for the first.
+ * card. Only one question is, so another in the same words keeps its own and
+ * is never taken for it. Of the questions the card raised (a card that went
+ * back to waiting may keep several) it is the first still open, else the
+ * first; on a card that raised none, the first that repeats the card.
  */
 function standsForTheCard(question: KanbanQuestion, card: CardWords): boolean {
-  if (raisedByTheCard(question)) return true;
-  const all = card.questions;
-  if (all === undefined || all.some(raisedByTheCard)) return false;
-  return all.find((q) => repeatsTheCard(q, card))?.id === question.id;
+  const all = card.questions ?? [question];
+  const raised = all.filter(raisedByTheCard);
+  const one =
+    raised.length > 0
+      ? (raised.find((q) => !q.error && q.answers.length === 0) ?? raised[0])
+      : card.questions?.find((q) => repeatsTheCard(q, card));
+  return one?.id === question.id;
 }
 
 /**
