@@ -31,23 +31,37 @@ let installed: DeviceDrafts | null = null;
 /** The page's recovery store, installed once as the page starts. */
 export function installDeviceDrafts(drafts: DeviceDrafts | null): void {
   dropAllHeld();
+  if (installed !== drafts) installed?.stopTrying();
   installed = drafts;
 }
+
+/** How long after a failed first open the page tries once more by itself. */
+export const LOAD_AGAIN_MS = 2_000;
 
 /**
  * Installs the page's recovery store over `store` and starts its one load.
  * The page renders at once: each box waits for the load on its own. Every
  * draft an older build kept in the web view's storage is moved in with that
- * load; one left behind is said, since its words are still there.
+ * load; one left behind is said, since its words are still there. A first
+ * open that fails is tried once more `againAfterMs` later (`null`: not), and
+ * only the last failure is said.
  */
 export function startDeviceDrafts(
   store: RecoveryStore,
   older: () => Storage | null = webStorage,
+  againAfterMs: number | null = LOAD_AGAIN_MS,
 ): DeviceDrafts {
-  const drafts = new DeviceDrafts(store, () => olderDrafts(older()));
+  const drafts = new DeviceDrafts(
+    store,
+    () => olderDrafts(older()),
+    againAfterMs,
+  );
   installDeviceDrafts(drafts);
   void drafts.load().then(() => {
-    if (drafts.loadFailure() !== null) sayNotOpened(drafts);
+    // A store the page let go of says nothing more.
+    if (installed === drafts && drafts.loadFailure() !== null) {
+      sayNotOpened(drafts);
+    }
   });
   void drafts.moved().then(sayNotMoved);
   return drafts;
@@ -59,10 +73,8 @@ export const NOT_OPENED_TITLE = "Your saved drafts could not be opened";
 
 /**
  * Says the store did not open, and offers to try again: until it opens every
- * box is paused and shows nothing kept. A phone asks before its store has
- * opened (`mobile/src-tauri/src/recovery.rs`), so a second try often opens it.
- * A try that opens it shows every box's kept words; one that fails says so
- * again, with why.
+ * box is paused and shows nothing kept. A try that opens it shows every box's
+ * kept words; one that fails says so again, with why.
  */
 function sayNotOpened(drafts: DeviceDrafts): void {
   const why = drafts.loadFailure();

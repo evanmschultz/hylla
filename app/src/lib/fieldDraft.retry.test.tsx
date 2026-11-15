@@ -46,6 +46,8 @@ async function keptOnThisPhone(): Promise<OpensLater> {
   return store;
 }
 
+// Each page here tries its open once, as "Try again" does; the page's own
+// second try is `fieldDraft.secondTry.test.tsx`'s.
 afterEach(() => {
   cleanup();
   installDeviceDrafts(null);
@@ -58,7 +60,7 @@ describe("saved drafts that could not be opened", () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const store = await keptOnThisPhone();
     render(<Toaster />);
-    const drafts = startDeviceDrafts(store, () => null);
+    const drafts = startDeviceDrafts(store, () => null, null);
     const { result } = renderHook(() => useFieldDraft("k"));
 
     const again = await screen.findByRole("button", { name: "Try again" });
@@ -96,7 +98,7 @@ describe("saved drafts that could not be opened", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const store = await keptOnThisPhone();
     render(<Toaster />);
-    const drafts = startDeviceDrafts(store, () => null);
+    const drafts = startDeviceDrafts(store, () => null, null);
     const { result } = renderHook(() => useFieldDraft("k"));
 
     fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
@@ -115,7 +117,7 @@ describe("saved drafts that could not be opened", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const store = await keptOnThisPhone();
     render(<Toaster />);
-    const drafts = startDeviceDrafts(store, () => null);
+    const drafts = startDeviceDrafts(store, () => null, null);
     const { result } = renderHook(() => useFieldDraft("k"));
     const again = await screen.findByRole("button", { name: "Try again" });
 
@@ -148,7 +150,7 @@ describe("saved drafts that could not be opened", () => {
       await answered;
       return load();
     };
-    const drafts = startDeviceDrafts(store, () => null);
+    const drafts = startDeviceDrafts(store, () => null, null);
     const { result } = renderHook(() => useFieldDraft("k"));
     expect(drafts.loadStatus()).toBe("loading");
 
@@ -171,7 +173,7 @@ describe("saved drafts that could not be opened", () => {
   it("show the kept words when what was typed while closed was wiped again", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const store = await keptOnThisPhone();
-    const drafts = startDeviceDrafts(store, () => null);
+    const drafts = startDeviceDrafts(store, () => null, null);
     const { result } = renderHook(() => useFieldDraft("k"));
     await act(() => drafts.load());
 

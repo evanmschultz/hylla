@@ -760,7 +760,7 @@ describe("a comment draft on the board (DL-738)", () => {
     const later = new ClosedAtFirst();
     for (const [k, r] of view.recovery.records) later.records.set(k, r);
     later.epoch = view.recovery.epoch;
-    const drafts = startDeviceDrafts(later, () => null);
+    const drafts = startDeviceDrafts(later, () => null, null);
     board.away = true;
     render(<Box client={d.client} />);
     await act(() => drafts.load());
@@ -808,7 +808,7 @@ describe("a comment draft on the board (DL-738)", () => {
     const later = new ClosedAtFirst();
     for (const [k, r] of view.recovery.records) later.records.set(k, r);
     later.epoch = view.recovery.epoch;
-    const drafts = startDeviceDrafts(later, () => null);
+    const drafts = startDeviceDrafts(later, () => null, null);
     board.away = false;
     render(<Box client={d.client} />);
     await act(() => drafts.load());
@@ -844,7 +844,7 @@ describe("a comment draft on the board (DL-738)", () => {
     // Drafts that do not open, and a board that holds nothing for this box:
     // the board is the only place these words can be kept.
     const closed = new ClosedAtFirst();
-    const drafts = startDeviceDrafts(closed, () => null);
+    const drafts = startDeviceDrafts(closed, () => null, null);
     render(<Box client={d.client} />);
     await act(() => drafts.load());
     expect(drafts.loadStatus()).toBe("failed");
