@@ -277,6 +277,7 @@ import { SubCardRow } from "./SubCardRow";
 import { othersCommentsOn } from "./seen";
 import { type SendContent, sameSendContent, useSendKeys } from "./sendKeys";
 import { moveSubCard } from "./subCardMove";
+import { useStagedThread } from "./threadStaging";
 import { UnsentComment } from "./UnsentComment";
 import { leavesTooLittleRoom, useCardHeader } from "./useCardHeader";
 import { WritesOffNote } from "./WritesOff";
@@ -4041,6 +4042,8 @@ export function KanbanCardDetail({
         cardBody.removeEventListener(event, intend, { capture: true });
     };
   }, [cardBody, cardId]);
+  // Before the arrivals: they judge where the reader is once the rest is in.
+  const thread = useStagedThread(card, focusQuestionId, cardBody, scrollInCard);
   // Said on the card's status line, as its other news is.
   const arriving = useArrivingComments(
     card,
@@ -4941,10 +4944,11 @@ export function KanbanCardDetail({
                     startsFolded={startsFolded(openOn, "comment")}
                   >
                     <ul
+                      ref={thread.list}
                       data-testid="kanban-thread"
                       className="flex flex-col gap-3"
                     >
-                      {card.comments.map((e) => (
+                      {thread.drawn.map((e) => (
                         <Entry
                           key={e.id}
                           entry={e}
