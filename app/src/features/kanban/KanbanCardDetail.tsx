@@ -59,7 +59,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Fold, FoldBar } from "@/components/ui/fold-bar";
 import { More } from "@/components/ui/fold-more";
-import { Input } from "@/components/ui/input";
 import { useAttachmentPlace } from "@/features/attachments/AddFiles";
 import { useBack } from "@/lib/back";
 import {
@@ -158,7 +157,6 @@ import {
   columnLabel,
   isBoardCard,
   linkTargetWhat,
-  parentChoices,
   questionText,
 } from "./board";
 import { useBoardDraft } from "./boardDraft";
@@ -254,6 +252,7 @@ import {
   UnsentMarkup,
 } from "./markup/PhoneMarkupViews";
 import { canMarkUp } from "./markup/phoneMarkup";
+import { ParentPickerList } from "./ParentPicker";
 import {
   type Aliases,
   cardRecipients,
@@ -2996,8 +2995,6 @@ function CardActions({
   const [askOpen, setAskOpen] = useState(false);
   const [picking, setPicking] = useState(false);
   const [choosing, setChoosing] = useState(false);
-  const [find, setFind] = useState("");
-  const findId = useId();
   const actionsButton = useRef<HTMLButtonElement | null>(null);
   // The button whose question or list is open, for focus to go back to.
   const trigger = useRef<HTMLButtonElement | null>(null);
@@ -3078,12 +3075,6 @@ function CardActions({
         to === null ? null : to.id,
       );
     });
-  const choices = parentChoices(card, boardCards);
-  const words = find.trim().toLowerCase();
-  const found =
-    words === ""
-      ? choices
-      : choices.filter((c) => c.title.toLowerCase().includes(words));
   const confirm = (what: "archive" | "delete", shown: KanbanFreeCard) =>
     void run(what, async () => {
       if (what === "archive") {
@@ -3178,7 +3169,6 @@ function CardActions({
             data-testid="kanban-card-parent-choose"
             onSelect={() => {
               trigger.current = actionsButton.current;
-              setFind("");
               setChoosing(true);
             }}
           >
@@ -3244,63 +3234,15 @@ function CardActions({
                 : `It is under “${parent.title}” now.`}
             </DialogDescription>
           </DialogHeader>
-          <label htmlFor={findId} className="shrink-0 text-body">
-            Find a card
-          </label>
-          <Input
-            id={findId}
-            value={find}
-            autoComplete="off"
-            onChange={(e) => setFind(e.target.value)}
-            className="shrink-0"
+          <ParentPickerList
+            card={card}
+            columns={columns}
+            boardCards={boardCards}
+            onPick={(c) => {
+              setChoosing(false);
+              reparent(c);
+            }}
           />
-          {found.length === 0 ? (
-            <p role="status" className="text-body text-muted-foreground">
-              {choices.length === 0
-                ? "No other card can hold it."
-                : "No card has those words in its title."}
-            </p>
-          ) : (
-            <ul
-              aria-label="Cards"
-              className="flex min-h-0 flex-col gap-1 overflow-y-auto"
-            >
-              {found.map((c) => {
-                const here = c.id === card.parent;
-                return (
-                  <li key={c.id}>
-                    <Button
-                      type="button"
-                      variant={here ? "secondary" : "ghost"}
-                      size="touch"
-                      disabled={here}
-                      aria-current={here ? "true" : undefined}
-                      data-parent-choice={c.id}
-                      className="h-auto min-h-(--touch-target) w-full flex-col items-start justify-start gap-0 whitespace-normal py-1 text-left"
-                      onClick={() => {
-                        setChoosing(false);
-                        reparent(c);
-                      }}
-                    >
-                      <span className="flex max-w-full items-start gap-1">
-                        {here && (
-                          <HugeiconsIcon
-                            icon={Tick02Icon}
-                            aria-hidden="true"
-                            className="mt-1 shrink-0"
-                          />
-                        )}
-                        <span className="min-w-0 wrap-anywhere">{c.title}</span>
-                      </span>
-                      <span className="text-small font-normal text-muted-foreground">
-                        In {columnLabel(columns, c.column)}
-                      </span>
-                    </Button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
         </DialogContent>
       </Dialog>
       <AlertDialog
