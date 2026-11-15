@@ -30,6 +30,29 @@ describe("which question is the card's own", () => {
     expect(raisedByTheCard(inCardWords(ASKED_ID))).toBe(false);
   });
 
+  it("on a card that raised none, the first question in its words stands for it", () => {
+    const first = inCardWords(ASKED_ID, false);
+    const second = inCardWords(`${ASKED_ID}-b`, false);
+    const card = { ...CARD, questions: [first, second] };
+    expect(questionShown(first, card)).toEqual({
+      headline: null,
+      detail: null,
+    });
+    const later = questionShown(second, card);
+    expect(later.headline).not.toBeNull();
+    expect(later.detail).not.toBeNull();
+  });
+
+  it("beside the card's own question, one asked in its words keeps them", () => {
+    const own = inCardWords(RAISED_ID, true);
+    const asked = inCardWords(ASKED_ID, false);
+    const card = { ...CARD, questions: [asked, own] };
+    expect(questionShown(own, card).headline).toBeNull();
+    const shown = questionShown(asked, card);
+    expect(shown.headline).not.toBeNull();
+    expect(shown.detail).not.toBeNull();
+  });
+
   it("draws only the card's own question without its words", () => {
     expect(questionShown(inCardWords(ASKED_ID, true), CARD)).toEqual({
       headline: null,

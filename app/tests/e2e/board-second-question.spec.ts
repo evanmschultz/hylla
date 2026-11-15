@@ -104,9 +104,12 @@ test("a second question with the card's title is shown, and the box names which 
 
   await askedItem.getByRole("button", { name: "Reply", exact: true }).click();
   await expect(askedItem.getByTestId("kanban-replying-here")).toBeVisible();
+  await expect(ownItem.getByTestId("kanban-replying-here")).toHaveCount(0);
+  // Both were asked by one author in one minute, so the label may read the
+  // same for both: the mark on the question is what says which it answers.
   const onAsked = await labelOf(detail);
   expect(onAsked.startsWith(`Your reply to: ${title}`)).toBe(true);
-  expect(onAsked).not.toBe(before);
+  expect(onAsked).toContain(`asked by ${ORCH}`);
 
   workWrite("hylla_question_answer", {
     question_id: ownId,

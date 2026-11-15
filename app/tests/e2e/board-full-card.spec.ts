@@ -38,8 +38,7 @@ function stamp(info: TestInfo): string {
 
 /**
  * Two cards: Alpha with two comments and a question already replied to, and
- * Beta, only a question asked of it in the card's words, which keeps its own
- * heading: only a question the card itself raised is drawn without one.
+ * Beta, only a question asked in its own words.
  */
 function mint(info: TestInfo) {
   const s = stamp(info);

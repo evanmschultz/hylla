@@ -15,20 +15,57 @@ function sameWords(a: string | null, b: string | null): boolean {
 export const raisedByTheCard = (q: KanbanQuestion): boolean =>
   q.raised_by_card ?? /\/question\/card-[^/]+$/.test(q.id);
 
+/** A card as a question is drawn against it. */
+export interface CardWords {
+  title: string;
+  body: string | null;
+  /** Every question on the card; absent where only one is at hand. */
+  questions?: readonly KanbanQuestion[];
+}
+
+/** The card's text as its own question repeats it. */
+const wordsOf = (card: CardWords) =>
+  card.body?.trim() ? card.body : card.title;
+
+/** Whether a question says again what its card's header or Details say. */
+function repeatsTheCard(q: KanbanQuestion, card: CardWords): boolean {
+  if (q.error) return false;
+  const { headline, detail } = questionText(q);
+  const body = wordsOf(card);
+  return (
+    sameWords(headline, card.title) ||
+    sameWords(detail, body) ||
+    (q.title === null && sameWords(q.body, body))
+  );
+}
+
 /**
- * What of a question is drawn, given its card (DL-521 item 11). The card's own
- * question repeats its header and Details, so has no `headline` and is named
- * by the card's title. Any other question keeps its own words, whatever they
- * are.
+ * Whether `question` is the one drawn without the words it shares with its
+ * card: the question the card raised, or, on a card that raised none, the
+ * first that repeats the card. Only one question is, so a second in the same
+ * words keeps its own and is never taken for the first.
+ */
+function standsForTheCard(question: KanbanQuestion, card: CardWords): boolean {
+  if (raisedByTheCard(question)) return true;
+  const all = card.questions;
+  if (all === undefined || all.some(raisedByTheCard)) return false;
+  return all.find((q) => repeatsTheCard(q, card))?.id === question.id;
+}
+
+/**
+ * What of a question is drawn, given its card (DL-521 item 11). The one
+ * question that stands for the card repeats its header and Details, so loses
+ * the words it shares and is named by the card's title. Any other question
+ * keeps its own words, whatever they are.
  */
 export function questionShown(
   question: KanbanQuestion,
-  card: { title: string; body: string | null },
+  card: CardWords,
 ): { headline: string | null; detail: string | null } {
   if (question.error) return { headline: null, detail: null };
   const { headline, detail } = questionText(question);
-  const body = card.body?.trim() ? card.body : card.title;
-  const own = raisedByTheCard(question);
+  const body = wordsOf(card);
+  const own = standsForTheCard(question, card);
   if (own && question.title === null && sameWords(question.body, body)) {
     return { headline: null, detail: null };
   }
@@ -41,7 +78,7 @@ export function questionShown(
 /** A question's title as the card shows it: its heading, or the card's title. */
 export function questionTitle(
   question: KanbanQuestion,
-  card: { title: string; body: string | null },
+  card: CardWords,
 ): string {
   const { headline } = questionShown(question, card);
   return headline === null ? card.title : plainWords(headline);

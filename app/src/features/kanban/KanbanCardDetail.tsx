@@ -255,7 +255,7 @@ import {
 import { canMarkUp } from "./markup/phoneMarkup";
 import { ParentPickerList } from "./ParentPicker";
 import { openToReply, PickQuestionHint, startsOn } from "./pickQuestion";
-import { questionShown } from "./questionShown";
+import { type CardWords, questionShown } from "./questionShown";
 import { ReplyBoxLabel } from "./ReplyBoxLabel";
 import {
   type Aliases,
@@ -1633,7 +1633,7 @@ function questionHeadingId(index: number): string {
 function questionName(
   question: KanbanQuestion,
   index: number,
-  card: { title: string; body: string | null },
+  card: CardWords,
   cardTitleId: string,
 ): { id: string } {
   const { headline } = questionShown(question, card);
@@ -1663,7 +1663,7 @@ function QuestionItem({
   /** Respond and Respond all for a reply, absent on the reader's own. */
   respond: RespondOn;
   /** The card's title and body, which its own question never repeats. */
-  cardWords: { title: string; body: string | null };
+  cardWords: CardWords;
   /** The card's title, which names the card's own question. */
   cardTitleId: string;
   question: KanbanQuestion;
@@ -4319,6 +4319,7 @@ export function KanbanCardDetail({
   const cardWords = {
     title,
     body: isBoardCard(shownCard) ? shownCard.body : null,
+    questions: card.questions,
   };
   const replyName =
     replyTo === null
