@@ -24,6 +24,13 @@ pub enum LinksError {
     /// A page that may hold nothing answers nothing.
     #[error("a page must hold at least one candidate")]
     EmptyPage,
+    /// Card mode was asked for one column's cards, and the board declares no
+    /// column of that name.
+    #[error("{column:?} is not a column on this board")]
+    NotAColumn {
+        /// The name as given.
+        column: String,
+    },
     /// Comment mode lists the entries of one card, and none was named.
     #[error("comment mode needs in_card: the card whose comments to offer")]
     NoCardChosen,
@@ -99,8 +106,22 @@ pub struct LinkCandidatesRequest {
     pub card_id: Option<String>,
     /// The column a new card is being made in, which decides whether cards
     /// in private columns are offered; ignored when `card_id` names a card.
+    /// It says where the text is written, never which cards are listed: that
+    /// is `in_column`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column: Option<String>,
+    /// In card mode, list only the cards in the column of this name; absent
+    /// lists every column. A name the board does not declare is refused. A
+    /// private column is listed only as far as the writer may see it, so
+    /// while public text is written it lists nothing. Ignored in file and
+    /// comment mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_column: Option<String>,
+    /// In card mode, offer archived cards too, after the board's cards of an
+    /// equal match; false offers only cards on the board. Ignored in file
+    /// and comment mode.
+    #[serde(default)]
+    pub archived: bool,
     /// What the person typed after `[[`; matched case-blind anywhere in a
     /// candidate's name, and a card also by the words of its title. Empty
     /// offers everything.
@@ -135,6 +156,8 @@ pub enum LinkCandidate {
         title: String,
         /// Its column.
         column: String,
+        /// Whether it is archived; offered so only when the request asked.
+        archived: bool,
     },
     /// A comment, question, answer or outcome on the card `in_card` names.
     Comment {
@@ -275,10 +298,24 @@ pub async fn link_candidates(
             file_candidates(work, settings, &view, &sight, &query).await?
         }
         LinkMode::Card => {
+            if let Some(column) = &request.in_column
+                && !columns.list().iter().any(|c| c.name == *column)
+            {
+                return Err(LinksError::NotAColumn {
+                    column: column.clone(),
+                });
+            }
             // Each card's own row holds its place and title, so no thread,
             // receipt or closed version is read.
             let places = work.card_places_at(work.high_water().await?).await?;
-            (card_candidates(places, &sight, &query, here.as_ref()), None)
+            let filter = CardFilter {
+                in_column: request.in_column.as_deref(),
+                archived: request.archived,
+            };
+            (
+                card_candidates(places, &sight, &query, here.as_ref(), filter),
+                None,
+            )
         }
         LinkMode::Comment => {
             let in_card = request.in_card.as_deref().ok_or(LinksError::NoCardChosen)?;
@@ -428,24 +465,38 @@ async fn file_candidates(
     Ok((files, project))
 }
 
-/// The board's open cards in `places` whose titles match `query` by
-/// [`rank_title`], best first and then by title, never
-/// `here`, the card being written on, and only those `sight` sees, each asked
-/// before its title is matched.
+/// Which cards card mode lists, as the request asked.
+#[derive(Debug, Clone, Copy)]
+struct CardFilter<'a> {
+    /// Only this column's cards; `None` for every column.
+    in_column: Option<&'a str>,
+    /// Archived cards too.
+    archived: bool,
+}
+
+/// The cards in `places` that `filter` keeps and whose titles match `query`
+/// by [`rank_title`]: best match first, then cards on the board before
+/// archived ones, then by title. Never `here`, the card being written on, and
+/// only those `sight` sees, archived or not, each asked before its title is
+/// matched.
 fn card_candidates(
     places: Vec<hylla_storage::WorkCardPlace>,
     sight: &Sight,
     query: &str,
     here: Option<&KanbanFreeCard>,
+    filter: CardFilter<'_>,
 ) -> Vec<LinkCandidate> {
-    let mut cards: Vec<(u8, String, String, String)> = Vec::new();
+    let mut cards: Vec<(u8, bool, String, String, String)> = Vec::new();
     for place in places {
         // A link from a card to itself goes nowhere it is not already.
-        if here.is_some_and(|h| h.id == place.id.as_str()) || place.archived {
+        if here.is_some_and(|h| h.id == place.id.as_str()) || (place.archived && !filter.archived) {
             continue;
         }
         // A run's card has no column of its own, so it is never offered.
         let Some(column) = place.column else { continue };
+        if filter.in_column.is_some_and(|only| only != column) {
+            continue;
+        }
         // The card's own column is all `Sight::sees` reads of a card.
         if !sight.sees_place(Place::Card {
             column: Some(column.as_str()),
@@ -454,13 +505,24 @@ fn card_candidates(
         }
         let title = place.title.unwrap_or_default();
         if let Some(at) = rank_title(query, &title) {
-            cards.push((at, title, place.id.as_str().to_owned(), column));
+            cards.push((
+                at,
+                place.archived,
+                title,
+                place.id.as_str().to_owned(),
+                column,
+            ));
         }
     }
     cards.sort();
     cards
         .into_iter()
-        .map(|(_, title, id, column)| LinkCandidate::Card { id, title, column })
+        .map(|(_, archived, title, id, column)| LinkCandidate::Card {
+            id,
+            title,
+            column,
+            archived,
+        })
         .collect()
 }
 
@@ -621,6 +683,9 @@ pub async fn link_status(
     })
 }
 
+#[cfg(test)]
+#[path = "links_filter_tests.rs"]
+mod filter_tests;
 #[cfg(test)]
 #[path = "links_tests.rs"]
 mod tests;

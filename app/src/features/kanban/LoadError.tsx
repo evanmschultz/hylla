@@ -14,6 +14,15 @@ export const THREAD_WAITING = "Still waiting for the latest version";
 export const THREAD_WAITING_WHY = "The board has not answered yet.";
 
 /**
+ * A reason ended once, so a sentence can follow it: a reason often brings its
+ * own full stop, ! or ?, and a second stop reads as a typo.
+ */
+export function endSentence(reason: string): string {
+  const said = reason.trimEnd();
+  return /[.!?]$/.test(said) ? said : `${said}.`;
+}
+
+/**
  * A read that failed, said where the reader is: above the board, or inside an
  * open card. The pollers keep trying, so it says that too, and it clears
  * itself on the next read that lands. With `onRetry`, it offers Try again.
@@ -47,7 +56,7 @@ export function LoadError({
       <AlertTitle>{title}</AlertTitle>
       <AlertDescription>
         {waiting
-          ? `${error}. Still waiting for an answer.`
+          ? `${endSentence(error)} Still waiting for an answer.`
           : `${error} — retrying…`}
       </AlertDescription>
       {onRetry !== undefined && !waiting && (
