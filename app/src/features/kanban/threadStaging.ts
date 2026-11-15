@@ -1,9 +1,10 @@
 /**
- * A long thread draws the comments near the screen first, and the rest just
- * after the page has painted. A card opens on its last comment, so the rows
- * at the end are the ones on the screen; each row costs style and layout
- * before the first paint. A moment later the whole thread is in the page, so
- * find-in-page and a link to a comment work as they always did.
+ * A long thread draws the comments near the screen first, and the rest in
+ * pieces after the page has painted, one piece a frame, nearest first. A card
+ * opens on its last comment, so the rows at the end are the ones on the
+ * screen; each row costs style and layout before its frame can paint. A
+ * moment later the whole thread is in the page, so find-in-page works as it
+ * always did; a link to a comment not drawn yet draws the whole thread at once.
  */
 
 import {
@@ -17,6 +18,9 @@ import { flushSync } from "react-dom";
 
 /** A thread this long or shorter is drawn whole at once. */
 export const THREAD_FIRST = 30;
+
+/** Rows added a frame: about 1 ms a row in WebKit keeps a frame under 50 ms. */
+export const THREAD_PIECE = 30;
 
 /**
  * The id of the first comment drawn as the card opens: `null` draws the
@@ -44,6 +48,18 @@ export function drawnFrom<T extends { id: string }>(
   return at <= 0 ? comments : comments.slice(at);
 }
 
+/**
+ * The first comment drawn once the next piece is in: the piece just above
+ * `from`. `null` when that piece reaches the first comment, or `from` is gone.
+ */
+export function earlierFrom(
+  comments: readonly { id: string }[],
+  from: string,
+): string | null {
+  const at = comments.findIndex((c) => c.id === from);
+  return at <= THREAD_PIECE ? null : comments[at - THREAD_PIECE].id;
+}
+
 type Stage = { cardId: string; from: string | null };
 
 /** Where the body was just before the rest was drawn. */
@@ -54,10 +70,11 @@ type Before = { top: number; height: number; keep: boolean };
  * Decided once per card shown, when its thread is first in hand; closed and
  * opened again, decided afresh.
  *
- * The rest is added above what the reader sees, so the body scrolls by what
+ * Each piece is added above what the reader sees, so the body scrolls by what
  * it grew, in the same commit, through `scrollInCard`: the scroll is the
  * card's own, never taken for the reader's. A reader looking above the thread
- * sees nothing move.
+ * sees nothing move. A reader at the top of what is drawn gets the next piece
+ * on the next frame. Another card, or none, stops the pieces still to come.
  *
  * @param card the open card; its comments count once its thread is here
  * @param linked the entry a link or push named
@@ -86,11 +103,17 @@ export function useStagedThread<T extends { id: string }>(
 
   const list = useRef<HTMLUListElement | null>(null);
   const before = useRef<Before | null>(null);
-  const staged = now !== null && now.from !== null;
+  // The thread as last drawn: a comment may come while a piece waits.
+  const latest = useRef(comments);
+  useLayoutEffect(() => {
+    latest.current = comments;
+  });
+  const from = now?.from ?? null;
   useEffect(() => {
-    if (!staged || cardId === null || body === null) return;
+    if (from === null || cardId === null || body === null) return;
     let task = 0;
-    // The frame after the first paint, then the task after that one's paint.
+    // The frame after the last paint, then the task after that one's paint:
+    // one piece a frame, each one after the reader has seen the last.
     const frame = requestAnimationFrame(() => {
       task = window.setTimeout(() => {
         const first = list.current?.firstElementChild;
@@ -103,7 +126,7 @@ export function useStagedThread<T extends { id: string }>(
               body.getBoundingClientRect().top,
         };
         // Chromium's scroll anchoring would move the view too, and a move the
-        // card did not make is taken for the reader's. Off for this one step
+        // card did not make is taken for the reader's. Off for this one piece
         // only; WebKit has none.
         const anchor = body.style.overflowAnchor;
         body.style.overflowAnchor = "none";
@@ -112,7 +135,12 @@ export function useStagedThread<T extends { id: string }>(
           // told from the rows coming.
           flushSync(() =>
             setStage((was) =>
-              was?.cardId === cardId ? { cardId, from: null } : was,
+              was?.cardId === cardId && was.from !== null
+                ? {
+                    cardId,
+                    from: earlierFrom(latest.current ?? [], was.from),
+                  }
+                : was,
             ),
           );
         } finally {
@@ -125,7 +153,7 @@ export function useStagedThread<T extends { id: string }>(
       cancelAnimationFrame(frame);
       window.clearTimeout(task);
     };
-  }, [staged, cardId, body]);
+  }, [from, cardId, body]);
   useLayoutEffect(() => {
     const was = before.current;
     if (was === null || body === null) return;
