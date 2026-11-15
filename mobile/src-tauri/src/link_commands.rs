@@ -22,7 +22,7 @@ use tauri::State;
 
 use crate::link_identity::{self, AccessPolicy, IdentityError, SecretStore, Secrets};
 use crate::link_pace::{pace_of, BadPace};
-use crate::phone_lock::{PhoneLock, Refusal};
+use crate::phone_lock::{PhoneLock, Refusal, ERR_SEC_INTERACTION_NOT_ALLOWED};
 
 /// The device key's declared policy; no declaration, no key.
 fn device_key(
@@ -177,9 +177,14 @@ fn hint(e: &LinkCommandError) -> Option<&'static str> {
 
 impl LinkCommandError {
     /// What the webview may act on; see [`client_kind`] for the postures.
+    /// `identity-not-ready` is iOS refusing the Keychain while the app is not yet active; it
+    /// passes in a moment, unlike `identity`, which is a damaged, doubled or undeclared key.
     fn kind(&self) -> &'static str {
         match self {
             Self::Client(e) => client_kind(e),
+            Self::Identity(IdentityError::Keychain {
+                status: ERR_SEC_INTERACTION_NOT_ALLOWED,
+            }) => "identity-not-ready",
             Self::Identity(_) => "identity",
             Self::BadLink(_) => "bad-link",
             Self::Crypto(_) => "crypto",
@@ -1153,6 +1158,56 @@ mod tests {
             assert!(!message.contains(key), "{message} shows the raw key {key}");
         }
         assert_eq!(store.ops().len(), 0, "an undeclared lock touched the store");
+    }
+
+    /// Catches a Keychain that is not ready yet reaching the webview as a broken device key.
+    #[test]
+    fn a_keychain_not_yet_ready_refuses_open_as_identity_not_ready() {
+        let shipped: Value = serde_json::from_str(SHIPPED_DEFAULT).expect("shipped default");
+        // Lock off: a new launch holds no cached key, so `link_open` reads it from the Keychain.
+        let lock_off = || {
+            PhoneLock::new(LockDeclaration::parse(|k| {
+                if k == phone_lock::KEY_ENABLED {
+                    Some(json!(false))
+                } else {
+                    shipped.get(k).cloned()
+                }
+            }))
+        };
+        let store = Arc::new(MemoryStore::default());
+        let (_paired_app, paired, _paired_frames) = link_app(store.clone(), lock_off());
+        let mut desktop = owner_allows(block_on(InProcessDesktop::start(
+            PATH,
+            declared_bounds(),
+            Some(PSK),
+        )));
+        pair(&paired, &desktop);
+        block_on(desktop.next_admitted());
+        let (_app, relaunched, _frames) = link_app(store.clone(), lock_off());
+        // The test double fails this read with errSecInteractionNotAllowed.
+        store.break_reads_of(Some(link_identity::ACCOUNT));
+
+        assert_eq!(
+            refusal(invoke(&relaunched, "link_open", open_body())),
+            json!({
+                "kind": "identity-not-ready",
+                "message": "keychain error, OSStatus -25308",
+            }),
+        );
+    }
+
+    /// Catches the not-ready kind spreading to other keychain statuses or to a damaged key.
+    #[test]
+    fn only_errsec_interaction_not_allowed_is_identity_not_ready() {
+        let kind = |e| LinkCommandError::Identity(e).kind();
+        assert_eq!(
+            (
+                kind(IdentityError::Keychain { status: -25308 }),
+                kind(IdentityError::Keychain { status: -25300 }),
+                kind(IdentityError::Corrupt { len: 31 }),
+            ),
+            ("identity-not-ready", "identity", "identity"),
+        );
     }
 
     fn open_body() -> InvokeBody {

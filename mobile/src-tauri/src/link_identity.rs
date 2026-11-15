@@ -575,7 +575,9 @@ impl MemoryStore {
     }
     fn reads_broken(&self, account: &str) -> Result<(), IdentityError> {
         match *self.broken_reads.lock().unwrap() {
-            Some(broken) if broken == account => Err(IdentityError::Keychain { status: -25308 }),
+            Some(broken) if broken == account => Err(IdentityError::Keychain {
+                status: crate::phone_lock::ERR_SEC_INTERACTION_NOT_ALLOWED,
+            }),
             _ => Ok(()),
         }
     }
@@ -707,7 +709,9 @@ impl SecretStore for MemoryStore {
         self.log(StoreOp::Delete(account.to_owned()));
         self.mutate();
         if *self.broken_deletes.lock().unwrap() == Some(account) {
-            return Err(IdentityError::Keychain { status: -25308 });
+            return Err(IdentityError::Keychain {
+                status: crate::phone_lock::ERR_SEC_INTERACTION_NOT_ALLOWED,
+            });
         }
         self.entries.lock().unwrap().remove(account);
         Ok(())

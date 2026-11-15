@@ -304,7 +304,7 @@ impl serde::Serialize for UnlockError {
 /// security-framework-sys is not a direct dependency of this shell.
 const ERR_SEC_USER_CANCELED: i32 = -128;
 const ERR_SEC_AUTH_FAILED: i32 = -25293;
-const ERR_SEC_INTERACTION_NOT_ALLOWED: i32 = -25308;
+pub(crate) const ERR_SEC_INTERACTION_NOT_ALLOWED: i32 = -25308;
 
 fn unlock_error(e: IdentityError) -> UnlockError {
     match e {
