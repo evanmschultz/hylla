@@ -139,6 +139,56 @@ fn c_int_of(pid: u32) -> Option<libc::c_int> {
     libc::c_int::try_from(pid).ok()
 }
 
+/// A process id that is safe to signal: one process, never a group or a
+/// broadcast. Only `signal_target` makes one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignalTarget(libc::pid_t);
+
+impl SignalTarget {
+    pub fn get(self) -> libc::pid_t {
+        self.0
+    }
+}
+
+/// The one checked conversion from a pid in data to a signal operand. `kill`
+/// reads 0 as the caller's own process group, -1 and below as every process
+/// it may signal or a whole group, and 1 is the system's first process, so
+/// only 2 through `i32::MAX` give a target.
+pub fn signal_target(pid: u32) -> Option<SignalTarget> {
+    let target = libc::pid_t::try_from(pid).ok()?;
+    (target >= 2).then_some(SignalTarget(target))
+}
+
+/// The one way the watchdog signals. Production sends SIGKILL; tests record.
+trait Signaller {
+    fn kill(&mut self, target: SignalTarget);
+}
+
+struct RealSignaller;
+
+impl Signaller for RealSignaller {
+    fn kill(&mut self, target: SignalTarget) {
+        // SAFETY: `kill` is a plain syscall; the operand is one process id of
+        // 2 or more, never a group or broadcast value.
+        unsafe { libc::kill(target.get(), libc::SIGKILL) };
+    }
+}
+
+/// Counted pids that are not valid signal targets. Their batch was refused
+/// whole: nothing was signalled.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BadTargets(pub Vec<u32>);
+
+impl std::fmt::Display for BadTargets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the counted tree holds pids that are not valid signal targets ({:?}), so nothing was signalled",
+            self.0
+        )
+    }
+}
+
 fn errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
@@ -197,7 +247,7 @@ pub enum Watched {
     Child(i32),
     /// The tree crossed the cap and every counted pid was killed.
     Cap(u64),
-    /// A reading failed; the run stopped and named it.
+    /// A reading failed or a kill was refused; the run stopped and named it.
     Reader(String),
 }
 
@@ -256,11 +306,49 @@ pub fn sample(reader: &mut dyn TreeReader, root: u32) -> Result<(u64, Vec<u32>),
     Ok((total, counted))
 }
 
-fn kill_all(counted: &[u32]) {
+/// Kill every counted pid, or none. The whole list is checked first: one
+/// member that is not a valid signal target refuses the batch, because a
+/// partial kill would report a contained tree that is not.
+fn kill_all(signaller: &mut dyn Signaller, counted: &[u32]) -> Result<(), BadTargets> {
+    let mut targets = Vec::with_capacity(counted.len());
+    let mut bad = Vec::new();
     for &pid in counted {
-        // A pid that already exited stays dead; every other counted pid dies.
-        // SAFETY: `kill` is a plain syscall over a live pid value.
-        unsafe { libc::kill(c_int_of(pid).unwrap_or(-1), libc::SIGKILL) };
+        match signal_target(pid) {
+            Some(target) => targets.push(target),
+            None => bad.push(pid),
+        }
+    }
+    if !bad.is_empty() {
+        return Err(BadTargets(bad));
+    }
+    // A pid that already exited stays dead; every other counted pid dies.
+    for target in targets {
+        signaller.kill(target);
+    }
+    Ok(())
+}
+
+/// What one sample of the watched tree decided.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    /// Under the cap; the tree's total.
+    Below(u64),
+    /// Over the cap and every counted pid was signalled; the tree's total.
+    Killed(u64),
+    /// The run must stop; the reason.
+    Stop(String),
+}
+
+fn step(reader: &mut dyn TreeReader, signaller: &mut dyn Signaller, root: u32, cap: u64) -> Step {
+    match sample(reader, root) {
+        Ok((total, counted)) if total > cap => match kill_all(signaller, &counted) {
+            Ok(()) => Step::Killed(total),
+            Err(bad) => Step::Stop(format!(
+                "the tree crossed the cap ({total} bytes, cap {cap} bytes) and was NOT killed: {bad}"
+            )),
+        },
+        Ok((total, _)) => Step::Below(total),
+        Err(e) => Step::Stop(e.to_string()),
     }
 }
 
@@ -269,6 +357,7 @@ fn kill_all(counted: &[u32]) {
 /// report; a `Reader` outcome means the run stopped and named it.
 pub fn watch(child: &mut Child, reader: &mut dyn TreeReader, cap: u64) -> Watched {
     let root = child.id();
+    let mut signaller = RealSignaller;
     let mut peak = 0u64;
     loop {
         // Completion is checked before each sample, so a child that finishes
@@ -281,20 +370,20 @@ pub fn watch(child: &mut Child, reader: &mut dyn TreeReader, cap: u64) -> Watche
             Ok(None) => {}
             Err(e) => return stop_on_failure(child, format!("wait refused: {e}")),
         }
-        match sample(reader, root) {
-            Ok((total, counted)) => {
+        match step(reader, &mut signaller, root, cap) {
+            Step::Below(total) => peak = peak.max(total),
+            Step::Killed(total) => {
                 peak = peak.max(total);
-                if total > cap {
-                    // The line follows the kill, so a reader that sees it
-                    // knows every counted pid has already been signalled.
-                    kill_all(&counted);
-                    eprintln!("{MARKER} {CAP_LINE} (peak {total} bytes, cap {cap} bytes)");
-                    let _ = child.wait();
-                    report_peak(peak, cap);
-                    return Watched::Cap(peak);
-                }
+                // The line follows the kill, so a reader that sees it knows
+                // every counted pid has already been signalled.
+                eprintln!("{MARKER} {CAP_LINE} (peak {total} bytes, cap {cap} bytes)");
+                let _ = child.wait();
+                report_peak(peak, cap);
+                return Watched::Cap(peak);
             }
-            Err(e) => return stop_on_failure(child, e.to_string()),
+            // A refused kill still stops the run through the held child,
+            // which std signals only while it is unreaped.
+            Step::Stop(why) => return stop_on_failure(child, why),
         }
         std::thread::sleep(SAMPLE_INTERVAL);
     }
@@ -330,35 +419,65 @@ pub fn spawn_sentinel(child_pid: u32) -> Result<Child, String> {
         .map_err(|e| format!("cannot start the fail-closed sentinel: {e}"))
 }
 
+/// Wait for the watchdog `parent` to die, then kill the tree rooted at
+/// `root`. It fails closed: a bad pid or a failed walk signals nothing and
+/// says why.
 pub fn run_sentinel(parent: u32, root: u32) {
-    let parent_c = c_int_of(parent).unwrap_or(-1);
-    loop {
-        std::thread::sleep(SAMPLE_INTERVAL);
-        // A dead watchdog orphans this sentinel to launchd, which changes its
-        // parent pid — the one liveness check that a zombie cannot fool (a
-        // SIGKILLed parent lingers as a zombie until reaped, and `kill(pid, 0)`
-        // still succeeds on it).
-        if unsafe { libc::getppid() } != parent_c {
-            let mut reader = RealReader;
-            match sample(&mut reader, root) {
-                Ok((_, counted)) => {
-                    kill_all(&counted);
-                    eprintln!(
-                        "{MARKER} sentinel: the watchdog died; the watched tree rooted at {root} was killed"
-                    );
-                }
-                Err(e) => {
-                    // The walk failed, but a plain kill of the root still
-                    // contains the direct child.
-                    eprintln!(
-                        "{MARKER} sentinel: the watchdog died and the tree walk failed ({e}); the root was killed outright"
-                    );
-                    unsafe { libc::kill(c_int_of(root).unwrap_or(-1), libc::SIGKILL) };
-                }
+    let outcome = sentinel(
+        parent,
+        root,
+        &mut RealReader,
+        &mut RealSignaller,
+        &mut |parent: SignalTarget| loop {
+            std::thread::sleep(SAMPLE_INTERVAL);
+            // A dead watchdog orphans this sentinel to launchd, which changes
+            // its parent pid — the one liveness check that a zombie cannot
+            // fool (a SIGKILLed parent lingers as a zombie until reaped, and
+            // `kill(pid, 0)` still succeeds on it).
+            // SAFETY: `getppid` takes nothing and cannot fail.
+            if unsafe { libc::getppid() } != parent.get() {
+                return;
             }
-            return;
-        }
+        },
+    );
+    match outcome {
+        Ok(()) => eprintln!(
+            "{MARKER} sentinel: the watchdog died; the watched tree rooted at {root} was killed"
+        ),
+        Err(why) => eprintln!("{MARKER} sentinel: {why}"),
     }
+}
+
+/// The sentinel's decision. Both pids are checked before anything else, so
+/// a bad one reads no tree, waits for nothing and signals nothing.
+/// `await_gone` returns once the watchdog is gone. `Ok` means every counted
+/// pid was signalled; `Err` names why nothing was.
+fn sentinel(
+    parent: u32,
+    root: u32,
+    reader: &mut dyn TreeReader,
+    signaller: &mut dyn Signaller,
+    await_gone: &mut dyn FnMut(SignalTarget),
+) -> Result<(), String> {
+    let Some(parent_target) = signal_target(parent) else {
+        return Err(format!(
+            "refused: --parent {parent} is not a valid process id; nothing is watched and nothing was signalled"
+        ));
+    };
+    if signal_target(root).is_none() {
+        return Err(format!(
+            "refused: --root {root} is not a valid process id; nothing is watched and nothing was signalled"
+        ));
+    }
+    await_gone(parent_target);
+    let (_, counted) = sample(reader, root).map_err(|e| {
+        format!(
+            "the watchdog died and the tree walk failed ({e}); the tree rooted at {root} was NOT killed and nothing was signalled"
+        )
+    })?;
+    kill_all(signaller, &counted).map_err(|bad| {
+        format!("the watchdog died; the tree rooted at {root} was NOT killed: {bad}")
+    })
 }
 
 /// The guards file of the declared scratch root, read like `reap.py` and
@@ -435,8 +554,10 @@ mod tests {
     }
 
     fn alive_check(pid: u32) -> bool {
-        // SAFETY: a plain liveness probe.
-        unsafe { libc::kill(c_int_of(pid).unwrap_or(-1), 0) == 0 }
+        let target = signal_target(pid)
+            .unwrap_or_else(|| panic!("pid {pid} is not a valid signal target; nothing probed"));
+        // SAFETY: signal 0 is a plain liveness probe of one process id.
+        unsafe { libc::kill(target.get(), 0) == 0 }
     }
 
     /// A pid that leaves between readings stops counting without failing: the
@@ -491,9 +612,10 @@ mod tests {
         if let Ok((_, now)) = sample(&mut RealReader, sh.id()) {
             doomed.extend(now);
         }
-        kill_all(&doomed);
+        let killed = kill_all(&mut RealSignaller, &doomed);
         let _ = sh.kill();
         let _ = sh.wait();
+        killed.expect("every walked pid is a valid signal target");
         let (total, counted) = walked.expect("the walk succeeds");
         assert!(counted.contains(&sh.id()), "the walk includes the root pid");
         assert_eq!(
@@ -502,5 +624,180 @@ mod tests {
             "the walk reaches the shell's child sleep: {counted:?}"
         );
         assert!(total > 0, "the footprint sum is read, not assumed: {total}");
+    }
+
+    /// Records every target it is handed; signals nothing.
+    #[derive(Default)]
+    struct Recorder(Vec<libc::pid_t>);
+
+    impl Signaller for Recorder {
+        fn kill(&mut self, target: SignalTarget) {
+            self.0.push(target.get());
+        }
+    }
+
+    /// A reader that must never be asked.
+    struct Untouchable;
+
+    impl TreeReader for Untouchable {
+        fn children(&mut self, pid: u32) -> Result<Vec<u32>, ReaderError> {
+            panic!("the tree was read (children of {pid}) although nothing may be read");
+        }
+        fn footprint(&mut self, pid: u32) -> Result<Option<u64>, ReaderError> {
+            panic!("the tree was read (footprint of {pid}) although nothing may be read");
+        }
+    }
+
+    const OVERSIZED: u32 = i32::MAX as u32 + 1;
+
+    /// Fake pids for the stub reader; no real process is touched.
+    const ROOT: u32 = 4242;
+    const KID: u32 = 4343;
+
+    #[test]
+    fn signal_target_accepts_only_2_through_i32_max() {
+        for pid in [0, 1, OVERSIZED, u32::MAX] {
+            assert_eq!(signal_target(pid), None, "pid {pid} is no target");
+        }
+        assert_eq!(signal_target(2).map(SignalTarget::get), Some(2));
+        assert_eq!(
+            signal_target(i32::MAX as u32).map(SignalTarget::get),
+            Some(i32::MAX)
+        );
+    }
+
+    #[test]
+    fn kill_all_refuses_the_whole_batch_beside_0() {
+        let mut rec = Recorder::default();
+        let refused = kill_all(&mut rec, &[ROOT, 0, KID]);
+        assert_eq!(refused, Err(BadTargets(vec![0])));
+        assert!(rec.0.is_empty(), "nothing was signalled: {:?}", rec.0);
+    }
+
+    #[test]
+    fn kill_all_refuses_the_whole_batch_beside_an_oversized_pid() {
+        let mut rec = Recorder::default();
+        let refused = kill_all(&mut rec, &[ROOT, OVERSIZED]).expect_err("the batch is refused");
+        assert_eq!(refused, BadTargets(vec![OVERSIZED]));
+        assert!(
+            refused.to_string().contains(&OVERSIZED.to_string()),
+            "the error names the bad number: {refused}"
+        );
+        assert!(rec.0.is_empty(), "nothing was signalled: {:?}", rec.0);
+    }
+
+    #[test]
+    fn kill_all_signals_exactly_the_counted_good_pids() {
+        let mut rec = Recorder::default();
+        kill_all(&mut rec, &[ROOT, KID, 2]).expect("a good batch is signalled");
+        assert_eq!(rec.0, vec![4242, 4343, 2]);
+    }
+
+    fn tree_with_member(member: u32) -> Stub {
+        Stub {
+            footprints: HashMap::from([(ROOT, Ok(Some(10))), (member, Ok(Some(10)))]),
+            children: HashMap::from([(ROOT, Ok(vec![member]))]),
+        }
+    }
+
+    #[test]
+    fn a_cap_crossing_with_a_bad_member_stops_the_run_and_signals_nothing() {
+        for bad in [0, 1, OVERSIZED] {
+            let mut rec = Recorder::default();
+            let decided = step(&mut tree_with_member(bad), &mut rec, ROOT, 5);
+            match decided {
+                Step::Stop(why) => assert!(
+                    why.contains("NOT killed") && why.contains(&bad.to_string()),
+                    "the stop names the refused kill and pid {bad}: {why}"
+                ),
+                other => panic!("member {bad}: a refused kill must stop the run, got {other:?}"),
+            }
+            assert!(rec.0.is_empty(), "member {bad}: nothing was signalled");
+        }
+    }
+
+    #[test]
+    fn a_cap_crossing_with_good_members_kills_every_counted_pid() {
+        let mut rec = Recorder::default();
+        let decided = step(&mut tree_with_member(KID), &mut rec, ROOT, 5);
+        assert_eq!(decided, Step::Killed(20));
+        assert_eq!(rec.0, vec![4242, 4343]);
+    }
+
+    #[test]
+    fn the_sentinel_refuses_a_bad_parent_or_root_before_any_read_wait_or_signal() {
+        for (parent, root) in [
+            (ROOT, 0),
+            (ROOT, 1),
+            (ROOT, OVERSIZED),
+            (OVERSIZED, ROOT),
+            (0, ROOT),
+        ] {
+            let mut rec = Recorder::default();
+            let refused = sentinel(
+                parent,
+                root,
+                &mut Untouchable,
+                &mut rec,
+                &mut |_: SignalTarget| {
+                    panic!("waited for the watchdog although parent {parent} or root {root} is bad")
+                },
+            )
+            .expect_err("a bad pid is refused");
+            assert!(
+                refused.contains("refused") && refused.contains("nothing was signalled"),
+                "parent {parent}, root {root}: {refused}"
+            );
+            assert!(rec.0.is_empty(), "parent {parent}, root {root}: no signal");
+        }
+    }
+
+    #[test]
+    fn the_sentinel_signals_nothing_when_the_walk_fails_at_once() {
+        let mut reader = Stub {
+            footprints: HashMap::from([(
+                ROOT,
+                Err(ReaderError {
+                    what: "proc_pid_rusage refused",
+                    errno: 1,
+                }),
+            )]),
+            children: HashMap::new(),
+        };
+        let mut rec = Recorder::default();
+        let refused = sentinel(KID, ROOT, &mut reader, &mut rec, &mut |_: SignalTarget| {})
+            .expect_err("a failed walk kills nothing");
+        assert!(refused.contains("NOT killed"), "{refused}");
+        assert!(rec.0.is_empty(), "nothing was signalled: {:?}", rec.0);
+    }
+
+    #[test]
+    fn the_sentinel_signals_nothing_when_the_walk_fails_part_way() {
+        // The root and its child are counted before the child's listing fails.
+        let mut reader = Stub {
+            footprints: HashMap::new(),
+            children: HashMap::from([(ROOT, Ok(vec![KID])), (KID, Err(cannot_list(KID)))]),
+        };
+        let mut rec = Recorder::default();
+        let refused = sentinel(2, ROOT, &mut reader, &mut rec, &mut |_: SignalTarget| {})
+            .expect_err("a part-way walk kills nothing");
+        assert!(refused.contains("NOT killed"), "{refused}");
+        assert!(rec.0.is_empty(), "nothing was signalled: {:?}", rec.0);
+    }
+
+    #[test]
+    fn the_sentinel_kills_the_counted_tree_once_the_watchdog_is_gone() {
+        let mut waited = None;
+        let mut rec = Recorder::default();
+        sentinel(
+            7,
+            ROOT,
+            &mut tree_with_member(KID),
+            &mut rec,
+            &mut |parent: SignalTarget| waited = Some(parent.get()),
+        )
+        .expect("a whole walk is killed");
+        assert_eq!(waited, Some(7), "it waited on the named watchdog");
+        assert_eq!(rec.0, vec![4242, 4343]);
     }
 }
