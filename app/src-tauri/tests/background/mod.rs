@@ -610,7 +610,10 @@ pub fn wrapper_bounds(wrapper: &Path, shared: &Path) -> Result<Bounds, String> {
         }
     };
     let macos = wrapper.join("Contents/MacOS");
-    let exe = check(&macos.join("hylla-app"), own.join("Contents/MacOS/hylla-app"))?;
+    let exe = check(
+        &macos.join("hylla-app"),
+        own.join("Contents/MacOS/hylla-app"),
+    )?;
     let macos = check(&macos, own.join("Contents/MacOS"))?;
     let wrapper = check(wrapper, own)?;
     Ok(Bounds {
