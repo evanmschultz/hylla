@@ -491,6 +491,15 @@ function shownText(key: string): string {
   return held.get(key)?.words ?? readFieldDraft(key);
 }
 
+/**
+ * The words a field of `key` holds for the person: those typed and held, or
+ * what its box keeps; `null` while its box is shut and none are held, which is
+ * not "none", as the box may keep words from before.
+ */
+export function heldOrKept(key: string): string | null {
+  return held.has(key) || !fieldPaused(key) ? shownText(key) : null;
+}
+
 /** Holds `words` for `key`, kept on its box's next change. */
 function hold(key: string, words: string): Held {
   const h: Held = {

@@ -65,6 +65,7 @@ import {
   clearFieldDraft,
   type FieldSet,
   fieldDraftKey,
+  heldOrKept,
   readFieldDraft,
   useFieldDraft,
 } from "@/lib/fieldDraft";
@@ -3424,12 +3425,10 @@ interface BoxOn {
  * The question the pinned box replies to, or `null` for a comment.
  *
  * What the reader picked holds while it still takes a reply. Else the box
- * stays on what it was showing, so a board read never moves it from under
- * what is being typed: a question while it takes a reply, a comment while it
- * holds text. Else the question a push named; else the first open question,
- * since a question is why the reader is here. A question this reader has
- * sent a reply to takes no other, and one that closed while text was kept
- * for it still shows that text in the box.
+ * stays on what it shows while it holds words typed or kept, or its shut
+ * store may keep some (`stays`), so a board read never moves it from under
+ * them. Else the question a push named; else the first open one. One replied
+ * to from here takes no other; one closed while text was kept still shows it.
  */
 function replyTarget(
   card: DetailCard,
@@ -3440,10 +3439,11 @@ function replyTarget(
 ): KanbanQuestion | null {
   const open = (q: KanbanQuestion) =>
     !q.error && q.answers.length === 0 && !(q.id in sent);
-  const takes = (q: KanbanQuestion | undefined): q is KanbanQuestion =>
-    q !== undefined &&
-    !q.error &&
-    (open(q) || strandedOn(q, readFieldDraft(answerDraftKey(card.id, q.id))));
+  const takes = (q?: KanbanQuestion, stays = false): q is KanbanQuestion => {
+    if (q === undefined || q.error) return false;
+    const words = heldOrKept(answerDraftKey(card.id, q.id));
+    return open(q) || (words === null ? stays : strandedOn(q, words));
+  };
   const find = (id: string) => card.questions.find((q) => q.id === id);
   const here = (on: BoxOn | null): on is BoxOn =>
     on !== null && on.cardId === card.id && on.linkedTo === linked;
@@ -3454,10 +3454,10 @@ function replyTarget(
   }
   if (here(shown)) {
     if (shown.questionId === null) {
-      if (readFieldDraft(commentDraftKey(card.id)).trim() !== "") return null;
+      if (heldOrKept(commentDraftKey(card.id))?.trim() !== "") return null;
     } else {
       const q = find(shown.questionId);
-      if (takes(q)) return q;
+      if (takes(q, true)) return q;
     }
   }
   const named = linked === null ? undefined : find(linked);
