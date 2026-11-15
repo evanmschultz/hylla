@@ -57,11 +57,14 @@ export function useCommentTo(
   const closed = useRef(false);
   if (fieldPaused(key)) closed.current = true;
   const [opened, setOpened] = useState(0);
-  useBoxChanges(key, () => {
+  const seeOpen = (): void => {
     if (!closed.current || fieldPaused(key)) return;
     closed.current = false;
     setOpened((n) => n + 1);
-  });
+  };
+  useBoxChanges(key, seeOpen);
+  // A box that opened between a draw and the listener's start told no one.
+  useEffect(seeOpen);
   // Once the store can take it, the person's To goes over what it held, as
   // typed words do, and the page's gives way to it. The store then holds the
   // card's To, and is read again.
