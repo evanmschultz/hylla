@@ -1,6 +1,7 @@
 import type { BoardCopy } from "@/lib/boardSync";
 import type { KanbanCard, KanbanFreeCard } from "@/lib/hylla";
 import { historyApart } from "@/lib/hylla";
+import { keptCard } from "@/lib/keptCard";
 
 /** A card as a read holds it: a board's own card or a run's card. */
 export type WholeCard = KanbanFreeCard | KanbanCard;
@@ -25,13 +26,19 @@ export function currentTo(whole: WholeCard, light: WholeCard): boolean {
 
 /**
  * Card `c` from the light list with its whole read `w` laid in. `unconfirmed`
- * says the read is a kept thread not known to be current.
+ * says the read is a kept thread not known to be current. Each part equal to
+ * the card shown before, `held`, is `held`'s own (`keptCard`).
  */
 export function laidOver<T extends WholeCard>(
   w: T,
   c: T,
   unconfirmed: boolean,
+  held?: T,
 ): T {
+  return keptCard(held, laid(w, c, unconfirmed));
+}
+
+function laid<T extends WholeCard>(w: T, c: T, unconfirmed: boolean): T {
   if (
     !unconfirmed &&
     stamp(w) === stamp(c) &&

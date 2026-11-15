@@ -8,7 +8,7 @@
 
 import { InfoTip } from "@/components/ui/info-tip";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import type { ReactElement } from "react";
+import { memo, type ReactElement } from "react";
 import { useBoardNames } from "./boardNames";
 import { CopyText } from "./CopyText";
 import { type Detailed, detailRows } from "./itemDetails";
@@ -21,8 +21,11 @@ function detailsBoundary(trigger: HTMLButtonElement): Element | null {
 /**
  * @param what what the item is and who wrote it, "comment by planner": the
  *   button and its popover are named by it
+ *
+ * Drawn again only when what it is handed changes: every item has one, and
+ * a part of the card drawn again for another reason must not draw them all.
  */
-export function EntryDetails({
+export const EntryDetails = memo(function EntryDetails({
   item,
   what,
 }: {
@@ -64,4 +67,4 @@ export function EntryDetails({
       </dl>
     </InfoTip>
   );
-}
+});

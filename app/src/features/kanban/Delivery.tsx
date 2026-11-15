@@ -21,7 +21,7 @@ import {
   TickDouble01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { type ReactElement, useId } from "react";
+import { memo, type ReactElement, useId } from "react";
 import { useBoardNames } from "./boardNames";
 import { andMore } from "./Composer";
 import {
@@ -42,7 +42,15 @@ const ICON: Readonly<Record<Delivery, IconSvgElement>> = {
   received: TickDouble01Icon,
 };
 
-export function DeliveryLine({ item }: { item: Sent }): ReactElement | null {
+/**
+ * Drawn again only when its item changes: every sent item has one, and a part
+ * of the card drawn again for another reason must not draw them all.
+ */
+export const DeliveryLine = memo(function DeliveryLine({
+  item,
+}: {
+  item: Sent;
+}): ReactElement | null {
   const summaryId = useId();
   const { aliases } = useBoardNames();
   const groups = deliveryGroups(item, aliases);
@@ -142,4 +150,4 @@ export function DeliveryLine({ item }: { item: Sent }): ReactElement | null {
       </More>
     </div>
   );
-}
+});
