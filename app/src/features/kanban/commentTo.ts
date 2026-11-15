@@ -5,7 +5,12 @@
  * write, and what the box shows and sends must not go back to the default.
  */
 
-import { type FieldSet, fieldPaused, useBoxChanges } from "@/lib/fieldDraft";
+import {
+  type FieldSet,
+  fieldPaused,
+  installedDeviceDrafts,
+  useBoxChanges,
+} from "@/lib/fieldDraft";
 import type { KanbanCard, KanbanFreeCard } from "@/lib/hylla";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -105,7 +110,12 @@ export function useCommentTo(
       if (it === undefined || it.typed || it.kept === null) return was;
       return new Map(was).set(on, { kept: it.kept, typed: true });
     });
-  const kept =
-    cardId === null ? null : here === undefined ? readKept(key) : here.kept;
+  // The page's To gives way in the draw that finds the box open, with the
+  // kept text and links that draw shows, so the box never shows one copy's
+  // words with another's To. The effect above then lets it go.
+  const mine =
+    here !== undefined &&
+    (here.typed || installedDeviceDrafts() === null || fieldPaused(key));
+  const kept = cardId === null ? null : mine ? here.kept : readKept(key);
   return [kept, set, claim];
 }
