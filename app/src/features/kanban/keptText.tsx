@@ -16,6 +16,7 @@ import {
 } from "@/lib/setAside";
 import { plainWords } from "@/modules/markdown/plainWords";
 import { type ReactElement, useMemo, useSyncExternalStore } from "react";
+import { AsideLinks, linkTarget } from "./AsideLinks";
 import { questionText } from "./board";
 import { CopyText } from "./CopyText";
 import type { DetailCard } from "./KanbanCardDetail";
@@ -76,21 +77,16 @@ interface KeptText {
   questionId: string;
   headline: string | null;
   text: string;
-  /** What the text was sent to and linked, each a plain line under it. */
-  lines?: string[];
+  /** Whom the text was sent to, said on a line under it. */
+  to?: readonly string[];
+  /** What the text linked, said on a line under it. */
+  links?: readonly LinkRequest[];
   /** Throws this text away; absent for the list's own `onDiscard` to. */
   discard?: () => void;
 }
 
-/** What a link points at, in plain words. */
-function linkTarget({ target: t }: LinkRequest): string {
-  if (t.kind === "file") return t.path;
-  if (t.kind === "person") return t.name;
-  return t.id;
-}
-
-/** An aside's recipients and links, as the lines under its text. */
-function asideLines(a: Aside): string[] {
+/** Recipients and links, as the plain lines "Copy my text" copies. */
+function asideLines(a: Pick<KeptText, "to" | "links">): string[] {
   return [
     ...(a.to?.length ? [`To: ${a.to.join(", ")}`] : []),
     ...(a.links?.length
@@ -140,7 +136,8 @@ export function useAsidesOf(cardId: string | null): KeptText[] {
         questionId: a.key,
         headline: asideLine(a.from),
         text: a.text,
-        lines: asideLines(a),
+        to: a.to,
+        links: a.links,
         discard: () => {
           try {
             discardAside(drafts, a.key);
@@ -239,7 +236,7 @@ export function KeptList({
   return (
     <ul className="flex flex-col gap-3">
       {kept.map((k) => {
-        const lines = k.lines ?? [];
+        const lines = asideLines(k);
         return (
           <li key={k.questionId} className="flex flex-col gap-1.5">
             <p className="text-body break-words">
@@ -259,11 +256,10 @@ export function KeptList({
                 }
               />
             )}
-            {lines.map((line) => (
-              <p key={line} className="text-body break-words">
-                {line}
-              </p>
-            ))}
+            {k.to?.length ? (
+              <p className="text-body break-words">{lines[0]}</p>
+            ) : null}
+            {k.links?.length ? <AsideLinks links={k.links} /> : null}
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <CopyText
                 text={[k.text, ...lines].filter((t) => t !== "").join("\n")}
