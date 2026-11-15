@@ -269,6 +269,7 @@ import { leavesTooLittleRoom, useCardHeader } from "./useCardHeader";
 import { WritesOffNote } from "./WritesOff";
 import { WrittenTime } from "./WrittenTime";
 
+import { moveSubCard } from "./subCardMove";
 /** Either card the board shows. */
 export type DetailCard = KanbanCard | KanbanFreeCard;
 
@@ -2760,29 +2761,8 @@ function SubCardTree({
     () => new Map(),
   );
   const board = boardCards.filter(isBoardCard);
-  const move = async (child: KanbanFreeCard, column: string): Promise<void> => {
-    if (onMove === undefined) return;
-    const id = child.id;
-    setMoving((s) => new Set(s).add(id));
-    setFailures((f) => {
-      const next = new Map(f);
-      next.delete(id);
-      return next;
-    });
-    const fail = (why: string) => setFailures((f) => new Map(f).set(id, why));
-    try {
-      if (!(await onMove(child, column)))
-        fail("Card not moved. Its state has not changed.");
-    } catch (error) {
-      fail(error instanceof Error ? error.message : String(error));
-    } finally {
-      setMoving((s) => {
-        const next = new Set(s);
-        next.delete(id);
-        return next;
-      });
-    }
-  };
+  const move = (child: KanbanFreeCard, column: string): Promise<void> =>
+    moveSubCard(onMove, setMoving, setFailures, child, column);
   const under = new Map<string, KanbanFreeCard[]>();
   for (const c of board) {
     if (c.parent === undefined) continue;
