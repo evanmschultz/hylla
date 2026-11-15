@@ -123,7 +123,7 @@ describe("an open draft box hears what another device did", () => {
       { timeout: 3000 },
     );
     expect(clash.textContent).toContain(
-      "This draft was sent or removed on the other device. Your text is kept here.",
+      "This draft was sent or removed on another device. Your text is still in this box.",
     );
     // Nothing is written back until the person chooses.
     await pause(800);
@@ -141,7 +141,7 @@ describe("an open draft box hears what another device did", () => {
       { timeout: 3000 },
     );
     expect(clash.textContent).toContain(
-      "This draft was sent or removed on the other device. Your text is kept here.",
+      "This draft was sent or removed on another device. Your text is still in this box.",
     );
     expect(box().value).toBe("Begun, and more here");
     await pause(800);
@@ -165,7 +165,7 @@ describe("an open draft box hears what another device did", () => {
     await d.client.kanbanDraftClear(TARGET, read?.version ?? "");
     await screen.findByTestId("draft-clash", {}, { timeout: 3000 });
     expect(box().value).toBe("Thrown away on the iPad");
-    fireEvent.click(screen.getByRole("button", { name: "Clear it here too" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear this box" }));
     await waitFor(() => expect(box().value).toBe(""));
     expect(screen.queryByTestId("draft-clash")).toBe(null);
   });

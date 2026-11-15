@@ -38,7 +38,7 @@ afterEach(() => {
 
 const TARGET = { card_id: "hylla.work@main/card/rfcheck" };
 const SENT_ELSEWHERE =
-  "This draft was sent or removed on the other device. Your text is kept here.";
+  "This draft was sent or removed on another device. Your text is still in this box.";
 
 function Box({
   client,
