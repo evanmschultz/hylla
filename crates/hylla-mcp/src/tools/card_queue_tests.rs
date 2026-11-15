@@ -356,7 +356,7 @@ async fn a_corrupt_receipt_fails_no_write_naming_a_writer_on_its_card() {
         )
         .await
         .expect("receipt");
-    board.corrupt(&receipt.node.id).await;
+    board.corrupt(&receipt.id).await;
     let at = work.high_water().await.expect("mark");
     assert!(
         work.card_thread_head_at(&card.id, at).await.is_err(),
