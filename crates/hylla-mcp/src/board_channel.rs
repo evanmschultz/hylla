@@ -1339,6 +1339,7 @@ mod tests {
 
     mod cursor_faults;
     mod cursor_poll;
+    mod receipts_pinned;
     mod reveal_once;
     mod send_faults;
     mod question_words_measure {
@@ -5076,7 +5077,7 @@ mod tests {
         );
         let original = work
             .storage()
-            .get_node(&scope, &written.node.id)
+            .get_node(&scope, &written.id)
             .await
             .expect("receipt row");
         let raw = original.core.content.as_deref().expect("payload");
@@ -5143,7 +5144,7 @@ mod tests {
                 .expect("corrupt routing");
             let result = work.recipient_ids_at(&aliases, at).await;
             assert!(
-                matches!(&result, Err(WorkError::Corrupt { id, .. }) if id == &written.node.id),
+                matches!(&result, Err(WorkError::Corrupt { id, .. }) if id == &written.id),
                 "case {case}: {result:?}"
             );
         }
