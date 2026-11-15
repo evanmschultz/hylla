@@ -14,7 +14,7 @@
 //!   fails loud rather than running with a guessed value.
 //! - Per-model analogy thresholds ([`ThresholdTable`]) are read from one
 //!   place, so nobody accidentally hardcodes a universal constant
-//!   (§1.1.25 PER-MODEL THRESHOLDS is a hard product invariant: different
+//!   (per-model thresholds are a hard product invariant: different
 //!   embedding/judge models have different score distributions).
 
 pub mod board_embedding;
@@ -82,8 +82,9 @@ pub use components::{
 };
 pub use data_dir::{
     DATA_DIR_VAR, DataDirs, DataFlavor, GDD_WAL_DIR_KEY, HYLLA_APP_ID, PDFIUM_LIB_PATH_KEY,
-    PathProvenance, ResolvedPath, TERMINAL_SESSIONS_SOCKET, TEST_NO_REAL_DATA_DIR_VAR,
-    resolve_data_dirs, resolve_gdd_wal_root, resolve_pdfium_lib_path, user_ssh_dir,
+    PathProvenance, RealDataDirRule, ResolvedPath, TERMINAL_SESSIONS_SOCKET,
+    TEST_NO_REAL_DATA_DIR_VAR, resolve_data_dirs, resolve_gdd_wal_root, resolve_pdfium_lib_path,
+    user_ssh_dir,
 };
 pub use git_identity::{COMMIT_EMAIL_KEY, COMMIT_NAME_KEY, GitIdentity, resolve_git_identity};
 pub use ingest::{INGEST_DEFAULTS_TOML, resolve_file_root_kinds};
@@ -234,17 +235,20 @@ pub enum ConfigError {
     #[error("fed base directory `{0}` has no final path component")]
     EmptyFedBase(Utf8PathBuf),
 
-    /// A test process fell through to the platform default data root, which is
-    /// the developer's REAL state: opening it migrates and writes a live
-    /// `settings.db`. `trigger` names the variable that marked the process as a
-    /// test, so the refusal says why it fired as well as what it refused.
+    /// A test process reached a real data root: the platform default, or a
+    /// named root, fed base or `storage.db_path` that is a real root or lies
+    /// inside one. That is the developer's REAL state: opening it migrates and
+    /// writes a live `settings.db`. `trigger` names the variable that marked
+    /// the process as a test and `rule` the rule that fired, so the refusal
+    /// says why as well as what. `path` is the path as it was given.
     #[error(
-        "refused to resolve the real platform data directory `{path}` in a test process \
-         ({trigger} is set); declare HYLLA_DATA_DIR or `data_dir` pointing at a temp dir"
+        "refused to resolve {rule} `{path}` in a test process ({trigger} is set); point \
+         HYLLA_DATA_DIR, `data_dir` and any `storage.db_path` at a temp dir"
     )]
     RealDataDirRefused {
         path: Utf8PathBuf,
         trigger: &'static str,
+        rule: data_dir::RealDataDirRule,
     },
 
     /// A path-valued cascade key resolved to an empty or whitespace-only
@@ -263,9 +267,8 @@ pub enum ConfigError {
     /// a retry count of zero is a real no-retry policy. Asserting one of those
     /// rules here would print a false reason beside the other.
     ///
-    /// Never coerced to a working number and never read as "unlimited"
-    /// (SPEC §1.1.22 NO SILENT CAPS) — a nonsense declaration is refused, not
-    /// repaired.
+    /// Never coerced to a working number and never read as "unlimited" (no
+    /// silent caps) — a nonsense declaration is refused, not repaired.
     #[error(
         "config bound `{key}` was declared out of range with value {value} (refused, never coerced)"
     )]
@@ -285,8 +288,8 @@ pub enum ConfigError {
 
     /// A declared inventory list resolved to an EMPTY array. An empty
     /// inventory matches nothing, so every consumer reads it as "no entries
-    /// apply" — indistinguishable from an absent limit (§1.1.22 NO SILENT
-    /// CAPS). Disabling an inventory must be an explicit code change, never a
+    /// apply" — indistinguishable from an absent limit (no silent caps).
+    /// Disabling an inventory must be an explicit code change, never a
     /// stray empty list in a config file.
     #[error(
         "config key `{key}` resolved to an empty list; an empty inventory silently \
@@ -318,7 +321,7 @@ pub enum ConfigError {
     /// valid domain — e.g. a negative half-life, a floor outside
     /// `[0.0, 1.0]`, a NaN/±∞. These keys are GLOBAL (DL-33 OQ7), so this is
     /// a corpus-wide misconfiguration, never a per-model one. Fail-loud:
-    /// never silently clamped or default-coerced (§1.1.22). `domain` is the
+    /// never silently clamped or default-coerced. `domain` is the
     /// single-sourced valid-range string from the offending key's check.
     #[error(
         "weights config key `{key}` = {value} is outside its valid domain ({domain}); \
@@ -395,9 +398,9 @@ pub enum ConfigError {
     EmptyIdentityValue { key: String },
 
     /// A `models.<algo_id>` entry is a BARE SCALAR — the pre-DL-41 shape. The
-    /// value is now a TABLE (`.model`/`.reasoning_effort`/…, SPEC §7.7). A bare
+    /// value is now a TABLE (`.model`/`.reasoning_effort`/…). A bare
     /// scalar is REJECTED rather than silently reinterpreted as `.model` so a
-    /// stale config surfaces as a loud migrate-to-table error (§1.1.22 no silent
+    /// stale config surfaces as a loud migrate-to-table error (no silent
     /// coercion), naming the exact algorithm and keypath to fix.
     #[error(
         "config key `{keypath}` for algorithm `{algo_id}` is a bare scalar; the \
@@ -406,8 +409,8 @@ pub enum ConfigError {
     BareScalarModel { algo_id: String, keypath: String },
 
     /// A `models.<algo_id>.model` key was present but resolved to an empty/
-    /// whitespace-only identifier. There is NO bundled algorithm-model default
-    /// (§7.7), so a blank model is a loud typed error naming the algorithm, never
+    /// whitespace-only identifier. There is NO bundled algorithm-model default,
+    /// so a blank model is a loud typed error naming the algorithm, never
     /// a silently-guessed model.
     #[error(
         "model identifier `{keypath}` for algorithm `{algo_id}` resolved to an \
@@ -426,7 +429,7 @@ pub enum ConfigError {
     UnsupportedEffort { algo_id: String, value: String },
 
     /// A `models.<algo_id>.max_input_tokens` cap resolved to a non-positive
-    /// integer. Embedding caps are ALWAYS ON (§1.1.22): there is no
+    /// integer. Embedding caps are ALWAYS ON: there is no
     /// `0 = unlimited`, so a zero/negative value is a loud typed error naming
     /// the algorithm and value.
     #[error(
@@ -443,8 +446,8 @@ pub enum ConfigError {
     /// resolve a width that then panics/fails at `configure_embedding_dim` (S5).
     /// Rejected LOUD at the config boundary (both `validate` and
     /// `resolve_algo_model`), naming the algorithm, value, and the exact bound,
-    /// rather than a silently-coerced/truncated default (§1.1.22 NO SILENT CAPS —
-    /// the dim is a fixed parameter, never guessed or wrapped).
+    /// rather than a silently-coerced/truncated default (no silent caps: the
+    /// dim is a fixed parameter, never guessed or wrapped).
     #[error(
         "embedding dimension `models.{algo_id}.embedding_dim` must be in `1..=4294967295` \
          (u32 vector-index width; got {value}, no `0 = unset` and no value above u32::MAX)"
@@ -454,7 +457,7 @@ pub enum ConfigError {
     /// An algorithm that MUST embed has no `models.<algo_id>.embedding_dim`
     /// configured. The field is syntactically optional at the cascade layer (a
     /// non-embedding algo has no vector width), so absence resolves to `None`;
-    /// but wiring the storage vector index (SPEC §6.3.2.5, plan E4a) needs a
+    /// but wiring the storage vector index needs a
     /// concrete dimension, and a `None` silently read as some default width is
     /// exactly the guessed-parameter footgun the dim-as-parameter ruling
     /// (DL-88/89) forbids. Fail loud HERE via
@@ -476,11 +479,10 @@ pub enum ConfigError {
 
     /// A `models.<algo_id>.margin` safety buffer resolved to a NEGATIVE integer.
     /// The margin is subtracted from `max_input_tokens` to form the effective
-    /// pre-flight cap (SPEC §6.3.2; plan Em1 "effective_cap = cap − configurable
-    /// margin"); it is optional (absent = 0, no buffer) but a present value must
-    /// be ≥ 0. A value ≥ the cap is NOT rejected here — that is a live-config
-    /// choice the guard reports loud at embed time (every input `TooLong`), not
-    /// a parse-time defect.
+    /// pre-flight cap (effective cap = cap − margin); it is optional (absent =
+    /// 0, no buffer) but a present value must be ≥ 0. A value ≥ the cap is NOT
+    /// rejected here — that is a live-config choice the guard reports loud at
+    /// embed time (every input `TooLong`), not a parse-time defect.
     #[error(
         "embedding margin `models.{algo_id}.margin` must be a non-negative integer \
          (got {value}; absent = no buffer)"
@@ -488,7 +490,7 @@ pub enum ConfigError {
     InvalidModelMargin { algo_id: String, value: i64 },
 
     /// A `models.<algo_id>.fallback_policy` value is outside the domain
-    /// `resummarize|split|reject` (SPEC §6.3.2 phase matrix). Fail loud rather
+    /// `resummarize|split|reject`. Fail loud rather
     /// than coercing; phase-VALIDITY (`resummarize` invalid for content) is the
     /// consuming phase's separate check.
     #[error(
@@ -501,14 +503,13 @@ pub enum ConfigError {
     /// `models.<algo_id>.max_input_tokens` cap configured. The field is
     /// syntactically optional at the cascade layer (a non-embedding algo has no
     /// cap), so absence resolves to `None`; but the embedding pre-flight guard
-    /// (SPEC §6.3.2) requires one, and a `None` treated as "no ceiling" is
-    /// exactly the SILENT CAP §1.1.22 forbids. Fail loud HERE via
+    /// requires one, and a `None` treated as "no ceiling" is exactly a silent
+    /// cap. Fail loud HERE via
     /// [`ModelEntry::require_max_input_tokens`] rather than punting an
     /// uncapped-embedding footgun downstream.
     #[error(
         "embedding algorithm `{algo_id}` has no `models.{algo_id}.max_input_tokens` cap \
-         configured; embedding caps are mandatory (§1.1.22 NO SILENT CAPS; there is no \
-         uncapped-embedding mode)"
+         configured; embedding caps are mandatory (there is no uncapped-embedding mode)"
     )]
     MissingEmbeddingCap { algo_id: String },
 
@@ -521,8 +522,8 @@ pub enum ConfigError {
     /// [`models::resolve_algo_model`] reads — silently misrouting the setting
     /// (written to `models.foo__bar.*`, read from `models.foo.bar.*`; or
     /// written to `models.foo.*`, read from `models.Foo.*`). Rejected LOUD at
-    /// the write boundary rather than persisted to a divergent key (§1.1.22 no
-    /// silent misroute). `reason` names the specific charset violation.
+    /// the write boundary rather than persisted to a divergent key (no silent
+    /// misroute). `reason` names the specific charset violation.
     #[error(
         "algorithm id `{algo_id}` is not a canonical key segment ({reason}); \
          expected non-empty lowercase [a-z0-9_] with no `__` (no silent misroute)"

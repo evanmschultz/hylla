@@ -18,6 +18,9 @@ camino = { workspace = true }
 dirs = { workspace = true }
 url = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.186"
+
 [dev-dependencies]
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
