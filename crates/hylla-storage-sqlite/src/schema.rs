@@ -869,7 +869,8 @@ impl SqliteStorage {
         self.conn
             .with_conn(|conn| {
                 ensure_work_receipt_projection(conn)?;
-                crate::work_embedding_jobs::ensure_schema(conn)
+                crate::work_embedding_jobs::ensure_schema(conn)?;
+                crate::board_embed_queue::ensure_board_embed_queue(conn)
             })
             .await?;
         self.work_board_read_indexes
@@ -1193,7 +1194,10 @@ pub(crate) fn ensure_search_schema_for(
 ) -> Result<(), SqliteError> {
     match format {
         BoardFormat::Legacy => SqliteStorage::ensure_search_schema_ungated(conn),
-        BoardFormat::Compact => crate::board_text::ensure_board_text(conn),
+        BoardFormat::Compact => {
+            crate::board_text::ensure_board_text(conn)?;
+            crate::board_embed_queue::ensure_board_embed_queue(conn)
+        }
     }
 }
 
