@@ -1,4 +1,4 @@
-//! `audit.db` — the durable audit store (SPEC INV-213): the tool-call audit
+//! `audit.db` — the durable audit store: the tool-call audit
 //! stream for every hylla-spawned agent. Ground truth for honesty checks —
 //! a rundir transcript promotes here on run completion, then queried per
 //! workflow / agent / run, and aged out by a settable retention window.
@@ -16,8 +16,8 @@
 //!   [`SCHEMA_VERSION`] (future-version = fail-loud).
 //! - [`AuditDb::promote`] verbatim-ingests one finished run + its tool-call
 //!   stream + contributions in ONE transaction (row count == input length).
-//! - Query reads are cursor-drained ([`Listing`], SPEC INV-003 NO SILENT
-//!   CAPS): limit-less reads drain fully, an explicit `limit` reports truncation.
+//! - Query reads are cursor-drained ([`Listing`], no silent caps):
+//!   limit-less reads drain fully, an explicit `limit` reports truncation.
 //! - [`AuditDb::gc`] prunes by retention window and REPORTS what it removed
 //!   ([`GcReport`]), journaling every pass to `gc_log` — never a silent cap.
 //! - This crate reads no clock: all timestamps (`*_ms`, `now_ms`) are
@@ -114,6 +114,9 @@ impl AuditDb {
             database,
             policy: Some(policy),
         };
+        // The journal mode is written into the file, so a file a newer build
+        // wrote is refused first, by a read, and left untouched.
+        db.with_conn(|conn| migrate::refuse_newer(conn)).await?;
         // Written ahead, synced only at a checkpoint: a tool call's two rows
         // wait on no disk sync, which on a busy disk can take seconds, and a
         // committed row survives the app or serve ending however it ends. Only
@@ -843,7 +846,7 @@ impl AuditDb {
     /// `now_ms`) together with their tool calls and contributions, and workflow
     /// audit reports written before the same cutoff, then journals
     /// the pass to `gc_log`. Returns exactly what was removed ([`GcReport`]) —
-    /// NO SILENT CAP (SPEC INV-003). [`Retention::Forever`] prunes nothing but
+    /// NO SILENT CAP. [`Retention::Forever`] prunes nothing but
     /// still writes a zero-count `gc_log` row (an auditable "kept all").
     ///
     /// Age anchor is `COALESCE(ended_at, started_at)`: a run with no recorded
@@ -961,7 +964,7 @@ impl AuditDb {
     ///
     /// This write path applies no ceiling to `depth`: it binds the caller's
     /// `i64` as data, and a RECURSION ceiling would belong to the per-definition
-    /// declaration (HYLLA §1), which has no field to carry one.
+    /// declaration, which has no field to carry one.
     ///
     /// # Errors
     /// [`AuditError::EmptyRunId`] on a blank `workflow_run_id`;
@@ -1696,7 +1699,7 @@ fn scalar_text(conn: &Connection, sql: &str, param: &str) -> Result<String, Audi
         .ok_or_else(|| AuditError::corrupt("scalar TEXT query returned no row"))
 }
 
-/// Cursor-drained list read honoring SPEC INV-003. `base_sql` MUST end after
+/// Cursor-drained list read with no silent cap. `base_sql` MUST end after
 /// its `ORDER BY`; this appends the `LIMIT` clause and fetches `limit + 1` as a
 /// truncation probe (dropped from `items`). A limit-less read drains fully.
 fn list_drained<T>(
@@ -3506,7 +3509,7 @@ mod tests {
     }
 
     /// `depth` is stored data: 4096 reaches disk and reads back unchanged, so
-    /// neither this write path nor the `INTEGER` column caps below it (HYLLA §1).
+    /// neither this write path nor the `INTEGER` column caps below it.
     #[tokio::test]
     async fn deep_admission_is_accepted_no_compiled_in_ceiling() {
         let dir = tempfile::tempdir().expect("tempdir");

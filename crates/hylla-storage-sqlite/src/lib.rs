@@ -1625,10 +1625,22 @@ impl SqliteStorage {
     /// never stalls another's write. The mode lives in the file: every later
     /// opener, of any build, shares it.
     ///
+    /// Because the switch writes the file, it first reads the stamp and
+    /// refuses one this build cannot read in this store's role, as the schema
+    /// open does, leaving the file untouched.
+    ///
     /// # Errors
+    /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote, or a
+    /// Compact file outside the board role;
     /// [`SqliteError::WriteAheadLogRefused`] when SQLite keeps another mode;
     /// contention errors under the declared policy.
     pub async fn use_write_ahead_log(&self) -> Result<(), SqliteError> {
+        let role = self.role;
+        // On the writer, the connection the switch then runs on. The stamp
+        // read loads no schema, so it adds no early schema load.
+        self.conn
+            .with_conn(move |conn| crate::schema::read_board_format(conn, role).map(|_format| ()))
+            .await?;
         self.conn.use_write_ahead_log().await
     }
 

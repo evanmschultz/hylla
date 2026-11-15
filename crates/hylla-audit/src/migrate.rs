@@ -30,7 +30,7 @@ pub const SCHEMA_VERSION: i64 = 9;
 /// runs it and its `user_version` stamp in one transaction; every `CREATE` is
 /// also `IF NOT EXISTS`, so a file an older build left half-built still opens.
 ///
-/// Column contract (the durable audit store, SPEC section M INV-213 — FROZEN):
+/// Column contract (the durable audit store — FROZEN):
 /// - `runs`: one finished agent run; `run_id` = caller-minted UUIDv7 PK;
 ///   `workflow_id`/`step_key`/`ended_ms` nullable; `usage_json` opaque JSON.
 /// - `tool_calls`: the run's tool-call stream, composite PK `(run_id, seq)`;
@@ -142,7 +142,7 @@ COMMIT;
 ///   are DISTINCT domains — the parent workflow run vs the parent AGENT audit run
 ///   that reached the trigger surface.
 /// - `depth` = STORED lineage data. **The column declares no maximum, no CHECK
-///   and no default** — HYLLA §1 hardcodes-nothing; a RECURSION ceiling would
+///   and no default** — nothing is hardcoded; a RECURSION ceiling would
 ///   belong to the per-definition declaration, and `WorkflowDefinition` carries
 ///   no field for one. Ceilings on OTHER axes are untouched by that:
 ///   `MAX_NESTING` bounds one definition's graph shape and `loop.max_iterations`
@@ -176,7 +176,7 @@ CREATE TABLE IF NOT EXISTS workflow_admissions (
 /// v4: pins the GRAPH SCOPE a capability was minted for — `artifact_id`,
 /// `branch`, `snapshot`, all `NOT NULL`. See [`crate::AdmissionRecord`] in
 /// `model.rs`. `branch` mirrors
-/// `ArtifactRef`'s mandatory-non-empty contract (HYLLA §1) — emptiness is
+/// `ArtifactRef`'s mandatory-non-empty contract — emptiness is
 /// refused at the write boundary, which the schema cannot express.
 ///
 /// SQLite cannot `ADD COLUMN ... NOT NULL` without a default, so the columns
@@ -693,6 +693,28 @@ fn v6_uuid_tables(conn: &Connection) -> Result<bool, AuditError> {
     }
 }
 
+/// Refuses a file a newer build wrote, with a read alone, so the refusal
+/// leaves the file as it found it. Runs before anything that writes, the
+/// journal mode included.
+///
+/// # Errors
+/// Driver failures, or a `user_version` above [`SCHEMA_VERSION`].
+pub(crate) fn refuse_newer(conn: &Connection) -> Result<(), AuditError> {
+    refuse_above_supported(user_version(conn)?)
+}
+
+/// [`AuditError::UnsupportedSchemaVersion`] for a version above
+/// [`SCHEMA_VERSION`].
+fn refuse_above_supported(found: i64) -> Result<(), AuditError> {
+    if found > SCHEMA_VERSION {
+        return Err(AuditError::UnsupportedSchemaVersion {
+            found,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    Ok(())
+}
+
 /// Migrates the connection's database up to [`SCHEMA_VERSION`].
 ///
 /// Idempotent: a file already at the target version returns `Ok` untouched. A
@@ -712,12 +734,7 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<(), AuditError> {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .seal()?;
         let v = user_version(&tx)?;
-        if v > SCHEMA_VERSION {
-            return Err(AuditError::UnsupportedSchemaVersion {
-                found: v,
-                supported: SCHEMA_VERSION,
-            });
-        }
+        refuse_above_supported(v)?;
         if v == SCHEMA_VERSION {
             tx.commit().seal()?;
             return Ok(());
@@ -1141,7 +1158,7 @@ mod tests {
     }
 
     /// The `depth` column stores 4096 unchanged — the DDL declares no ceiling
-    /// below it (HYLLA §1) — and `definition_ancestry` is CHECK-gated JSON, so a
+    /// below it — and `definition_ancestry` is CHECK-gated JSON, so a
     /// reader never trusts that column's shape.
     #[test]
     fn depth_is_unbounded_data_and_ancestry_must_be_valid_json() {
