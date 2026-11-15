@@ -3,6 +3,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  endSentence,
   LoadError,
   THREAD_OLD,
   THREAD_WAITING,
@@ -64,8 +65,44 @@ describe("LoadError", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
+  it("ends a reason that already ends in a full stop with one stop", () => {
+    render(
+      <LoadError
+        testId={ID}
+        title={THREAD_OLD}
+        error="503 /kanban_card: The work graph is busy. "
+        waiting
+      />,
+    );
+    expect(screen.getByRole("alert").textContent).toBe(
+      `${THREAD_OLD}503 /kanban_card: The work graph is busy. Still waiting for an answer.`,
+    );
+  });
+
   it("says nothing when nothing failed and nothing waits", () => {
     render(<LoadError testId={ID} title={THREAD_OLD} error={null} />);
     expect(screen.queryByTestId(ID)).toBeNull();
+  });
+});
+
+describe("endSentence", () => {
+  it("adds a full stop where the reason has none", () => {
+    expect(endSentence("no link")).toBe("no link.");
+  });
+
+  it("keeps the one full stop a reason already ends in", () => {
+    expect(endSentence("The work graph is busy.")).toBe(
+      "The work graph is busy.",
+    );
+  });
+
+  it("keeps an ending ! or ? and adds no stop", () => {
+    expect(endSentence("Gone!")).toBe("Gone!");
+    expect(endSentence("Gone?")).toBe("Gone?");
+  });
+
+  it("drops trailing white space before it ends the sentence", () => {
+    expect(endSentence("no link  \n")).toBe("no link.");
+    expect(endSentence("busy. ")).toBe("busy.");
   });
 });
