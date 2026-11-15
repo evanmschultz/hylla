@@ -1049,13 +1049,14 @@ fn an_identity_is_alive_only_while_its_instance_runs() {
 }
 
 /// A wrapper whose program, `Contents/MacOS` or `Contents` links outside the
-/// shared folder gives no key to match a process by, even when the program
-/// behind the link is gone; one wholly inside gives its resolved paths.
-/// Catches: a bounds check made on the unresolved path, or skipped when the
-/// file no longer exists.
+/// shared folder, or into another wrapper inside it, or that is itself a link
+/// to another wrapper, gives no key to match a process by, even when the
+/// program behind the link is gone; one with no link gives its resolved paths.
+/// Catches: a bounds check made on the unresolved path, skipped when the file
+/// no longer exists, or satisfied by any place inside the shared folder.
 #[cfg(unix)]
 #[test]
-fn a_wrapper_linked_outside_the_shared_folder_is_refused() {
+fn a_wrapper_path_that_links_anywhere_but_its_own_place_is_refused() {
     use std::os::unix::fs::symlink;
     let shared = tempfile::tempdir().expect("a shared folder");
     let outside = tempfile::tempdir().expect("a folder outside it");
