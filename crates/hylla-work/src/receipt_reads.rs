@@ -1,23 +1,30 @@
 //! Where the work graph answers two questions about receipts: which receipts
-//! an item has, and which items a reader has received. Both are read from
-//! receipt nodes and their `receipt_of` edges. Code that treats a receipt as
-//! a member of the graph (what a card's change count includes, what a purge
-//! or a delete closes, the route projection) reads those nodes itself.
+//! an item has, and which items a reader has received. A Legacy board file
+//! answers from receipt nodes and their `receipt_of` edges; a Compact one
+//! from its receipt table, whose rows a head holds for the items it reads.
+//! What a card's change count includes is read where that count is made:
+//! on Legacy from the receipt nodes on its items, on Compact from the table
+//! rows a head holds (`table_touched`). Code that treats a receipt node as a
+//! member of the graph (what a purge or a delete closes, the route
+//! projection) reads those nodes itself.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use futures::TryStreamExt;
 use hylla_model::{Edge, Node, NodeId, Snapshot};
-use hylla_storage::StorageError;
+use hylla_storage::{BoardFormat, StorageError, WorkReceiptRow};
 
 use crate::head::WorkHead;
+use crate::head::receipts::receipts_of_row;
 use crate::{Receipt, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind, decode};
 
 impl WorkGraph {
     /// Every receipt on each of `items` at HEAD, by item; an item with none
-    /// maps to an empty list.
+    /// maps to an empty list. Each list is in receipt id order.
     ///
-    /// Every format: receipt nodes found through their `receipt_of` edges.
+    /// Legacy: receipt nodes found through their `receipt_of` edges. Compact:
+    /// the table's rows of `items`, each receipt with the id its node has on
+    /// Legacy.
     ///
     /// # Errors
     /// Malformed row or storage failure.
@@ -25,6 +32,21 @@ impl WorkGraph {
         &self,
         items: &[NodeId],
     ) -> Result<BTreeMap<NodeId, Vec<Receipt>>, WorkError> {
+        if self.format == BoardFormat::Compact {
+            let mut out: BTreeMap<NodeId, Vec<Receipt>> = items
+                .iter()
+                .map(|item| (item.clone(), Vec::new()))
+                .collect();
+            for row in self.receipt_rows_of(items).await? {
+                if let Some(list) = out.get_mut(&row.item) {
+                    list.extend(receipts_of_row(self, &row)?);
+                }
+            }
+            for list in out.values_mut() {
+                list.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+            }
+            return Ok(out);
+        }
         let mut out = BTreeMap::new();
         for item in items {
             let mut list = Vec::new();
@@ -36,12 +58,41 @@ impl WorkGraph {
         Ok(out)
     }
 
+    /// The receipt table rows of `items` on a Compact file, each item asked
+    /// for once.
+    ///
+    /// # Errors
+    /// Storage failure, which on a Legacy file is the refusal to read a table
+    /// it does not have.
+    pub(crate) async fn receipt_rows_of(
+        &self,
+        items: &[NodeId],
+    ) -> Result<Vec<WorkReceiptRow>, WorkError> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let items: Vec<NodeId> = items
+            .iter()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        Ok(self
+            .storage
+            .work_receipts_of_items(&self.scope, &items)
+            .try_collect()
+            .await?)
+    }
+
     /// Of `ids`, in the order given, those no name in `recipients` has a
     /// Received receipt on at `at`; an id in `provenance_ids` stays whatever
-    /// its receipts say. The receipt rows read go into `receipt_rows` when
-    /// given, with the read's timings and its edge and row counts.
+    /// its receipts say. The read's timings and its edge and row counts come
+    /// back with them.
     ///
-    /// Every format: `receipt_of` edges by recipient, then their receipt nodes.
+    /// Legacy: `receipt_of` edges by recipient, then their receipt nodes,
+    /// which go into `receipt_rows` when given. Compact: the table's rows of
+    /// `ids`, which hold every stage recorded, at `at` or after; no edge is
+    /// read, the node read takes no time, and `receipt_rows` gets nothing.
     pub(crate) async fn without_received(
         &self,
         ids: Vec<NodeId>,
@@ -50,6 +101,25 @@ impl WorkGraph {
         provenance_ids: &std::collections::HashSet<NodeId>,
         receipt_rows: Option<&mut HashMap<NodeId, Node>>,
     ) -> Result<(Vec<NodeId>, [std::time::Duration; 3], [usize; 2]), WorkError> {
+        if self.format == BoardFormat::Compact {
+            let started = std::time::Instant::now();
+            let rows = self.receipt_rows_of(&ids).await?;
+            let row_time = started.elapsed();
+            let started = std::time::Instant::now();
+            let mut received: std::collections::HashSet<NodeId> = rows
+                .iter()
+                .filter(|row| row.received_at.is_some() && recipients.contains(&row.recipient))
+                .map(|row| row.item.clone())
+                .collect();
+            received.retain(|id| !provenance_ids.contains(id));
+            return Ok((
+                ids.into_iter()
+                    .filter(|id| !received.contains(id))
+                    .collect(),
+                [row_time, std::time::Duration::ZERO, started.elapsed()],
+                [0, rows.len()],
+            ));
+        }
         let started = std::time::Instant::now();
         let edges: Vec<Edge> = self
             .storage
@@ -102,11 +172,17 @@ impl WorkGraph {
 impl WorkHead {
     /// The receipts on `item`, in the order they were written.
     ///
-    /// Every format: receipt nodes held here through their `receipt_of` edges.
+    /// Legacy: receipt nodes held here through their `receipt_of` edges, by
+    /// the write that added each, receipt id breaking a tie. Compact: the
+    /// table rows held here, by each stage's recorded time, receipt id
+    /// breaking a tie.
     ///
     /// # Errors
     /// A receipt edge from a node with no open row, or a malformed row.
     pub fn receipts_of(&self, item: &NodeId) -> Result<Vec<Receipt>, WorkError> {
+        if let Some(list) = self.table_receipts_of(item) {
+            return Ok(list);
+        }
         self.sources_into(item, WorkEdgeKind::ReceiptOf)
             .iter()
             .map(|id| receipt_from(item, self.node(id)?))
@@ -116,7 +192,9 @@ impl WorkHead {
     /// Hands `visit` every receipt held here on an item also held here, with
     /// its receipt node's id, in receipt id order.
     ///
-    /// Every format: receipt nodes held here and their `receipt_of` edges.
+    /// Legacy: receipt nodes held here and their `receipt_of` edges. Compact:
+    /// the table rows held here, each receipt with the id its node has on
+    /// Legacy.
     ///
     /// # Errors
     /// A malformed row, or the first error `visit` returns.
@@ -124,6 +202,15 @@ impl WorkHead {
         &self,
         mut visit: impl FnMut(&NodeId, Receipt) -> Result<(), WorkError>,
     ) -> Result<(), WorkError> {
+        if let Some(every) = self.table_receipts() {
+            for receipt in every {
+                if self.ids_contains(&receipt.item) {
+                    let id = receipt.id.clone();
+                    visit(&id, receipt)?;
+                }
+            }
+            return Ok(());
+        }
         for id in self.ids_of(WorkNodeKind::Receipt) {
             for edge in self.edges_from(&id)? {
                 if edge.kind != WorkEdgeKind::ReceiptOf || !self.ids_contains(&edge.to) {

@@ -6,8 +6,8 @@ use futures::TryStreamExt;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_model::EdgeQuery;
 use hylla_work::{
-    Author, DeclaredColumns, NewCard, NewQuestion, NewWorkNode, ReceiptStage, WorkEdgeKind,
-    WorkError, WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
+    Author, DeclaredColumns, NewCard, NewQuestion, NewWorkNode, ReceiptStage, ReceiptWrite,
+    WorkEdgeKind, WorkError, WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
 };
 
 fn cascade() -> Cascade {
@@ -44,6 +44,22 @@ async fn receipt_batches_are_atomic_idempotent_and_converge_when_overlapping() {
         .expect("batch");
     assert!(first.iter().all(|receipt| receipt.written));
     assert_eq!(work.cas_commit_count().expect("owned adapter") - before, 1);
+    let written = work.node(&first[0].id).await.expect("the receipt node");
+    let record = written.receipt.clone().expect("a receipt record");
+    assert_eq!(
+        (
+            &first[0].item,
+            first[0].recipient.as_str(),
+            first[0].stage,
+            &first[0].at
+        ),
+        (&a.id, record.to.as_str(), record.stage, &record.at),
+        "the answer is the node's record"
+    );
+    assert_eq!(
+        written.author, recipient,
+        "the recipient writes its receipt"
+    );
     let repeated = work
         .record_receipts(
             &[a.id.clone(), b.id.clone()],
@@ -53,7 +69,18 @@ async fn receipt_batches_are_atomic_idempotent_and_converge_when_overlapping() {
         .await
         .expect("repeat");
     assert!(repeated.iter().all(|receipt| !receipt.written));
-    assert_eq!(first[0].node, repeated[0].node);
+    assert_eq!(
+        repeated[0],
+        ReceiptWrite {
+            written: false,
+            ..first[0].clone()
+        }
+    );
+    assert_eq!(
+        work.node(&first[0].id).await.expect("the receipt node"),
+        written,
+        "the repeat leaves the first node as it was: uuid, version and author"
+    );
     assert_eq!(work.cas_commit_count().expect("owned adapter") - before, 1);
     let rival = open(&dir).await;
     let left_ids = [a.id.clone(), c.id.clone()];
@@ -293,25 +320,48 @@ async fn a_receipt_is_written_once_per_item_recipient_and_stage() {
         .await
         .expect("delivered");
     assert!(first.written);
-    let receipt = first.node.receipt.clone().expect("a receipt record");
+    let node = work.node(&first.id).await.expect("the receipt node");
+    let receipt = node.receipt.clone().expect("a receipt record");
     assert_eq!(receipt.to, "orchestrator");
     assert_eq!(receipt.stage, ReceiptStage::Delivered);
     assert!(is_rfc3339_utc(&receipt.at), "{}", receipt.at);
-    assert_eq!(first.node.author, orch, "the recipient writes its receipt");
+    assert_eq!(node.author, orch, "the recipient writes its receipt");
+    assert_eq!(
+        (
+            &first.item,
+            first.recipient.as_str(),
+            first.stage,
+            &first.at
+        ),
+        (&said.id, receipt.to.as_str(), receipt.stage, &receipt.at),
+        "the answer is the node's record"
+    );
 
     let again = work
         .record_receipt(&said.id, &orch, ReceiptStage::Delivered)
         .await
         .expect("again");
     assert!(!again.written, "a second write writes nothing");
-    assert_eq!(again.node, first.node, "and returns the first");
+    assert_eq!(
+        again,
+        ReceiptWrite {
+            written: false,
+            ..first.clone()
+        },
+        "and returns the first"
+    );
+    assert_eq!(
+        work.node(&first.id).await.expect("the receipt node"),
+        node,
+        "and leaves the first node as it was"
+    );
 
     let received = work
         .record_receipt(&said.id, &orch, ReceiptStage::Received)
         .await
         .expect("received");
     assert!(received.written);
-    assert_ne!(received.node.id, first.node.id);
+    assert_ne!(received.id, first.id);
     work.record_receipt(&on.id, &orch, ReceiptStage::Delivered)
         .await
         .expect("the card's own");
@@ -405,7 +455,6 @@ async fn a_card_delete_takes_its_receipts_and_does_not_ask_to_have_seen_them() {
             work.record_receipt(item, &orch, stage)
                 .await
                 .expect("receipt")
-                .node
                 .id,
         );
     }
@@ -456,7 +505,7 @@ async fn a_receipt_racing_a_delete_never_hangs_on_a_closed_item() {
             other => panic!("iteration {i}: unexpected outcome {other:?}"),
         }
         if let (Ok(_), Ok(r)) = (&deleted, &receipt) {
-            assert!(work.node(&r.node.id).await.is_err(), "iteration {i}");
+            assert!(work.node(&r.id).await.is_err(), "iteration {i}");
         }
         let edges: Vec<_> = work
             .storage()

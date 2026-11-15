@@ -6712,13 +6712,19 @@ impl WorkGraph {
             .filter(|id| !answers.iter().any(|edge| edge.to == **id))
             .cloned()
             .collect();
-        let receipts = edges_at(
-            open.clone(),
-            true,
-            vec![WorkEdgeKind::ReceiptOf.as_str().to_owned()],
-        )
-        .await?;
-        let outgoing = edges_at(open, false, Vec::new()).await?;
+        // A Compact file's receipts are its table rows, held below.
+        let receipts = match self.format {
+            BoardFormat::Legacy => {
+                edges_at(
+                    open.clone(),
+                    true,
+                    vec![WorkEdgeKind::ReceiptOf.as_str().to_owned()],
+                )
+                .await?
+            }
+            BoardFormat::Compact => Vec::new(),
+        };
+        let outgoing = edges_at(open.clone(), false, Vec::new()).await?;
         let mut named: Vec<NodeId> = receipts.iter().map(|edge| edge.from.clone()).collect();
         named.extend(
             outgoing
@@ -6734,11 +6740,13 @@ impl WorkGraph {
             .try_collect()
             .await?;
         rows.extend(more);
-        Ok(self.view_of(
+        let mut head = self.view_of(
             rows.into_iter(),
             answers.into_iter().chain(receipts).chain(outgoing),
             at,
-        ))
+        );
+        head.hold_receipts_of(self, &open).await?;
+        Ok(head)
     }
 
     /// One mark and every question row open at it. The id range reads what is
