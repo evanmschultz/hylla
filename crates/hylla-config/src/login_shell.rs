@@ -372,19 +372,111 @@ mod tests {
         );
     }
 
+    // A copy of hylla-test-support's `admit`; it folds into one shared helper when the crate map is ruled. Card tests-program-start-helper-for-the-sessions-and-config-crates-2026-11-15.
+    mod warm_up {
+        use std::path::Path;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        /// How long macOS may take to admit a program file it has never started. This bounds the
+        /// OS, never the code under test: past it the machine is at fault, and the failure says
+        /// so. It is not a limit on our code and must never be used to cover a wait on it.
+        pub const ADMISSION_BOUND: Duration = Duration::from_secs(120);
+
+        /// The argument [`admit`] passes to a test's own script. A script that starts with
+        /// [`SCRIPT_ADMIT_LINE`] exits 0 on it at once, before it leaves any evidence a test reads.
+        pub const ADMIT_ARG: &str = "--hylla-test-admit";
+
+        /// The first line after a test script's shebang: it ends the script at once when [`admit`]
+        /// runs it with [`ADMIT_ARG`], so the warm-up writes nothing the test later asserts on.
+        pub const SCRIPT_ADMIT_LINE: &str = "[ \"$1\" = --hylla-test-admit ] && exit 0\n";
+
+        /// Starts `program` with `args` once and waits for it to exit 0, so macOS has admitted
+        /// this file before a test starts it under the test's own limit. Call it after each write
+        /// of the file: a new file, even at an old path, is checked again.
+        ///
+        /// The start runs on a thread of its own, since the OS may hold the start itself, so the
+        /// whole warm-up is bounded by [`ADMISSION_BOUND`].
+        pub fn admit(program: &Path, args: &[&str]) {
+            let shown = std::iter::once(program.display().to_string())
+                .chain(args.iter().map(|a| (*a).to_owned()))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let late = || {
+                format!(
+                    "macOS did not start a new program file within {}s: `{shown}`. This bounds \
+                     the OS's check of a new file, not the code under test",
+                    ADMISSION_BOUND.as_secs()
+                )
+            };
+            let deadline = Instant::now() + ADMISSION_BOUND;
+            let mut command = Command::new(program);
+            command
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped());
+            let (started, spawned) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                // WHY: the receiver is gone only once the test has already failed on the bound.
+                let _ = started.send(command.spawn());
+            });
+            // A start still held past the bound is left to its thread: the test fails here
+            // either way, and the program exits at once on these arguments once the OS lets it.
+            let mut child = spawned
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|_| panic!("{}", late()))
+                .unwrap_or_else(|e| panic!("admit: cannot start `{shown}`: {e}"));
+            let status = loop {
+                if let Some(status) = child
+                    .try_wait()
+                    .unwrap_or_else(|e| panic!("cannot poll `{shown}`: {e}"))
+                {
+                    break status;
+                }
+                if Instant::now() > deadline {
+                    let _ = child.kill(); // WHY: the panic below is the verdict.
+                    let _ = child.wait();
+                    panic!("{}", late());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            let stderr = child
+                .wait_with_output()
+                .map(|out| String::from_utf8_lossy(&out.stderr).into_owned())
+                .unwrap_or_default();
+            assert!(status.success(), "`{shown}` exited {status}: {stderr}");
+        }
+
+        /// The script line and the argument are two spellings of one word: a mismatch would run
+        /// the whole script on every warm-up.
+        #[test]
+        fn the_script_line_ends_on_the_admit_argument() {
+            assert_eq!(
+                SCRIPT_ADMIT_LINE,
+                format!("[ \"$1\" = {ADMIT_ARG} ] && exit 0\n")
+            );
+        }
+    }
+
+    use warm_up::{ADMIT_ARG, SCRIPT_ADMIT_LINE, admit};
+
     /// A stand-in for a login shell whose environment is exactly `env`, so nothing the test
     /// process inherited reaches it. It skips the terminal flags and runs the command it is given.
+    /// macOS has already started it once, so [`CAPTURE_TIMEOUT`] times the shell read, not the
+    /// OS's check of a new file. That start writes nothing.
     fn fake_shell(dir: &Path, env: &[&str]) -> String {
         use std::os::unix::fs::PermissionsExt as _;
         let quoted: Vec<String> = env.iter().map(|pair| format!("'{pair}'")).collect();
         let script = format!(
-            "#!/bin/sh\nwhile [ \"$#\" -gt 0 ] && [ \"$1\" != -c ]; do shift; done\n\
-             exec /usr/bin/env -i PATH=/usr/bin:/bin {} /bin/sh \"$@\"\n",
+            "#!/bin/sh\n{SCRIPT_ADMIT_LINE}while [ \"$#\" -gt 0 ] && [ \"$1\" != -c ]; do shift; \
+             done\nexec /usr/bin/env -i PATH=/usr/bin:/bin {} /bin/sh \"$@\"\n",
             quoted.join(" ")
         );
         let path = dir.join("fake-shell");
         std::fs::write(&path, script).expect("write the shell");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        admit(&path, &[ADMIT_ARG]);
         path.to_str().expect("utf-8").to_owned()
     }
 
@@ -446,11 +538,16 @@ mod tests {
 
     /// A stand-in for the person's login shell, written into `dir`. It records the arguments it
     /// was started with, one per line, in `shell-ran`; exports `exports` as their startup files
-    /// would; then runs the command it was given with `/bin/sh`.
+    /// would; then runs the command it was given with `/bin/sh`. macOS has already started it
+    /// once, recording nothing, so [`CAPTURE_TIMEOUT`] times the shell read, not the OS's check of
+    /// a new file.
     fn fake_login_shell(dir: &Path, exports: &[(&str, &str)]) -> (String, PathBuf) {
         use std::os::unix::fs::PermissionsExt as _;
         let ran = dir.join("shell-ran");
-        let mut script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", ran.display());
+        let mut script = format!(
+            "#!/bin/sh\n{SCRIPT_ADMIT_LINE}printf '%s\\n' \"$@\" > '{}'\n",
+            ran.display()
+        );
         for (name, value) in exports {
             script.push_str(&format!("export {name}='{value}'\n"));
         }
@@ -459,6 +556,11 @@ mod tests {
         let path = dir.join("fake-login-shell");
         std::fs::write(&path, script).expect("write the shell");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        admit(&path, &[ADMIT_ARG]);
+        assert!(
+            !ran.exists(),
+            "the warm-up start was recorded as a shell run"
+        );
         (path.to_str().expect("utf-8").to_owned(), ran)
     }
 
