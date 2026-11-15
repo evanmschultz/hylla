@@ -84,7 +84,7 @@ fn kind_list() -> String {
 /// Whether row `r` belongs in the index: open, of a card-text kind, valid
 /// JSON, and no board-change line. Bad JSON is guarded first, so a row of it
 /// stays writable and is left out.
-fn qualifies(r: &str) -> String {
+pub(crate) fn qualifies(r: &str) -> String {
     format!(
         "{r}.version_end IS NULL AND {r}.kind IN ({}) AND CASE WHEN json_valid({r}.content) THEN json_type({r}.content, '$.change') IS NULL ELSE 0 END",
         kind_list()
