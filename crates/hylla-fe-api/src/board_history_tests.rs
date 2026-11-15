@@ -398,7 +398,10 @@ async fn each_edit_of_a_card_is_its_history_not_its_thread() {
         let card_id = remarked_card_by(&work, person(), "own", "Own card").await;
         let link = LinkRequest {
             key: "worked".to_owned(),
-            target: LinkRequestTarget::Card { id: linked },
+            target: LinkRequestTarget::Card {
+                id: linked,
+                title: None,
+            },
         };
         edit_as_the_person(&work, &settings, &card_id, Some("Mine"), None, None).await;
         edit_as_the_person(&work, &settings, &card_id, None, Some("new words"), None).await;

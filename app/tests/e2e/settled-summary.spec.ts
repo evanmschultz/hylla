@@ -281,6 +281,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "kanban.spec.ts": "not-readiness",
   "keyring-toast.spec.ts": "not-readiness",
   "launch-command-dialog.spec.ts": "not-readiness",
+  "link-picker-filters.spec.ts": "not-readiness",
   "link-picker-words.spec.ts": "not-readiness",
   "listen-refused.spec.ts": "not-readiness",
   "mount/boardFinder.tsx": "not-readiness",
