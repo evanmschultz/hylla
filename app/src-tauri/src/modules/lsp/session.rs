@@ -1,7 +1,7 @@
-use std::io::{Read, Write};
-use std::process::{ChildStdin, Command, Stdio};
+use std::io::{self, Read, Write};
+use std::process::{ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -28,10 +28,124 @@ pub struct LspExit {
     pub reason: Option<String>,
 }
 
+#[cfg(unix)]
+type GroupSignal = fn(libc::pid_t, libc::c_int) -> libc::c_int;
+
+#[cfg(unix)]
+fn signal_group(pgid: libc::pid_t, signal: libc::c_int) -> libc::c_int {
+    // SAFETY: kill(2) takes plain integers and touches no memory of ours.
+    unsafe { libc::kill(-pgid, signal) }
+}
+
+// Blocks until the child `pid` exits, and leaves it un-reaped.
+#[cfg(unix)]
+fn wait_exit_noreap(pid: u32) -> io::Result<()> {
+    loop {
+        // SAFETY: siginfo_t is plain data, so all zeroes is a valid value.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` is a valid siginfo_t that waitid only writes into.
+        let ret = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if ret == 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() != io::ErrorKind::Interrupted {
+            return Err(err);
+        }
+    }
+}
+
+/// The server process, and whether it has been reaped.
+///
+/// The server leads its own process group, so the group id is its pid. That
+/// id is ours only while the leader is an un-reaped child of ours. After the
+/// reap the number can go to a new process, and a group signal could kill a
+/// stranger's group. So the reap and every group signal take one lock, and no
+/// group signal follows the reap. All reaps of the leader go through `wait`.
+struct Leader {
+    child: Arc<SharedChild>,
+    pid: u32,
+    reaped: Mutex<bool>,
+    #[cfg(unix)]
+    signal_group: GroupSignal,
+}
+
+impl Leader {
+    fn new(child: Arc<SharedChild>) -> Self {
+        let pid = child.id();
+        Self {
+            child,
+            pid,
+            reaped: Mutex::new(false),
+            #[cfg(unix)]
+            signal_group,
+        }
+    }
+
+    fn lock_reaped(&self) -> MutexGuard<'_, bool> {
+        // A bool cannot be left half-written, so a poisoned lock is still valid.
+        self.reaped.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Kills the leader and, on Unix, its group. Does nothing once the leader
+    /// is reaped.
+    fn kill(&self) {
+        let reaped = self.lock_reaped();
+        if *reaped {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            let _ = (self.signal_group)(self.pid as libc::pid_t, libc::SIGKILL);
+        }
+        let _ = self.child.kill();
+    }
+
+    /// Waits for the leader to exit, kills what is left of its group while
+    /// the exited leader still holds the group id, then reaps the leader.
+    #[cfg(unix)]
+    fn wait(&self) -> io::Result<ExitStatus> {
+        let exited = wait_exit_noreap(self.pid);
+        let mut reaped = self.lock_reaped();
+        if let Err(e) = exited {
+            // We cannot tell whether we still hold the group id: send nothing.
+            log::warn!("lsp pid={} exit wait failed: {e}", self.pid);
+            *reaped = true;
+            drop(reaped);
+            return self.child.wait();
+        }
+        if !*reaped {
+            let _ = (self.signal_group)(self.pid as libc::pid_t, libc::SIGKILL);
+        }
+        *reaped = true;
+        // The leader has exited, so this reap returns at once, under the lock.
+        let status = self.child.wait();
+        drop(reaped);
+        status
+    }
+
+    /// Waits for the leader to exit and reaps it. The open process handle
+    /// keeps the pid ours, so this waits without the lock and `kill` never
+    /// blocks behind it.
+    #[cfg(windows)]
+    fn wait(&self) -> io::Result<ExitStatus> {
+        let status = self.child.wait();
+        *self.lock_reaped() = true;
+        status
+    }
+}
+
 pub struct LspSession {
     #[cfg(windows)]
     _job: Option<crate::modules::proc::job::ProcessJob>,
-    child: Arc<SharedChild>,
+    leader: Arc<Leader>,
     stdin: Mutex<Option<ChildStdin>>,
     pub(super) exited: Arc<AtomicBool>,
 }
@@ -48,14 +162,10 @@ impl LspSession {
 
     // Servers fork helpers (cargo check, rustc, proc-macro hosts); killing
     // only the leader leaves them burning CPU. Unix: signal the process
-    // group. Windows: the Job Object covers the tree.
+    // group while the leader is held. Windows: the Job Object covers the tree.
     pub fn kill(&self) {
         *self.stdin.lock().unwrap() = None;
-        #[cfg(unix)]
-        unsafe {
-            libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL);
-        }
-        let _ = self.child.kill();
+        self.leader.kill();
     }
 }
 
@@ -124,11 +234,12 @@ pub fn spawn(
         }
     };
 
+    let leader = Arc::new(Leader::new(child));
     let exited = Arc::new(AtomicBool::new(false));
     let session = Arc::new(LspSession {
         #[cfg(windows)]
         _job: job,
-        child: child.clone(),
+        leader: leader.clone(),
         stdin: Mutex::new(Some(stdin)),
         exited: exited.clone(),
     });
@@ -207,7 +318,7 @@ pub fn spawn(
     let kill_reason: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     {
         let cap_mb = max_rss_mb.unwrap_or(DEFAULT_MAX_RSS_MB);
-        let pid = child.id();
+        let pid = leader.pid;
         let session_w = session.clone();
         let exited_m = exited.clone();
         let reason_w = kill_reason.clone();
@@ -244,12 +355,12 @@ pub fn spawn(
             .map_err(|e| e.to_string())?;
     }
 
-    let child_waiter = child;
+    let leader_waiter = leader;
     let exited_w = exited;
     thread::Builder::new()
         .name(format!("hylla-lsp-waiter-{id}"))
         .spawn(move || {
-            let code = match child_waiter.wait() {
+            let code = match leader_waiter.wait() {
                 Ok(status) => status.code(),
                 Err(e) => {
                     log::warn!("lsp id={id} wait failed: {e}");
@@ -284,14 +395,130 @@ pub fn spawn(
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::os::unix::process::CommandExt;
+    use std::sync::atomic::AtomicUsize;
+
     use super::*;
 
-    fn dummy_session(child: Arc<SharedChild>, stdin: Option<ChildStdin>) -> LspSession {
+    fn session_with(leader: Leader, stdin: Option<ChildStdin>) -> LspSession {
         LspSession {
-            child,
+            leader: Arc::new(leader),
             stdin: Mutex::new(stdin),
             exited: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    fn dummy_session(child: Arc<SharedChild>, stdin: Option<ChildStdin>) -> LspSession {
+        session_with(Leader::new(child), stdin)
+    }
+
+    fn assert_gone_within(pid: libc::pid_t, limit: Duration, what: &str) {
+        let deadline = Instant::now() + limit;
+        // SAFETY: signal 0 sends nothing; it only checks that the pid exists.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(Instant::now() < deadline, "{what}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    // True when `pid` is a child of ours that has exited and is not yet reaped.
+    fn is_unreaped_zombie(pid: libc::pid_t) -> bool {
+        // SAFETY: siginfo_t is plain data, so all zeroes is a valid value.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` is a valid siginfo_t that waitid only writes into.
+        let ret = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+            )
+        };
+        ret == 0 && info.si_signo == libc::SIGCHLD
+    }
+
+    static AFTER_REAP_SIGNALS: AtomicUsize = AtomicUsize::new(0);
+
+    fn count_after_reap_signal(_pgid: libc::pid_t, _signal: libc::c_int) -> libc::c_int {
+        AFTER_REAP_SIGNALS.fetch_add(1, Ordering::SeqCst);
+        0
+    }
+
+    /// Once the leader is reaped, neither `kill` nor `Drop` signals its group.
+    /// Catches: a `kill` that signals the group without checking that the
+    /// leader is still held, which can kill a stranger's group after pid reuse.
+    #[test]
+    fn kill_after_reap_sends_no_group_signal() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "exit 0"]).stdin(Stdio::null());
+        let child = Arc::new(SharedChild::spawn(&mut cmd).expect("spawn"));
+        let leader = Leader {
+            signal_group: count_after_reap_signal,
+            ..Leader::new(child)
+        };
+        let session = session_with(leader, None);
+
+        session.leader.wait().expect("wait");
+        let at_reap = AFTER_REAP_SIGNALS.load(Ordering::SeqCst);
+        session.kill();
+        drop(session);
+
+        assert_eq!(
+            AFTER_REAP_SIGNALS.load(Ordering::SeqCst),
+            at_reap,
+            "group signalled after the leader was reaped"
+        );
+    }
+
+    static EXIT_SIGNALS: AtomicUsize = AtomicUsize::new(0);
+    static EXIT_SIGNALS_HELD: AtomicUsize = AtomicUsize::new(0);
+
+    fn record_exit_signal(pgid: libc::pid_t, signal: libc::c_int) -> libc::c_int {
+        EXIT_SIGNALS.fetch_add(1, Ordering::SeqCst);
+        if is_unreaped_zombie(pgid) {
+            EXIT_SIGNALS_HELD.fetch_add(1, Ordering::SeqCst);
+        }
+        signal_group(pgid, signal)
+    }
+
+    /// When the leader exits by itself, `wait` kills the helper left in its
+    /// group, with one group signal sent while the exited leader is not yet
+    /// reaped.
+    /// Catches: a waiter that reaps first and signals the group later, or
+    /// never, which leaves helpers running or signals a group we no longer hold.
+    #[test]
+    fn leader_exit_kills_group_before_reap() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .process_group(0);
+        let child = Arc::new(SharedChild::spawn(&mut cmd).expect("spawn"));
+        let mut stdout = child.take_stdout();
+        let leader = Leader {
+            signal_group: record_exit_signal,
+            ..Leader::new(child)
+        };
+        let session = session_with(leader, None);
+
+        let mut out = String::new();
+        stdout
+            .as_mut()
+            .expect("stdout")
+            .read_to_string(&mut out)
+            .expect("read helper pid");
+        let helper: libc::pid_t = out.trim().parse().expect("pid");
+
+        session.leader.wait().expect("wait");
+        assert_gone_within(helper, Duration::from_secs(2), "helper outlived its leader");
+        drop(session);
+
+        assert_eq!(EXIT_SIGNALS.load(Ordering::SeqCst), 1, "group signals sent");
+        assert_eq!(
+            EXIT_SIGNALS_HELD.load(Ordering::SeqCst),
+            1,
+            "group signals sent while the leader was held"
+        );
     }
 
     #[test]
@@ -315,45 +542,43 @@ mod tests {
         }
     }
 
+    /// `kill` on a live session ends the leader and the helper in its group.
+    /// Catches: a `kill` that signals only the leader, or that skips the group
+    /// while the leader is still held.
     #[test]
     fn kill_takes_down_process_group() {
         let mut cmd = Command::new("/bin/sh");
         cmd.args(["-c", "sleep 30 & echo $!; wait"])
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped());
-        unsafe {
-            use std::os::unix::process::CommandExt;
-            cmd.pre_exec(|| {
-                libc::setpgid(0, 0);
-                Ok(())
-            });
-        }
+            .stdout(Stdio::piped())
+            .process_group(0);
         let child = Arc::new(SharedChild::spawn(&mut cmd).expect("spawn"));
         let stdin = child.take_stdin();
-        let mut stdout = child.take_stdout().expect("stdout");
+        let mut stdout = child.take_stdout();
+        let session = dummy_session(child, stdin);
 
         let mut buf = [0u8; 32];
-        let n = stdout.read(&mut buf).expect("read grandchild pid");
-        let grandchild: i32 = String::from_utf8_lossy(&buf[..n])
+        let n = stdout
+            .as_mut()
+            .expect("stdout")
+            .read(&mut buf)
+            .expect("read grandchild pid");
+        let grandchild: libc::pid_t = String::from_utf8_lossy(&buf[..n])
             .trim()
             .parse()
             .expect("pid");
 
-        let session = dummy_session(child.clone(), stdin);
         session.kill();
-        let _ = child.wait();
-
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            let alive = unsafe { libc::kill(grandchild, 0) } == 0;
-            if !alive {
-                break;
-            }
-            assert!(Instant::now() < deadline, "grandchild survived group kill",);
-            thread::sleep(Duration::from_millis(20));
-        }
+        session.leader.wait().expect("wait");
+        assert_gone_within(
+            grandchild,
+            Duration::from_secs(2),
+            "grandchild survived group kill",
+        );
     }
 
+    /// After `kill`, writes fail instead of reaching a dead server.
+    /// Catches: a `kill` that leaves the stdin pipe open.
     #[test]
     fn write_after_kill_errors() {
         let mut cmd = Command::new("/bin/cat");
@@ -364,5 +589,6 @@ mod tests {
 
         session.kill();
         assert!(session.write_message("{}").is_err());
+        session.leader.wait().expect("wait");
     }
 }
