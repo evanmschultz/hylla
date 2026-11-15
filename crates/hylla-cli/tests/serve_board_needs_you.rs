@@ -327,10 +327,12 @@ fn the_declared_property_decides_never_the_column_name() {
     assert_eq!(env.pushed(), [TITLE], "the user's own column asks");
 }
 
-/// A card that could not be asked about under the declared limits is refused
-/// the move, so it never sits in the column asking nobody.
+/// A card whose stored title is over a lowered limit still moves in and is
+/// asked: the question carries the card's own words, which a move never
+/// refuses for size. Catches a move that checks carried text against the
+/// limits an agent's new words keep.
 #[test]
-fn a_card_that_cannot_be_asked_is_refused_the_move_and_stays() {
+fn a_card_over_a_lowered_limit_still_moves_in_and_is_asked() {
     let env = env();
     create(&env.data_dir, "long", "backlog");
     let response = serve_with(
@@ -342,14 +344,13 @@ fn a_card_that_cannot_be_asked_is_refused_the_move_and_stays() {
         )],
     )
     .remove(0);
-    let error = response
-        .get("error")
-        .unwrap_or_else(|| panic!("must be refused: {response}"));
-    assert_eq!(error["data"]["hylla_error"], json!("too-long"), "{error}");
+    assert!(response.get("error").is_none(), "must move: {response}");
+    let moved = &response["result"]["structuredContent"];
+    assert_eq!(moved["needs_you"]["raised"], json!(true), "{moved}");
     let listed = board_card(&env.data_dir, "long");
-    assert_eq!(listed["column"], json!("backlog"), "{listed}");
-    assert_eq!(listed["questions"], json!([]), "{listed}");
-    assert!(env.pushed().is_empty());
+    assert_eq!(listed["column"], json!(NEEDS_YOU), "{listed}");
+    assert_eq!(listed["questions"][0]["title"], json!(TITLE), "{listed}");
+    assert_eq!(env.pushed(), [TITLE], "asked once, with the card's title");
 }
 
 /// The developer's phone choice governs this push exactly as it governs a
