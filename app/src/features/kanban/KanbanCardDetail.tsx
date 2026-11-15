@@ -201,6 +201,7 @@ import {
   type RespondOn,
   respondFor,
   useRespondOn,
+  useUnavailable,
 } from "./entryRespond";
 import { detailsWhat } from "./itemDetails";
 import { useKeptLinks } from "./keptLinks";
@@ -559,8 +560,7 @@ const Entry = memo(function Entry({
   linked?: boolean;
   /**
    * Respond and Respond all, on an entry someone else wrote: each opens the
-   * comment box addressed to exactly whom it says (DL-555 item 3). `all` is
-   * absent when it would address no one Respond does not.
+   * comment box addressed to exactly whom it says (DL-555 item 3).
    */
   respond?: RespondOn;
 }): ReactElement {
@@ -642,6 +642,7 @@ function RespondButtons({
   author: string;
 }): ReactElement {
   const size = isPhoneBuild() ? "touch" : "sm";
+  const unavailable = useUnavailable(respond.unavailable);
   return (
     <>
       <Button
@@ -652,7 +653,7 @@ function RespondButtons({
         data-respond="one"
         // The visible word first, so a voice command that says it still works.
         aria-label={`Respond to ${author}`}
-        aria-disabled={respond.unavailable || undefined}
+        aria-disabled={unavailable}
         onMouseDown={(e) => e.preventDefault()}
         onClick={respond.one}
       >
@@ -666,7 +667,7 @@ function RespondButtons({
           data-reply-button=""
           data-respond="all"
           aria-label={`Respond all: ${respond.all.names.join(", ")}`}
-          aria-disabled={respond.unavailable || undefined}
+          aria-disabled={unavailable}
           onMouseDown={(e) => e.preventDefault()}
           onClick={respond.all.run}
         >
@@ -3854,8 +3855,7 @@ export function KanbanCardDetail({
       : (defaultRecipients(names, person, card) ?? NO_NAMES);
   const commentRecipients: readonly string[] =
     kept === null ? startTo : (keptOnCard(kept, names, card) ?? kept.names);
-  // The box opening takes room from the thread: what is answered stays in
-  // sight above it.
+  // The box takes room from the thread: the entry answered stays in sight.
   const respond = useRespondOn(
     person,
     writers,
