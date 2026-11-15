@@ -10,7 +10,8 @@ import { workWrite, workWrites } from "./work-writes";
 /**
  * An open card always shows its true state, against the LIVE devserver. A
  * thread that could not be read says so, with Try again. One whose two reads
- * are both still on their way says it waits, and starts no more. A card that
+ * are both still on their way says it waits, and starts no more; a read that
+ * fails then is said, still waiting, with no Try again. A card that
  * leaves the board while open is read again and shows what that read found.
  *
  * Each test makes its own card: an archived or deleted card is not there for
@@ -149,6 +150,158 @@ async function answer(route: Route): Promise<void> {
   await route.fulfill({ response });
 }
 
+/** Reads of one card held at the route, unanswered, while `holding`. */
+interface HeldReads {
+  holding: boolean;
+  /** Reads of the card asked while holding. */
+  asked: number;
+  /** The reads held now, oldest first. */
+  held: Route[];
+  /** When each read asked was held (ms since the epoch), in ask order. */
+  heldAt: number[];
+  /** When the page first gave up a read of the card (ms since the epoch). */
+  gaveUpAt: number | null;
+}
+
+/** Holds every read of card `id` the page asks while `holding` is set. */
+async function holdReads(page: Page, id: string): Promise<HeldReads> {
+  const reads: HeldReads = {
+    holding: false,
+    asked: 0,
+    held: [],
+    heldAt: [],
+    gaveUpAt: null,
+  };
+  const isRead = (url: string) =>
+    backendRoute("/kanban_card\\?").test(url) &&
+    new URL(url).searchParams.get("id") === id;
+  await page.route(backendRoute("/kanban_card\\?"), async (route) => {
+    if (!reads.holding || !isRead(route.request().url()))
+      return route.fallback();
+    reads.asked += 1;
+    reads.heldAt.push(Date.now());
+    reads.held.push(route);
+  });
+  // A held read given up at the transport's deadline frees its place.
+  page.on("requestfailed", (request) => {
+    if (reads.gaveUpAt === null && isRead(request.url()))
+      reads.gaveUpAt = Date.now();
+  });
+  return reads;
+}
+
+/** Seconds from `from` to `to`, both ms since the epoch, for a message. */
+function secs(from: number, to: number): string {
+  return ((to - from) / 1_000).toFixed(2);
+}
+
+/** Runs a synchronous write and gives how long it took, in ms. */
+function timed(write: () => void): number {
+  const start = Date.now();
+  write();
+  return Date.now() - start;
+}
+
+/**
+ * Fails if a third read started while both earlier reads were in flight:
+ * before the page gave one up, and inside the first one's deadline.
+ */
+function noThirdWhileBothHeld(reads: HeldReads): void {
+  const [first, , third] = reads.heldAt;
+  if (third === undefined) return;
+  // The give-up and the read it frees a place for may reach this test in
+  // either order, so the deadline bounds it as well.
+  const freed = Math.min(
+    reads.gaveUpAt ?? Number.POSITIVE_INFINITY,
+    first + HTTP_DEADLINE_MS - 1_000,
+  );
+  if (third >= freed) return;
+  throw new Error(
+    `a third read started at t=${secs(first, third)} s while both earlier reads were still in flight`,
+  );
+}
+
+/**
+ * Fails, with what was measured, once the read held at `heldAt[index]` may
+ * have been given up: a place freed then makes any later check of two held
+ * reads prove nothing, so the run has not proven the rule.
+ */
+function insideDeadline(
+  reads: HeldReads,
+  index: number,
+  what: string,
+  writeMs: number,
+): void {
+  const heldAt = reads.heldAt[index];
+  const now = Date.now();
+  if (reads.gaveUpAt === null && now - heldAt < HTTP_DEADLINE_MS - 1_000)
+    return;
+  const gaveUp =
+    reads.gaveUpAt === null
+      ? `was ${secs(heldAt, now)} s old`
+      : `was given up ${secs(heldAt, reads.gaveUpAt)} s after it started`;
+  throw new Error(
+    `the window closed before the check: the last write took ${writeMs} ms and ${what} ${gaveUp}`,
+  );
+}
+
+/**
+ * Checks that no read beyond the two held started: a real third read is said
+ * first, then a window that closed before the check, then the count.
+ */
+function onlyTwoAsked(reads: HeldReads, writeMs: number): void {
+  noThirdWhileBothHeld(reads);
+  insideDeadline(reads, 0, "the first held read", writeMs);
+  expect(reads.asked, "card reads asked while both are held").toBe(2);
+}
+
+/** Waits until a board poll sent after `written` has read that change. */
+async function changeRead(
+  polls: { marks: number; since: number[] },
+  written: number,
+): Promise<void> {
+  await expect
+    .poll(() => polls.since.some((sent) => sent >= written), {
+      message: "a read of the board's changes sent after the last write",
+      timeout: 5_000,
+    })
+    .toBe(true);
+  // Polls never overlap: a later one means that change has been read.
+  const marksSeen = polls.marks;
+  await expect
+    .poll(() => polls.marks, {
+      message: "a poll after the last change was read",
+      timeout: 5_000,
+    })
+    .toBeGreaterThan(marksSeen);
+}
+
+/** Stops holding, and answers every read still held. */
+async function releaseHeld(reads: HeldReads): Promise<void> {
+  reads.holding = false;
+  // A read the page gave up at its deadline can no longer be answered.
+  for (const route of reads.held.splice(0))
+    await answer(route).catch(() => undefined);
+}
+
+/** Writes `body` on `card` as an orchestrator. */
+function noteOn(card: OwnCard, body: string): void {
+  workWrite("hylla_card_comment", { card_key: card.key, author: ORCH, body });
+}
+
+/**
+ * Two changes to `card`, each seen on a poll that asks a read, both held.
+ * Gives how long the second write took, in ms: it runs while the first read
+ * is held, so it spends that read's time.
+ */
+async function bothHeld(card: OwnCard, reads: HeldReads): Promise<number> {
+  noteOn(card, SECOND_NOTE);
+  await expect.poll(() => reads.asked, { timeout: 15_000 }).toBe(1);
+  const writeMs = timed(() => noteOn(card, THIRD_NOTE));
+  await expect.poll(() => reads.asked, { timeout: 5_000 }).toBe(2);
+  return writeMs;
+}
+
 /** The card's key, version and every entry on it, read as an orchestrator. */
 function threadOf(key: string): { version: string; thread: string[] } {
   const read = workWrite("hylla_card_get", { card_id: key }) as {
@@ -227,24 +380,9 @@ test.describe("an open card shows its true state (live devserver)", () => {
   }, testInfo) => {
     const card = cardWithNote(testInfo, "waits");
     // Every read of this card after the first is held at the route, unanswered.
-    const held: Route[] = [];
-    let asked = 0;
-    let holding = false;
-    let firstHeldAt = 0;
-    await page.route(backendRoute("/kanban_card\\?"), async (route) => {
-      const id = new URL(route.request().url()).searchParams.get("id");
-      if (!holding || id !== card.id) return route.fallback();
-      asked += 1;
-      if (asked === 1) firstHeldAt = Date.now();
-      held.push(route);
-    });
+    const reads = await holdReads(page, card.id);
+    const { held } = reads;
     const polls = boardPolls(page);
-    const comment = (body: string) =>
-      workWrite("hylla_card_comment", {
-        card_key: card.key,
-        author: ORCH,
-        body,
-      });
     const answerOne = async () => {
       const route = held.shift();
       if (route === undefined) throw new Error("No card read is held.");
@@ -258,23 +396,14 @@ test.describe("an open card shows its true state (live devserver)", () => {
     await expect(detail.getByText(FIRST_NOTE)).toBeVisible({
       timeout: 15_000,
     });
-    holding = true;
+    reads.holding = true;
     try {
       // Each change is seen on a poll, and the poll asks a card read.
-      comment(SECOND_NOTE);
-      await expect.poll(() => asked, { timeout: 15_000 }).toBe(1);
-      comment(THIRD_NOTE);
-      await expect.poll(() => asked, { timeout: 5_000 }).toBe(2);
+      await bothHeld(card, reads);
+      const firstHeldAt = reads.heldAt[0];
       // Both places are taken: a third change is seen, and nothing starts.
-      comment(LAST_NOTE);
-      const written = Date.now();
-      await expect
-        .poll(() => polls.since.some((sent) => sent >= written), {
-          message: "a read of the board's changes sent after the last write",
-          timeout: 5_000,
-        })
-        .toBe(true);
-      const marksSeen = polls.marks;
+      const writeMs = timed(() => noteOn(card, LAST_NOTE));
+      await changeRead(polls, Date.now());
 
       const waiting = detail.getByTestId("kanban-card-thread-error");
       await expect(waiting).toBeVisible({ timeout: 5_000 });
@@ -290,13 +419,7 @@ test.describe("an open card shows its true state (live devserver)", () => {
       await expect(detail.getByText(FIRST_NOTE)).toBeVisible();
       await picture(page, testInfo, "still-waiting");
 
-      await expect
-        .poll(() => polls.marks, {
-          message: "three polls after the last change was read",
-          timeout: 5_000,
-        })
-        .toBeGreaterThanOrEqual(marksSeen + 3);
-      expect(asked, "card reads asked while both are held").toBe(2);
+      onlyTwoAsked(reads, writeMs);
       expect(
         Date.now() - firstHeldAt,
         "the first held read is still inside the transport's deadline",
@@ -304,25 +427,121 @@ test.describe("an open card shows its true state (live devserver)", () => {
 
       // One place frees: the one read owed starts, and is held.
       await answerOne();
-      await expect.poll(() => asked, { timeout: 5_000 }).toBe(3);
+      await expect.poll(() => reads.asked, { timeout: 5_000 }).toBe(3);
       expect(held).toHaveLength(2);
       const marksThen = polls.marks;
       await expect
         .poll(() => polls.marks, { timeout: 5_000 })
         .toBeGreaterThan(marksThen);
-      expect(asked, "card reads asked after one place freed").toBe(3);
+      expect(reads.asked, "card reads asked after one place freed").toBe(3);
 
       await answerAll();
     } finally {
-      holding = false;
-      // A read the page gave up at its deadline can no longer be answered.
-      for (const route of held.splice(0))
-        await answer(route).catch(() => undefined);
+      await releaseHeld(reads);
     }
     await expect(detail.getByTestId("kanban-card-thread-error")).toHaveCount(
       0,
       { timeout: 15_000 },
     );
+    await expect(detail.getByText(LAST_NOTE)).toBeVisible({ timeout: 15_000 });
+  });
+
+  // Apart from the test above, so its pictures cost nothing in that test's
+  // timing: the notice stands only until the first held read's deadline.
+  test("the still-waiting notice in the light and the dark look", async ({
+    page,
+  }, testInfo) => {
+    const card = cardWithNote(testInfo, "waits-looks");
+    const reads = await holdReads(page, card.id);
+    const detail = await openPanel(page, card);
+    await expect(detail.getByText(FIRST_NOTE)).toBeVisible({
+      timeout: 15_000,
+    });
+    const waiting = detail.getByTestId("kanban-card-thread-error");
+    reads.holding = true;
+    try {
+      const writeMs = await bothHeld(card, reads);
+      await expect(waiting).toHaveAttribute("role", "status", {
+        timeout: 5_000,
+      });
+      await expect(waiting).toContainText(
+        "Still waiting for the latest version",
+      );
+      await panelPictures(page, detail, testInfo, "still-waiting");
+      // Both pictures were taken before a held read could be given up.
+      insideDeadline(reads, 0, "the first held read", writeMs);
+      await expect(waiting).toHaveAttribute("role", "status");
+    } finally {
+      await releaseHeld(reads);
+    }
+    await expect(waiting).toHaveCount(0, { timeout: 15_000 });
+    await expect(detail.getByText(THIRD_NOTE)).toBeVisible({
+      timeout: 15_000,
+    });
+  });
+
+  test("a read that fails while both places are taken says so, still waits, and offers no Try again", async ({
+    page,
+    browserErrors,
+  }, testInfo) => {
+    // The browser logs the failed read this test makes; nothing else passes.
+    browserErrors.expect(/status of 503 \(Service Unavailable\)$/);
+    const card = cardWithNote(testInfo, "fails-waiting");
+    const reads = await holdReads(page, card.id);
+    const polls = boardPolls(page);
+    const detail = await openPanel(page, card);
+    await expect(detail.getByText(FIRST_NOTE)).toBeVisible({
+      timeout: 15_000,
+    });
+    const notice = detail.getByTestId("kanban-card-thread-error");
+    reads.holding = true;
+    try {
+      await bothHeld(card, reads);
+      // A third change seen while both places are taken leaves one read owed.
+      const writeMs = timed(() => noteOn(card, LAST_NOTE));
+      await changeRead(polls, Date.now());
+      onlyTwoAsked(reads, writeMs);
+
+      // The older held read fails. Its place frees, the owed read takes it,
+      // and both places are taken again while the failure stands.
+      const older = reads.held.shift();
+      if (older === undefined) throw new Error("No card read is held.");
+      // The devserver stamps CORS itself; a fulfilled answer must too, or
+      // the browser refuses it before the page sees the status.
+      await older.fulfill({
+        status: 503,
+        headers: {
+          "content-type": "text/plain",
+          "access-control-allow-origin": "*",
+        },
+        body: REASON,
+      });
+      await expect.poll(() => reads.asked, { timeout: 5_000 }).toBe(3);
+      expect(reads.held).toHaveLength(2);
+
+      await expect(notice).toContainText("Still waiting for an answer.", {
+        timeout: 5_000,
+      });
+      await expect(notice).toHaveAttribute("role", "alert");
+      await expect(notice).toContainText("Latest thread unavailable");
+      await expect(notice).toContainText(
+        `${REASON}. Still waiting for an answer.`,
+      );
+      await expect(notice).not.toContainText("retrying");
+      await expect(
+        notice.getByRole("button", { name: "Try again" }),
+      ).toHaveCount(0);
+      // The thread last read stays shown.
+      await expect(detail.getByText(FIRST_NOTE)).toBeVisible();
+      await panelPictures(page, detail, testInfo, "failed-while-waiting");
+      // Both pictures were taken before the read still held from before the
+      // failure could be given up.
+      insideDeadline(reads, 1, "the older read still held", writeMs);
+      await expect(notice).toContainText("Still waiting for an answer.");
+    } finally {
+      await releaseHeld(reads);
+    }
+    await expect(notice).toHaveCount(0, { timeout: 15_000 });
     await expect(detail.getByText(LAST_NOTE)).toBeVisible({ timeout: 15_000 });
   });
 
