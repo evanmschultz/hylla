@@ -37,29 +37,40 @@ fn signal_group(pgid: libc::pid_t, signal: libc::c_int) -> libc::c_int {
     unsafe { libc::kill(-pgid, signal) }
 }
 
-// Blocks until the child `pid` exits, and leaves it un-reaped.
+// Blocks until the child `pid` has exited, and leaves it un-reaped. A child
+// that only stopped or continued is still alive and is not an exit: macOS's
+// `waitid` returns for those too, so the wait is the exit-only one and the
+// exit is then read back before anything acts on it.
 #[cfg(unix)]
 fn wait_exit_noreap(pid: u32) -> io::Result<()> {
-    loop {
-        // SAFETY: siginfo_t is plain data, so all zeroes is a valid value.
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        // SAFETY: `info` is a valid siginfo_t that waitid only writes into.
-        let ret = unsafe {
-            libc::waitid(
-                libc::P_PID,
-                pid as libc::id_t,
-                &mut info,
-                libc::WEXITED | libc::WNOWAIT,
-            )
-        };
-        if ret == 0 {
-            return Ok(());
-        }
-        let err = io::Error::last_os_error();
-        if err.kind() != io::ErrorKind::Interrupted {
-            return Err(err);
-        }
+    hylla_sessions::wait_exited(pid)?;
+    if exited_unreaped(pid) {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            "the wait returned but no exit can be read",
+        ))
     }
+}
+
+// True when the child `pid` has ended (exited, or was killed by a signal) and
+// is not yet reaped. A stopped or continued child reads as false.
+#[cfg(unix)]
+fn exited_unreaped(pid: u32) -> bool {
+    // SAFETY: siginfo_t is plain data, so all zeroes is a valid value.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: `info` is a valid siginfo_t that waitid only writes into.
+    let ret = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+        )
+    };
+    ret == 0
+        && info.si_signo == libc::SIGCHLD
+        && [libc::CLD_EXITED, libc::CLD_KILLED, libc::CLD_DUMPED].contains(&info.si_code)
 }
 
 /// The server process, and whether it has been reaped.
@@ -421,20 +432,8 @@ mod tests {
         }
     }
 
-    // True when `pid` is a child of ours that has exited and is not yet reaped.
     fn is_unreaped_zombie(pid: libc::pid_t) -> bool {
-        // SAFETY: siginfo_t is plain data, so all zeroes is a valid value.
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        // SAFETY: `info` is a valid siginfo_t that waitid only writes into.
-        let ret = unsafe {
-            libc::waitid(
-                libc::P_PID,
-                pid as libc::id_t,
-                &mut info,
-                libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
-            )
-        };
-        ret == 0 && info.si_signo == libc::SIGCHLD
+        exited_unreaped(pid as u32)
     }
 
     static AFTER_REAP_SIGNALS: AtomicUsize = AtomicUsize::new(0);
@@ -519,6 +518,61 @@ mod tests {
             1,
             "group signals sent while the leader was held"
         );
+    }
+
+    static STOPPED_SIGNALS: AtomicUsize = AtomicUsize::new(0);
+
+    fn count_stopped_signal(pgid: libc::pid_t, signal: libc::c_int) -> libc::c_int {
+        STOPPED_SIGNALS.fetch_add(1, Ordering::SeqCst);
+        signal_group(pgid, signal)
+    }
+
+    /// A server that is stopped and continued is alive: `wait` neither returns
+    /// nor signals its group until it really ends.
+    /// Catches: a wait that takes any child event for an exit, as macOS's
+    /// `waitid` reports a stop or a continue, and kills a live server's group.
+    #[test]
+    fn a_stopped_and_continued_leader_is_not_taken_for_exited() {
+        let mut cmd = Command::new("/bin/sleep");
+        cmd.arg("30").stdin(Stdio::null()).process_group(0);
+        let child = Arc::new(SharedChild::spawn(&mut cmd).expect("spawn"));
+        let pid = child.id() as libc::pid_t;
+        let leader = Leader {
+            signal_group: count_stopped_signal,
+            ..Leader::new(child)
+        };
+        let session = Arc::new(session_with(leader, None));
+        let returned = Arc::new(AtomicBool::new(false));
+        let waiter = {
+            let (session, returned) = (session.clone(), returned.clone());
+            thread::spawn(move || {
+                let status = session.leader.wait();
+                returned.store(true, Ordering::SeqCst);
+                status
+            })
+        };
+
+        for signal in [libc::SIGSTOP, libc::SIGCONT] {
+            // SAFETY: the pid is this test's own child, held and not reaped.
+            assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+            // No event can show that nothing happened: the wait is given this
+            // long to wrongly return.
+            thread::sleep(Duration::from_millis(300));
+            assert!(
+                !returned.load(Ordering::SeqCst),
+                "the wait returned after signal {signal} to a live server"
+            );
+            assert_eq!(
+                STOPPED_SIGNALS.load(Ordering::SeqCst),
+                0,
+                "the group was signalled after signal {signal} to a live server"
+            );
+            assert!(!exited_unreaped(pid as u32), "a live server read as exited");
+        }
+
+        session.kill();
+        waiter.join().expect("the waiter").expect("wait");
+        assert!(returned.load(Ordering::SeqCst));
     }
 
     #[test]
