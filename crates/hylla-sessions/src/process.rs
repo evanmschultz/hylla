@@ -185,8 +185,9 @@ impl ClosingSession {
     }
 
     /// End jobs still in this session after the caller's declared grace.
-    /// A session with no original instance left in it is never signalled: its
-    /// number may since name a stranger's session.
+    /// Nothing is signalled unless an original instance shows the session is
+    /// still this terminal's: its number may since name a stranger's session.
+    /// A session whose every original exited in the grace is not ended.
     pub fn end_after(self, name: &str, grace: std::time::Duration) -> std::io::Result<()> {
         let Self {
             sid,
@@ -212,21 +213,33 @@ impl ClosingSession {
             .name(format!("hylla-sessions-end-{sid}"))
             .spawn(move || {
                 std::thread::sleep(grace);
-                if !anchored(&members, sid, &pin_of, &session_of) {
-                    return;
-                }
                 let rounds = end_rounds(
                     sid,
+                    &members,
                     &|| session_members(sid),
                     &pin_of,
                     &session_of,
                     &mut kill_pinned,
                 );
+                // Every original exited in the grace: nothing was listed,
+                // and nothing could be shown to be this terminal's.
+                if rounds.lost && rounds.ended.is_empty() && rounds.left.is_empty() {
+                    return;
+                }
                 crate::daemon::log!(
-                    "hylla-sessions: {session}: killed {} process(es) left after its hang-up",
+                    "hylla-sessions: {session}: killed {} process(es) left after its hang-up; \
+                     one forked as the last of them was killed is not seen and runs on",
                     rounds.ended.len()
                 );
-                if !rounds.left.is_empty() {
+                if rounds.lost {
+                    crate::daemon::log!(
+                        "hylla-sessions: {session}: no original process was left to show its \
+                         session was still the terminal's, so {} listed process(es) were left \
+                         running: pids {:?}",
+                        rounds.left.len(),
+                        rounds.left
+                    );
+                } else if !rounds.left.is_empty() {
                     crate::daemon::log!(
                         "hylla-sessions: {session}: left {} process(es) running that could \
                          not be pinned to one instance: pids {:?}",
@@ -265,7 +278,9 @@ fn kill_pinned(pin: &Pin) -> std::io::Result<bool> {
 }
 
 /// No instance pin here yet: the pid itself, so this signals by number as it
-/// always has, between a session check and the kill. A pidfd would close it.
+/// always has, between a session check and the kill. An anchor here is a pid
+/// in the session, not one instance: a reused pid in a reused session id
+/// passes it. A pidfd would close both.
 #[cfg(not(target_os = "macos"))]
 type Pin = u32;
 
@@ -332,18 +347,70 @@ fn read_member<T: Eq>(
     }
 }
 
-/// True while one of the instances captured before the hang-up is still in
-/// session `sid`. A session lives while it has a member, so its number has
-/// not been handed to another session.
-fn anchored<T: Eq + Copy>(
-    members: &[(u32, T)],
+/// The original instance that shows session `sid` is still the terminal's.
+///
+/// A process cannot join a session it is not in; it can only leave by making
+/// a new one. A session id is not handed out again while the session has a
+/// member. So when one original instance reads as itself and in `sid` both
+/// before and after another pid is read, `sid` named the original session
+/// the whole time, and a pid read as a member in between was in it.
+struct Owner<'a, T> {
     sid: u32,
-    pin: &dyn Fn(u32) -> Option<T>,
-    session: &dyn Fn(u32) -> Option<u32>,
-) -> bool {
-    members
-        .iter()
-        .any(|&(pid, original)| read_member(pid, sid, pin, session) == Read::Member(original))
+    /// The instances captured before the hang-up, while the session was
+    /// still owned.
+    originals: &'a [(u32, T)],
+    /// The next original to try. One that failed a check is not tried
+    /// again: it is gone, out of the session for good, or unreadable, and
+    /// an unreadable one fails closed.
+    next: usize,
+    anchor: Option<(u32, T)>,
+    pin: &'a dyn Fn(u32) -> Option<T>,
+    session: &'a dyn Fn(u32) -> Option<u32>,
+}
+
+impl<T: Copy + Eq + std::hash::Hash> Owner<'_, T> {
+    fn still_original(&self, (pid, original): (u32, T)) -> bool {
+        read_member(pid, self.sid, self.pin, self.session) == Read::Member(original)
+    }
+
+    /// The anchor is still the same instance, in `sid`.
+    fn holds(&self) -> bool {
+        self.anchor.is_some_and(|a| self.still_original(a))
+    }
+
+    /// Takes the next original still the same instance in `sid`. One
+    /// already signalled is skipped: it is ending. False when none is left.
+    fn reanchor(&mut self, ended: &std::collections::HashSet<T>) -> bool {
+        self.anchor = None;
+        while let Some(&original) = self.originals.get(self.next) {
+            self.next += 1;
+            if !ended.contains(&original.1) && self.still_original(original) {
+                self.anchor = Some(original);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Reads `pid` between two checks of the anchor. A failed second check
+    /// leaves the read unproven, so it is read again under the next original.
+    /// `None` once no original holds: the session can no longer be shown to
+    /// be the terminal's.
+    fn bracketed(&mut self, pid: u32, ended: &std::collections::HashSet<T>) -> Option<Read<T>> {
+        let mut held = self.holds() || self.reanchor(ended);
+        while held {
+            // The anchor is ended last, never as a member.
+            if self.anchor.is_some_and(|(anchor, _)| anchor == pid) {
+                return Some(Read::Absent);
+            }
+            let read = read_member(pid, self.sid, self.pin, self.session);
+            if self.holds() {
+                return Some(read);
+            }
+            held = self.reanchor(ended);
+        }
+        None
+    }
 }
 
 /// What the rounds of ending a session did.
@@ -352,18 +419,34 @@ struct Rounds<T> {
     /// Each instance signalled, once.
     ended: Vec<T>,
     /// Pids in the session in the last round that no instance could be read
-    /// for. They were left running.
+    /// for. Once ownership is lost: every pid listed in that round and not
+    /// ended. They were left running.
     left: Vec<u32>,
     /// Pids whose signal the system refused in the last round, with why.
     refused: Vec<(u32, std::io::Error)>,
+    /// No original was left to show `sid` was still the terminal's session,
+    /// so reading and signalling stopped there.
+    lost: bool,
 }
 
-/// Signals every member of session `sid` through its pinned instance, in
-/// bounded rounds: forks made between a listing and a signal are caught by
-/// the next. A signalled process can stay listed until it is reaped, so an
+/// Signals the members of session `sid` through their pinned instances while
+/// one of `originals` shows the session is still the terminal's.
+///
+/// Each listed pid is read between two checks of the anchor, an original
+/// still in `sid`, and is signalled only if it was a member in between. When
+/// no original holds any more, nothing more is read or signalled, and what
+/// was listed and not ended is reported as left.
+///
+/// Rounds are bounded: forks made between a listing and a signal are caught
+/// by the next. A signalled process can stay listed until it is reaped, so an
 /// instance is signalled once; a new instance on the same pid is its own.
+///
+/// The anchor is signalled last, through the instance captured before the
+/// hang-up, and nothing is listed after it. A process forked in that last
+/// instant is left running: a visible leak, never a stranger's process.
 fn end_rounds<T: Copy + Eq + std::hash::Hash>(
     sid: u32,
+    originals: &[(u32, T)],
     list: &dyn Fn() -> Vec<u32>,
     pin: &dyn Fn(u32) -> Option<T>,
     session: &dyn Fn(u32) -> Option<u32>,
@@ -375,13 +458,38 @@ fn end_rounds<T: Copy + Eq + std::hash::Hash>(
         ended: Vec::new(),
         left: Vec::new(),
         refused: Vec::new(),
+        lost: false,
     };
+    let mut owner = Owner {
+        sid,
+        originals,
+        next: 0,
+        anchor: None,
+        pin,
+        session,
+    };
+    // No original is left: the number may name a stranger's session now.
+    if !owner.reanchor(&ended) {
+        rounds.lost = true;
+        return rounds;
+    }
     for _ in 0..KILL_ROUNDS {
         let mut again = false;
         let mut left = Vec::new();
         let mut refused = Vec::new();
-        for pid in list() {
-            match read_member(pid, sid, pin, session) {
+        let listed = list();
+        for &pid in &listed {
+            let Some(read) = owner.bracketed(pid, &ended) else {
+                rounds.left = listed
+                    .iter()
+                    .copied()
+                    .filter(|p| !ended_pids.contains(p))
+                    .collect();
+                rounds.refused = refused;
+                rounds.lost = true;
+                return rounds;
+            };
+            match read {
                 Read::Member(instance) if ended.contains(&instance) => {}
                 Read::Member(instance) => match signal(&instance) {
                     Ok(true) => {
@@ -407,6 +515,17 @@ fn end_rounds<T: Copy + Eq + std::hash::Hash>(
         rounds.refused = refused;
         if !again {
             break;
+        }
+    }
+    // The anchor's instance was captured while the session was still owned,
+    // so it is ours. The check spares a pid-based pin a number reused since.
+    if let Some((pid, anchor)) = owner.anchor
+        && owner.holds()
+    {
+        match signal(&anchor) {
+            Ok(true) => rounds.ended.push(anchor),
+            Ok(false) => {}
+            Err(e) => rounds.refused.push((pid, e)),
         }
     }
     rounds
@@ -615,6 +734,11 @@ mod tests {
     type Fake = (u32, u32);
     const SID: u32 = 500;
     const PID: u32 = 501;
+    /// The original these tests anchor on: never listed, always itself and
+    /// in the session.
+    const ANCHOR: u32 = 499;
+    const ANCHORED: Fake = (ANCHOR, 1);
+    const ORIGINALS: [(u32, Fake); 1] = [(ANCHOR, ANCHORED)];
 
     fn listed() -> Vec<u32> {
         vec![PID]
@@ -624,6 +748,265 @@ mod tests {
         Some(SID)
     }
 
+    /// `pin`, but the anchor always reads as its original instance.
+    fn anchor_pin(pin: impl Fn(u32) -> Option<Fake>) -> impl Fn(u32) -> Option<Fake> {
+        move |pid| {
+            if pid == ANCHOR {
+                Some(ANCHORED)
+            } else {
+                pin(pid)
+            }
+        }
+    }
+
+    /// `session`, but the anchor is always in the session.
+    fn anchor_session(session: impl Fn(u32) -> Option<u32>) -> impl Fn(u32) -> Option<u32> {
+        move |pid| {
+            if pid == ANCHOR {
+                Some(SID)
+            } else {
+                session(pid)
+            }
+        }
+    }
+
+    /// One thing the ending code asked the scripted system.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Seen {
+        /// The n-th listing, from 1.
+        List(usize),
+        /// The n-th read of a pid's session, from 1.
+        Session(u32, usize),
+    }
+
+    /// What the scripted system was asked to do, in order.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Step {
+        List,
+        Signal(Fake),
+    }
+
+    /// Each live pid's instance version and session.
+    type Procs = std::collections::BTreeMap<u32, (u32, u32)>;
+
+    /// A scripted system. Before it answers a listing or a session read, the
+    /// test's script may change it, so a test acts between any two
+    /// observations. It records each listing and each instance signalled. A
+    /// signalled instance is gone at once.
+    struct World {
+        procs: std::cell::RefCell<Procs>,
+        script: Box<dyn Fn(Seen, &mut Procs)>,
+        lists: std::cell::Cell<usize>,
+        reads: std::cell::RefCell<std::collections::BTreeMap<u32, usize>>,
+        steps: std::cell::RefCell<Vec<Step>>,
+    }
+
+    impl World {
+        /// `procs` as (pid, version, session).
+        fn new(procs: &[(u32, u32, u32)], script: impl Fn(Seen, &mut Procs) + 'static) -> Self {
+            Self {
+                procs: std::cell::RefCell::new(
+                    procs.iter().map(|&(pid, v, s)| (pid, (v, s))).collect(),
+                ),
+                script: Box::new(script),
+                lists: std::cell::Cell::new(0),
+                reads: std::cell::RefCell::default(),
+                steps: std::cell::RefCell::default(),
+            }
+        }
+
+        fn list(&self) -> Vec<u32> {
+            self.lists.set(self.lists.get() + 1);
+            let mut procs = self.procs.borrow_mut();
+            (self.script)(Seen::List(self.lists.get()), &mut *procs);
+            self.steps.borrow_mut().push(Step::List);
+            procs
+                .iter()
+                .filter(|&(_, &(_, s))| s == SID)
+                .map(|(&pid, _)| pid)
+                .collect()
+        }
+
+        fn pin(&self, pid: u32) -> Option<Fake> {
+            self.procs.borrow().get(&pid).map(|&(v, _)| (pid, v))
+        }
+
+        fn session(&self, pid: u32) -> Option<u32> {
+            let n = {
+                let mut reads = self.reads.borrow_mut();
+                let n = reads.entry(pid).or_insert(0);
+                *n += 1;
+                *n
+            };
+            let mut procs = self.procs.borrow_mut();
+            (self.script)(Seen::Session(pid, n), &mut *procs);
+            procs.get(&pid).map(|&(_, s)| s)
+        }
+
+        fn signal(&self, t: &Fake) -> std::io::Result<bool> {
+            self.steps.borrow_mut().push(Step::Signal(*t));
+            let mut procs = self.procs.borrow_mut();
+            if procs.get(&t.0).is_some_and(|&(v, _)| v == t.1) {
+                procs.remove(&t.0);
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        }
+
+        fn run(&self, originals: &[(u32, Fake)]) -> Rounds<Fake> {
+            end_rounds(
+                SID,
+                originals,
+                &|| self.list(),
+                &|pid: u32| self.pin(pid),
+                &|pid: u32| self.session(pid),
+                &mut |t: &Fake| self.signal(t),
+            )
+        }
+
+        fn signalled(&self) -> Vec<Fake> {
+            self.steps
+                .borrow()
+                .iter()
+                .filter_map(|s| match s {
+                    Step::Signal(t) => Some(*t),
+                    Step::List => None,
+                })
+                .collect()
+        }
+    }
+
+    // Pids for the scripted tests: originals, a later member, a stranger.
+    const A: u32 = 401;
+    const B: u32 = 403;
+    const M: u32 = 402;
+    const N: u32 = 404;
+    const FORK: u32 = 520;
+    const STRANGER: u32 = 600;
+
+    fn original(pid: u32) -> (u32, Fake) {
+        (pid, (pid, 1))
+    }
+
+    /// The last original is gone before the first round and the session
+    /// number holds a stranger: nothing is signalled. Gone already, nothing
+    /// is even listed; gone at the first listing, the stranger is listed and
+    /// left. Catches: an anchor checked once before the rounds, which the
+    /// stranger listed after it would pass.
+    #[test]
+    fn a_stranger_in_the_number_before_the_first_round_is_not_signalled() {
+        let gone = World::new(&[(STRANGER, 1, SID)], |_, _| {});
+        let rounds = gone.run(&[original(A)]);
+        assert!(rounds.lost);
+        assert_eq!(gone.lists.get(), 0);
+        assert!(gone.signalled().is_empty(), "{:?}", gone.signalled());
+
+        let leaving = World::new(&[(A, 1, SID)], |seen, procs| {
+            if seen == Seen::List(1) {
+                procs.remove(&A);
+                procs.insert(STRANGER, (1, SID));
+            }
+        });
+        let rounds = leaving.run(&[original(A)]);
+        assert!(rounds.lost);
+        assert_eq!(rounds.left, [STRANGER]);
+        assert!(leaving.signalled().is_empty(), "{:?}", leaving.signalled());
+    }
+
+    /// The last original exits between rounds and the number now holds a
+    /// stranger: the member ended in the first round is all that is
+    /// signalled. Catches: rounds that keep listing and signalling after the
+    /// anchor is gone.
+    #[test]
+    fn a_stranger_in_the_number_between_rounds_is_not_signalled() {
+        let world = World::new(&[(A, 1, SID), (M, 1, SID)], |seen, procs| {
+            if seen == Seen::List(2) {
+                procs.remove(&A);
+                procs.insert(STRANGER, (1, SID));
+            }
+        });
+        let rounds = world.run(&[original(A)]);
+        assert!(rounds.lost);
+        assert_eq!(world.signalled(), [(M, 1)]);
+        assert_eq!(rounds.left, [STRANGER]);
+        assert_eq!(world.lists.get(), 2);
+    }
+
+    /// The last original exits while a candidate is read, and the candidate
+    /// reads as a member: it is not signalled, as its read may be about a new
+    /// session on the same number. Catches: an anchor checked before a read
+    /// but not after it.
+    #[test]
+    fn a_member_read_as_the_anchor_exits_is_not_signalled() {
+        let world = World::new(&[(A, 1, SID), (STRANGER, 1, SID)], |seen, procs| {
+            if seen == Seen::Session(STRANGER, 1) {
+                procs.remove(&A);
+            }
+        });
+        let rounds = world.run(&[original(A)]);
+        assert!(rounds.lost);
+        assert!(world.signalled().is_empty(), "{:?}", world.signalled());
+        assert_eq!(rounds.left, [A, STRANGER]);
+        assert_eq!(world.lists.get(), 1);
+    }
+
+    /// While the anchor holds, a member is signalled, a process forked
+    /// between rounds is signalled in the next, and the anchor is signalled
+    /// last, once, with nothing listed or signalled after it. Catches: the
+    /// anchor ended early, which leaves the rest unprovable, or a listing
+    /// after it, which could see a stranger.
+    #[test]
+    fn the_anchor_is_signalled_last_and_nothing_follows_it() {
+        let world = World::new(&[(A, 1, SID), (M, 1, SID)], |seen, procs| {
+            if seen == Seen::List(2) {
+                procs.insert(FORK, (1, SID));
+            }
+        });
+        let rounds = world.run(&[original(A)]);
+        assert!(!rounds.lost);
+        assert_eq!(
+            *world.steps.borrow(),
+            [
+                Step::List,
+                Step::Signal((M, 1)),
+                Step::List,
+                Step::Signal((FORK, 1)),
+                Step::List,
+                Step::Signal((A, 1)),
+            ]
+        );
+        assert_eq!(rounds.ended, [(M, 1), (FORK, 1), (A, 1)]);
+    }
+
+    /// The first anchor exits by itself while a member is read; a second
+    /// original still in the session takes over, the member is read again
+    /// under it, and the rest are ended, the new anchor last. Catches: one
+    /// anchor's own exit read as loss of the whole session.
+    #[test]
+    fn a_second_original_takes_over_when_the_anchor_exits() {
+        let world = World::new(
+            &[(A, 1, SID), (M, 1, SID), (B, 1, SID), (N, 1, SID)],
+            |seen, procs| {
+                if seen == Seen::Session(M, 1) {
+                    procs.remove(&A);
+                }
+            },
+        );
+        let rounds = world.run(&[original(A), original(B)]);
+        assert!(!rounds.lost);
+        assert_eq!(
+            *world.steps.borrow(),
+            [
+                Step::List,
+                Step::Signal((M, 1)),
+                Step::Signal((N, 1)),
+                Step::List,
+                Step::Signal((B, 1)),
+            ]
+        );
+    }
+
     /// A pid whose instance differs between the reads around its session read
     /// is never signalled, though its session is the one closing. Catches: a
     /// session check that a pid reused after it would still pass, as a check
@@ -631,36 +1014,39 @@ mod tests {
     #[test]
     fn an_instance_replaced_between_its_reads_is_not_signalled() {
         let reads = std::cell::Cell::new(0);
-        let pin = |pid: u32| {
+        let pin = anchor_pin(|pid: u32| {
             reads.set(reads.get() + 1);
             Some((pid, reads.get()))
-        };
+        });
         assert_eq!(read_member(PID, SID, &pin, &in_sid), Read::Replaced);
         let mut sent: Vec<Fake> = Vec::new();
         let mut signal = |t: &Fake| -> std::io::Result<bool> {
             sent.push(*t);
             Ok(true)
         };
-        let rounds = end_rounds(SID, &listed, &pin, &in_sid, &mut signal);
-        assert!(sent.is_empty(), "{sent:?}");
-        assert!(rounds.ended.is_empty(), "{:?}", rounds.ended);
+        let rounds = end_rounds(SID, &ORIGINALS, &listed, &pin, &in_sid, &mut signal);
+        // Only the anchor, last.
+        assert_eq!(sent, [ANCHORED]);
+        assert_eq!(rounds.ended, [ANCHORED]);
     }
 
     /// A pid now in another session, or in none, is never signalled. Catches:
     /// a member list trusted as of its listing, not re-read per pid.
     #[test]
     fn a_pid_out_of_the_session_is_not_signalled() {
-        let pin = |pid: u32| Some((pid, 1));
+        let pin = anchor_pin(|pid: u32| Some((pid, 1)));
         let sessions: [fn(u32) -> Option<u32>; 2] = [|_| Some(SID + 1), |_| None];
         for session in sessions {
             assert_eq!(read_member(PID, SID, &pin, &session), Read::Absent);
+            let session = anchor_session(session);
             let mut sent: Vec<Fake> = Vec::new();
             let mut signal = |t: &Fake| -> std::io::Result<bool> {
                 sent.push(*t);
                 Ok(true)
             };
-            let rounds = end_rounds(SID, &listed, &pin, &session, &mut signal);
-            assert!(sent.is_empty(), "{sent:?}");
+            let rounds = end_rounds(SID, &ORIGINALS, &listed, &pin, &session, &mut signal);
+            assert_eq!(sent, [ANCHORED]);
+            assert!(!rounds.lost);
             assert!(rounds.left.is_empty(), "{:?}", rounds.left);
         }
     }
@@ -670,15 +1056,15 @@ mod tests {
     /// signal the number, or a member dropped without a word.
     #[test]
     fn a_member_with_no_instance_is_left_and_reported() {
-        let pin = |_: u32| None::<Fake>;
+        let pin = anchor_pin(|_: u32| None::<Fake>);
         assert_eq!(read_member(PID, SID, &pin, &in_sid), Read::Unpinned);
         let mut sent: Vec<Fake> = Vec::new();
         let mut signal = |t: &Fake| -> std::io::Result<bool> {
             sent.push(*t);
             Ok(true)
         };
-        let rounds = end_rounds(SID, &listed, &pin, &in_sid, &mut signal);
-        assert!(sent.is_empty(), "{sent:?}");
+        let rounds = end_rounds(SID, &ORIGINALS, &listed, &pin, &in_sid, &mut signal);
+        assert_eq!(sent, [ANCHORED]);
         assert_eq!(rounds.left, [PID]);
     }
 
@@ -687,16 +1073,16 @@ mod tests {
     /// signalled again each round.
     #[test]
     fn a_stable_member_is_signalled_once_through_its_instance() {
-        let pin = |pid: u32| Some((pid, 7));
+        let pin = anchor_pin(|pid: u32| Some((pid, 7)));
         assert_eq!(read_member(PID, SID, &pin, &in_sid), Read::Member((PID, 7)));
         let mut sent: Vec<Fake> = Vec::new();
         let mut signal = |t: &Fake| -> std::io::Result<bool> {
             sent.push(*t);
             Ok(true)
         };
-        let rounds = end_rounds(SID, &listed, &pin, &in_sid, &mut signal);
-        assert_eq!(sent, [(PID, 7)]);
-        assert_eq!(rounds.ended, [(PID, 7)]);
+        let rounds = end_rounds(SID, &ORIGINALS, &listed, &pin, &in_sid, &mut signal);
+        assert_eq!(sent, [(PID, 7), ANCHORED]);
+        assert_eq!(rounds.ended, [(PID, 7), ANCHORED]);
         assert!(rounds.left.is_empty(), "{:?}", rounds.left);
     }
 
@@ -706,15 +1092,15 @@ mod tests {
     #[test]
     fn a_signalled_member_awaiting_its_reaping_is_not_reported_left() {
         let alive = std::cell::Cell::new(true);
-        let pin = |pid: u32| alive.get().then_some((pid, 3));
+        let pin = anchor_pin(|pid: u32| alive.get().then_some((pid, 3)));
         let mut sent: Vec<Fake> = Vec::new();
         let mut signal = |t: &Fake| -> std::io::Result<bool> {
             sent.push(*t);
             alive.set(false);
             Ok(true)
         };
-        let rounds = end_rounds(SID, &listed, &pin, &in_sid, &mut signal);
-        assert_eq!(sent, [(PID, 3)]);
+        let rounds = end_rounds(SID, &ORIGINALS, &listed, &pin, &in_sid, &mut signal);
+        assert_eq!(sent, [(PID, 3), ANCHORED]);
         assert!(rounds.left.is_empty(), "{:?}", rounds.left);
     }
 
@@ -724,7 +1110,7 @@ mod tests {
     #[test]
     fn a_new_instance_on_a_signalled_pid_is_signalled_too() {
         let version = std::cell::Cell::new(1);
-        let pin = |pid: u32| Some((pid, version.get()));
+        let pin = anchor_pin(|pid: u32| Some((pid, version.get())));
         let mut sent: Vec<Fake> = Vec::new();
         let mut signal = |t: &Fake| -> std::io::Result<bool> {
             sent.push(*t);
@@ -733,34 +1119,59 @@ mod tests {
             }
             Ok(true)
         };
-        let rounds = end_rounds(SID, &listed, &pin, &in_sid, &mut signal);
-        assert_eq!(sent, [(PID, 1), (PID, 2)]);
-        assert_eq!(rounds.ended, [(PID, 1), (PID, 2)]);
+        let rounds = end_rounds(SID, &ORIGINALS, &listed, &pin, &in_sid, &mut signal);
+        assert_eq!(sent, [(PID, 1), (PID, 2), ANCHORED]);
+        assert_eq!(rounds.ended, [(PID, 1), (PID, 2), ANCHORED]);
     }
 
     /// A signal the system refuses is reported, not counted as ended.
     /// Catches: a refusal read as a kill.
     #[test]
     fn a_refused_signal_is_reported_not_counted() {
-        let pin = |pid: u32| Some((pid, 1));
+        let pin = anchor_pin(|pid: u32| Some((pid, 1)));
         let mut signal =
             |_: &Fake| -> std::io::Result<bool> { Err(std::io::Error::from_raw_os_error(1)) };
-        let rounds = end_rounds(SID, &listed, &pin, &in_sid, &mut signal);
+        let rounds = end_rounds(SID, &ORIGINALS, &listed, &pin, &in_sid, &mut signal);
         assert!(rounds.ended.is_empty(), "{:?}", rounds.ended);
-        assert_eq!(rounds.refused.len(), 1);
-        assert_eq!(rounds.refused[0].0, PID);
+        let refused: Vec<u32> = rounds.refused.iter().map(|(pid, _)| *pid).collect();
+        assert_eq!(refused, [PID, ANCHOR]);
     }
 
     /// The session is anchored only by an original instance still in it: a
-    /// new instance on an original's pid does not anchor it. Catches: an
+    /// new instance on an original's pid, or the original in another session,
+    /// anchors nothing, and then nothing is listed or signalled. Catches: an
     /// anchor by pid, which a stranger's new session on the reused shell pid
     /// would pass.
     #[test]
     fn only_an_original_instance_anchors_the_session() {
+        let lists = std::cell::Cell::new(0);
+        let list = || {
+            lists.set(lists.get() + 1);
+            vec![PID]
+        };
         let pin = |pid: u32| Some((pid, 2));
-        assert!(!anchored(&[(PID, (PID, 1))], SID, &pin, &in_sid));
-        assert!(anchored(&[(PID, (PID, 2))], SID, &pin, &in_sid));
         let elsewhere = |_: u32| Some(SID + 1);
-        assert!(!anchored(&[(PID, (PID, 2))], SID, &pin, &elsewhere));
+        let unowned: [(Fake, &dyn Fn(u32) -> Option<u32>); 2] =
+            [((PID, 1), &in_sid), ((PID, 2), &elsewhere)];
+        for (original, session) in unowned {
+            let mut sent: Vec<Fake> = Vec::new();
+            let mut signal = |t: &Fake| -> std::io::Result<bool> {
+                sent.push(*t);
+                Ok(true)
+            };
+            let rounds = end_rounds(SID, &[(PID, original)], &list, &pin, session, &mut signal);
+            assert!(rounds.lost);
+            assert!(sent.is_empty(), "{sent:?}");
+        }
+        assert_eq!(lists.get(), 0);
+        // The control: the original itself anchors, and is ended last.
+        let mut sent: Vec<Fake> = Vec::new();
+        let mut signal = |t: &Fake| -> std::io::Result<bool> {
+            sent.push(*t);
+            Ok(true)
+        };
+        let rounds = end_rounds(SID, &[(PID, (PID, 2))], &list, &pin, &in_sid, &mut signal);
+        assert!(!rounds.lost);
+        assert_eq!(sent, [(PID, 2)]);
     }
 }

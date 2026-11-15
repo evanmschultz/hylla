@@ -212,6 +212,9 @@ mod tests {
         );
         assert_eq!(ended_by(&mut kids.0[0]), Some(libc::SIGKILL));
         assert!(running(&mut kids.0[1]), "the true token ended the sibling");
+        // The kernel's refusal of a reaped instance. Its pid may name a
+        // stranger by now, but the bumped row above showed the kernel
+        // compares the version first, and a new process has a new one.
         assert!(
             !signal(&target, libc::SIGKILL).unwrap(),
             "a reaped instance's token was delivered"
