@@ -1449,7 +1449,7 @@ const TO_NAMES_BUTTON = "min-w-0 max-w-full shrink justify-start gap-1 px-2";
 /** The box's label: whole, or cut to its line's spare room (`labelCut`). */
 const WHOLE_LABEL = "block min-w-max flex-1 leading-normal";
 const CUT_LABEL =
-  "flex min-w-0 flex-[1_1_min(12rem,100%)] overflow-hidden leading-normal";
+  "flex min-w-[4.5rem] flex-[1_1_0%] overflow-hidden leading-normal";
 
 /**
  * What a folded "To" says, on the label line and on the folded row alike:
