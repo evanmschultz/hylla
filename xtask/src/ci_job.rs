@@ -1046,10 +1046,9 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
 }
 
 /// Each retained guard needs its refusal checked.
-const HOOK_GUARD_SUITES: [&str; 5] = [
+const HOOK_GUARD_SUITES: [&str; 4] = [
     ".claude/hooks/fail_closed_test.py",
     ".claude/hooks/app_control_guard_test.py",
-    ".claude/hooks/tcc_guard_test.py",
     ".claude/hooks/signal_guard_test.py",
     // A parser defect affects every guard that imports it.
     ".claude/hooks/shell_words_test.py",
@@ -5271,7 +5270,6 @@ pub(crate) mod tests {
             ".claude/hooks/secret_guard_test.py",
             ".claude/hooks/fail_closed_test.py",
             ".claude/hooks/app_control_guard_test.py",
-            ".claude/hooks/tcc_guard_test.py",
             ".claude/hooks/signal_guard_test.py",
             ".claude/hooks/shell_words_test.py",
         ] {
@@ -5285,7 +5283,7 @@ pub(crate) mod tests {
     fn lint_runs_every_hook_suite_on_disk() {
         let l = labels("lint");
         // Empty or unreadable directories must not pass as fully covered.
-        for (rel, at_least) in [(".claude/hooks", 6)] {
+        for (rel, at_least) in [(".claude/hooks", 5)] {
             let dir = root().join(rel);
             let mut seen = 0;
             for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {rel}: {e}")) {

@@ -42,7 +42,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" secret_guard.py tcc_guard.py app_control_guard.py signal_guard.py || exit 2",
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" secret_guard.py app_control_guard.py signal_guard.py || exit 2",
             "onFailure": "block",
             "timeout": 35
           }

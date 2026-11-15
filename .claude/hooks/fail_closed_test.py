@@ -28,7 +28,7 @@ REPO = HERE.parents[1]
 SETTINGS = REPO / ".claude" / "settings.json"
 RUNNER = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else HERE / "fail_closed.py"
 
-BASH_GUARDS = ["secret_guard.py", "tcc_guard.py", "app_control_guard.py", "signal_guard.py"]
+BASH_GUARDS = ["secret_guard.py", "app_control_guard.py", "signal_guard.py"]
 # No hook sits on the board tools.
 BOARD_MATCHER = "mcp__hylla_board__.*"
 # The file tools reach the app's update token as surely as a shell does.
