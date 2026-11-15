@@ -83,6 +83,26 @@ describe("the test desktop's board mark", () => {
     expect(board.read(TARGET)?.text).toBe("Kept");
   });
 
+  it("passes a refused draft through as the desktop answers it, and moves no mark", async () => {
+    const refusal = {
+      outcome: "refused",
+      kind: "bad_link",
+      message: "A link in this draft could not be kept, so it was not saved.",
+    };
+    const d = desktop({
+      hylla_kanban_board: () => emptyBoard(),
+      hylla_draft_save: () => refusal,
+    });
+    const first = (await d.client.kanbanBoardMark()).mark;
+    const out = await d.client.kanbanDraftSave(
+      TARGET,
+      { text: "Refused", to: [], links: [] },
+      null,
+    );
+    expect(out).toEqual(refusal);
+    expect((await d.client.kanbanBoardMark()).mark).toBe(first);
+  });
+
   it("moves for what another device writes in the draft store: a draft, its removal, an archive", async () => {
     const { board, mark } = withDrafts();
     let last = await mark();

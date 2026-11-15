@@ -5224,7 +5224,7 @@ mod tests_session_end {
     const BACKSTOP: Duration = Duration::from_secs(30);
 
     /// The client's side: what it writes is the serve's stdin, what it reads is its stdout.
-    struct Client {
+    pub(crate) struct Client {
         writes: Option<DuplexStream>,
         reads: Option<BufReader<DuplexStream>>,
     }
@@ -5240,7 +5240,7 @@ mod tests_session_end {
         }
 
         /// The next line the serve wrote; `None` once it closed its end.
-        async fn line(&mut self) -> Option<serde_json::Value> {
+        pub(crate) async fn line(&mut self) -> Option<serde_json::Value> {
             let mut raw = String::new();
             let read = self
                 .reads
@@ -5261,9 +5261,17 @@ mod tests_session_end {
 
     /// A served session past its handshake, with the client holding both ends.
     async fn served() -> (RunningService<RoleServer, HyllaServer>, Client) {
+        served_through(64 * 1024).await
+    }
+
+    /// As [`served`], each byte pipe holding at most `capacity` bytes: a line longer than
+    /// that is sent only once the client has read all of it but at most `capacity` bytes.
+    pub(crate) async fn served_through(
+        capacity: usize,
+    ) -> (RunningService<RoleServer, HyllaServer>, Client) {
         use rmcp::ServiceExt as _;
-        let (client_writes, server_reads) = tokio::io::duplex(64 * 1024);
-        let (server_writes, client_reads) = tokio::io::duplex(64 * 1024);
+        let (client_writes, server_reads) = tokio::io::duplex(capacity);
+        let (server_writes, client_reads) = tokio::io::duplex(capacity);
         let mut client = Client {
             writes: Some(client_writes),
             reads: Some(BufReader::new(client_reads)),

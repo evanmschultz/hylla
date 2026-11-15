@@ -2,7 +2,10 @@
 //!
 //! Every item the session's transport took gets its Delivered receipt, in one
 //! write, however the slice ends: the queue ran out, a replay went, the poll
-//! interval passed, the transport closed or a send failed. A Delivered receipt
+//! interval passed, the transport closed or a send failed. When that write is
+//! refused naming an item closed since this serve's read, as a delete of its
+//! card before or after the send closes it, the item leaves the batch and the
+//! rest are written again without it (`delivered`). A Delivered receipt
 //! does not stop the item being offered again, which only Received does; it
 //! is the sender's proof the item went, and it marks the next offer of the
 //! item as sent again.
