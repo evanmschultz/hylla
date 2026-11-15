@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { type SpawnSyncReturns, spawnSync } from "node:child_process";
 import path from "node:path";
 import { refuseDataDirInCheckout, refuseInCheckout } from "../checkout-own";
 import { HYLLA_CLI, pinnedBinary } from "../e2e-bins";
@@ -19,6 +19,104 @@ const SERVE_OUTPUT_BYTES = 256 * 1024 * 1024;
 
 /** The process that holds one serve session open until it has answered. */
 const SERVE_SESSION = path.join(import.meta.dirname, "serve-session.ts");
+
+/**
+ * A session at least this long writes {@link slowSessionLine} to the
+ * worker's stderr, which Playwright keeps in the trace and the report.
+ */
+export const SLOW_SESSION_MS = 1_000;
+
+/** The times `serve-session.ts` writes on close, on its own clock, in ms. */
+export interface SessionTimes {
+  scriptMs: number;
+  spawnMs: number;
+  firstAnswerMs: number | null;
+  closeMs: number;
+}
+
+const TIMES_PREFIX = "serve-session: times ";
+
+/** The session's times line from its stderr, or `null` if none is readable. */
+export function sessionTimes(stderr: string): SessionTimes | null {
+  const line = stderr.split("\n").findLast((l) => l.startsWith(TIMES_PREFIX));
+  if (line === undefined) return null;
+  let times: Partial<Record<keyof SessionTimes, unknown>>;
+  try {
+    times = JSON.parse(line.slice(TIMES_PREFIX.length));
+  } catch {
+    return null;
+  }
+  const { scriptMs, spawnMs, firstAnswerMs, closeMs } = times;
+  if (
+    typeof scriptMs !== "number" ||
+    typeof spawnMs !== "number" ||
+    typeof closeMs !== "number" ||
+    (firstAnswerMs !== null && typeof firstAnswerMs !== "number")
+  )
+    return null;
+  return { scriptMs, spawnMs, firstAnswerMs, closeMs };
+}
+
+/**
+ * One stderr line that says where a slow session's time went, or `null` for
+ * a session under {@link SLOW_SESSION_MS}. `wallMs` is how long the worker
+ * waited on the session; `calls` counts the requests after `initialize`.
+ * The worker is blocked for all of it, so a page's routed requests wait too:
+ * this line tells that wait from a slow board.
+ */
+export function slowSessionLine(
+  wallMs: number,
+  stderr: string,
+  calls: number,
+): string | null {
+  if (wallMs < SLOW_SESSION_MS) return null;
+  const ms = (n: number) => `${Math.round(n)} ms`;
+  const blocked =
+    "The Playwright worker was blocked the whole time, so the page's routed requests waited on this test helper; only the time for the calls is the board's.";
+  const head = `work-writes: the hylla serve session took ${ms(wallMs)}`;
+  const times = sessionTimes(stderr);
+  if (times === null)
+    return `${head}, and the session gave no times. ${blocked}\n`;
+  // `performance.now()` counts from the child's own start, so the wall time
+  // past its close is mostly the child process starting up.
+  const beforeScript = wallMs - times.closeMs + times.scriptMs;
+  const callWord = calls === 1 ? "call" : "calls";
+  const parts =
+    times.firstAnswerMs === null
+      ? `${ms(times.closeMs - times.spawnMs)} from spawning serve to its close, with no answer`
+      : `${ms(times.firstAnswerMs - times.spawnMs)} from spawning serve to its first answer, ${ms(times.closeMs - times.firstAnswerMs)} for the ${calls} ${callWord} after it`;
+  return `${head}: ${ms(beforeScript)} before the session script ran, ${parts}. ${blocked}\n`;
+}
+
+/**
+ * Runs `serve-session.ts` with `session`, whose lines hold `calls` requests
+ * after `initialize`, and writes {@link slowSessionLine} to this worker's
+ * stderr when it was slow.
+ */
+function runSession(
+  session: { bin: string; args: string[]; lines: string[] },
+  calls: number,
+  cwd: string,
+): SpawnSyncReturns<string> {
+  const started = performance.now();
+  const run = spawnSync(process.execPath, [SERVE_SESSION], {
+    input: JSON.stringify(session),
+    encoding: "utf8",
+    timeout: 120_000,
+    // Node keeps 1 MiB of a child's output by default and cuts the rest; a
+    // board read late in a full suite runs past that.
+    maxBuffer: SERVE_OUTPUT_BYTES,
+    env: cliEnv(),
+    cwd,
+  });
+  const slow = slowSessionLine(
+    performance.now() - started,
+    run.stderr ?? "",
+    calls,
+  );
+  if (slow !== null) process.stderr.write(slow);
+  return run;
+}
 
 /** One tool call: its name and its arguments. */
 export type WorkCall = readonly [tool: string, args: Record<string, unknown>];
@@ -99,8 +197,9 @@ export function workWrites(
  *
  * The session blocks this Playwright worker until serve ends. While it
  * blocks, a page's `page.route` handlers do not run, so none of their
- * requests go on: a slow serve start shows in a trace as the page's polls
- * stalling.
+ * requests go on, and the page's polls look stalled. A session that slow
+ * writes {@link slowSessionLine} to stderr, so the trace shows whether the
+ * time went to starting serve or to the board.
  */
 export function workResults(
   calls: readonly WorkCall[],
@@ -139,16 +238,7 @@ export function workResults(
     args,
     lines: lines.map((l) => JSON.stringify(l)),
   };
-  const run = spawnSync(process.execPath, [SERVE_SESSION], {
-    input: JSON.stringify(session),
-    encoding: "utf8",
-    timeout: 120_000,
-    // Node keeps 1 MiB of a child's output by default and cuts the rest; a
-    // board read late in a full suite runs past that.
-    maxBuffer: SERVE_OUTPUT_BYTES,
-    env: cliEnv(),
-    cwd,
-  });
+  const run = runSession(session, calls.length, cwd);
   // A cut-off, timed-out or unstarted serve says so, never a half-read line.
   if (run.error !== undefined)
     throw new Error(
@@ -221,14 +311,7 @@ export function connectSession(name: string): void {
       read,
     ].map((l) => JSON.stringify(l)),
   };
-  const run = spawnSync(process.execPath, [SERVE_SESSION], {
-    input: JSON.stringify(session),
-    encoding: "utf8",
-    timeout: 120_000,
-    maxBuffer: SERVE_OUTPUT_BYTES,
-    env: cliEnv(),
-    cwd,
-  });
+  const run = runSession(session, 1, cwd);
   if (run.error !== undefined || run.status !== 0)
     throw new Error(
       `hylla serve --board-channel ${name} failed: ${run.error?.message ?? `status ${run.status}`}; stderr: ${(run.stderr ?? "").slice(-2000)}`,

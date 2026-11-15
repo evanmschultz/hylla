@@ -9,10 +9,9 @@ export type HighlightedNode =
 type ParserLoader = () => Promise<Language>;
 type StreamLoader = () => Promise<StreamParser<unknown>>;
 
-// Only langs that ship a real Lezer parser. Legacy stream-modes (bash,
-// yaml, toml, c/cpp, java, csharp) fall back to plain <pre> — they don't
-// produce a Tree, and dragging in a token-stream driver isn't worth the
-// bytes for chat-side highlight.
+// Langs with a real Lezer parser. Langs with only a legacy stream mode use
+// `streamLoaders` below. A lang in neither list, such as PHP, shows as plain
+// text.
 const loaders: Record<string, ParserLoader> = {
   js: () =>
     import("@codemirror/lang-javascript").then((m) => m.javascriptLanguage),
@@ -28,10 +27,6 @@ const loaders: Record<string, ParserLoader> = {
   css: () => import("@codemirror/lang-css").then((m) => m.cssLanguage),
   markdown: () =>
     import("@codemirror/lang-markdown").then((m) => m.markdownLanguage),
-  // `phpLanguage` parses files wrapped in `<?php …`. Chat snippets are bare
-  // PHP, so use the `plain: true` variant's Language.
-  php: () =>
-    import("@codemirror/lang-php").then((m) => m.php({ plain: true }).language),
 };
 
 // StreamParser fallback for langs without a Lezer parser. Token names emitted

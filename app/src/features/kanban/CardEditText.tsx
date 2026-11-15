@@ -50,15 +50,15 @@ const STALE = "reload and try again";
 
 /** What the person reads when another device changed the card first. */
 const STALE_LEAD =
-  "This card changed on the other device, so your words were not saved. They are kept on this device.";
+  "This card changed elsewhere, so your words were not saved. They are kept on this device.";
 
 /** The same, while the device is still writing the words down. */
 const STALE_SAVING_LEAD =
-  "This card changed on the other device, so your words were not saved. They are being kept on this device.";
+  "This card changed elsewhere, so your words were not saved. They are being kept on this device.";
 
 /** The same, while the device cannot keep the words. */
 const STALE_UNKEPT_LEAD =
-  "This card changed on the other device, so your words were not saved. They are not kept on this device, only on this page.";
+  "This card changed elsewhere, so your words were not saved. They are not kept on this device, only on this page.";
 
 /** The refusal of a stale save, with where the words stand now. */
 function staleLine(cardId: string, words: string): string {

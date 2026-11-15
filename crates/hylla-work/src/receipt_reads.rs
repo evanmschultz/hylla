@@ -4,9 +4,12 @@
 //! from its receipt table, whose rows a head holds for the items it reads.
 //! What a card's change count includes is read where that count is made:
 //! on Legacy from the receipt nodes on its items, on Compact from the table
-//! rows a head holds (`table_touched`). Code that treats a receipt node as a
-//! member of the graph (what a purge or a delete closes, the route
-//! projection) reads those nodes itself.
+//! rows a head holds (`table_touched`). The route projection, which treats a
+//! receipt node as a member of the graph, reads those nodes itself. A delete
+//! or a purge takes an item's receipts with it on either format: on Legacy
+//! it closes the receipt nodes and edges with the item, on Compact the same
+//! write removes the item's table rows, and a head drops the rows it held of
+//! an item it no longer holds.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -26,7 +29,8 @@ impl WorkGraph {
     /// the table's rows of `items`, each receipt with the id its node has on
     /// Legacy. A row holds every stage recorded when it is read, so a caller
     /// that sets this answer beside a read pinned earlier can see a stage
-    /// recorded after that pin. A stage once recorded stays.
+    /// recorded after that pin. A stage once recorded stays while its item is
+    /// open.
     ///
     /// # Errors
     /// Malformed row or storage failure.
@@ -63,8 +67,8 @@ impl WorkGraph {
     /// The receipt table rows of `items` on a Compact file, each item asked
     /// for once. The read takes no pin: each row holds every stage recorded
     /// when it is read, whatever pin the caller reads its other rows at. A
-    /// stage once recorded stays, so a later read of a row never has fewer
-    /// stages.
+    /// stage once recorded stays while its item is open, so a later read of
+    /// an open item's row never has fewer stages.
     ///
     /// # Errors
     /// Storage failure, which on a Legacy file is the refusal to read a table

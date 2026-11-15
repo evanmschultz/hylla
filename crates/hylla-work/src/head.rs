@@ -201,6 +201,7 @@ impl WorkHead {
         self.receipts.commit(staged);
         let rows = Arc::make_mut(&mut self.rows);
         let decoded = Arc::make_mut(&mut self.decoded);
+        let mut dropped = Vec::new();
         for row in closed_nodes {
             if rows
                 .get(&row.core.id)
@@ -208,6 +209,7 @@ impl WorkHead {
             {
                 rows.remove(&row.core.id);
                 decoded.remove(&row.core.id);
+                dropped.push(row.core.id);
             }
         }
         for row in opened_nodes
@@ -217,6 +219,10 @@ impl WorkHead {
             decoded.insert(row.core.id.clone(), Arc::new(std::sync::OnceLock::new()));
             rows.insert(row.core.id.clone(), Arc::new(row));
         }
+        // An item closed and not opened again is gone; on a Compact file the
+        // write that closed it removed its table rows too.
+        dropped.retain(|id| !rows.contains_key(id));
+        self.receipts.forget(&dropped);
         let from = Arc::make_mut(&mut self.from);
         let into = Arc::make_mut(&mut self.into);
         for edge in closed_edges {
