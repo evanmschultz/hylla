@@ -1,0 +1,93 @@
+/**
+ * Who an open card's comment box goes to, once something changed it from the
+ * card's default. Held on screen as well as kept on the device: while this
+ * device's drafts are still opening, or did not open, the store takes no
+ * write, and what the box shows and sends must not go back to the default.
+ */
+
+import { type FieldSet, fieldPaused, useBoxChanges } from "@/lib/fieldDraft";
+import type { KanbanCard, KanbanFreeCard } from "@/lib/hylla";
+import { useEffect, useState } from "react";
+import {
+  commentToKey,
+  type KeptRecipients,
+  keepRecipients,
+  readKept,
+} from "./keptRecipients";
+import { lastRecipientsChange } from "./recipients";
+
+/**
+ * One card's To as last set here; `kept: null` is back to the default.
+ * `typed: false` is the page's, as a board draft taken in: like the text it
+ * came with, it gives way to what the store keeps once the store opens,
+ * unless the person typed in the box since (`claim`).
+ */
+interface Shown {
+  kept: KeptRecipients | null;
+  typed: boolean;
+}
+
+const same = (a: KeptRecipients | null, b: KeptRecipients | null): boolean =>
+  JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * The open card's kept To, its setter, and `claim`. The setter's `on` is the
+ * card as the names were set on it: what it had seen then. Another card reads
+ * its own; a card with nothing set here reads what the store keeps.
+ */
+export function useCommentTo(
+  cardId: string | null,
+): [
+  KeptRecipients | null,
+  (
+    on: KanbanCard | KanbanFreeCard,
+    names: readonly string[] | null,
+    how?: FieldSet,
+  ) => void,
+  (on: string) => void,
+] {
+  const [shown, setShown] = useState<ReadonlyMap<string, Shown>>(new Map());
+  const here = cardId === null ? undefined : shown.get(cardId);
+  const key = commentToKey(cardId ?? "");
+  const [opened, setOpened] = useState(0);
+  useBoxChanges(key, () => setOpened((n) => n + 1));
+  // Once the store can take it, the person's To goes over what it held, as
+  // typed words do, and the page's gives way to it. The store then holds the
+  // card's To, and is read again.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `opened` is the store's change
+  useEffect(() => {
+    if (cardId === null || here === undefined || fieldPaused(key)) return;
+    if (here.typed && !same(readKept(key), here.kept))
+      keepRecipients(key, here.kept?.names ?? null, here.kept?.seen ?? null);
+    if (here.typed && !same(readKept(key), here.kept)) return;
+    setShown((was) => {
+      const next = new Map(was);
+      next.delete(cardId);
+      return next;
+    });
+  }, [cardId, here, key, opened]);
+  const set = (
+    on: KanbanCard | KanbanFreeCard,
+    names: readonly string[] | null,
+    how?: FieldSet,
+  ): void => {
+    const seen = lastRecipientsChange(on);
+    keepRecipients(commentToKey(on.id), names, seen);
+    const next: Shown = {
+      kept: names === null ? null : { names: [...names], seen },
+      typed: how?.typed !== false,
+    };
+    setShown((was) => new Map(was).set(on.id, next));
+  };
+  // The person typed in the box: words they can send go to the To shown with
+  // them, so a To the page set is theirs now, and is kept as theirs.
+  const claim = (on: string): void =>
+    setShown((was) => {
+      const it = was.get(on);
+      if (it === undefined || it.typed) return was;
+      return new Map(was).set(on, { ...it, typed: true });
+    });
+  const kept =
+    cardId === null ? null : here === undefined ? readKept(key) : here.kept;
+  return [kept, set, claim];
+}

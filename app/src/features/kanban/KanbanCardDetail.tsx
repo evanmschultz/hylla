@@ -64,6 +64,7 @@ import { useAttachmentPlace } from "@/features/attachments/AddFiles";
 import { useBack } from "@/lib/back";
 import {
   clearFieldDraft,
+  type FieldSet,
   fieldDraftKey,
   readFieldDraft,
   useFieldDraft,
@@ -188,13 +189,13 @@ import {
 } from "./Composer";
 import { CopyText } from "./CopyText";
 import { everyFile, filesAsListed } from "./cardFiles";
+import { useCommentTo } from "./commentTo";
 import { DeliveryLine } from "./Delivery";
 import { EntryDetails } from "./EntryDetails";
 import { detailsWhat } from "./itemDetails";
 import { useKeptLinks } from "./keptLinks";
 import {
   answerToKey,
-  commentToKey,
   type KeptRecipients,
   keepRecipients,
   readKept,
@@ -2005,6 +2006,7 @@ function CommentForm({
   dock,
   to,
   setTo,
+  claimTo,
   choices,
 }: {
   cardId: string;
@@ -2033,7 +2035,9 @@ function CommentForm({
    * from the thread.
    */
   to: readonly string[];
-  setTo: (to: string[]) => void;
+  setTo: (to: string[], how?: FieldSet) => void;
+  /** The person typed in the box: a To the page set is theirs now. */
+  claimTo: () => void;
   /** Everyone the person may pick. */
   choices: readonly string[];
 }): ReactElement {
@@ -2050,7 +2054,9 @@ function CommentForm({
     text,
     setText,
     to,
-    setTo,
+    // Taken in from the board, as its text is: the page's, not the person's.
+    // Over a hand pick made while drafts open, card edge-a-recipient-picked-over-a-board-draft-while-the-draft-store-is-closed-is-lost-when-it-opens-2026-11-15
+    setTo: (names) => setTo(names, { typed: false }),
     links,
     setLinks,
   });
@@ -2259,7 +2265,10 @@ function CommentForm({
       recipients={{ picked: to, choices, onChange: setTo }}
       boxRef={boxRef}
       text={text}
-      setText={setText}
+      setText={(next) => {
+        claimTo();
+        setText(next);
+      }}
       files={files}
       setFiles={setFiles}
       filesLabel="Files sent with your comment"
@@ -3844,18 +3853,9 @@ export function KanbanCardDetail({
             questionId: replyTo?.id ?? null,
           };
   });
-  // Who the comment box addresses, once the reader or a Respond changed it
-  // from the default: kept on the device with its card's comment, so another
-  // card starts afresh and this one keeps it however the board is redrawn.
-  const [, redrawTo] = useState(0);
-  // `on` is the card as the pick was made on it: what it had seen then.
-  const setCommentTo = (
-    on: NonNullable<typeof card>,
-    names: string[] | null,
-  ): void => {
-    keepRecipients(commentToKey(on.id), names, lastRecipientsChange(on));
-    redrawTo((n) => n + 1);
-  };
+  // Who the comment box addresses, once the reader, a Respond or a board draft
+  // changed it from the default: per card, so another card starts afresh.
+  const [kept, setCommentTo, claimTo] = useCommentTo(card?.id ?? null);
   /**
    * Puts the pinned box on `questionId`, or on a comment when `null`; `to`
    * addresses that comment, as Respond and Respond all do.
@@ -3878,7 +3878,6 @@ export function KanbanCardDetail({
     [recipientsDefault, participants, aliases],
   );
   const choices = recipientChoices(names, writers, person);
-  const kept = card === null ? null : readKept(commentToKey(card.id));
   // A reply on a board card starts with the card's own recipients (card
   // 98ade94c item 4); a run's step card names no one, so its replies start
   // from the board's defaults. Until the card's history is here, who is off
@@ -5238,7 +5237,8 @@ export function KanbanCardDetail({
                   boxRef={dockBox}
                   dock={dock()}
                   to={commentRecipients}
-                  setTo={(names) => setCommentTo(card, names)}
+                  setTo={(names, how) => setCommentTo(card, names, how)}
+                  claimTo={() => claimTo(card.id)}
                   choices={choices}
                   onSending={() => {
                     setSaved(null);
