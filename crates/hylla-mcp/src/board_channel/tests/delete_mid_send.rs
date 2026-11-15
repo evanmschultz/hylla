@@ -21,6 +21,8 @@ use crate::board_channel::send_slice::Slice;
 use crate::board_channel::{BoardChannel, ChannelEvent, Watcher};
 use crate::testing::Faulty;
 
+mod batch;
+
 /// A serve of [`ME`] whose poll interval never cuts a slice short.
 fn patient(s: &Stores) -> Watcher {
     Watcher::start(

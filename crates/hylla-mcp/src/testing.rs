@@ -298,6 +298,9 @@ pub(crate) struct Faulty {
     /// A rival's call, run once before the next receipt table stamp reaches the adapter: on a
     /// Compact file that write reads no high-water mark this wrapper could hold it at.
     pub(crate) before_receipt_stamp: OneShot,
+    /// While set, every receipt write, a Legacy receipt batch or a Compact table stamp, is
+    /// refused as a read-only view refusing it, before the store is written.
+    pub(crate) refuse_receipt_writes: std::sync::atomic::AtomicBool,
     /// Reads of the whole work graph or every card's body: they cost the whole board.
     pub(crate) bulk_reads: std::sync::atomic::AtomicUsize,
     /// Column order reads (`work_card_orders_in`), each of every card in its columns.
@@ -338,6 +341,7 @@ impl Faulty {
             after_high_water: std::sync::Mutex::new(None),
             after_card_facts: std::sync::Mutex::new(None),
             before_receipt_stamp: std::sync::Mutex::new(None),
+            refuse_receipt_writes: std::sync::atomic::AtomicBool::new(false),
             bulk_reads: std::sync::atomic::AtomicUsize::new(0),
             order_reads: std::sync::atomic::AtomicUsize::new(0),
             facts_reads: std::sync::atomic::AtomicUsize::new(0),
@@ -962,6 +966,11 @@ impl Storage for Faulty {
         expect: hylla_storage::CasExpectation,
         routes: &[hylla_storage::WorkReceiptRoute],
     ) -> Result<hylla_model::ApplyReport, StorageError> {
+        if self.refuse_receipt_writes.load(SeqCst) {
+            return Err(StorageError::ReadOnlyView {
+                method: "apply_work_receipts_forward",
+            });
+        }
         self.inner
             .apply_work_receipts_forward(cs, expect, routes)
             .await
@@ -983,6 +992,11 @@ impl Storage for Faulty {
         stamps: &[hylla_storage::WorkReceiptStamp],
     ) -> Result<hylla_storage::WorkReceiptStamped, StorageError> {
         run_one_shot(&self.before_receipt_stamp).await;
+        if self.refuse_receipt_writes.load(SeqCst) {
+            return Err(StorageError::ReadOnlyView {
+                method: "stamp_work_receipts",
+            });
+        }
         self.inner.stamp_work_receipts(scope, stamps).await
     }
 
