@@ -1,13 +1,24 @@
 import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const STDERR_BYTES = 16_384;
 
+/** Writes beside `file`, then renames into place, so a reader never sees half of it. */
+function saveWhole(file, text) {
+  const partial = `${file}.${process.pid}.partial`;
+  try {
+    writeFileSync(partial, text);
+    renameSync(partial, file);
+  } catch (failure) {
+    rmSync(partial, { force: true });
+    console.error("[page-server] could not save server failure:", failure);
+  }
+}
+
 export function supervise({
   command,
   args,
-  ownerPid,
   failureFile,
   spawnChild = spawn,
 }) {
@@ -57,19 +68,10 @@ export function supervise({
           stderrTailBytes: STDERR_BYTES,
           message: `page server aborted: ${abort ?? error?.message ?? `exit ${code}, signal ${signal}`}`,
         };
-        try {
-          writeFileSync(failureFile, JSON.stringify(cause));
-          console.error(`[page-server] ${cause.message}`);
-        } catch (failure) {
-          console.error("[page-server] could not save server failure:", failure);
-        }
-        // The runner owns this supervisor. Its normal interrupt drains workers and reports.
-        try {
-          process.kill(ownerPid, "SIGINT");
-        } catch (failure) {
-          if (failure.code !== "ESRCH")
-            console.error("[page-server] runner interrupt failed:", failure);
-        }
+        console.error(`[page-server] ${cause.message}`);
+        // The runner watches for this file and interrupts itself; a supervisor
+        // signals no process it did not start.
+        saveWhole(failureFile, JSON.stringify(cause));
       }
       resolve(stopping ? 0 : 1);
     };
@@ -79,10 +81,9 @@ export function supervise({
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const ownerPid = Number(process.env.XTASK_E2E_RUNNER_PID);
   const failureFile = process.env.XTASK_E2E_PAGE_SERVER_FAILURE;
-  if (!Number.isSafeInteger(ownerPid) || ownerPid <= 1 || !failureFile) {
-    throw new Error("page server requires its owning runner PID and failure file");
+  if (!failureFile) {
+    throw new Error("page server requires its failure file");
   }
   const [command, ...args] = process.argv.slice(2);
   if (command !== process.execPath) {
@@ -90,5 +91,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       "page server must use the supervisor's recorded Node executable",
     );
   }
-  process.exitCode = await supervise({ command, args, ownerPid, failureFile });
+  process.exitCode = await supervise({ command, args, failureFile });
 }

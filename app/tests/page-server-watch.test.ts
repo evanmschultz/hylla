@@ -1,0 +1,97 @@
+// @vitest-environment node
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterEach, expect, it, vi } from "vitest";
+import { watchPageServerFailure } from "./page-server-watch";
+
+const made: string[] = [];
+const watches: { stop: () => void }[] = [];
+
+/** A failure path in an empty folder of the test's own, gone after the test. */
+function failurePath(): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "hylla-page-watch-"));
+  made.push(dir);
+  return path.join(dir, "page-server-failure.json");
+}
+
+/** Starts a watch that reports and interrupts into spies, never this worker. */
+function watch(file: string) {
+  const interrupt = vi.fn();
+  const report = vi.fn();
+  watches.push(
+    watchPageServerFailure(file, { interrupt, report, intervalMs: 10 }),
+  );
+  return { interrupt, report };
+}
+
+const tick = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+afterEach(() => {
+  for (const w of watches.splice(0)) w.stop();
+  for (const dir of made.splice(0))
+    rmSync(dir, { recursive: true, force: true });
+});
+
+it("interrupts this runner once, naming the cause, when the failure file appears", async () => {
+  const file = failurePath();
+  const { interrupt, report } = watch(file);
+  await tick(50);
+  expect(interrupt).not.toHaveBeenCalled();
+  writeFileSync(
+    file,
+    JSON.stringify({ message: "page server aborted: abort: named cause" }),
+  );
+  await vi.waitFor(() => expect(interrupt).toHaveBeenCalledTimes(1));
+  await tick(100);
+  expect(interrupt).toHaveBeenCalledTimes(1);
+  expect(report).toHaveBeenCalledTimes(1);
+  expect(report.mock.calls[0][0]).toContain(
+    "page server aborted: abort: named cause",
+  );
+  expect(report.mock.calls[0][0]).not.toContain("\n");
+});
+
+it("removes an earlier run's failure file and does not fire on it", async () => {
+  const file = failurePath();
+  writeFileSync(file, JSON.stringify({ message: "an earlier run's cause" }));
+  const { interrupt, report } = watch(file);
+  expect(existsSync(file)).toBe(false);
+  await tick(100);
+  expect(interrupt).not.toHaveBeenCalled();
+  expect(report).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["half-written JSON", '{"message": "page server ab'],
+  ["JSON with no message", "{}"],
+])("still interrupts on %s and says the cause is unreadable", async (_, text) => {
+  const file = failurePath();
+  const { interrupt, report } = watch(file);
+  writeFileSync(file, text);
+  await vi.waitFor(() => expect(interrupt).toHaveBeenCalledTimes(1));
+  expect(report).toHaveBeenCalledTimes(1);
+  expect(report.mock.calls[0][0]).toContain("unreadable");
+  expect(report.mock.calls[0][0]).toContain(file);
+});
+
+it("holds no process open: a process running only the watch exits", () => {
+  const file = failurePath();
+  const module = pathToFileURL(
+    path.join(import.meta.dirname, "page-server-watch.ts"),
+  ).href;
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { watchPageServerFailure } from ${JSON.stringify(module)};
+watchPageServerFailure(${JSON.stringify(file)}, { interrupt: () => process.exit(7) });`,
+    ],
+    { encoding: "utf8", timeout: 5_000 },
+  );
+  expect(result.error, result.stderr).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+});

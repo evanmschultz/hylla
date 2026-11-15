@@ -27,6 +27,7 @@ import {
   readCheckout,
   resolvePortOffset,
 } from "./tests/e2e-ports";
+import { watchPageServerFailure } from "./tests/page-server-watch";
 
 const isFe3bCanonicalRun = process.env.HYLLA_FE3B_CANONICAL_RUN === "1";
 
@@ -221,11 +222,15 @@ const mintedRunId = process.env.HYLLA_E2E_RUN_ID === undefined;
 process.env.HYLLA_E2E_RUN_ID = runId;
 
 const runDir = path.join(runsRoot, runId);
-const pageServerRunnerPid = process.pid;
-process.env.XTASK_E2E_PAGE_SERVER_FAILURE ??= path.join(
-  runDir,
-  "page-server-failure.json",
-);
+/**
+ * Where the page server's supervisor leaves its failure. This runner watches
+ * it and interrupts itself (`tests/page-server-watch.ts`). A caller such as
+ * the gate may name its own path; any file already there is removed first.
+ */
+const pageServerFailure =
+  process.env.XTASK_E2E_PAGE_SERVER_FAILURE ??
+  path.join(runDir, "page-server-failure.json");
+process.env.XTASK_E2E_PAGE_SERVER_FAILURE = pageServerFailure;
 
 /**
  * The one folder the devserver treats as open, as the desktop treats a folder
@@ -270,6 +275,8 @@ if (prebuild.kind !== "none") {
   // Ahead of `webServer`, which writes the settings db below into it.
   mkdirSync(runDir, { recursive: true });
   mkdirSync(pinnedBinsRoot, { recursive: true });
+  // Only the runner reaches here: workers carry its run id and plan "none".
+  watchPageServerFailure(pageServerFailure);
   sweepRuns(runsRoot, RETAINED_RUNS);
   sweepRuns(pinnedBinsRoot, RETAINED_RUNS);
   const prepared = prepareOpenRoot({
@@ -516,7 +523,6 @@ export default defineConfig({
       // declared HERE rather than left to the compiled default — otherwise an
       // offset run serves a frontend pointing at the pinned devserver.
       env: {
-        XTASK_E2E_RUNNER_PID: String(pageServerRunnerPid),
         HYLLA_VITE_PORT: String(VITE_PORT),
         VITE_HYLLA_FE_API_URL: `http://${DEVSERVER_ADDR}`,
       },

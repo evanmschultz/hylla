@@ -1,18 +1,23 @@
 import path from "node:path";
 import { defineConfig } from "@playwright/test";
+import { watchPageServerFailure } from "../../page-server-watch";
 
-const runnerPid = process.pid;
-if (!process.env.XTASK_E2E_PAGE_SERVER_FAILURE) {
+const failureFile = process.env.XTASK_E2E_PAGE_SERVER_FAILURE;
+if (!failureFile) {
   throw new Error("page-server control requires its own failure output path");
+}
+
+// Workers load this config too and inherit the runner's environment: only the
+// first load, the runner's, watches, so only the runner interrupts itself.
+if (process.env.PAGE_SERVER_CONTROL_RUNNER === undefined) {
+  process.env.PAGE_SERVER_CONTROL_RUNNER = "1";
+  watchPageServerFailure(failureFile);
 }
 
 export default defineConfig({
   testDir: ".",
   testMatch: "exit.probe.ts",
-  outputDir: path.join(
-    path.dirname(process.env.XTASK_E2E_PAGE_SERVER_FAILURE),
-    "results",
-  ),
+  outputDir: path.join(path.dirname(failureFile), "results"),
   workers: 1,
   retries: 0,
   reporter: "json",
@@ -22,6 +27,5 @@ export default defineConfig({
     reuseExistingServer: false,
     stdout: "pipe",
     stderr: "pipe",
-    env: { XTASK_E2E_RUNNER_PID: String(runnerPid) },
   },
 });

@@ -1,5 +1,5 @@
 {
-  "mutate": ["tests/page-server.mjs"],
+  "mutate": ["tests/page-server.mjs", "tests/page-server-watch.ts"],
   "testRunner": "command",
   "coverageAnalysis": "off",
   "commandRunner": {

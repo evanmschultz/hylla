@@ -5,18 +5,18 @@ import { FIXTURE_BOUND_PROTOCOL, FixtureBoundExpired } from "./fixture-bound";
 export type NestedExit = { code: number | null; signal: NodeJS.Signals | null };
 
 /**
- * Nested runs must neither write the outer report nor interrupt its owner.
+ * Nested runs must neither write the outer report nor touch the outer page
+ * server's failure file, which the outer runner watches to stop itself.
  * Playwright's JSON environment overrides the nested config's outputFile.
  */
 const OUTER_RUN_ENV = [
   "PLAYWRIGHT_JSON_OUTPUT_FILE",
   "PLAYWRIGHT_JSON_OUTPUT_DIR",
   "PLAYWRIGHT_JSON_OUTPUT_NAME",
-  "XTASK_E2E_RUNNER_PID",
   "XTASK_E2E_PAGE_SERVER_FAILURE",
 ] as const;
 
-/** Outer report destinations and process ownership must not cross into a nested run. */
+/** Outer report destinations and the outer failure file must not cross into a nested run. */
 export function nestedEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const nested = { ...env };
   for (const key of OUTER_RUN_ENV) delete nested[key];

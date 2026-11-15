@@ -9,7 +9,7 @@ test("the owned page server exits", async ({ request }) => {
     return;
   }
   await request.get(`http://127.0.0.1:${process.env.PAGE_SERVER_PORT}/exit`);
-  // Keep the worker occupied until the runner receives the supervisor's interrupt.
+  // Keep the worker occupied until the runner sees the failure file and interrupts itself.
   await new Promise(() => {});
 });
 
