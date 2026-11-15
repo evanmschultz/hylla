@@ -116,6 +116,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type MouseEvent,
+  memo,
   type ReactElement,
   type ReactNode,
   type Ref,
@@ -187,10 +188,16 @@ import {
   sendFailure,
 } from "./Composer";
 import { CopyText } from "./CopyText";
-import { everyFile, filesAsListed } from "./cardFiles";
 import { runCardAction } from "./cardActionRun";
+import { everyFile, filesAsListed } from "./cardFiles";
 import { DeliveryLine } from "./Delivery";
 import { EntryDetails } from "./EntryDetails";
+import {
+  type Respond,
+  type RespondOn,
+  respondFor,
+  useRespondOn,
+} from "./entryRespond";
 import { detailsWhat } from "./itemDetails";
 import { useKeptLinks } from "./keptLinks";
 import {
@@ -251,9 +258,6 @@ import {
   nextAfterSend,
   recipientChoices,
   replyRecipients,
-  respondAllDiffers,
-  respondAllTo,
-  respondTo,
   sentTo,
 } from "./recipients";
 import {
@@ -265,12 +269,12 @@ import {
 import { SubCardRow } from "./SubCardRow";
 import { othersCommentsOn } from "./seen";
 import { type SendContent, sameSendContent, useSendKeys } from "./sendKeys";
+import { moveSubCard } from "./subCardMove";
 import { UnsentComment } from "./UnsentComment";
 import { leavesTooLittleRoom, useCardHeader } from "./useCardHeader";
 import { WritesOffNote } from "./WritesOff";
 import { WrittenTime } from "./WrittenTime";
 
-import { moveSubCard } from "./subCardMove";
 /** Either card the board shows. */
 export type DetailCard = KanbanCard | KanbanFreeCard;
 
@@ -530,7 +534,7 @@ function EntryHead({
  *
  * @param kind what it is, said with its arrow and switch: "reply", "comment"
  */
-function Entry({
+const Entry = memo(function Entry({
   entry,
   kind,
   under,
@@ -554,8 +558,9 @@ function Entry({
    * comment box addressed to exactly whom it says (DL-555 item 3). `all` is
    * absent when it would address no one Respond does not.
    */
-  respond?: Respond;
+  respond?: RespondOn;
 }): ReactElement {
+  const responds = respond && respondFor(respond, entry);
   const [shownAs, setShownAs] = useState<ShownAs>("rendered");
   const [folded, setFolded] = useBaselineFold(startsFolded);
   const bodyId = useId();
@@ -577,8 +582,8 @@ function Entry({
         bodyId={bodyId}
         controls={
           <>
-            {respond !== undefined && (
-              <RespondButtons respond={respond} author={entry.author} />
+            {responds !== undefined && (
+              <RespondButtons respond={responds} author={entry.author} />
             )}
             {!folded && rendersDifferently(entry.body) && (
               <ShownAsSwitch
@@ -618,15 +623,7 @@ function Entry({
       </div>
     </li>
   );
-}
-
-/** What an entry's Respond and Respond all do. */
-interface Respond {
-  unavailable: boolean;
-  one: () => void;
-  /** Who Respond all addresses, and what it does; absent when it says nothing more. */
-  all?: { names: string[]; run: () => void };
-}
+});
 
 /**
  * Respond and Respond all, in an entry's first line. Each puts the pinned
@@ -1674,7 +1671,7 @@ function QuestionItem({
   cardId: string;
   bodyIntent: RefObject<number>;
   /** Respond and Respond all for a reply, absent on the reader's own. */
-  respond: (entry: KanbanEntry) => Respond | undefined;
+  respond: RespondOn;
   /** The card's title and body, which a question never repeats. */
   cardWords: { title: string; body: string | null };
   /** The card's title, which names a question asked in the card's words. */
@@ -1885,7 +1882,7 @@ function QuestionItem({
                 entry={a}
                 kind="reply"
                 under={SECTION_LEVEL}
-                respond={respond(a)}
+                respond={respond}
               />
             ))}
           </ul>
@@ -3851,28 +3848,18 @@ export function KanbanCardDetail({
       : (defaultRecipients(names, person, card) ?? NO_NAMES);
   const commentRecipients: readonly string[] =
     kept === null ? startTo : (keptOnCard(kept, names, card) ?? kept.names);
-  // Only on what someone else wrote: the reader does not respond to themself.
-  // A desktop that names no reader cannot say which entries are someone
-  // else's, nor leave the reader out of Respond all, so it offers neither.
-  const respond = (entry: KanbanEntry): Respond | undefined => {
-    if (person === null || entry.author === person) return undefined;
-    const all = respondAllTo(writers, person, names);
-    // The box opening takes room from the thread: what is answered stays
-    // in sight above it.
-    const unavailable = card?.thread_stale === true;
-    const answer = (to: string[]) => {
-      if (unavailable) return;
+  // The box opening takes room from the thread: what is answered stays in
+  // sight above it.
+  const respond = useRespondOn(
+    person,
+    writers,
+    aliases,
+    card?.thread_stale === true,
+    (entry, to) => {
       pick(null, to);
       revealInCard(entryIn(cardBody, entry.id), { block: "nearest" });
-    };
-    return {
-      unavailable,
-      one: () => answer(respondTo(entry.author, names)),
-      all: respondAllDiffers(writers, entry.author, person, names)
-        ? { names: all, run: () => answer(all) }
-        : undefined,
-    };
-  };
+    },
+  );
   const dock = (commentInstead?: () => void): DockShape => ({
     fold: {
       folded,
@@ -5050,7 +5037,7 @@ export function KanbanCardDetail({
                             e.id !== focusQuestionId &&
                             (openOn?.folds.has(e.id) ?? false)
                           }
-                          respond={respond(e)}
+                          respond={respond}
                         />
                       ))}
                     </ul>

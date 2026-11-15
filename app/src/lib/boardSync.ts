@@ -20,6 +20,7 @@ import type {
   KanbanFreeCard,
   KanbanRun,
 } from "@/lib/hylla";
+import { kept } from "@/lib/keptCard";
 
 /** What a reader keeps between asks; plain JSON, so it can be saved as is. */
 export interface BoardCopy {
@@ -94,7 +95,9 @@ export function applyChanges(
     runs: changes.runs ?? base?.runs ?? [],
     recipients: changes.recipients_default ?? base?.recipients ?? [],
     looks: changes.looks ?? base?.looks ?? NO_LOOKS,
-    people: changes.people ?? base?.people,
+    // Unchanged, even in a whole answer, it is the copy's own, so what is
+    // drawn from who is on the board does not draw again.
+    people: kept(copy?.people, changes.people ?? base?.people),
     archivedCount: changes.archived_count,
     digest: changes.ids_digest,
   };

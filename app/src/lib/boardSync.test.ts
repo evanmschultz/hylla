@@ -52,6 +52,27 @@ describe("the test desktop's board answers", () => {
     expect(boardOf(older).participants).toBeUndefined();
   });
 
+  it("keeps who is on the board the same object while an answer resends it unchanged", () => {
+    const people = () => ({
+      participants: ["planner", "developer"],
+      sessions: ["planner"],
+      aliases: { plan: "planner" },
+    });
+    const first = applyChanges(null, { ...real, people: people() });
+    // A whole answer replaces the copy, and still keeps what did not change.
+    const again = applyChanges(first, { ...real, people: people() });
+    expect(boardOf(again).aliases).toBe(boardOf(first).aliases);
+    const changed = applyChanges(again, {
+      ...real,
+      people: { ...people(), aliases: { plan: "planner", dev: "developer" } },
+    });
+    expect(boardOf(changed).aliases).toEqual({
+      plan: "planner",
+      dev: "developer",
+    });
+    expect(boardOf(changed).participants).toBe(boardOf(first).participants);
+  });
+
   // Card phone-board-redraws-everything-slow-2026-11-12: a card the answer
   // left alone is the same object, so the board draws only what changed.
   it("keeps each card the changes left alone, and makes only the changed one anew", () => {
