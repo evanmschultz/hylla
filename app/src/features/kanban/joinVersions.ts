@@ -63,7 +63,7 @@ export const joinVersions: Join = (board, box) => {
     const renamed = { ...link, key };
     taken.push(renamed);
     boardLinks.push(renamed);
-    boardText = renameRef(boardText, link.key, key);
+    boardText = boardText.split(plain(link.key)).join(plain(key));
   }
   // Each version stays as it was typed, byte for byte; only a side with no
   // words at all adds nothing.
@@ -73,34 +73,59 @@ export const joinVersions: Join = (board, box) => {
   return { text, to: box.to, links: [...boardLinks, ...box.links] };
 };
 
-/** Fenced code, then a code span: text a link is never read from. */
-const CODE =
-  /(^|\n)(```|~~~)[^\n]*\n[\s\S]*?(\n\2[^\n]*(?=\n|$)|$)|(`+)[\s\S]*?\4/g;
+/** The end of a link to `key`, as the box writes one. */
+const plain = (key: string) => `](./ref/${key})`;
+
+/** Opens or closes fenced code: up to three spaces, then the fence. */
+const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 
 /**
- * `text` with every link to `./ref/<from>` pointing at `./ref/<to>`: the
- * plain form the box writes, and the forms Markdown also reads as that link
- * (the address in angle brackets, a title after it). Code is left as typed:
- * an example there is the person's words, not a link.
+ * Whether every use of `key` in `text` is the plain link the box writes, in a
+ * place Markdown cannot read as code. The join renames a key by its bytes, so
+ * a use that may be literal (in a fence, an indented block, or after a
+ * backtick in its paragraph) or that is a link in another form (a title, an
+ * address in angle brackets, a reference definition, the bare address) must
+ * not be there. This reads no Markdown: it only refuses what it cannot tell.
  */
-export function renameRef(text: string, from: string, to: string): string {
-  const key = from.replace(/[^A-Za-z0-9]/g, "\\$&");
-  const link = new RegExp(
-    `(\\]\\(\\s*<?\\./ref/)${key}(>?(?:\\s+(?:"[^"]*"|'[^']*'|\\([^)]*\\)))?\\s*\\))`,
-    "g",
-  );
-  const outside = (part: string) =>
-    part.replace(
-      link,
-      (_, before: string, after: string) => before + to + after,
-    );
-  let out = "";
-  let at = 0;
-  for (const code of text.matchAll(CODE)) {
-    out += outside(text.slice(at, code.index)) + code[0];
-    at = code.index + code[0].length;
+function renamable(text: string, key: string): boolean {
+  const address = `./ref/${key}`;
+  // The character of the fence that is open; only its own kind closes it.
+  let open: string | null = null;
+  // Backticks seen since the last blank line: a span may run across lines.
+  let ticks = false;
+  for (const line of text.split("\n")) {
+    const mark = FENCE.exec(line)?.[1].charAt(0) ?? null;
+    const fence = mark !== null && (open === null || open === mark);
+    const fenced = open !== null;
+    if (fence) open = open === null ? mark : null;
+    if (line.trim() === "") ticks = false;
+    let from = line.indexOf(address);
+    while (from !== -1) {
+      const end = from + address.length;
+      const whole = !/[A-Za-z0-9_-]/.test(line.charAt(end));
+      if (whole) {
+        if (fenced || fence || /^(?: {4}|\t)/.test(line)) return false;
+        if (ticks || line.slice(0, from).includes("`")) return false;
+        if (line.slice(from - 2, from) !== "](" || line.charAt(end) !== ")")
+          return false;
+      }
+      from = line.indexOf(address, end);
+    }
+    if (line.includes("`")) ticks = true;
   }
-  return out + outside(text.slice(at));
+  return true;
+}
+
+/**
+ * Whether "Put both in this box" may be offered for the board's version: its
+ * every link key can be renamed safely, should the box use the same key for
+ * another target.
+ */
+export function joinable(board: {
+  text: string;
+  links?: readonly LinkRequest[];
+}): boolean {
+  return (board.links ?? []).every((l) => renamable(board.text, l.key));
 }
 
 /**

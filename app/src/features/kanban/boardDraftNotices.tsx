@@ -1,7 +1,7 @@
 import { Button } from "@/components/ui/button";
 import type { ReactElement } from "react";
 import type { BoardDraft } from "./boardDraft";
-import { joinVersions } from "./joinVersions";
+import { joinable, joinVersions } from "./joinVersions";
 
 /**
  * Says where the board's copy stands when it needs the person, each notice
@@ -85,7 +85,7 @@ export function DraftClashNotice({
               ? "Clear this box"
               : "Use the board's version"}
           </Button>
-          {clash.current !== null && (
+          {clash.current !== null && joinable(clash.current) && (
             <Button
               type="button"
               variant="outline"

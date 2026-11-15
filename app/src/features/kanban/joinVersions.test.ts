@@ -1,7 +1,7 @@
 import type { LinkRequest } from "@/lib/hylla";
 import { describe, expect, it } from "vitest";
 import type { Content } from "./boardDraftMeta";
-import { joinVersions } from "./joinVersions";
+import { joinable, joinVersions } from "./joinVersions";
 
 const card = (key: string, id: string): LinkRequest => ({
   key,
@@ -98,30 +98,22 @@ describe("joinVersions", () => {
     );
   });
 
-  it("renames a clashing link in every form Markdown reads, and leaves code as typed", () => {
-    const board = [
-      'A [real](./ref/r1) link, one [titled](./ref/r1 "why"), one [angled](<./ref/r1>).',
-      "In a span: `[sample](./ref/r1)`.",
-      "```",
-      "[fenced](./ref/r1)",
-      "```",
-      "And [another](./ref/r10) key that only starts the same.",
-    ].join("\n");
+  it("keeps the links of a side with no text", () => {
+    expect(
+      joinVersions(content("", [card("a", "card-a")]), content("Words")),
+    ).toEqual(content("Words", [card("a", "card-a")]));
+  });
+
+  it("renames a clashing key and leaves a longer key that starts the same", () => {
     const joined = joinVersions(
-      content(board, [card("r1", "old"), card("r10", "ten")]),
+      content("A [real](./ref/r1) link and [another](./ref/r10).", [
+        card("r1", "old"),
+        card("r10", "ten"),
+      ]),
       content("The box's [own](./ref/r1).", [card("r1", "new")]),
     );
     expect(joined.text).toBe(
-      [
-        'A [real](./ref/r2) link, one [titled](./ref/r2 "why"), one [angled](<./ref/r2>).',
-        "In a span: `[sample](./ref/r1)`.",
-        "```",
-        "[fenced](./ref/r1)",
-        "```",
-        "And [another](./ref/r10) key that only starts the same.",
-        "",
-        "The box's [own](./ref/r1).",
-      ].join("\n"),
+      "A [real](./ref/r2) link and [another](./ref/r10).\n\nThe box's [own](./ref/r1).",
     );
     expect(joined.links).toEqual([
       card("r2", "old"),
@@ -129,10 +121,74 @@ describe("joinVersions", () => {
       card("r1", "new"),
     ]);
   });
+});
 
-  it("keeps the links of a side with no text", () => {
+/**
+ * The join renames a key by its bytes, so it is offered only for a board
+ * version whose every use of a link key is the plain link the box writes,
+ * outside anything that may be code. Any other use may be the person's
+ * literal words, or a link this code cannot rename.
+ */
+describe("joinable", () => {
+  const withLink = (text: string) => content(text, [card("r1", "old")]);
+
+  it.each([
+    ["no links at all", content("Plain words, `code` and all.")],
+    ["a plain link", withLink("See [the plan](./ref/r1).")],
+    [
+      "a plain link, with code elsewhere that does not name the key",
+      withLink(
+        "Run `cargo test`.\n\nSee [the plan](./ref/r1).\n\n    indented",
+      ),
+    ],
+    [
+      "a plain link after a closed fence",
+      withLink("```\nlet x = 1;\n```\n\nSee [the plan](./ref/r1)."),
+    ],
+  ])("offers the join for %s", (_, board) => {
+    expect(joinable(board)).toBe(true);
+  });
+
+  it.each([
+    [
+      "the key in an indented code block",
+      "Like this:\n\n    [sample](./ref/r1)",
+    ],
+    ["the key in a tab-indented block", "Like this:\n\n\t[sample](./ref/r1)"],
+    ["the key in a code span", "Write `[sample](./ref/r1)` to link."],
+    [
+      "the key after a backtick in the same paragraph",
+      "A ` stray tick, then [the plan](./ref/r1).",
+    ],
+    ["the key in a fence", "```\n[sample](./ref/r1)\n```"],
+    ["the key in an indented tilde fence", "  ~~~\n[sample](./ref/r1)\n  ~~~"],
+    ["the key in a fence never closed", "~~~\ntext\n\n[sample](./ref/r1)"],
+    [
+      "the key in a fence that holds the other kind of fence",
+      "```\n~~~\n\n[sample](./ref/r1)\n```",
+    ],
+    ["a reference definition", "[old][ref]\n\n[ref]: ./ref/r1"],
+    ["a titled link", 'See [the plan](./ref/r1 "why").'],
+    ["an address in angle brackets", "See [the plan](<./ref/r1>)."],
+    ["the bare address", "See ./ref/r1 for more."],
+  ])("does not offer the join with %s", (_, text) => {
+    expect(joinable(withLink(text))).toBe(false);
+  });
+
+  it("looks only at keys the version links, and whole keys", () => {
     expect(
-      joinVersions(content("", [card("a", "card-a")]), content("Words")),
-    ).toEqual(content("Words", [card("a", "card-a")]));
+      joinable(
+        content("`[sample](./ref/r10)` and [the plan](./ref/r1).\n", [
+          card("r1", "old"),
+        ]),
+      ),
+    ).toBe(false);
+    expect(
+      joinable(
+        content("`[sample](./ref/r10)`\n\nSee [the plan](./ref/r1).", [
+          card("r1", "old"),
+        ]),
+      ),
+    ).toBe(true);
   });
 });
