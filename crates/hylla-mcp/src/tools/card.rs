@@ -8485,9 +8485,10 @@ impl HyllaServer {
             }
         }
         let ids: Vec<_> = validated.iter().map(|(_, id)| id.clone()).collect();
+        let names = self.names_of(TOOL, recipient).await?;
         let receipts = self
             .work_for(TOOL)?
-            .record_receipts(&ids, recipient, hylla_work::ReceiptStage::Received)
+            .record_received(&ids, recipient, &names)
             .await
             .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
         validated
@@ -8518,19 +8519,9 @@ impl HyllaServer {
             .board_channel
             .as_ref()
             .ok_or(CardToolError::BoardChannelOff { tool: TOOL })?;
-        let reader_names = move || async move {
-            match &self.settings {
-                Some(settings) => settings
-                    .board_names()
-                    .await
-                    .map(|names| names.all_names_of(channel.author().as_str()))
-                    .map_err(|source| CardToolError::settings(TOOL, READING_NAMES, source)),
-                None => Ok(vec![channel.author().as_str().to_owned()]),
-            }
-        };
         // The candidates are chosen by these names; each batch reads them
         // again inside its token window and refuses if they moved.
-        let names = reader_names().await?;
+        let names = self.names_of(TOOL, channel.author()).await?;
         let work = self.work_for(TOOL)?;
         let started = std::time::Instant::now();
         let at = work
@@ -8582,7 +8573,7 @@ impl HyllaServer {
                 }
                 None => None,
             };
-            if reader_names().await? != names {
+            if self.names_of(TOOL, channel.author()).await? != names {
                 return Err(CardToolError::DeliverySettingsChanged);
             }
             let private = match &self.settings {
@@ -8743,10 +8734,12 @@ impl HyllaServer {
             .as_ref()
             .ok_or(CardToolError::BoardChannelOff { tool: TOOL })?
             .author();
+        let names = self.names_of(TOOL, recipient).await?;
         let receipt = work
-            .record_receipt(id, recipient, hylla_work::ReceiptStage::Received)
+            .record_received(std::slice::from_ref(id), recipient, &names)
             .await
-            .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
+            .map_err(|source| CardToolError::refused_or_work(TOOL, source))?
+            .remove(0);
         Ok(CardAckOutput {
             card_id: card_key,
             item_id: id.to_string(),
@@ -8762,8 +8755,6 @@ impl HyllaServer {
         tool: &'static str,
         params: CardAckParams,
     ) -> Result<(String, hylla_model::NodeId), CardToolError> {
-        let tool_name = tool;
-        check_card_key(tool_name, "card_key", &params.card_key)?;
         let (card_key, item) = self.validate_ack_item(tool, params).await?;
         Ok((card_key, item.id))
     }
@@ -8803,15 +8794,7 @@ impl HyllaServer {
             return Err(not_on_card());
         }
         let recipient = channel.author();
-        // An item addressed to an older name of this session is its own too.
-        let names = match &self.settings {
-            Some(settings) => settings
-                .board_names()
-                .await
-                .map_err(|source| CardToolError::settings(TOOL, READING_NAMES, source))?
-                .all_names_of(recipient.as_str()),
-            None => vec![recipient.as_str().to_owned()],
-        };
+        let names = self.names_of(TOOL, recipient).await?;
         if !item.to.iter().any(|to| names.contains(to)) {
             return Err(CardToolError::NotAddressed {
                 tool: TOOL,
@@ -8820,6 +8803,23 @@ impl HyllaServer {
             });
         }
         Ok((card_key, item))
+    }
+
+    /// Every name `who` goes by on the board: an item addressed to an older
+    /// name of this session is its own too.
+    async fn names_of(
+        &self,
+        tool: &'static str,
+        who: &Author,
+    ) -> Result<Vec<String>, CardToolError> {
+        match &self.settings {
+            Some(settings) => settings
+                .board_names()
+                .await
+                .map(|names| names.all_names_of(who.as_str()))
+                .map_err(|source| CardToolError::settings(tool, READING_NAMES, source)),
+            None => Ok(vec![who.as_str().to_owned()]),
+        }
     }
 
     pub(crate) async fn run_card_attach(
