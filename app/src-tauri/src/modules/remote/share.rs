@@ -18,7 +18,7 @@ use hylla_sessions::ring::SizeAt;
 
 use super::server::RemoteError;
 use crate::modules::pty::fanout::Replay;
-use crate::modules::pty::{Printed, RemoteSession, RemoteWriteError};
+use crate::modules::pty::{Grown, Printed, RemoteSession, RemoteWriteError};
 use absorb::absorb_terminal_replies;
 use sanitize::{OscPolicy, OutputSanitizer};
 
@@ -47,12 +47,14 @@ pub const TYPING_QUEUE_MAX_KEY: &str = "remote_terminal.typing_queue_max";
 /// taller size before the size comes back. How long a busy program takes to
 /// get to that read depends on the program, so it is declared.
 pub const REPAINT_HOLD_KEY: &str = "remote_terminal.repaint_hold_ms";
-/// Milliseconds, counted from the resize, that a repaint waits at most for a
-/// full-screen program to print after it before the size goes back.
-/// A busy machine may not run the program within the hold, and a program that
-/// reads the size only after it is back sees no change and never redraws.
-/// Declared, because how late a program may run is the machine's and the
-/// person's to judge. At least the hold.
+/// Milliseconds, counted from when the resize call returned, that a repaint
+/// keeps the taller size at most. It is held at least the hold, and until
+/// output has been read after the resize call, at most this limit. Read
+/// output does not show that the program read the new size. A busy machine
+/// may not run the program within the hold, and a program that reads the size
+/// only after it is back sees no change and never redraws. Declared, because
+/// how late a program may run is the machine's and the person's to judge. At
+/// least the hold.
 pub const REPAINT_WAIT_LIMIT_KEY: &str = "remote_terminal.repaint_wait_limit_ms";
 
 /// The declared filters every remote view of a desktop session runs through.
@@ -144,9 +146,10 @@ impl SessionLimits {
     /// cut, so the viewer never has to ask.
     ///
     /// The terminal is one row taller for at least the declared hold, and
-    /// until the program prints, then back, so the program reads two sizes
-    /// that differ from the one before. See [`repaint`] for the bound on the
-    /// wait. The calling stream waits out the repaint and reads no output
+    /// until output has been read after the resize call, at most the declared
+    /// limit; then back. A program that runs in that time reads two sizes
+    /// that differ from the one before. See [`repaint`] for what the wait can
+    /// and cannot tell. The calling stream waits out the repaint and reads no output
     /// meanwhile, so its own viewer is never told of the passing taller size.
     /// The repaint runs as its own task, so a stream dropped mid-hold still
     /// has the size restored.
@@ -257,30 +260,31 @@ impl Repaint {
     }
 }
 
-/// One row taller for at least `hold`, and until the terminal reads output the
-/// program printed after the resize, but no longer than `wait_limit`; then
-/// back. Both count from the moment the resize returned. A program reads the
-/// size only when it gets to run, so one a busy machine runs late still finds
-/// the taller size and redraws. One that prints all the time still gets the
-/// whole hold. A failure is said and the stream goes on: the viewer keeps the
-/// replay it has, and the program's next change still reaches it.
+/// One row taller, held at least `hold`, and until output has been read after
+/// the resize call, at most `wait_limit`; then back. Both count from when the
+/// resize call returned. A program reads the size only when it gets to run, so
+/// one a busy machine runs late may still find the taller size and redraw.
+/// One that prints all the time still gets the whole hold. A failure is said
+/// and the stream goes on: the viewer keeps the replay it has, and the
+/// program's next change still reaches it.
 ///
-/// What counts as the answer: any chunk the terminal reads after the resize.
-/// Output the program printed before the resize but that the terminal had not
-/// yet read still counts. That is what was waiting in the terminal's buffer,
-/// or, for a session the session daemon holds, still on its way from it. An
-/// answer read in the instant between the resize and the count taken after it
-/// is missed: the wait then runs to the limit, never ends early.
+/// What ends the wait past the hold: any chunk counted after the count read
+/// that follows the resize call (see [`RemoteSession::grow`]). It does not
+/// show that the program read the new size. It can end the wait early: output
+/// printed at the old size and read after the call ends it, whether it waited
+/// in the terminal's buffer or, for a session the session daemon holds, the
+/// daemon read it before applying the resize or it was still on its way. It
+/// can extend the wait: a chunk counted between the resize call and the count
+/// read is in that count, so it never ends the wait.
 ///
-/// `wait_limit` bounds only the wait. The restore is one more blocking
-/// dispatch after it, so on a slow blocking pool the terminal can stay taller
-/// a little past the limit.
+/// `wait_limit` bounds the wait from when the resize call returned. The
+/// restore is one more blocking dispatch after it, so on a slow blocking pool
+/// the terminal can stay taller a little past the limit.
 ///
-/// When a program that printed more than the replay keeps does not answer:
-/// the computer's own terminal stays one row taller for about `wait_limit`,
-/// then goes back. The viewer may then keep a half-drawn screen until the
-/// program prints again. Its live output starts after the repaint ends, so
-/// about as late.
+/// When nothing is read after the resize call: the computer's own terminal
+/// stays one row taller for about `wait_limit`, then goes back. A viewer sent
+/// a cut replay may then keep a half-drawn screen until the program prints
+/// again. Its live output starts after the repaint ends, so about as late.
 async fn repaint(session: RemoteSession, hold: Duration, wait_limit: Duration) {
     let id = session.id();
     // A repaint already under way restores the size after this viewer's replay
@@ -298,11 +302,7 @@ async fn repaint(session: RemoteSession, hold: Duration, wait_limit: Duration) {
         Err(e) => return log::warn!("remote: pty {id} repaint did not run: {e}"),
     };
     let printed = session.output();
-    let after = Resized {
-        at: tokio::time::Instant::from_std(grown.at()),
-        printed: grown.printed(),
-    };
-    if !wait_for_answer(after, hold, wait_limit, printed.as_deref()).await {
+    if !wait_for_answer(Resized::after(&grown), hold, wait_limit, printed.as_deref()).await {
         log::debug!(
             "remote: pty {id} printed nothing within {wait_limit:?} of growing; its size goes back"
         );
@@ -315,17 +315,27 @@ async fn repaint(session: RemoteSession, hold: Duration, wait_limit: Duration) {
     }
 }
 
-/// Where a resize left the program: when it returned, and the program's
-/// output count then.
+/// What a grow read just after its resize call returned: the time, and the
+/// output count.
 #[derive(Debug, Clone, Copy)]
 struct Resized {
     at: tokio::time::Instant,
     printed: u64,
 }
 
+impl Resized {
+    fn after(grown: &Grown) -> Self {
+        Self {
+            at: tokio::time::Instant::from_std(grown.at()),
+            printed: grown.printed(),
+        }
+    }
+}
+
 /// Waits until `hold` has passed since `after.at`; then, until `printed`
 /// counts past `after.printed` or `wait_limit` has passed since `after.at`.
 /// False only when the limit ran out first. With no count, the hold alone.
+/// The count rising says only that output was read, not what it answers.
 async fn wait_for_answer(
     after: Resized,
     hold: Duration,
@@ -2050,8 +2060,8 @@ pub(crate) mod tests {
                 ("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "10000"),
                 ("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "256"),
                 ("HYLLA_REMOTE_TERMINAL__REPAINT_HOLD_MS", ms),
-                // Every program here answers the taller size, so its repaint
-                // ends at the hold; the limit only bounds one that does not.
+                // Every program here prints after the resize, so its repaint
+                // ends near the hold; the limit only bounds one that is silent.
                 ("HYLLA_REMOTE_TERMINAL__REPAINT_WAIT_LIMIT_MS", "10000"),
             ]
             .into_iter()
@@ -2103,8 +2113,8 @@ pub(crate) mod tests {
         assert_eq!((answered, took >= ms(200)), (true, true), "{took:?}");
     }
 
-    /// A program that runs late is waited for past the hold, and the wait
-    /// ends when it prints, not at the limit.
+    /// A count that rises only after the hold is waited for past the hold,
+    /// and the wait ends when it rises, not at the limit.
     #[tokio::test]
     async fn a_program_that_answers_after_the_hold_ends_the_wait_when_it_does() {
         let printed = std::sync::Arc::new(Counted::default());
@@ -2118,7 +2128,7 @@ pub(crate) mod tests {
         assert_eq!((answered, took >= ms(150)), (true, true), "{took:?}");
     }
 
-    /// A program that never prints keeps the taller size only to the limit.
+    /// A count that never rises is waited for only to the limit.
     #[tokio::test]
     async fn a_program_that_never_answers_is_waited_for_only_to_the_limit() {
         let printed = Counted::default();
@@ -2126,34 +2136,152 @@ pub(crate) mod tests {
         assert_eq!((answered, took >= ms(150)), (false, true), "{took:?}");
     }
 
-    /// Output the program printed before the resize is no answer to it, even
-    /// when it was counted after the repaint started: with silence after the
-    /// resize, the wait runs on past the hold to the limit. Catches counting
-    /// from when the repaint began watching rather than from the resize.
+    /// A count already at the baseline it is given, never rising, does not
+    /// end the wait: it runs past the hold to the limit. The baseline is
+    /// supplied here; the grow boundary is tested below with a real session.
     #[tokio::test]
-    async fn output_before_the_resize_is_no_answer() {
+    async fn a_count_equal_to_the_baseline_does_not_end_the_wait() {
         let printed = Counted::default();
-        // The program prints at its old size before the grow runs.
         printed.mark();
-        let at_resize = printed.count();
-        let (answered, took) = answered_after(at_resize, ms(20), ms(150), Some(&printed)).await;
+        let baseline = printed.count();
+        let (answered, took) = answered_after(baseline, ms(20), ms(150), Some(&printed)).await;
         assert_eq!((answered, took >= ms(150)), (false, true), "{took:?}");
     }
 
-    /// An answer printed right after the resize, before the wait is first
-    /// polled, still counts: the wait ends at the hold. Catches marking all
-    /// output seen when the wait starts, rather than at the resize.
+    /// A count already past its baseline before the wait is first polled
+    /// ends the wait at the hold: the wait compares with the baseline it is
+    /// given, not with the count when it starts.
     #[tokio::test]
-    async fn an_answer_before_the_wait_starts_still_counts() {
+    async fn a_count_past_the_baseline_before_the_first_poll_ends_the_wait_at_the_hold() {
         let printed = Counted::default();
-        let at_resize = printed.count();
+        let baseline = printed.count();
         printed.mark();
-        let (answered, took) = answered_after(at_resize, ms(20), ms(60_000), Some(&printed)).await;
+        let (answered, took) = answered_after(baseline, ms(20), ms(60_000), Some(&printed)).await;
         assert_eq!((answered, took >= ms(20)), (true, true), "{took:?}");
     }
 
+    /// A program on a real terminal that prints one chunk per line typed into
+    /// it, once it has said it is ready, and nothing else. Echo is off, so a
+    /// typed line is never a second chunk.
+    #[cfg(unix)]
+    fn one_chunk_per_line(
+        id: u32,
+    ) -> (
+        crate::modules::pty::test_support::Spawned,
+        RemoteSession,
+        std::sync::Arc<Counted>,
+    ) {
+        let mut program = portable_pty::CommandBuilder::new("/bin/sh");
+        program.arg("-c");
+        program.arg("stty -echo; echo ready; while read -r line; do printf %s \"$line\"; done");
+        let spawned = crate::modules::pty::test_support::spawn(
+            id,
+            program,
+            tauri::ipc::Channel::new(|_| Ok(())),
+        );
+        let remote = crate::modules::pty::remote_attach(id)
+            .expect("a shared session")
+            .session;
+        let output = remote.output().expect("a live session");
+        counted_past(&output, 0);
+        (spawned, remote, output)
+    }
+
+    /// Blocks until `output` counts past `seen`, then a moment more for any
+    /// chunk still on its way, and answers the count then.
+    #[cfg(unix)]
+    fn counted_past(output: &Counted, seen: u64) -> u64 {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while output.count() <= seen {
+            assert!(Instant::now() < deadline, "no output counted past {seen}");
+            std::thread::sleep(ms(5));
+        }
+        std::thread::sleep(ms(100));
+        output.count()
+    }
+
+    /// The production wait on a real grow: whether it ended before the limit,
+    /// and how long after the grow's resize call it ended.
+    #[cfg(unix)]
+    async fn waited(
+        grown: &Grown,
+        hold: Duration,
+        wait_limit: Duration,
+        output: &Counted,
+    ) -> (bool, Duration) {
+        let answered = tokio::time::timeout(
+            Duration::from_secs(10),
+            wait_for_answer(Resized::after(grown), hold, wait_limit, Some(output)),
+        )
+        .await
+        .expect("the wait ends");
+        (answered, grown.at().elapsed())
+    }
+
+    /// Output the reader counted before the resize call is in the grow's
+    /// baseline, so it never ends the wait. The grow is held in its sizing
+    /// turn just before the resize call while the program prints and the
+    /// reader counts it; then the grow goes on. With the program silent
+    /// after that, the wait runs to the limit.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn output_counted_before_the_resize_call_is_in_the_grow_baseline() {
+        let _fresh = fresh();
+        let id = pty();
+        let (_spawned, remote, output) = one_chunk_per_line(id);
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        crate::modules::pty::hold_next_grow(id, move || {
+            let _ = held_tx.send(());
+            // Goes on when told, or once the test is gone.
+            let _ = go_rx.recv();
+        });
+        let grower = remote.clone();
+        let growing = std::thread::spawn(move || grower.grow());
+        held_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the grow reaches its resize call");
+        let before = output.count();
+        remote.write(b"old size\n").expect("typed");
+        let counted = counted_past(&output, before);
+        let _ = go_tx.send(());
+        let grown = growing.join().expect("the grow runs").expect("grown");
+
+        let (answered, took) = waited(&grown, ms(20), ms(300), &output).await;
+        remote.restore(grown).expect("restored");
+
+        assert_eq!(
+            (grown.printed() >= counted, answered, took >= ms(300)),
+            (true, false, true),
+            "baseline {} counted {counted} took {took:?}",
+            grown.printed()
+        );
+    }
+
+    /// Output the reader counts after the grow returned, even before the
+    /// wait is first polled, ends the wait at the hold, well before the limit.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn output_counted_after_the_grow_returned_ends_the_wait_at_the_hold() {
+        let _fresh = fresh();
+        let id = pty();
+        let (_spawned, remote, output) = one_chunk_per_line(id);
+        let grown = remote.grow().expect("grown");
+        remote.write(b"late\n").expect("typed");
+        counted_past(&output, grown.printed());
+
+        let (answered, took) = waited(&grown, ms(20), ms(5_000), &output).await;
+        remote.restore(grown).expect("restored");
+
+        assert_eq!(
+            (answered, took >= ms(20), took < ms(5_000)),
+            (true, true, true),
+            "{took:?}"
+        );
+    }
+
     /// A session already closed has no output to count, and keeps the hold
-    /// alone, as before the wait existed.
+    /// alone.
     #[tokio::test]
     async fn a_closed_session_ends_the_wait_at_the_hold() {
         let printed = RemoteSession::closed(1).output();

@@ -80,8 +80,8 @@ pub struct Session {
     /// Where this terminal's agent stands. Each signal is reported while it
     /// is held, so one read under it falls wholly before or after a signal.
     agent: Arc<Mutex<Option<AgentNow>>>,
-    /// Counts what the reader takes from the program, so a repaint can wait
-    /// for the program to answer the size it set.
+    /// Counts the chunks the reader takes from the program, so a repaint can
+    /// wait for output read after its resize call.
     pub(super) printed: Arc<Printed>,
 }
 
@@ -91,8 +91,9 @@ fn printed() -> Arc<Printed> {
 }
 
 /// How many chunks the reader has taken from the program, and a wake-up for
-/// each. A repaint reads the count as it resizes and waits for it to rise, so
-/// output counted before the resize never reads as an answer to it.
+/// each. A repaint reads the count just after its resize call returns and
+/// waits for it to rise, so a chunk counted before that read never ends the
+/// wait.
 #[derive(Default)]
 pub(crate) struct Printed {
     chunks: AtomicU64,
@@ -1225,8 +1226,8 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
             let mut agent_detect = AgentDetector::new();
             let mut dropped_bytes: u64 = 0;
             let mut take = |bytes: &[u8]| {
-                // Counted as soon as it is read, before any filtering, so
-                // output read before a resize is counted before it.
+                // Counted as soon as its read returns, before any filtering,
+                // so a count read later holds it.
                 if !bytes.is_empty() {
                     printed.mark();
                 }
@@ -1316,7 +1317,8 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
                 },
             };
             agent_detect.finish(|t| on_agent(t.into_signal(id)));
-            // A program no longer read has nothing left to answer a repaint.
+            // Nothing more will be read, so a repaint waiting for output
+            // stops at its hold rather than at its limit.
             printed.mark();
             pending_r.1.notify_one();
             if dropped_bytes > 0 {
