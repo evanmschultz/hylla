@@ -1845,7 +1845,15 @@ mod tests {
                 json!({"card_id": "hylla.work@main/card/no-such-card", "text": "x", "to": []});
             let r = p.call("hylla_draft_save", json!({"request": save})).await;
             let d = seen(settings_cmds::hylla_draft_save(st(), from(&save)).await);
-            assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
+            // A card not on the board is an answer the page shows, never an
+            // error a device retries.
+            let refused = r.as_ref().expect("answered, not failed");
+            assert_eq!(refused["outcome"], json!("refused"), "{refused}");
+            assert_eq!(refused["kind"], json!("not_on_board"), "{refused}");
+            assert!(
+                refused["message"].as_str().is_some_and(|m| !m.is_empty()),
+                "{refused}"
+            );
             pairs.push(("hylla_draft_save", r, d));
             let clear =
                 json!({"card_id": "hylla.work@main/card/no-such-card", "base": "no-such-version"});
