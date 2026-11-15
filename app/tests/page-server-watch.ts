@@ -67,7 +67,8 @@ const watching = new Map<string, () => void>();
  * returned, which that setup's teardown calls. Playwright starts the web
  * servers before global setup, so a page server that already failed has its
  * file here and this throws, naming it: the run fails with the cause in
- * place. A watch left by an earlier run in this process is ended first.
+ * place. It first ends every watch this process runs, taking each for an
+ * earlier run's: one run at a time per process is assumed, not checked.
  */
 export function watchPageServerForRun(failureFile: string): () => void {
   stopPageServerWatches();
