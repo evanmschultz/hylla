@@ -1525,8 +1525,8 @@ fn dismiss(sessions: &Sessions, name: &str, grace: Option<Duration>) -> bool {
             return true;
         }
     }
-    // Before the hang-up, while the shell certainly leads its session.
-    let closing = crate::ClosingSession::capture(session.pid);
+    // Before the hang-up, which ends the shell.
+    let closing = closing_of(&session);
     if let Err(e) = session.hang_up() {
         log!(
             "hylla-sessions: dismissing {name}: hanging up pid {}: {e}",
@@ -1539,6 +1539,29 @@ fn dismiss(sessions: &Sessions, name: &str, grace: Option<Duration>) -> bool {
         log!("hylla-sessions: {name}: cannot end what its hang-up left running: {e}");
     }
     true
+}
+
+/// What a close may end: the members of the shell's session, captured only
+/// while this daemon can show the number `session.pid` is still the shell's.
+///
+/// A shell this daemon started is its child. Until it is reaped its pid,
+/// and so its session id, names nobody else, so the capture runs under the
+/// lock the reap takes, and only while that lock holds no status.
+///
+/// An adopted shell is not this daemon's child, and its exit reaches the
+/// board only after it happened, so nothing here shows its number was not
+/// freed and reused: nothing is captured.
+fn closing_of(session: &Session) -> crate::ClosingSession {
+    match &session.exit {
+        ExitSource::Child(status) => {
+            crate::ClosingSession::capture(session.pid, status, Option::is_none)
+        }
+        ExitSource::Watched | ExitSource::Unwatched => crate::ClosingSession::unowned(
+            session.pid,
+            "a handover brought its shell in, and this daemon cannot show the session number \
+             is still the shell's",
+        ),
+    }
 }
 
 fn open_session(core: &Arc<Core>, open: &Open) -> Result<(Arc<Session>, bool), String> {
@@ -1705,7 +1728,8 @@ pub(crate) fn start_waiter(
                         thread::sleep(Duration::from_secs(2));
                     }
                     // Held across the reap, so a handover that asks for the
-                    // status sees either none or the one reaped.
+                    // status sees either none or the one reaped, and a close
+                    // captures the shell's session only before the reap.
                     let mut known = lock(status);
                     let exited = match child.wait() {
                         Ok(status) => Exited {
@@ -2198,5 +2222,150 @@ mod tests {
         assert!(lock(&core.sessions).is_empty(), "a session was opened");
         let (tag, _) = proto::read_frame(&mut client_end).unwrap().unwrap();
         assert_eq!(tag, Tag::Refused);
+    }
+
+    /// `/bin/sh -c script` leading a session of its own, returned once
+    /// `ready` holds for its pid. The caller kills and reaps it.
+    fn leader(script: &str, ready: impl Fn(u32) -> bool) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        let mut command = std::process::Command::new("/bin/sh");
+        command.args(["-c", script]);
+        // SAFETY: setsid is async-signal-safe and touches no memory.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready(child.id()) {
+            if Instant::now() >= deadline {
+                let _ = child.kill(); // ends the stand-in that never got ready
+                let _ = child.wait(); // reaps it; nothing to report either way
+                panic!("pid {} never got ready", child.id());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        child
+    }
+
+    /// Ready once `pid` runs `sleep` itself: each exec before it gives the
+    /// process a new instance, which a capture made earlier would not pin.
+    fn sleeping(pid: u32) -> bool {
+        crate::process::name(pid).as_deref() == Some("sleep")
+    }
+
+    /// Ready once the shell's job runs `sleep` beside it in its session. The
+    /// job is forked by the shell's last exec, so the shell's instance is
+    /// settled too.
+    fn with_job(pid: u32) -> bool {
+        crate::process::session_members(pid)
+            .into_iter()
+            .any(|p| p != pid && sleeping(p))
+    }
+
+    /// A session for shell `pid`, its terminal `/dev/null`, with no reader
+    /// or waiter.
+    fn session_for(pid: u32, exit: ExitSource) -> Arc<Session> {
+        let master = File::open("/dev/null").unwrap();
+        Session::new(pid, About::default(), master, Ring::new(1024), exit, None)
+            .unwrap()
+            .0
+    }
+
+    /// The shell was reaped and its exit not yet recorded when the close came,
+    /// and its number now leads a stranger's session: the close ends nothing,
+    /// and the stranger runs on well past the grace. Catches: a close that
+    /// scans the saved pid without holding the shell unreaped.
+    #[test]
+    fn a_close_after_the_reap_ends_nothing_in_a_session_that_took_the_number() {
+        let mut stranger = leader("exec /bin/sleep 30", sleeping);
+        let reaped = Exited {
+            code: Some(0),
+            signal: None,
+        };
+        let session = session_for(stranger.id(), ExitSource::Child(Mutex::new(Some(reaped))));
+        let sessions: Sessions = Mutex::new(HashMap::from([("s".to_owned(), session)]));
+        assert!(dismiss(&sessions, "s", Some(Duration::from_millis(20))));
+        thread::sleep(Duration::from_millis(500));
+        let survived = stranger.try_wait().unwrap().is_none();
+        let _ = stranger.kill(); // ends the stranger; already gone is the failure
+        let _ = stranger.wait(); // reaps it; nothing to report either way
+        assert!(survived, "a close ended the session that took its number");
+    }
+
+    /// A shell this daemon holds unreaped is captured with its job; one whose
+    /// status is in, or whose reap holds the lock, captures nothing and says
+    /// why. Catches: a check that refuses a live shell's own session, or one
+    /// that lets a reaped or reaping shell's number be scanned.
+    #[test]
+    fn a_close_captures_only_while_its_shell_is_held_unreaped() {
+        let mut shell = leader("/bin/sleep 30 & wait", with_job);
+        let pid = shell.id();
+        let listed = crate::process::session_members(pid).len();
+        let reaped = Exited {
+            code: Some(0),
+            signal: None,
+        };
+        let gone = session_for(pid, ExitSource::Child(Mutex::new(Some(reaped))));
+        let gone = closing_of(&gone).captured();
+        let held = session_for(pid, ExitSource::Child(Mutex::new(None)));
+        let ExitSource::Child(status) = &held.exit else {
+            unreachable!("made as a child")
+        };
+        let reaping = lock(status);
+        let busy = closing_of(&held).captured();
+        drop(reaping);
+        let live = closing_of(&held);
+        let captured = live.captured();
+        // Ends the shell and its job through the captured instances.
+        live.end_after("held-unreaped", Duration::ZERO).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let ended = loop {
+            if let Some(status) = shell.try_wait().unwrap() {
+                break status.signal();
+            }
+            if Instant::now() >= deadline {
+                let _ = shell.kill(); // the close did not end it
+                let _ = shell.wait(); // reaps it; nothing to report either way
+                break None;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !crate::process::session_members(pid).is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(gone, (0, Some("its shell was already reaped")));
+        assert_eq!(busy, (0, Some("the lock its shell's reap takes was busy")));
+        assert!(listed >= 2, "{listed}");
+        assert_eq!(captured, (listed, None));
+        assert_eq!(ended, Some(libc::SIGKILL));
+        assert_eq!(crate::process::session_members(pid), Vec::<u32>::new());
+    }
+
+    /// A shell a handover brought in is not this daemon's child, so nothing
+    /// shows its number is still its own: the close captures nothing, though
+    /// the shell runs and no exit was posted. Catches: an adopted close that
+    /// scans the bare number.
+    #[test]
+    fn a_close_of_an_adopted_shell_captures_nothing() {
+        let mut shell = leader("exec /bin/sleep 30", sleeping);
+        let pid = shell.id();
+        let watched = session_for(pid, ExitSource::Watched);
+        let unwatched = session_for(pid, ExitSource::Unwatched);
+        let captured = [
+            closing_of(&watched).captured(),
+            closing_of(&unwatched).captured(),
+        ];
+        let _ = shell.kill(); // ends the stand-in shell
+        let _ = shell.wait(); // reaps it; nothing to report either way
+        for (members, why) in captured {
+            assert_eq!(members, 0);
+            assert!(why.is_some_and(|w| w.contains("handover")), "{why:?}");
+        }
     }
 }

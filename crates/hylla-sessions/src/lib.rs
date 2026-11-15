@@ -37,7 +37,7 @@ pub use client::{
 #[cfg(unix)]
 pub use daemon::{Config, Daemon, DaemonError, leave_launcher_session};
 #[cfg(unix)]
-pub use process::ClosingSession;
+pub use process::{ClosingSession, Reaping};
 #[cfg(unix)]
 pub use proto::{
     Attached, Exited, Handover, HandoverResult, Identity, InputStalled, Listed, Open, Owner,

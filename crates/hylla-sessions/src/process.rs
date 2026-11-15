@@ -5,6 +5,7 @@
 //! never a guess.
 
 use std::os::fd::RawFd;
+use std::sync::{Mutex, PoisonError, TryLockError};
 
 /// The process group in the foreground of the terminal whose master is `fd`:
 /// the program a person at the terminal is talking to, or the shell itself
@@ -163,25 +164,55 @@ pub struct ClosingSession {
     members: Vec<(u32, Pin)>,
     /// Members no instance could be read for at capture.
     unpinned: Vec<u32>,
+    /// Why nothing was captured: the caller could not show that `sid` was
+    /// still its terminal's session.
+    unowned: Option<&'static str>,
 }
 
 impl ClosingSession {
-    /// Capture before hanging up the terminal, while its session is still owned.
-    pub fn capture(sid: u32) -> Self {
-        let mut members = Vec::new();
-        let mut unpinned = Vec::new();
-        for pid in session_members(sid) {
-            match read_member(pid, sid, &pin_of, &session_of) {
-                Read::Member(pin) => members.push((pid, pin)),
-                Read::Unpinned => unpinned.push(pid),
-                Read::Absent | Read::Replaced => {}
-            }
+    /// Captures session `sid` before the hang-up, while `owner` shows that
+    /// its leader, the shell, is not reaped. `owner` is the lock the reap
+    /// takes. An unreaped shell holds its pid, so no other session can take
+    /// the number `sid` while the lock is held. The lock is held for the
+    /// scan alone and never waited for: busy, or showing the shell reaped,
+    /// nothing is captured.
+    pub(crate) fn capture<G>(
+        sid: u32,
+        owner: &Mutex<G>,
+        unreaped: impl FnOnce(&G) -> bool,
+    ) -> Self {
+        match capture_with(
+            sid,
+            owner,
+            unreaped,
+            &|| session_members(sid),
+            &pin_of,
+            &session_of,
+        ) {
+            Ok((members, unpinned)) => Self {
+                sid,
+                members,
+                unpinned,
+                unowned: None,
+            },
+            Err(why) => Self::unowned(sid, why),
         }
+    }
+
+    /// Nothing captured: the caller cannot show `sid` is still its own.
+    pub(crate) fn unowned(sid: u32, why: &'static str) -> Self {
         Self {
             sid,
-            members,
-            unpinned,
+            members: Vec::new(),
+            unpinned: Vec::new(),
+            unowned: Some(why),
         }
+    }
+
+    /// How many members were captured, and why none could be.
+    #[cfg(test)]
+    pub(crate) fn captured(&self) -> (usize, Option<&'static str>) {
+        (self.members.len(), self.unowned)
     }
 
     /// End jobs still in this session after the caller's declared grace.
@@ -193,10 +224,18 @@ impl ClosingSession {
             sid,
             members,
             unpinned,
+            unowned,
         } = self;
         // SAFETY: getsid(0) takes no pointers and names this process.
         let own = unsafe { libc::getsid(0) };
         if sid <= 1 || i64::from(sid) == i64::from(own) {
+            return Ok(());
+        }
+        if let Some(why) = unowned {
+            crate::daemon::log!(
+                "hylla-sessions: {name}: nothing ended after its hang-up; no original process \
+                 was captured, as {why}"
+            );
             return Ok(());
         }
         if members.is_empty() {
@@ -262,6 +301,71 @@ impl ClosingSession {
             })
             .map(|_| ())
     }
+}
+
+/// The reap of a shell this process started and waits on itself. Until it
+/// is reaped, the shell's pid, and so its session id, names nobody else, so
+/// a close captures the session only before the reap.
+#[derive(Default)]
+pub struct Reaping {
+    reaped: Mutex<bool>,
+}
+
+impl Reaping {
+    /// Waits for child `pid` to exit, then reaps it with `reap`, never while
+    /// a close is capturing its session.
+    pub fn reap<R>(&self, pid: u32, reap: impl FnOnce() -> R) -> R {
+        // Exited but not reaped: a capture in this gap still finds the pid
+        // the shell's. Pid 0 names no child, and a watch on it never ends.
+        if pid != 0
+            && let Err(e) = crate::pty::wait_exited(pid)
+        {
+            crate::daemon::log!("hylla-sessions: waiting on pid {pid}: {e}");
+        }
+        let mut reaped = self.reaped.lock().unwrap_or_else(PoisonError::into_inner);
+        let out = reap();
+        *reaped = true;
+        out
+    }
+
+    /// Captures shell `pid`'s session before the hang-up, while it is not
+    /// reaped. Its reap busy, or done: nothing is captured, and the close
+    /// says so.
+    pub fn capture(&self, pid: u32) -> ClosingSession {
+        ClosingSession::capture(pid, &self.reaped, |reaped| !*reaped)
+    }
+}
+
+/// Session `sid`'s members and its pids with no readable instance, read
+/// while `owner` is held and shows the leader unreaped. `Err` says why
+/// nothing was read; the lock is never waited for.
+fn capture_with<G, T: Eq>(
+    sid: u32,
+    owner: &Mutex<G>,
+    unreaped: impl FnOnce(&G) -> bool,
+    list: &dyn Fn() -> Vec<u32>,
+    pin: &dyn Fn(u32) -> Option<T>,
+    session: &dyn Fn(u32) -> Option<u32>,
+) -> Result<(Vec<(u32, T)>, Vec<u32>), &'static str> {
+    let held = match owner.try_lock() {
+        Ok(held) => held,
+        Err(TryLockError::Poisoned(held)) => held.into_inner(),
+        Err(TryLockError::WouldBlock) => return Err("the lock its shell's reap takes was busy"),
+    };
+    if !unreaped(&*held) {
+        return Err("its shell was already reaped");
+    }
+    let mut members = Vec::new();
+    let mut unpinned = Vec::new();
+    for pid in list() {
+        match read_member(pid, sid, pin, session) {
+            Read::Member(instance) => members.push((pid, instance)),
+            Read::Unpinned => unpinned.push(pid),
+            Read::Absent | Read::Replaced => {}
+        }
+    }
+    drop(held);
+    Ok((members, unpinned))
 }
 
 // A process that keeps forking must not hold the close worker forever.
@@ -618,13 +722,17 @@ mod tests {
             sid,
             members: vec![(i32::MAX as u32, pin_of(sid).expect("a pin"))],
             unpinned: Vec::new(),
+            unowned: None,
         }
         .end_after("no-original-member", Duration::ZERO)
         .unwrap();
         std::thread::sleep(Duration::from_millis(30));
         let without_anchor = child.try_wait().unwrap();
         let grace = Duration::from_millis(150);
-        ClosingSession::capture(sid)
+        // The child is reaped only below, so the stand-in reap lock is true.
+        let reaping = Reaping::default();
+        reaping
+            .capture(sid)
             .end_after("declared-grace", grace)
             .unwrap();
         std::thread::sleep(grace / 3);
@@ -1178,5 +1286,75 @@ mod tests {
         let rounds = end_rounds(SID, &[(PID, (PID, 2))], &list, &pin, &in_sid, &mut signal);
         assert!(!rounds.lost);
         assert_eq!(sent, [(PID, 2)]);
+    }
+
+    /// The capture's reads of `world`, under `owner`, the reap lock, whose
+    /// value is true once the shell is reaped.
+    fn capture_in(
+        world: &World,
+        owner: &Mutex<bool>,
+    ) -> Result<(Vec<(u32, Fake)>, Vec<u32>), &'static str> {
+        capture_with(
+            SID,
+            owner,
+            |reaped| !*reaped,
+            &|| world.list(),
+            &|pid: u32| world.pin(pid),
+            &|pid: u32| world.session(pid),
+        )
+    }
+
+    /// The shell is reaped, or its reap holds the lock, and the number now
+    /// leads a stranger's session: nothing is listed or read, so no stranger
+    /// becomes an original. Free and unreaped, the same world is read.
+    /// Catches: a capture that scans the bare number once the shell may be
+    /// reaped.
+    #[test]
+    fn a_capture_after_or_during_the_reap_reads_nothing() {
+        let world = World::new(&[(STRANGER, 1, SID)], |_, _| {});
+        assert_eq!(
+            capture_in(&world, &Mutex::new(true)),
+            Err("its shell was already reaped")
+        );
+        let owner = Mutex::new(false);
+        let reaping = owner.lock().unwrap();
+        assert_eq!(
+            capture_in(&world, &owner),
+            Err("the lock its shell's reap takes was busy")
+        );
+        drop(reaping);
+        assert_eq!(world.lists.get(), 0);
+        let reads = world.reads.borrow().clone();
+        assert!(reads.is_empty(), "{reads:?}");
+        // The control.
+        assert_eq!(
+            capture_in(&world, &owner),
+            Ok((vec![(STRANGER, (STRANGER, 1))], Vec::new()))
+        );
+    }
+
+    /// The reap lock is held across the whole scan, so a reap that comes
+    /// during it waits until every pid is read. Catches: a lock taken for
+    /// the check and let go before the scan, which frees the reap mid-scan.
+    #[test]
+    fn the_capture_holds_the_reap_lock_across_its_scan() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let owner = Arc::new(Mutex::new(false));
+        let free = Arc::new(AtomicUsize::new(0));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (lock, seen_free, seen) = (owner.clone(), free.clone(), asked.clone());
+        let world = World::new(&[(A, 1, SID), (M, 1, SID)], move |_, _| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            if lock.try_lock().is_ok() {
+                seen_free.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let got = capture_in(&world, &owner);
+        assert_eq!(got, Ok((vec![original(A), original(M)], Vec::new())));
+        // One listing and one session read per pid.
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
+        let free = free.load(Ordering::SeqCst);
+        assert_eq!(free, 0, "the reap lock was free mid-scan");
     }
 }

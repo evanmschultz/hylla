@@ -4,6 +4,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+use hylla_sessions::Reaping;
 #[cfg(any(not(unix), test))]
 use portable_pty::native_pty_system;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize};
@@ -19,6 +21,19 @@ use crate::modules::workspace::WorkspaceEnv;
 #[cfg(unix)]
 use super::daemon;
 use super::AGENT_EVENT;
+
+/// Off unix no terminal session is captured on close: a job object ends the
+/// shell's tree, so the reap needs no turn.
+#[cfg(not(unix))]
+#[derive(Default)]
+pub(super) struct Reaping;
+
+#[cfg(not(unix))]
+impl Reaping {
+    fn reap<R>(&self, _pid: u32, reap: impl FnOnce() -> R) -> R {
+        reap()
+    }
+}
 
 // Flusher coalesces a short window after first-byte arrival so we send chunks,
 // not single bytes. MAX_IDLE is only a safety net for missed signals.
@@ -108,6 +123,9 @@ pub(super) enum Control {
     Local {
         killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
         master: Mutex<Box<dyn MasterPty + Send>>,
+        /// The shell's reap, which the exit waiter takes; a close captures
+        /// the shell's session only before it.
+        reaping: Arc<Reaping>,
     },
     /// The session daemon: the shell outlives the app, which holds only a
     /// connection to it.
@@ -211,19 +229,19 @@ impl Session {
     /// user closing it: an ended one is forgotten in the daemon too.
     pub(super) fn kill(&self) -> Result<(), String> {
         match &self.control {
-            Control::Local { killer, .. } => {
+            Control::Local {
+                killer, reaping, ..
+            } => {
+                #[cfg(not(unix))]
+                let _ = reaping;
                 #[cfg(unix)]
-                let closing = if !self.exited.load(Ordering::Acquire)
-                    && libc::pid_t::try_from(self.shell_pid).is_ok_and(|pid| {
-                        // SAFETY: getsid reads a pid and takes no pointers.
-                        pid > 1 && unsafe { libc::getsid(pid) } == pid
-                    }) {
+                let closing = if self.shell_pid > 1 && !self.exited.load(Ordering::Acquire) {
                     let bounds =
                         hylla_settings::shipped_terminal_sessions().map_err(|e| e.to_string())?;
-                    // Capture before the shell is hung up: surviving members
-                    // pin its session id even after the shell has exited.
+                    // Before the hang-up, and only while the shell is not
+                    // reaped: then its pid, and so its session id, is ours.
                     Some((
-                        hylla_sessions::ClosingSession::capture(self.shell_pid),
+                        reaping.capture(self.shell_pid),
                         Duration::from_millis(bounds.close_grace_ms.get()),
                     ))
                 } else {
@@ -1041,9 +1059,10 @@ enum Ended {
 
 /// Where a session's exit comes from, and what follows it.
 enum Exit {
-    /// This process's own shell, waited on here.
+    /// This process's own shell, waited on here and reaped under its
+    /// `Reaping`.
     #[cfg_attr(all(unix, not(test)), allow(dead_code))]
-    Child(Box<dyn portable_pty::Child + Send + Sync>),
+    Child(Box<dyn portable_pty::Child + Send + Sync>, Arc<Reaping>),
     /// The daemon's: the exit arrives on the feed. The daemon keeps an ended
     /// session until the user closes its pane, so a relaunch still shows it.
     #[cfg(unix)]
@@ -1104,6 +1123,7 @@ pub(super) fn spawn_command(
         None => None,
     };
 
+    let reaping = Arc::new(Reaping::default());
     let session = Arc::new(Session {
         #[cfg(windows)]
         _job: job,
@@ -1112,6 +1132,7 @@ pub(super) fn spawn_command(
         control: Control::Local {
             killer: Mutex::new(killer),
             master: Mutex::new(pair.master),
+            reaping: reaping.clone(),
         },
         exited: Arc::new(AtomicBool::new(false)),
         answered: Arc::new(AtomicBool::new(false)),
@@ -1130,7 +1151,8 @@ pub(super) fn spawn_command(
         resizing: Mutex::default(),
         agent: Arc::default(),
     });
-    start_threads(id, &session, host, Feed::Local(reader), Exit::Child(child));
+    let exit = Exit::Child(child, reaping);
+    start_threads(id, &session, host, Feed::Local(reader), exit);
     Ok((session, size))
 }
 
@@ -1295,8 +1317,9 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
         .name("hylla-pty-waiter".into())
         .spawn(move || {
             let ended = match exit {
-                Exit::Child(mut child) => {
-                    let code = match child.wait() {
+                Exit::Child(mut child, reaping) => {
+                    let pid = child.process_id().unwrap_or(0);
+                    let code = match reaping.reap(pid, || child.wait()) {
                         Ok(status) => status.exit_code() as i32,
                         Err(e) => {
                             log::warn!("pty child wait failed: {e}");
@@ -1530,6 +1553,7 @@ mod tests {
             control: Control::Local {
                 killer: Mutex::new(killer),
                 master: Mutex::new(pair.master),
+                reaping: Arc::default(),
             },
             exited: Arc::new(AtomicBool::new(false)),
             answered: Arc::new(AtomicBool::new(false)),
@@ -1586,6 +1610,7 @@ mod tests {
             control: Control::Local {
                 killer: Mutex::new(killer),
                 master: Mutex::new(pair.master),
+                reaping: Arc::default(),
             },
             exited: Arc::new(AtomicBool::new(false)),
             answered: Arc::new(AtomicBool::new(false)),
