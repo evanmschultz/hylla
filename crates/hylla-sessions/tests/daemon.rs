@@ -463,3 +463,62 @@ fn a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang() {
         Client::open(&restarted.socket, &shell("fresh"), timeout).expect("open after restart");
     assert!(client.attached().created);
 }
+
+/// A daemon started by a launcher that ignores SIGCHLD still reports its
+/// shell's exit code. The "ignore" survives exec; the daemon must undo it, or
+/// the kernel reaps the shell itself and the waiter's wait finds no child.
+/// The daemon is ended through its held `Child`, never by pid.
+///
+/// Catches: a daemon that keeps an inherited SIGCHLD "ignore", so its shells
+/// are reaped outside the status lock and every exit code reads as unknown.
+#[test]
+fn a_daemon_launched_with_sigchld_ignored_still_reports_the_exit_code() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let mut serve = Command::new(BIN);
+    serve
+        .args(["serve", "--socket"])
+        .arg(&socket)
+        .args(TIMEOUTS)
+        .stdin(Stdio::null());
+    // SAFETY: the closure runs in the forked child before exec and calls only
+    // signal, which is async-signal-safe. Only the daemon gets the "ignore".
+    unsafe {
+        serve.pre_exec(|| {
+            if libc::signal(libc::SIGCHLD, libc::SIG_IGN) == libc::SIG_ERR {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = serve.spawn().expect("spawn hylla-sessions");
+    let daemon = Daemon {
+        child,
+        socket: socket.clone(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while UnixStream::connect(&socket).is_err() {
+        assert!(
+            Instant::now() < deadline,
+            "daemon never listened on {socket:?}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    let timeout = Duration::from_millis(500);
+    let mut client = Client::open(&daemon.socket, &shell("main"), timeout).expect("open");
+    client.send(b"echo up-$((1+1))\n").expect("send");
+    read_until(&mut client, "up-2");
+    client.send(b"exit 7\n").expect("send");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let exit = loop {
+        assert!(Instant::now() < deadline, "no exit event");
+        match client.next_event() {
+            Ok(Event::Exit(exit)) => break exit,
+            Ok(Event::Output(_)) | Err(ClientError::NoReply { .. }) => {}
+            Ok(dropped @ Event::InputDropped { .. }) => panic!("waiting for exit: {dropped:?}"),
+            Err(e) => panic!("waiting for exit: {e}"),
+        }
+    };
+    assert_eq!(exit.code, Some(7), "{exit:?}");
+}

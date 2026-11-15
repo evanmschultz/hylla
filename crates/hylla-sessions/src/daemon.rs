@@ -116,6 +116,11 @@ pub enum DaemonError {
          process-group leader"
     )]
     Detach(io::Error),
+    #[error(
+        "cannot set SIGCHLD to its default ({0}); with it ignored the kernel reaps the shells \
+         itself and their exit codes are lost"
+    )]
+    ChildReaping(io::Error),
     /// Taking the sessions over from the old daemon failed; it keeps them.
     #[error("taking the sessions over failed: {0}")]
     Import(String),
@@ -139,6 +144,27 @@ pub fn leave_launcher_session() -> Result<(), DaemonError> {
         }
         Err(DaemonError::Detach(err))
     }
+}
+
+/// Sets SIGCHLD to its default action with no flags. A shell must stay an
+/// un-reaped child until its waiter reaps it under the status lock: every
+/// proof that a pid is still that shell's rests on it. An "ignore" or
+/// `SA_NOCLDWAIT` from the launcher survives exec and makes the kernel reap
+/// the shells itself, outside every lock, losing their exit codes.
+/// Process-wide, so it belongs to the binary's startup like
+/// [`leave_launcher_session`].
+pub(crate) fn keep_children_for_the_waiter() -> Result<(), DaemonError> {
+    // SAFETY: sigaction reads one zeroed local filled here and writes nothing.
+    let rc = unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = libc::SIG_DFL;
+        libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaction(libc::SIGCHLD, &action, std::ptr::null_mut())
+    };
+    if rc == -1 {
+        return Err(DaemonError::ChildReaping(io::Error::last_os_error()));
+    }
+    Ok(())
 }
 
 pub(crate) type Sessions = Mutex<HashMap<String, Arc<Session>>>;
@@ -880,8 +906,9 @@ impl Session {
     ///
     /// A child: read under the lock its reap takes, while that lock holds
     /// no status. Its only reap is the waiter's, under that lock: every
-    /// other wait here names another child, and this daemon never sets
-    /// SIGCHLD to be ignored. So the child holds its pid for the whole read.
+    /// other wait here names another child, and the daemon sets SIGCHLD to
+    /// its default at start ([`keep_children_for_the_waiter`]), so the kernel
+    /// never reaps it. So the child holds its pid for the whole read.
     ///
     /// Adopted with a probe: read between two polls that find no exit. The
     /// probe watches the instance the import showed, so that instance held
