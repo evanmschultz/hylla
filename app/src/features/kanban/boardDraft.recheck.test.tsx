@@ -92,7 +92,7 @@ const pause = (ms: number) => act(() => new Promise((r) => setTimeout(r, ms)));
 async function asked(words: string, timeout = 3000): Promise<void> {
   const clash = await screen.findByTestId("draft-clash", {}, { timeout });
   expect(clash.textContent).toContain(
-    "This draft was sent or removed on the other device",
+    "This draft was sent or removed on another device",
   );
   expect(box().value).toBe(words);
 }
@@ -200,7 +200,7 @@ describe("two devices on one card, the mark moving only on writes", () => {
     await pause(1500);
     expect(screen.queryByTestId("draft-card-archived")).toBe(null);
     await asked("Sent on the phone");
-    fireEvent.click(screen.getByRole("button", { name: "Clear it here too" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear this box" }));
     await waitFor(() => expect(box().value).toBe(""));
     expect(screen.queryByTestId("draft-card-archived")).toBe(null);
   });
@@ -315,7 +315,7 @@ describe("two devices on one card, the mark moving only on writes", () => {
       { timeout: 3000 },
     );
     expect(clash.textContent).toContain(
-      "This draft was sent or removed on the other device",
+      "This draft was sent or removed on another device",
     );
     expect(box().value).toBe("Begun, and more");
     expect(screen.getByTestId("draft-card-archived")).toBeTruthy();
@@ -369,7 +369,7 @@ describe("two devices on one card, the mark moving only on writes", () => {
       );
       expect(clash.textContent).toContain(
         elsewhere === "sent"
-          ? "This draft was sent or removed on the other device"
+          ? "This draft was sent or removed on another device"
           : "The phone's newer words",
       );
       expect(screen.getByTestId("draft-card-archived")).toBeTruthy();

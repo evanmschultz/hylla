@@ -46,7 +46,7 @@ const TARGET: DraftTarget = { card_id: "hylla.work@main/card/keeps" };
 const KEY = "keeps-box";
 const WORDS = "Thirty-five minutes of an answer";
 const REMOVED =
-  "This draft was sent or removed on the other device. Your text is kept here.";
+  "This draft was sent or removed on another device. Your text is still in this box.";
 const LINK: LinkRequest = {
   key: "plan",
   target: { kind: "card", id: "hylla.work@main/card/plan" },
@@ -177,9 +177,11 @@ describe("words in a box are never replaced by nothing unasked", () => {
     first.unmount();
     const blank = board.put(TARGET, "");
     render(<Box client={d.client} />);
-    await kept("changed on the other device");
+    await kept("This draft has two versions.");
     // Kept, the words go back over the blank version.
-    fireEvent.click(screen.getByRole("button", { name: "Keep my text" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Use the text in this box" }),
+    );
     await waitFor(() => expect(board.read(TARGET)?.text).toBe(WORDS));
     expect(lastSaveBase(d)).toBe(blank.version);
     expect(screen.queryByTestId("draft-clash")).toBe(null);
@@ -221,7 +223,7 @@ describe("words in a box are never replaced by nothing unasked", () => {
     d.wrote();
     await kept(REMOVED);
     expect(screen.queryByTestId("draft-card-archived")).toBe(null);
-    fireEvent.click(screen.getByRole("button", { name: "Keep my text" }));
+    fireEvent.click(screen.getByRole("button", { name: "Keep it as a draft" }));
     const archived = await screen.findByTestId("draft-card-archived");
     expect(archived.textContent).toBe(
       "This card is archived. Unarchive it to keep writing.",
@@ -240,7 +242,7 @@ describe("words in a box are never replaced by nothing unasked", () => {
     board.deleteDraft(TARGET);
     render(<Box client={d.client} />);
     await kept(REMOVED);
-    fireEvent.click(screen.getByRole("button", { name: "Clear it here too" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear this box" }));
     // Cleared once the words are set aside on this device.
     await waitFor(() => expect(typed()).toBe(""));
     expect(readFieldDraft(KEY)).toBe("");
@@ -259,7 +261,7 @@ describe("words in a box are never replaced by nothing unasked", () => {
     render(<Box client={d.client} />);
     await kept(REMOVED);
     const saves = d.calls("hylla_draft_save").length;
-    fireEvent.click(screen.getByRole("button", { name: "Keep my text" }));
+    fireEvent.click(screen.getByRole("button", { name: "Keep it as a draft" }));
     await waitFor(() => expect(board.read(TARGET)?.text).toBe(WORDS));
     expect(d.calls("hylla_draft_save")).toHaveLength(saves + 1);
     expect(lastSaveBase(d)).toBe(null);
@@ -321,7 +323,7 @@ describe("a box that holds only links is never replaced by nothing unasked", () 
     board.deleteDraft(TARGET);
     d.wrote();
     await screen.findByTestId("draft-clash", {}, { timeout: 3000 });
-    fireEvent.click(screen.getByRole("button", { name: "Clear it here too" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear this box" }));
     await waitFor(() => expect(shownLinks()).toBe(""));
     expect(screen.queryByTestId("draft-clash")).toBe(null);
   });

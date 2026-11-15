@@ -39,7 +39,7 @@ afterEach(() => {
 
 const TARGET = { card_id: "hylla.work@main/card/rgcheck" };
 const SENT_ELSEWHERE =
-  "This draft was sent or removed on the other device. Your text is kept here.";
+  "This draft was sent or removed on another device. Your text is still in this box.";
 
 function Box({
   client,
@@ -115,7 +115,7 @@ function oneDesktop(start: string | null) {
 }
 
 describe("check G entropy: two devices on one card", () => {
-  it("typed here, then sent and archived elsewhere, then unarchived: the clash stays until the person picks, nothing is written back unasked, and Keep my text saves the words", async () => {
+  it("typed here, then sent and archived elsewhere, then unarchived: the clash stays until the person picks, nothing is written back unasked, and Keep it as a draft saves the words", async () => {
     const { board, d } = oneDesktop("Begun");
     render(
       <>
@@ -141,7 +141,7 @@ describe("check G entropy: two devices on one card", () => {
     expect(board.read(TARGET)).toBeUndefined();
     fireEvent.click(
       within(screen.getByTestId("notices-mac")).getByRole("button", {
-        name: "Keep my text",
+        name: "Keep it as a draft",
       }),
     );
     await waitFor(
@@ -337,7 +337,7 @@ describe("check G entropy: two devices on one card", () => {
     expect(board.read(TARGET)).toBeUndefined();
     fireEvent.click(
       within(screen.getByTestId("notices-mac")).getByRole("button", {
-        name: "Clear it here too",
+        name: "Clear this box",
       }),
     );
     await waitFor(() => expect(box("mac").value).toBe(""));
