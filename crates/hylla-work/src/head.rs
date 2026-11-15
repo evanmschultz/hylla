@@ -5,7 +5,7 @@
 //! shows it half a change. [`WorkGraph::head`] reads every open row and edge at
 //! one pinned snapshot instead, and the walk then runs in memory.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use futures::TryStreamExt;
@@ -21,6 +21,7 @@ use super::{
 use crate::Reader;
 
 mod cursor;
+mod reveal;
 mod saved_order;
 
 pub use cursor::{CursorAdvance, CursorWake, FullReadReason, RecipientCursor};
@@ -1903,6 +1904,7 @@ impl WorkGraph {
     }
 
     /// Candidate identities retain their pin while validated Received items are excluded.
+    /// A card an owed line sent whole is left out: the line carries it.
     ///
     /// # Errors
     /// Storage failure.
@@ -1917,6 +1919,7 @@ impl WorkGraph {
     }
 
     /// Separates routing scans from validated receipt filtering for diagnostics.
+    /// Leaves out what [`recipient_ids_at`](Self::recipient_ids_at) does: a page hydrates alone.
     ///
     /// # Errors
     /// Missing or malformed receipt context or storage failure.
@@ -1924,19 +1927,8 @@ impl WorkGraph {
         &self,
         recipients: &[String],
         at: Snapshot,
-    ) -> Result<
-        (
-            Vec<NodeId>,
-            std::time::Duration,
-            std::time::Duration,
-            std::time::Duration,
-            [std::time::Duration; 3],
-            [usize; 2],
-        ),
-        WorkError,
-    > {
-        self.recipient_ids_with_receipts_at(recipients, at, None)
-            .await
+    ) -> Result<reveal::TimedIds, WorkError> {
+        self.page_candidates_at(recipients, at).await
     }
 
     async fn recipient_ids_with_receipts_at(
@@ -1944,17 +1936,7 @@ impl WorkGraph {
         recipients: &[String],
         at: Snapshot,
         receipt_rows: Option<&mut HashMap<NodeId, Node>>,
-    ) -> Result<
-        (
-            Vec<NodeId>,
-            std::time::Duration,
-            std::time::Duration,
-            std::time::Duration,
-            [std::time::Duration; 3],
-            [usize; 2],
-        ),
-        WorkError,
-    > {
+    ) -> Result<(reveal::TimedIds, HashSet<NodeId>), WorkError> {
         match self.refresh_receipt_projection().await {
             Ok(_)
             | Err(WorkError::Corrupt { .. })
@@ -1976,20 +1958,15 @@ impl WorkGraph {
         let addressed = started.elapsed();
         let started = std::time::Instant::now();
         let rows = self.validation_rows_at(&ids, at).await?;
-        let (candidates, provenance_ids) = self.not_by_reader(ids, &rows, recipients)?;
+        let (candidates, provenance_ids, lines) = self.not_by_reader(ids, &rows, recipients)?;
         let validation = started.elapsed();
         let started = std::time::Instant::now();
         let (ids, stages, counts) = self
             .without_received(candidates, recipients, at, &provenance_ids, receipt_rows)
             .await?;
-        Ok((
-            ids,
-            addressed,
-            validation,
-            started.elapsed(),
-            stages,
-            counts,
-        ))
+        let receipts = started.elapsed();
+        let read = (ids, addressed, validation, receipts, stages, counts);
+        Ok((read, lines))
     }
 
     /// The validation rows of `ids` at `at`, by id. An id with no row open at
@@ -2012,7 +1989,8 @@ impl WorkGraph {
 
     /// Of `ids`, the items the reader did not write, and those that add the
     /// reader as a recipient, which stay owed whoever wrote them; the second
-    /// set names the latter. Keeps the order given.
+    /// set names the latter, the third the lines that sent a card whole to the
+    /// reader. Keeps the order given.
     ///
     /// # Errors
     /// An id with no row in `rows`, or a row that does not decode.
@@ -2021,9 +1999,9 @@ impl WorkGraph {
         ids: Vec<NodeId>,
         rows: &HashMap<NodeId, Node>,
         recipients: &[String],
-    ) -> Result<(Vec<NodeId>, std::collections::HashSet<NodeId>), WorkError> {
+    ) -> Result<reveal::ForReader, WorkError> {
         let mut candidates = Vec::new();
-        let mut provenance_ids = std::collections::HashSet::new();
+        let (mut provenance_ids, mut lines) = (HashSet::new(), HashSet::new());
         for id in ids {
             let row = rows.get(&id).ok_or_else(|| StorageError::NodeNotFound {
                 scope: self.scope.clone(),
@@ -2034,11 +2012,14 @@ impl WorkGraph {
             if provenance {
                 provenance_ids.insert(id.clone());
             }
+            if reveal::sends_whole_to(&item, recipients) {
+                lines.insert(id.clone());
+            }
             if !recipients.iter().any(|name| name == item.author.as_str()) || provenance {
                 candidates.push(id);
             }
         }
-        Ok((candidates, provenance_ids))
+        Ok((candidates, provenance_ids, lines))
     }
 
     /// The candidate rule of [`recipient_ids_at`](Self::recipient_ids_at)
@@ -2059,7 +2040,7 @@ impl WorkGraph {
         at: Snapshot,
         receipt_rows: &mut HashMap<NodeId, Node>,
     ) -> Result<Vec<NodeId>, WorkError> {
-        let (kept, provenance) = self.not_by_reader(ids, rows, recipients)?;
+        let (kept, provenance, _) = self.not_by_reader(ids, rows, recipients)?;
         let (owed, _, _) = self
             .without_received(kept, recipients, at, &provenance, Some(receipt_rows))
             .await?;
@@ -2102,7 +2083,7 @@ impl WorkGraph {
     ) -> Result<(WorkHead, std::time::Duration, std::time::Duration), WorkError> {
         let started = std::time::Instant::now();
         let mut receipt_rows = HashMap::new();
-        let (ids, _, _, _, _, _) = self
+        let ((ids, ..), _) = self
             .recipient_ids_with_receipts_at(recipients, at, Some(&mut receipt_rows))
             .await?;
         let projection = started.elapsed();
