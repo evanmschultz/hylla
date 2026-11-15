@@ -41,6 +41,9 @@ Developer's order, 2026-11-13. The crates are too coupled and the build is slow 
 - A move and an improvement are never in one commit. An improvement brings its own test or its
   own measured time.
 - The target crate map is ruled by the developer. Until it is, bring a proposed move to orch.
+- The target, ruled 2026-11-15 (DL-773): one core daemon owns all back-end logic. MCP, the CLI,
+  the front end and the iOS app are clients that hold none and never call each other. No new
+  logic goes into a client crate; a fix of an existing rule in place is not held.
 
 ## No trash: what runs cleans up after itself
 
