@@ -1102,6 +1102,17 @@ impl SqliteStorage {
                 branch,
                 anchors.keys().chain(creates),
             )?;
+            // A Compact file keeps receipts as table rows, which go with
+            // their item in this write; a Legacy batch closes its receipt nodes.
+            if self.is_compact() {
+                crate::work_receipts::remove_rows_of_closed_items(
+                    &tx,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    anchors.keys(),
+                )?;
+            }
         }
 
         // After the submit, never before: the facet's own gate demands an
