@@ -1121,12 +1121,17 @@ mod tests {
     const PATIENT_MS: u64 = 30_000;
 
     /// A fake `tailscale` in a temp dir running `body`; the dir must outlive use.
+    /// macOS has already started it once, without running `body`, so a
+    /// lookup's wait bounds the lookup, not the OS's check of a new file.
     fn fake_cli(body: &str) -> (tempfile::TempDir, String) {
+        use hylla_test_support::warm_up::{admit, ADMIT_ARG, SCRIPT_ADMIT_LINE};
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().expect("a temp dir");
         let cli = dir.path().join("tailscale");
-        std::fs::write(&cli, format!("#!/bin/sh\n{body}\n")).expect("the script");
+        std::fs::write(&cli, format!("#!/bin/sh\n{SCRIPT_ADMIT_LINE}{body}\n"))
+            .expect("the script");
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        admit(&cli, &[ADMIT_ARG]);
         let path = cli.to_str().expect("utf-8").to_owned();
         (dir, path)
     }
@@ -1175,6 +1180,7 @@ mod tests {
             "sh -c 'echo $$ > \"{}\"; exec sleep 30'",
             pid_file.display()
         ));
+        assert!(!pid_file.exists(), "the warm-up start ran the CLI");
         let lookup = TailscaleLookup {
             wait_ms: std::num::NonZeroU64::new(2_000).expect("non-zero"),
             poll_ms: std::num::NonZeroU64::new(10).expect("non-zero"),

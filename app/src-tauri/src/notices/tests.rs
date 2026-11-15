@@ -470,11 +470,17 @@ mod apple_push {
 
     /// A stand-in for the person's login shell, written into `dir`. It records the arguments it
     /// was started with, one per line, in `shell-ran`; exports `exports` as their startup files
-    /// would; then runs the command it was given with `/bin/sh`.
+    /// would; then runs the command it was given with `/bin/sh`. macOS has already started it
+    /// once, recording nothing, so the shell read's own bound times the read, not the OS's check
+    /// of a new file.
     fn fake_login_shell(dir: &Path, exports: &[(&str, &str)]) -> (String, PathBuf) {
+        use hylla_test_support::warm_up::{admit, ADMIT_ARG, SCRIPT_ADMIT_LINE};
         use std::os::unix::fs::PermissionsExt as _;
         let ran = dir.join("shell-ran");
-        let mut script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", ran.display());
+        let mut script = format!(
+            "#!/bin/sh\n{SCRIPT_ADMIT_LINE}printf '%s\\n' \"$@\" > '{}'\n",
+            ran.display()
+        );
         for (name, value) in exports {
             script.push_str(&format!("export {name}='{value}'\n"));
         }
@@ -483,6 +489,13 @@ mod apple_push {
         let path = dir.join("fake-login-shell");
         std::fs::write(&path, script).expect("write the shell");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        // The second shell of a test reuses the path; only a run of this one may leave the mark.
+        let _ = std::fs::remove_file(&ran);
+        admit(&path, &[ADMIT_ARG]);
+        assert!(
+            !ran.exists(),
+            "the warm-up start was recorded as a shell run"
+        );
         (path.to_str().expect("utf-8").to_owned(), ran)
     }
 
