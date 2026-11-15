@@ -31,6 +31,11 @@ impl Token {
     pub(crate) fn version(&self) -> u32 {
         self.0[7]
     }
+
+    /// All eight words, as a handover carries them.
+    pub(crate) fn words(&self) -> [u32; 8] {
+        self.0
+    }
 }
 
 mod kernel {

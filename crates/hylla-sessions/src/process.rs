@@ -7,6 +7,8 @@
 use std::os::fd::RawFd;
 use std::sync::{Mutex, PoisonError, TryLockError};
 
+use crate::exits::{Probe, ProbeState};
+
 /// The process group in the foreground of the terminal whose master is `fd`:
 /// the program a person at the terminal is talking to, or the shell itself
 /// at a prompt.
@@ -181,14 +183,20 @@ impl ClosingSession {
         owner: &Mutex<G>,
         unreaped: impl FnOnce(&G) -> bool,
     ) -> Self {
-        match capture_with(
-            sid,
-            owner,
-            unreaped,
-            &|| session_members(sid),
-            &pin_of,
-            &session_of,
-        ) {
+        Self::held(sid, under_lock(owner, unreaped))
+    }
+
+    /// Captures session `sid` before the hang-up, while `probe`, set on its
+    /// leader once that was shown to be the shell, finds no exit both before
+    /// and after the scan. The exit is posted before the pid can be freed,
+    /// so no other session can take the number `sid` in between. Exited, or
+    /// unknown, nothing is captured.
+    pub(crate) fn capture_watched(sid: u32, probe: &impl Probe) -> Self {
+        Self::held(sid, between_polls(probe))
+    }
+
+    fn held(sid: u32, hold: impl FnOnce(&mut dyn FnMut()) -> Result<(), &'static str>) -> Self {
+        match capture_with(sid, hold, &|| session_members(sid), &pin_of, &session_of) {
             Ok((members, unpinned)) => Self {
                 sid,
                 members,
@@ -336,35 +344,70 @@ impl Reaping {
     }
 }
 
-/// Session `sid`'s members and its pids with no readable instance, read
-/// while `owner` is held and shows the leader unreaped. `Err` says why
-/// nothing was read; the lock is never waited for.
-fn capture_with<G, T: Eq>(
-    sid: u32,
+/// Why a capture under an exit probe kept nothing: its exit was seen.
+pub(crate) const SHELL_EXITED: &str = "its shell has exited";
+/// Why a capture under an exit probe kept nothing: its watch failed.
+pub(crate) const EXIT_UNKNOWN: &str = "this daemon cannot tell whether its shell has exited";
+
+/// Runs a scan only while `owner` is held and shows the leader unreaped.
+/// The lock is never waited for.
+fn under_lock<G>(
     owner: &Mutex<G>,
     unreaped: impl FnOnce(&G) -> bool,
+) -> impl FnOnce(&mut dyn FnMut()) -> Result<(), &'static str> {
+    move |scan| {
+        let held = match owner.try_lock() {
+            Ok(held) => held,
+            Err(TryLockError::Poisoned(held)) => held.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                return Err("the lock its shell's reap takes was busy");
+            }
+        };
+        if !unreaped(&*held) {
+            return Err("its shell was already reaped");
+        }
+        scan();
+        drop(held);
+        Ok(())
+    }
+}
+
+/// Runs a scan between two polls of `probe` and keeps it only if both find
+/// the leader not exited. The second poll is what proves the scan.
+fn between_polls(probe: &impl Probe) -> impl FnOnce(&mut dyn FnMut()) -> Result<(), &'static str> {
+    let running = |state: ProbeState| match state {
+        ProbeState::Running => Ok(()),
+        ProbeState::Exited => Err(SHELL_EXITED),
+        ProbeState::Unknown(_) => Err(EXIT_UNKNOWN),
+    };
+    move |scan| {
+        running(probe.poll())?;
+        scan();
+        running(probe.poll())
+    }
+}
+
+/// Session `sid`'s members and its pids with no readable instance, read
+/// inside `hold`, which runs the scan only while it shows the leader still
+/// holds its pid, and says so after. `Err` says why nothing was kept.
+fn capture_with<T: Eq>(
+    sid: u32,
+    hold: impl FnOnce(&mut dyn FnMut()) -> Result<(), &'static str>,
     list: &dyn Fn() -> Vec<u32>,
     pin: &dyn Fn(u32) -> Option<T>,
     session: &dyn Fn(u32) -> Option<u32>,
 ) -> Result<(Vec<(u32, T)>, Vec<u32>), &'static str> {
-    let held = match owner.try_lock() {
-        Ok(held) => held,
-        Err(TryLockError::Poisoned(held)) => held.into_inner(),
-        Err(TryLockError::WouldBlock) => return Err("the lock its shell's reap takes was busy"),
-    };
-    if !unreaped(&*held) {
-        return Err("its shell was already reaped");
-    }
     let mut members = Vec::new();
     let mut unpinned = Vec::new();
-    for pid in list() {
-        match read_member(pid, sid, pin, session) {
-            Read::Member(instance) => members.push((pid, instance)),
-            Read::Unpinned => unpinned.push(pid),
-            Read::Absent | Read::Replaced => {}
+    hold(&mut || {
+        for pid in list() {
+            match read_member(pid, sid, pin, session) {
+                Read::Member(instance) => members.push((pid, instance)),
+                Read::Unpinned => unpinned.push(pid),
+                Read::Absent | Read::Replaced => {}
+            }
         }
-    }
-    drop(held);
+    })?;
     Ok((members, unpinned))
 }
 
@@ -384,6 +427,19 @@ fn pin_of(pid: u32) -> Option<Pin> {
 #[cfg(target_os = "macos")]
 fn kill_pinned(pin: &Pin) -> std::io::Result<bool> {
     crate::instance::signal(pin, libc::SIGKILL)
+}
+
+/// The words of the kernel's token for the process `pid` names now, as a
+/// handover carries them; `None` where the system will not say.
+#[cfg(target_os = "macos")]
+pub(crate) fn token_words(pid: u32) -> Option<[u32; 8]> {
+    crate::instance::token_of(pid).map(|token| token.words())
+}
+
+/// No instance token here, so no shell is ever carried as its own.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn token_words(_pid: u32) -> Option<[u32; 8]> {
+    None
 }
 
 /// No instance pin here yet: the pid itself, so this signals by number as it
@@ -1296,8 +1352,7 @@ mod tests {
     ) -> Result<(Vec<(u32, Fake)>, Vec<u32>), &'static str> {
         capture_with(
             SID,
-            owner,
-            |reaped| !*reaped,
+            under_lock(owner, |reaped: &bool| !*reaped),
             &|| world.list(),
             &|pid: u32| world.pin(pid),
             &|pid: u32| world.session(pid),
@@ -1356,5 +1411,98 @@ mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 3);
         let free = free.load(Ordering::SeqCst);
         assert_eq!(free, 0, "the reap lock was free mid-scan");
+    }
+
+    /// An exit probe whose answer the test sets, so a world's script can
+    /// change it in the middle of a scan.
+    struct Set(std::rc::Rc<std::cell::RefCell<ProbeState>>);
+
+    impl Probe for Set {
+        fn poll(&self) -> ProbeState {
+            self.0.borrow().clone()
+        }
+    }
+
+    /// The capture's reads of `world`, kept only if `probe` finds no exit
+    /// before and after them.
+    fn capture_watched_in(
+        world: &World,
+        probe: &impl Probe,
+    ) -> Result<(Vec<(u32, Fake)>, Vec<u32>), &'static str> {
+        capture_with(
+            SID,
+            between_polls(probe),
+            &|| world.list(),
+            &|pid: u32| world.pin(pid),
+            &|pid: u32| world.session(pid),
+        )
+    }
+
+    /// A world where, at the first listing, the probe's answer becomes
+    /// `then`, the original leaves, and a stranger's session takes the
+    /// number: what a freed and reused shell pid would look like.
+    fn flipping_to(then: ProbeState) -> (World, Set) {
+        let state = std::rc::Rc::new(std::cell::RefCell::new(ProbeState::Running));
+        let flips = state.clone();
+        let world = World::new(&[(A, 1, SID)], move |seen, procs| {
+            if seen == Seen::List(1) {
+                *flips.borrow_mut() = then.clone();
+                procs.remove(&A);
+                procs.insert(STRANGER, (1, SID));
+            }
+        });
+        (world, Set(state))
+    }
+
+    /// The shell's exit is posted while its session is scanned, and the
+    /// number now leads a stranger's session: the scan is thrown away, so the
+    /// stranger is never an original, and rounds run on what was kept signal
+    /// nothing. A watch that fails mid-scan does the same, with its own
+    /// reason. Catches: a probe checked before the scan but not after it,
+    /// which keeps what a freed number fed the scan, or a failed watch read
+    /// as a running shell.
+    #[test]
+    fn a_capture_whose_shell_exits_during_its_scan_keeps_nothing() {
+        for (then, why) in [
+            (ProbeState::Exited, SHELL_EXITED),
+            (ProbeState::Unknown("broken".into()), EXIT_UNKNOWN),
+        ] {
+            let (world, probe) = flipping_to(then);
+            let got = capture_watched_in(&world, &probe);
+            assert_eq!(got, Err(why));
+            // The scan ran, and was dropped.
+            assert_eq!(world.lists.get(), 1);
+            let originals = got.map(|(members, _)| members).unwrap_or_default();
+            let rounds = world.run(&originals);
+            assert!(rounds.lost);
+            assert!(world.signalled().is_empty(), "{:?}", world.signalled());
+        }
+    }
+
+    /// A probe that already says exited, or cannot tell, lets nothing be
+    /// listed; one that finds no exit on both sides keeps the scan. Catches:
+    /// an exited or unknown probe read as leave to scan, or a running one
+    /// that refuses the shell's own session.
+    #[test]
+    fn a_capture_under_a_probe_reads_only_while_it_finds_no_exit() {
+        for (state, why) in [
+            (ProbeState::Exited, SHELL_EXITED),
+            (ProbeState::Unknown("broken".into()), EXIT_UNKNOWN),
+        ] {
+            let world = World::new(&[(STRANGER, 1, SID)], |_, _| {});
+            let probe = Set(std::rc::Rc::new(std::cell::RefCell::new(state)));
+            assert_eq!(capture_watched_in(&world, &probe), Err(why));
+            assert_eq!(world.lists.get(), 0);
+            assert!(world.reads.borrow().is_empty());
+        }
+        // The control.
+        let world = World::new(&[(A, 1, SID)], |_, _| {});
+        let probe = Set(std::rc::Rc::new(std::cell::RefCell::new(
+            ProbeState::Running,
+        )));
+        assert_eq!(
+            capture_watched_in(&world, &probe),
+            Ok((vec![original(A)], Vec::new()))
+        );
     }
 }

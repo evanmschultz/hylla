@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::exits::Board;
+use crate::exits::{Board, ExitProbe, Probe, ProbeState};
 use crate::proto::{
     self, AttachOnly, Attached, Dismiss, Exited, Handover, Hello, Identity, InputStalled, Listed,
     Mismatch, NoSession, Open, Own, Owner, PROTOCOL, ProtoError, Refused, Rename, ResetModes,
@@ -723,8 +723,9 @@ pub(crate) enum ExitSource {
     /// This daemon started the shell: its status once reaped here.
     Child(Mutex<Option<Exited>>),
     /// A handover brought it in, and the kernel reports its exit to the
-    /// board.
-    Watched,
+    /// board. With a probe, the import showed the shell is the instance the
+    /// old daemon held, and the probe has watched that instance since.
+    Watched(Option<ExitProbe>),
     /// A handover brought it in but the kernel refused to report its exit
     /// (it runs as another user): only the end of its output is known.
     Unwatched,
@@ -869,8 +870,43 @@ impl Session {
     pub(crate) fn known_exit(&self, board: &Board) -> Option<Exited> {
         match &self.exit {
             ExitSource::Child(status) => *lock(status),
-            ExitSource::Watched => board.get(self.pid),
+            ExitSource::Watched(_) => board.get(self.pid),
             ExitSource::Unwatched => None,
+        }
+    }
+
+    /// The token of the shell's instance for a handover to carry, only
+    /// where this daemon can show `pid` still names its shell.
+    ///
+    /// A child: read under the lock its reap takes, while that lock holds
+    /// no status. Its only reap is the waiter's, under that lock: every
+    /// other wait here names another child, and this daemon never sets
+    /// SIGCHLD to be ignored. So the child holds its pid for the whole read.
+    ///
+    /// Adopted with a probe: read between two polls that find no exit. The
+    /// probe watches the instance the import showed, so that instance held
+    /// the pid through the read, whatever it has exec'd since.
+    pub(crate) fn carried_token(&self) -> Option<[u32; 8]> {
+        match &self.exit {
+            ExitSource::Child(status) => {
+                let known = lock(status);
+                let token = known
+                    .is_none()
+                    .then(|| crate::process::token_words(self.pid))
+                    .flatten();
+                drop(known);
+                token
+            }
+            ExitSource::Watched(Some(probe)) => {
+                if probe.poll() != ProbeState::Running {
+                    return None;
+                }
+                let token = crate::process::token_words(self.pid);
+                (probe.poll() == ProbeState::Running)
+                    .then_some(token)
+                    .flatten()
+            }
+            ExitSource::Watched(None) | ExitSource::Unwatched => None,
         }
     }
 }
@@ -1549,17 +1585,22 @@ fn dismiss(sessions: &Sessions, name: &str, grace: Option<Duration>) -> bool {
 /// lock the reap takes, and only while that lock holds no status.
 ///
 /// An adopted shell is not this daemon's child, and its exit reaches the
-/// board only after it happened, so nothing here shows its number was not
-/// freed and reused: nothing is captured.
+/// board only after it happened. With the probe its import set on the
+/// instance the old daemon held, the capture runs between two polls that
+/// find no exit. Without one, nothing shows its number was not freed and
+/// reused: nothing is captured.
 fn closing_of(session: &Session) -> crate::ClosingSession {
     match &session.exit {
         ExitSource::Child(status) => {
             crate::ClosingSession::capture(session.pid, status, Option::is_none)
         }
-        ExitSource::Watched | ExitSource::Unwatched => crate::ClosingSession::unowned(
+        ExitSource::Watched(Some(probe)) => {
+            crate::ClosingSession::capture_watched(session.pid, probe)
+        }
+        ExitSource::Watched(None) | ExitSource::Unwatched => crate::ClosingSession::unowned(
             session.pid,
-            "a handover brought its shell in, and this daemon cannot show the session number \
-             is still the shell's",
+            "a handover brought its shell in with no proof that the session number is still \
+             the shell's",
         ),
     }
 }
@@ -1753,7 +1794,7 @@ pub(crate) fn start_waiter(
                     }
                     exited
                 }
-                (_, ExitSource::Watched) => core.board.wait(pid, None).unwrap_or(Exited {
+                (_, ExitSource::Watched(_)) => core.board.wait(pid, None).unwrap_or(Exited {
                     code: None,
                     signal: None,
                 }),
@@ -2347,15 +2388,15 @@ mod tests {
         assert_eq!(crate::process::session_members(pid), Vec::<u32>::new());
     }
 
-    /// A shell a handover brought in is not this daemon's child, so nothing
-    /// shows its number is still its own: the close captures nothing, though
-    /// the shell runs and no exit was posted. Catches: an adopted close that
-    /// scans the bare number.
+    /// A shell a handover brought in with no probe is not this daemon's
+    /// child, so nothing shows its number is still its own: the close
+    /// captures nothing, though the shell runs and no exit was posted.
+    /// Catches: an adopted close that scans the bare number.
     #[test]
     fn a_close_of_an_adopted_shell_captures_nothing() {
         let mut shell = leader("exec /bin/sleep 30", sleeping);
         let pid = shell.id();
-        let watched = session_for(pid, ExitSource::Watched);
+        let watched = session_for(pid, ExitSource::Watched(None));
         let unwatched = session_for(pid, ExitSource::Unwatched);
         let captured = [
             closing_of(&watched).captured(),
@@ -2367,5 +2408,32 @@ mod tests {
             assert_eq!(members, 0);
             assert!(why.is_some_and(|w| w.contains("handover")), "{why:?}");
         }
+    }
+
+    /// An adopted shell whose probe has seen its exit captures nothing, with
+    /// that reason, while it is still unreaped; the same shell, its probe
+    /// finding no exit, is captured. Catches: a probe that misses a real
+    /// exit, or one that refuses a live shell's own session.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_close_of_an_adopted_shell_captures_only_while_its_probe_finds_no_exit() {
+        let mut shell = leader("exec /bin/sleep 30", sleeping);
+        let pid = shell.id();
+        let live = session_for(pid, ExitSource::Watched(Some(ExitProbe::watch(pid))));
+        let watching = session_for(pid, ExitSource::Watched(Some(ExitProbe::watch(pid))));
+        let ExitSource::Watched(Some(probe)) = &watching.exit else {
+            unreachable!("made with a probe")
+        };
+        let captured = closing_of(&live).captured();
+        // Ends our own child through its handle; it stays unreaped below.
+        let _ = shell.kill();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while probe.poll() == ProbeState::Running && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let gone = closing_of(&watching).captured();
+        let _ = shell.wait(); // reaps it; nothing to report either way
+        assert_eq!(captured, (1, None));
+        assert_eq!(gone, (0, Some(crate::process::SHELL_EXITED)));
     }
 }

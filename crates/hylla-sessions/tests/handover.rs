@@ -1679,3 +1679,166 @@ fn opening_attaching_or_dismissing_while_a_handover_counts_is_refused() {
     // Rolled back, the daemon opens again.
     Client::open(&socket, &shell("fresh"), TIMEOUT).expect("an open after the rollback");
 }
+
+/// A FIFO at `path`.
+fn fifo(path: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("a path with no NUL");
+    // SAFETY: a NUL-terminated path in a live local.
+    let made = unsafe { libc::mkfifo(c.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
+}
+
+/// A background job in a terminal, kept from hang-ups, that copies what it
+/// reads from one FIFO into another. Only it holds the second FIFO's write
+/// end, so that end closing says the job has ended; nothing here signals it.
+/// It also ends by itself once this test lets go of the first FIFO, so a
+/// failed run leaves it behind no longer than that.
+struct Job {
+    feed: std::fs::File,
+    out: std::fs::File,
+}
+
+impl Job {
+    fn start(client: &mut Client, dir: &Path) -> Self {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let (feed_path, out_path) = (dir.join("feed"), dir.join("out"));
+        fifo(&feed_path);
+        fifo(&out_path);
+        // Opened first, so the job's open for writing never waits.
+        let out = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&out_path)
+            .expect("the job's output");
+        let line = format!(
+            "nohup cat <'{}' >'{}' 2>/dev/null & echo bg-$((1+1))\n",
+            feed_path.display(),
+            out_path.display()
+        );
+        client.send(line.as_bytes()).expect("start the job");
+        read_until(client, "bg-2");
+        // Refused until the job has opened its end for reading.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let feed = loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&feed_path)
+            {
+                Ok(feed) => break feed,
+                Err(e) if e.raw_os_error() == Some(libc::ENXIO) && Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("the job never opened its feed: {e}"),
+            }
+        };
+        let mut job = Self { feed, out };
+        job.feed.write_all(b"up\n").expect("feed the job");
+        job.heard("up");
+        job
+    }
+
+    /// Reads the job's output until it holds `what`. An end read before
+    /// then is the job not yet holding its output.
+    fn heard(&mut self, what: &str) {
+        use std::io::Read;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut seen = Vec::new();
+        let mut buf = [0u8; 256];
+        while !String::from_utf8_lossy(&seen).contains(what) {
+            assert!(Instant::now() < deadline, "the job never said {what:?}");
+            match self.out.read(&mut buf) {
+                Ok(n) => seen.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => panic!("reading the job: {e}"),
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Whether the job ended within `limit`: the only write end of its
+    /// output closed. Its feed stays open, so it cannot end by itself.
+    fn ended_within(&mut self, limit: Duration) -> bool {
+        use std::io::Read;
+        let deadline = Instant::now() + limit;
+        let mut buf = [0u8; 256];
+        loop {
+            match self.out.read(&mut buf) {
+                Ok(0) => return true,
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => panic!("reading the job: {e}"),
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// A terminal with a job in its session moves `moves` times, then is closed
+/// with a grace: the new daemon ends the job, and its log says it killed it.
+fn a_job_ends_when_its_terminal_closes_after(moves: usize) {
+    let dir = socket_dir();
+    let work = tempfile::tempdir().expect("a folder for the job's FIFOs");
+    let socket = dir.path().join("s.sock");
+    let log = dir.path().join("daemons.log");
+    let mut first = Daemon::start_logged(&socket, None, &log);
+    let mut client = Client::open(&socket, &shell("job"), TIMEOUT).expect("open");
+    let mut job = Job::start(&mut client, work.path());
+    drop(client);
+
+    let mut serving = Adopted::new(hand_over(&socket, 10_000).expect("the first handover"));
+    first.handed_over();
+    for n in 1..moves {
+        let pid = hand_over(&socket, 10_000).unwrap_or_else(|e| panic!("handover {}: {e}", n + 1));
+        let next = Adopted::new(pid);
+        serving.handed_over();
+        serving = next;
+    }
+    assert!(
+        !job.ended_within(Duration::ZERO),
+        "the job ended before its terminal was closed"
+    );
+
+    assert!(
+        dismiss(&socket, "job", Duration::from_millis(300), TIMEOUT).expect("close"),
+        "no such terminal"
+    );
+    let ended = job.ended_within(Duration::from_secs(10));
+    let said = |log: &str| log.contains("job: killed");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut text = std::fs::read_to_string(&log).unwrap_or_default();
+    while ended && !said(&text) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+        text = std::fs::read_to_string(&log).unwrap_or_default();
+    }
+    assert!(
+        ended,
+        "after {moves} move(s), closing left the job running; log: {text}"
+    );
+    assert!(
+        said(&text),
+        "after {moves} move(s), no kill was logged: {text}"
+    );
+    drop(serving);
+}
+
+/// A terminal moved once by a handover, then closed, ends the job left in
+/// its session, as one never moved does. Catches: an adopted terminal whose
+/// close ends nothing, which after every app update is every terminal.
+#[test]
+fn closing_a_moved_terminal_ends_the_job_left_in_it() {
+    a_job_ends_when_its_terminal_closes_after(1);
+}
+
+/// The same after two moves: the second daemon proves the shell its own and
+/// carries that proof on. Catches: proof carried by the first handover only,
+/// lost at the next.
+#[test]
+fn closing_a_terminal_moved_twice_ends_the_job_left_in_it() {
+    a_job_ends_when_its_terminal_closes_after(2);
+}

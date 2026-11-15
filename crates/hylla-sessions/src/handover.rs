@@ -28,7 +28,7 @@ use crate::daemon::{
     About, Core, Daemon, DaemonError, ExitSource, Host, Session, Timeouts, Waiter, lock, log,
     start_reader, start_waiter,
 };
-use crate::exits::Watcher;
+use crate::exits::{ExitProbe, Probe, ProbeState, Watcher};
 use crate::modes::Modes;
 use crate::proto::{self, Exited, Handover, HandoverResult, PROTOCOL, ProtoError, Tag};
 use crate::ring::Ring;
@@ -199,6 +199,90 @@ struct Carried {
     /// kept none; its replay then parses at the size a client attaches at.
     #[serde(default)]
     sizes: Vec<crate::proto::SizeAt>,
+    /// The kernel's token for the shell's instance, eight numbers, where the
+    /// old daemon could show its pid still named its shell. Absent from a
+    /// daemon that kept none. Kept as any JSON so a value that is not eight
+    /// u32s reads as none and never fails the frame; see [`carried_words`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token: Option<serde_json::Value>,
+}
+
+/// The token's eight words, or why there are none to use.
+fn carried_words(token: Option<&serde_json::Value>) -> Result<[u32; 8], &'static str> {
+    let Some(token) = token else {
+        return Err("the old daemon carried no token for it");
+    };
+    let unreadable = "the token the old daemon carried could not be read";
+    let words: Vec<u32> = token
+        .as_array()
+        .ok_or(unreadable)?
+        .iter()
+        .map(|w| w.as_u64().and_then(|w| u32::try_from(w).ok()))
+        .collect::<Option<_>>()
+        .ok_or(unreadable)?;
+    <[u32; 8]>::try_from(words).map_err(|_| unreadable)
+}
+
+/// The probe that shows an adopted shell is the instance the old daemon
+/// held: the carried token names the carried pid, the pid names that token
+/// before the watch is set and again after it, and the watch finds no exit.
+/// The watch is bound to the process one lookup found while it was set, and
+/// that process held the token's instance on both sides, so it is that
+/// instance. Any mismatch is an error, never a fresh identity read from the
+/// pid: a number alone proves nothing.
+fn owned_probe<P: Probe>(
+    pid: u32,
+    carried: [u32; 8],
+    token_of: &dyn Fn(u32) -> Option<[u32; 8]>,
+    watch: &dyn Fn(u32) -> P,
+) -> Result<P, String> {
+    if carried[5] != pid {
+        return Err(format!(
+            "the token the old daemon carried names pid {}",
+            carried[5]
+        ));
+    }
+    if token_of(pid) != Some(carried) {
+        return Err("its pid no longer names the instance the old daemon held".into());
+    }
+    let probe = watch(pid);
+    match probe.poll() {
+        ProbeState::Running => {}
+        ProbeState::Exited => return Err("its shell exited before its exit watch was set".into()),
+        ProbeState::Unknown(why) => return Err(format!("its exit watch could not be set: {why}")),
+    }
+    if token_of(pid) != Some(carried) {
+        return Err("its pid named another instance once its exit watch was set".into());
+    }
+    Ok(probe)
+}
+
+/// The probe for a carried running shell, or `None` with the reason logged
+/// once: then a close of its terminal ends the shell alone, as it always did
+/// for an adopted one.
+fn owner_of(carried: &Carried) -> Option<ExitProbe> {
+    let owned = carried_words(carried.token.as_ref())
+        .map_err(str::to_owned)
+        .and_then(|words| {
+            owned_probe::<ExitProbe>(
+                carried.pid,
+                words,
+                &crate::process::token_words,
+                &ExitProbe::watch,
+            )
+        });
+    match owned {
+        Ok(probe) => Some(probe),
+        Err(why) => {
+            log!(
+                "hylla-sessions: {}: adopted with no proof that pid {} is still its shell ({why}); \
+                 a close ends nothing left in its session",
+                carried.name,
+                carried.pid
+            );
+            None
+        }
+    }
 }
 
 fn failed(reason: impl Into<String>) -> HandoverResult {
@@ -497,6 +581,10 @@ fn run_give(
             about: lock(&session.about).clone(),
             output_ms: session.output_ms.load(Ordering::Relaxed),
             sizes: sink.ring.sizes(),
+            // Read last, as close to the manifest as it can be.
+            token: session
+                .carried_token()
+                .map(|words| serde_json::Value::from(words.to_vec())),
         });
         rings.push(bytes);
     }
@@ -1068,13 +1156,16 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
             );
             continue;
         };
+        // A probe made here is moved into its session at once, so an import
+        // that fails after it drops it with the session, closing its queue.
         let source = match (carried.status, unwatched.get(&carried.pid)) {
             (Some(status), _) => {
                 core.board.post(carried.pid, status);
-                ExitSource::Watched
+                ExitSource::Watched(None)
             }
             (None, Some(_)) if carried.exited.is_none() => ExitSource::Unwatched,
-            _ => ExitSource::Watched,
+            (None, _) if carried.exited.is_none() => ExitSource::Watched(owner_of(&carried)),
+            _ => ExitSource::Watched(None),
         };
         let mut front = Modes::default();
         front.feed(&carried.front);
@@ -1276,5 +1367,287 @@ mod tests {
             waited < Duration::from_secs(5),
             "a closed channel held the handover for {waited:?}"
         );
+    }
+
+    const PID: u32 = 4242;
+
+    /// A token as the kernel lays one out: the pid in word 5, the version
+    /// in word 7.
+    fn token(pid: u32, version: u32) -> [u32; 8] {
+        let mut words = [0; 8];
+        words[5] = pid;
+        words[7] = version;
+        words
+    }
+
+    fn carried_with(token: Option<serde_json::Value>) -> Carried {
+        Carried {
+            name: "s".into(),
+            pid: PID,
+            ring_cap: 1024,
+            truncated: false,
+            written: 0,
+            ring_len: 0,
+            front: Vec::new(),
+            exited: None,
+            status: None,
+            closed: false,
+            moved: None,
+            about: About::default(),
+            output_ms: 0,
+            sizes: Vec::new(),
+            token,
+        }
+    }
+
+    /// The manifest frame's body, as the old daemon sends it.
+    fn manifest(sessions: Vec<Carried>) -> Vec<u8> {
+        serde_json::to_vec(&Step::Manifest {
+            socket: "/s".into(),
+            sessions,
+            closed: Vec::new(),
+        })
+        .unwrap()
+    }
+
+    /// The sessions a new daemon reads from a manifest frame's body.
+    fn read(body: &[u8]) -> Vec<Carried> {
+        match proto::parse::<Step>(Tag::Step, body).expect("the frame parses") {
+            Step::Manifest { sessions, .. } => sessions,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// One session as a daemon from before the token reads it.
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct Before {
+        name: String,
+        pid: u32,
+        ring_cap: usize,
+        truncated: bool,
+        written: u64,
+        ring_len: u64,
+        #[serde(default)]
+        front: Vec<u8>,
+        exited: Option<Exited>,
+        status: Option<Exited>,
+        closed: bool,
+        moved: Option<u64>,
+        #[serde(default)]
+        about: About,
+        #[serde(default)]
+        output_ms: u64,
+        #[serde(default)]
+        sizes: Vec<crate::proto::SizeAt>,
+    }
+
+    /// The manifest step as a daemon from before the token reads it.
+    #[derive(Debug, Deserialize)]
+    #[serde(tag = "step", rename_all = "snake_case")]
+    enum BeforeStep {
+        Manifest {
+            #[allow(dead_code)]
+            socket: PathBuf,
+            sessions: Vec<Before>,
+        },
+    }
+
+    /// A manifest from a daemon that carries no token reads as none, and a
+    /// daemon with no token writes none. Catches: a new field that fails an
+    /// old daemon's frame, which would roll back every update.
+    #[test]
+    fn a_manifest_without_a_token_reads_as_none() {
+        let body = manifest(vec![carried_with(None)]);
+        let text = String::from_utf8(body.clone()).unwrap();
+        assert!(!text.contains("\"token\""), "{text}");
+        let sessions = read(&body);
+        assert_eq!(sessions.len(), 1);
+        assert!(carried_words(sessions[0].token.as_ref()).is_err());
+    }
+
+    /// A manifest with a token reads in a daemon from before it, and in one
+    /// that keeps it, word for word. Catches: a field an older daemon cannot
+    /// read, or a token changed on its way across.
+    #[test]
+    fn a_manifest_with_a_token_reads_in_old_and_new_daemons() {
+        let words = token(PID, 9);
+        let body = manifest(vec![carried_with(Some(serde_json::Value::from(
+            words.to_vec(),
+        )))]);
+        let BeforeStep::Manifest { sessions, .. } =
+            serde_json::from_slice::<BeforeStep>(&body).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!((sessions[0].name.as_str(), sessions[0].pid), ("s", PID));
+        let sessions = read(&body);
+        assert_eq!(carried_words(sessions[0].token.as_ref()), Ok(words));
+    }
+
+    /// A token that is not exactly eight u32s reads as none, and the frame
+    /// still parses with the session in it. Catches: a malformed token that
+    /// fails the whole manifest, or one read as a partial identity.
+    #[test]
+    fn a_malformed_token_reads_as_none_and_the_frame_still_parses() {
+        let mut negative = vec![serde_json::json!(1); 8];
+        negative[5] = serde_json::json!(-1);
+        let mut too_big = vec![serde_json::json!(1); 8];
+        too_big[7] = serde_json::json!(u64::from(u32::MAX) + 1);
+        let rows = [
+            serde_json::json!("x"),
+            serde_json::json!([1, 2, 3, 4, 5, 6, 7]),
+            serde_json::json!([1, 2, 3, 4, 5, 6, 7, 8, 9]),
+            serde_json::Value::Array(negative),
+            serde_json::Value::Array(too_big),
+            serde_json::json!([1, 2, 3, 4, 5, 6, 7, "8"]),
+            serde_json::Value::Null,
+        ];
+        for row in rows {
+            let body = manifest(vec![carried_with(Some(row.clone()))]);
+            let sessions = read(&body);
+            assert_eq!(sessions.len(), 1, "{row}");
+            assert_eq!(sessions[0].pid, PID, "{row}");
+            assert!(
+                carried_words(sessions[0].token.as_ref()).is_err(),
+                "{row} read as a token"
+            );
+        }
+    }
+
+    /// A probe that always gives one answer.
+    struct Fixed(ProbeState);
+
+    impl Probe for Fixed {
+        fn poll(&self) -> ProbeState {
+            self.0.clone()
+        }
+    }
+
+    /// `owned_probe` for `carried` with the pid's token read from `reads`
+    /// in turn and the watch answering `probe`: whether it owns the shell,
+    /// with why not, and how many tokens and watches it asked for.
+    fn import(
+        carried: [u32; 8],
+        reads: &[Option<[u32; 8]>],
+        probe: ProbeState,
+    ) -> (Result<(), String>, usize, usize) {
+        let asked = std::cell::Cell::new(0);
+        let watched = std::cell::Cell::new(0);
+        let token_of = |pid: u32| {
+            assert_eq!(pid, PID);
+            let n = asked.get();
+            asked.set(n + 1);
+            reads.get(n).copied().flatten()
+        };
+        let watch = |pid: u32| {
+            assert_eq!(pid, PID);
+            watched.set(watched.get() + 1);
+            Fixed(probe.clone())
+        };
+        let got = owned_probe::<Fixed>(PID, carried, &token_of, &watch).map(drop);
+        (got, asked.get(), watched.get())
+    }
+
+    /// Every way an adopted shell's identity can fail to match gives no
+    /// ownership, and the pid is never read a third time for a fresh
+    /// identity; only a token naming the pid, read the same before and after
+    /// a watch that finds no exit, gives it. Catches: a carried token not
+    /// checked against the carried pid, a live token not compared, an exec
+    /// during the import missed, an exit before the watch missed, or a
+    /// mismatch answered by trusting what the pid names now.
+    #[test]
+    fn an_adopted_shell_is_owned_only_when_its_token_holds_around_the_watch() {
+        let held = token(PID, 1);
+        let execd = token(PID, 2);
+        let running = ProbeState::Running;
+        // (tokens read, watches set) each refusal stops at.
+        let refused = |row: &str,
+                       carried: [u32; 8],
+                       reads: &[Option<[u32; 8]>],
+                       probe: ProbeState,
+                       stops: (usize, usize)| {
+            let (got, asked, watched) = import(carried, reads, probe);
+            assert!(got.is_err(), "{row} was owned");
+            assert_eq!((asked, watched), stops, "{row}");
+        };
+        refused(
+            "another pid's token",
+            token(PID + 1, 1),
+            &[],
+            running.clone(),
+            (0, 0),
+        );
+        refused(
+            "another instance now",
+            held,
+            &[Some(execd)],
+            running.clone(),
+            (1, 0),
+        );
+        refused("a zombie, no token", held, &[None], running.clone(), (1, 0));
+        // The third read is there to be refused: it must never be asked for.
+        let execs = [Some(held), Some(execd), Some(execd)];
+        refused(
+            "an exec during the import",
+            held,
+            &execs,
+            running.clone(),
+            (2, 1),
+        );
+        let same = [Some(held), Some(held)];
+        refused(
+            "an exit before the watch",
+            held,
+            &same,
+            ProbeState::Exited,
+            (1, 1),
+        );
+        let broken = ProbeState::Unknown("broken".into());
+        refused("a watch that failed", held, &same, broken, (1, 1));
+        // The control.
+        let (got, asked, watched) = import(held, &same, running);
+        assert_eq!(got, Ok(()));
+        assert_eq!((asked, watched), (2, 1));
+    }
+
+    /// The real system: an owned child's own token, read the same around a
+    /// real watch, owns it; a token with its version bumped does not, and
+    /// once the child has exited, unreaped, its true token does not either.
+    /// Catches: token words or a pid word the import reads from the wrong
+    /// place, or a zombie owned.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_real_childs_own_token_owns_it_and_no_other_does() {
+        let mut child = Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("a child");
+        let pid = child.id();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while crate::process::name(pid).as_deref() != Some("sleep") && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let words = crate::process::token_words(pid).expect("a token for our own child");
+        let mut bumped = words;
+        bumped[7] = bumped[7].wrapping_add(1);
+        let own = |carried: [u32; 8]| {
+            owned_probe::<ExitProbe>(
+                pid,
+                carried,
+                &crate::process::token_words,
+                &ExitProbe::watch,
+            )
+            .is_ok()
+        };
+        let refused = own(bumped);
+        let owned = own(words);
+        // Ends our own child through its handle; it stays unreaped below.
+        let _ = child.kill();
+        let _ = crate::pty::wait_exited(pid);
+        let exited = own(words);
+        let _ = child.wait(); // reaps it; nothing to report either way
+        assert!(!refused, "a bumped token owned the child");
+        assert!(owned, "the child's own token did not own it");
+        assert!(!exited, "an exited child was owned");
     }
 }
