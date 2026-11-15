@@ -1250,11 +1250,16 @@ fn read_schema_version(conn: &Connection, role: StoreRole) -> Result<i64, Sqlite
 /// 2. every table in [`UUID_TABLES`] still without a `uuid` column is rebuilt
 ///    to its full shape, minting one per existing row and keeping each rowid.
 ///
-/// The version read happens under the write lock, so two handles opening one
-/// legacy file cannot both run them.
+/// A file already at its version takes no lock. Otherwise the version is read
+/// again under the write lock, so two handles opening one legacy file cannot
+/// both run them.
 ///
 /// A file another handle stamped Compact meanwhile keeps that stamp.
 fn stamp_schema_version(conn: &mut Connection, role: StoreRole) -> Result<(), SqliteError> {
+    let found = read_schema_version(conn, role)?;
+    if found == CORPUS_SCHEMA_VERSION || found == WORK_FORMAT_COMPACT {
+        return Ok(());
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let found = read_schema_version(&tx, role)?;
     if found == CORPUS_SCHEMA_VERSION || found == WORK_FORMAT_COMPACT {
@@ -1333,6 +1338,11 @@ fn backfilled_time(upgraded_at: &str) -> Result<String, SqliteError> {
 /// # Errors
 /// As [`rebuild_table`]; the table is left unchanged on any failure.
 fn ensure_nodes_uuid(conn: &mut Connection) -> Result<(), SqliteError> {
+    // A table that has the column takes no lock; one without it is checked
+    // again under the lock, so two handles cannot both rebuild it.
+    if has_column(conn, "nodes", "uuid")? {
+        return Ok(());
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if !has_column(&tx, "nodes", "uuid")? {
         rebuild_table(&tx, "nodes", NODE_REBUILD_TABLE, nodes_columns!(), &[])?;
@@ -1350,6 +1360,10 @@ fn ensure_nodes_uuid(conn: &mut Connection) -> Result<(), SqliteError> {
 /// [`SqliteError::CorruptRow`] naming the first unstorable value, with the
 /// table unchanged; otherwise as [`rebuild_table`].
 fn ensure_external_facts_time(conn: &mut Connection) -> Result<(), SqliteError> {
+    // As `ensure_nodes_uuid`: no lock once the column is there.
+    if has_column(conn, "external_facts", "uuid")? {
+        return Ok(());
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if !has_column(&tx, "external_facts", "uuid")? {
         let unstorable: Option<(i64, String)> = {
@@ -1573,17 +1587,13 @@ fn ensure_edge_span_columns(conn: &Connection) -> Result<(), SqliteError> {
 /// unchanged, never copied lossily. [`SqliteError::Backend`] on any SQL
 /// failure.
 fn ensure_edge_span_check(conn: &mut Connection) -> Result<(), SqliteError> {
+    // A checked table takes no lock; any other is checked again under it, so
+    // two handles cannot both rebuild it.
+    if edges_checked(conn)? {
+        return Ok(());
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let table_sql: String = {
-        let mut stmt =
-            tx.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'edges'")?;
-        let mut rows = stmt.query(())?;
-        match rows.next()? {
-            Some(row) => row.get(0)?,
-            None => return Err(SqliteError::CorruptRow("edges table is missing".into())),
-        }
-    };
-    if table_sql.contains(EDGE_SPAN_CHECK_SQL) && has_column(&tx, "edges", "uuid")? {
+    if edges_checked(&tx)? {
         return Ok(());
     }
 
@@ -1620,6 +1630,23 @@ fn ensure_edge_span_check(conn: &mut Connection) -> Result<(), SqliteError> {
     rebuild_table(&tx, "edges", EDGE_REBUILD_TABLE, edges_columns!(), &[])?;
     tx.commit()?;
     Ok(())
+}
+
+/// Whether `edges` already carries the span CHECK and the `uuid` column.
+///
+/// # Errors
+/// [`SqliteError::CorruptRow`] when the table is missing.
+fn edges_checked(conn: &Connection) -> Result<bool, SqliteError> {
+    let table_sql: String = {
+        let mut stmt =
+            conn.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'edges'")?;
+        let mut rows = stmt.query(())?;
+        match rows.next()? {
+            Some(row) => row.get(0)?,
+            None => return Err(SqliteError::CorruptRow("edges table is missing".into())),
+        }
+    };
+    Ok(table_sql.contains(EDGE_SPAN_CHECK_SQL) && has_column(conn, "edges", "uuid")?)
 }
 
 /// Additively grows a pre-existing `nodes` table with the

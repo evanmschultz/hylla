@@ -150,6 +150,32 @@ enum FtsShape {
     SelfContained,
 }
 
+/// The `nodes_fts` definition `sqlite_master` holds, `None` when absent.
+fn fts_ddl(conn: &Connection) -> Result<Option<String>, SqliteError> {
+    let mut stmt =
+        conn.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'nodes_fts'")?;
+    let mut rows = stmt.query(())?;
+    Ok(match rows.next()? {
+        Some(row) => Some(row.get(0)?),
+        None => None,
+    })
+}
+
+/// Whether the schema step would write nothing: an external-content index,
+/// both `IF NOT EXISTS` triggers by name, and the update trigger as written.
+fn search_schema_current(conn: &Connection) -> Result<bool, SqliteError> {
+    if classify_fts(fts_ddl(conn)?.as_deref()) != FtsShape::ExternalContent {
+        return Ok(false);
+    }
+    for name in ["nodes_fts_ai", "nodes_fts_ad"] {
+        if crate::schema::trigger_sql(conn, name)?.is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(crate::schema::trigger_sql(conn, "nodes_fts_au")?.as_deref()
+        == Some(SEARCH_UPDATE_TRIGGER_SQL))
+}
+
 fn classify_fts(ddl: Option<&str>) -> FtsShape {
     match ddl {
         None => FtsShape::Absent,
@@ -189,20 +215,14 @@ impl SqliteStorage {
     ///
     /// Probe, drop, create and rebuild share ONE immediate transaction: a
     /// crash between create and rebuild would otherwise leave a correctly
-    /// shaped but empty index that every later probe accepts as done.
+    /// shaped but empty index that every later probe accepts as done. A file
+    /// whose index and triggers are already in place takes no lock.
     pub(crate) fn ensure_search_schema_ungated(conn: &mut Connection) -> Result<(), SqliteError> {
+        if search_schema_current(conn)? {
+            return Ok(());
+        }
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let ddl: Option<String> = {
-            let mut stmt = tx.prepare(
-                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'nodes_fts'",
-            )?;
-            let mut rows = stmt.query(())?;
-            match rows.next()? {
-                Some(row) => Some(row.get(0)?),
-                None => None,
-            }
-        };
-        match classify_fts(ddl.as_deref()) {
+        match classify_fts(fts_ddl(&tx)?.as_deref()) {
             FtsShape::ExternalContent => {
                 // Re-running the IF NOT EXISTS DDL restores a dropped trigger
                 // without touching an intact index.
