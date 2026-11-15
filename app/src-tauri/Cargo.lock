@@ -3770,6 +3770,7 @@ dependencies = [
  "camino",
  "dirs 7.0.0",
  "hylla-model",
+ "libc",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
