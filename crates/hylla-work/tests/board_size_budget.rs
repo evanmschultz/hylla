@@ -346,7 +346,9 @@ fn as_rust(action: &str, m: &Measured) -> String {
 const FILE_GROWTH: i64 = 11_468;
 
 // The embed queue: each new piece of board text written leaves one waiting row
-// in `board_embed_queue`, the piece's key and no text, about 120 bytes. The row
+// in `board_embed_queue`, the piece's key and no text, about 120 bytes, and its
+// entry in the worker's due index, the scope, the due time and the key, about 75
+// bytes more. The row
 // is deleted when the piece is embedded; a piece held back by policy, failed or
 // too long keeps it. A write that closes a card's version and opens the next
 // moves its row to the new key, so it adds none. A board-change comment holds
@@ -356,10 +358,10 @@ const WRITE_BUDGETS: [WriteBudget; 8] = [
     WriteBudget {
         action: "card create",
         // With the embed queue's row and its index pages.
-        used: 2703,
+        used: 2949,
         payload: &[
-            // The embed queue.
-            ("board_embed_queue", 117),
+            // The embed queue's row and its due-index entry.
+            ("board_embed_queue", 187),
             ("nodes", 1405),
             ("nodes_fts", 320),
             ("snapshots", 173),
@@ -380,10 +382,10 @@ const WRITE_BUDGETS: [WriteBudget; 8] = [
     },
     WriteBudget {
         action: "plain comment",
-        used: 2867,
+        used: 2949,
         payload: &[
-            // The embed queue.
-            ("board_embed_queue", 122),
+            // The embed queue's row and its due-index entry.
+            ("board_embed_queue", 198),
             ("edges", 681),
             ("nodes", 663),
             ("nodes_fts", 192),
@@ -405,10 +407,10 @@ const WRITE_BUDGETS: [WriteBudget; 8] = [
     },
     WriteBudget {
         action: "addressed comment + Delivered + Received",
-        used: 9175,
+        used: 9256,
         payload: &[
-            // The embed queue.
-            ("board_embed_queue", 126),
+            // The embed queue's row and its due-index entry.
+            ("board_embed_queue", 206),
             ("edges", 2157),
             ("nodes", 2425),
             ("nodes_fts", 578),
