@@ -2635,37 +2635,6 @@ export function useTerminalSession({
 
   const focus = useCallback(() => focusSlot(leafId), [leafId]);
 
-  const getBuffer = useCallback(
-    (maxLines = 200): string | null => {
-      const s = sessions.get(leafId);
-      if (!s) return null;
-      const slot = getLiveSlotForLeaf(leafId);
-      if (slot) {
-        const buf = slot.term.buffer.active;
-        const total = buf.length;
-        const lines: string[] = [];
-        const start = Math.max(0, total - maxLines);
-        for (let i = start; i < total; i++) {
-          lines.push(buf.getLine(i)?.translateToString(true) ?? "");
-        }
-        while (lines.length && lines[lines.length - 1] === "") lines.pop();
-        return lines.join("\n");
-      }
-      if (!s.snapshot) return "";
-      const plain = stripAnsi(s.snapshot);
-      const lines = plain.split(/\r?\n/);
-      const tail = lines.slice(-maxLines);
-      while (tail.length && tail[tail.length - 1] === "") tail.pop();
-      return tail.join("\n");
-    },
-    [leafId],
-  );
-
-  const getSelection = useCallback(
-    (): string | null => leafGridSelection(leafId),
-    [leafId],
-  );
-
   const applyTheme = useCallback(() => {
     applyPoolTheme();
   }, []);
@@ -2728,8 +2697,6 @@ export function useTerminalSession({
     () => ({
       write,
       focus,
-      getBuffer,
-      getSelection,
       applyTheme,
       blockMode,
       selectBlockAt,
@@ -2743,8 +2710,6 @@ export function useTerminalSession({
     [
       write,
       focus,
-      getBuffer,
-      getSelection,
       applyTheme,
       blockMode,
       selectBlockAt,
@@ -2756,13 +2721,6 @@ export function useTerminalSession({
       clearSearch,
     ],
   );
-}
-
-const ANSI_RE =
-  /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][AB012]|\x1b[78=>]|\x1bc|\x1b[NOP\]X^_]/g;
-
-function stripAnsi(s: string): string {
-  return s.replace(ANSI_RE, "");
 }
 
 export function terminalDebugStats() {

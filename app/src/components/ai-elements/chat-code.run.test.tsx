@@ -49,8 +49,6 @@ function handle() {
   return {
     write: vi.fn(),
     focus: vi.fn(),
-    getBuffer: () => null,
-    getSelection: () => null,
   } satisfies TerminalPaneHandle;
 }
 
