@@ -113,6 +113,12 @@ function plainLinksOnly(text: string): boolean {
  * Whether "Put both in this box" may be offered for the board's version: a
  * link key of its can be renamed safely, should the box use the same key for
  * another target. A version with no links has nothing to rename.
+ *
+ * A product limit: a version with a link and also code, a quote, an indented
+ * line, HTML or an ordinary web link is not offered it (card
+ * edge-put-both-is-hidden-for-a-board-version-with-a-link-and-code-2026-11-15).
+ * This is about the rename only: two texts joined may read differently across
+ * the seam, as any two Markdown texts put together may.
  */
 export function joinable(board: {
   text: string;
