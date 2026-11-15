@@ -22,7 +22,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DraftBoard, emptyBoard } from "./boardDraft.test-support";
 import { desktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
-import { commentToKey, readKept } from "./keptRecipients";
+import { commentToKey, keepRecipients, readKept } from "./keptRecipients";
 import { openPinnedBox } from "./pinnedBox.test-support";
 import { useKanbanBoard } from "./useKanbanBoard";
 
@@ -91,8 +91,7 @@ function chips(): string[] {
 }
 
 /** This device's drafts still opening; the returned call lets them open. */
-function opening(): () => Promise<void> {
-  const store = new MemoryRecoveryStore();
+function opening(store = new MemoryRecoveryStore()): () => Promise<void> {
   let answer = (): void => {};
   const load = store.recoveryLoad.bind(store);
   store.recoveryLoad = () =>
@@ -108,6 +107,17 @@ function opening(): () => Promise<void> {
       await loaded;
     });
   };
+}
+
+/** A store that keeps `names` as the card's comment To from an earlier run. */
+async function storeKeeping(names: string[]): Promise<MemoryRecoveryStore> {
+  const store = new MemoryRecoveryStore();
+  const earlier = new DeviceDrafts(store);
+  installDeviceDrafts(earlier);
+  await earlier.load();
+  keepRecipients(commentToKey(CARD), names, null);
+  await earlier.flush();
+  return store;
 }
 
 /**
@@ -367,6 +377,28 @@ for (const build of ["desktop", "phone"] as const) {
       // Kept now, so the card opened again keeps it too.
       expect(readKept(commentToKey(CARD))?.names).toEqual(["builder"]);
       expect(await sendOnceShown(sentTo)).toEqual([["builder"]]);
+    });
+
+    // The store holds a To from an earlier run. Words typed before it opens
+    // were typed under the default shown then: it stays, and is what is sent.
+    it("words typed before the drafts open keep the To they were typed under", async () => {
+      const open = opening(await storeKeeping(["builder"]));
+      const sentTo = await typed();
+      expect(chips()).toEqual([ORCH]);
+      await openStore(open, sentTo);
+      expect(box().value).toBe(WORDS);
+      expect(chips()).toEqual([ORCH]);
+      expect(await sendOnceShown(sentTo)).toEqual([[ORCH]]);
+    });
+
+    // Nothing typed: the To kept from the earlier run shows once it is read.
+    it("with nothing typed, the To kept from before shows once the drafts open", async () => {
+      const open = opening(await storeKeeping(["builder"]));
+      const sentTo = opened(false);
+      await waitFor(() => expect(sentTo.reads()).toBe(1));
+      expect(chips()).toEqual([ORCH]);
+      await openStore(open, sentTo);
+      await waitFor(() => expect(chips()).toEqual(["builder"]));
     });
 
     it("a hand pick stays with its card: another card shows its own", async () => {

@@ -46,6 +46,9 @@ export function useCommentTo(
   ) => void,
   (on: string) => void,
 ] {
+  // The store is read at every draw: a value the compiler kept would be an
+  // old one once the store opens or another box writes it.
+  "use no memo";
   const [shown, setShown] = useState<ReadonlyMap<string, Shown>>(new Map());
   const here = cardId === null ? undefined : shown.get(cardId);
   const key = commentToKey(cardId ?? "");
@@ -80,12 +83,15 @@ export function useCommentTo(
     setShown((was) => new Map(was).set(on.id, next));
   };
   // The person typed in the box: words they can send go to the To shown with
-  // them, so a To the page set is theirs now, and is kept as theirs.
+  // them, so a To the page set is theirs now, and is kept as theirs. With
+  // nothing set and the store closed, the default shown is theirs the same
+  // way: a To the store held from before must not come in under their words.
   const claim = (on: string): void =>
     setShown((was) => {
       const it = was.get(on);
-      if (it === undefined || it.typed) return was;
-      return new Map(was).set(on, { ...it, typed: true });
+      if (it?.typed) return was;
+      if (it === undefined && !fieldPaused(commentToKey(on))) return was;
+      return new Map(was).set(on, { kept: it?.kept ?? null, typed: true });
     });
   const kept =
     cardId === null ? null : here === undefined ? readKept(key) : here.kept;
