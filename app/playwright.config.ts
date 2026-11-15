@@ -346,6 +346,19 @@ function prebuildCargoChildren(
 }
 
 /**
+ * `HYLLA_E2E_BUILT_PAGE=1` serves a production build with React's profiling
+ * renderer (`vite.config.ts`) in place of the Vite dev server, so a measuring
+ * probe reads React's render times without dev-build costs. The suite's specs
+ * assume the dev server, so this run takes only `zz-` probe specs.
+ */
+const builtPage = process.env.HYLLA_E2E_BUILT_PAGE === "1";
+const BUILT_PAGE_SPECS = /(^|[\\/])zz-[^\\/]*\.spec\.ts$/;
+const node = JSON.stringify(process.execPath);
+const builtPageCommand =
+  `${node} node_modules/vite/bin/vite.js build && ` +
+  `${node} tests/page-server.mjs ${node} --no-turbo-fast-api-calls node_modules/vite/bin/vite.js preview --port ${VITE_PORT} --strictPort`;
+
+/**
  * The data dir the devserver declares. Ingest is language-server-first, and a
  * server is rooted at a COPY under this dir rather than at the checkout it is
  * reading — a server writes into the tree it is rooted at. Undeclared, the
@@ -508,7 +521,9 @@ export default defineConfig({
       // mid-run. Card e2e-devserver-dies-under-load-2026-10-25. NODE_OPTIONS
       // refuses this V8 flag, hence the explicit node. Remove when V8 is fixed.
       // The supervisor makes any other death loud and named.
-      command: `${JSON.stringify(process.execPath)} tests/page-server.mjs ${JSON.stringify(process.execPath)} --no-turbo-fast-api-calls node_modules/vite/bin/vite.js --port ${VITE_PORT} --strictPort`,
+      command: builtPage
+        ? builtPageCommand
+        : `${JSON.stringify(process.execPath)} tests/page-server.mjs ${JSON.stringify(process.execPath)} --no-turbo-fast-api-calls node_modules/vite/bin/vite.js --port ${VITE_PORT} --strictPort`,
       name: "page-server",
       stdout: "pipe",
       url: `http://localhost:${VITE_PORT}`,
@@ -519,15 +534,18 @@ export default defineConfig({
         XTASK_E2E_RUNNER_PID: String(pageServerRunnerPid),
         HYLLA_VITE_PORT: String(VITE_PORT),
         VITE_HYLLA_FE_API_URL: `http://${DEVSERVER_ADDR}`,
+        ...(builtPage ? { HYLLA_E2E_BUILT_PAGE: "1" } : {}),
       },
       reuseExistingServer,
-      timeout: 30_000,
+      // The built page pays its production build first.
+      timeout: builtPage ? 600_000 : 30_000,
     },
   ],
   projects: [
     ...CHROMIUM_VIEWPORTS.map(({ name, width, height }) => ({
       name,
       testIgnore: QUIET_BOARD_SPECS,
+      ...(builtPage ? { testMatch: BUILT_PAGE_SPECS } : {}),
       use: {
         ...devices["Desktop Chrome"],
         viewport: { width, height },
@@ -543,8 +561,9 @@ export default defineConfig({
       [1280, 800],
     ].map(([width, height]) => ({
       name: `webkit-${width}x${height}`,
-      testMatch:
-        /(board-edit-stale-base|board-respond-stale|board-answer-reconcile|board-answer-header|board-picker-many|board-window|board-nesting|board-link-view|board-load-retry|board-finder-narrow|board-search-dock|board-settings-request|board-columns-focus|board-way-back|resize-loop|board-card-actions|board-card-load-error|board-fold-keys|board-card-in-place|board-send-once|board-drafts|board-draft-refused|board-card-markdown|board-new-attachment|board-sort-filter|board-typed-line|console-errors|listen-refused|board-long-question|phone-compose|phone-files|phone-keyboard-bar|phone-keyboard-typing|phone-link-picker|phone-nav|phone-select-copy|phone-board-hold|phone-status-strip|phone-terminal-cover|phone-terminal-drag|phone-terminal-edit|phone-terminal-keys|phone-terminal-select|phone-terminal-typing|phone-to-list-close|protocol-capture|settings-search|status-bar-path|tauri-ipc-mock|terminal-cover-focus|zoom)\.spec\.ts$/,
+      testMatch: builtPage
+        ? BUILT_PAGE_SPECS
+        : /(board-edit-stale-base|board-respond-stale|board-answer-reconcile|board-answer-header|board-picker-many|board-window|board-nesting|board-link-view|board-load-retry|board-finder-narrow|board-search-dock|board-settings-request|board-columns-focus|board-way-back|resize-loop|board-card-actions|board-card-load-error|board-fold-keys|board-card-in-place|board-send-once|board-drafts|board-draft-refused|board-card-markdown|board-new-attachment|board-sort-filter|board-typed-line|console-errors|listen-refused|board-long-question|phone-compose|phone-files|phone-keyboard-bar|phone-keyboard-typing|phone-link-picker|phone-nav|phone-select-copy|phone-board-hold|phone-status-strip|phone-terminal-cover|phone-terminal-drag|phone-terminal-edit|phone-terminal-keys|phone-terminal-select|phone-terminal-typing|phone-to-list-close|protocol-capture|settings-search|status-bar-path|tauri-ipc-mock|terminal-cover-focus|zoom)\.spec\.ts$/,
       use: {
         ...devices["Desktop Safari"],
         viewport: { width, height },
