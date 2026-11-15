@@ -81,17 +81,54 @@ describe("joinVersions", () => {
     ["the board's text empty", "", "The box's words", "The box's words"],
     ["the box's text empty", "The board's words", "", "The board's words"],
     ["both empty", "", "", ""],
-    [
-      "line breaks at the seam",
-      "The board's words\n\n",
-      "\nThe box's words",
-      "The board's words\n\nThe box's words",
-    ],
+    ["one side only spaces", "  \n ", "The box's words", "The box's words"],
   ] as const) {
     it(`with ${what}, adds no leading or trailing blank line`, () => {
       expect(joinVersions(content(board), content(box)).text).toBe(text);
     });
   }
+
+  // Nothing typed is dropped at the seam: spaces, blank lines and an indented
+  // block stay as they were, with the blank line between the two versions.
+  it("keeps each version byte for byte around the seam", () => {
+    const board = "The board's words\n\n    indented code\n\n";
+    const box = "\n\n    more code\nThe box's words  ";
+    expect(joinVersions(content(board), content(box)).text).toBe(
+      `${board}\n\n${box}`,
+    );
+  });
+
+  it("renames a clashing link in every form Markdown reads, and leaves code as typed", () => {
+    const board = [
+      'A [real](./ref/r1) link, one [titled](./ref/r1 "why"), one [angled](<./ref/r1>).',
+      "In a span: `[sample](./ref/r1)`.",
+      "```",
+      "[fenced](./ref/r1)",
+      "```",
+      "And [another](./ref/r10) key that only starts the same.",
+    ].join("\n");
+    const joined = joinVersions(
+      content(board, [card("r1", "old"), card("r10", "ten")]),
+      content("The box's [own](./ref/r1).", [card("r1", "new")]),
+    );
+    expect(joined.text).toBe(
+      [
+        'A [real](./ref/r2) link, one [titled](./ref/r2 "why"), one [angled](<./ref/r2>).',
+        "In a span: `[sample](./ref/r1)`.",
+        "```",
+        "[fenced](./ref/r1)",
+        "```",
+        "And [another](./ref/r10) key that only starts the same.",
+        "",
+        "The box's [own](./ref/r1).",
+      ].join("\n"),
+    );
+    expect(joined.links).toEqual([
+      card("r2", "old"),
+      card("r10", "ten"),
+      card("r1", "new"),
+    ]);
+  });
 
   it("keeps the links of a side with no text", () => {
     expect(

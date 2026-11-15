@@ -63,13 +63,45 @@ export const joinVersions: Join = (board, box) => {
     const renamed = { ...link, key };
     taken.push(renamed);
     boardLinks.push(renamed);
-    boardText = boardText.split(`](./ref/${link.key})`).join(`](./ref/${key})`);
+    boardText = renameRef(boardText, link.key, key);
   }
-  const text = [boardText.replace(/\s+$/, ""), box.text.replace(/^\s*\n/, "")]
+  // Each version stays as it was typed, byte for byte; only a side with no
+  // words at all adds nothing.
+  const text = [boardText, box.text]
     .filter((t) => t.trim() !== "")
     .join("\n\n");
   return { text, to: box.to, links: [...boardLinks, ...box.links] };
 };
+
+/** Fenced code, then a code span: text a link is never read from. */
+const CODE =
+  /(^|\n)(```|~~~)[^\n]*\n[\s\S]*?(\n\2[^\n]*(?=\n|$)|$)|(`+)[\s\S]*?\4/g;
+
+/**
+ * `text` with every link to `./ref/<from>` pointing at `./ref/<to>`: the
+ * plain form the box writes, and the forms Markdown also reads as that link
+ * (the address in angle brackets, a title after it). Code is left as typed:
+ * an example there is the person's words, not a link.
+ */
+export function renameRef(text: string, from: string, to: string): string {
+  const key = from.replace(/[^A-Za-z0-9]/g, "\\$&");
+  const link = new RegExp(
+    `(\\]\\(\\s*<?\\./ref/)${key}(>?(?:\\s+(?:"[^"]*"|'[^']*'|\\([^)]*\\)))?\\s*\\))`,
+    "g",
+  );
+  const outside = (part: string) =>
+    part.replace(
+      link,
+      (_, before: string, after: string) => before + to + after,
+    );
+  let out = "";
+  let at = 0;
+  for (const code of text.matchAll(CODE)) {
+    out += outside(text.slice(at, code.index)) + code[0];
+    at = code.index + code[0].length;
+  }
+  return out + outside(text.slice(at));
+}
 
 /**
  * Puts `content` in the box: its words and links on screen, and in `held`,
