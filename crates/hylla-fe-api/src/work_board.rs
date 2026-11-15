@@ -266,15 +266,34 @@ fn linked_entry(id: &NodeId) -> Option<crate::dto::KanbanLinkedEntry> {
     }
 }
 
-/// An item's links as the board shows them to the reader `seen` answers for:
-/// each target passes it before anything of the target is said, and one the
-/// reader may not see shows only that a link is there (DL-691 items 2-3).
+/// The title the card `id` holds in `head` now, archived or not; `None` once
+/// it has no open row there. A lookup in the rows the read already holds.
 ///
 /// # Errors
-/// What `seen` fails with.
+/// A malformed row.
+pub(crate) fn card_title_now(head: &WorkHead, id: &NodeId) -> Result<Option<String>, WorkError> {
+    if !head.ids_contains(id) {
+        return Ok(None);
+    }
+    let node = head.node_ref(id)?;
+    Ok(if node.kind == WorkNodeKind::Card {
+        node.title.clone()
+    } else {
+        None
+    })
+}
+
+/// An item's links as the board shows them to the reader `seen` answers for:
+/// each target passes it before anything of the target is said, and one the
+/// reader may not see shows only that a link is there (DL-691 items 2-3). A
+/// card link carries what `title` says the card is called now.
+///
+/// # Errors
+/// What `seen` or `title` fails with.
 pub(crate) fn kanban_links(
     links: Vec<hylla_work::Link>,
     seen: impl Fn(Subject<'_>) -> Result<bool, WorkError>,
+    title: impl Fn(&NodeId) -> Result<Option<String>, WorkError>,
 ) -> Result<Vec<crate::dto::KanbanLink>, WorkError> {
     use crate::dto::{KanbanLink, KanbanLinkTarget, LinkLines};
     use hylla_work::LinkTarget as T;
@@ -297,6 +316,7 @@ pub(crate) fn kanban_links(
                 key: link.key,
                 target: match link.target {
                     T::Card { id } => KanbanLinkTarget::Card {
+                        title: title(&id)?,
                         id: id.as_str().to_owned(),
                     },
                     T::Comment { id, card } => KanbanLinkTarget::Comment {
@@ -327,7 +347,11 @@ fn person_links(
     links: Vec<hylla_work::Link>,
 ) -> Result<Vec<crate::dto::KanbanLink>, WorkError> {
     let sight = Sight::person();
-    kanban_links(links, |subject| sight.sees(head, None, subject))
+    kanban_links(
+        links,
+        |subject| sight.sees(head, None, subject),
+        |id| card_title_now(head, id),
+    )
 }
 
 /// Names each person a link tags by the name the board knows them by now:

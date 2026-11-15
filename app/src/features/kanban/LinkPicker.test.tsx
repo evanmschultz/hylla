@@ -418,8 +418,8 @@ describe("the [[ picker", () => {
     // outran the test's bound.
     const rows = screen.getAllByRole("option");
     expect(rows).toHaveLength(100);
-    expect(rows[0].textContent).toBe("Card 0backlog");
-    expect(rows[99].textContent).toBe("Card 99backlog");
+    expect(rows[0].textContent).toBe("Card 0Backlog");
+    expect(rows[99].textContent).toBe("Card 99Backlog");
   });
 
   it("never reuses a key the text still holds, though the links were lost", async () => {

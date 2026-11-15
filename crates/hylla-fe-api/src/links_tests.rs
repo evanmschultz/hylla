@@ -22,7 +22,7 @@ const ALL_MODES: [LinkMode; 3] = [LinkMode::File, LinkMode::Card, LinkMode::Comm
 pub(super) struct World {
     _dir: tempfile::TempDir,
     repo: GitRepo,
-    work: WorkGraph,
+    pub(super) work: WorkGraph,
     pub(super) settings: SettingsDb,
 }
 
@@ -183,6 +183,8 @@ impl World {
                 in_card: in_card.map(str::to_owned),
                 card_id: card_id.map(str::to_owned),
                 column: None,
+                in_column: None,
+                archived: false,
                 query: query.to_owned(),
                 cursor,
                 limit,
@@ -466,6 +468,8 @@ async fn the_picker_offers_cards_and_comments_by_the_rules() {
             in_card: None,
             card_id: None,
             column: Some("ideas".to_owned()),
+            in_column: None,
+            archived: false,
             query: "plan".to_owned(),
             cursor: None,
             limit: 50,
@@ -1369,7 +1373,12 @@ fn whole_board_cards(
     cards.sort();
     Ok(cards
         .into_iter()
-        .map(|(_, title, id, column)| LinkCandidate::Card { id, title, column })
+        .map(|(_, title, id, column)| LinkCandidate::Card {
+            id,
+            title,
+            column,
+            archived: false,
+        })
         .collect())
 }
 
