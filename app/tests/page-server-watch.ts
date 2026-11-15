@@ -1,4 +1,4 @@
-import { readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 /** How often the runner looks for its page server's failure file. */
 export const PAGE_SERVER_WATCH_MS = 250;
@@ -15,9 +15,10 @@ export type PageServerWatchOptions = {
  * Interrupts this process once when its page server's supervisor leaves a
  * failure file at `failureFile`. The supervisor only writes the file; the
  * runner, which holds itself, is the one that signals. A file already there
- * is an earlier run's and is removed first. Polled, not `fs.watch`, which
- * misses events on some file systems; the timer is unref'd, so it never
- * keeps a finished run alive.
+ * is refused and left in place: it may be an earlier run's cause nobody has
+ * read, and removing it could also erase this run's own. Polled, not
+ * `fs.watch`, which misses events on some file systems; the timer is unref'd,
+ * so it never keeps a finished run alive.
  */
 export function watchPageServerFailure(
   failureFile: string,
@@ -27,7 +28,10 @@ export function watchPageServerFailure(
     intervalMs = PAGE_SERVER_WATCH_MS,
   }: PageServerWatchOptions = {},
 ): { stop: () => void } {
-  rmSync(failureFile, { force: true });
+  if (existsSync(failureFile))
+    throw new Error(
+      `a page-server failure file is already at ${failureFile}; read it and remove it before this run`,
+    );
   const timer = setInterval(() => {
     let text: string;
     try {

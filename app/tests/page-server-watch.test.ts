@@ -54,14 +54,13 @@ it("interrupts this runner once, naming the cause, when the failure file appears
   expect(report.mock.calls[0][0]).not.toContain("\n");
 });
 
-it("removes an earlier run's failure file and does not fire on it", async () => {
+it("refuses to start over a failure file already there, and leaves it", () => {
   const file = failurePath();
-  writeFileSync(file, JSON.stringify({ message: "an earlier run's cause" }));
-  const { interrupt, report } = watch(file);
-  expect(existsSync(file)).toBe(false);
-  await tick(100);
+  writeFileSync(file, JSON.stringify({ message: "an earlier cause" }));
+  const interrupt = vi.fn();
+  expect(() => watchPageServerFailure(file, { interrupt })).toThrow(file);
+  expect(existsSync(file)).toBe(true);
   expect(interrupt).not.toHaveBeenCalled();
-  expect(report).not.toHaveBeenCalled();
 });
 
 it.each([

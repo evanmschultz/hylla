@@ -225,7 +225,7 @@ const runDir = path.join(runsRoot, runId);
 /**
  * Where the page server's supervisor leaves its failure. This runner watches
  * it and interrupts itself (`tests/page-server-watch.ts`). A caller such as
- * the gate may name its own path; any file already there is removed first.
+ * the gate may name its own path; a file already there refuses the run.
  */
 const pageServerFailure =
   process.env.XTASK_E2E_PAGE_SERVER_FAILURE ??
