@@ -87,9 +87,14 @@ const THREE = [
   { id: "c-3", author: "builder", body: "Last words." },
 ];
 
-/** Whether `words`, drawn once, are hidden under a fold. */
+/**
+ * Whether `words` are out of sight under a fold: hidden, or, in a folded
+ * comment, not yet drawn at all.
+ */
 function hidden(words: string): boolean {
-  return screen.getByText(words).closest("[hidden]") !== null;
+  const drawn = screen.queryAllByText(words);
+  if (drawn.length > 1) throw new Error(`"${words}" is drawn more than once`);
+  return drawn.length === 0 || drawn[0].closest("[hidden]") !== null;
 }
 
 /** Records every element brought into view, by entry id or test id. */

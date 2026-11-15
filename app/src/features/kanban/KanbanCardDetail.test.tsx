@@ -3783,6 +3783,9 @@ describe("a comment arriving while the card is open", () => {
 
   const entry = (body: string) =>
     screen.getByText(body).closest("li") as HTMLElement;
+  // A folded comment draws no text, so it is found by its id.
+  const entryOf = (id: string) =>
+    document.querySelector(`li[data-entry-id="${id}"]`) as HTMLElement;
 
   describe("light-card thread hydration", () => {
     const hydratedComments = Array.from({ length: 12 }, (_, index) => ({
@@ -4212,7 +4215,7 @@ describe("a comment arriving while the card is open", () => {
       expect(shown).toEqual([entry(newest.body)]);
       expect(entry(newest.body).hasAttribute("data-entry-new")).toBe(false);
       expect(
-        within(entry(hydratedComments[0].body)).getByRole("button", {
+        within(entryOf(hydratedComments[0].id)).getByRole("button", {
           name: "Show comment by builder",
         }),
       ).toBeTruthy();
@@ -4231,7 +4234,7 @@ describe("a comment arriving while the card is open", () => {
       fireEvent.wheel(body);
       hydrate();
       expect(
-        within(entry(hydratedComments[0].body)).getByRole("button", {
+        within(entryOf(hydratedComments[0].id)).getByRole("button", {
           name: "Show comment by builder",
         }),
       ).toBeTruthy();
@@ -4752,7 +4755,7 @@ describe("a comment arriving while the card is open", () => {
       <KanbanCardDetail card={withComments(EARLIER, ARRIVED)} {...props} />,
     );
     expect(shown).toContain(entry(ARRIVED.body));
-    expect(entry(EARLIER.body).hasAttribute("data-entry-new")).toBe(false);
+    expect(entryOf(EARLIER.id).hasAttribute("data-entry-new")).toBe(false);
     expect(entry(ARRIVED.body).hasAttribute("data-entry-new")).toBe(false);
   });
 

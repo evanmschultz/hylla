@@ -2607,6 +2607,8 @@ describe("how far each item has got (DL-439 item 7)", () => {
 
   it("says each state in words, one line each, under the item", () => {
     panel(sent);
+    // Not the last comment, so it opens folded (DL-613).
+    unfold(`comment by ${ME}`, entry("c-mine"));
     const lines = [
       ...entry("c-mine").querySelectorAll("[data-delivery-state]"),
     ].map((l) => [l.getAttribute("data-delivery-state"), l.textContent]);
