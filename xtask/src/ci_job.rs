@@ -1045,19 +1045,14 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
     .collect()
 }
 
-/// Each retained guard needs its refusal checked; the git suites exercise the commit hook.
-const HOOK_GUARD_SUITES: [&str; 10] = [
+/// Each retained guard needs its refusal checked.
+const HOOK_GUARD_SUITES: [&str; 5] = [
     ".claude/hooks/fail_closed_test.py",
     ".claude/hooks/app_control_guard_test.py",
-    ".claude/hooks/subagent_gate_test.py",
-    ".claude/hooks/board_write_guard_test.py",
     ".claude/hooks/tcc_guard_test.py",
     ".claude/hooks/signal_guard_test.py",
     // A parser defect affects every guard that imports it.
     ".claude/hooks/shell_words_test.py",
-    ".githooks/commit_fmt_guard_test.py",
-    ".githooks/image_location_guard_test.py",
-    ".githooks/image_location_guard_e2e_test.py",
 ];
 
 fn steps(job: &Job, root: &Path) -> Vec<Step> {
@@ -5276,14 +5271,9 @@ pub(crate) mod tests {
             ".claude/hooks/secret_guard_test.py",
             ".claude/hooks/fail_closed_test.py",
             ".claude/hooks/app_control_guard_test.py",
-            ".claude/hooks/subagent_gate_test.py",
-            ".claude/hooks/board_write_guard_test.py",
             ".claude/hooks/tcc_guard_test.py",
             ".claude/hooks/signal_guard_test.py",
             ".claude/hooks/shell_words_test.py",
-            ".githooks/commit_fmt_guard_test.py",
-            ".githooks/image_location_guard_test.py",
-            ".githooks/image_location_guard_e2e_test.py",
         ] {
             let want = format!("python3 -B {suite}");
             assert!(l.contains(&want), "lint no longer runs {suite}: {l:?}");
@@ -5295,7 +5285,7 @@ pub(crate) mod tests {
     fn lint_runs_every_hook_suite_on_disk() {
         let l = labels("lint");
         // Empty or unreadable directories must not pass as fully covered.
-        for (rel, at_least) in [(".claude/hooks", 7), (".githooks", 3)] {
+        for (rel, at_least) in [(".claude/hooks", 6)] {
             let dir = root().join(rel);
             let mut seen = 0;
             for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {rel}: {e}")) {
@@ -5946,7 +5936,7 @@ pub(crate) mod tests {
         let unrelated = [
             "docs/HANDOFF.md",
             "docs/evidence/run.json",
-            ".claude/hooks/subagent_gate.py",
+            ".claude/hooks/signal_guard.py",
             ".claude/settings.json",
             "graphify-out/graph.json",
             "CLAUDE.md",

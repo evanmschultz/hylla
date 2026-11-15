@@ -82,9 +82,8 @@ doesn't fit the roadmap.
 
 ## Install the commit hook (once per clone)
 
-`.githooks/pre-commit` refuses a commit with unformatted Rust or front-end files, or an image
-outside its allowed places. git runs it only through a shim in the clone's hooks dir, and a fresh
-clone has none.
+`.githooks/pre-commit` refuses a commit made directly on the default branch that is not a merge.
+git runs it only through a shim in the clone's hooks dir, and a fresh clone has none.
 
 Save this as `$(git rev-parse --git-common-dir)/hooks/pre-commit`, then `chmod +x` it:
 

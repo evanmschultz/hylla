@@ -28,9 +28,9 @@ REPO = HERE.parents[1]
 SETTINGS = REPO / ".claude" / "settings.json"
 RUNNER = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else HERE / "fail_closed.py"
 
-BASH_GUARDS = ["secret_guard.py", "tcc_guard.py", "subagent_gate.py",
-               "app_control_guard.py", "signal_guard.py"]
-BOARD_GUARDS = ["board_write_guard.py"]
+BASH_GUARDS = ["secret_guard.py", "tcc_guard.py", "app_control_guard.py", "signal_guard.py"]
+# No hook sits on the board tools.
+BOARD_MATCHER = "mcp__hylla_board__.*"
 # The file tools reach the app's update token as surely as a shell does.
 FILE_MATCHER = "Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep"
 FILE_GUARDS = ["app_control_guard.py"]
@@ -55,14 +55,6 @@ def payload(command, agent=False):
     return json.dumps(event)
 
 
-def board(tool, agent=False):
-    event = {"hook_event_name": "PreToolUse", "tool_name": "mcp__hylla_board__" + tool,
-             "tool_input": {}, "cwd": str(REPO)}
-    if agent:
-        event["agent_id"] = "a1"
-    return json.dumps(event)
-
-
 def file_tool(tool, args):
     return json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": args,
                        "cwd": str(REPO)})
@@ -73,14 +65,11 @@ HONEST = [payload("ls"), payload("git status --short"), payload("git log --oneli
           payload("rg '^## DL-455' -A 20 docs/MVP_DECISIONS_LOG.md", True),
           payload("python3 -B .claude/hooks/fail_closed_test.py", True),
           payload("git worktree list")]
-HONEST_BOARD = [board("hylla_card_get", True), board("hylla_card_comment")]
 HONEST_FILE = [file_tool("Read", {"file_path": str(REPO / "README.md")}),
                file_tool("Grep", {"pattern": "fail_closed", "path": str(REPO / ".claude")})]
 KEY = "sk-or-v1-" + "".join(random.choice("0123456789abcdef") for _ in range(64))
 REFUSED = [
-    ("a subagent's git push", payload("git push", True), BASH_GUARDS),
     ("an OpenRouter key in argv", payload("curl -d " + KEY), BASH_GUARDS),
-    ("a subagent's card comment", board("hylla_card_comment", True), BOARD_GUARDS),
     ("a shell read of the app's update token", payload("cat /x/app-control.token"), BASH_GUARDS),
     ("a Read of the app's update token",
      file_tool("Read", {"file_path": "/x/app-control.token"}), FILE_GUARDS),
@@ -204,13 +193,12 @@ def settings_wiring():
     check(by_matcher.get("Bash") == [line(BASH_GUARDS)],
           "Bash runs every shell guard through ONE runner line",
           "got %r" % by_matcher.get("Bash"))
-    check(by_matcher.get("mcp__hylla_board__.*") == [line(BOARD_GUARDS)],
-          "the board matcher runs board_write_guard through the runner",
-          "got %r" % by_matcher.get("mcp__hylla_board__.*"))
+    check(BOARD_MATCHER not in by_matcher, "no hook sits on the board tools",
+          "got %r" % by_matcher.get(BOARD_MATCHER))
     check(by_matcher.get(FILE_MATCHER) == [line(FILE_GUARDS)],
           "the file-tool matcher runs app_control_guard through the runner",
           "got %r" % by_matcher.get(FILE_MATCHER))
-    for guard in BASH_GUARDS + BOARD_GUARDS + FILE_GUARDS:
+    for guard in BASH_GUARDS + FILE_GUARDS:
         check((HERE / guard).is_file(), "guard file exists: %s" % guard)
 
 
@@ -423,7 +411,8 @@ def stalls(tmp):
         quick = pool.submit(stalled_run, tmp / "stall-none", payload("uptime"), env, 0)
         late = pool.submit(stalled_run, tmp / "stall-late", payload("uptime"), env, 0, 1)
         within = pool.submit(stalled_run, tmp / "stall-within", payload("uptime"), env, STALL_S)
-        heavy = pool.submit(stalled_run, tmp / "stall-push", payload("git push", True), env, STALL_S)
+        heavy = pool.submit(stalled_run, tmp / "stall-token",
+                            payload("cat /x/app-control.token"), env, STALL_S)
         past = pool.submit(stalled_run, tmp / "stall-past", payload("uptime"), env, TIMEOUT_S + 3)
     code, out, err = quick.result()
     check(code == 0 and not out.strip(), "control: uptime through the stall guard, unstalled: ALLOWED",
@@ -437,9 +426,10 @@ def stalls(tmp):
           "exit=%s out=%r err=%r" % (code, out, err[-400:]))
     code, out, err = heavy.result()
     # The guard's words, not only a block: a timer's deny blocks too, and proves no guard judged it.
-    check(code == 0 and '"deny"' in out and "refused for subagents" in out,
-          "a subagent's git push stalled %ds: the guard's own DENY, so the rest still judged it"
-          % STALL_S,
+    check(blocked(code, out) and "update socket or its token" in out + err
+          and "hook failed" not in err,
+          "a shell read of the app's update token stalled %ds: the guard's own DENY, so the rest "
+          "still judged it" % STALL_S,
           "exit=%s out=%r err=%r" % (code, out[-200:], err[-400:]))
     code, out, err = past.result()
     check(code == 2, "uptime stalled past the budget: DENIED",
@@ -673,10 +663,6 @@ def real_guards(tmp, python, newer):
     check(code == 0 and not out.strip(),
           "under %s, a build command: ALLOWED and left as written" % tag,
           "exit=%s out=%r err=%r" % (code, out, err[-300:]))
-    for stdin in HONEST_BOARD:
-        code, out, err = run_line(line(BOARD_GUARDS), stdin, env)
-        check(code == 0 and '"deny"' not in out, "under %s, honest board call: ALLOWED" % tag,
-              "out=%r err=%r" % (out, err[-300:]))
     for stdin in HONEST_FILE:
         code, out, err = run_line(line(FILE_GUARDS), stdin, env)
         check(code == 0 and '"deny"' not in out, "under %s, honest %s call: ALLOWED" % (
@@ -686,7 +672,7 @@ def real_guards(tmp, python, newer):
         check(blocked(code, out) and "hook failed" not in err and "does not resolve" not in out,
               "under %s, %s: the guard's own DENY" % (tag, label),
               "exit=%s out=%r err=%r" % (code, out[-200:], err[-300:]))
-    for guards in (BASH_GUARDS, BOARD_GUARDS, FILE_GUARDS):
+    for guards in (BASH_GUARDS, FILE_GUARDS):
         code, out, err = run_line(line(guards), "[1]", env)
         check(blocked(code, out), "under %s, a non-object payload to %s: blocked" % (
             tag, guards[0]), "exit=%s out=%r err=%r" % (code, out, err[-300:]))
