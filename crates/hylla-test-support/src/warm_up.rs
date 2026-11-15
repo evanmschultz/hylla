@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 const WARM_UP_DEADLINE: Duration = Duration::from_secs(60);
 
 /// How long macOS may take to admit a program file it has never started. This bounds the OS,
-/// never the code under test: past it the machine is at fault, and the failure says so.
+/// never the code under test: past it the machine is at fault, and the failure says so. It is
+/// not a limit on our code and must never be used to cover a wait on it.
 pub const ADMISSION_BOUND: Duration = Duration::from_secs(120);
 
 /// The argument [`admit`] passes to a test's own script. A script that starts with
