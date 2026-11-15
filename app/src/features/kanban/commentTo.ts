@@ -18,9 +18,11 @@ import { lastRecipientsChange } from "./recipients";
 
 /**
  * One card's To as last set here; `kept: null` is back to the default.
- * `typed: false` is the page's, as a board draft taken in: like the text it
- * came with, it gives way to what the store keeps once the store opens,
- * unless the person typed in the box since (`claim`).
+ * `typed: false` is the page's, as a board draft taken in or the To a send
+ * leaves: like the text it came with, it gives way to what the store keeps
+ * once the store opens, unless the person typed in the box since (`claim`).
+ * A send while the store is shut so takes away no To kept from before,
+ * which the person never saw: like the text kept with it, it shows again.
  */
 interface Shown {
   kept: KeptRecipients | null;
@@ -94,15 +96,14 @@ export function useCommentTo(
     setShown((was) => new Map(was).set(on.id, next));
   };
   // The person typed in the box: words they can send go to the To shown with
-  // them, so a To the page set is theirs now, and is kept as theirs. With
-  // nothing set and the store closed, the default shown is theirs the same
-  // way: a To the store held from before must not come in under their words.
+  // them, so names the page set are theirs now, and are kept as theirs. The
+  // default shown while the store is shut is no pick of theirs: a To kept
+  // from before, which they never saw, is not taken away by their typing.
   const claim = (on: string): void =>
     setShown((was) => {
       const it = was.get(on);
-      if (it?.typed) return was;
-      if (it === undefined && !fieldPaused(commentToKey(on))) return was;
-      return new Map(was).set(on, { kept: it?.kept ?? null, typed: true });
+      if (it === undefined || it.typed || it.kept === null) return was;
+      return new Map(was).set(on, { kept: it.kept, typed: true });
     });
   const kept =
     cardId === null ? null : here === undefined ? readKept(key) : here.kept;

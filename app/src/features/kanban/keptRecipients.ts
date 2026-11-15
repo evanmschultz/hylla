@@ -12,6 +12,7 @@ import {
   warnNotKept,
   writeFieldDraft,
 } from "@/lib/fieldDraft";
+import { type PickKind, useKeptPick } from "./keptPick";
 
 /** Where a comment's recipients are kept, by its card. */
 export function commentToKey(cardId: string): string {
@@ -44,10 +45,14 @@ function isNames(names: unknown): names is string[] {
  * no `seen` wrote it, holds every change on the card as unseen.
  */
 export function readKept(key: string): KeptRecipients | null {
+  return parseKept(readFieldDraft(key));
+}
+
+function parseKept(text: string): KeptRecipients | null {
   try {
     // Nothing kept is "", which JSON.parse refuses as it refuses any text
     // this code never writes.
-    const value: unknown = JSON.parse(readFieldDraft(key));
+    const value: unknown = JSON.parse(text);
     if (isNames(value)) return { names: value, seen: null };
     const { names, seen } = (value ?? {}) as Record<string, unknown>;
     if (!isNames(names)) return null;
@@ -78,4 +83,21 @@ export function keepRecipients(
   } catch (e) {
     warnNotKept(e);
   }
+}
+
+/** A pick of whom a box goes to: a newer one replaces the one kept before. */
+const KEPT_TO: PickKind<KeptRecipients> = {
+  parse: parseKept,
+  text: (to) =>
+    to === null ? "" : JSON.stringify({ names: to.names, seen: to.seen }),
+  over: (_kept, held) => held,
+};
+
+/**
+ * The pick kept under `key`, its setter and `sent`, as `useKeptPick` gives
+ * them: `undefined` while the box is shut and nothing was picked here, when
+ * the caller shows its default and keeps none.
+ */
+export function useKeptTo(key: string) {
+  return useKeptPick(key, KEPT_TO);
 }

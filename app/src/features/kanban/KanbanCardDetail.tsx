@@ -210,7 +210,7 @@ import {
   answerToKey,
   type KeptRecipients,
   keepRecipients,
-  readKept,
+  useKeptTo,
 } from "./keptRecipients";
 import {
   answerDraftKey,
@@ -959,12 +959,10 @@ function AnswerForm({
   const toKey = answerToKey(cardId, question.id);
   // Read against the card each time: a change on it since the pick takes the
   // names it removed off the kept list too (DL-694 item 1).
-  const [kept, setKept] = useState(() => readKept(toKey));
-  const to = kept === null ? [...defaultTo] : keptTo(kept);
-  const setTo = (names: string[]): void => {
-    keepRecipients(toKey, names, seen);
-    setKept({ names, seen });
-  };
+  const [kept, setKept, toSent] = useKeptTo(toKey);
+  const to = kept == null ? [...defaultTo] : keptTo(kept);
+  const setTo = (names: string[], how?: FieldSet): void =>
+    setKept({ names, seen }, how);
   // Kept on the board too, so every device the person uses opens it (DL-738).
   const target = useMemo(
     () => ({ card_id: cardId, question_id: question.id }),
@@ -979,9 +977,9 @@ function AnswerForm({
     text,
     setText,
     to,
-    setTo,
+    setTo: (names) => setTo(names, { typed: false }),
     links,
-    setLinks,
+    setLinks: (taken) => setLinks(taken, { typed: false }),
   });
 
   // The board keeps polling through a slow send, so the counts that matter are
@@ -1062,7 +1060,7 @@ function AnswerForm({
       // the answered question never reads as still holding text to send.
       draftSent();
       void board.sent();
-      keepRecipients(toKey, null);
+      toSent();
       setText("");
       setFiles([]);
       setLinks([]);
@@ -1103,7 +1101,7 @@ function AnswerForm({
         }
         draftSent();
         void board.sent();
-        keepRecipients(toKey, null);
+        toSent();
         setText("");
         setState({ kind: "answered" });
         const shown = question.settings_request?.changes.length ?? 0;
@@ -2062,7 +2060,7 @@ function CommentForm({
     // Over a hand pick made while drafts open, card edge-a-recipient-picked-over-a-board-draft-while-the-draft-store-is-closed-is-lost-when-it-opens-2026-11-15
     setTo: (names) => setTo(names, { typed: false }),
     links,
-    setLinks,
+    setLinks: (taken) => setLinks(taken, { typed: false }),
   });
   const keys = useSendKeys();
   const [uncertain, setUncertain] = useState<
@@ -5122,7 +5120,9 @@ export function KanbanCardDetail({
                   onSaved={(nodeId, sentTo, intent, keepEditor) => {
                     // A late confirmation must not change the newer editor's recipients.
                     if (!keepEditor)
-                      setCommentTo(card, nextAfterSend(startTo, sentTo));
+                      setCommentTo(card, nextAfterSend(startTo, sentTo), {
+                        typed: false,
+                      });
                     setSaved({ cardId: card.id, text: "Comment saved." });
                     // Said in the header, which a short window folded for the
                     // writing.

@@ -389,16 +389,18 @@ for (const build of ["desktop", "phone"] as const) {
       expect(await sendOnceShown(sentTo)).toEqual([["builder"]]);
     });
 
-    // The store holds a To from an earlier run. Words typed before it opens
-    // were typed under the default shown then: it stays, and is what is sent.
-    it("words typed before the drafts open keep the To they were typed under", async () => {
+    // The store holds a To from an earlier run. The default shown before it
+    // opens was no pick of the person's, so typing takes the kept To away
+    // from nobody: it shows once read, and is what is sent.
+    it("words typed before the drafts open take no To kept from before away", async () => {
       const open = opening(await storeKeeping(["builder"]));
       const sentTo = await typed();
       expect(chips()).toEqual([ORCH]);
       await openStore(open, sentTo);
       expect(box().value).toBe(WORDS);
-      expect(chips()).toEqual([ORCH]);
-      expect(await sendOnceShown(sentTo)).toEqual([[ORCH]]);
+      await waitFor(() => expect(chips()).toEqual(["builder"]));
+      expect(readKept(commentToKey(CARD))?.names).toEqual(["builder"]);
+      expect(await sendOnceShown(sentTo)).toEqual([["builder"]]);
     });
 
     // Nothing typed: the To kept from the earlier run shows once it is read.
