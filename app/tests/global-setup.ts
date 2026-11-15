@@ -11,6 +11,7 @@ import {
   pinnedBinary,
 } from "./e2e-bins";
 import { fixtureFailure } from "./fixture-bound";
+import { stopPageServerWatches } from "./page-server-watch";
 import { ViteWarmupOwner } from "./vite-warm-entry";
 
 /**
@@ -199,6 +200,8 @@ export default async function globalSetup(
 ): Promise<() => void> {
   const binDir = process.env.HYLLA_E2E_BIN_DIR;
   const teardown = () => {
+    // The run is over: its page server's failure is no longer waited for.
+    stopPageServerWatches();
     if (binDir) rmSync(binDir, { recursive: true, force: true });
   };
   const settingsDb = process.env.HYLLA_SETTINGS_DB;

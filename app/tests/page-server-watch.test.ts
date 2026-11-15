@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
-import { watchPageServerFailure } from "./page-server-watch";
+import {
+  stopPageServerWatches,
+  watchPageServerFailure,
+} from "./page-server-watch";
 
 const made: string[] = [];
 const watches: { stop: () => void }[] = [];
@@ -61,6 +64,33 @@ it("refuses to start over a failure file already there, and leaves it", () => {
   expect(() => watchPageServerFailure(file, { interrupt })).toThrow(file);
   expect(existsSync(file)).toBe(true);
   expect(interrupt).not.toHaveBeenCalled();
+});
+
+it("refuses a second watch on one file, and takes one again after a stop", async () => {
+  const file = failurePath();
+  const first = watch(file);
+  expect(() => watchPageServerFailure(file, { interrupt: vi.fn() })).toThrow(
+    "already watched",
+  );
+  stopPageServerWatches();
+  const second = watch(file);
+  writeFileSync(file, JSON.stringify({ message: "the second watch's cause" }));
+  await vi.waitFor(() => expect(second.interrupt).toHaveBeenCalledTimes(1));
+  expect(first.interrupt).not.toHaveBeenCalled();
+});
+
+it("fires nothing after the run's teardown stops every watch", async () => {
+  const one = failurePath();
+  const two = failurePath();
+  const a = watch(one);
+  const b = watch(two);
+  stopPageServerWatches();
+  writeFileSync(one, JSON.stringify({ message: "late" }));
+  writeFileSync(two, JSON.stringify({ message: "late" }));
+  await tick(100);
+  expect(a.interrupt).not.toHaveBeenCalled();
+  expect(b.interrupt).not.toHaveBeenCalled();
+  expect(a.report).not.toHaveBeenCalled();
 });
 
 it.each([

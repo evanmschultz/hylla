@@ -18,7 +18,8 @@ export type PageServerWatchOptions = {
  * is refused and left in place: it may be an earlier run's cause nobody has
  * read, and removing it could also erase this run's own. Polled, not
  * `fs.watch`, which misses events on some file systems; the timer is unref'd,
- * so it never keeps a finished run alive.
+ * so it never keeps a finished run alive, and the run's teardown ends it
+ * (`stopPageServerWatches`). One watch per file in a process.
  */
 export function watchPageServerFailure(
   failureFile: string,
@@ -28,10 +29,18 @@ export function watchPageServerFailure(
     intervalMs = PAGE_SERVER_WATCH_MS,
   }: PageServerWatchOptions = {},
 ): { stop: () => void } {
+  if (watching.has(failureFile))
+    throw new Error(
+      `${failureFile} is already watched by this process; stop that watch first`,
+    );
   if (existsSync(failureFile))
     throw new Error(
       `a page-server failure file is already at ${failureFile}; read it and remove it before this run`,
     );
+  const stop = (): void => {
+    clearInterval(timer);
+    watching.delete(failureFile);
+  };
   const timer = setInterval(() => {
     let text: string;
     try {
@@ -40,12 +49,24 @@ export function watchPageServerFailure(
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
       text = "";
     }
-    clearInterval(timer);
+    stop();
     report(`[hylla-e2e] stopping the run: ${causeOf(text, failureFile)}`);
     interrupt();
   }, intervalMs);
   timer.unref();
-  return { stop: () => clearInterval(timer) };
+  watching.set(failureFile, stop);
+  return { stop };
+}
+
+/** The watches this process runs, by the file each waits for. */
+const watching = new Map<string, () => void>();
+
+/**
+ * Ends every watch this process started. The runner calls it when its run
+ * ends, so no timer of a finished run fires in a process that lives on.
+ */
+export function stopPageServerWatches(): void {
+  for (const stop of [...watching.values()]) stop();
 }
 
 /** The cause the file names, on one line; an unreadable file still stops the run. */
