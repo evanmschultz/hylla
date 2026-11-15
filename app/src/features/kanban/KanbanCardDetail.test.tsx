@@ -909,13 +909,15 @@ describe("the keyboard shortcut hint", () => {
   });
 });
 
-// DL-521 item 11: an agent often asks the card's one question in the card's
-// own words. Shown as asked, the question's outlined box around the answer
-// held a second copy of the header and of "About this card".
+// DL-521 item 11: a card in Waiting on you raises its own question from its
+// title and body, which the header and "About this card" already show.
 describe("a card shows its header and its details once", () => {
   const TITLE = "Phone files and keys: 11 small design choices";
   const BODY = "Eleven choices, one picture each.";
   const ASKS_THE_CARD = "The card above is the question.";
+  // The id form the board gives the question a card raises about itself.
+  const OWN_Q =
+    "hylla.work@main/question/card-0190aaaa-bbbb-7ccc-8ddd-eeeeffff0001";
   function askedInItsOwnWords(): KanbanFreeCard {
     return {
       ...boardCard(),
@@ -923,7 +925,7 @@ describe("a card shows its header and its details once", () => {
       body: BODY,
       questions: [
         {
-          id: FIRST_Q,
+          id: OWN_Q,
           author: "orchestrator",
           title: TITLE,
           body: BODY,
@@ -939,15 +941,15 @@ describe("a card shows its header and its details once", () => {
     Object.assign(card.questions[0], {
       title: null,
       body: "",
-      error: `Cannot read question ${FIRST_Q}.`,
+      error: `Cannot read question ${OWN_Q}.`,
     });
     renderPanel(vi.fn(), card);
     const alert = screen.getByRole("alert");
-    expect(alert.textContent).toContain(FIRST_Q);
+    expect(alert.textContent).toContain(OWN_Q);
     expect(alert.textContent).not.toContain(BODY);
     expect(screen.getByText(/Question · Unreadable/)).toBeTruthy();
     expect(
-      document.querySelector(`[data-question-id="${FIRST_Q}"] h3`),
+      document.querySelector(`[data-question-id="${OWN_Q}"] h3`),
     ).toBeNull();
     expect(screen.queryByTestId("kanban-answer-form")).toBeNull();
   });
@@ -955,12 +957,12 @@ describe("a card shows its header and its details once", () => {
   it("keeps a draft on an unreadable question without offering to send it", () => {
     const card = askedInItsOwnWords();
     Object.assign(card.questions[0], {
-      error: `Cannot read question ${FIRST_Q}.`,
+      error: `Cannot read question ${OWN_Q}.`,
     });
-    const key = `hylla:field-draft:${answerDraftKey(card.id, FIRST_Q)}`;
+    const key = `hylla:field-draft:${answerDraftKey(card.id, OWN_Q)}`;
     kept.setItem(key, "Keep this answer until the question can be read.");
     renderPanel(vi.fn(), card);
-    expect(screen.getByRole("alert").textContent).toContain(FIRST_Q);
+    expect(screen.getByRole("alert").textContent).toContain(OWN_Q);
     expect(screen.queryByTestId("kanban-answer-form")).toBeNull();
     expect(kept.getItem(key)).toBe(
       "Keep this answer until the question can be read.",
@@ -1018,7 +1020,7 @@ describe("a card shows its header and its details once", () => {
   it("does not add an empty question heading when the card carries its words", () => {
     renderPanel(vi.fn(), askedInItsOwnWords());
     expect(
-      document.querySelector(`[data-question-id="${FIRST_Q}"] h3`),
+      document.querySelector(`[data-question-id="${OWN_Q}"] h3`),
     ).toBeNull();
   });
 
@@ -1069,7 +1071,7 @@ describe("a card shows its header and its details once", () => {
     ).toBeTruthy();
     expect(
       screen.getByRole("listitem", { name: TITLE }).dataset.questionId,
-    ).toBe(FIRST_Q);
+    ).toBe(OWN_Q);
   });
 
   // DL-559 item 3: the question once and one reply box. No block pointing

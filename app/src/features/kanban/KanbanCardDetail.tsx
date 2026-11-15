@@ -1614,12 +1614,15 @@ function sameWords(a: string | null, b: string | null): boolean {
   return a !== null && b !== null && a.trim() !== "" && a.trim() === b.trim();
 }
 
+/** Raised by the card from its own words: `ask_about_card` in hylla-work keys
+ * it `card-<card uuid>`; a question asked of the card has a bare uuid key. */
+const raisedByTheCard = (q: KanbanQuestion) =>
+  /\/question\/card-[^/]+$/.test(q.id);
+
 /**
- * What of a question is drawn, given the card it is on (DL-521 item 11). An
- * agent often asks a card's one question in the card's own words; those are
- * already in the header and its Details, so they are not drawn a second time
- * around the answer box. `headline` is `null` when it is the card's title, and
- * the question is then named by that title.
+ * What of a question is drawn, given its card (DL-521 item 11). The card's own
+ * question repeats its header and Details, so has no `headline` and is named
+ * by the card's title. Any other question keeps its own, whatever its title.
  */
 export function questionShown(
   question: KanbanQuestion,
@@ -1628,11 +1631,12 @@ export function questionShown(
   if (question.error) return { headline: null, detail: null };
   const { headline, detail } = questionText(question);
   const body = card.body?.trim() ? card.body : card.title;
-  if (question.title === null && sameWords(question.body, body)) {
+  const own = raisedByTheCard(question);
+  if (own && question.title === null && sameWords(question.body, body)) {
     return { headline: null, detail: null };
   }
   return {
-    headline: sameWords(headline, card.title) ? null : headline,
+    headline: own && sameWords(headline, card.title) ? null : headline,
     detail: sameWords(detail, body) ? null : detail,
   };
 }
@@ -1642,10 +1646,7 @@ function questionHeadingId(index: number): string {
   return `${questionDomId(index)}-heading`;
 }
 
-/**
- * What names a question: its heading's id. A question asked in the card's own
- * words is named by the card's title, which is drawn once (DL-521 item 11).
- */
+/** What names a question: its heading's id, or the card title's for its own. */
 function questionName(
   question: KanbanQuestion,
   index: number,
@@ -1678,9 +1679,9 @@ function QuestionItem({
   bodyIntent: RefObject<number>;
   /** Respond and Respond all for a reply, absent on the reader's own. */
   respond: RespondOn;
-  /** The card's title and body, which a question never repeats. */
+  /** The card's title and body, which its own question never repeats. */
   cardWords: { title: string; body: string | null };
-  /** The card's title, which names a question asked in the card's words. */
+  /** The card's title, which names the card's own question. */
   cardTitleId: string;
   question: KanbanQuestion;
   index: number;
@@ -1760,10 +1761,9 @@ function QuestionItem({
     question.caused_by === null
       ? -1
       : questions.findIndex((q) => q.id === question.caused_by);
-  // Asked in the card's own words, the question is the card's header, shown
-  // once there (DL-559 item 3): this item draws no panel of its own and
-  // nothing pointing back at it, and while it is open with the reply box
-  // pinned below, it has nothing under its line, so no fold either.
+  // The card's own question is the card's header, shown once there (DL-559
+  // item 3): no panel of its own, nothing pointing back at it, and while open
+  // with the reply box pinned below, nothing under its line, so no fold.
   const asksTheCard = headline === null;
   const hasBody =
     !asksTheCard ||
