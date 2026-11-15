@@ -31,6 +31,15 @@ const analyze = process.env.ANALYZE === "true";
 // `pnpm dev` from paying its transform-tracking overhead on every run.
 const inspectGraph = process.env.INSPECT === "true";
 
+/**
+ * The browser tier's measuring build (`HYLLA_E2E_BUILT_PAGE=1`, set by
+ * `playwright.config.ts`): production React with its profiling renderer, so a
+ * probe reads React's own render times without dev-build stamping. It adds the
+ * board page, keeps function names for the probe to read, and writes to its
+ * own ignored folder. Never a shipped build.
+ */
+const builtPage = process.env.HYLLA_E2E_BUILT_PAGE === "1";
+
 const MOBILE_IPC_SHIM = path.resolve(__dirname, "src/mobile/ipc/core.ts");
 const TAURI_CORE = /[\\/]@tauri-apps[\\/]api[\\/]core\.js$/;
 const CORE_SPECIFIER = /^@tauri-apps\/api\/core(\.js)?$|(^|\/)core\.js$/;
@@ -189,7 +198,10 @@ export default defineConfig(
           extends: true,
           test: {
             name: "app",
-            setupFiles: ["tests/serve-folder.setup.ts"],
+            setupFiles: [
+              "tests/unmount-timers.setup.ts",
+              "tests/serve-folder.setup.ts",
+            ],
             exclude: [
               ...SPEC_EXCLUDE,
               ...PHONE_SPECS,
@@ -213,6 +225,7 @@ export default defineConfig(
           test: {
             name: "phone",
             include: PHONE_SPECS,
+            setupFiles: ["tests/unmount-timers.setup.ts"],
             exclude: [
               ...SPEC_EXCLUDE,
               ...PHONE_SPECS_ON_THE_DESKTOP_GRAPH,
@@ -310,6 +323,8 @@ export default defineConfig(
           __dirname,
           "./src/modules/lsp/lib/protocolShim.ts",
         ),
+        // The profiling renderer is the production one plus render timings.
+        ...(builtPage ? { "react-dom/client": "react-dom/profiling" } : {}),
       },
     },
     build: {
@@ -322,6 +337,7 @@ export default defineConfig(
       // The phone app ships alone: none of the desktop windows' entries (and the
       // pty/fs/git commands they reach) may land in the mobile frontendDist.
       ...(mode === "mobile" ? { outDir: "dist-mobile" } : {}),
+      ...(builtPage ? { outDir: "dist-built-page" } : {}),
       rolldownOptions: {
         input:
           mode === "mobile"
@@ -333,6 +349,9 @@ export default defineConfig(
                 // panes of the one app window, so a shipped build
                 // carries no page that opens either alone. Both pages stay for
                 // `vite dev`, where Playwright drives them without Tauri.
+                ...(builtPage
+                  ? { kanban: path.resolve(__dirname, "kanban.html") }
+                  : {}),
               },
         // Oxc drops `debugger` by default. These calls return undefined, so
         // marking them pure lets DCE strip them from production builds.
@@ -344,6 +363,8 @@ export default defineConfig(
           ],
         },
         output: {
+          // A probe names components by their function's `name`.
+          ...(builtPage ? { keepNames: true } : {}),
           manualChunks(id: string) {
             // Vite's __vitePreload helper is a virtual module. Left to Rollup it
             // gets hoisted into whichever chunk it happens to land in (observed:

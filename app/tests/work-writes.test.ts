@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   mkdtempSync,
@@ -9,7 +10,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { E2E_RUNS } from "./checkout-own";
-import { workWrites } from "./e2e/work-writes";
+import {
+  SLOW_SESSION_MS,
+  sessionTimes,
+  slowSessionLine,
+  workWrites,
+} from "./e2e/work-writes";
 
 /**
  * A server that answers slower than it drains. rmcp's stdio service, once its
@@ -141,5 +147,107 @@ describe("work-writes against a server slower than its drain", () => {
     expect(results).toEqual(
       tools.map((called, i) => ({ called, order: i + 1 })),
     );
+  });
+
+  it("writes its own times as one line on stderr", () => {
+    const lines = [
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "hylla_card_create", arguments: {} },
+      },
+    ].map((l) => JSON.stringify(l));
+    const run = spawnSync(
+      process.execPath,
+      [path.join(import.meta.dirname, "e2e", "serve-session.ts")],
+      {
+        input: JSON.stringify({
+          bin: path.join(own, "slow-serve"),
+          args: [],
+          lines,
+        }),
+        encoding: "utf8",
+        timeout: 30_000,
+        cwd: own,
+      },
+    );
+    expect(run.status).toBe(0);
+    // Its stdout stays serve's alone.
+    expect(run.stdout.trim().split("\n")).toHaveLength(2);
+    const times = sessionTimes(run.stderr);
+    expect(times).not.toBeNull();
+    if (times === null) return;
+    expect(times.firstAnswerMs).not.toBeNull();
+    expect(times.scriptMs).toBeLessThanOrEqual(times.spawnMs);
+    expect(times.spawnMs).toBeLessThanOrEqual(times.firstAnswerMs ?? 0);
+    // The call answers `ANSWER_MS` after the first answer.
+    expect(times.closeMs - (times.firstAnswerMs ?? 0)).toBeGreaterThanOrEqual(
+      ANSWER_MS - 50,
+    );
+  });
+});
+
+describe("slowSessionLine", () => {
+  const times = JSON.stringify({
+    scriptMs: 30,
+    spawnMs: 35,
+    firstAnswerMs: 6300,
+    closeMs: 6380,
+  });
+
+  it("says nothing for a session under the threshold", () => {
+    expect(
+      slowSessionLine(
+        SLOW_SESSION_MS - 1,
+        `serve-session: times ${times}\n`,
+        1,
+      ),
+    ).toBeNull();
+  });
+
+  it("splits a slow session into its parts", () => {
+    const line = slowSessionLine(6420, `serve-session: times ${times}\n`, 1);
+    expect(line).not.toBeNull();
+    // 6420 in all; (6420 - 6380) + 30 before the script ran; 6300 - 35 from
+    // spawn to the first answer; 6380 - 6300 for the calls after it.
+    for (const part of ["6420 ms", "70 ms", "6265 ms", "80 ms", "1 call"])
+      expect(line).toContain(part);
+    expect(line).toContain("waited on this test helper");
+    expect(line?.endsWith("\n")).toBe(true);
+    expect(line?.trimEnd()).not.toContain("\n");
+  });
+
+  it("finds the times line after other stderr lines", () => {
+    const line = slowSessionLine(
+      6420,
+      `some serve log\nanother line\nserve-session: times ${times}\n`,
+      2,
+    );
+    expect(line).toContain("6265 ms");
+    expect(line).toContain("2 calls");
+  });
+
+  it("still gives the whole time when the session gave no times", () => {
+    for (const stderr of ["", "serve-session: times {not json\n"]) {
+      const line = slowSessionLine(6420, stderr, 1);
+      expect(line).toContain("6420 ms");
+      expect(line).toContain("gave no times");
+      expect(line).toContain("waited on this test helper");
+    }
+  });
+
+  it("says when serve never answered", () => {
+    const silent = JSON.stringify({
+      scriptMs: 30,
+      spawnMs: 35,
+      firstAnswerMs: null,
+      closeMs: 6380,
+    });
+    const line = slowSessionLine(6420, `serve-session: times ${silent}\n`, 1);
+    expect(line).toContain("6345 ms from spawning serve to its close");
+    expect(line).toContain("no answer");
   });
 });

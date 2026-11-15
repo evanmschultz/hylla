@@ -42,7 +42,7 @@ mod imp {
 
     use xtask::mutant_watch::{
         EXIT_CAP, EXIT_REFUSED, MARKER, RealReader, Watched, cap_bytes, guards_file_for_this_run,
-        run_sentinel, spawn_sentinel, watch,
+        run_sentinel, signal_target, spawn_sentinel, watch,
     };
 
     pub(super) fn main() {
@@ -59,7 +59,9 @@ mod imp {
                     0
                 }
                 None => {
-                    eprintln!("{MARKER} usage: sentinel --parent <pid> --root <pid>");
+                    eprintln!(
+                        "{MARKER} usage: sentinel --parent <pid> --root <pid> (each a process id from 2 to 2147483647)"
+                    );
                     EXIT_REFUSED
                 }
             },
@@ -75,14 +77,20 @@ mod imp {
         }
     }
 
+    /// Both pids must be valid signal targets, so a bad one is refused here
+    /// with nothing started or signalled.
     fn parse_sentinel(args: &[&str]) -> Option<(u32, u32)> {
         let mut parent = None;
         let mut root = None;
         let mut rest = args;
         while let [name, value, tail @ ..] = rest {
+            let pid = value
+                .parse::<u32>()
+                .ok()
+                .filter(|&pid| signal_target(pid).is_some());
             match *name {
-                "--parent" => parent = value.parse().ok(),
-                "--root" => root = value.parse().ok(),
+                "--parent" => parent = pid,
+                "--root" => root = pid,
                 _ => return None,
             }
             rest = tail;
@@ -199,6 +207,31 @@ mod imp {
         if let Some(sentinel) = sentinel {
             let _ = sentinel.kill();
             let _ = sentinel.wait();
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::parse_sentinel;
+
+        #[test]
+        fn parse_sentinel_refuses_a_pid_that_is_no_signal_target() {
+            for bad in ["0", "1", "2147483648", "4294967295", "-1", "abc", ""] {
+                assert_eq!(
+                    parse_sentinel(&["--parent", bad, "--root", "4242"]),
+                    None,
+                    "--parent {bad:?} is refused"
+                );
+                assert_eq!(
+                    parse_sentinel(&["--parent", "4242", "--root", bad]),
+                    None,
+                    "--root {bad:?} is refused"
+                );
+            }
+            assert_eq!(
+                parse_sentinel(&["--parent", "2", "--root", "2147483647"]),
+                Some((2, 2147483647))
+            );
         }
     }
 }

@@ -11,6 +11,7 @@ import { fmtShortcut } from "@/lib/platform";
 import {
   FORMATTER_LABELS,
   FORMATTERS,
+  isKnownFormatter,
 } from "@/modules/editor/lib/externalFormat";
 import { EXPOSED_LANGUAGES } from "@/modules/editor/lib/languageDefinitions";
 import {
@@ -262,8 +263,11 @@ function FormatterSelect({
   value: EditorFormatter;
   onChange: (v: EditorFormatter) => void;
 }) {
+  // A stored formatter this build does not ship runs the language server,
+  // so the select says so.
+  const shown = isKnownFormatter(value) ? value : "lsp";
   return (
-    <Select value={value} onValueChange={(v) => onChange(v as EditorFormatter)}>
+    <Select value={shown} onValueChange={(v) => onChange(v as EditorFormatter)}>
       <SelectTrigger className="h-8 w-40 text-label" aria-label={label}>
         <SelectValue />
       </SelectTrigger>
