@@ -32,6 +32,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   createContext,
+  memo,
   type ReactElement,
   type ReactNode,
   useCallback,
@@ -316,14 +317,27 @@ function FileEntry({
 
 /**
  * Every link `links` holds, under the item they belong to, named for screen
- * readers by what the item is: "Links in this comment".
+ * readers by what the item is: "Links in this comment". An item with no
+ * links reads nothing of the card, so a change to the card does not draw it;
+ * nor does a part of the card drawn again for another reason.
  */
-export function LinkRow({
+export const LinkRow = memo(function LinkRow({
   links,
   of,
 }: {
   links: readonly KanbanLink[] | undefined;
   /** What the item is, in a word: "card", "comment", "reply". */
+  of: string;
+}): ReactElement | null {
+  if (links === undefined || links.length === 0) return null;
+  return <Links links={links} of={of} />;
+});
+
+function Links({
+  links,
+  of,
+}: {
+  links: readonly KanbanLink[];
   of: string;
 }): ReactElement | null {
   const host = useContext(LinkRowContext);
@@ -341,7 +355,7 @@ export function LinkRow({
   useLayoutEffect(() => {
     place.lost.current = null;
   });
-  if (links === undefined || links.length === 0 || host === null) return null;
+  if (host === null) return null;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-t pt-2">
       <span aria-hidden="true" className="text-small text-muted-foreground">
