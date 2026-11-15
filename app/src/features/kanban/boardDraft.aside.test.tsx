@@ -220,13 +220,15 @@ async function removedElsewhere(
 }
 
 describe("a clash choice sets aside what it drops", () => {
-  it("Keep my text sets the board's other version aside, keeps the box, and saves it", async () => {
+  it("Use the text in this box sets the board's other version aside, keeps the box, and saves it", async () => {
     const { board } = await changedElsewhere(
       "start",
       "The phone's version",
       "The Mac's version",
     );
-    fireEvent.click(screen.getByRole("button", { name: "Keep my text" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Use the text in this box" }),
+    );
     expect(asides()).toEqual([
       { text: "The phone's version", from: "board-version" },
     ]);
@@ -237,10 +239,10 @@ describe("a clash choice sets aside what it drops", () => {
     expect(screen.queryByTestId("draft-clash")).toBe(null);
   });
 
-  it("Use the other device's text sets the box's words aside, and shows the board's", async () => {
+  it("Use the board's version sets the box's words aside, and shows the board's", async () => {
     await changedElsewhere("start", "The phone's version", "The Mac's version");
     fireEvent.click(
-      screen.getByRole("button", { name: "Use the other device's text" }),
+      screen.getByRole("button", { name: "Use the board's version" }),
     );
     expect(asides()).toEqual([{ text: "The Mac's version", from: "box-text" }]);
     await waitFor(() => expect(box().value).toBe("The phone's version"));
@@ -248,9 +250,9 @@ describe("a clash choice sets aside what it drops", () => {
     expect(screen.queryByTestId("draft-clash")).toBe(null);
   });
 
-  it("Clear it here too sets the cleared words aside", async () => {
+  it("Clear this box sets the cleared words aside", async () => {
     await removedElsewhere("Words sent on the phone");
-    fireEvent.click(screen.getByRole("button", { name: "Clear it here too" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear this box" }));
     expect(asides()).toEqual([
       { text: "Words sent on the phone", from: "box-text" },
     ]);
@@ -271,7 +273,9 @@ describe("a clash choice sets aside what it drops", () => {
       main,
       "A later addition.",
     );
-    fireEvent.click(screen.getByRole("button", { name: "Keep my text" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Use the text in this box" }),
+    );
     expect(asides()).toEqual([{ text: main, from: "board-version" }]);
     await waitFor(() =>
       expect(board.read(TARGET)?.text).toBe("A later addition."),
@@ -281,7 +285,7 @@ describe("a clash choice sets aside what it drops", () => {
 });
 
 describe("a clash choice sets aside the whole draft it drops", () => {
-  it("Use the other device's text keeps the box's text, recipients and links", async () => {
+  it("Use the board's version keeps the box's text, recipients and links", async () => {
     await changedElsewhere(
       "start",
       "The phone's version",
@@ -294,7 +298,7 @@ describe("a clash choice sets aside the whole draft it drops", () => {
       },
     );
     fireEvent.click(
-      screen.getByRole("button", { name: "Use the other device's text" }),
+      screen.getByRole("button", { name: "Use the board's version" }),
     );
     expect(wholeAsides()).toEqual([
       {
@@ -308,12 +312,12 @@ describe("a clash choice sets aside the whole draft it drops", () => {
     expect(shown("links")).toEqual([]);
   });
 
-  it("Use the other device's text keeps the links of a box with no text", async () => {
+  it("Use the board's version keeps the links of a box with no text", async () => {
     await changedElsewhere("start", "The phone's version", "", {
       before: linkCard,
     });
     fireEvent.click(
-      screen.getByRole("button", { name: "Use the other device's text" }),
+      screen.getByRole("button", { name: "Use the board's version" }),
     );
     expect(wholeAsides()).toEqual([
       { text: "", from: "box-text", links: [cardLink(1)] },
@@ -322,7 +326,7 @@ describe("a clash choice sets aside the whole draft it drops", () => {
     expect(shown("links")).toEqual([]);
   });
 
-  it("Clear it here too keeps the links of a box with no text", async () => {
+  it("Clear this box keeps the links of a box with no text", async () => {
     const s = setUp();
     render(<Box client={s.d.client} />);
     await waitFor(() => expect(s.d.calls("hylla_draft_get")).toHaveLength(1));
@@ -333,19 +337,19 @@ describe("a clash choice sets aside the whole draft it drops", () => {
     fireEvent.change(box(), { target: { value: "" } });
     await screen.findByRole(
       "button",
-      { name: "Clear it here too" },
+      { name: "Clear this box" },
       {
         timeout: 3000,
       },
     );
-    fireEvent.click(screen.getByRole("button", { name: "Clear it here too" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear this box" }));
     expect(wholeAsides()).toEqual([
       { text: "", from: "box-text", links: [cardLink(1)] },
     ]);
     await waitFor(() => expect(shown("links")).toEqual([]));
   });
 
-  it("Keep my text keeps the board version's recipients and links", async () => {
+  it("Use the text in this box keeps the board version's recipients and links", async () => {
     const other = cardLink(9);
     await changedElsewhere(
       "start",
@@ -356,7 +360,9 @@ describe("a clash choice sets aside the whole draft it drops", () => {
         theirLinks: [other],
       },
     );
-    fireEvent.click(screen.getByRole("button", { name: "Keep my text" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Use the text in this box" }),
+    );
     expect(wholeAsides()).toEqual([
       {
         text: "The phone's version",
@@ -367,12 +373,14 @@ describe("a clash choice sets aside the whole draft it drops", () => {
     ]);
   });
 
-  it("Keep my text keeps a board version that holds links and no text", async () => {
+  it("Use the text in this box keeps a board version that holds links and no text", async () => {
     const other = cardLink(9);
     await changedElsewhere("start", "", "The Mac's version", {
       theirLinks: [other],
     });
-    fireEvent.click(screen.getByRole("button", { name: "Keep my text" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Use the text in this box" }),
+    );
     expect(wholeAsides()).toEqual([
       { text: "", from: "board-version", links: [other] },
     ]);
@@ -387,7 +395,7 @@ describe("a clash choice the box changed under while its aside was written", () 
     ["a link added", linkCard],
     ["a recipient added", sendToPlanner],
   ] as const) {
-    it(`Use the other device's text with ${what} meanwhile: is not made, and the clash stays`, async () => {
+    it(`Use the board's version with ${what} meanwhile: is not made, and the clash stays`, async () => {
       const { board } = await changedElsewhere(
         "start",
         "The phone's version",
@@ -396,7 +404,7 @@ describe("a clash choice the box changed under while its aside was written", () 
       );
       recovery.holdIf = isAside;
       fireEvent.click(
-        screen.getByRole("button", { name: "Use the other device's text" }),
+        screen.getByRole("button", { name: "Use the board's version" }),
       );
       await settle();
       expect(recovery.heldCount).toBe(1);
@@ -418,7 +426,10 @@ describe("a clash choice the box changed under while its aside was written", () 
 });
 
 describe("a clash choice whose words cannot be set aside", () => {
-  for (const choice of ["Keep my text", "Use the other device's text"]) {
+  for (const choice of [
+    "Use the text in this box",
+    "Use the board's version",
+  ]) {
     it(`${choice}: changes nothing, keeps the clash, and says why`, async () => {
       const { board, d } = await changedElsewhere(
         "start",
@@ -445,11 +456,11 @@ describe("a clash choice whose words cannot be set aside", () => {
     });
   }
 
-  it("Clear it here too: changes nothing, keeps the clash, and says why", async () => {
+  it("Clear this box: changes nothing, keeps the clash, and says why", async () => {
     await removedElsewhere("Words sent on the phone");
     const kept = everyBox();
     refuse.aside = true;
-    fireEvent.click(screen.getByRole("button", { name: "Clear it here too" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear this box" }));
     expect(screen.getByTestId("draft-clash")).toBeTruthy();
     expect(box().value).toBe("Words sent on the phone");
     expect(everyBox()).toEqual(kept);
@@ -462,7 +473,7 @@ describe("a clash choice waits until the words it drops are on disk", () => {
   const settle = () => act(() => new Promise((r) => setTimeout(r, 0)));
   const choices = [
     {
-      name: "Keep my text",
+      name: "Use the text in this box",
       dropped: { text: "The phone's version", from: "board-version" },
       made: async (board: DraftBoard) => {
         await waitFor(() =>
@@ -472,7 +483,7 @@ describe("a clash choice waits until the words it drops are on disk", () => {
       },
     },
     {
-      name: "Use the other device's text",
+      name: "Use the board's version",
       dropped: { text: "The Mac's version", from: "box-text" },
       made: async () => {
         await waitFor(() => expect(box().value).toBe("The phone's version"));
@@ -504,14 +515,16 @@ describe("a clash choice waits until the words it drops are on disk", () => {
       await nothingDropped(board);
       expect(d.calls("hylla_draft_save")).toHaveLength(saves);
       for (const b of screen.getAllByRole("button", {
-        name: /Keep my text|Use the other device's text/,
+        name: /Use the text in this box|Use the board's version/,
       })) {
         expect(b.getAttribute("aria-disabled")).toBe("true");
       }
       // A second press, of either choice, makes no second aside.
-      fireEvent.click(screen.getByRole("button", { name: "Keep my text" }));
       fireEvent.click(
-        screen.getByRole("button", { name: "Use the other device's text" }),
+        screen.getByRole("button", { name: "Use the text in this box" }),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Use the board's version" }),
       );
       await settle();
       expect(recovery.heldCount).toBe(1);
@@ -545,9 +558,86 @@ describe("a clash choice waits until the words it drops are on disk", () => {
       await nothingDropped(board);
       expect(
         screen
-          .getByRole("button", { name: "Keep my text" })
+          .getByRole("button", { name: "Use the text in this box" })
           .getAttribute("aria-disabled"),
       ).toBe(null);
     });
   }
+});
+
+describe("Put both in this box", () => {
+  const BOTH = "Put both in this box";
+  const choiceNames = () =>
+    [...screen.getByTestId("draft-clash").querySelectorAll("button")].map(
+      (b) => b.textContent,
+    );
+
+  it("is offered beside the two choices while the board holds a version", async () => {
+    await changedElsewhere("start", "The phone's version", "The Mac's version");
+    expect(choiceNames()).toEqual([
+      "Use the text in this box",
+      "Use the board's version",
+      BOTH,
+    ]);
+  });
+
+  it("is not offered once the draft was sent or removed elsewhere", async () => {
+    await removedElsewhere("Words sent on the phone");
+    expect(choiceNames()).toEqual(["Keep it as a draft", "Clear this box"]);
+  });
+
+  it("puts the board's version, a blank line, then the box's text in the box, saves that as the draft, and sets nothing aside", async () => {
+    const { board } = await changedElsewhere(
+      "start",
+      "The phone's version",
+      "The Mac's version",
+      { theirTo: ["fe"], before: sendToPlanner },
+    );
+    fireEvent.click(screen.getByRole("button", { name: BOTH }));
+    const both = "The phone's version\n\nThe Mac's version";
+    await waitFor(() => expect(box().value).toBe(both));
+    await waitFor(() => expect(board.read(TARGET)?.text).toBe(both));
+    expect(screen.queryByTestId("draft-clash")).toBe(null);
+    expect(readFieldDraft(KEY)).toBe(both);
+    expect(shown("to")).toEqual(["planner"]);
+    expect(board.read(TARGET)?.to).toEqual(["planner"]);
+    expect(asides()).toEqual([]);
+  });
+
+  it("keeps the links of both, the board's renamed where its key points elsewhere", async () => {
+    const theirs: LinkRequest = {
+      key: "l1",
+      target: { kind: "card", id: "card-9" },
+    };
+    const { board } = await changedElsewhere(
+      "start",
+      "The phone's [Nine](./ref/l1)",
+      "The Mac's [One](./ref/l1)",
+      { theirLinks: [theirs], before: linkCard },
+    );
+    fireEvent.click(screen.getByRole("button", { name: BOTH }));
+    const both = "The phone's [Nine](./ref/r1)\n\nThe Mac's [One](./ref/l1)";
+    const links = [{ ...theirs, key: "r1" }, cardLink(1)];
+    await waitFor(() => expect(board.read(TARGET)?.text).toBe(both));
+    expect(board.read(TARGET)?.links).toEqual(links);
+    expect(box().value).toBe(both);
+    expect(shown("links")).toEqual(links);
+    expect(asides()).toEqual([]);
+  });
+
+  it("does nothing while another choice waits for its aside to be written", async () => {
+    await changedElsewhere("start", "The phone's version", "The Mac's version");
+    recovery.holdIf = (key: string) => key.startsWith("aside/");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Use the board's version" }),
+    );
+    await act(() => new Promise((r) => setTimeout(r, 0)));
+    const put = screen.getByRole("button", { name: BOTH });
+    expect(put.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(put);
+    expect(box().value).toBe("The Mac's version");
+    await act(async () => recovery.answerHeld());
+    await waitFor(() => expect(box().value).toBe("The phone's version"));
+    expect(screen.queryByTestId("draft-clash")).toBe(null);
+  });
 });

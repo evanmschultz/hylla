@@ -1,6 +1,7 @@
 import { Button } from "@/components/ui/button";
 import type { ReactElement } from "react";
 import type { BoardDraft } from "./boardDraft";
+import { joinVersions } from "./joinVersions";
 
 /**
  * Says where the board's copy stands when it needs the person, each notice
@@ -24,7 +25,7 @@ const CLASH_CHOICE =
 
 /**
  * Another device wrote on the draft since this one read it: its text beside
- * this one's, and the two ways on. `null` while they agree.
+ * this one's, and the ways on. `null` while they agree.
  */
 export function DraftClashNotice({
   draft,
@@ -45,13 +46,13 @@ export function DraftClashNotice({
       >
         <p>
           {clash.current === null
-            ? "This draft was sent or removed on the other device. Your text is kept here."
-            : "This draft changed on the other device. Your text is kept here."}
+            ? "This draft was sent or removed on another device. Your text is still in this box."
+            : "This draft has two versions. Choose one for the box. The other stays listed on this card until you discard it."}
         </p>
         {clash.current !== null && (
           <>
             <p className="text-small text-muted-foreground">
-              The other device's text:
+              The version saved on the board:
             </p>
             <blockquote className="whitespace-pre-wrap break-words border-l-2 border-border pl-3">
               {clash.current.text}
@@ -59,16 +60,19 @@ export function DraftClashNotice({
           </>
         )}
         {/* Kept focusable while a choice waits for its words to be kept;
-            neither acts again meanwhile. */}
-        <div className="flex flex-wrap gap-2">
+            none acts again meanwhile. Stacked on a phone, where three
+            choices side by side would crowd each other. */}
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
           <Button
             type="button"
             variant="outline"
             className={CLASH_CHOICE}
             aria-disabled={draft.choosing || undefined}
-            onClick={draft.keepMine}
+            onClick={() => draft.keepMine()}
           >
-            Keep my text
+            {clash.current === null
+              ? "Keep it as a draft"
+              : "Use the text in this box"}
           </Button>
           <Button
             type="button"
@@ -78,9 +82,20 @@ export function DraftClashNotice({
             onClick={draft.takeTheirs}
           >
             {clash.current === null
-              ? "Clear it here too"
-              : "Use the other device's text"}
+              ? "Clear this box"
+              : "Use the board's version"}
           </Button>
+          {clash.current !== null && (
+            <Button
+              type="button"
+              variant="outline"
+              className={CLASH_CHOICE}
+              aria-disabled={draft.choosing || undefined}
+              onClick={() => draft.keepMine(joinVersions)}
+            >
+              Put both in this box
+            </Button>
+          )}
         </div>
       </div>
     );
