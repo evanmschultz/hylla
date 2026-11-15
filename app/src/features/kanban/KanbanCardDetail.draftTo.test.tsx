@@ -430,7 +430,8 @@ for (const build of ["desktop", "phone"] as const) {
       sentTo.show({ ...card(), id: `${CARD}-other`, title: "Another" });
       await open();
       await waitFor(() => expect(chips()).toEqual([ORCH]));
-      expect(readKept(commentToKey(CARD))).toBeNull();
+      // Kept as the drafts open, though its card is not shown.
+      expect(readKept(commentToKey(CARD))?.names).toEqual(["builder"]);
       sentTo.show(card());
       await waitFor(() => expect(chips()).toEqual(["builder"]));
       expect(readKept(commentToKey(CARD))?.names).toEqual(["builder"]);

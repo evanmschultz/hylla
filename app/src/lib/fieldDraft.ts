@@ -10,7 +10,7 @@ import {
 } from "./deviceDrafts";
 import { sayPairingEndLeft } from "./pairingEndLeft";
 import { onPairingEnd } from "./remote/linkStatus";
-import { asideOwner, setAsideKept } from "./setAside";
+import { asideOwner, keptDraft, setAsideKept } from "./setAside";
 
 /**
  * Text typed into a field is kept until it is sent or the user deletes it
@@ -479,6 +479,8 @@ interface Held {
   asiding: boolean;
   /** The kept words on disk as an aside, which the typed words may go over. */
   keptAside: string | null;
+  /** The parts kept beside them (recipients, links), set aside with them. */
+  asideParts: [string, string][];
   /** Whether it was said that these words are not kept. */
   warned: boolean;
   stop: () => void;
@@ -506,6 +508,7 @@ function hold(key: string, words: string): Held {
     words,
     asiding: false,
     keptAside: null,
+    asideParts: [],
     warned: false,
     stop: () => {},
   };
@@ -521,10 +524,42 @@ function hold(key: string, words: string): Held {
   return h;
 }
 
-function drop(key: string, h: Held): void {
+/** Stops holding `h`; `tell: false` leaves telling to the caller. */
+function drop(key: string, h: Held, tell = true): void {
   if (held.get(key) !== h) return;
   held.delete(key);
   h.stop();
+  if (tell) tellDropped(key);
+}
+
+function tellDropped(key: string): void {
+  const box = fieldPlace(key).box;
+  for (const l of [...heldDropped]) l(box);
+}
+
+const heldDropped = new Set<(box: string) => void>();
+
+/**
+ * Calls `onDrop` with a box each time words typed into one of its fields stop
+ * waiting for it (`boxWaits`). Returns the way to stop.
+ */
+export function onHeldDropped(onDrop: (box: string) => void): () => void {
+  heldDropped.add(onDrop);
+  return () => {
+    heldDropped.delete(onDrop);
+  };
+}
+
+/**
+ * Whether words typed into a field of the box of `key` wait for it: its store
+ * is shut, or the words it keeps are being set aside. A pick for the box
+ * waits with them, so it goes beside the typed words, never the ones set
+ * aside.
+ */
+export function boxWaits(key: string): boolean {
+  const box = fieldPlace(key).box;
+  for (const k of held.keys()) if (fieldPlace(k).box === box) return true;
+  return false;
 }
 
 function dropAllHeld(): void {
@@ -546,28 +581,51 @@ function keepHeld(key: string, h: Held): void {
     return;
   }
   if (fieldPaused(key)) return;
+  const place = fieldPlace(key);
   const kept = readFieldDraft(key);
   if (kept === typed || kept.trim() === "" || kept === h.keptAside) {
-    drop(key, h);
+    // Told once the typed words are in the box, so a pick waiting with them
+    // goes beside them.
+    drop(key, h, false);
+    // What went aside beside the kept words goes from the box with them,
+    // unless it was picked again since.
+    const body = installed.read(place.box);
+    const gone: [string, string][] =
+      kept === h.keptAside && kept !== typed
+        ? h.asideParts
+            .filter(([part, was]) => partOf(body, part) === was)
+            .map(([part]) => [part, ""])
+        : [];
     try {
-      if (kept !== typed) writeFieldDraft(key, typed);
+      if (kept !== typed) writeParts(place.box, [[place.part, typed], ...gone]);
     } catch (e) {
       const again = hold(key, typed);
       again.warned = h.warned;
       warnHeld(again, e);
     }
+    tellDropped(key);
     return;
   }
+  // A text's recipients and links belong to it, and go aside with it.
+  const body = installed.read(place.box);
+  const parts: [string, string][] =
+    place.part === "text"
+      ? ASIDE_PARTS.flatMap((part): [string, string][] => {
+          const was = partOf(body, part);
+          return was === "" ? [] : [[part, was]];
+        })
+      : [];
   h.asiding = true;
   setAsideKept(
     installed,
-    asideOwner(fieldPlace(key).box),
-    kept,
+    asideOwner(place.box),
+    place.part === "text" ? keptDraft(kept, body) : kept,
     "kept-before-typing",
   ).then(
     () => {
       h.asiding = false;
       h.keptAside = kept;
+      h.asideParts = parts;
       // Kept words that changed meanwhile are set aside in their turn.
       keepHeld(key, h);
     },
@@ -578,6 +636,9 @@ function keepHeld(key: string, h: Held): void {
     },
   );
 }
+
+/** The parts of a box kept beside its text, which belong to that text. */
+const ASIDE_PARTS = ["to", "links"] as const;
 
 /** Says, once for these held words, that they are not kept. */
 function warnHeld(h: Held, e: unknown): void {

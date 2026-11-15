@@ -84,6 +84,20 @@ function linksOf(raw: unknown): LinkRequest[] {
   }
 }
 
+/**
+ * A box's kept draft as it is dropped: `text`, with the recipients and links
+ * the box keeps beside it (`body`), which belong to that text.
+ */
+export function keptDraft(text: string, body: BoxBody | undefined): Dropped {
+  const to = namesOf(body?.to);
+  const links = linksOf(body?.links);
+  return {
+    text,
+    ...(to.length > 0 ? { to } : {}),
+    ...(links.length > 0 ? { links } : {}),
+  };
+}
+
 /** How many asides this page has made. */
 let made = 0;
 

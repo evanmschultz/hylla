@@ -12,7 +12,7 @@ import {
   warnNotKept,
   writeFieldDraft,
 } from "@/lib/fieldDraft";
-import { type PickKind, useKeptPick } from "./keptPick";
+import { keepOrHold, type PickKind, useKeptPick } from "./keptPick";
 
 /** Where a comment's recipients are kept, by its card. */
 export function commentToKey(cardId: string): string {
@@ -92,6 +92,18 @@ const KEPT_TO: PickKind<KeptRecipients> = {
     to === null ? "" : JSON.stringify({ names: to.names, seen: to.seen }),
   over: (_kept, held) => held,
 };
+
+/**
+ * Keeps `kept` under `key` as `keepRecipients` does, or holds it until its
+ * box can take it (`keepOrHold`); `typed: false` is the page's.
+ */
+export function keepTo(
+  key: string,
+  kept: KeptRecipients | null,
+  typed: boolean,
+): void {
+  keepOrHold(key, KEPT_TO, kept, typed);
+}
 
 /**
  * The pick kept under `key`, its setter and `sent`, as `useKeptPick` gives

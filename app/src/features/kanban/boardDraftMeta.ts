@@ -3,8 +3,17 @@
  * copy of it (`boardDraft.tsx`).
  */
 
-import { placeOf, readPart, warnNotKept, writeParts } from "@/lib/fieldDraft";
+import type { DeviceDrafts } from "@/lib/deviceDrafts";
+import {
+  fieldPaused,
+  installedDeviceDrafts,
+  placeOf,
+  readPart,
+  warnNotKept,
+  writeParts,
+} from "@/lib/fieldDraft";
 import type { KanbanDraft, LinkRequest } from "@/lib/hylla";
+import { onPairingEnd } from "@/lib/remote/linkStatus";
 
 /** What the box holds. */
 export interface Content {
@@ -42,6 +51,10 @@ export const NO_META: Meta = { base: null, synced: null, sent: null };
  * place is never on disk at another generation than the words.
  */
 export function readMeta(key: string): Meta {
+  return heldPlace(key)?.meta ?? storedMeta(key);
+}
+
+function storedMeta(key: string): Meta {
   try {
     const raw: unknown = JSON.parse(readPart(placeOf(key)) || "null");
     if (typeof raw !== "object" || raw === null) return NO_META;
@@ -60,6 +73,8 @@ export function readMeta(key: string): Meta {
 }
 
 export function writeMeta(key: string, meta: Meta): void {
+  // A place held while the box was shut joins the store's before this one.
+  heldPlace(key);
   const pending = meta.pending ?? null;
   const posted = meta.posted === true;
   const empty =
@@ -86,9 +101,79 @@ export function writeMeta(key: string, meta: Meta): void {
       ],
     ]);
   } catch (e) {
+    holdPlace(key, meta);
     warnNotKept(e);
   }
 }
+
+/**
+ * A place written while its box is shut (`fieldPaused`): this device's
+ * drafts still opening, or not opened. The store takes no write then, and
+ * reads as keeping no place, though it may keep one from before. What this
+ * page learns of the board meanwhile (a version saved, a sent copy still to
+ * go) is held here and read back while the box stays shut, so a send takes
+ * the board's copy of its words away and no board read takes them back in.
+ */
+interface HeldPlace {
+  drafts: DeviceDrafts;
+  meta: Meta;
+  stop: () => void;
+}
+
+const heldPlaces = new Map<string, HeldPlace>();
+
+function holdPlace(key: string, meta: Meta): void {
+  const drafts = installedDeviceDrafts();
+  if (drafts === null || !fieldPaused(key)) return;
+  const was = heldPlaces.get(key);
+  if (was?.drafts === drafts) {
+    was.meta = meta;
+    return;
+  }
+  if (was !== undefined) dropPlace(key, was);
+  const h: HeldPlace = { drafts, meta, stop: () => {} };
+  heldPlaces.set(key, h);
+  // Joined to the store's as the box opens, though no box shows it by then.
+  h.stop = drafts.subscribe(placeOf(key).box, () => heldPlace(key));
+}
+
+function dropPlace(key: string, h: HeldPlace): void {
+  if (heldPlaces.get(key) !== h) return;
+  heldPlaces.delete(key);
+  h.stop();
+}
+
+/**
+ * The place held for `key` while its box is shut, or `null`. Once the box is
+ * open the held place joins the one the store kept: that one goes with the
+ * kept words the box then shows, and a removal the held one owes (a copy of
+ * words sent while shut) is added to it, so it is still made after a
+ * relaunch.
+ */
+function heldPlace(key: string): HeldPlace | null {
+  const h = heldPlaces.get(key);
+  if (h === undefined) return null;
+  if (h.drafts !== installedDeviceDrafts()) {
+    dropPlace(key, h);
+    return null;
+  }
+  if (fieldPaused(key)) return h;
+  dropPlace(key, h);
+  const kept = storedMeta(key);
+  const joined: Meta = {
+    ...kept,
+    sent: h.meta.sent ?? kept.sent,
+    pending: h.meta.pending ?? kept.pending ?? null,
+    posted: h.meta.posted === true || kept.posted === true,
+  };
+  if (JSON.stringify(joined) !== JSON.stringify(kept)) writeMeta(key, joined);
+  return null;
+}
+
+// A pairing's end forgets every place with the drafts.
+onPairingEnd(() => {
+  for (const [key, h] of heldPlaces) dropPlace(key, h);
+});
 
 export function signature(c: Content): string {
   return JSON.stringify([c.text, c.to, c.links]);

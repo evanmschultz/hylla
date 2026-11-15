@@ -13,10 +13,12 @@ import {
 } from "@/lib/fieldDraft";
 import type { KanbanCard, KanbanFreeCard } from "@/lib/hylla";
 import { useEffect, useRef, useState } from "react";
+import { claimPick } from "./keptPick";
 import {
   commentToKey,
   type KeptRecipients,
   keepRecipients,
+  keepTo,
   readKept,
 } from "./keptRecipients";
 import { lastRecipientsChange } from "./recipients";
@@ -93,23 +95,26 @@ export function useCommentTo(
     how?: FieldSet,
   ): void => {
     const seen = lastRecipientsChange(on);
-    keepRecipients(commentToKey(on.id), names, seen);
     const next: Shown = {
       kept: names === null ? null : { names: [...names], seen },
       typed: how?.typed !== false,
     };
+    // Held past this card's closing while the store cannot take it.
+    keepTo(commentToKey(on.id), next.kept, next.typed);
     setShown((was) => new Map(was).set(on.id, next));
   };
   // The person typed in the box: words they can send go to the To shown with
   // them, so names the page set are theirs now, and are kept as theirs. The
   // default shown while the store is shut is no pick of theirs: a To kept
   // from before, which they never saw, is not taken away by their typing.
-  const claim = (on: string): void =>
+  const claim = (on: string): void => {
+    claimPick(commentToKey(on));
     setShown((was) => {
       const it = was.get(on);
       if (it === undefined || it.typed || it.kept === null) return was;
       return new Map(was).set(on, { kept: it.kept, typed: true });
     });
+  };
   // The page's To gives way in the draw that finds the box open, with the
   // kept text and links that draw shows, so the box never shows one copy's
   // words with another's To. The effect above then lets it go.
