@@ -4,23 +4,17 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { readPngHeader } from "./pngHeader";
 
 // App Store Connect refuses an app whose marketing icon has an alpha channel,
-// and `tauri icon` writes every iOS icon with one. These checks need the real
-// `tauri icon`, Xcode's Swift and `sips`, so they run on macOS only.
+// and `tauri icon` writes every iOS icon with one. The script needs the real
+// `tauri icon` and Xcode's Swift, so these checks run on macOS only. The icons
+// are read in-process, so the checks start no program per icon.
 const onMac = process.platform === "darwin";
 
 const scripts = dirname(fileURLToPath(import.meta.url));
 const script = join(scripts, "ios-icons.sh");
 const committed = join(scripts, "..", "src-tauri", "gen", "apple", "Assets.xcassets", "AppIcon.appiconset");
-
-function sips(file: string, key: string): string {
-  const run = spawnSync("sips", ["-g", key, file], { encoding: "utf8" });
-  if (run.status !== 0) throw new Error(`sips -g ${key} ${file} failed: ${run.stderr}`);
-  const value = run.stdout.match(new RegExp(`^\\s*${key}: (.*)$`, "m"))?.[1];
-  if (value === undefined) throw new Error(`sips printed no ${key} for ${file}:\n${run.stdout}`);
-  return value.trim();
-}
 
 /** The pixel size a file name promises: `AppIcon-20x20@3x.png` is 60. */
 function promisedPixels(name: string): number {
@@ -58,15 +52,16 @@ describe.runIf(onMac)("ios-icons.sh", () => {
 
   it("writes every icon with no alpha channel", () => {
     expect(pngs(out)).toEqual(catalogueNames());
-    const withAlpha = pngs(out).filter((f) => sips(join(out, f), "hasAlpha") !== "no");
+    const withAlpha = pngs(out).filter((f) => readPngHeader(join(out, f)).hasAlpha);
     expect(withAlpha).toEqual([]);
   });
 
   it("writes every icon at the size its name promises", () => {
     expect(pngs(out)).toEqual(catalogueNames());
     for (const f of pngs(out)) {
-      const want = String(promisedPixels(f));
-      expect([f, sips(join(out, f), "pixelWidth"), sips(join(out, f), "pixelHeight")]).toEqual([f, want, want]);
+      const want = promisedPixels(f);
+      const { width, height } = readPngHeader(join(out, f));
+      expect([f, width, height]).toEqual([f, want, want]);
     }
   });
 
@@ -97,7 +92,7 @@ describe.runIf(onMac)("ios-icons.sh", () => {
 describe.runIf(onMac)("the committed iOS icon set", () => {
   it("has no alpha channel in any icon, so App Store Connect accepts it", () => {
     expect(pngs(committed)).toEqual(catalogueNames());
-    const withAlpha = pngs(committed).filter((f) => sips(join(committed, f), "hasAlpha") !== "no");
+    const withAlpha = pngs(committed).filter((f) => readPngHeader(join(committed, f)).hasAlpha);
     expect(withAlpha).toEqual([]);
   });
 
