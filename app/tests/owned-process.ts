@@ -47,9 +47,13 @@ export function spawnOwned(
 }
 
 /**
- * Ends the group of a child `spawnOwned` started, while this process still
- * holds its handle; never a name-based process match. Any other child is
- * refused before a signal: its pid need not name a group of its own.
+ * Ends the group of a child `spawnOwned` started; never a name-based process
+ * match. Any other child is refused before a signal: its pid need not name a
+ * group of its own. The guard only shows the caller used the helper. The
+ * signal still names the group by number, and the exit-field check below does
+ * not prove that number is still this child's: unverified, to be replaced by
+ * a wrapper that ends its own group (card
+ * unsafe-browser-test-scripts-signal-a-process-they-do-not-hold-2026-11-15).
  */
 export async function stopOwnedProcess(
   child: ChildProcess,
