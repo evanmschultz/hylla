@@ -3,6 +3,7 @@
 import { TEST_BOARD_SYNC } from "@/lib/boardSync.test-support";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
+import { HTTP_TIMEOUT_MS } from "@/lib/hylla/transport";
 import { RemoteError } from "@/lib/remote/rpcClient";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import { clearMocks } from "@tauri-apps/api/mocks";
@@ -121,6 +122,7 @@ function goingDown(
   });
   return {
     ...d,
+    isUp: () => isUp,
     down: () => {
       isUp = false;
     },
@@ -229,4 +231,180 @@ describe("KanbanPage with a card open while every read fails", () => {
     await poll(3);
     expect(d.calls("hylla_kanban_card").length - looked).toBe(3);
   }, 20_000);
+});
+
+/**
+ * Misses that came while a box was idle are not news to a send that starts
+ * later: only a miss after the send gave up is a moment to look again.
+ */
+describe("KanbanPage with misses before a send", () => {
+  const WHY = "the board's store is locked";
+
+  /** The card's own reads: each one is a look for a send with no reply. */
+  const looksOf = (d: { calls: (cmd: string) => unknown[] }) => () =>
+    d.calls("hylla_kanban_card").length;
+
+  /** The board fails `times` polls with the link up, then reads again. */
+  async function missWhileIdle(
+    d: ReturnType<typeof goingDown>,
+    body: HTMLElement,
+    times: number,
+  ): Promise<void> {
+    d.down();
+    await waitFor(() => within(body).getByTestId("kanban-card-load-error"), {
+      timeout: POLL * 4,
+    });
+    await poll(times);
+    d.up();
+    await poll();
+    await waitFor(
+      () =>
+        expect(within(body).queryByTestId("kanban-card-load-error")).toBeNull(),
+      { timeout: POLL * 3 },
+    );
+  }
+
+  it("an answer that gave up checks on the next miss alone, then hands the box back", async () => {
+    // While holding, a mark read waits until the test ends it with a miss:
+    // the board is then read at no other moment.
+    let holding = false;
+    const held: (() => void)[] = [];
+    const d = goingDown(() => WHY, card(), {
+      hylla_kanban_board_mark: () => {
+        if (holding)
+          return new Promise((_, reject) => held.push(() => reject(WHY)));
+        if (d.isUp()) return { mark: "1" };
+        throw WHY;
+      },
+      // The desktop never answers; the client gives up at its own deadline.
+      hylla_card_answer: () => {
+        d.down();
+        return new Promise(() => {});
+      },
+    });
+    const looks = looksOf(d);
+    render(<KanbanPage client={d.client} />);
+    const body = await openTheCard();
+    openPinnedBox();
+    const box = (await screen.findByLabelText(
+      /^Your reply to:/,
+    )) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "Fjord." } });
+    const before = looks();
+
+    await missWhileIdle(d, body, 3);
+    expect(looks()).toBe(before);
+
+    const form = screen.getByTestId("kanban-answer-form");
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Send reply" }));
+    });
+    // More misses while the answer is on its way, up to a second before its
+    // deadline. A mark read held from then is still well inside its own.
+    await poll(HTTP_TIMEOUT_MS / POLL - 1);
+    holding = true;
+    await poll(2);
+    await within(form).findByTestId("kanban-answer-checking");
+    expect(held.length).toBe(1);
+
+    // Starting to check is no miss: nothing is read for it.
+    await poll(2);
+    expect({
+      looked: looks() - before,
+      checking: within(form).queryByTestId("kanban-answer-checking") !== null,
+    }).toEqual({ looked: 0, checking: true });
+
+    // The next miss: one look, which fails as the board does.
+    await act(async () => {
+      held.shift()?.();
+    });
+    const alert = await within(form).findByRole(
+      "alert",
+      {},
+      { timeout: POLL * 3 },
+    );
+    expect(alert.textContent).toContain("No response yet");
+    expect(alert.textContent).toContain(WHY);
+    expect(looks() - before).toBe(1);
+    expect(within(form).queryByTestId("kanban-answer-checking")).toBeNull();
+    expect(box.value).toBe("Fjord.");
+    expect(box.disabled).toBe(false);
+    expect(
+      (
+        within(form).getByRole("button", {
+          name: "Send reply",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
+
+    // Later misses look no more: the box is handed back.
+    holding = false;
+    for (const end of held.splice(0)) await act(async () => end());
+    await poll(2);
+    expect(looks() - before).toBe(1);
+  }, 30_000);
+
+  it("a comment with no reply looks once per miss after it, never for misses before", async () => {
+    let saved = false;
+    let key = "";
+    const d = goingDown(() => WHY, card({ questions: [] }), {
+      hylla_card_comment: ({ request }) => {
+        key = (request as { key: string }).key;
+        d.down();
+        throw new RemoteError("disconnected", "reply lost after commit");
+      },
+      hylla_kanban_card: () => ({
+        card: null,
+        free_card: card({
+          questions: [],
+          comments: saved
+            ? [
+                {
+                  id: `hylla.work@main/comment/${key}`,
+                  author: "developer",
+                  body: "Fjord.",
+                },
+              ]
+            : [],
+        }),
+      }),
+    });
+    const looks = looksOf(d);
+    render(<KanbanPage client={d.client} />);
+    const body = await openTheCard();
+    openPinnedBox();
+    const form = await screen.findByTestId("kanban-comment-form");
+    const box = within(form).getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "Fjord." } });
+
+    const idle = looks();
+    await missWhileIdle(d, body, 3);
+    expect(looks()).toBe(idle);
+
+    await act(async () => {
+      fireEvent.click(
+        within(form).getByRole("button", { name: "Send comment" }),
+      );
+    });
+    await within(form).findByText("No reply yet");
+    await act(async () => {});
+    const before = looks();
+    expect(before).toBe(idle);
+
+    await poll();
+    expect(looks() - before).toBe(1);
+    await poll(2);
+    expect(looks() - before).toBe(3);
+    expect(within(form).queryByText("No reply yet")).not.toBeNull();
+    expect(box.value).toBe("Fjord.");
+
+    // The next look finds it saved: the box empties and stops looking.
+    saved = true;
+    await poll();
+    await waitFor(() => expect(box.value).toBe(""), { timeout: POLL * 3 });
+    expect(looks() - before).toBe(4);
+    expect(within(form).queryByText("No reply yet")).toBeNull();
+    await poll(2);
+    expect(looks() - before).toBe(4);
+  }, 30_000);
 });
