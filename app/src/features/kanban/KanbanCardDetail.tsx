@@ -158,6 +158,7 @@ import {
   columnLabel,
   isBoardCard,
   linkTargetWhat,
+  parentChoices,
   questionText,
 } from "./board";
 import { useBoardDraft } from "./boardDraft";
@@ -2667,34 +2668,6 @@ const REFUSED: Record<CardAction, string> = {
   delete: "Delete refused",
   nest: "Parent not changed",
 };
-
-/**
- * The cards `card` may go under: every other board card except those already
- * under it at any depth, which would make a loop, in the board's order. A
- * stored loop, which no write makes, ends the walk.
- */
-export function parentChoices(
-  card: KanbanFreeCard,
-  cards: readonly DetailCard[],
-): KanbanFreeCard[] {
-  const board = cards.filter(isBoardCard);
-  const under = new Map<string, string[]>();
-  for (const c of board) {
-    if (c.parent === undefined) continue;
-    under.set(c.parent, [...(under.get(c.parent) ?? []), c.id]);
-  }
-  const below = new Set<string>([card.id]);
-  const todo = [card.id];
-  while (todo.length > 0) {
-    const at = todo.pop() as string;
-    for (const child of under.get(at) ?? []) {
-      if (below.has(child)) continue;
-      below.add(child);
-      todo.push(child);
-    }
-  }
-  return board.filter((c) => !below.has(c.id));
-}
 
 /**
  * Where a board card sits among the others, said after its column: the card
