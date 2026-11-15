@@ -33,7 +33,7 @@
 //! The orchestrator-only tools still refuse a pinned serve first, and the
 //! agent-only ones refuse an unpinned serve first; [`reach`](crate::tools::card::reach) decides the card.
 //!
-//! A card entering a column declared `needs_human` asks the developer: it
+//! A card entering a column declared `needs_human` asks the developer once: it
 //! raises an ordinary question about itself on itself and pushes it, so it is
 //! answered, listed and announced exactly as any question to him is. Which
 //! columns do that is the declaration's, never a name here.
@@ -2976,10 +2976,10 @@ pub struct CardHistoryOutput {
 /// answered, pushed and listed exactly as one.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct NeedsYouOutput {
-    /// Node id of the card's open question about itself.
+    /// Node id of the card's question about itself, open or answered.
     pub question_id: String,
-    /// `true` when this call asked it; `false` when one was already open, so
-    /// nothing new was asked or pushed.
+    /// `true` when this call asked it; `false` when the card had already
+    /// raised one, open or answered, so nothing new was asked or pushed.
     pub raised: bool,
     /// The push; absent when nothing was raised.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -6650,9 +6650,9 @@ impl HyllaServer {
         })
     }
 
-    /// Makes `card`, which just entered `column`, answerable: its open question
-    /// about itself if one is already there, else a new one, pushed like any
-    /// question to the developer.
+    /// Makes `card`, which just entered `column`, answerable: the question it
+    /// already raised about itself, open or answered, else a new one, pushed
+    /// like any question to the developer. So a card asks once.
     #[allow(clippy::too_many_arguments)]
     async fn raise_needs_you(
         &self,
@@ -6682,13 +6682,13 @@ impl HyllaServer {
                 source: Box::new(source),
             }
         };
-        if let Some(open) = work
-            .open_card_question(&card.id)
+        if let Some(raised) = work
+            .raised_card_question(&card.id)
             .await
             .map_err(not_raised)?
         {
             return Ok(NeedsYouOutput {
-                question_id: open.to_string(),
+                question_id: raised.to_string(),
                 raised: false,
                 notify: None,
             });
@@ -10252,7 +10252,7 @@ impl HyllaServer {
     /// Posts a card to a declared column.
     #[tool(
         name = "hylla_card_create",
-        description = "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. The text is Markdown, shown rendered. A column declared needs_human makes the card ask the developer: a question from its title and text, pushed like any question. to, e.g. [\"planner\"], sends the card to each named session over its board channel. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends), and on a new card whoever to names is on it; a card may link itself only once it is made, by the card_id hylla_card_get returns."
+        description = "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. The text is Markdown, shown rendered. A column declared needs_human makes the card ask the developer once: a question from its title and text, pushed like any question. to, e.g. [\"planner\"], sends the card to each named session over its board channel. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends), and on a new card whoever to names is on it; a card may link itself only once it is made, by the card_id hylla_card_get returns."
     )]
     async fn hylla_card_create_tool(
         &self,
@@ -10267,7 +10267,7 @@ impl HyllaServer {
     /// Moves a board card to a declared column, at a place in its order.
     #[tool(
         name = "hylla_card_move",
-        description = "Orch-only: moves a board card to a declared column, or to another place in its own column with position (0 is the top of the column's order). A move with position, by a person or an agent, saves the column's whole order: each card keeps that place until its next activity. To get the places, first read with include_position true. Without position a card entering a column arrives on top. Refuses an undeclared column and a column private to the person. Records who moved it in the card's history (hylla_card_history), never in its thread. Entering a column declared needs_human makes the card ask the developer, once while that question is open."
+        description = "Orch-only: moves a board card to a declared column, or to another place in its own column with position (0 is the top of the column's order). A move with position, by a person or an agent, saves the column's whole order: each card keeps that place until its next activity. To get the places, first read with include_position true. Without position a card entering a column arrives on top. Refuses an undeclared column and a column private to the person. Records who moved it in the card's history (hylla_card_history), never in its thread. Entering a column declared needs_human makes the card ask the developer, once: a card whose own question is open or answered asks nothing again. Ask a new question with hylla_question_ask."
     )]
     async fn hylla_card_move_tool(
         &self,
@@ -13880,7 +13880,7 @@ mod tests {
     /// An orchestrator serve that pushes to one registered phone, with phone
     /// notices on, over a stand-in for Apple's host whose log shows every
     /// push on the wire.
-    async fn phone_server(
+    pub(super) async fn phone_server(
         dir: &tempfile::TempDir,
     ) -> (HyllaServer, hylla_test_support::apns_server::Log) {
         use hylla_test_support::apns_server;
