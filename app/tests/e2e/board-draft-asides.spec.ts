@@ -449,6 +449,40 @@ test.describe("words a draft choice drops are kept on the card (live devserver)"
     await clearCardDrafts(page.request, cardId);
   });
 
+  test("put both in this box: one draft holds both, nothing is set aside", async ({
+    page,
+    recoverySession,
+  }, testInfo) => {
+    const { cardId, detail, box, clash } = await clashOverAddition(
+      page,
+      testInfo,
+      "asides-both",
+    );
+    const both = `${MAIN}\n\n${ADDITION}`;
+    await clash.getByRole("button", { name: "Put both in this box" }).click();
+    await expect(clash).toHaveCount(0);
+    await expect(box).toHaveValue(both);
+    await expect(keptList(detail)).toHaveCount(0);
+    await expect
+      .poll(
+        async () => (await draftOf(page.request, { card_id: cardId }))?.text,
+      )
+      .toBe(both);
+    await expect
+      .poll(() => asidesOnDisk(page.request, recoverySession, cardId))
+      .toEqual([]);
+    await box.scrollIntoViewIfNeeded();
+    await shots(page, testInfo, "both-in-the-box");
+
+    // One draft on the device too: the page comes back with it and no clash.
+    const again = await reopen(page, cardId);
+    await expect(commentBox(again)).toHaveValue(both);
+    await expect(again.getByTestId("draft-clash")).toHaveCount(0);
+    await expect(keptList(again)).toHaveCount(0);
+
+    await clearCardDrafts(page.request, cardId);
+  });
+
   test("use the board's version: the box's words are set aside", async ({
     page,
     recoverySession,
