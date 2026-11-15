@@ -182,15 +182,12 @@ export const LANGUAGES: LanguageDefinition[] = [
     userSelectable: true,
   },
   {
+    // A Vue file is HTML-shaped: its template, script and style blocks
+    // colour as HTML, JavaScript and CSS. No installed package colours PHP,
+    // so a .php file opens as plain text.
     name: "Vue",
     extensions: ["vue"],
-    loader: () => import("@codemirror/lang-vue").then((m) => m.vue()),
-  },
-  {
-    name: "PHP",
-    extensions: ["php"],
-    loader: () =>
-      import("@codemirror/lang-php").then((m) => m.php({ plain: true })),
+    loader: () => import("@codemirror/lang-html").then((m) => m.html()),
   },
   {
     name: "C",

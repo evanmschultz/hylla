@@ -40,6 +40,7 @@ import {
   signatureOf,
   writeMeta,
 } from "./boardDraftMeta";
+import { fillBox, type Join, keepChoice } from "./joinVersions";
 
 /** How long typing rests before the board copy follows. */
 const SAVE_AFTER_MS = 600;
@@ -124,8 +125,8 @@ export interface BoardDraft {
    * neither choice acts again meanwhile.
    */
   choosing: boolean;
-  /** Saves this device's text over the board's. */
-  keepMine: () => void;
+  /** Saves the box over the board's text; `join` first puts both in it. */
+  keepMine: (join?: Join) => void;
   /** Takes the board's text into this device's box. */
   takeTheirs: () => void;
   /** The text was sent: the board's copy goes, as this device last had it. */
@@ -858,34 +859,31 @@ export function useBoardDraft({
     [awake],
   );
 
-  const keepMine = useCallback((): void => {
-    const current = clash?.current ?? null;
-    // The board's other version is saved over: it stays on this device.
-    const theirs: Content | null =
-      current === null
-        ? null
-        : { text: current.text, to: current.to, links: current.links ?? [] };
-    const same =
-      theirs !== null && signature(theirs) === signature(content.current);
-    choose(
-      same ? null : theirs,
-      "board-version",
-      () => true,
-      () => {
-        const meta = readMeta(key);
-        writeMeta(key, {
-          base: current?.version ?? null,
-          synced: meta.synced,
-          sent: null,
-        });
-        showClash(null);
-        // Saved even when the box holds just what it last saved, as when its
-        // draft was sent or removed elsewhere.
-        probe.current = true;
-        void save();
-      },
-    );
-  }, [clash, key, choose, save, showClash]);
+  const keepMine = useCallback<BoardDraft["keepMine"]>(
+    (join) => {
+      const current = clash?.current ?? null;
+      const { drop, put } = keepChoice(current, content.current, join);
+      choose(
+        drop,
+        "board-version",
+        () => true,
+        () => {
+          if (put !== null) fillBox(put, content, setters.current);
+          writeMeta(key, {
+            base: current?.version ?? null,
+            synced: readMeta(key).synced,
+            sent: null,
+          });
+          showClash(null);
+          // Saved even when the box holds just what it last saved, as when its
+          // draft was sent or removed elsewhere.
+          probe.current = true;
+          void save();
+        },
+      );
+    },
+    [clash, key, choose, save, showClash],
+  );
 
   const takeTheirs = useCallback((): void => {
     const current = clash?.current ?? null;

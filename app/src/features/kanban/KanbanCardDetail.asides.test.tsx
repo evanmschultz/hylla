@@ -3,6 +3,7 @@
 import { installedDeviceDrafts } from "@/lib/fieldDraft";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanFreeCard } from "@/lib/hylla";
+import { pendingQuestion, settleQuestion } from "@/lib/questionLink";
 import { asidesOf, setAside } from "@/lib/setAside";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
@@ -35,6 +36,9 @@ await vi.hoisted(async () => {
 
 beforeEach(() => stubDraftStorage());
 afterEach(() => {
+  // A link pressed here leaves no open request for the next test.
+  const left = pendingQuestion();
+  if (left !== null) settleQuestion(left);
   cleanup();
   clearMocks();
   vi.unstubAllGlobals();
@@ -71,8 +75,11 @@ function card(): KanbanFreeCard {
   };
 }
 
-/** The card, open; `gone` once someone else archived or deleted it. */
-function panel(gone = false): void {
+/**
+ * The card, open; `gone` once someone else archived or deleted it. `others`
+ * are the rest of the board as read.
+ */
+function panel(gone = false, others: KanbanFreeCard[] = []): void {
   const board = new DraftBoard();
   const d = desktop({
     ...board.answers(),
@@ -81,6 +88,7 @@ function panel(gone = false): void {
   render(
     <KanbanCardDetail
       card={card()}
+      boardCards={others.length > 0 ? [card(), ...others] : undefined}
       gone={gone}
       person={ME}
       recipientsDefault={[]}
@@ -232,6 +240,53 @@ describe("a card's asides", () => {
     );
     expect(screen.queryByRole("heading", { name: KEPT })).toBe(null);
     expect(asidesOf(installedDeviceDrafts(), CARD)).toEqual([]);
+  });
+
+  const OTHER_TITLE = "The plan elsewhere";
+  const other = (): KanbanFreeCard => ({
+    ...card(),
+    id: OTHER,
+    title: OTHER_TITLE,
+  });
+  const linksLine = (section: HTMLElement) =>
+    [...section.querySelectorAll("p")].find((p) =>
+      p.textContent?.startsWith("Links: "),
+    ) as HTMLElement;
+
+  it("copy an aside's text, To and Links as plain words, a linked card by its id, whatever the board names it", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    keepWhole("1", "See [the plan](./ref/a)");
+    panel(false, [other()]);
+    await act(async () =>
+      fireEvent.click(
+        within(kept()).getByRole("button", { name: "Copy my text" }),
+      ),
+    );
+    expect(writeText).toHaveBeenCalledWith(
+      `See [the plan](./ref/a)\n${TO_LINE}\n${LINKS_LINE}`,
+    );
+  });
+
+  it("show a linked card the board holds by its title, as a link that opens that card", () => {
+    keepWhole("1", "See [the plan](./ref/a)");
+    panel(false, [other()]);
+    const line = linksLine(kept());
+    expect(line.textContent).toBe(
+      `Links: ${OTHER_TITLE}, app/src/main.tsx, c-1, Ana`,
+    );
+    const link = within(line).getByRole("link", { name: OTHER_TITLE });
+    expect(within(line).getAllByRole("link")).toEqual([link]);
+    fireEvent.click(link);
+    expect(pendingQuestion()).toMatchObject({ id: OTHER, what: "card" });
+  });
+
+  it("show a linked card the board does not hold by its id, as plain words", () => {
+    keepWhole("1", "See [the plan](./ref/a)");
+    panel();
+    const line = linksLine(kept());
+    expect(line.textContent).toBe(LINKS_LINE);
+    expect(within(line).queryAllByRole("link")).toEqual([]);
   });
 
   it("of another card are not shown", () => {

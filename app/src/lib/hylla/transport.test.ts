@@ -276,9 +276,16 @@ describe("httpRequest transport primitive", () => {
       await expect(
         httpRequest<unknown>(base, "/json", { body: {} }),
       ).rejects.toMatchObject({ kind: "http", status: 400, body });
+      // The answer's own words travel apart from the request line.
       await expect(
         httpRequest<null>(base, "/prose", { method: "DELETE" }),
-      ).rejects.toMatchObject({ kind: "http", status: 404, body: undefined });
+      ).rejects.toMatchObject({
+        kind: "http",
+        status: 404,
+        body: undefined,
+        detail: "no such name",
+        message: "404 /prose: no such name",
+      });
     } finally {
       await close(server);
     }

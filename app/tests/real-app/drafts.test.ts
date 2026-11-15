@@ -687,7 +687,7 @@ describe.skipIf(!declared)("drafts on the real desktop app", () => {
     const clash = await wd.until("the clash said", () =>
       text('[data-testid="draft-clash"]'),
     );
-    expect(clash).toContain("This draft changed on the other device");
+    expect(clash).toContain("This draft has two versions");
     expect(clash).toContain(RIVAL);
     expect(await commentBox()).toBe(`${PHONE} And more from the Mac.`);
     await settle('[data-testid="draft-clash"]');
@@ -708,7 +708,7 @@ describe.skipIf(!declared)("drafts on the real desktop app", () => {
          return cut;`,
       ),
     ).toEqual([]);
-    // Both choices sit inside the notice in the narrow pane, neither drawn
+    // Every choice sits inside the notice in the narrow pane, none drawn
     // over its edge.
     expect(
       await spilled(
@@ -718,7 +718,10 @@ describe.skipIf(!declared)("drafts on the real desktop app", () => {
     ).toEqual([]);
     await shot("drafts-11-both-texts-kept");
     expect(await axe('[data-testid="kanban-card-detail"]')).toEqual([]);
-    await clickWords('[data-testid="draft-clash"] button', "Keep my text");
+    await clickWords(
+      '[data-testid="draft-clash"] button',
+      "Use the text in this box",
+    );
     await wd.until("the Mac's text on the board", async () =>
       (await commentDraft(card))?.text === `${PHONE} And more from the Mac.`
         ? true

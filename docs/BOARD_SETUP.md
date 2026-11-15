@@ -38,10 +38,19 @@ Install and open the app first.
 
 If you cannot name the commit, stop. Do not guess.
 
-In a clean checkout at that commit, from its root, run:
+**If Hylla is already installed and has data, never put a new `hylla` over it by hand.**
+A new program upgrades the databases it opens, with no backup.
+Use the install script. It waits for you to quit the app, backs up every database and checks each copy, then swaps the app and the program together:
 
 ```sh
-cargo install --locked --path crates/hylla-cli
+scripts/stable-install.sh <new Hylla.app> <new hylla program> <log file>
+```
+
+**Only on a first install, where no Hylla data exists yet,** build the program in a clean checkout at that commit, from its root, and copy it onto your PATH:
+
+```sh
+cargo build --release --locked -p hylla-cli
+install -m 755 target/release/hylla "$HOME/.cargo/bin/hylla"
 ```
 
 Then check which `hylla` runs. Step 6 starts the first one on your PATH:

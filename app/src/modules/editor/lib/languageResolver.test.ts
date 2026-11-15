@@ -1,4 +1,5 @@
 import { LEGACY_THEME_FILE_EXT } from "@/modules/theme/themeFileExt";
+import type { LanguageSupport } from "@codemirror/language";
 import { describe, expect, it } from "vitest";
 import { resolveDisplayName, resolveLanguage } from "./languageResolver";
 
@@ -56,6 +57,20 @@ describe("resolveDisplayName", () => {
     expect((await resolveLanguage(`b${LEGACY_THEME_FILE_EXT}`))?.name).toBe(
       "Hylla Theme",
     );
+  });
+
+  // No installed package colours PHP, so a .php file opens as plain text.
+  it("opens PHP files as plain text", async () => {
+    expect(resolveDisplayName("index.php")).toBe("Index.php");
+    expect(await resolveLanguage("/site/index.php")).toBeNull();
+  });
+
+  // A Vue file is an HTML-shaped file, so the HTML language colours it.
+  it("colours Vue files with the HTML language", async () => {
+    expect(resolveDisplayName("App.vue")).toBe("Vue");
+    const result = await resolveLanguage("/src/App.vue");
+    expect(result?.id).toBe("vue");
+    expect((result?.ext as LanguageSupport).language.name).toBe("html");
   });
 
   it("falls back to a capitalized basename for unknown files", () => {
