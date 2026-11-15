@@ -427,6 +427,7 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "10000"),
                 ("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "256"),
                 ("HYLLA_REMOTE_TERMINAL__REPAINT_HOLD_MS", "50"),
+                ("HYLLA_REMOTE_TERMINAL__REPAINT_WAIT_LIMIT_MS", "2000"),
             ]
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v.to_owned())),
@@ -1245,8 +1246,12 @@ mod tests {
         let pty = test_support::resize_listener(ID, test_support::Flood::AtStart, channel);
         wait_for("the program is past its replay", &desktop, b"ready-42", 1).await;
         // Far longer than `wait_for` waits, so a key held for the repaint
-        // never lands in time.
-        let server = server_with(&[("HYLLA_REMOTE_TERMINAL__REPAINT_HOLD_MS", "60000")]).await;
+        // never lands in time. The wait limit may be no shorter than the hold.
+        let server = server_with(&[
+            ("HYLLA_REMOTE_TERMINAL__REPAINT_HOLD_MS", "60000"),
+            ("HYLLA_REMOTE_TERMINAL__REPAINT_WAIT_LIMIT_MS", "60000"),
+        ])
+        .await;
         let (ws, _) = authed(&server).await;
 
         let viewer = Frames::attach(ws, ID).await;

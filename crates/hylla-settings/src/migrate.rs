@@ -105,7 +105,9 @@
 //! [`TERMINAL_LIVENESS_STEP`] the shipped `liveness_check_ms` into a
 //! `terminal.sessions` row that predates it), then
 //! [`BOARD_SEARCH_DEADLINE_STEP`] the shipped `search_deadline_ms` into a
-//! `board.search` row that lacks it, with a durable migration record. Each future change
+//! `board.search` row that lacks it, with a durable migration record, then
+//! [`PHONE_LINK_REPAINT_WAIT_STEP`] a `tuning.repaint_wait_limit_ms` no shorter
+//! than the row's own hold into a `phone_link` row that predates it. Each future change
 //! appends a `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released — later reshapes
 //! are new steps, never edits to an old block.
@@ -122,7 +124,11 @@ use crate::{SealDriverError, SettingsError, retry, util};
 mod race_tests;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = BOARD_COMMENT_TIMEOUT_STEP;
+pub const SCHEMA_VERSION: i64 = PHONE_LINK_REPAINT_WAIT_STEP;
+
+/// Existing phone links need a declared bound on how long a repaint waits for
+/// a program to answer the taller size.
+pub(crate) const PHONE_LINK_REPAINT_WAIT_STEP: i64 = BOARD_COMMENT_TIMEOUT_STEP + 1;
 
 /// Existing board sync declarations need an editable comment confirmation wait.
 pub(crate) const BOARD_COMMENT_TIMEOUT_STEP: i64 = BOARD_SEARCH_DEADLINE_STEP + 1;
@@ -1389,6 +1395,33 @@ UPDATE settings
  WHERE key = 'terminal.sessions'
    AND json_type(value) = 'object'
    AND json_type(value, ?1) IS NULL
+"#;
+
+/// The [`PHONE_LINK_REPAINT_WAIT_STEP`] step: a `phone_link` row saved before
+/// `tuning.repaint_wait_limit_ms` existed takes the shipped value, or its own
+/// `repaint_hold_ms` where that is longer, since a wait under the hold is
+/// refused. A row that holds the field keeps its own; one that is not a JSON
+/// object with a `tuning` object is left to the read path, which names it.
+/// `?1` the shipped value, `?2` the timestamp. Self-idempotent. FROZEN once
+/// shipped.
+const DDL_PHONE_LINK_REPAINT_WAIT: &str = r#"
+UPDATE settings
+   SET value = json_set(
+           value,
+           '$.tuning.repaint_wait_limit_ms',
+           CASE
+               WHEN json_type(value, '$.tuning.repaint_hold_ms') = 'integer'
+                AND json_extract(value, '$.tuning.repaint_hold_ms') > ?1
+               THEN json_extract(value, '$.tuning.repaint_hold_ms')
+               ELSE ?1
+           END
+       ),
+       updated_at = ?2
+ WHERE key = 'phone_link'
+   AND CASE WHEN json_valid(value) THEN
+       json_type(value, '$.tuning') = 'object'
+       AND json_type(value, '$.tuning.repaint_wait_limit_ms') IS NULL
+   ELSE 0 END
 "#;
 
 /// The [`PHONE_LINK_PARTS_STEP`] step, once per field: a `phone_link` row
@@ -3037,6 +3070,21 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
                            AND json_type(value, '$.comment_timeout_ms') IS NULL
                        ELSE 0 END",
                     [Value::Integer(timeout), Value::Text(util::now_rfc3339()?)],
+                )
+                .seal()?;
+            }
+        }
+        from if from == PHONE_LINK_REPAINT_WAIT_STEP - 1 => {
+            if !fresh && table_exists(tx, "settings")? {
+                let shipped = crate::shipped_phone_link()?.tuning.repaint_wait_limit_ms;
+                let shipped = i64::try_from(shipped).map_err(|e| {
+                    SettingsError::CorruptRow(format!(
+                        "shipped phone_link repaint_wait_limit_ms {shipped}: {e}"
+                    ))
+                })?;
+                tx.execute(
+                    DDL_PHONE_LINK_REPAINT_WAIT,
+                    [Value::Integer(shipped), Value::Text(util::now_rfc3339()?)],
                 )
                 .seal()?;
             }
@@ -7089,10 +7137,11 @@ mod tests {
                 COMMAND_CONTINUATION_STEP,
                 BOARD_SEARCH_DEADLINE_STEP,
                 BOARD_COMMENT_TIMEOUT_STEP,
+                PHONE_LINK_REPAINT_WAIT_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                56, 57, 58, 59, 60, 61, 62, 63, 64, 65
+                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -7336,7 +7385,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, BOARD_COMMENT_TIMEOUT_STEP);
+        assert_eq!(SCHEMA_VERSION, PHONE_LINK_REPAINT_WAIT_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await

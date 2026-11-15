@@ -80,6 +80,14 @@ pub struct Session {
     /// Where this terminal's agent stands. Each signal is reported while it
     /// is held, so one read under it falls wholly before or after a signal.
     agent: Arc<Mutex<Option<AgentNow>>>,
+    /// Told each time the reader takes output from the program, so a repaint
+    /// can wait for the program to answer the size it set.
+    pub(super) printed: Arc<tokio::sync::watch::Sender<()>>,
+}
+
+/// The sender a new session tells of its program's output.
+fn printed() -> Arc<tokio::sync::watch::Sender<()>> {
+    Arc::new(tokio::sync::watch::channel(()).0)
 }
 
 /// A turn at sizing one terminal: while it is held no other resize lands, so a
@@ -908,6 +916,7 @@ pub(super) fn ended(
         })),
         resizing: Mutex::default(),
         agent: Arc::default(),
+        printed: printed(),
     })
 }
 
@@ -991,6 +1000,7 @@ fn start_daemon_session(
         })),
         resizing: Mutex::default(),
         agent: Arc::default(),
+        printed: printed(),
     });
     start_threads(
         id,
@@ -1129,6 +1139,7 @@ pub(super) fn spawn_command(
         })),
         resizing: Mutex::default(),
         agent: Arc::default(),
+        printed: printed(),
     });
     start_threads(id, &session, host, Feed::Local(reader), Exit::Child(child));
     Ok((session, size))
@@ -1142,6 +1153,7 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
     let answered = session.answered.clone();
     let fanout = session.fanout.clone();
     let writer = session.writer.clone();
+    let printed = session.printed.clone();
 
     let pending: Arc<Pending> =
         Arc::new((Mutex::new(Vec::with_capacity(READ_BUF)), Condvar::new()));
@@ -1206,6 +1218,12 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
                 }
                 g.extend_from_slice(&filtered);
                 cv.notify_one();
+                drop(g);
+                // Only a repaint watches, so a session nobody repaints pays
+                // one atomic read per chunk.
+                if printed.receiver_count() > 0 {
+                    printed.send_modify(|_| {});
+                }
             };
             let ended = match &mut feed {
                 Feed::Local(reader) => {
@@ -1537,6 +1555,7 @@ mod tests {
             sink: Default::default(),
             resizing: Mutex::default(),
             agent: Arc::default(),
+            printed: printed(),
         });
 
         assert!(
@@ -1593,6 +1612,7 @@ mod tests {
             sink: Default::default(),
             resizing: Mutex::default(),
             agent: Arc::default(),
+            printed: printed(),
         });
 
         drop_session(session);

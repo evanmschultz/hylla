@@ -719,6 +719,10 @@ mod tests {
                 ),
                 ("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "256".to_owned()),
                 ("HYLLA_REMOTE_TERMINAL__REPAINT_HOLD_MS", "100".to_owned()),
+                (
+                    "HYLLA_REMOTE_TERMINAL__REPAINT_WAIT_LIMIT_MS",
+                    "2000".to_owned(),
+                ),
                 ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256".to_owned()),
                 (
                     "HYLLA_REMOTE_TERMINAL__MAX_FRAME_BYTES",

@@ -994,6 +994,12 @@ mod tests {
     /// The shipped frame bound, as the fixture declares it.
     const MAX_FRAME_BYTES: &str = "4194304";
 
+    /// Past the [`STOPPED_AT_MOST`] a late-run test keeps its program
+    /// stopped, so the repaint still holds the taller size when the program
+    /// goes on, and well short of `next`'s 15 s, so a repaint that never
+    /// ends fails as silence. A test whose program answers waits no longer.
+    const REPAINT_WAIT_LIMIT_MS: &str = "10000";
+
     /// The declared frame bound, as a unit outside a served link sees it.
     pub(super) fn max_frame() -> usize {
         super::super::server::declared_max_frame(&declaration(None)).expect("a declared bound")
@@ -1045,6 +1051,10 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "10000"),
                 ("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "256"),
                 ("HYLLA_REMOTE_TERMINAL__REPAINT_HOLD_MS", "50"),
+                (
+                    "HYLLA_REMOTE_TERMINAL__REPAINT_WAIT_LIMIT_MS",
+                    REPAINT_WAIT_LIMIT_MS,
+                ),
                 ("HYLLA_REMOTE_TERMINAL__MAX_FRAME_BYTES", MAX_FRAME_BYTES),
                 ("HYLLA_REMOTE_TERMINAL__REPLY_PART_BYTES", PART_BYTES),
                 ("HYLLA_REMOTE_TERMINAL__HELD_REPLY_BYTES", HELD_BYTES),
@@ -4865,8 +4875,67 @@ mod tests {
         );
     }
 
+    /// DL-488, bounded: a program that never answers the taller size keeps it
+    /// only until the declared wait limit. The size then goes back though the
+    /// program is still stopped, and the phone's live output goes on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_program_that_never_answers_a_repaint_has_its_size_back_at_the_wait_limit() {
+        let _fresh = testing::fresh();
+        const PTY: u32 = 9306;
+        // Past the 50 ms hold, so the wait limit is what ends the repaint.
+        const WAIT_LIMIT: Duration = Duration::from_millis(300);
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (spawned, screen) = resize_listener(PTY, Flood::AtStart);
+        let ready = shows(&screen, b"ready-42", 1).await;
+        let mut declared = declared_holding(Some(ATTACH_COMMANDS), &BOUNDS, "1");
+        declared.push(Layer::from_pairs(std::iter::once((
+            "HYLLA_REMOTE_TERMINAL__REPAINT_WAIT_LIMIT_MS".to_owned(),
+            WAIT_LIMIT.as_millis().to_string(),
+        ))));
+        let server = testing::serve(&declared, app.handle())
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+
+        let stopped = Stopped::stop(&spawned);
+        let attached_at = tokio::time::Instant::now();
+        let mut ip = phone(&server).await;
+        let mut seen = Viewer::default();
+        ask(&mut ip, &mut seen, attach_to(1, PTY, "iphone")).await;
+        let cut = serde_json::json!({"replay": "begin", "truncated": true});
+        watch_until(&mut ip, &mut seen, |g| g.saw(&replay_end())).await;
+        let attached_cut = seen.saw(&cut);
+        // Read live only once the repaint is over.
+        spawned.tell_viewers(b"after-the-repaint");
+        watch_until(&mut ip, &mut seen, |g| {
+            occurrences(&g.live_since_replays(), b"after-the-repaint") > 0
+        })
+        .await;
+        let streamed = occurrences(&seen.live_since_replays(), b"after-the-repaint") > 0;
+        let waited = attached_at.elapsed();
+        let size_while_stopped = crate::modules::pty::live_size(PTY);
+        drop(stopped);
+
+        assert_eq!(
+            (
+                ready,
+                attached_cut,
+                streamed,
+                waited >= WAIT_LIMIT,
+                size_while_stopped,
+                spawned.alive(),
+            ),
+            (true, true, true, true, Some((80, 24)), true),
+            "waited {waited:?}\nstray {:?}",
+            seen.stray,
+        );
+    }
+
     /// Far past the 50 ms repaint hold the tests declare, so the hold is over
-    /// while the program is stopped, and far short of `next`'s 15 s.
+    /// while the program is stopped, far short of the declared wait limit, so
+    /// the taller size is still held when the program goes on, and far short
+    /// of `next`'s 15 s.
     const STOPPED_AT_MOST: Duration = Duration::from_secs(2);
 
     /// `sig` to this test's own child `pid`.

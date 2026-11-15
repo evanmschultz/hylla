@@ -575,6 +575,7 @@ pub fn cascade(link: &PhoneLink, data_root: &Utf8Path) -> Result<Cascade, Vec<In
         ("TYPING_WAIT_LIMIT_MS", t.typing_wait_limit_ms),
         ("TYPING_QUEUE_MAX", t.typing_queue_max),
         ("REPAINT_HOLD_MS", t.repaint_hold_ms),
+        ("REPAINT_WAIT_LIMIT_MS", t.repaint_wait_limit_ms),
         ("OUTBOUND_FRAMES", t.outbound_frames),
         ("CONCURRENT_CALLS", t.concurrent_calls),
         ("MAX_FRAME_BYTES", t.max_frame_bytes),

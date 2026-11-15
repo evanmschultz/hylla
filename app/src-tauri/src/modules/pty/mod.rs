@@ -695,6 +695,14 @@ impl RemoteSession {
         })
     }
 
+    /// Marks each later chunk the program prints, as its terminal reads it;
+    /// bytes handed straight to the viewers are not the program's. `None`
+    /// once the session has closed. Viewers are untouched: the watch holds
+    /// no bytes, only that something was printed.
+    pub(crate) fn watch_output(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        Some(self.session.upgrade()?.printed.subscribe())
+    }
+
     /// The second half: back to the size before [`Self::grow`]. A terminal
     /// sized by someone else meanwhile keeps their size, which is the one it
     /// should have and which told the program already. Read and put back in

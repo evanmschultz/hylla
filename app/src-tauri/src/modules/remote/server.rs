@@ -1887,7 +1887,7 @@ mod tests {
         ("HYLLA_REMOTE_TERMINAL__REPLAY_RING_BYTES", "65536"),
         ("HYLLA_REMOTE_TERMINAL__BROADCAST_CHUNKS", "64"),
     ];
-    const FILTERS: [(&str, &str); 7] = [
+    const FILTERS: [(&str, &str); 8] = [
         ("HYLLA_REMOTE_TERMINAL__OSC_SELECTORS", "0,2,8"),
         ("HYLLA_REMOTE_TERMINAL__OSC_MAX_BYTES", "4096"),
         ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "64"),
@@ -1895,6 +1895,7 @@ mod tests {
         ("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "10000"),
         ("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "256"),
         ("HYLLA_REMOTE_TERMINAL__REPAINT_HOLD_MS", "100"),
+        ("HYLLA_REMOTE_TERMINAL__REPAINT_WAIT_LIMIT_MS", "2000"),
     ];
     /// The failed-authentication limit last, so a test can swap or drop it
     /// without disturbing the three before it.
@@ -2116,6 +2117,29 @@ mod tests {
             ),
             (true, true),
             "{no_repaint_hold}\n{zero_repaint_hold}"
+        );
+        // How long a late program may hold the taller size is the user's too.
+        // A limit under the hold is refused by name, never cut to the hold.
+        let no_repaint_wait =
+            refusal(&declared(&[&FANOUT[..], &FILTERS[..7], &GATE[..]].concat())).await;
+        let repaint_wait_under_hold = refusal(&declared(
+            &[
+                &FANOUT[..],
+                &FILTERS[..7],
+                &GATE[..],
+                &[("HYLLA_REMOTE_TERMINAL__REPAINT_WAIT_LIMIT_MS", "99")],
+            ]
+            .concat(),
+        ))
+        .await;
+        assert_eq!(
+            (
+                no_repaint_wait.contains(super::super::share::REPAINT_WAIT_LIMIT_KEY),
+                repaint_wait_under_hold.contains(super::super::share::REPAINT_WAIT_LIMIT_KEY),
+                repaint_wait_under_hold.contains("99"),
+            ),
+            (true, true, true),
+            "{no_repaint_wait}\n{repaint_wait_under_hold}"
         );
         let whole = whole().await;
         assert_eq!(

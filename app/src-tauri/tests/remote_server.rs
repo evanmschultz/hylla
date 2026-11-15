@@ -157,6 +157,7 @@ async fn lan_server_admits_only_a_sealed_handshake_from_an_allowed_origin_and_is
             ("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "10000"),
             ("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "256"),
             ("HYLLA_REMOTE_TERMINAL__REPAINT_HOLD_MS", "100"),
+            ("HYLLA_REMOTE_TERMINAL__REPAINT_WAIT_LIMIT_MS", "2000"),
             ("HYLLA_REMOTE_TERMINAL__COMMANDS", "pty_list_shells"),
             ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256"),
             ("HYLLA_REMOTE_TERMINAL__MAX_FRAME_BYTES", "4194304"),

@@ -109,6 +109,10 @@ pub struct PhoneLinkTuningDto {
     /// How long a full-screen program is kept a row taller to make it redraw
     /// for a phone, in milliseconds. 0 is refused when the link starts.
     pub repaint_hold_ms: u64,
+    /// How long, from the size growing, a full-screen program that has
+    /// printed nothing since keeps the taller size, in milliseconds. A save
+    /// under `repaint_hold_ms` is refused.
+    pub repaint_wait_limit_ms: u64,
     pub outbound_frames: u64,
     pub concurrent_calls: u64,
     /// The largest app frame either end sends or accepts, in bytes; ADMIT
@@ -156,6 +160,7 @@ impl From<PhoneLinkDto> for PhoneLink {
             typing_wait_limit_ms,
             typing_queue_max,
             repaint_hold_ms,
+            repaint_wait_limit_ms,
             outbound_frames,
             concurrent_calls,
             max_frame_bytes,
@@ -191,6 +196,7 @@ impl From<PhoneLinkDto> for PhoneLink {
                 typing_wait_limit_ms,
                 typing_queue_max,
                 repaint_hold_ms,
+                repaint_wait_limit_ms,
                 outbound_frames,
                 concurrent_calls,
                 max_frame_bytes,
@@ -234,6 +240,7 @@ impl From<PhoneLink> for PhoneLinkDto {
             typing_wait_limit_ms,
             typing_queue_max,
             repaint_hold_ms,
+            repaint_wait_limit_ms,
             outbound_frames,
             concurrent_calls,
             max_frame_bytes,
@@ -269,6 +276,7 @@ impl From<PhoneLink> for PhoneLinkDto {
                 typing_wait_limit_ms,
                 typing_queue_max,
                 repaint_hold_ms,
+                repaint_wait_limit_ms,
                 outbound_frames,
                 concurrent_calls,
                 max_frame_bytes,
