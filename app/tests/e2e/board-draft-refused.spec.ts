@@ -183,6 +183,58 @@ function commentBox(detail: Locator): Locator {
   return detail.getByTestId("kanban-comment-form").locator("textarea");
 }
 
+/**
+ * Opens a run's step card, types `WORDS` in its box, and waits for the
+ * board's refusal of the draft save. `saves` counts the page's draft saves
+ * for that card from before the typing.
+ */
+async function refusedOnRunCard(page: Page): Promise<{
+  cardId: string;
+  detail: Locator;
+  box: Locator;
+  notice: Locator;
+  saves: () => number;
+}> {
+  const { cardId, detail } = await openRunCard(page);
+  // The page's draft saves for this card; the body is read only once the
+  // route is known to carry JSON.
+  const isSave = (request: Request): boolean =>
+    request.method() === "POST" &&
+    new URL(request.url()).pathname === "/draft_save" &&
+    (request.postDataJSON() as { card_id?: string } | null)?.card_id === cardId;
+  let saves = 0;
+  page.on("request", (request) => {
+    if (isSave(request)) saves += 1;
+  });
+  const refused = page.waitForResponse((r) => isSave(r.request()));
+  const box = commentBox(detail);
+  await box.fill(WORDS);
+  const answer = await (await refused).json();
+  expect(answer, "the board answers the save refused").toMatchObject({
+    outcome: "refused",
+    kind: "run_card",
+    message: RUN_CARD_REFUSED,
+  });
+  const notice = detail.getByTestId("draft-refused");
+  return { cardId, detail, box, notice, saves: () => saves };
+}
+
+/**
+ * Turns on the dark look. The board paints its look once, as it loads, and
+ * a reload would lose the state on show, so the page's own painter runs
+ * again after the switch.
+ */
+async function darkLook(page: Page): Promise<void> {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.evaluate(async () => {
+    const { paintStoredTheme } = (await import(
+      "/src/modules/theme/fastPath.ts" as string
+    )) as { paintStoredTheme: (root: HTMLElement) => unknown };
+    paintStoredTheme(document.documentElement);
+  });
+  await expect(page.locator("html")).toHaveClass(/(^|\s)dark(\s|$)/);
+}
+
 test.describe("the person's draft is kept whole, or says why not (live devserver)", () => {
   test("a long text of the person's is kept whole", async ({
     page,
@@ -263,29 +315,8 @@ test.describe("the person's draft is kept whole, or says why not (live devserver
     page,
   }, testInfo) => {
     test.setTimeout(120_000);
-    const { cardId, detail } = await openRunCard(page);
-    // The page's draft saves for this card; the body is read only once the
-    // route is known to carry JSON.
-    const isSave = (request: Request): boolean =>
-      request.method() === "POST" &&
-      new URL(request.url()).pathname === "/draft_save" &&
-      (request.postDataJSON() as { card_id?: string } | null)?.card_id ===
-        cardId;
-    let saves = 0;
-    page.on("request", (request) => {
-      if (isSave(request)) saves += 1;
-    });
-    const refused = page.waitForResponse((r) => isSave(r.request()));
-    const box = commentBox(detail);
-    await box.fill(WORDS);
-    const answer = await (await refused).json();
-    expect(answer, "the board answers the save refused").toMatchObject({
-      outcome: "refused",
-      kind: "run_card",
-      message: RUN_CARD_REFUSED,
-    });
+    const { cardId, detail, box, notice, saves } = await refusedOnRunCard(page);
 
-    const notice = detail.getByTestId("draft-refused");
     await expect(notice).toBeVisible();
     await expect(notice).toHaveText(RUN_CARD_REFUSED);
     await expect(box).toHaveValue(WORDS);
@@ -297,9 +328,9 @@ test.describe("the person's draft is kept whole, or says why not (live devserver
     await notice.scrollIntoViewIfNeeded();
     await picture(page, testInfo, "draft-refused");
 
-    const after = saves;
+    const after = saves();
     await page.waitForTimeout(QUIET_MS);
-    expect(saves, "the refused save is not tried again").toBe(after);
+    expect(saves(), "the refused save is not tried again").toBe(after);
     await expect(notice).toHaveText(RUN_CARD_REFUSED);
     await expect(box).toHaveValue(WORDS);
 
@@ -309,5 +340,21 @@ test.describe("the person's draft is kept whole, or says why not (live devserver
     await expect(box).toHaveValue("");
     await expect(detail.getByTestId("draft-unsaved")).toHaveCount(0);
     expect(await draftOf(page.request, { card_id: cardId })).toBeNull();
+  });
+
+  test("a draft the board refuses says why in the dark look", async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const { box, notice } = await refusedOnRunCard(page);
+    await darkLook(page);
+    await expect(notice).toBeVisible();
+    await expect(notice).toHaveText(RUN_CARD_REFUSED);
+    await notice.scrollIntoViewIfNeeded();
+    await picture(page, testInfo, "draft-refused-dark");
+
+    // The words go, so this device keeps no copy of them.
+    await box.fill("");
+    await expect(notice).toHaveCount(0);
   });
 });
