@@ -8,8 +8,8 @@ import { workResults, workWrite } from "./work-writes";
 /**
  * A card in Waiting on you raises its own question from its title and body.
  * An agent then asks a second question with the very same title. Both show,
- * each answerable, and the pinned box's label says which one it answers in
- * words that differ, against the LIVE devserver.
+ * each answerable; the pinned box takes neither until a Reply is pressed, and
+ * the mark on the question says which it answers, against the LIVE devserver.
  */
 
 const KANBAN_URL = "/kanban.html";

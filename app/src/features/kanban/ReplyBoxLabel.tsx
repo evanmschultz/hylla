@@ -35,11 +35,17 @@ export function ReplyBoxLabel({
   const open = card.questions.filter((q) => !q.error && q.answers.length === 0);
   const { lead, rest } = replyLabel(named(question), open.map(named));
   return (
-    <span data-reply-label="" title={`${lead}${rest}`} className="flex min-w-0">
-      <span data-reply-label-cut="" className="min-w-0 truncate">
+    // Where both do not fit one line, the words that tell it apart take a
+    // second, so the title is never cut away to make room for them.
+    <span
+      data-reply-label=""
+      title={`${lead}${rest}`}
+      className="flex min-w-0 flex-wrap"
+    >
+      <span data-reply-label-cut="" className="min-w-[4.5rem] truncate">
         {lead}
       </span>
-      <span id={restId} className="shrink-0 whitespace-pre">
+      <span id={restId} className="max-w-full truncate whitespace-pre">
         {rest}
       </span>
     </span>
