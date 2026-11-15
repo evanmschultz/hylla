@@ -72,6 +72,40 @@ test("a second question with the card's title is shown, and the box names which 
   const ownId = own[0].node_id;
   const askedId = other[0].node_id;
 
+  // Every answer the page itself reads that holds one of the two questions:
+  // the marker must be on those too, not only on the MCP read above.
+  const seen: { path: string; id: string; marker: unknown }[] = [];
+  page.on("response", async (response) => {
+    if (!(response.headers()["content-type"] ?? "").includes("json")) return;
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch {
+      return;
+    }
+    const path = new URL(response.url()).pathname;
+    const walk = (value: unknown): void => {
+      if (Array.isArray(value)) {
+        for (const item of value) walk(item);
+      } else if (value !== null && typeof value === "object") {
+        const o = value as Record<string, unknown>;
+        if ((o.id === ownId || o.id === askedId) && Array.isArray(o.answers))
+          seen.push({ path, id: String(o.id), marker: o.raised_by_card });
+        for (const item of Object.values(o)) walk(item);
+      }
+    };
+    walk(body);
+  });
+  /** What the page read since `from`, by question, with any wrong marker. */
+  const pageRead = (from: number) => {
+    const part = seen.slice(from);
+    return {
+      own: part.filter((s) => s.id === ownId).length,
+      asked: part.filter((s) => s.id === askedId).length,
+      wrong: part.filter((s) => s.marker !== (s.id === ownId)),
+    };
+  };
+
   await page.goto(KANBAN_URL);
   const opener = await boardTile(page, card.id);
   await expect(opener).toBeVisible({ timeout: 30_000 });
@@ -85,6 +119,12 @@ test("a second question with the card's title is shown, and the box names which 
   await expect(
     askedItem.getByRole("button", { name: /full question/i }),
   ).toHaveCount(1);
+
+  // The card's own read gave both questions, each with its true marker.
+  const first = pageRead(0);
+  expect(first.wrong, "markers on the page's first reads").toEqual([]);
+  expect(first.own).toBeGreaterThan(0);
+  expect(first.asked).toBeGreaterThan(0);
 
   await openPinnedBox(detail);
   // With both open the box takes neither, and says to press Reply.
@@ -118,6 +158,7 @@ test("a second question with the card's title is shown, and the box names which 
   expect(onAsked.startsWith(`Your reply to: ${title}`)).toBe(true);
   expect(onAsked).toContain(`asked by ${ORCH}`);
 
+  const beforeAnswer = seen.length;
   workWrite("hylla_question_answer", {
     question_id: ownId,
     author: ORCH,
@@ -125,6 +166,14 @@ test("a second question with the card's title is shown, and the box names which 
   });
   await expect(ownItem).toHaveAttribute("data-question-open", "false", {
     timeout: 30_000,
+  });
+  // The read that brought the change carries the marker as well.
+  const later = pageRead(beforeAnswer);
+  expect(later.wrong, "markers on the reads after the change").toEqual([]);
+  expect(later.own).toBeGreaterThan(0);
+  info.annotations.push({
+    type: "marker-reads",
+    description: [...new Set(seen.map((s) => s.path))].join(" "),
   });
   await expect(detail.getByText("Seen.", { exact: true })).toBeAttached();
   await expect(askedItem).toContainText("Your reply goes in the box below.");
