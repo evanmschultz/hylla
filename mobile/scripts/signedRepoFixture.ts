@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach } from "vitest";
+import { afterAll, afterEach, beforeAll } from "vitest";
 import { linkStubTool } from "./keychainFixture";
 
 /**
@@ -41,12 +41,49 @@ export function copyScripts(root: string) {
 }
 
 /**
+ * One committed repo per variant per test file, built on first use. Each test
+ * gets a copy, so the git starts that build it stay out of every test.
+ */
+const templates = new Map<boolean, string>();
+afterAll(() => {
+  for (const template of templates.values()) rmSync(template, { recursive: true, force: true });
+  templates.clear();
+});
+
+function template(tauri: boolean): string {
+  let root = templates.get(tauri);
+  if (root === undefined) {
+    root = buildRepo(tauri);
+    templates.set(tauri, root);
+  }
+  return root;
+}
+
+/**
+ * Builds the repos the listed variants need before any test runs, so no test
+ * pays for them. The bound is a wait on the system's `git`, not a limit on our
+ * code; never use it to cover a wait on our code.
+ */
+export function warmFixtureRepos(...variants: { tauri: boolean }[]) {
+  beforeAll(() => {
+    for (const { tauri } of variants) template(tauri);
+  }, 120_000);
+}
+
+/**
  * `tauri: true` adds a stand-in for the tauri build, which writes the id where
  * tauri writes it (stub-tools.sh says what else it does on request).
  */
 export function fixtureRepo({ tauri = false } = {}): string {
   const root = mkdtempSync(join(tmpdir(), "ios-signed-"));
   roots.push(root);
+  // verbatimSymlinks keeps the tauri stub's link pointing at the shared stub.
+  cpSync(template(tauri), root, { recursive: true, verbatimSymlinks: true });
+  return root;
+}
+
+function buildRepo(tauri: boolean): string {
+  const root = mkdtempSync(join(tmpdir(), "ios-signed-template-"));
   const write = (rel: string, body: string) => {
     mkdirSync(dirname(join(root, rel)), { recursive: true });
     writeFileSync(join(root, rel), body);
