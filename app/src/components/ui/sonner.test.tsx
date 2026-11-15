@@ -102,4 +102,18 @@ describe("Toaster", () => {
       ).toBe("dark"),
     );
   });
+
+  it("shows a toast raised before it was drawn, and none an earlier layer drew", async () => {
+    // Raised while no layer is drawn, as a phone's drafts notice is before
+    // its paired screen loads.
+    toast.error("Raised before the layer", { duration: Infinity });
+    render(
+      <ThemeProvider>
+        <Toaster />
+      </ThemeProvider>,
+    );
+    expect(await screen.findByText("Raised before the layer")).toBeTruthy();
+    // The earlier tests' toasts were drawn by their layers: not shown again.
+    expect(screen.queryByText("Saved")).toBeNull();
+  });
 });
