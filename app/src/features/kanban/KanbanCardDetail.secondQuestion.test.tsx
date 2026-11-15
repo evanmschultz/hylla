@@ -95,6 +95,8 @@ function shownCard(f: Factors): KanbanFreeCard {
     title: TITLE,
     body: POINTER,
     caused_by: null,
+    // Every question keeps the time it was asked, the card's own as well.
+    sent_at: "2026-11-14T09:15:00Z",
     answers: f.firstAnswered
       ? [
           {
@@ -112,6 +114,7 @@ function shownCard(f: Factors): KanbanFreeCard {
     body: secondBody(f),
     caused_by: null,
     answers: [],
+    sent_at: "2026-11-14T10:42:00Z",
     links: [
       { key: "l1", target: { kind: "card", id: OTHER, title: "Naming rules" } },
       ...(f.crossCardAnswerLink
@@ -294,6 +297,90 @@ describe("a second open question on a card that raised its own", () => {
       heading.id,
     );
   });
+
+  it("with the card's title and body, keeps its body behind its own Full question", () => {
+    show(OBSERVED, (card) => {
+      card.questions[1].body = POINTER;
+    });
+    const item = secondItem();
+    expect(isHidden(within(item).getByRole("heading", { name: TITLE }))).toBe(
+      false,
+    );
+    fireEvent.click(
+      within(item).getByRole("button", { name: `Show full question ${TITLE}` }),
+    );
+    expect(isHidden(within(item).getByText(POINTER))).toBe(false);
+  });
+});
+
+/** The pinned box's visible label, as a reader sees it. */
+function boxLabel(): string {
+  const label = screen
+    .getByTestId("kanban-answer-form")
+    .querySelector("[data-composer-head] label");
+  if (label === null || isHidden(label)) throw new Error("no visible label");
+  return label.textContent ?? "";
+}
+
+/** The time a question's own line shows. */
+function timeOf(item: HTMLElement): string {
+  const shown = item.querySelector('time [aria-hidden="true"]');
+  if (shown === null) throw new Error("the question shows no time");
+  return shown.textContent ?? "";
+}
+
+describe("the pinned box's label", () => {
+  it("names the one open question by its own title", () => {
+    show({ ...OBSERVED, sameTitle: false });
+    openPinnedBox();
+    expect(boxLabel()).toBe("Your reply to: Which name ships?");
+  });
+
+  it("tells two open questions with one title apart, and follows Reply", () => {
+    show({ ...OBSERVED, firstAnswered: false });
+    openPinnedBox();
+    // The box starts on the card's own question.
+    const onOwn = boxLabel();
+    expect(onOwn).toBe(
+      `Your reply to: ${TITLE} · asked by orchestrator · ${timeOf(ownItem())}`,
+    );
+    fireEvent.click(
+      within(secondItem()).getByRole("button", { name: "Reply" }),
+    );
+    const onAsked = boxLabel();
+    expect(onAsked).toBe(
+      `Your reply to: ${TITLE} · asked by orchestrator · ${timeOf(secondItem())}`,
+    );
+    expect(onAsked).not.toBe(onOwn);
+  });
+
+  // A card made and asked on in one go: one title, one author, one minute.
+  it("reads alike for two open questions asked in the same minute", () => {
+    show({ ...OBSERVED, firstAnswered: false }, (card) => {
+      card.questions[0].sent_at = "2026-11-14T10:42:00Z";
+      card.questions[1].sent_at = "2026-11-14T10:42:30Z";
+    });
+    openPinnedBox();
+    const onOwn = boxLabel();
+    fireEvent.click(
+      within(secondItem()).getByRole("button", { name: "Reply" }),
+    );
+    const onAsked = boxLabel();
+    expect(onOwn).toBe(
+      `Your reply to: ${TITLE} · asked by orchestrator · ${timeOf(ownItem())}`,
+    );
+    expect(timeOf(ownItem())).toBe(timeOf(secondItem()));
+    expect(onAsked).toBe(onOwn);
+  });
+
+  it("names the asked question once the card's own is answered", () => {
+    show(OBSERVED);
+    openPinnedBox();
+    expect(
+      within(secondItem()).getByTestId("kanban-replying-here"),
+    ).toBeTruthy();
+    expect(boxLabel()).toBe(`Your reply to: ${TITLE}`);
+  });
 });
 
 /** The card's own question, as the page draws it. */
@@ -316,6 +403,8 @@ describe("the question a card raises from its own words", () => {
     expect(within(item).queryByText("Full question")).toBeNull();
     expect(within(item).queryByTestId("kanban-replying-here")).toBeNull();
     expect(screen.getAllByRole("listitem", { name: TITLE })).toContain(item);
+    // The card's body shows once, in its Details.
+    expect(within(item).queryByText(POINTER)).toBeNull();
   });
 
   it("keeps words that differ from the card's folded behind Full question", () => {

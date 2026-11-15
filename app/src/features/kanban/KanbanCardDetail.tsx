@@ -254,6 +254,8 @@ import {
 } from "./markup/PhoneMarkupViews";
 import { canMarkUp } from "./markup/phoneMarkup";
 import { ParentPickerList } from "./ParentPicker";
+import { questionShown } from "./questionShown";
+import { ReplyBoxLabel } from "./ReplyBoxLabel";
 import {
   type Aliases,
   cardRecipients,
@@ -886,6 +888,7 @@ function AnswerForm({
   cardId,
   cardTitle,
   question,
+  onCard,
   threadHeld,
   threadStale,
   headingId,
@@ -906,6 +909,8 @@ function AnswerForm({
   /** The card's title, as a link to one of its own comments names it. */
   cardTitle: string;
   question: KanbanQuestion;
+  /** The card's questions and body, which the box's label tells apart. */
+  onCard: { questions: readonly KanbanQuestion[]; body: string | null };
   threadHeld: boolean;
   threadStale: boolean;
   /** Who the reply goes to unless the person picks otherwise. */
@@ -949,6 +954,7 @@ function AnswerForm({
   // The box's words now, for a send that settles after the person typed on.
   const textNow = useRef(text);
   textNow.current = text;
+  const restId = useId();
   const closed = threadHeld && question.answers.length > 0;
   const [state, setState] = useState<AnswerState>({ kind: "idle" });
   // Files saved on the desktop for this reply, sent with it.
@@ -1216,11 +1222,19 @@ function AnswerForm({
     <Composer
       client={client}
       testId="kanban-answer-form"
-      // The question shows once, above; the box does not restate it
-      // (DL-559 item 3). A screen reader still hears which it answers
-      // (`namedBy`).
-      // Short, so a narrow box shows it whole.
-      label={asks ? "Reason (optional)" : "Your reply"}
+      // Names the question it answers, so two with one title differ.
+      label={
+        asks ? (
+          "Reason (optional)"
+        ) : (
+          <ReplyBoxLabel
+            question={question}
+            card={{ ...onCard, title: cardTitle }}
+            restId={restId}
+          />
+        )
+      }
+      labelCut={!asks}
       // The card's comment, out of sight while the box is on a question.
       fields={
         dock.commentInstead !== undefined && (
@@ -1251,7 +1265,7 @@ function AnswerForm({
       }
       namedBy={{
         lead: asks ? "Your answer to:" : "Your reply to:",
-        id: headingId,
+        id: asks ? headingId : `${headingId} ${restId}`,
       }}
       fold={dock.fold}
       dropRegion={dock.dropRegion}
@@ -1607,38 +1621,6 @@ function useTouchOutsidePutsKeyboardAway(panel: HTMLElement | null): void {
       document.removeEventListener("touchcancel", cancel, opts);
     };
   }, [panel]);
-}
-
-/** Whether two pieces of card text say the same thing, spacing aside. */
-function sameWords(a: string | null, b: string | null): boolean {
-  return a !== null && b !== null && a.trim() !== "" && a.trim() === b.trim();
-}
-
-/** Raised by the card from its own words: `ask_about_card` in hylla-work keys
- * it `card-<card uuid>`; a question asked of the card has a bare uuid key. */
-const raisedByTheCard = (q: KanbanQuestion) =>
-  /\/question\/card-[^/]+$/.test(q.id);
-
-/**
- * What of a question is drawn, given its card (DL-521 item 11). The card's own
- * question repeats its header and Details, so has no `headline` and is named
- * by the card's title. Any other question keeps its own, whatever its title.
- */
-export function questionShown(
-  question: KanbanQuestion,
-  card: { title: string; body: string | null },
-): { headline: string | null; detail: string | null } {
-  if (question.error) return { headline: null, detail: null };
-  const { headline, detail } = questionText(question);
-  const body = card.body?.trim() ? card.body : card.title;
-  const own = raisedByTheCard(question);
-  if (own && question.title === null && sameWords(question.body, body)) {
-    return { headline: null, detail: null };
-  }
-  return {
-    headline: own && sameWords(headline, card.title) ? null : headline,
-    detail: sameWords(detail, body) ? null : detail,
-  };
 }
 
 /** The DOM id of a question's own heading, which names its reply box. */
@@ -5070,6 +5052,7 @@ export function KanbanCardDetail({
                   cardId={card.id}
                   cardTitle={title}
                   question={replyTo}
+                  onCard={{ questions: card.questions, body: cardWords.body }}
                   threadHeld={threadHeld}
                   threadStale={card.thread_stale === true}
                   headingId={replyName?.id ?? titleId}

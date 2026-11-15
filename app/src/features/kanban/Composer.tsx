@@ -112,6 +112,7 @@ import {
   viewMentions,
 } from "./mentionView";
 import { OutsideOnlyShuts } from "./OutsideOnlyShuts";
+import { namesInWords, PICK_RECIPIENT, toWords } from "./recipientWords";
 
 /** Marks every composer, so the card treats typing in any of them alike. */
 export const COMPOSER = "[data-composer]";
@@ -963,27 +964,7 @@ export function unmention(
   return { text: out, links: kept };
 }
 
-/**
- * Says, beside the "To" row, why Send waits when no one is picked, and the
- * other way to pick (DL-681 item 1).
- */
-export const PICK_RECIPIENT = "Pick who gets this, or type @ to pick a name.";
-
-/** Every name, in words: "a", "a and b", "a, b and c". */
-export function namesInWords(names: readonly string[]): string {
-  if (names.length < 2) return names.join("");
-  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-}
-
-/** Who a composer's text goes to, every name, in one sentence. */
-function toWords(picked: readonly string[]): string {
-  return picked.length === 0 ? PICK_RECIPIENT : `To ${namesInWords(picked)}`;
-}
-
-/** What follows the first name where the rest are behind one press. */
-export function andMore(picked: readonly string[]): string {
-  return picked.length < 2 ? "" : ` and ${picked.length - 1} more`;
-}
+export { andMore, namesInWords, PICK_RECIPIENT } from "./recipientWords";
 
 /**
  * Whether a row's items run onto a second line: an item starts below the
@@ -1465,6 +1446,11 @@ function drawnNoWiderThanLeast(el: HTMLElement): boolean {
  */
 const TO_NAMES_BUTTON = "min-w-0 max-w-full shrink justify-start gap-1 px-2";
 
+/** The box's label: whole, or cut to its line's spare room (`labelCut`). */
+const WHOLE_LABEL = "block min-w-max flex-1 leading-normal";
+const CUT_LABEL =
+  "flex min-w-0 flex-[1_1_min(12rem,100%)] overflow-hidden leading-normal";
+
 /**
  * What a folded "To" says, on the label line and on the folded row alike:
  * the first name and how many more, "orch +1". `said` puts "To: " before
@@ -1654,11 +1640,13 @@ export interface ComposerProps {
   testId: string;
   /** The box's visible label, on one line. */
   label: ReactNode;
+  /** Keep the label to its line's spare room: a reply's names a long question. */
+  labelCut?: boolean;
   /** Controls on the label's line, after it, such as "Comment instead". */
   labelExtra?: ReactNode;
   /**
    * Heard after `lead` as the box's name, in place of `label`: the words of
-   * the element with this id, as a reply's box is named by its question.
+   * the elements with these ids, as a reply's box is named by its question.
    */
   namedBy?: { lead: string; id: string };
   /**
@@ -1761,6 +1749,7 @@ export function Composer({
   client,
   testId,
   label,
+  labelCut = false,
   labelExtra,
   namedBy,
   fold,
@@ -2884,9 +2873,10 @@ export function Composer({
         {labelExtra}
       </>
     );
-  // Whole headings and recipient names take another line when needed.
+  // Whole headings and recipient names take another line when needed. A cut
+  // label keeps one line beside them, as a folded card title does.
   const labelLine = (
-    <Label htmlFor={boxId} className="block min-w-max flex-1 leading-normal">
+    <Label htmlFor={boxId} className={labelCut ? CUT_LABEL : WHOLE_LABEL}>
       {label}
     </Label>
   );

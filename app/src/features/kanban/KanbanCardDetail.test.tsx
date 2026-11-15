@@ -45,7 +45,6 @@ import {
   HOLD_TO_SELECT_MS,
   KanbanCardDetail,
   lostThread,
-  questionShown,
   refusalReason,
   threadIds,
   threadSummary,
@@ -53,6 +52,7 @@ import {
 import { answerDraftKey, keptOn } from "./keptText";
 import { THREAD_WAITING } from "./LoadError";
 import { openPinnedBox } from "./pinnedBox.test-support";
+import { questionShown } from "./questionShown";
 import {
   ASKER,
   DECIDED,
@@ -658,7 +658,7 @@ describe("KanbanCardDetail", () => {
     );
     // Its line stays, with the way back.
     expect(arrow.getAttribute("aria-label")).toBe("Show comment box");
-    expect(screen.getByText("Your reply")).toBeTruthy();
+    expect(screen.getByText(BOX)).toBeTruthy();
     fireEvent.click(arrow);
     expect(box.closest("[data-composer-body]")?.hasAttribute("hidden")).toBe(
       false,
@@ -2551,7 +2551,7 @@ describe("touching the card's text while an answer is typed, on a phone", () => 
       screen.getByTestId("kanban-card-head-toggle"),
       box,
       within(panel).getAllByRole("button", { name: "Send reply" })[0],
-      screen.getByText("Your reply"),
+      screen.getByText(Q_BOX),
     ]) {
       tap(el);
       expect(document.activeElement, el.outerHTML.slice(0, 60)).toBe(box);
