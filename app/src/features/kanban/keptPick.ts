@@ -50,6 +50,8 @@ interface Held<T> {
   kind: PickKind<T>;
   counts: () => boolean;
   warned: boolean;
+  /** Its write is under way. */
+  keeping: boolean;
   stop: () => void;
 }
 
@@ -92,6 +94,7 @@ function holdPick<T>(
     kind,
     counts,
     warned: false,
+    keeping: false,
     stop: () => {},
   };
   heldPicks.set(key, h as Held<unknown>);
@@ -128,19 +131,28 @@ function keepPick<T>(key: string, h: Held<T>): void {
     dropPick(key, h as Held<unknown>);
     return;
   }
-  if (!readable(key) || boxWaits(key)) return;
-  dropPick(key, h as Held<unknown>);
-  if (!h.typed) return;
+  if (!readable(key) || boxWaits(key) || h.keeping) return;
+  if (!h.typed) {
+    dropPick(key, h as Held<unknown>);
+    return;
+  }
   const keptText = h.counts() ? readFieldDraft(key) : "";
   const kept = keptText === "" ? null : h.kind.parse(keptText);
   const next = h.kind.text(h.kind.over(kept, h.pick));
+  // The write tells this box's listeners, this one among them.
+  h.keeping = true;
   try {
     if (next !== h.kind.text(kept)) writeFieldDraft(key, next);
   } catch (e) {
-    const again = holdPick(key, h.kind, h.counts, h.pick, true);
-    again.warned = true;
+    // Held as it was, and no one is told: a refused pick is tried again when
+    // its box next changes, never on the news of its own failure.
     if (!h.warned) warnNotKept(e);
+    h.warned = true;
+    return;
+  } finally {
+    h.keeping = false;
   }
+  dropPick(key, h as Held<unknown>);
 }
 
 /**
