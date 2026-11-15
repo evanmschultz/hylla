@@ -15,8 +15,8 @@ use hylla_model::{
 use hylla_storage::{StorageError, WorkCardSelection};
 
 use super::{
-    Place, Receipt, Sight, WorkEdge, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind,
-    WorkNodeVersion, decode, receipt_from,
+    Place, Sight, WorkEdge, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind,
+    WorkNodeVersion, decode,
 };
 use crate::Reader;
 
@@ -709,17 +709,6 @@ impl WorkHead {
             .find(|e| e.kind == WorkEdgeKind::CopyOf)
             .map(|e| self.node(&e.to))
             .transpose()
-    }
-
-    /// The receipts on `item`, in the order they were written.
-    ///
-    /// # Errors
-    /// A receipt edge from a node with no open row, or a malformed row.
-    pub fn receipts_of(&self, item: &NodeId) -> Result<Vec<Receipt>, WorkError> {
-        self.sources_into(item, WorkEdgeKind::ReceiptOf)
-            .iter()
-            .map(|id| receipt_from(item, self.node(id)?))
-            .collect()
     }
 
     /// How many rows the read behind this view returned, nodes and edges: what
@@ -2056,62 +2045,6 @@ impl WorkGraph {
             .without_received(kept, recipients, at, &provenance, Some(receipt_rows))
             .await?;
         Ok(owed)
-    }
-
-    async fn without_received(
-        &self,
-        ids: Vec<NodeId>,
-        recipients: &[String],
-        at: Snapshot,
-        provenance_ids: &HashSet<NodeId>,
-        receipt_rows: Option<&mut HashMap<NodeId, Node>>,
-    ) -> Result<(Vec<NodeId>, [std::time::Duration; 3], [usize; 2]), WorkError> {
-        let started = std::time::Instant::now();
-        let edges: Vec<Edge> = self
-            .storage
-            .work_receipt_edges_at(&self.scope, &ids, recipients, at)
-            .try_collect()
-            .await?;
-        let edge_time = started.elapsed();
-        let started = std::time::Instant::now();
-        let receipt_ids: Vec<_> = edges.iter().map(|edge| edge.from.clone()).collect();
-        let rows: Vec<Node> = self
-            .storage
-            .nodes_by_ids_at(&self.scope, &receipt_ids, at)
-            .try_collect()
-            .await?;
-        let counts = [edges.len(), rows.len()];
-        let node_time = started.elapsed();
-        let started = std::time::Instant::now();
-        let receipts: HashMap<_, _> = rows
-            .iter()
-            .map(|row| Ok((row.core.id.clone(), decode(row)?)))
-            .collect::<Result<_, WorkError>>()?;
-        if let Some(receipt_rows) = receipt_rows {
-            receipt_rows.extend(rows.into_iter().map(|row| (row.core.id.clone(), row)));
-        }
-        let mut received = std::collections::HashSet::new();
-        for edge in edges {
-            let node = receipts
-                .get(&edge.from)
-                .ok_or_else(|| StorageError::NodeNotFound {
-                    scope: self.scope.clone(),
-                    id: edge.from.clone(),
-                })?;
-            let receipt = receipt_from(&edge.to, node.clone())?;
-            if receipt.stage == super::ReceiptStage::Received && recipients.contains(&receipt.to) {
-                received.insert(edge.to);
-            }
-        }
-        // Recipient-add metadata was validated at this same pin before receipt filtering.
-        received.retain(|id| !provenance_ids.contains(id));
-        Ok((
-            ids.into_iter()
-                .filter(|id| !received.contains(id))
-                .collect(),
-            [edge_time, node_time, started.elapsed()],
-            counts,
-        ))
     }
 
     /// Only the selected candidates and their rendering support are hydrated.
