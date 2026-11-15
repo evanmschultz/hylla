@@ -2084,6 +2084,11 @@ pub enum LinkRequestTarget {
     Card {
         /// The card's id.
         id: String,
+        /// The title a screen read with the link and sends back with it.
+        /// Taken and ignored: the link stores only the id, and a read names
+        /// the card by its title then.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
     },
     /// A comment, question, answer or outcome, by work-graph id.
     Comment {
@@ -2156,6 +2161,11 @@ pub enum KanbanLinkTarget {
     Card {
         /// The card's work-graph id.
         id: String,
+        /// The card's title at this read, archived or not, so a screen can
+        /// name a card its board copy does not hold; absent once the card is
+        /// deleted. Never stored: a link holds only the id.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
     },
     /// A comment, question, answer or outcome, and the card it is on.
     Comment {

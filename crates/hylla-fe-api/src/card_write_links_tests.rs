@@ -498,6 +498,7 @@ async fn a_card_edit_carries_its_links() {
         key: "c".to_owned(),
         target: LinkRequestTarget::Card {
             id: other.card_id.clone(),
+            title: None,
         },
     };
     let version = card().await.version;
@@ -516,6 +517,7 @@ async fn a_card_edit_carries_its_links() {
             key: "c".to_owned(),
             target: KanbanLinkTarget::Card {
                 id: other.card_id.clone(),
+                title: Some("Other".to_owned()),
             },
         }],
         "the links are replaced, the file link with them"
@@ -621,6 +623,7 @@ async fn a_card_edit_holds_what_it_links_and_the_same_edit_writes_nothing() {
         key: "c".to_owned(),
         target: LinkRequestTarget::Card {
             id: other.card_id.clone(),
+            title: None,
         },
     };
     let held_version = read(other.card_id.clone()).await.version;
@@ -770,6 +773,7 @@ async fn the_board_reads_a_questions_links() {
                 key: "c".to_owned(),
                 target: KanbanLinkTarget::Card {
                     id: w.card_id.clone(),
+                    title: Some("Links".to_owned()),
                 },
             },
         ]
@@ -1902,3 +1906,6 @@ async fn a_link_read_answers_as_the_whole_board_check_answered() {
 
 #[path = "card_write_archived_link_tests.rs"]
 mod archived_link_tests;
+
+#[path = "card_link_title_tests.rs"]
+mod card_link_title_tests;

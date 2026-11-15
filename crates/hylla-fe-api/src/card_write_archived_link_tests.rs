@@ -29,12 +29,15 @@ impl World {
 fn card_link(key: &str, id: &str) -> LinkRequest {
     LinkRequest {
         key: key.to_owned(),
-        target: LinkRequestTarget::Card { id: id.to_owned() },
+        target: LinkRequestTarget::Card {
+            id: id.to_owned(),
+            title: None,
+        },
     }
 }
 
 /// A link to a card archived before the write is accepted, and reads back as
-/// a card link naming that card.
+/// a card link naming that card by its title.
 #[tokio::test]
 async fn a_link_to_an_archived_card_reads_back_as_a_card_link() {
     let w = world().await;
@@ -48,13 +51,16 @@ async fn a_link_to_an_archived_card_reads_back_as_a_card_link() {
         w.links_of(&made.node_id).await,
         vec![KanbanLink {
             key: "r1".to_owned(),
-            target: KanbanLinkTarget::Card { id: gone.clone() },
+            target: KanbanLinkTarget::Card {
+                id: gone.clone(),
+                title: Some("Card gone".to_owned()),
+            },
         }]
     );
 }
 
 /// A link made while its card is on the board still reads back as a card
-/// link naming it once that card is archived.
+/// link naming it by its title once that card is archived.
 #[tokio::test]
 async fn a_link_to_a_card_archived_later_still_reads_back_as_a_card_link() {
     let w = world().await;
@@ -65,7 +71,10 @@ async fn a_link_to_a_card_archived_later_still_reads_back_as_a_card_link() {
         .expect("a link to a card on the board");
     let linked = vec![KanbanLink {
         key: "r1".to_owned(),
-        target: KanbanLinkTarget::Card { id: later.clone() },
+        target: KanbanLinkTarget::Card {
+            id: later.clone(),
+            title: Some("Card later".to_owned()),
+        },
     }];
     assert_eq!(w.links_of(&made.node_id).await, linked, "control: before");
     w.archive(&later).await;
