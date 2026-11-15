@@ -108,6 +108,17 @@ pub struct WorkCardPlace {
     pub title: Option<String>,
 }
 
+/// One thread entry the keyword index found, and the card it is on
+/// ([`Storage::work_entry_hits`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkEntryHit {
+    /// The entry: a comment, question, answer or outcome.
+    pub id: NodeId,
+    /// The card it is on at the pin, by its `on` edge, or an answer's through
+    /// its question's; `None` when no open edge ties it to one.
+    pub card: Option<NodeId>,
+}
+
 /// One word the keyword index holds on one row, and where in the row
 /// ([`Storage::keyword_terms_at`]).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -3576,6 +3587,31 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkBoardReadUnsupported)
     }
 
+    /// The thread entries of `scope` open at `at` whose text, as the keyword
+    /// index holds it, has every word of `whole` and a word that begins with
+    /// `prefix`, best match first: the `rows` index hits after the first
+    /// `offset`, each with its card. Fewer than `rows` means none follow. No
+    /// board-change line is a hit. An index that holds a row's stored
+    /// metadata as well may find an entry by a word held only there; the
+    /// caller checks the entry's own text.
+    ///
+    /// # Errors
+    /// Storage failure, or a pin the index can no longer answer. The default
+    /// is [`StorageError::WorkEntryHitsUnsupported`]: a wrapper forwards this.
+    async fn work_entry_hits(
+        &self,
+        _scope: &Scope,
+        _whole: &[String],
+        _prefix: Option<&str>,
+        _at: Snapshot,
+        _offset: u64,
+        _rows: u32,
+    ) -> Result<Vec<WorkEntryHit>, StorageError> {
+        Err(StorageError::WorkEntryHitsUnsupported {
+            method: "work_entry_hits",
+        })
+    }
+
     /// Capability probe: `Some` if this adapter backs a dedicated vector
     /// index, `None` if it does not (callers must not assume every adapter
     /// supports vector search — this is how they check before relying on
@@ -4101,6 +4137,32 @@ mod tests {
             store.doi_bindings("10.1/a").await,
             Err(StorageError::ExternalFactsUnsupported)
         ));
+    }
+
+    /// A store or wrapper that does not answer the entry search says which
+    /// method it left unforwarded, never an empty list of hits.
+    #[tokio::test]
+    async fn the_entry_search_default_names_the_unforwarded_method() {
+        let artifact = ArtifactRef::new("hylla.work", "main").unwrap();
+        let found = DefaultOnlyStore
+            .work_entry_hits(
+                &Scope::Artifact(artifact),
+                &["plan".to_owned()],
+                None,
+                Snapshot::committed(1).unwrap(),
+                0,
+                50,
+            )
+            .await;
+        assert!(
+            matches!(
+                found,
+                Err(StorageError::WorkEntryHitsUnsupported {
+                    method: "work_entry_hits"
+                })
+            ),
+            "{found:?}"
+        );
     }
 
     /// A partial adapter must never silently opt into only one checkpoint leg:

@@ -77,7 +77,7 @@ pub use queue_holes::{
 pub use queue_rows::{QueueCursor, QueueRow, QueueRows};
 pub use search::{
     BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, CardHit, CardKind, CardState,
-    MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
+    EntriesFound, EntryWords, MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
 };
 pub use settings_request::{AskedChange, SettingsApproval, SettingsCall};
 pub use sight::{Place, Reader, Sight, SightHead, Subject};

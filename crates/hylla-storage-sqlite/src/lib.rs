@@ -23,6 +23,7 @@ mod conn;
 pub mod contention;
 pub mod cursor;
 mod distance;
+mod entry_search;
 pub mod external_facts;
 pub mod ingest_checkpoint;
 pub mod mapping;
@@ -2528,6 +2529,20 @@ impl Storage for SqliteStorage {
         at: Snapshot,
     ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, StorageError> {
         SqliteStorage::keyword_terms_at(self, scope, words, prefix, at)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn work_entry_hits(
+        &self,
+        scope: &Scope,
+        whole: &[String],
+        prefix: Option<&str>,
+        at: Snapshot,
+        offset: u64,
+        rows: u32,
+    ) -> Result<Vec<hylla_storage::WorkEntryHit>, StorageError> {
+        SqliteStorage::work_entry_hits(self, scope, whole, prefix, at, offset, rows)
             .await
             .map_err(StorageError::from)
     }

@@ -397,7 +397,7 @@ impl SqliteStorage {
     }
 
     /// The keyword index this file keeps, from its format stamp.
-    fn keyword_index(&self) -> KeywordIndex {
+    pub(crate) fn keyword_index(&self) -> KeywordIndex {
         if self.is_compact() {
             KeywordIndex::Compact
         } else {
@@ -598,7 +598,7 @@ fn search_sql(
 /// Exhaustive `match` so a new comparator forces a revisit here — no silent HEAD
 /// fallthrough. Every bound is a `Value::Integer` (never string-interpolated),
 /// matching this module's injection-safe posture.
-fn push_snapshot_predicate(
+pub(crate) fn push_snapshot_predicate(
     clauses: &mut Vec<String>,
     params: &mut Vec<Value>,
     pred: Option<SnapshotPredicate>,
@@ -746,7 +746,7 @@ fn committed_successor_exists_sql() -> String {
 /// embedded `"` per FTS5's own quoting rule — this is what lets `search()`
 /// treat query punctuation (hyphens, etc.) as literal tokenized content
 /// rather than FTS5 query-syntax operators.
-fn fts5_phrase(query: &str) -> String {
+pub(crate) fn fts5_phrase(query: &str) -> String {
     format!("\"{}\"", query.replace('"', "\"\""))
 }
 

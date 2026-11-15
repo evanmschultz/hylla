@@ -2077,6 +2077,7 @@ mod tests {
             }
             StorageError::CompactReceiptsUnsupported { .. } => "compact-receipts-unsupported",
             StorageError::WorkChangesUnsupported { .. } => "work-changes-unsupported",
+            StorageError::WorkEntryHitsUnsupported { .. } => "work-entry-hits-unsupported",
             _ => "some other variant",
         }
     }
@@ -2250,6 +2251,10 @@ mod tests {
         (
             "keyword_terms_at",
             Inherited::Refuses("work-board-read-unsupported"),
+        ),
+        (
+            "work_entry_hits",
+            Inherited::Refuses("work-entry-hits-unsupported"),
         ),
         (
             "work_pending_request_ids",
@@ -2797,6 +2802,14 @@ mod tests {
                         .await,
                 ),
                 "work-board-read-unsupported",
+            ),
+            (
+                door(
+                    "work_entry_hits",
+                    view.work_entry_hits(&scope, &[], Some("probe"), band, 0, 1)
+                        .await,
+                ),
+                "work-entry-hits-unsupported",
             ),
             (
                 door("work_pending_request_ids", pending),

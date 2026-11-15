@@ -447,6 +447,20 @@ impl Storage for CallCount {
     ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, StorageError> {
         self.inner.keyword_terms_at(scope, words, prefix, at).await
     }
+    async fn work_entry_hits(
+        &self,
+        scope: &Scope,
+        whole: &[String],
+        prefix: Option<&str>,
+        at: Snapshot,
+        offset: u64,
+        rows: u32,
+    ) -> Result<Vec<hylla_storage::WorkEntryHit>, StorageError> {
+        self.call();
+        self.inner
+            .work_entry_hits(scope, whole, prefix, at, offset, rows)
+            .await
+    }
     fn vector(&self) -> Option<&dyn VectorIndex> {
         self.inner.vector()
     }
