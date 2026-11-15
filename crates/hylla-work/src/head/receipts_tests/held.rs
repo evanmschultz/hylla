@@ -1,6 +1,7 @@
 //! What a head holds of a Compact file's receipt table: two reads of one row
 //! fold into one, a receipt node on the file is never read as a receipt, and
-//! a row whose item the head does not hold is never handed out.
+//! a row whose item the head does not hold is never handed out, and a head
+//! moved past a delete drops the rows of the items it drops.
 
 use std::collections::BTreeMap;
 
@@ -207,24 +208,33 @@ async fn a_receipt_node_on_a_compact_file_is_never_read_as_a_receipt() {
     }
 }
 
-/// A full head holds every table row, a deleted card's items' rows among
-/// them, and hands out only the receipts on items it holds.
+/// A head that holds a table row on an item it does not hold hands out only
+/// the receipts on items it holds. A delete removes its items' rows, so the
+/// row is staged into the head by hand.
 #[tokio::test]
 async fn a_held_row_on_an_item_the_head_does_not_hold_is_never_handed_out() {
     let s = stores(BoardFormat::Compact).await;
     let (card, said) = s.card_with_comment().await;
-    s.work
-        .record_receipt(&said.id, &who(READER), ReceiptStage::Delivered)
-        .await
-        .expect("delivered");
     s.work.delete_card(&card).await.expect("delete");
 
-    let head = s.work.head().await.expect("head");
+    let mut head = s.work.head().await.expect("head");
     assert!(!head.ids_contains(&said.id), "control: the comment is gone");
+    let staged = head
+        .receipts
+        .stage(
+            &s.work,
+            vec![row(
+                &said.id,
+                [Some("2026-01-01T00:00:01Z"), None, None],
+                10,
+            )],
+        )
+        .expect("stage");
+    head.receipts.commit(staged);
     assert!(
         head.table_receipts()
             .is_some_and(|every| every.iter().any(|receipt| receipt.item == said.id)),
-        "control: the head holds the deleted comment's row"
+        "control: the head holds a row on the deleted comment"
     );
     let mut visited = Vec::new();
     head.each_receipt(|id, _| {
@@ -235,5 +245,49 @@ async fn a_held_row_on_an_item_the_head_does_not_hold_is_never_handed_out() {
     assert!(
         visited.is_empty(),
         "receipts on an item not held: {visited:?}"
+    );
+}
+
+/// A head read before a card delete and moved past it holds no row of the
+/// card or its comment, as a head read after the delete holds none. Fails
+/// while a head moved forward keeps the rows of the items it drops.
+#[tokio::test]
+async fn a_head_moved_past_a_delete_holds_no_row_of_the_deleted_items() {
+    let s = stores(BoardFormat::Compact).await;
+    let (card, said) = s.card_with_comment().await;
+    for item in [&card.id, &said.id] {
+        s.work
+            .record_receipt(item, &who(READER), ReceiptStage::Delivered)
+            .await
+            .expect("delivered");
+    }
+    let mut early = s.work.head().await.expect("head before the delete");
+    for item in [&card.id, &said.id] {
+        assert_eq!(held(&early, item).len(), 1, "control: the row is held");
+    }
+
+    s.work.delete_card(&card).await.expect("delete");
+    let at = s.work.high_water().await.expect("mark");
+    early.refresh(&s.work, at).await.expect("refresh");
+
+    assert_eq!(early.at(), at, "control: the head moved past the delete");
+    for item in [&card.id, &said.id] {
+        assert!(!early.ids_contains(item), "control: {item} is gone");
+        assert!(
+            held(&early, item).is_empty(),
+            "{item}: the moved head still holds its row"
+        );
+        assert_eq!(early.table_touched(item), None, "{item}: no row to count");
+    }
+    assert_eq!(
+        early.table_receipts().map(|every| every.len()),
+        Some(0),
+        "the moved head holds no row at all"
+    );
+    let fresh = s.work.head().await.expect("head after the delete");
+    assert_eq!(
+        fresh.table_receipts().map(|every| every.len()),
+        Some(0),
+        "a head read after the delete holds no row"
     );
 }

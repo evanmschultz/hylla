@@ -3,10 +3,13 @@
 //! A Legacy head holds none here; its receipts are receipt nodes among its
 //! rows.
 //!
-//! A row is a monotone fact: a stage time once recorded stays, and the row
+//! A row is a monotone fact while its item is open: a stage time once
+//! recorded stays, and the row
 //! carries one change number, its latest stage's. A row read after a head's
 //! pin can therefore carry a stage written later. A head keeps every stage it
-//! has read and counts a row's change no later than its own pin.
+//! has read and counts a row's change no later than its own pin. A delete or
+//! a purge removes an item's rows in the write that closes it, and a head
+//! moved past that write drops the rows it held of the item.
 //!
 //! So on a Compact file a head's receipt reads are not bounded by its pin:
 //! `hold_receipts_of`, `hold_every_receipt` and a refresh read every stage
@@ -102,6 +105,22 @@ impl HeldReceipts {
             held.entry(kept.row.item.clone())
                 .or_default()
                 .insert(kept.row.recipient.clone(), kept);
+        }
+    }
+
+    /// Drops the rows held on `items`, which the head no longer holds: the
+    /// write that closed them removed their rows from the table. Copies the
+    /// shared map only when one of them has a row.
+    pub(crate) fn forget(&mut self, items: &[NodeId]) {
+        let Some(held) = self.0.as_mut() else {
+            return;
+        };
+        if !items.iter().any(|item| held.contains_key(item)) {
+            return;
+        }
+        let held = Arc::make_mut(held);
+        for item in items {
+            held.remove(item);
         }
     }
 
