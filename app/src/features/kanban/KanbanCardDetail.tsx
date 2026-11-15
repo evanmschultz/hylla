@@ -119,6 +119,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+  Fragment,
   type MouseEvent,
   memo,
   type ReactElement,
@@ -194,6 +195,7 @@ import {
 import { CopyText } from "./CopyText";
 import { runCardAction } from "./cardActionRun";
 import { everyFile, filesAsListed } from "./cardFiles";
+import { type CardGoneAs, cardGoneLines } from "./cardGoneWords";
 import { useCommentTo } from "./commentTo";
 import { DeliveryLine } from "./Delivery";
 import { EntryBody } from "./EntryBody";
@@ -3503,7 +3505,7 @@ export function KanbanCardDetail({
   threadFailed = null,
   threadWaiting = false,
   onThreadRetry,
-  deleted = false,
+  goneAs = "unknown",
   writesOff = null,
   focusQuestionId = null,
   columns = NO_COLUMNS,
@@ -3562,8 +3564,8 @@ export function KanbanCardDetail({
   /** Both reads of its thread are still away past the declared time. */
   threadWaiting?: boolean;
   onThreadRetry?: () => void;
-  /** The card left the board, and its read found it deleted. */
-  deleted?: boolean;
+  /** What the read of the card off the board found, once it left. */
+  goneAs?: CardGoneAs;
   focusQuestionId?: string | null;
 }): ReactElement | null {
   // A board read makes the list anew though no card in it changed.
@@ -4791,28 +4793,16 @@ export function KanbanCardDetail({
               onRetry={onThreadRetry}
             />
             {left && (
-              // A notice, not an error: nothing failed. An archived card's
-              // questions still take an answer; a deleted card's do not. Only a
-              // read that finds no card says deleted; until then both are said.
+              // A notice, not an error: nothing failed.
               <Alert role="status" data-testid="kanban-card-gone">
                 <AlertTitle>This card is no longer on the board.</AlertTitle>
                 <AlertDescription>
-                  {deleted
-                    ? "Someone deleted it."
-                    : "Someone archived or deleted it."}
-                  {answerable && deleted && (
-                    <>
-                      <br />
-                      It cannot save a reply. Your text stays here.
-                    </>
-                  )}
-                  {answerable && !deleted && (
-                    <>
-                      <br />
-                      An archived card can still save a reply.
-                      <br />A deleted card cannot. Your text stays here.
-                    </>
-                  )}
+                  {cardGoneLines(goneAs, answerable).map((line, i) => (
+                    <Fragment key={line}>
+                      {i > 0 && <br />}
+                      {line}
+                    </Fragment>
+                  ))}
                 </AlertDescription>
               </Alert>
             )}
@@ -4873,7 +4863,7 @@ export function KanbanCardDetail({
               // Failed, waiting or gone: a notice above says so, not Loading.
               threadFailed === null &&
               !threadWaiting &&
-              !deleted && (
+              goneAs !== "deleted" && (
                 <p
                   role="status"
                   data-testid="kanban-thread-loading"
