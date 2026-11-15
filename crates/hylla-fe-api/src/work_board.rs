@@ -121,6 +121,19 @@ fn unescape(id: &NodeId, raw: &str) -> Result<String, KanbanBoardError> {
 
 /// Everything hanging on a card: its comments, questions with their answers,
 /// and outcomes, and apart from them its history, the lines the board wrote.
+/// Everything of one question that is read from other rows. Read as one
+/// unit, so a failure in any part is that question's alone.
+#[derive(Default)]
+struct QuestionParts {
+    answers: Vec<KanbanEntry>,
+    caused_by: Option<String>,
+    title: Option<String>,
+    body: String,
+    attachments: Vec<KanbanAttachment>,
+    receipts: Vec<KanbanReceipt>,
+    links: Vec<crate::dto::KanbanLink>,
+}
+
 struct CardThread {
     comments: Vec<KanbanEntry>,
     history: Vec<KanbanEntry>,
@@ -1315,18 +1328,27 @@ async fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, Kanba
                     }
                     let caused_by = followed_up(head, &node.id)?;
                     let (title, body) = head.card_question_words(&sight, &node, card).await?;
-                    Ok((answers, caused_by, title, body))
+                    let attachments = attachments(head, &node.id)?;
+                    let receipts = receipts(head, &node.id)?;
+                    let links = person_links(head, node.links.clone())?;
+                    Ok(QuestionParts {
+                        answers,
+                        caused_by,
+                        title,
+                        body,
+                        attachments,
+                        receipts,
+                        links,
+                    })
                 }
                 .await;
-                let (answers, caused_by, title, body, error) = match content {
-                    Ok((answers, caused_by, title, body)) => {
-                        (answers, caused_by, title, body, None)
-                    }
+                // Every part of a question is read under one capture, so a
+                // failure in any of them marks this question alone and the
+                // rest of the card and the board still load.
+                let (parts, error) = match content {
+                    Ok(parts) => (parts, None),
                     Err(error) => (
-                        Vec::new(),
-                        None,
-                        None,
-                        String::new(),
+                        QuestionParts::default(),
                         Some(format!("Cannot read question {}: {error}", node.id)),
                     ),
                 };
@@ -1338,19 +1360,19 @@ async fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, Kanba
                 thread.questions.push(KanbanQuestion {
                     error,
                     settings_request,
-                    attachments: attachments(head, &node.id)?,
-                    receipts: receipts(head, &node.id)?,
+                    attachments: parts.attachments,
+                    receipts: parts.receipts,
                     id: node.id.as_str().to_owned(),
                     author: node.author.as_str().to_owned(),
-                    title,
-                    body,
+                    title: parts.title,
+                    body: parts.body,
                     label: node.label,
                     notify: node.notify,
-                    caused_by,
-                    answers,
+                    caused_by: parts.caused_by,
+                    answers: parts.answers,
                     to: node.to,
                     sent_at: node.sent_at,
-                    links: person_links(head, node.links)?,
+                    links: parts.links,
                 });
             }
             // The work graph admits `on` only from the three kinds above.
