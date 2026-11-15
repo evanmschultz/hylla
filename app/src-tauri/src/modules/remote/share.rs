@@ -48,9 +48,11 @@ pub const TYPING_QUEUE_MAX_KEY: &str = "remote_terminal.typing_queue_max";
 /// get to that read depends on the program, so it is declared.
 pub const REPAINT_HOLD_KEY: &str = "remote_terminal.repaint_hold_ms";
 /// Milliseconds, counted from when the resize call returned, that a repaint
-/// keeps the taller size at most. It is held at least the hold, and until
-/// output has been read after the resize call, at most this limit. Read
-/// output does not show that the program read the new size. A busy machine
+/// waits at most before it sets the size back. It waits at least the hold,
+/// and until output is counted after the resize call, at most this limit. It
+/// bounds the wait, not the time at the taller size: setting the size back is
+/// one more step after it. Counted output does not show that the program read
+/// the new size. A busy machine
 /// may not run the program within the hold, and a program that reads the size
 /// only after it is back sees no change and never redraws. Declared, because
 /// how late a program may run is the machine's and the person's to judge. At

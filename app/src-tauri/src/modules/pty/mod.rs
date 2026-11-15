@@ -684,9 +684,10 @@ impl RemoteSession {
     /// Blocking, as every resize is.
     ///
     /// The output count and the clock are both read just after the resize
-    /// call returns, still in the turn. A chunk counted later was read after
-    /// that call. It may still have been printed at the old size and have
-    /// waited in the terminal's buffer. For a session the session daemon
+    /// call returns, still in the turn. A chunk counted later was counted
+    /// after that baseline, no more: the reader may have read it before the
+    /// call and not yet counted it, or it may have been printed at the old
+    /// size and have waited in the terminal's buffer. For a session the session daemon
     /// holds, the call returns once the resize message is written to the
     /// daemon, not once the daemon has applied it, so output the daemon read
     /// before it applied the resize, and output still on its way, is counted

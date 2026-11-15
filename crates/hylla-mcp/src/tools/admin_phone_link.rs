@@ -109,9 +109,10 @@ pub struct PhoneLinkTuningDto {
     /// How long a full-screen program is kept a row taller to make it redraw
     /// for a phone, in milliseconds. 0 is refused when the link starts.
     pub repaint_hold_ms: u64,
-    /// How long, from the size growing, a full-screen program that has
-    /// printed nothing since keeps the taller size, in milliseconds. A save
-    /// under `repaint_hold_ms` is refused.
+    /// How long at most, from the resize, a repaint waits for output to be
+    /// counted before it sets the size back, in milliseconds. It bounds the
+    /// wait, not the time at the taller size. A save under
+    /// `repaint_hold_ms` is refused.
     pub repaint_wait_limit_ms: u64,
     pub outbound_frames: u64,
     pub concurrent_calls: u64,

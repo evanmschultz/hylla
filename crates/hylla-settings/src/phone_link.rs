@@ -120,9 +120,12 @@ pub struct PhoneLinkTuning {
     /// How long, at least, a full-screen program is kept a row taller to make
     /// it redraw for a phone, in milliseconds.
     pub repaint_hold_ms: u64,
-    /// How long, from the size growing, a full-screen program that has
-    /// printed nothing since keeps the taller size, so one a busy machine
-    /// runs late still reads it. At least `repaint_hold_ms`.
+    /// How long at most, from the resize, a repaint waits for output to be
+    /// counted before it sets the size back, in milliseconds, so a quiet
+    /// program a busy machine runs late can still find the taller size.
+    /// It bounds the wait, not the time at the taller size, and counted
+    /// output does not show the program read the size. At least
+    /// `repaint_hold_ms`.
     pub repaint_wait_limit_ms: u64,
     pub outbound_frames: u64,
     pub concurrent_calls: u64,
