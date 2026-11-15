@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { createServer, type ViteDevServer } from "vite";
 import { FixtureBoundExpired } from "../fixture-bound";
 import { nestedEnv, nestedRunFailure } from "../nested-runner";
-import { stopOwnedProcess, withinBound } from "../owned-process";
+import { spawnOwned, stopOwnedProcess, withinBound } from "../owned-process";
 import { freePort } from "./phone-vite";
 import { expect, test } from "./protocol-capture";
 
@@ -25,7 +25,7 @@ async function nestedProbe(
   const outer = info.outputPath(`outer-${probe}-report.json`);
   const output: string[] = [];
   const cli = fileURLToPath(import.meta.resolve("@playwright/test/cli"));
-  const child = spawn(
+  const child = spawnOwned(
     process.execPath,
     [
       cli,
@@ -42,7 +42,6 @@ async function nestedProbe(
         HYLLA_WARM_PROBE_REPORT: report,
         HYLLA_WARM_PROBE_OUTPUT: info.outputPath(`nested-${probe}-output`),
       }),
-      detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
@@ -244,7 +243,7 @@ test("setup holds workers behind the real Vite entry response", async ({}, info)
       },
     ],
   });
-  let child: ReturnType<typeof spawn> | undefined;
+  let child: ChildProcess | undefined;
   let exited:
     | Promise<{ code: number | null; signal: NodeJS.Signals | null }>
     | undefined;
@@ -275,7 +274,7 @@ test("setup holds workers behind the real Vite entry response", async ({}, info)
     env.HYLLA_WARM_PROBE_OUTPUT = info.outputPath("nested-output");
     env.HYLLA_WARM_PROBE_REPORT = report;
     const cli = fileURLToPath(import.meta.resolve("@playwright/test/cli"));
-    child = spawn(
+    child = spawnOwned(
       process.execPath,
       [
         cli,
@@ -286,7 +285,6 @@ test("setup holds workers behind the real Vite entry response", async ({}, info)
       {
         cwd: app,
         env,
-        detached: true,
         stdio: ["ignore", "pipe", "pipe"],
       },
     );

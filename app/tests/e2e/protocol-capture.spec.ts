@@ -1,11 +1,10 @@
-import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ARMED_LINE, ARMED_VAR, DECLARE_VAR } from "../e2e-failure-evidence";
 import { CUT_AT, CUT_HEAD } from "../fixtures/protocol-capture/cut-message";
 import { nestedEnv } from "../nested-runner";
-import { stopOwnedProcess, withinBound } from "../owned-process";
+import { spawnOwned, stopOwnedProcess, withinBound } from "../owned-process";
 import { expect, type TestInfo, test } from "./protocol-capture";
 
 /**
@@ -76,10 +75,10 @@ async function runProbes(info: TestInfo, declared: "0" | "1") {
   // This run's own arming must not reach the probes: they arm from their declaration alone.
   delete env[ARMED_VAR];
   delete env.DEBUG;
-  const child = spawn(
+  const child = spawnOwned(
     process.execPath,
     [cli, "test", "-c", "tests/fixtures/protocol-capture/capture.config.ts"],
-    { cwd: app, env, detached: true, stdio: ["ignore", "pipe", "pipe"] },
+    { cwd: app, env, stdio: ["ignore", "pipe", "pipe"] },
   );
   child.stdout?.on("data", (bytes) => lines.push(String(bytes)));
   child.stderr?.on("data", (bytes) => lines.push(String(bytes)));

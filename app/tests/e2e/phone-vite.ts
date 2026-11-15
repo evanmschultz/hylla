@@ -1,9 +1,9 @@
-import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { FixtureBoundExpired, fixtureFailure } from "../fixture-bound";
-import { stopOwnedProcess, withinBound } from "../owned-process";
+import { spawnOwned, stopOwnedProcess, withinBound } from "../owned-process";
 import { warmPhoneVite } from "../vite-warm-entry";
 
 let owned: ReturnType<typeof launchPhoneVite> | null = null;
@@ -37,7 +37,7 @@ export function launchPhoneVite(app: string): {
 } {
   const controller = new AbortController();
   const { signal } = controller;
-  let vite: ReturnType<typeof spawn> | undefined;
+  let vite: ChildProcess | undefined;
   let exited: Promise<void> | undefined;
   let cleanup: Promise<void> | undefined;
   const close = () => {
@@ -53,10 +53,10 @@ export function launchPhoneVite(app: string): {
     );
     signal.throwIfAborted();
     const at = `http://localhost:${port}`;
-    vite = spawn(
+    vite = spawnOwned(
       path.join(app, "node_modules/.bin/vite"),
       ["--mode", "mobile", "--port", String(port), "--strictPort"],
-      { cwd: app, detached: true, stdio: ["ignore", "pipe", "pipe"] },
+      { cwd: app, stdio: ["ignore", "pipe", "pipe"] },
     );
     const log: string[] = [];
     let spawnError: Error | undefined;
