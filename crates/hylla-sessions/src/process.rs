@@ -387,6 +387,10 @@ fn between_polls(probe: &impl Probe) -> impl FnOnce(&mut dyn FnMut()) -> Result<
     }
 }
 
+/// A capture's members with their instances and its pids with none, or why
+/// nothing was kept.
+type Captured<T> = Result<(Vec<(u32, T)>, Vec<u32>), &'static str>;
+
 /// Session `sid`'s members and its pids with no readable instance, read
 /// inside `hold`, which runs the scan only while it shows the leader still
 /// holds its pid, and says so after. `Err` says why nothing was kept.
@@ -396,7 +400,7 @@ fn capture_with<T: Eq>(
     list: &dyn Fn() -> Vec<u32>,
     pin: &dyn Fn(u32) -> Option<T>,
     session: &dyn Fn(u32) -> Option<u32>,
-) -> Result<(Vec<(u32, T)>, Vec<u32>), &'static str> {
+) -> Captured<T> {
     let mut members = Vec::new();
     let mut unpinned = Vec::new();
     hold(&mut || {
@@ -901,6 +905,10 @@ mod tests {
     // The pinning logic, with the system's answers given by each test. An
     // instance is (pid, version), as the kernel's token names one.
     type Fake = (u32, u32);
+    /// What a test does to the scripted system before one of its answers.
+    type Script = Box<dyn Fn(Seen, &mut Procs)>;
+    /// A scripted answer to "which session is this pid in".
+    type SessionOf<'a> = &'a dyn Fn(u32) -> Option<u32>;
     const SID: u32 = 500;
     const PID: u32 = 501;
     /// The original these tests anchor on: never listed, always itself and
@@ -964,7 +972,7 @@ mod tests {
     /// signalled instance is gone at once.
     struct World {
         procs: std::cell::RefCell<Procs>,
-        script: Box<dyn Fn(Seen, &mut Procs)>,
+        script: Script,
         lists: std::cell::Cell<usize>,
         reads: std::cell::RefCell<std::collections::BTreeMap<u32, usize>>,
         steps: std::cell::RefCell<Vec<Step>>,
@@ -987,7 +995,7 @@ mod tests {
         fn list(&self) -> Vec<u32> {
             self.lists.set(self.lists.get() + 1);
             let mut procs = self.procs.borrow_mut();
-            (self.script)(Seen::List(self.lists.get()), &mut *procs);
+            (self.script)(Seen::List(self.lists.get()), &mut procs);
             self.steps.borrow_mut().push(Step::List);
             procs
                 .iter()
@@ -1008,7 +1016,7 @@ mod tests {
                 *n
             };
             let mut procs = self.procs.borrow_mut();
-            (self.script)(Seen::Session(pid, n), &mut *procs);
+            (self.script)(Seen::Session(pid, n), &mut procs);
             procs.get(&pid).map(|&(_, s)| s)
         }
 
@@ -1320,8 +1328,7 @@ mod tests {
         };
         let pin = |pid: u32| Some((pid, 2));
         let elsewhere = |_: u32| Some(SID + 1);
-        let unowned: [(Fake, &dyn Fn(u32) -> Option<u32>); 2] =
-            [((PID, 1), &in_sid), ((PID, 2), &elsewhere)];
+        let unowned: [(Fake, SessionOf); 2] = [((PID, 1), &in_sid), ((PID, 2), &elsewhere)];
         for (original, session) in unowned {
             let mut sent: Vec<Fake> = Vec::new();
             let mut signal = |t: &Fake| -> std::io::Result<bool> {
@@ -1346,10 +1353,7 @@ mod tests {
 
     /// The capture's reads of `world`, under `owner`, the reap lock, whose
     /// value is true once the shell is reaped.
-    fn capture_in(
-        world: &World,
-        owner: &Mutex<bool>,
-    ) -> Result<(Vec<(u32, Fake)>, Vec<u32>), &'static str> {
+    fn capture_in(world: &World, owner: &Mutex<bool>) -> Captured<Fake> {
         capture_with(
             SID,
             under_lock(owner, |reaped: &bool| !*reaped),
@@ -1425,10 +1429,7 @@ mod tests {
 
     /// The capture's reads of `world`, kept only if `probe` finds no exit
     /// before and after them.
-    fn capture_watched_in(
-        world: &World,
-        probe: &impl Probe,
-    ) -> Result<(Vec<(u32, Fake)>, Vec<u32>), &'static str> {
+    fn capture_watched_in(world: &World, probe: &impl Probe) -> Captured<Fake> {
         capture_with(
             SID,
             between_polls(probe),
