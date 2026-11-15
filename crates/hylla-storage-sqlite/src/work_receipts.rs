@@ -36,11 +36,11 @@ const REMOVE_ROWS_OF_CLOSED_ITEMS_SQL: &str = "DELETE FROM work_receipts
 /// stays under SQLite's variable limit.
 const REMOVE_WINDOW: usize = 256;
 
-/// Inside `tx`, deletes every receipt row of each item in `closed` that holds
-/// no open node row once the caller's batch is written. The caller runs it
-/// after its batch and before its commit, so the rows go in the same write as
-/// the item, a version the batch opens keeps its rows, and a rollback keeps
-/// every row. Each removal raises the change floor through
+/// Inside `tx`, deletes every receipt row of each item in `closed` that has
+/// no open node row in the scope once the caller's batch is written; an id
+/// that still has an open node row keeps its rows. The caller runs it after
+/// its batch and before its commit, so the rows go in the same write as the
+/// item, and a rollback keeps every row. Each removal raises the change floor through
 /// `work_receipts_removed_raise_floor`, so the high-water mark never falls.
 /// Returns how many rows went.
 ///
@@ -297,6 +297,9 @@ pub(crate) fn write_addressed_routes(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod remove_tests;
 
 #[cfg(test)]
 mod tests {

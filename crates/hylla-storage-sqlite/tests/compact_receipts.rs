@@ -1240,7 +1240,8 @@ async fn a_retire_removes_the_rows_of_the_items_it_closes_in_its_own_write() {
         "drift removes nothing"
     );
 
-    // A statement of the write fails after the rows would go: all of it rolls back.
+    // The removal's own floor write fails: the delete runs inside the Retire's
+    // write, and its failure rolls back the whole write.
     rusqlite::Connection::open(&path)
         .expect("raw")
         .execute_batch(
@@ -1267,6 +1268,40 @@ async fn a_retire_removes_the_rows_of_the_items_it_closes_in_its_own_write() {
     rusqlite::Connection::open(&path)
         .expect("raw")
         .execute_batch("DROP TRIGGER refuse_floor_insert; DROP TRIGGER refuse_floor_update;")
+        .expect("restore");
+
+    // A later statement of the same write fails once the delete is done: the
+    // epoch write refuses only when the closed item's rows are already gone.
+    // The write fails, so the delete ran first, and the rows come back.
+    let gone_id = item("gone");
+    let only_after_the_delete =
+        format!("WHEN NOT EXISTS (SELECT 1 FROM work_receipts WHERE item = '{gone_id}')");
+    rusqlite::Connection::open(&path)
+        .expect("raw")
+        .execute_batch(&format!(
+            "CREATE TRIGGER refuse_epoch_insert BEFORE INSERT ON artifact_mutation_epochs
+                 {only_after_the_delete} BEGIN SELECT RAISE(ABORT, 'epoch refused'); END;
+             CREATE TRIGGER refuse_epoch_update BEFORE UPDATE ON artifact_mutation_epochs
+                 {only_after_the_delete} BEGIN SELECT RAISE(ABORT, 'epoch refused'); END;"
+        ))
+        .expect("inject");
+    let refused = retire(&store, &gone, gone.core.content_fingerprint()).await;
+    assert!(
+        matches!(refused, Err(SqliteError::Backend(_))),
+        "the epoch write after the delete fails the Retire: {refused:?}"
+    );
+    assert_eq!(
+        of_items(&store, &both).await.len(),
+        3,
+        "a delete already done rolls back with the write"
+    );
+    assert!(
+        store.get_node(&scope(), &item("gone")).await.is_ok(),
+        "a rolled-back Retire closes nothing"
+    );
+    rusqlite::Connection::open(&path)
+        .expect("raw")
+        .execute_batch("DROP TRIGGER refuse_epoch_insert; DROP TRIGGER refuse_epoch_update;")
         .expect("restore");
     assert_eq!(
         store.high_water(&scope()).await.expect("mark"),

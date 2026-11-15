@@ -3,13 +3,14 @@
 //! A Legacy head holds none here; its receipts are receipt nodes among its
 //! rows.
 //!
-//! A row is a monotone fact while its item is open: a stage time once
-//! recorded stays, and the row
-//! carries one change number, its latest stage's. A row read after a head's
-//! pin can therefore carry a stage written later. A head keeps every stage it
-//! has read and counts a row's change no later than its own pin. A delete or
-//! a purge removes an item's rows in the write that closes it, and a head
-//! moved past that write drops the rows it held of the item.
+//! A row is a monotone fact while its item is open: a stage time once recorded
+//! stays, and the row carries one change number, its latest stage's. A row
+//! read after a head's pin can therefore carry a stage written later. A head
+//! keeps every stage it has read and counts a row's change no later than its
+//! own pin. A delete or a purge removes an item's rows in the write that
+//! closes it, and a head moved past that write drops the rows it held of the
+//! item. A move, an edit or an archive opens the item again in the same
+//! write, so its rows stay.
 //!
 //! So on a Compact file a head's receipt reads are not bounded by its pin:
 //! `hold_receipts_of`, `hold_every_receipt` and a refresh read every stage

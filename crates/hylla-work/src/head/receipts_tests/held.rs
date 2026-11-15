@@ -1,7 +1,8 @@
 //! What a head holds of a Compact file's receipt table: two reads of one row
 //! fold into one, a receipt node on the file is never read as a receipt, and
-//! a row whose item the head does not hold is never handed out, and a head
-//! moved past a delete drops the rows of the items it drops.
+//! a row whose item the head does not hold is never handed out, a head moved
+//! past a delete drops the rows of the items it drops, and a head moved past a
+//! move, an edit or an archive keeps them.
 
 use std::collections::BTreeMap;
 
@@ -290,4 +291,76 @@ async fn a_head_moved_past_a_delete_holds_no_row_of_the_deleted_items() {
         Some(0),
         "a head read after the delete holds no row"
     );
+}
+
+/// A move, an edit and an archive each close the card's version and open the
+/// next in one write. A head moved past each still lists every receipt of the
+/// card and its comment, and the reader owes neither, on either format.
+/// Fails while a head moved forward forgets the rows of an item it opens
+/// again in the same move.
+#[tokio::test]
+async fn a_head_moved_past_a_move_an_edit_and_an_archive_keeps_every_receipt() {
+    for format in [BoardFormat::Legacy, BoardFormat::Compact] {
+        let s = stores(format).await;
+        let (card, said) = s.card_with_comment().await;
+        for item in [&card.id, &said.id] {
+            for stage in [ReceiptStage::Delivered, ReceiptStage::Received] {
+                s.work
+                    .record_receipt(item, &who(READER), stage)
+                    .await
+                    .expect("receipt");
+            }
+        }
+        let mut early = s.work.head().await.expect("head before the writes");
+        let want: Vec<_> = [&card.id, &said.id]
+            .map(|item| early.receipts_of(item).expect("receipts"))
+            .into();
+        for (item, list) in [&card.id, &said.id].iter().zip(&want) {
+            assert_eq!(list.len(), 2, "{format}: control: {item} has two receipts");
+            assert!(
+                !s.owes(READER, item).await,
+                "{format}: control: the reader received {item}"
+            );
+        }
+
+        let author = who(crate::DEVELOPER);
+        let mut current = card.clone();
+        for step in ["move", "edit", "archive"] {
+            current = match step {
+                "move" => s
+                    .work
+                    .move_card(&current, author.clone(), "done", &s.columns)
+                    .await
+                    .expect("move"),
+                "edit" => s
+                    .work
+                    .revise(&current, author.clone(), "new words")
+                    .await
+                    .expect("edit"),
+                _ => s
+                    .work
+                    .archive_card(&current, author.clone())
+                    .await
+                    .expect("archive"),
+            };
+            let at = s.work.high_water().await.expect("mark");
+            early.refresh(&s.work, at).await.expect("refresh");
+            assert_eq!(early.at(), at, "{format} {step}: control: the head moved");
+            assert!(
+                early.ids_contains(&card.id),
+                "{format} {step}: control: the card is held"
+            );
+            for (item, list) in [&card.id, &said.id].iter().zip(&want) {
+                assert_eq!(
+                    &early.receipts_of(item).expect("receipts"),
+                    list,
+                    "{format} {step}: the moved head lost receipts of {item}"
+                );
+                assert!(
+                    !s.owes(READER, item).await,
+                    "{format} {step}: the reader owes {item} again"
+                );
+            }
+        }
+    }
 }
