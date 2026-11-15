@@ -464,7 +464,7 @@ describe("the question a card raises from its own words", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
     await waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
-    expect(JSON.stringify(answer.mock.calls[0])).toContain(SECOND_Q);
+    expect(answer.mock.calls[0]?.[1]).toBe(SECOND_Q);
   });
 
   it("keeps words that differ from the card's folded behind Full question", () => {
