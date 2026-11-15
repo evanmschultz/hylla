@@ -180,8 +180,12 @@ function card(comments: number): KanbanFreeCard {
   };
 }
 
-/** The page with the card open on a thread of `COMMENTS` comments. */
-async function openOnThread() {
+/**
+ * The page with the card open on a thread of `COMMENTS` comments. With
+ * `holdable`, a card read can be held, as one over the real desktop takes
+ * time; otherwise it lands in the same turn as the board read that asked it.
+ */
+async function openOnThread({ holdable = false } = {}) {
   let comments = COMMENTS;
   const board = (): KanbanBoard => ({
     columns: [{ name: "waiting_on_human", position: 0 }],
@@ -191,7 +195,21 @@ async function openOnThread() {
     person: "developer",
     recipients_default: ["lead"],
   });
-  const d = desktop({ hylla_kanban_board: () => board() });
+  let held: Promise<void> | null = null;
+  const d = desktop({
+    hylla_kanban_board: () => board(),
+    ...(holdable
+      ? {
+          hylla_kanban_card: async ({ cardId }) => {
+            await held;
+            return {
+              card: null,
+              free_card: board().free_cards.find((c) => c.id === cardId),
+            };
+          },
+        }
+      : {}),
+  });
   render(
     <Profiler id="board" onRender={() => (profiled.commits += 1)}>
       <KanbanPage client={d.client} />
@@ -219,6 +237,17 @@ async function openOnThread() {
     another: () => {
       comments += 1;
       d.wrote();
+    },
+    /** Holds every card read until the returned call lets them answer. */
+    holdCardReads: () => {
+      let release = () => {};
+      held = new Promise<void>((r) => {
+        release = r;
+      });
+      return () => {
+        held = null;
+        release();
+      };
     },
     /** The board now holds comment `n` with `change` in it. */
     changed: (n: number, change: Partial<KanbanEntry>) => {
@@ -329,6 +358,42 @@ describe("KanbanPage draws with a card open on a 30-comment thread", () => {
     // What each old row holds draws no more than its row does.
     for (const name of ["CardText", "EntryDetails", "DeliveryLine", "LinkRow"])
       expect(numbers.named[name], name).toBeLessThanOrEqual(2);
+  }, 30_000);
+
+  // In the case above the card read lands in the same turn as the board read,
+  // so the stale thread is never drawn. Here, as in a browser, the board read
+  // draws the open card stale first, then its read brings the new comment.
+  it("one poll that marks the thread stale, then its read brings one new comment", async () => {
+    const { body, another, holdCardReads, reads } = await openOnThread({
+      holdable: true,
+    });
+    const stale = () => screen.queryByTestId("kanban-thread-stale");
+    const respond = () =>
+      within(body).getAllByRole("button", { name: "Respond to lead" })[0];
+    const rows = () =>
+      within(body)
+        .getByTestId("kanban-thread")
+        .querySelectorAll("li[data-entry-id]").length;
+    const numbers = await measure(reads, async () => {
+      const release = holdCardReads();
+      another();
+      await act(() => vi.advanceTimersByTimeAsync(POLL));
+      // Stale, a Respond is said to be unavailable.
+      await waitFor(() => expect(stale()).not.toBeNull());
+      expect(respond().getAttribute("aria-disabled")).toBe("true");
+      expect(rows()).toBe(COMMENTS);
+      await act(async () => release());
+      await waitFor(() => expect(rows()).toBe(COMMENTS + 1));
+      await waitFor(() => expect(stale()).toBeNull());
+      await act(async () => {});
+    });
+    report("stale then new comment", numbers);
+    expect(respond().getAttribute("aria-disabled")).toBeNull();
+    // The new row draws, and at most one other; the old rows keep theirs.
+    // Only their Respond buttons draw, once as the thread goes stale and once
+    // as it is current again: that is what says so to a screen reader.
+    expect(numbers.named.Entry).toBeLessThanOrEqual(2);
+    expect(numbers.by.RespondButtons).toBeLessThanOrEqual(2 * COMMENTS);
   }, 30_000);
 
   // A row kept from the last read must never show what the board no longer
