@@ -541,41 +541,35 @@ describe("a throw-away while the store is still opening, over an older kept edit
   const deletes = (store: CountingStore) =>
     store.calls.filter((k) => k === BOX).length;
 
-  it("Cancel deletes the older edit once the store opens, once", async () => {
+  // The dialog could not show the older edit, so nothing deletes it.
+  it("Cancel leaves the older edit kept, offered once the store opens", async () => {
     const s = olderKept();
     panel();
     let dialog = openEdit();
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    expect(readCardEdit(CARD)).toBeNull();
     await s.open();
-    expect(s.store.body(BOX)).toBeUndefined();
-    expect(deletes(s.store)).toBe(1);
+    expect(s.store.body(BOX)).toEqual(OLDER);
+    expect(deletes(s.store)).toBe(0);
     expect(s.store.writes).toBe(0);
-    expect(readCardEdit(CARD)).toBeNull();
     dialog = openEdit();
-    expect(shown(dialog)).toEqual(["An idea", "first words"]);
-    expect(within(dialog).queryByText(KEPT_WORDS)).toBeNull();
+    expect(shown(dialog)).toEqual(["Older words", "from an earlier session"]);
+    expect(within(dialog).getByText(KEPT_WORDS)).toBeTruthy();
     await flushed();
-    expect(deletes(s.store)).toBe(1);
+    expect(deletes(s.store)).toBe(0);
   });
 
-  it("words typed back to the card's delete the older edit once the store opens, once", async () => {
+  it("words typed back to the card's leave the older edit kept, shown once the store opens", async () => {
     const s = olderKept();
     panel();
-    let dialog = openEdit();
+    const dialog = openEdit();
     type(dialog, "Something else", "for a moment");
     type(dialog, "An idea", "first words");
     await s.open();
-    expect(shown(dialog)).toEqual(["An idea", "first words"]);
-    expect(s.store.body(BOX)).toBeUndefined();
-    expect(deletes(s.store)).toBe(1);
+    expect(shown(dialog)).toEqual(["Older words", "from an earlier session"]);
+    expect(within(dialog).getByText(KEPT_WORDS)).toBeTruthy();
+    expect(s.store.body(BOX)).toEqual(OLDER);
+    expect(deletes(s.store)).toBe(0);
     expect(s.store.writes).toBe(0);
-    fireEvent.keyDown(dialog, { key: "Escape" });
-    dialog = openEdit();
-    expect(shown(dialog)).toEqual(["An idea", "first words"]);
-    expect(within(dialog).queryByText(KEPT_WORDS)).toBeNull();
-    await flushed();
-    expect(deletes(s.store)).toBe(1);
   });
 
   it("is not carried into another store installed before the first opens", async () => {
