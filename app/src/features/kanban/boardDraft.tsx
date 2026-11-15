@@ -738,7 +738,10 @@ export function useBoardDraft({
     };
   }, [targetKey, client, key, sighted]);
 
-  // Typing: the board's copy follows once typing rests.
+  // Typing: the board's copy follows once typing rests. Keyed on what the box
+  // holds, not on its lists' identity: a page that works out the same names
+  // afresh on each board read has typed nothing, and a refused save stays so.
+  const holding = signature({ text, to, links });
   // biome-ignore lint/correctness/useExhaustiveDependencies: what is typed is read through `content`
   useEffect(() => {
     if (!opened.current || clashing.current || target === null) return;
@@ -750,7 +753,7 @@ export function useBoardDraft({
     if (!changed(content.current, readMeta(key))) return;
     stopTimer();
     timer.current = setTimeout(() => void save(), SAVE_AFTER_MS);
-  }, [text, to, links]);
+  }, [holding]);
 
   // Another device sent, cleared or wrote on the draft while this box is
   // open: read only when the box opened, this device would still hold the

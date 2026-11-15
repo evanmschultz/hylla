@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { onBoardRead } from "@/lib/boardReader";
 import { readFieldDraft, useFieldDraft } from "@/lib/fieldDraft";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { DraftTarget, HyllaClient, LinkRequest } from "@/lib/hylla";
@@ -12,7 +13,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { type ReactElement, useState } from "react";
+import { type ReactElement, useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { unsavedBoardDrafts, useBoardDraft } from "./boardDraft";
 import { DraftBoard, emptyBoard } from "./boardDraft.test-support";
@@ -90,6 +91,46 @@ function Box({ client }: { client: HyllaClient }): ReactElement {
 function Watch({ client }: { client: HyllaClient }): null {
   useKanbanBoard(client, 150);
   return null;
+}
+
+/** A run card's recipients, worked out from the board read `_reads`. */
+function recipientsAt(_reads: number): string[] {
+  return ["orch"];
+}
+
+/**
+ * The box as a card's page holds it: rendered again on each board read, with
+ * its recipients worked out afresh each time, so the same names come as a
+ * new list.
+ */
+function CardBox({ client }: { client: HyllaClient }): ReactElement {
+  useKanbanBoard(client, 150);
+  const [reads, setReads] = useState(0);
+  useEffect(() => onBoardRead(() => setReads((n) => n + 1)), []);
+  const to = recipientsAt(reads);
+  const [text, setText] = useFieldDraft(KEY);
+  const [links, setLinks] = useState<LinkRequest[]>([]);
+  const draft = useBoardDraft({
+    client,
+    target: TARGET,
+    key: KEY,
+    text,
+    setText,
+    to,
+    setTo: () => {},
+    links,
+    setLinks,
+  });
+  return (
+    <div>
+      <textarea
+        aria-label="Comment"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+      />
+      <DraftConflict draft={draft} />
+    </div>
+  );
 }
 
 const box = () =>
@@ -224,6 +265,23 @@ describe("a draft the board refuses", () => {
       expect(s.d.calls("hylla_draft_get").length).toBeGreaterThan(reads),
     );
     await pause(800);
+    expect(s.saves()).toHaveLength(1);
+    expect(screen.getByTestId("draft-refused").textContent).toBe(MESSAGE);
+    expect(typed()).toBe(WORDS);
+  });
+
+  it("is not tried again when a board read renders the box with the same words", async () => {
+    const s = setUp();
+    render(<CardBox client={s.d.client} />);
+    await typeRefused(s);
+    for (let i = 0; i < 3; i++) {
+      const reads = s.d.calls("hylla_draft_get").length;
+      s.d.wrote();
+      await waitFor(() =>
+        expect(s.d.calls("hylla_draft_get").length).toBeGreaterThan(reads),
+      );
+      await pause(800);
+    }
     expect(s.saves()).toHaveLength(1);
     expect(screen.getByTestId("draft-refused").textContent).toBe(MESSAGE);
     expect(typed()).toBe(WORDS);
