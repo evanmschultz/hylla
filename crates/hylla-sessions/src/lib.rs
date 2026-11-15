@@ -13,6 +13,8 @@ pub mod daemon;
 mod exits;
 #[cfg(unix)]
 pub mod handover;
+#[cfg(target_os = "macos")]
+mod instance;
 pub mod modes;
 #[cfg(unix)]
 mod process;

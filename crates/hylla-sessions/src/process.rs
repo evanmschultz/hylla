@@ -157,28 +157,54 @@ pub(crate) fn folder(_pid: u32) -> Option<String> {
 }
 
 /// A terminal session's members captured before its shell is hung up.
-/// The original members pin the session id while its remaining jobs end.
+/// The original instances pin the session id while its remaining jobs end.
 pub struct ClosingSession {
     sid: u32,
-    members: Vec<u32>,
+    members: Vec<(u32, Pin)>,
+    /// Members no instance could be read for at capture.
+    unpinned: Vec<u32>,
 }
 
 impl ClosingSession {
     /// Capture before hanging up the terminal, while its session is still owned.
     pub fn capture(sid: u32) -> Self {
+        let mut members = Vec::new();
+        let mut unpinned = Vec::new();
+        for pid in session_members(sid) {
+            match read_member(pid, sid, &pin_of, &session_of) {
+                Read::Member(pin) => members.push((pid, pin)),
+                Read::Unpinned => unpinned.push(pid),
+                Read::Absent | Read::Replaced => {}
+            }
+        }
         Self {
             sid,
-            members: session_members(sid),
+            members,
+            unpinned,
         }
     }
 
     /// End jobs still in this session after the caller's declared grace.
-    /// A session with no original member left is never signalled.
+    /// A session with no original instance left in it is never signalled: its
+    /// number may since name a stranger's session.
     pub fn end_after(self, name: &str, grace: std::time::Duration) -> std::io::Result<()> {
-        let Self { sid, members } = self;
+        let Self {
+            sid,
+            members,
+            unpinned,
+        } = self;
         // SAFETY: getsid(0) takes no pointers and names this process.
         let own = unsafe { libc::getsid(0) };
-        if sid <= 1 || i64::from(sid) == i64::from(own) || members.is_empty() {
+        if sid <= 1 || i64::from(sid) == i64::from(own) {
+            return Ok(());
+        }
+        if members.is_empty() {
+            if !unpinned.is_empty() {
+                crate::daemon::log!(
+                    "hylla-sessions: {name}: no member of its session could be pinned to one \
+                     instance, so none is ended: pids {unpinned:?}"
+                );
+            }
             return Ok(());
         }
         let session = name.to_owned();
@@ -186,36 +212,35 @@ impl ClosingSession {
             .name(format!("hylla-sessions-end-{sid}"))
             .spawn(move || {
                 std::thread::sleep(grace);
-                let left = session_members(sid);
-                if !left.iter().any(|pid| members.contains(pid)) {
+                if !anchored(&members, sid, &pin_of, &session_of) {
                     return;
                 }
-                // A killed process can remain listed until reaped. Forks made
-                // between listing and kill require another bounded round.
-                let mut killed = std::collections::HashSet::new();
-                for _ in 0..KILL_ROUNDS {
-                    let fresh: Vec<u32> = session_members(sid)
-                        .into_iter()
-                        .filter(|pid| !killed.contains(pid))
-                        .collect();
-                    if fresh.is_empty() {
-                        break;
-                    }
-                    for pid in fresh {
-                        // Recheck at the signal so a reused pid in another
-                        // session is never a target.
-                        if session_of(pid) == Some(sid)
-                            // SAFETY: kill(2) on a pid in this terminal's session.
-                            && unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) } == 0
-                        {
-                            killed.insert(pid);
-                        }
-                    }
-                }
+                let rounds = end_rounds(
+                    sid,
+                    &|| session_members(sid),
+                    &pin_of,
+                    &session_of,
+                    &mut kill_pinned,
+                );
                 crate::daemon::log!(
                     "hylla-sessions: {session}: killed {} process(es) left after its hang-up",
-                    killed.len()
+                    rounds.ended.len()
                 );
+                if !rounds.left.is_empty() {
+                    crate::daemon::log!(
+                        "hylla-sessions: {session}: left {} process(es) running that could \
+                         not be pinned to one instance: pids {:?}",
+                        rounds.left.len(),
+                        rounds.left
+                    );
+                }
+                if let Some((pid, e)) = rounds.refused.first() {
+                    crate::daemon::log!(
+                        "hylla-sessions: {session}: the system refused to end {} process(es), \
+                         pid {pid} first: {e}",
+                        rounds.refused.len()
+                    );
+                }
             })
             .map(|_| ())
     }
@@ -223,6 +248,169 @@ impl ClosingSession {
 
 // A process that keeps forking must not hold the close worker forever.
 const KILL_ROUNDS: usize = 8;
+
+/// The instance a signal is bound to: the kernel's audit token, so a pid that
+/// now names a stranger is refused by the kernel itself.
+#[cfg(target_os = "macos")]
+type Pin = crate::instance::Token;
+
+#[cfg(target_os = "macos")]
+fn pin_of(pid: u32) -> Option<Pin> {
+    crate::instance::token_of(pid)
+}
+
+#[cfg(target_os = "macos")]
+fn kill_pinned(pin: &Pin) -> std::io::Result<bool> {
+    crate::instance::signal(pin, libc::SIGKILL)
+}
+
+/// No instance pin here yet: the pid itself, so this signals by number as it
+/// always has, between a session check and the kill. A pidfd would close it.
+#[cfg(not(target_os = "macos"))]
+type Pin = u32;
+
+#[cfg(not(target_os = "macos"))]
+fn pin_of(pid: u32) -> Option<Pin> {
+    Some(pid)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn kill_pinned(pid: &Pin) -> std::io::Result<bool> {
+    let pid = libc::pid_t::try_from(*pid).map_err(std::io::Error::other)?;
+    // SAFETY: kill(2) takes a pid and a signal number and no pointers.
+    if unsafe { libc::kill(pid, libc::SIGKILL) } == 0 {
+        return Ok(true);
+    }
+    let e = std::io::Error::last_os_error();
+    if e.raw_os_error() == Some(libc::ESRCH) {
+        Ok(false)
+    } else {
+        Err(e)
+    }
+}
+
+/// What the system says about one listed pid, as one instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Read<T> {
+    /// The same instance before and after its session was read, and that
+    /// session is the one asked about.
+    Member(T),
+    /// Gone, or in another session.
+    Absent,
+    /// A new instance on the pid between the two reads: an exec, or a new
+    /// process. The next round reads it again.
+    Replaced,
+    /// In the session, but no instance could be read for it.
+    Unpinned,
+}
+
+/// Reads `pid`'s instance, then its session, then its instance again. Equal
+/// instances mean the session read was about that same instance.
+fn read_member<T: Eq>(
+    pid: u32,
+    sid: u32,
+    pin: &dyn Fn(u32) -> Option<T>,
+    session: &dyn Fn(u32) -> Option<u32>,
+) -> Read<T> {
+    let unpinned = || {
+        if session(pid) == Some(sid) {
+            Read::Unpinned
+        } else {
+            Read::Absent
+        }
+    };
+    let Some(before) = pin(pid) else {
+        return unpinned();
+    };
+    if session(pid) != Some(sid) {
+        return Read::Absent;
+    }
+    match pin(pid) {
+        Some(after) if after == before => Read::Member(before),
+        Some(_) => Read::Replaced,
+        None => unpinned(),
+    }
+}
+
+/// True while one of the instances captured before the hang-up is still in
+/// session `sid`. A session lives while it has a member, so its number has
+/// not been handed to another session.
+fn anchored<T: Eq + Copy>(
+    members: &[(u32, T)],
+    sid: u32,
+    pin: &dyn Fn(u32) -> Option<T>,
+    session: &dyn Fn(u32) -> Option<u32>,
+) -> bool {
+    members
+        .iter()
+        .any(|&(pid, original)| read_member(pid, sid, pin, session) == Read::Member(original))
+}
+
+/// What the rounds of ending a session did.
+#[derive(Debug)]
+struct Rounds<T> {
+    /// Each instance signalled, once.
+    ended: Vec<T>,
+    /// Pids in the session in the last round that no instance could be read
+    /// for. They were left running.
+    left: Vec<u32>,
+    /// Pids whose signal the system refused in the last round, with why.
+    refused: Vec<(u32, std::io::Error)>,
+}
+
+/// Signals every member of session `sid` through its pinned instance, in
+/// bounded rounds: forks made between a listing and a signal are caught by
+/// the next. A signalled process can stay listed until it is reaped, so an
+/// instance is signalled once; a new instance on the same pid is its own.
+fn end_rounds<T: Copy + Eq + std::hash::Hash>(
+    sid: u32,
+    list: &dyn Fn() -> Vec<u32>,
+    pin: &dyn Fn(u32) -> Option<T>,
+    session: &dyn Fn(u32) -> Option<u32>,
+    signal: &mut dyn FnMut(&T) -> std::io::Result<bool>,
+) -> Rounds<T> {
+    let mut ended = std::collections::HashSet::new();
+    let mut ended_pids = std::collections::HashSet::new();
+    let mut rounds = Rounds {
+        ended: Vec::new(),
+        left: Vec::new(),
+        refused: Vec::new(),
+    };
+    for _ in 0..KILL_ROUNDS {
+        let mut again = false;
+        let mut left = Vec::new();
+        let mut refused = Vec::new();
+        for pid in list() {
+            match read_member(pid, sid, pin, session) {
+                Read::Member(instance) if ended.contains(&instance) => {}
+                Read::Member(instance) => match signal(&instance) {
+                    Ok(true) => {
+                        ended.insert(instance);
+                        ended_pids.insert(pid);
+                        rounds.ended.push(instance);
+                        again = true;
+                    }
+                    // Gone since it was read, or an exec gave it a new
+                    // instance: the next round reads it again.
+                    Ok(false) => again = true,
+                    Err(e) => refused.push((pid, e)),
+                },
+                Read::Replaced => again = true,
+                // A signalled process waiting to be reaped can have no
+                // instance left to read; it is not left running.
+                Read::Unpinned if ended_pids.contains(&pid) => {}
+                Read::Unpinned => left.push(pid),
+                Read::Absent => {}
+            }
+        }
+        rounds.left = left;
+        rounds.refused = refused;
+        if !again {
+            break;
+        }
+    }
+    rounds
+}
 
 /// Every process in session `sid` now, as the system lists them; empty where
 /// it will not say.
@@ -304,7 +492,8 @@ mod tests {
         // even when the session being scanned has a live process.
         ClosingSession {
             sid,
-            members: vec![i32::MAX as u32],
+            members: vec![(i32::MAX as u32, pin_of(sid).expect("a pin"))],
+            unpinned: Vec::new(),
         }
         .end_after("no-original-member", Duration::ZERO)
         .unwrap();
@@ -419,5 +608,159 @@ mod tests {
         let _ = typed.wait();
         let _ = login.wait();
         assert_eq!(seen, (Some("nap".into()), Some("zsh".into())));
+    }
+
+    // The pinning logic, with the system's answers given by each test. An
+    // instance is (pid, version), as the kernel's token names one.
+    type Fake = (u32, u32);
+    const SID: u32 = 500;
+    const PID: u32 = 501;
+
+    fn listed() -> Vec<u32> {
+        vec![PID]
+    }
+
+    fn in_sid(_: u32) -> Option<u32> {
+        Some(SID)
+    }
+
+    /// A pid whose instance differs between the reads around its session read
+    /// is never signalled, though its session is the one closing. Catches: a
+    /// session check that a pid reused after it would still pass, as a check
+    /// followed by a signal to the bare number does.
+    #[test]
+    fn an_instance_replaced_between_its_reads_is_not_signalled() {
+        let reads = std::cell::Cell::new(0);
+        let pin = |pid: u32| {
+            reads.set(reads.get() + 1);
+            Some((pid, reads.get()))
+        };
+        assert_eq!(read_member(PID, SID, &pin, &in_sid), Read::Replaced);
+        let mut sent: Vec<Fake> = Vec::new();
+        let mut signal = |t: &Fake| -> std::io::Result<bool> {
+            sent.push(*t);
+            Ok(true)
+        };
+        let rounds = end_rounds(SID, &listed, &pin, &in_sid, &mut signal);
+        assert!(sent.is_empty(), "{sent:?}");
+        assert!(rounds.ended.is_empty(), "{:?}", rounds.ended);
+    }
+
+    /// A pid now in another session, or in none, is never signalled. Catches:
+    /// a member list trusted as of its listing, not re-read per pid.
+    #[test]
+    fn a_pid_out_of_the_session_is_not_signalled() {
+        let pin = |pid: u32| Some((pid, 1));
+        let sessions: [fn(u32) -> Option<u32>; 2] = [|_| Some(SID + 1), |_| None];
+        for session in sessions {
+            assert_eq!(read_member(PID, SID, &pin, &session), Read::Absent);
+            let mut sent: Vec<Fake> = Vec::new();
+            let mut signal = |t: &Fake| -> std::io::Result<bool> {
+                sent.push(*t);
+                Ok(true)
+            };
+            let rounds = end_rounds(SID, &listed, &pin, &session, &mut signal);
+            assert!(sent.is_empty(), "{sent:?}");
+            assert!(rounds.left.is_empty(), "{:?}", rounds.left);
+        }
+    }
+
+    /// A member of the session with no readable instance is never signalled,
+    /// and is reported as left running. Catches: a failed pin read as leave to
+    /// signal the number, or a member dropped without a word.
+    #[test]
+    fn a_member_with_no_instance_is_left_and_reported() {
+        let pin = |_: u32| None::<Fake>;
+        assert_eq!(read_member(PID, SID, &pin, &in_sid), Read::Unpinned);
+        let mut sent: Vec<Fake> = Vec::new();
+        let mut signal = |t: &Fake| -> std::io::Result<bool> {
+            sent.push(*t);
+            Ok(true)
+        };
+        let rounds = end_rounds(SID, &listed, &pin, &in_sid, &mut signal);
+        assert!(sent.is_empty(), "{sent:?}");
+        assert_eq!(rounds.left, [PID]);
+    }
+
+    /// A stable member is signalled through its own instance, once, though
+    /// it stays listed until reaped. Catches: a member never signalled, or
+    /// signalled again each round.
+    #[test]
+    fn a_stable_member_is_signalled_once_through_its_instance() {
+        let pin = |pid: u32| Some((pid, 7));
+        assert_eq!(read_member(PID, SID, &pin, &in_sid), Read::Member((PID, 7)));
+        let mut sent: Vec<Fake> = Vec::new();
+        let mut signal = |t: &Fake| -> std::io::Result<bool> {
+            sent.push(*t);
+            Ok(true)
+        };
+        let rounds = end_rounds(SID, &listed, &pin, &in_sid, &mut signal);
+        assert_eq!(sent, [(PID, 7)]);
+        assert_eq!(rounds.ended, [(PID, 7)]);
+        assert!(rounds.left.is_empty(), "{:?}", rounds.left);
+    }
+
+    /// A signalled process still listed but with no instance left to read is
+    /// not reported as left running. Catches: every close after a kill
+    /// logging its own dying processes as ones it could not pin.
+    #[test]
+    fn a_signalled_member_awaiting_its_reaping_is_not_reported_left() {
+        let alive = std::cell::Cell::new(true);
+        let pin = |pid: u32| alive.get().then_some((pid, 3));
+        let mut sent: Vec<Fake> = Vec::new();
+        let mut signal = |t: &Fake| -> std::io::Result<bool> {
+            sent.push(*t);
+            alive.set(false);
+            Ok(true)
+        };
+        let rounds = end_rounds(SID, &listed, &pin, &in_sid, &mut signal);
+        assert_eq!(sent, [(PID, 3)]);
+        assert!(rounds.left.is_empty(), "{:?}", rounds.left);
+    }
+
+    /// A new instance on a pid already signalled, still in the session, is
+    /// signalled too, through its own instance. Catches: a done-set keyed by
+    /// pid, which skips the new process.
+    #[test]
+    fn a_new_instance_on_a_signalled_pid_is_signalled_too() {
+        let version = std::cell::Cell::new(1);
+        let pin = |pid: u32| Some((pid, version.get()));
+        let mut sent: Vec<Fake> = Vec::new();
+        let mut signal = |t: &Fake| -> std::io::Result<bool> {
+            sent.push(*t);
+            if version.get() == 1 {
+                version.set(2);
+            }
+            Ok(true)
+        };
+        let rounds = end_rounds(SID, &listed, &pin, &in_sid, &mut signal);
+        assert_eq!(sent, [(PID, 1), (PID, 2)]);
+        assert_eq!(rounds.ended, [(PID, 1), (PID, 2)]);
+    }
+
+    /// A signal the system refuses is reported, not counted as ended.
+    /// Catches: a refusal read as a kill.
+    #[test]
+    fn a_refused_signal_is_reported_not_counted() {
+        let pin = |pid: u32| Some((pid, 1));
+        let mut signal =
+            |_: &Fake| -> std::io::Result<bool> { Err(std::io::Error::from_raw_os_error(1)) };
+        let rounds = end_rounds(SID, &listed, &pin, &in_sid, &mut signal);
+        assert!(rounds.ended.is_empty(), "{:?}", rounds.ended);
+        assert_eq!(rounds.refused.len(), 1);
+        assert_eq!(rounds.refused[0].0, PID);
+    }
+
+    /// The session is anchored only by an original instance still in it: a
+    /// new instance on an original's pid does not anchor it. Catches: an
+    /// anchor by pid, which a stranger's new session on the reused shell pid
+    /// would pass.
+    #[test]
+    fn only_an_original_instance_anchors_the_session() {
+        let pin = |pid: u32| Some((pid, 2));
+        assert!(!anchored(&[(PID, (PID, 1))], SID, &pin, &in_sid));
+        assert!(anchored(&[(PID, (PID, 2))], SID, &pin, &in_sid));
+        let elsewhere = |_: u32| Some(SID + 1);
+        assert!(!anchored(&[(PID, (PID, 2))], SID, &pin, &elsewhere));
     }
 }
