@@ -253,12 +253,12 @@ describe("round D check: send and save entropy", () => {
     await pause(4000);
     const phone = within(screen.getByTestId("device-phone"));
     expect(phone.getByTestId("draft-clash").textContent).toContain(
-      "This draft was sent or removed on the other device",
+      "This draft was sent or removed on another device",
     );
     expect(box("phone").value).toBe("Words on both");
     expect(board.read(TARGET)).toBeUndefined();
     expect(box("mac").value).toBe("");
-    fireEvent.click(phone.getByRole("button", { name: "Clear it here too" }));
+    fireEvent.click(phone.getByRole("button", { name: "Clear this box" }));
     await waitFor(() => expect(box("phone").value).toBe(""));
   }, 10_000);
 
