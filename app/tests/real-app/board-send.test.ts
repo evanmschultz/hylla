@@ -1759,7 +1759,11 @@ describe.skipIf(!declared)(
               "return document.querySelector('[data-testid=draft-clash] blockquote')?.textContent ?? ''",
             ),
           ).toBe(theirs);
-          for (const words of ["Keep my text", "Use the other device's text"]) {
+          for (const words of [
+            "Use the text in this box",
+            "Use the board's version",
+            "Put both in this box",
+          ]) {
             const reachable = await wd.run<boolean>(
               `
               const clash = document.querySelector('[data-testid="draft-clash"]');

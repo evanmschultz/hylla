@@ -124,4 +124,22 @@ describe("BoardReader while every poll fails", () => {
     });
     r.stop();
   });
+
+  // The notice says the person's words; the log keeps the failure whole,
+  // once while it lasts, not once a poll.
+  it("logs a failure in full once, however many polls it lasts", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const r = await heldThenDown(() => "work.db is locked");
+
+    await vi.advanceTimersByTimeAsync(POLL * 3);
+
+    const logged = warn.mock.calls.filter((args) =>
+      String(args[0]).includes("work.db is locked"),
+    );
+    expect(logged).toEqual([
+      ["board: the board could not be read: work.db is locked"],
+    ]);
+    r.stop();
+    warn.mockRestore();
+  });
 });

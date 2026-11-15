@@ -21817,3 +21817,25 @@ named member leaves the tree and its filter still passes.
 Broken if: a job is reused on another tree, base, selection or toolchain; `deps-security` is
 reused; a `lint` pass is reused on a later UTC day; a receipt lists a job neither passed nor reused
 on its key; the push gate builds the release size report.
+
+## DL-773 · THE CORE DAEMON OWNS ALL BACK-END LOGIC; MCP, THE CLI, THE FRONT END AND IOS ARE CLIENTS THAT HOLD NONE AND NEVER CALL EACH OTHER (dev-ruled 2026-11-15, answer to question 2 on card q-ingest-speed-findings-and-four-decisions-2026-11-15; recorded on card ruling-the-core-daemon-owns-all-logic-clients-only-call-it-2026-11-15; makes the 2026-11-13 "no new debt" order the floor, not the goal)
+
+His words: "Yes, core owns all things like that. Not just lsps. The core IS the back end and runs
+all by itself. Mcp, cli, fe, iOS, they are all just clients and don't hold or run or manage any core
+logic at ALL. And the none of those should rely on the other. So mcp doesn't call cli, it calls the
+core daemon, and that is what holds the mcp servers, just like the lsps and so on!"
+
+1. **One core, a daemon, is the back end.** It runs by itself. It owns ingest, the language
+   servers, the MCP servers and everything of that kind.
+2. **MCP, the command line, the front end and the iOS app are clients of the core.** They hold, run
+   and manage no core logic.
+3. **No client depends on another client.** MCP never calls the CLI; it calls the core daemon.
+4. **This is the target of the crate map**, which only he rules. It starts no refactor: a move is
+   still its own small piece, agreed with orch first, read by a verifier, with no behaviour change.
+5. **From now, no new logic goes into a client crate** (`hylla-cli`, `hylla-mcp`, `hylla-fe-api`,
+   the app's or the phone's Rust). A fix of an existing rule where it lives today is not held.
+6. **Open, his to rule:** whether the session daemon becomes part of the core or stays a second
+   daemon beside it. His words name one core; they do not say.
+
+Broken if: new logic lands in a client crate; a client is made to call another client; a move rides
+inside other work because of this ruling; the session daemon's place is assumed, not asked.

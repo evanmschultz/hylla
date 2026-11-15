@@ -82,6 +82,8 @@ function mint(info: TestInfo): {
   title: string;
   builder: string;
   reviewer: string;
+  /** The builder's comment's node id: folded at open, so its words are not drawn. */
+  builtId: string;
 } {
   const s = stamp(info);
   const key = `e2e-send-${s}`;
@@ -95,16 +97,21 @@ function mint(info: TestInfo): {
     title,
     body: "Minted by board-send.spec.ts.",
   }) as { node_id: string };
-  for (const [agentId, body] of [
-    [builder, "Built it."],
-    [reviewer, "Reviewed it."],
-  ] as const) {
-    workWrites(
-      [["hylla_card_comment", { card_id: key, agent_id: agentId, body }]],
-      { cardKey: key, agentId },
-    );
-  }
-  return { key, id: card.node_id, title, builder, reviewer };
+  const [builtId] = (
+    [
+      [builder, "Built it."],
+      [reviewer, "Reviewed it."],
+    ] as const
+  ).map(
+    ([agentId, body]) =>
+      (
+        workWrites(
+          [["hylla_card_comment", { card_id: key, agent_id: agentId, body }]],
+          { cardKey: key, agentId },
+        )[0] as { node_id: string }
+      ).node_id,
+  );
+  return { key, id: card.node_id, title, builder, reviewer, builtId };
 }
 
 async function openCard(page: Page, id: string): Promise<Locator> {
@@ -194,9 +201,14 @@ async function toRowInSight(form: Locator, names: string[]) {
   }
 }
 
-/** One comment in the thread, by its words. */
+/** One comment in the thread, by its words: only an unfolded one shows them. */
 function entry(detail: Locator, words: string): Locator {
   return detail.locator("[data-entry-id]").filter({ hasText: words });
+}
+
+/** One comment in the thread, by its node id, folded or not. */
+function entryById(detail: Locator, id: string): Locator {
+  return detail.locator(`[data-entry-id="${id}"]`);
 }
 
 async function picture(page: Page, info: TestInfo, name: string, of?: Locator) {
@@ -436,7 +448,7 @@ test.describe("who the person's writes go to (live devserver)", () => {
   }, info) => {
     test.setTimeout(120_000);
     const errors = collectBrowserErrors(page);
-    const { id, builder, reviewer } = mint(info);
+    const { id, builder, reviewer, builtId } = mint(info);
     const before = await boardRead(page);
     const person = before.person ?? null;
     expect(
@@ -485,7 +497,7 @@ test.describe("who the person's writes go to (live devserver)", () => {
     // Keyboard only: Tab from the builder's comment reaches its line's fold
     // button, the line itself, then its Respond; Enter puts focus in the box,
     // addressed to the builder alone.
-    const built = entry(detail, "Built it.");
+    const built = entryById(detail, builtId);
     await built.focus();
     await page.keyboard.press("Tab");
     // Folded or not as the card opened on its last comment (DL-613).
@@ -705,10 +717,10 @@ test.describe("who the person's writes go to (live devserver)", () => {
     );
     expect(set.status, set.stderr).toBe(0);
 
-    const { key, id, builder } = mint(info);
+    const { key, id, builder, builtId } = mint(info);
     const detail = await openCard(page, id);
     const form = detail.getByTestId("kanban-comment-form");
-    await entry(detail, "Built it.")
+    await entryById(detail, builtId)
       .getByRole("button", { name: `Respond to ${builder}` })
       .click();
     const text = `Through the channel ${stamp(info)}`;

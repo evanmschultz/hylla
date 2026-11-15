@@ -370,7 +370,7 @@ describe("a save whose answer was lost (entropy)", () => {
       expect(clash.textContent).toContain(
         phone === "writes on"
           ? "The phone's words"
-          : "This draft was sent or removed on the other device",
+          : "This draft was sent or removed on another device",
       );
       expect(box().value).toBe("Mine, then more");
       expect(board.read(TARGET)?.text).toBe(
@@ -533,9 +533,7 @@ describe("another device's words meet a send (entropy)", () => {
     for (const release of held.splice(0)) release();
     await pause(100);
     const clash = await screen.findByTestId("draft-clash");
-    expect(clash.textContent).toContain(
-      "This draft changed on the other device",
-    );
+    expect(clash.textContent).toContain("This draft has two versions");
     expect(clash.textContent).toContain("The phone's own words");
     expect(box().value).toBe("New words from here");
     expect(board.read(TARGET)?.text).toBe("The phone's own words");

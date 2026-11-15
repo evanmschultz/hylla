@@ -217,6 +217,9 @@ export default async function globalSetup(
       workWrites([["hylla_board_get", {}]]);
       await warmBoardRead();
     }
+    // A built page has no dev module graph to warm, and its `/src/` paths
+    // do not exist (`HYLLA_E2E_BUILT_PAGE`, `playwright.config.ts`).
+    if (process.env.HYLLA_E2E_BUILT_PAGE === "1") return teardown;
     const origins = new Set(
       config.projects.map((project) => project.use.baseURL),
     );

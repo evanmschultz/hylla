@@ -1380,17 +1380,35 @@ async fn a_board_read_never_waits_on_a_settings_db_writer() {
     serve.finish();
 }
 
-/// Another process holds `work.db`'s write lock for a moment as `hylla serve`
-/// starts: the serve waits it out within the declared policy, then serves,
-/// rather than refusing at once.
+/// `work.db`'s schema stamp, read on a connection apart from any serve.
+fn work_db_version(data_dir: &Path) -> i64 {
+    rusqlite::Connection::open(data_dir.join("work.db"))
+        .expect("open probe")
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("user_version")
+}
+
+/// The stamp an ordinary start gives a new `work.db`: a Legacy board file.
+const LEGACY_WORK_DB_VERSION: i64 = 2;
+
+/// A `work.db` below its schema stamp makes the next `hylla serve` start
+/// write to it. Another process holds its write lock for a moment as that
+/// start runs: the serve waits it out within the declared policy, stamps the
+/// file, then serves, rather than refusing at once.
 #[test]
-fn serve_waits_out_a_brief_work_db_lock_at_start() {
+fn serve_waits_out_a_brief_work_db_lock_when_its_start_must_write() {
     const HELD: std::time::Duration = std::time::Duration::from_millis(1500);
     let (sink, _pushes) =
         hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
     let fixture = Fixture::new(&sink);
     // A first start makes every file, so the second meets a real work.db.
     Serve::spawn(fixture.path()).finish();
+    assert_eq!(work_db_version(fixture.path()), LEGACY_WORK_DB_VERSION);
+    // A current file opens without the lock; one below its stamp needs it.
+    rusqlite::Connection::open(fixture.path().join("work.db"))
+        .expect("open probe")
+        .execute_batch("PRAGMA user_version = 1")
+        .expect("lower the stamp");
     let lock = hylla_test_support::lock::HeldWriteLock::take(&fixture.path().join("work.db"));
     let started = std::time::Instant::now();
     let release = std::thread::spawn(move || {
@@ -1404,11 +1422,35 @@ fn serve_waits_out_a_brief_work_db_lock_at_start() {
         waited >= HELD,
         "serve answered after {waited:?}, before the lock was let go, so it never met it"
     );
+    assert_eq!(
+        work_db_version(fixture.path()),
+        LEGACY_WORK_DB_VERSION,
+        "the start stamped work.db again"
+    );
     let asked = serve.call(
         "hylla_settings_attachment_limits_set",
         json!({"max_bytes": 4_194_304}),
     );
     waiting(&asked);
+    serve.finish();
+}
+
+/// A `hylla serve` start on a current `work.db` writes nothing to it, so it
+/// answers, and reads the board, while another process holds the write lock.
+#[test]
+fn serve_starts_and_reads_a_current_work_db_while_its_lock_is_held() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let fixture = Fixture::new(&sink);
+    // A first start makes every file current.
+    Serve::spawn(fixture.path()).finish();
+    let lock = hylla_test_support::lock::HeldWriteLock::take(&fixture.path().join("work.db"));
+    let mut serve = Serve::spawn(fixture.path());
+    let search = serve.call("hylla_board_search", json!({"states": ["waiting"]}));
+    lock.release();
+    assert!(search.get("error").is_none(), "{search}");
+    assert_ne!(search["result"]["isError"], json!(true), "{search}");
+    assert!(search.get("result").is_some(), "{search}");
     serve.finish();
 }
 
