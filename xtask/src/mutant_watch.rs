@@ -139,8 +139,14 @@ fn c_int_of(pid: u32) -> Option<libc::c_int> {
     libc::c_int::try_from(pid).ok()
 }
 
-/// A process id that is safe to signal: one process, never a group or a
-/// broadcast. Only `signal_target` makes one.
+/// A `kill` operand that names exactly one process number: 2 through
+/// `i32::MAX`. It is never 0, never 1, and never negative, so `kill` never
+/// reads it as a process group or as every process. Production code makes
+/// one only through `signal_target`.
+///
+/// It is not proof that we own that process, and not proof that the number
+/// still names the process we meant: a process can exit and its number can
+/// be reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignalTarget(libc::pid_t);
 
@@ -164,6 +170,8 @@ trait Signaller {
     fn kill(&mut self, target: SignalTarget);
 }
 
+/// Sends SIGKILL to one `SignalTarget`. It does not read the result of the
+/// `kill` call, so a signal that fails is not reported.
 struct RealSignaller;
 
 impl Signaller for RealSignaller {
@@ -636,6 +644,16 @@ mod tests {
         }
     }
 
+    /// The one "nothing was signalled" check. The real tests and the control
+    /// tests below run this same code.
+    fn assert_nothing_signalled(rec: &Recorder, context: &str) {
+        assert!(
+            rec.0.is_empty(),
+            "{context}: nothing was signalled: {:?}",
+            rec.0
+        );
+    }
+
     /// A reader that must never be asked.
     struct Untouchable;
 
@@ -671,7 +689,7 @@ mod tests {
         let mut rec = Recorder::default();
         let refused = kill_all(&mut rec, &[ROOT, 0, KID]);
         assert_eq!(refused, Err(BadTargets(vec![0])));
-        assert!(rec.0.is_empty(), "nothing was signalled: {:?}", rec.0);
+        assert_nothing_signalled(&rec, "beside 0");
     }
 
     #[test]
@@ -683,7 +701,7 @@ mod tests {
             refused.to_string().contains(&OVERSIZED.to_string()),
             "the error names the bad number: {refused}"
         );
-        assert!(rec.0.is_empty(), "nothing was signalled: {:?}", rec.0);
+        assert_nothing_signalled(&rec, "beside an oversized pid");
     }
 
     #[test]
@@ -691,6 +709,52 @@ mod tests {
         let mut rec = Recorder::default();
         kill_all(&mut rec, &[ROOT, KID, 2]).expect("a good batch is signalled");
         assert_eq!(rec.0, vec![4242, 4343, 2]);
+    }
+
+    /// CONTROL ONLY. A deliberately wrong operand policy: a plain cast with a
+    /// `-1` fallback, which lets 0, 1 and -1 through. Pure arithmetic.
+    fn naive_operand(pid: u32) -> libc::pid_t {
+        libc::pid_t::try_from(pid).unwrap_or(-1)
+    }
+
+    /// CONTROL ONLY. Hands each naive operand to the recorder, which stores
+    /// the number in its Vec. It takes a `Recorder`, not a `Signaller`, so no
+    /// real signaller can ever receive these values.
+    fn naive_record_all(rec: &mut Recorder, counted: &[u32]) {
+        for &pid in counted {
+            rec.kill(SignalTarget(naive_operand(pid)));
+        }
+    }
+
+    /// The control shows the "nothing was signalled" check can fail: with the
+    /// naive policy the recorder holds the operand, so the same check panics.
+    fn control_with(pid: u32, recorded: libc::pid_t) {
+        let mut rec = Recorder::default();
+        naive_record_all(&mut rec, &[pid]);
+        assert_eq!(
+            rec.0,
+            vec![recorded],
+            "the naive policy passed pid {pid} on"
+        );
+        assert_nothing_signalled(&rec, &format!("control, pid {pid}"));
+    }
+
+    #[test]
+    #[should_panic(expected = "nothing was signalled")]
+    fn control_the_check_fails_when_an_oversized_pid_becomes_minus_1() {
+        control_with(OVERSIZED, -1);
+    }
+
+    #[test]
+    #[should_panic(expected = "nothing was signalled")]
+    fn control_the_check_fails_when_pid_0_passes_through() {
+        control_with(0, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "nothing was signalled")]
+    fn control_the_check_fails_when_pid_1_passes_through() {
+        control_with(1, 1);
     }
 
     fn tree_with_member(member: u32) -> Stub {
@@ -712,7 +776,7 @@ mod tests {
                 ),
                 other => panic!("member {bad}: a refused kill must stop the run, got {other:?}"),
             }
-            assert!(rec.0.is_empty(), "member {bad}: nothing was signalled");
+            assert_nothing_signalled(&rec, &format!("member {bad}"));
         }
     }
 
@@ -748,7 +812,7 @@ mod tests {
                 refused.contains("refused") && refused.contains("nothing was signalled"),
                 "parent {parent}, root {root}: {refused}"
             );
-            assert!(rec.0.is_empty(), "parent {parent}, root {root}: no signal");
+            assert_nothing_signalled(&rec, &format!("parent {parent}, root {root}"));
         }
     }
 
@@ -768,7 +832,7 @@ mod tests {
         let refused = sentinel(KID, ROOT, &mut reader, &mut rec, &mut |_: SignalTarget| {})
             .expect_err("a failed walk kills nothing");
         assert!(refused.contains("NOT killed"), "{refused}");
-        assert!(rec.0.is_empty(), "nothing was signalled: {:?}", rec.0);
+        assert_nothing_signalled(&rec, "the walk failed at once");
     }
 
     #[test]
@@ -782,7 +846,7 @@ mod tests {
         let refused = sentinel(2, ROOT, &mut reader, &mut rec, &mut |_: SignalTarget| {})
             .expect_err("a part-way walk kills nothing");
         assert!(refused.contains("NOT killed"), "{refused}");
-        assert!(rec.0.is_empty(), "nothing was signalled: {:?}", rec.0);
+        assert_nothing_signalled(&rec, "the walk failed part way");
     }
 
     #[test]
