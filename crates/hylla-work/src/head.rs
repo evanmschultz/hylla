@@ -5,7 +5,7 @@
 //! shows it half a change. [`WorkGraph::head`] reads every open row and edge at
 //! one pinned snapshot instead, and the walk then runs in memory.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use futures::TryStreamExt;
@@ -21,7 +21,13 @@ use super::{
 use crate::Reader;
 
 mod cursor;
+pub(crate) mod receipts;
+#[cfg(test)]
+mod receipts_tests;
+mod reveal;
 mod saved_order;
+
+use receipts::HeldReceipts;
 
 pub use cursor::{CursorAdvance, CursorWake, FullReadReason, RecipientCursor};
 pub use saved_order::SavedOrders;
@@ -48,6 +54,8 @@ pub struct WorkHead {
     storage: Arc<dyn hylla_storage::Storage>,
     question_words: HashMap<(NodeId, NodeId), QuestionWordResult>,
     delivery_candidates: Option<std::collections::HashSet<NodeId>>,
+    /// A Compact file's receipt rows held here; none on Legacy.
+    receipts: HeldReceipts,
 }
 
 /// What writes changed between a view's pin and the pin it moves to.
@@ -57,6 +65,8 @@ struct Delta {
     closed_nodes: Vec<Node>,
     opened_edges: Vec<Edge>,
     closed_edges: Vec<Edge>,
+    /// The item of each receipt row changed since, on a Compact file.
+    receipt_items: Vec<NodeId>,
 }
 
 impl Delta {
@@ -72,6 +82,7 @@ impl Delta {
                     .chain(&self.closed_edges)
                     .flat_map(|edge| [edge.from.clone(), edge.to.clone()]),
             )
+            .chain(self.receipt_items.iter().cloned())
             .collect()
     }
 }
@@ -143,8 +154,22 @@ impl WorkHead {
             })
             .try_collect()
             .await?;
-        let read =
-            opened_nodes.len() + closed_nodes.len() + opened_edges.len() + closed_edges.len();
+        // Receipt rows have no upper bound: each is folded in as a monotone fact.
+        let receipt_rows: Vec<hylla_storage::WorkReceiptRow> = if self.receipts.is_compact() {
+            work.storage
+                .work_receipts_changed_since(&self.scope, since)
+                .try_collect()
+                .await?
+        } else {
+            Vec::new()
+        };
+        let read = opened_nodes.len()
+            + closed_nodes.len()
+            + opened_edges.len()
+            + closed_edges.len()
+            + receipt_rows.len();
+        let receipt_items = receipt_rows.iter().map(|row| row.item.clone()).collect();
+        let staged = self.receipts.stage(work, receipt_rows)?;
         // Rows a write landing during the reads opened or closed past `at`
         // belong to the next move, not this one.
         opened_nodes.retain(|row| row.version.version_start <= at);
@@ -163,6 +188,7 @@ impl WorkHead {
                 .into_iter()
                 .filter(|edge| edge.version.version_end.is_some_and(|end| end <= at))
                 .collect(),
+            receipt_items,
         };
         seen(self, &delta);
         let Delta {
@@ -170,7 +196,9 @@ impl WorkHead {
             closed_nodes,
             opened_edges,
             closed_edges,
+            ..
         } = delta;
+        self.receipts.commit(staged);
         let rows = Arc::make_mut(&mut self.rows);
         let decoded = Arc::make_mut(&mut self.decoded);
         for row in closed_nodes {
@@ -815,13 +843,23 @@ impl WorkHead {
         Ok(latest)
     }
 
-    /// `id`'s own version, and the files and receipts hung on it.
+    /// `id`'s own version, and the files and receipts hung on it. On a
+    /// Compact file its receipts are the table rows held here, each counted
+    /// no later than this head's pin.
     fn own_touched(&self, id: &NodeId) -> Result<Snapshot, WorkError> {
         let mut latest = self.row(id)?.version.version_start;
-        for kind in [WorkEdgeKind::AttachedTo, WorkEdgeKind::ReceiptOf] {
-            for source in self.sources_into(id, kind) {
+        let kinds: &[WorkEdgeKind] = if self.receipts.is_compact() {
+            &[WorkEdgeKind::AttachedTo]
+        } else {
+            &[WorkEdgeKind::AttachedTo, WorkEdgeKind::ReceiptOf]
+        };
+        for kind in kinds {
+            for source in self.sources_into(id, *kind) {
                 latest = latest.max(self.row(&source)?.version.version_start);
             }
+        }
+        if let Some(touched) = self.table_touched(id) {
+            latest = latest.max(touched);
         }
         Ok(latest)
     }
@@ -1650,6 +1688,7 @@ impl WorkGraph {
             decoded: Arc::new(decoded),
             delivery_candidates: None,
             decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            receipts: HeldReceipts::empty(self.format),
         }
     }
 
@@ -1903,6 +1942,7 @@ impl WorkGraph {
     }
 
     /// Candidate identities retain their pin while validated Received items are excluded.
+    /// A card an owed line sent whole is left out: the line carries it.
     ///
     /// # Errors
     /// Storage failure.
@@ -1917,6 +1957,7 @@ impl WorkGraph {
     }
 
     /// Separates routing scans from validated receipt filtering for diagnostics.
+    /// Leaves out what [`recipient_ids_at`](Self::recipient_ids_at) does: a page hydrates alone.
     ///
     /// # Errors
     /// Missing or malformed receipt context or storage failure.
@@ -1924,19 +1965,8 @@ impl WorkGraph {
         &self,
         recipients: &[String],
         at: Snapshot,
-    ) -> Result<
-        (
-            Vec<NodeId>,
-            std::time::Duration,
-            std::time::Duration,
-            std::time::Duration,
-            [std::time::Duration; 3],
-            [usize; 2],
-        ),
-        WorkError,
-    > {
-        self.recipient_ids_with_receipts_at(recipients, at, None)
-            .await
+    ) -> Result<reveal::TimedIds, WorkError> {
+        self.page_candidates_at(recipients, at).await
     }
 
     async fn recipient_ids_with_receipts_at(
@@ -1944,17 +1974,7 @@ impl WorkGraph {
         recipients: &[String],
         at: Snapshot,
         receipt_rows: Option<&mut HashMap<NodeId, Node>>,
-    ) -> Result<
-        (
-            Vec<NodeId>,
-            std::time::Duration,
-            std::time::Duration,
-            std::time::Duration,
-            [std::time::Duration; 3],
-            [usize; 2],
-        ),
-        WorkError,
-    > {
+    ) -> Result<(reveal::TimedIds, HashSet<NodeId>), WorkError> {
         match self.refresh_receipt_projection().await {
             Ok(_)
             | Err(WorkError::Corrupt { .. })
@@ -1976,20 +1996,15 @@ impl WorkGraph {
         let addressed = started.elapsed();
         let started = std::time::Instant::now();
         let rows = self.validation_rows_at(&ids, at).await?;
-        let (candidates, provenance_ids) = self.not_by_reader(ids, &rows, recipients)?;
+        let (candidates, provenance_ids, lines) = self.not_by_reader(ids, &rows, recipients)?;
         let validation = started.elapsed();
         let started = std::time::Instant::now();
         let (ids, stages, counts) = self
             .without_received(candidates, recipients, at, &provenance_ids, receipt_rows)
             .await?;
-        Ok((
-            ids,
-            addressed,
-            validation,
-            started.elapsed(),
-            stages,
-            counts,
-        ))
+        let receipts = started.elapsed();
+        let read = (ids, addressed, validation, receipts, stages, counts);
+        Ok((read, lines))
     }
 
     /// The validation rows of `ids` at `at`, by id. An id with no row open at
@@ -2012,7 +2027,8 @@ impl WorkGraph {
 
     /// Of `ids`, the items the reader did not write, and those that add the
     /// reader as a recipient, which stay owed whoever wrote them; the second
-    /// set names the latter. Keeps the order given.
+    /// set names the latter, the third the lines that sent a card whole to the
+    /// reader. Keeps the order given.
     ///
     /// # Errors
     /// An id with no row in `rows`, or a row that does not decode.
@@ -2021,9 +2037,9 @@ impl WorkGraph {
         ids: Vec<NodeId>,
         rows: &HashMap<NodeId, Node>,
         recipients: &[String],
-    ) -> Result<(Vec<NodeId>, std::collections::HashSet<NodeId>), WorkError> {
+    ) -> Result<reveal::ForReader, WorkError> {
         let mut candidates = Vec::new();
-        let mut provenance_ids = std::collections::HashSet::new();
+        let (mut provenance_ids, mut lines) = (HashSet::new(), HashSet::new());
         for id in ids {
             let row = rows.get(&id).ok_or_else(|| StorageError::NodeNotFound {
                 scope: self.scope.clone(),
@@ -2034,11 +2050,14 @@ impl WorkGraph {
             if provenance {
                 provenance_ids.insert(id.clone());
             }
+            if reveal::sends_whole_to(&item, recipients) {
+                lines.insert(id.clone());
+            }
             if !recipients.iter().any(|name| name == item.author.as_str()) || provenance {
                 candidates.push(id);
             }
         }
-        Ok((candidates, provenance_ids))
+        Ok((candidates, provenance_ids, lines))
     }
 
     /// The candidate rule of [`recipient_ids_at`](Self::recipient_ids_at)
@@ -2059,7 +2078,7 @@ impl WorkGraph {
         at: Snapshot,
         receipt_rows: &mut HashMap<NodeId, Node>,
     ) -> Result<Vec<NodeId>, WorkError> {
-        let (kept, provenance) = self.not_by_reader(ids, rows, recipients)?;
+        let (kept, provenance, _) = self.not_by_reader(ids, rows, recipients)?;
         let (owed, _, _) = self
             .without_received(kept, recipients, at, &provenance, Some(receipt_rows))
             .await?;
@@ -2102,7 +2121,7 @@ impl WorkGraph {
     ) -> Result<(WorkHead, std::time::Duration, std::time::Duration), WorkError> {
         let started = std::time::Instant::now();
         let mut receipt_rows = HashMap::new();
-        let (ids, _, _, _, _, _) = self
+        let ((ids, ..), _) = self
             .recipient_ids_with_receipts_at(recipients, at, Some(&mut receipt_rows))
             .await?;
         let projection = started.elapsed();
@@ -2165,7 +2184,7 @@ impl WorkGraph {
                 .await?;
             fetched.extend(stored.into_iter().map(|row| (row.core.id.clone(), row)));
             let mut incoming_edges = HashMap::<NodeId, Vec<Edge>>::new();
-            for (group, kinds) in [
+            for (group, mut kinds) in [
                 (
                     frontier
                         .iter()
@@ -2199,6 +2218,10 @@ impl WorkGraph {
                     vec!["attached_to".into(), "receipt_of".into()],
                 ),
             ] {
+                // A Compact file's receipts are its table rows, held below.
+                if self.format == super::BoardFormat::Compact {
+                    kinds.retain(|kind: &String| kind.as_str() != WorkEdgeKind::ReceiptOf.as_str());
+                }
                 let found: Vec<Edge> = self
                     .storage
                     .edges_by_ids_at(&self.scope, &group, true, &kinds, at)
@@ -2346,7 +2369,12 @@ impl WorkGraph {
                 .push(Arc::clone(&edge));
             from.entry(edge.from.clone()).or_default().push(edge);
         }
-        Ok(WorkHead {
+        let mut items: Vec<NodeId> = rendered
+            .into_iter()
+            .filter(|id| WorkNodeKind::of_id(id).is_some_and(WorkNodeKind::is_item))
+            .collect();
+        items.sort();
+        let mut head = WorkHead {
             at,
             scope: self.scope.clone(),
             rows: Arc::new(rows),
@@ -2357,7 +2385,10 @@ impl WorkGraph {
             delivery_candidates,
             storage: Arc::clone(&self.storage),
             question_words: HashMap::new(),
-        })
+            receipts: HeldReceipts::empty(self.format),
+        };
+        head.hold_receipts_of(self, &items).await?;
+        Ok(head)
     }
 
     /// A view at `at` holding only `rows`, the rows `ids` name, what those rows point
@@ -2461,6 +2492,7 @@ impl WorkGraph {
             decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             storage: Arc::clone(&self.storage),
             question_words: HashMap::new(),
+            receipts: HeldReceipts::empty(self.format),
         }
     }
 
@@ -2501,7 +2533,7 @@ impl WorkGraph {
             .iter()
             .map(|row| (row.core.id.clone(), Arc::new(std::sync::OnceLock::new())))
             .collect();
-        let head = WorkHead {
+        let mut head = WorkHead {
             at,
             scope: self.scope.clone(),
             rows: Arc::new(
@@ -2517,7 +2549,9 @@ impl WorkGraph {
             decoded: Arc::new(decoded),
             storage: Arc::clone(&self.storage),
             question_words: HashMap::new(),
+            receipts: HeldReceipts::empty(self.format),
         };
+        head.hold_every_receipt(self).await?;
         Ok(head)
     }
 }

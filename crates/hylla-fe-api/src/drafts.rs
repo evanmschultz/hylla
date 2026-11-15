@@ -291,7 +291,7 @@ fn link_in(link: LinkRequest) -> DraftLink {
     DraftLink {
         key: link.key,
         target: match link.target {
-            LinkRequestTarget::Card { id } => DraftLinkTarget::Card { id },
+            LinkRequestTarget::Card { id, title: _ } => DraftLinkTarget::Card { id },
             LinkRequestTarget::Comment { id } => DraftLinkTarget::Comment { id },
             LinkRequestTarget::File {
                 path,
@@ -314,7 +314,7 @@ fn link_out(link: DraftLink) -> LinkRequest {
     LinkRequest {
         key: link.key,
         target: match link.target {
-            DraftLinkTarget::Card { id } => LinkRequestTarget::Card { id },
+            DraftLinkTarget::Card { id } => LinkRequestTarget::Card { id, title: None },
             DraftLinkTarget::Comment { id } => LinkRequestTarget::Comment { id },
             DraftLinkTarget::File {
                 path,

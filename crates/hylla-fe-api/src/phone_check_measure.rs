@@ -504,6 +504,7 @@ async fn resolving_a_writes_links_reads_only_what_they_name() {
                 "card",
                 LinkRequestTarget::Card {
                     id: card("card-10").to_string(),
+                    title: None,
                 },
             ),
             link(
@@ -525,12 +526,14 @@ async fn resolving_a_writes_links_reads_only_what_they_name() {
                 "step",
                 LinkRequestTarget::Card {
                     id: card("run%2F0:step%3A1").to_string(),
+                    title: None,
                 },
             ),
             link(
                 "gone",
                 LinkRequestTarget::Card {
                     id: card("no-such-card").to_string(),
+                    title: None,
                 },
             ),
         ];

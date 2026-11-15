@@ -86,7 +86,7 @@ import {
   type RunStatus,
   type RunSummary,
 } from "./board";
-import { type BoardSessions, BoardSessionsContext } from "./boardNames";
+import { BoardContexts, type BoardSessions } from "./boardNames";
 import {
   type BoardFilter,
   cardAuthors,
@@ -995,7 +995,7 @@ export default function KanbanPage({
       </Button>
     ) : null;
   return (
-    <BoardSessionsContext.Provider value={sessions}>
+    <BoardContexts sessions={sessions} columns={board?.columns}>
       {/* Container queries, not viewport ones: the board lays out by its own
           box, which may be a sidebar in a wide window. A card shown is
           exactly as tall as that box, so only its own body scrolls. */}
@@ -1505,6 +1505,6 @@ export default function KanbanPage({
           writesOff={writesOff}
         />
       </div>
-    </BoardSessionsContext.Provider>
+    </BoardContexts>
   );
 }

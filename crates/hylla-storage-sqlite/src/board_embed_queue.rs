@@ -8,7 +8,7 @@
 //! is not filled here: the queue holds only what was written since.
 
 use hylla_model::{NodeId, Scope, Snapshot};
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
@@ -29,6 +29,8 @@ const TABLE_SQL: &str = concat!(
     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
 ) WITHOUT ROWID"
 );
+
+const DUE_INDEX: &str = "idx_board_embed_queue_due";
 
 /// Whether row `r` waits for a vector: a row the keyword index holds, less a
 /// file and a run's step, which carry no text of their own to embed. Bad JSON
@@ -105,7 +107,23 @@ fn objects_present(conn: &Connection) -> Result<bool, SqliteError> {
     )?)
 }
 
-fn triggers_current(conn: &Connection) -> Result<bool, SqliteError> {
+/// The page read's index: a scope's waiting rows, soonest due first, so a
+/// page never reads a row that is not due. The text is what `sqlite_master`
+/// stores, so a current file compares equal.
+const DUE_INDEX_SQL: &str = "CREATE INDEX idx_board_embed_queue_due ON board_embed_queue (scope_kind, artifact_id, branch, coalesce(next_try_ms, 0), node_id, version_start) WHERE state = 'waiting'";
+
+fn due_index_current(conn: &Connection) -> Result<bool, SqliteError> {
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1",
+            [DUE_INDEX],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(stored.as_deref() == Some(DUE_INDEX_SQL))
+}
+
+pub(crate) fn triggers_current(conn: &Connection) -> Result<bool, SqliteError> {
     for (name, wanted) in triggers() {
         if crate::schema::trigger_sql(conn, name)?.as_deref() != Some(wanted.as_str()) {
             return Ok(false);
@@ -114,16 +132,26 @@ fn triggers_current(conn: &Connection) -> Result<bool, SqliteError> {
     Ok(true)
 }
 
-/// Makes the queue on a board file. A file that has the table and every
-/// trigger as written takes no lock and no write. Otherwise one immediate
-/// transaction creates what is missing and remakes each trigger whose text
-/// differs.
+/// Makes the queue and the worker's state table on a board file. A file that
+/// has both tables, the due index and every trigger as written takes no lock
+/// and no write. Otherwise one immediate transaction creates what is missing
+/// and remakes the index or a trigger whose text differs.
 pub(crate) fn ensure_board_embed_queue(conn: &mut Connection) -> Result<(), SqliteError> {
-    if objects_present(conn)? && triggers_current(conn)? {
+    if objects_present(conn)?
+        && crate::board_embed_state::table_present(conn)?
+        && due_index_current(conn)?
+        && triggers_current(conn)?
+    {
         return Ok(());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(TABLE_SQL)?;
+    tx.execute_batch(crate::board_embed_state::TABLE_SQL)?;
+    if !due_index_current(&tx)? {
+        tx.execute_batch(&format!(
+            "DROP INDEX IF EXISTS {DUE_INDEX}; {DUE_INDEX_SQL};"
+        ))?;
+    }
     for (name, wanted) in triggers() {
         if crate::schema::trigger_sql(&tx, name)?.as_deref() != Some(wanted.as_str()) {
             tx.execute_batch(&format!("DROP TRIGGER IF EXISTS {name}; {wanted};"))?;
@@ -148,12 +176,13 @@ pub struct BoardEmbedCounts {
     pub too_long: u64,
 }
 
-/// The queue is small in normal use and read in pages, so the primary key
-/// carries the read: a scope's rows in key order.
+/// Written in the due index's own terms, so SQLite walks that index in its
+/// order and stops at the first row not due. A row with no wait counts as
+/// due at 0.
 const PAGE_SQL: &str = "SELECT node_id, version_start FROM board_embed_queue
     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND state = 'waiting'
-      AND (next_try_ms IS NULL OR next_try_ms <= ?4)
-    ORDER BY node_id, version_start
+      AND coalesce(next_try_ms, 0) <= ?4
+    ORDER BY coalesce(next_try_ms, 0), node_id, version_start
     LIMIT ?5";
 
 const COUNTS_SQL: &str = "SELECT
@@ -165,7 +194,8 @@ const COUNTS_SQL: &str = "SELECT
 
 impl SqliteStorage {
     /// Up to `limit` waiting rows of `scope` whose next try is due at
-    /// `now_ms`, in key order: by node id, then version.
+    /// `now_ms`, soonest due first (a row with no wait first of all), then
+    /// by node id and version.
     ///
     /// # Errors
     /// A file with no queue; a stored id that is not a node id; storage
@@ -246,6 +276,36 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// The page read walks the due index, already in its order, so rows that
+    /// are not due are never read.
+    #[test]
+    fn the_page_read_uses_the_due_index_and_no_sort() {
+        let mut conn = Connection::open_in_memory().expect("open");
+        conn.execute_batch(
+            "CREATE TABLE nodes (scope_kind TEXT, artifact_id TEXT, branch TEXT, node_id TEXT,
+                 kind TEXT, name TEXT, version_start INTEGER, version_end INTEGER, content TEXT);",
+        )
+        .expect("nodes");
+        ensure_board_embed_queue(&mut conn).expect("queue");
+        let mut stmt = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {PAGE_SQL}"))
+            .expect("plan");
+        let plan: Vec<String> = stmt
+            .query_map(
+                rusqlite::params!["artifact", "hylla.work", "main", 0, 10],
+                |row| row.get(3),
+            )
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("plan rows");
+        println!("QUEUE-PAGE-PLAN {plan:?}");
+        assert!(plan.iter().any(|line| line.contains(DUE_INDEX)), "{plan:?}");
+        assert!(
+            !plan.iter().any(|line| line.contains("TEMP B-TREE")),
+            "{plan:?}"
+        );
     }
 
     /// A current file takes no lock: the second ensure runs while another
