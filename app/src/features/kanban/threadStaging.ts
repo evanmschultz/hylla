@@ -19,8 +19,8 @@ import { flushSync } from "react-dom";
 /** A thread this long or shorter is drawn whole at once. */
 export const THREAD_FIRST = 30;
 
-/** Rows added a frame: about 1 ms a row in WebKit keeps a frame under 50 ms. */
-export const THREAD_PIECE = 30;
+/** Rows added a frame: in WebKit 20 take about 35 ms and 30 about 50, so 20 keeps a frame under 50 ms. */
+export const THREAD_PIECE = 20;
 
 /**
  * The id of the first comment drawn as the card opens: `null` draws the

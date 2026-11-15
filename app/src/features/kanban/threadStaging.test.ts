@@ -10,6 +10,14 @@ import {
 const thread = (n: number) =>
   Array.from({ length: n }, (_, i) => ({ id: `c-${i}` }));
 
+/** The pieces a thread of `n` comes in after its first draw, in order. */
+function piecesOf(n: number): number[] {
+  const pieces: number[] = [];
+  for (let left = n - THREAD_FIRST; left > 0; left -= THREAD_PIECE)
+    pieces.push(Math.min(THREAD_PIECE, left));
+  return pieces;
+}
+
 describe("which comments a thread draws first", () => {
   it.each([0, 1, THREAD_FIRST])("draws a thread of %i whole", (n) => {
     const comments = thread(n);
@@ -34,12 +42,13 @@ describe("which comments a thread draws first", () => {
   });
 
   it("stages a long thread when the link names something else", () => {
-    expect(stageFrom(thread(200), "q-1")).toBe("c-170");
+    expect(stageFrom(thread(200), "q-1")).toBe(`c-${200 - THREAD_FIRST}`);
   });
 
   it("keeps a comment that came after the first draw", () => {
     const comments = thread(201);
-    expect(drawnFrom(comments, "c-170")).toEqual(comments.slice(170));
+    const first = 200 - THREAD_FIRST;
+    expect(drawnFrom(comments, `c-${first}`)).toEqual(comments.slice(first));
   });
 
   it("draws the whole thread when its first drawn comment is gone", () => {
@@ -50,12 +59,15 @@ describe("which comments a thread draws first", () => {
 
 describe("the earlier comments come in pieces", () => {
   it("adds the next piece just above the drawn rows", () => {
-    expect(earlierFrom(thread(200), "c-170")).toBe(`c-${170 - THREAD_PIECE}`);
+    const first = 200 - THREAD_FIRST;
+    expect(earlierFrom(thread(200), `c-${first}`)).toBe(
+      `c-${first - THREAD_PIECE}`,
+    );
   });
 
   it("adds the last piece up to the first comment, then is done", () => {
     expect(earlierFrom(thread(200), `c-${THREAD_PIECE}`)).toBeNull();
-    expect(earlierFrom(thread(200), "c-20")).toBeNull();
+    expect(earlierFrom(thread(200), `c-${THREAD_PIECE - 1}`)).toBeNull();
   });
 
   it("is done when the first drawn comment is gone", () => {
@@ -74,7 +86,7 @@ describe("the earlier comments come in pieces", () => {
       drawn = now;
     }
     expect(drawn).toBe(200);
-    expect(pieces).toEqual([30, 30, 30, 30, 30, 20]);
+    expect(pieces).toEqual(piecesOf(200));
     expect(Math.max(...pieces)).toBeLessThanOrEqual(THREAD_PIECE);
   });
 });

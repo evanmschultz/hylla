@@ -22,6 +22,7 @@ import {
 } from "vitest";
 import { desktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
+import { THREAD_FIRST, THREAD_PIECE } from "./threadStaging";
 
 // The card and Hylla's own client run for real; only the desktop answers,
 // through Tauri's own IPC mock (`desktop.test-support.ts`).
@@ -68,7 +69,9 @@ async function afterPaint(): Promise<void> {
 }
 
 /** Paints until no piece is left to come; at most `limit` paints. */
-async function drawAll(limit = 20): Promise<void> {
+async function drawAll(
+  limit = piecesOf(LONG.length + 1).length + 1,
+): Promise<void> {
   for (let paints = 0; frames.size > 0; paints += 1) {
     if (paints === limit)
       throw new Error(`still drawing after ${limit} paints`);
@@ -172,18 +175,38 @@ function layOut(body: HTMLElement, top = 0): { top: () => number } {
 
 const LONG = comments(200);
 
+/** The pieces a thread of `n` comes in after its first draw, in order. */
+function piecesOf(n: number): number[] {
+  const pieces: number[] = [];
+  for (let left = n - THREAD_FIRST; left > 0; left -= THREAD_PIECE)
+    pieces.push(Math.min(THREAD_PIECE, left));
+  return pieces;
+}
+
+/** The rows drawn after each piece of a thread of `n` comes in. */
+function drawnAfterEach(n: number): number[] {
+  let drawn = THREAD_FIRST;
+  return piecesOf(n).map((piece) => {
+    drawn += piece;
+    return drawn;
+  });
+}
+
+/** The body's scroll at the end of the first draw, as `layOut` lays it. */
+const FIRST_END = 100 + THREAD_FIRST * 50 - 400;
+
 describe("a long thread draws the rows near the screen first", () => {
-  it("opens with only its last 30 comments, in order, and the true count", () => {
+  it("opens with only its last THREAD_FIRST comments, in order, and the true count", () => {
     const seen = watchScrolls();
     render(
       <KanbanCardDetail card={boardCard(LONG)} client={client()} {...props} />,
     );
-    expect(rows()).toEqual(ids(LONG.slice(-30)));
+    expect(rows()).toEqual(ids(LONG.slice(-THREAD_FIRST)));
     expect(screen.getByText("Comments (200)")).toBeTruthy();
     expect(seen).toContain("c-199");
   });
 
-  it("draws the rest after the paint, above, one piece of 30 a frame, newest first", async () => {
+  it("draws the rest after the paint, above, one piece a frame, newest first", async () => {
     render(
       <KanbanCardDetail card={boardCard(LONG)} client={client()} {...props} />,
     );
@@ -193,21 +216,21 @@ describe("a long thread draws the rows near the screen first", () => {
       frames.clear();
       for (const run of due) run(0);
     });
-    expect(rows()).toEqual(ids(LONG.slice(-30)));
+    expect(rows()).toEqual(ids(LONG.slice(-THREAD_FIRST)));
     await act(async () => {
       await new Promise((done) => setTimeout(done, 0));
     });
-    expect(rows()).toEqual(ids(LONG.slice(-60)));
+    expect(rows()).toEqual(ids(LONG.slice(-(THREAD_FIRST + THREAD_PIECE))));
     // The next piece asks for the next frame.
     expect(frames.size).toBe(1);
-    const drawn = [60];
+    const drawn = [THREAD_FIRST + THREAD_PIECE];
     while (frames.size > 0) {
       await afterPaint();
       const now = rows();
       expect(now).toEqual(ids(LONG.slice(-now.length)));
       drawn.push(now.length);
     }
-    expect(drawn).toEqual([60, 90, 120, 150, 180, 200]);
+    expect(drawn).toEqual(drawnAfterEach(LONG.length));
     expect(rows()).toEqual(ids(LONG));
     expect(screen.getByText("Comments (200)")).toBeTruthy();
   });
@@ -230,12 +253,13 @@ describe("a long thread draws the rows near the screen first", () => {
       />,
     );
     const body = screen.getByTestId("kanban-card-body");
-    const place = layOut(body, 1100);
-    expect(body.scrollHeight).toBe(1600);
+    // A little above the end of what is drawn.
+    const place = layOut(body, FIRST_END - 100);
+    expect(body.scrollHeight).toBe(100 + THREAD_FIRST * 50);
     // Each piece grows the body by its rows of 50px, and the body scrolls by
     // as much: the rows seen before are seen still.
-    let top = 1100;
-    for (const added of [30, 30, 30, 30, 30, 20]) {
+    let top = FIRST_END - 100;
+    for (const added of piecesOf(LONG.length)) {
       await afterPaint();
       top += added * 50;
       expect(place.top()).toBe(top);
@@ -260,9 +284,9 @@ describe("a long thread draws the rows near the screen first", () => {
     );
     const body = screen.getByTestId("kanban-card-body");
     // At the end of what is drawn.
-    layOut(body, 1200);
+    layOut(body, FIRST_END);
     await drawAll();
-    expect(body.scrollTop).toBe(1200 + 170 * 50);
+    expect(body.scrollTop).toBe(FIRST_END + (LONG.length - THREAD_FIRST) * 50);
     seen.length = 0;
     const arrived = { id: "c-new", author: "planner", body: "Just now." };
     view.rerender(
@@ -289,7 +313,7 @@ describe("a long thread draws the rows near the screen first", () => {
         return DOMRect.fromRect({ x: 0, y: top, width: 0, height: 0 });
       },
     );
-    for (let piece = 0; piece < 6; piece += 1) {
+    for (const _ of piecesOf(LONG.length)) {
       await afterPaint();
       expect(place.top()).toBe(0);
     }
@@ -301,16 +325,16 @@ describe("a long thread draws the rows near the screen first", () => {
       <KanbanCardDetail card={boardCard(LONG)} client={client()} {...props} />,
     );
     const body = screen.getByTestId("kanban-card-body");
-    const place = layOut(body, 1200);
+    const place = layOut(body, FIRST_END);
     await afterPaint();
-    expect(rows()).toHaveLength(60);
+    expect(rows()).toHaveLength(THREAD_FIRST + THREAD_PIECE);
     // Scrolled up to the first row drawn, past the 100px above the thread.
     body.scrollTop = 100;
     fireEvent.scroll(body);
     await afterPaint();
-    expect(rows()).toEqual(ids(LONG.slice(-90)));
+    expect(rows()).toEqual(ids(LONG.slice(-(THREAD_FIRST + 2 * THREAD_PIECE))));
     // The rows the reader saw stay in sight, the new piece above them.
-    expect(place.top()).toBe(100 + 30 * 50);
+    expect(place.top()).toBe(100 + THREAD_PIECE * 50);
   });
 
   it("unmounted mid-way, asks for no more frames and draws nothing late", async () => {
@@ -318,7 +342,7 @@ describe("a long thread draws the rows near the screen first", () => {
       <KanbanCardDetail card={boardCard(LONG)} client={client()} {...props} />,
     );
     await afterPaint();
-    expect(rows()).toHaveLength(60);
+    expect(rows()).toHaveLength(THREAD_FIRST + THREAD_PIECE);
     expect(frames.size).toBe(1);
     view.unmount();
     expect(frames.size).toBe(0);
@@ -330,7 +354,7 @@ describe("a long thread draws the rows near the screen first", () => {
       <KanbanCardDetail card={boardCard(LONG)} client={client()} {...props} />,
     );
     await afterPaint();
-    expect(rows()).toEqual(ids(LONG.slice(-60)));
+    expect(rows()).toEqual(ids(LONG.slice(-(THREAD_FIRST + THREAD_PIECE))));
     view.rerender(
       <KanbanCardDetail
         card={boardCard(other, "hylla.work@main/card/other")}
@@ -338,10 +362,10 @@ describe("a long thread draws the rows near the screen first", () => {
         {...props}
       />,
     );
-    expect(rows()).toEqual(ids(other.slice(-30)));
+    expect(rows()).toEqual(ids(other.slice(-THREAD_FIRST)));
     expect(frames.size).toBe(1);
     await afterPaint();
-    expect(rows()).toEqual(ids(other.slice(-60)));
+    expect(rows()).toEqual(ids(other.slice(-(THREAD_FIRST + THREAD_PIECE))));
     await drawAll();
     expect(rows()).toEqual(ids(other));
   });
@@ -353,16 +377,18 @@ describe("a long thread draws the rows near the screen first", () => {
     );
     const body = screen.getByTestId("kanban-card-body");
     // At the end of what is drawn.
-    layOut(body, 1200);
+    layOut(body, FIRST_END);
     await afterPaint();
-    expect(body.scrollTop).toBe(1200 + 30 * 50);
+    expect(body.scrollTop).toBe(FIRST_END + THREAD_PIECE * 50);
     seen.length = 0;
     const arrived = { id: "c-new", author: "planner", body: "Just now." };
     const grown = [...LONG, arrived];
     view.rerender(
       <KanbanCardDetail card={boardCard(grown)} client={client()} {...props} />,
     );
-    expect(rows()).toEqual(ids(grown.slice(-61)));
+    expect(rows()).toEqual(
+      ids(grown.slice(-(THREAD_FIRST + THREAD_PIECE + 1))),
+    );
     expect(seen).toEqual(["c-new"]);
     await drawAll();
     expect(rows()).toEqual(ids(grown));
@@ -374,7 +400,7 @@ describe("a long thread draws the rows near the screen first", () => {
       <KanbanCardDetail card={boardCard(LONG)} client={client()} {...props} />,
     );
     await afterPaint();
-    expect(rows()).toHaveLength(60);
+    expect(rows()).toHaveLength(THREAD_FIRST + THREAD_PIECE);
     view.rerender(
       <KanbanCardDetail
         card={boardCard(LONG)}
@@ -390,19 +416,15 @@ describe("a long thread draws the rows near the screen first", () => {
     expect(seen).toContain("c-5");
   });
 
-  it("draws a thread of 30 at once and stages nothing", async () => {
-    const thirty = comments(30);
+  it("draws a thread of THREAD_FIRST at once and stages nothing", async () => {
+    const short = comments(THREAD_FIRST);
     render(
-      <KanbanCardDetail
-        card={boardCard(thirty)}
-        client={client()}
-        {...props}
-      />,
+      <KanbanCardDetail card={boardCard(short)} client={client()} {...props} />,
     );
-    expect(rows()).toEqual(ids(thirty));
+    expect(rows()).toEqual(ids(short));
     expect(frames.size).toBe(0);
     await afterPaint();
-    expect(rows()).toEqual(ids(thirty));
+    expect(rows()).toEqual(ids(short));
   });
 
   it("draws the whole thread at once when opened on a linked earlier comment", () => {
@@ -433,7 +455,7 @@ describe("a long thread draws the rows near the screen first", () => {
     view.rerender(
       <KanbanCardDetail card={boardCard(LONG)} client={client()} {...props} />,
     );
-    expect(rows()).toEqual(ids(LONG.slice(-30)));
+    expect(rows()).toEqual(ids(LONG.slice(-THREAD_FIRST)));
     await drawAll();
     expect(rows()).toEqual(ids(LONG));
   });
@@ -450,14 +472,14 @@ describe("a long thread draws the rows near the screen first", () => {
         {...props}
       />,
     );
-    expect(rows()).toEqual(ids(other.slice(-30)));
+    expect(rows()).toEqual(ids(other.slice(-THREAD_FIRST)));
     await drawAll();
     expect(rows()).toEqual(ids(other));
     // Whole on this card says nothing of the next.
     view.rerender(
       <KanbanCardDetail card={boardCard(LONG)} client={client()} {...props} />,
     );
-    expect(rows()).toEqual(ids(LONG.slice(-30)));
+    expect(rows()).toEqual(ids(LONG.slice(-THREAD_FIRST)));
   });
 
   it("shows a comment that arrives before the paint as the last row", async () => {
@@ -469,7 +491,7 @@ describe("a long thread draws the rows near the screen first", () => {
     view.rerender(
       <KanbanCardDetail card={boardCard(grown)} client={client()} {...props} />,
     );
-    expect(rows()).toEqual(ids(grown.slice(-31)));
+    expect(rows()).toEqual(ids(grown.slice(-(THREAD_FIRST + 1))));
     expect(screen.getByText("Comments (201)")).toBeTruthy();
     await drawAll();
     expect(rows()).toEqual(ids(grown));
