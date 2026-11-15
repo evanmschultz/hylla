@@ -1339,6 +1339,7 @@ mod tests {
 
     mod cursor_faults;
     mod cursor_poll;
+    mod delete_mid_send;
     mod receipts_pinned;
     mod reveal_once;
     mod send_faults;

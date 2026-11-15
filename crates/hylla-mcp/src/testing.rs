@@ -295,6 +295,9 @@ pub(crate) struct Faulty {
     pub(crate) after_high_water: OneShot,
     /// A rival's call, run once as a card facts or column order read next returns.
     pub(crate) after_card_facts: OneShot,
+    /// A rival's call, run once before the next receipt table stamp reaches the adapter: on a
+    /// Compact file that write reads no high-water mark this wrapper could hold it at.
+    pub(crate) before_receipt_stamp: OneShot,
     /// Reads of the whole work graph or every card's body: they cost the whole board.
     pub(crate) bulk_reads: std::sync::atomic::AtomicUsize,
     /// Column order reads (`work_card_orders_in`), each of every card in its columns.
@@ -334,6 +337,7 @@ impl Faulty {
             at_high_water: std::sync::Mutex::new(None),
             after_high_water: std::sync::Mutex::new(None),
             after_card_facts: std::sync::Mutex::new(None),
+            before_receipt_stamp: std::sync::Mutex::new(None),
             bulk_reads: std::sync::atomic::AtomicUsize::new(0),
             order_reads: std::sync::atomic::AtomicUsize::new(0),
             facts_reads: std::sync::atomic::AtomicUsize::new(0),
@@ -978,6 +982,7 @@ impl Storage for Faulty {
         scope: &Scope,
         stamps: &[hylla_storage::WorkReceiptStamp],
     ) -> Result<hylla_storage::WorkReceiptStamped, StorageError> {
+        run_one_shot(&self.before_receipt_stamp).await;
         self.inner.stamp_work_receipts(scope, stamps).await
     }
 
