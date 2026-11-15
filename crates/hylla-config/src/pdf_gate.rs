@@ -1,5 +1,5 @@
 //! PDF hostile-input pre-parse gate caps, resolved through the ONE config
-//! cascade (INV-010; the trust boundary, "pdfium hostile-PDF class").
+//! cascade (the trust boundary, "pdfium hostile-PDF class").
 //!
 //! The pure-Rust structural gate in `hylla-doc` (unit P1a) rejects oversized
 //! files, object/page-count blow-ups, deep nesting, and decompression bombs so
@@ -14,7 +14,7 @@
 //! a zero, negative, or non-integer value is a loud, typed
 //! [`ConfigError::InvalidCap`] / [`ConfigError::Deserialize`], never a
 //! silently-disabled ceiling — disabling the gate must be an explicit code
-//! change, not a stray config typo (SPEC §1.1.22 NO SILENT CAPS).
+//! change, not a stray config typo (no silent caps).
 //!
 //! `hylla-config` owns the *config-side* struct; it does NOT depend on
 //! `hylla-doc` (that would be a crate cycle — `hylla-doc` reads config, not

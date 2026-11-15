@@ -1,7 +1,7 @@
 //! Per-algorithm model + tiering config family: the `models.<algo_id>`
-//! cascade keypath family (SPEC §7.7; DL-41 tiering amendment; plan Em3).
+//! cascade keypath family (DL-41 tiering amendment; plan Em3).
 //!
-//! Each algorithm registered in the algorithm registry (§4.3 — e.g.
+//! Each algorithm registered in the algorithm registry (e.g.
 //! `dm_llm`, `summarization`, `concept_extraction`, embeddings) resolves its
 //! model + effort INDEPENDENTLY from `models.<algo_id>`. The value shape is a
 //! TABLE, NOT a bare scalar:
@@ -21,13 +21,12 @@
 //! margin = 64                       # tokens; effective_cap = cap − margin (optional)
 //! ```
 //!
-//! Fail-loud, no silent coercion (§1.1.22, §7.7):
+//! Fail-loud, no silent coercion:
 //! - A BARE SCALAR at `models.<algo_id>` (the pre-DL-41 form) is REJECTED with
 //!   [`ConfigError::BareScalarModel`] — the operator must migrate to the table,
 //!   never silently reinterpreted as `.model`.
 //! - `.model` unset at every layer = [`ConfigError::MissingKey`]; empty/blank =
-//!   [`ConfigError::EmptyModelId`] (there is no bundled algorithm-model default,
-//!   §7.7 "No bundled ALGORITHM-MODEL defaults").
+//!   [`ConfigError::EmptyModelId`] (there is no bundled algorithm-model default).
 //! - `.reasoning_effort` / `.fallback_policy` outside their normalized domains =
 //!   typed [`ConfigError::UnsupportedEffort`] / [`ConfigError::UnsupportedFallbackPolicy`].
 //! - `.max_input_tokens` ≤ 0 = [`ConfigError::InvalidModelCap`] (caps are always
@@ -56,14 +55,14 @@
 //!   silent cap). Read via [`ModelEntry::margin_tokens`].
 //! - The field is syntactically OPTIONAL (a non-embedding algo has no cap), so
 //!   absence resolves to `None`. An algo KNOWN to embed must NOT read that
-//!   `None` as "uncapped" (§1.1.22 NO SILENT CAPS): the embedding guard/wiring
+//!   `None` as "uncapped" (no silent caps): the embedding guard/wiring
 //!   consumer calls [`ModelEntry::require_max_input_tokens`], which fails loud
 //!   with [`ConfigError::MissingEmbeddingCap`] — the cap-required check lives in
 //!   this config authority, never punted to a downstream default-coercion.
 //!
 //! Provider-CAPABILITY validation (e.g. a provider that rejects `reasoning_effort`)
 //! is the adapter/consumer's job at map time — this layer validates only that the
-//! value is in the normalized domain. Settings-change vector invalidation (§6.3.2.5)
+//! value is in the normalized domain. Settings-change vector invalidation
 //! rides the E4/Em2 storage units; here it is a documentation note only.
 
 use std::num::NonZeroU32;
@@ -91,7 +90,7 @@ use crate::provenance::Resolved;
 /// (`.`, `-`, space) is likewise non-canonical. (A LEADING `_` is fold-SAFE:
 /// `_foo` → `MODELS___FOO__` folds to `models._foo.` = the read key, so it is
 /// NOT rejected.) Each unsafe form would SILENTLY misroute the setting, so it
-/// is rejected here (§1.1.22 no silent misroute) rather than written to a
+/// is rejected here (no silent misroute) rather than written to a
 /// divergent key. Shared by [`AlgoModelSetting::validate`] and
 /// [`AlgoModelSetting::to_layer_pairs`] so the two gates never drift.
 fn validate_algo_id(algo_id: &str) -> Result<(), ConfigError> {
@@ -196,7 +195,7 @@ impl ReasoningEffort {
     }
 }
 
-/// Over-cap embedding fallback policy (SPEC §6.3.2 phase matrix).
+/// Over-cap embedding fallback policy.
 ///
 /// PHASE VALIDITY (`resummarize` invalid for content embeddings, etc.) is the
 /// consuming phase's check — this layer only pins the domain.
@@ -204,7 +203,7 @@ impl ReasoningEffort {
 pub enum FallbackPolicy {
     /// Regenerate a shorter summary targeting `effective_cap` (summary phase).
     Resummarize,
-    /// Split the node into semantic fragments (§6.10 cascade).
+    /// Split the node into semantic fragments.
     Split,
     /// Terminal: persist an `embedding_rejected` flag, reported.
     Reject,
@@ -300,8 +299,8 @@ impl ModelEntry {
     ///
     /// [`Self::max_input_tokens`] is `Option` because non-embedding algos
     /// legitimately carry no cap. But the embedding pre-flight guard
-    /// (SPEC §6.3.2, DL-41) has NO uncapped mode: a `None` silently read as
-    /// "no ceiling" is precisely the SILENT CAP §1.1.22 forbids. The consuming
+    /// (DL-41) has NO uncapped mode: a `None` silently read as
+    /// "no ceiling" would be a silent cap. The consuming
     /// embedding-guard/wiring unit calls THIS instead of unwrapping the field,
     /// so a missing cap surfaces as a typed [`ConfigError::MissingEmbeddingCap`]
     /// naming the algo — the fail-loud lives in the config authority, never
@@ -352,7 +351,7 @@ impl ModelEntry {
 
 /// A FE/orch-MCP-EDITABLE `models.<algo_id>` table value, pre-cascade.
 ///
-/// This is the WRITE-side DTO (§7.7/§5.4 "tiering keys editable FE + orch MCP"):
+/// This is the WRITE-side DTO (tiering keys are editable from the FE and orch MCP):
 /// the FE/orch send raw JSON, it deserializes HERE, [`Self::validate`] gates it
 /// against the SAME normalized domains [`resolve_algo_model`] enforces on the
 /// READ side, and [`Self::to_layer_pairs`] projects it into the exact env-layer
@@ -367,7 +366,7 @@ impl ModelEntry {
 /// coerced), and the integer fields are `i64` so a `<= 0` cap / negative margin
 /// is a LOUD typed error at [`Self::validate`] rather than a silent `u64` wrap.
 /// `deny_unknown_fields` = a typo'd/stale key from the FE fails loud instead of
-/// being dropped and silently defaulting (§1.1.22).
+/// being dropped and silently defaulting.
 ///
 /// [`Layer::from_pairs`]: crate::Layer::from_pairs
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -837,7 +836,7 @@ pub fn resolve_algo_model(cascade: &Cascade, algo_id: &str) -> Result<ModelEntry
 /// fail-loud "no width configured" diagnostics in the CLI, the Tauri shell and
 /// the FE devserver) reports the SAME inventory this crate actually reads —
 /// a hand-copied list in a consumer would drift into a claim wider or narrower
-/// than the probe set (§1.1.22 no vaguer-than-provable reporting).
+/// than the probe set.
 pub const MODEL_ENTRY_LEAF_FIELDS: [&str; 11] = [
     "model",
     "reasoning_effort",

@@ -282,8 +282,8 @@ pub struct ProviderConfig {
     pub key_env_var: Option<Resolved<EnvVarName>>,
     /// DECLARED whole-request timeout, milliseconds.
     ///
-    /// REQUIRED, never optional: HYLLA §8 mandates a bound on every outbound
-    /// client, §1 forbids Hylla choosing its VALUE. [`NonZeroU64`] makes `0`
+    /// REQUIRED, never optional: every outbound client has a bound, and
+    /// Hylla never chooses its VALUE. [`NonZeroU64`] makes `0`
     /// — the "no timeout" encoding — unrepresentable instead of a silent
     /// unbounded request.
     pub timeout_ms: Resolved<NonZeroU64>,
@@ -631,7 +631,7 @@ pub fn resolve_provider_model(
 /// Resolves a DECLARED secret variable NAME to its value, at call time.
 ///
 /// WHY HERE: `hylla-config` is the SOLE reader of the process environment
-/// (INV-010, enforced by `cargo xtask env-guard`, which allowlists nothing).
+/// (enforced by `cargo xtask env-guard`, which allowlists nothing).
 /// Adapter boundaries that need an API key call THIS instead of `std::env::var`.
 ///
 /// WHY SAFE: the value is RETURNED, never retained. It is not a field of
@@ -1871,7 +1871,7 @@ mod tests {
         assert_eq!(got.auth_mode.provenance, Provenance::Default);
     }
 
-    /// HYLLA §8 mandates an outbound timeout; §1 forbids Hylla picking the
+    /// Every outbound client has a timeout, and Hylla never picks the
     /// value. So an UNDECLARED timeout is a loud error that names the exact
     /// key an operator must add — never a compiled-in fallback.
     #[test]
