@@ -149,6 +149,11 @@ type DraftOptions = {
 export type EditorDraft = {
   /** A kept draft awaiting the user's restore/discard choice. */
   offer: Draft | null;
+  /**
+   * The offer waits over unsaved typing: Restore would replace it, and it is
+   * not kept on the device until the person picks.
+   */
+  typedSince: boolean;
   note: (content: string) => void;
   restore: () => void;
   discard: () => void;
@@ -298,7 +303,8 @@ export function useEditorDraft({
     else flush();
   }, [flush]);
 
-  return { offer, note, restore, discard };
+  // `dirty`, not the noted buffer: typing undone or saved is not at stake.
+  return { offer, typedSince: offer !== null && dirty, note, restore, discard };
 }
 
 /**

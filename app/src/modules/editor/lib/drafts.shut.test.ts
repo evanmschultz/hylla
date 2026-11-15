@@ -107,6 +107,20 @@ describe.each(SHUT)("an editor's drafts that %s", (_, shut) => {
     expect(await onDisk(store)).toBe("older edits");
   });
 
+  it("say what was typed meanwhile is at stake while the older edits wait", async () => {
+    const store = await keptBefore(() => writeDraft(PATH, "older edits"));
+    const open = await shut(store);
+    const { result, rerender } = mount(vi.fn());
+    act(() => result.current.note("typed while shut"));
+    rerender({ dirty: true });
+    expect(result.current.typedSince).toBe(false);
+
+    await open();
+
+    expect(result.current.offer?.content).toBe("older edits");
+    expect(result.current.typedSince).toBe(true);
+  });
+
   it("keep what was typed meanwhile when the older edits are discarded", async () => {
     const store = await keptBefore(() => writeDraft(PATH, "older edits"));
     const open = await shut(store);

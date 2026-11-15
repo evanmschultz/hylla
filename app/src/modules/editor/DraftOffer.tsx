@@ -7,7 +7,9 @@ type Props = {
    * The file could not be opened, so there is no text to restore the edits
    * into: they can be saved as a new file there instead.
    */
-  unopened: boolean;
+  unopened?: boolean;
+  /** Unsaved typing is on screen, which Restore would replace. */
+  typedSince?: boolean;
   busy?: boolean;
   onRestore: () => void;
   onSaveAsNew: () => void;
@@ -21,13 +23,15 @@ type Props = {
  */
 export function DraftOffer({
   savedAt,
-  unopened,
+  unopened = false,
+  typedSince = false,
   busy = false,
   onRestore,
   onSaveAsNew,
   onDiscard,
 }: Props) {
   const titleId = useId();
+  const why = unopened || typedSince;
   return (
     <div
       role="alert"
@@ -36,11 +40,19 @@ export function DraftOffer({
       className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 bg-amber-500/15 px-3 py-2 text-body text-foreground"
     >
       {/* Two lines of why get the width to themselves; the choices go below. */}
-      <div className={unopened ? "min-w-0 basis-full" : "min-w-0 flex-1"}>
+      <div className={why ? "min-w-0 basis-full" : "min-w-0 flex-1"}>
         <p id={titleId}>
           Unsaved edits from {new Date(savedAt).toLocaleString()}
         </p>
         {unopened ? <p>The file could not be opened.</p> : null}
+        {typedSince ? (
+          <>
+            <p>You typed here since. Restore replaces what you typed.</p>
+            <p>
+              Edits not kept. Choose Restore or Discard to keep your typing.
+            </p>
+          </>
+        ) : null}
       </div>
       {unopened ? (
         <Button
