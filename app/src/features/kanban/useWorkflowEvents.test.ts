@@ -170,6 +170,34 @@ describe("WorkflowEventPoller error retention", () => {
     expect(last.events.map((e) => e.id)).toEqual(["1", "2"]);
     poller.stop();
   });
+
+  // The feed is polled once a second while it fails: a failure said already
+  // is no change, so the view showing it is not drawn again.
+  it("a poll failing again in the same words sets no new state", async () => {
+    const { client, rejectNext } = desk();
+    let renders = 0;
+    const { result } = renderHook(() => {
+      renders += 1;
+      return useWorkflowEvents(client, INTERVAL);
+    });
+    await act(async () => {
+      rejectNext("backend down");
+      await flush();
+    });
+    expect(result.current.error).toBe("backend down");
+    const shown = renders;
+
+    for (let i = 0; i < 5; i += 1) {
+      await act(async () => {
+        vi.advanceTimersByTime(INTERVAL);
+        rejectNext("backend down");
+        await flush();
+      });
+    }
+
+    expect(renders - shown).toBe(0);
+    expect(result.current.error).toBe("backend down");
+  });
 });
 
 describe("WorkflowEventPoller StrictMode double-mount", () => {
