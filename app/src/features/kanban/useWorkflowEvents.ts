@@ -152,8 +152,14 @@ export class WorkflowEventPoller {
     );
   }
 
-  /** Merge a partial into the current state + emit; sole publish point. */
+  /**
+   * Merge a partial into the current state + emit; sole publish point. A
+   * patch that changes nothing emits nothing: a poll failing again in the
+   * same words, once a second, would otherwise draw its view again each time.
+   */
   private setState(patch: Partial<WorkflowEventsState>): void {
+    const keys = Object.keys(patch) as (keyof WorkflowEventsState)[];
+    if (keys.every((k) => Object.is(this.state[k], patch[k]))) return;
     this.state = { ...this.state, ...patch };
     this.onState(this.state);
   }

@@ -17,6 +17,7 @@ pub mod artifact;
 pub mod artifact_mutation;
 #[cfg(test)]
 mod baseline_tests;
+mod board_embed_queue;
 mod board_embedding_settings;
 mod board_text;
 mod conn;
@@ -36,6 +37,7 @@ pub mod snapshot_time;
 mod text;
 pub mod vector;
 mod work_embedding_jobs;
+pub use board_embed_queue::{BoardEmbedCounts, BoardEmbedWaiting};
 pub use board_embedding_settings::{BoardEmbeddingPublicationError, BoardEmbeddingSettings};
 pub use board_text::BOARD_TEXT_KINDS;
 pub use work_embedding_jobs::BoardEmbeddingPublication;

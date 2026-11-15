@@ -29,15 +29,14 @@ function unread(n: AgentNotification): boolean {
 
 type Counted = {
   sessions: Record<number, AgentSession>;
-  localAgent: { status: string } | null;
   notifications: readonly AgentNotification[];
 };
 
 /** Everything that wants the reader: agents waiting, and unread notices. */
 export function attentionCount(s: Counted): number {
-  const waiting =
-    Object.values(s.sessions).filter((a) => a.status === "waiting").length +
-    (s.localAgent?.status === "waiting" ? 1 : 0);
+  const waiting = Object.values(s.sessions).filter(
+    (a) => a.status === "waiting",
+  ).length;
   return waiting + s.notifications.filter(unread).length;
 }
 
@@ -72,9 +71,6 @@ export function terminalNewsItems(s: Counted): NewsItem[] {
       key: `wait:${a.tabId}:${a.leafId}:${a.attentionSince ?? a.lastActivityAt}`,
       tabId: a.tabId,
     });
-  }
-  if (s.localAgent?.status === "waiting") {
-    out.push({ key: "wait:local", tabId: null });
   }
   for (const n of s.notifications) {
     if (isBoardNotice(n) || !unread(n)) continue;

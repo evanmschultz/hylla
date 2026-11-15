@@ -22,6 +22,7 @@ mod queue;
 pub mod queue_holder;
 pub mod queue_holes;
 mod queue_rows;
+mod receipt_reads;
 mod search;
 /// Settings changes an agent asks for, decided by the person.
 pub mod settings_request;
@@ -7834,41 +7835,6 @@ impl WorkGraph {
                 .collect());
         }
     }
-
-    /// Every receipt on each of `items` at HEAD, by item; an item with none
-    /// maps to an empty list.
-    ///
-    /// # Errors
-    /// Malformed row or storage failure.
-    pub async fn receipts_of(
-        &self,
-        items: &[NodeId],
-    ) -> Result<BTreeMap<NodeId, Vec<Receipt>>, WorkError> {
-        let mut out = BTreeMap::new();
-        for item in items {
-            let mut list = Vec::new();
-            for id in self.sources_into(item, WorkEdgeKind::ReceiptOf).await? {
-                list.push(receipt_from(item, self.read_node(&id).await?)?);
-            }
-            out.insert(item.clone(), list);
-        }
-        Ok(out)
-    }
-}
-
-/// A receipt node read back with the item its edge names.
-pub(crate) fn receipt_from(item: &NodeId, node: WorkNode) -> Result<Receipt, WorkError> {
-    let record = node.receipt.ok_or_else(|| WorkError::Corrupt {
-        id: node.id.clone(),
-        reason: "a receipt_of edge starts at a node that is not a receipt".to_owned(),
-    })?;
-    Ok(Receipt {
-        id: node.id,
-        item: item.clone(),
-        to: record.to,
-        stage: record.stage,
-        at: record.at,
-    })
 }
 
 #[cfg(test)]

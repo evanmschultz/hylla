@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 
-import { MessageResponse } from "@/components/ai-elements/message";
 import { loadAppDesign } from "@/styles/tailwindDesign";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -202,8 +201,8 @@ describe("MarkdownText", () => {
   });
 
   // F1 of DL-598's second round: Markdown bold and headings are bold at the
-  // bold weight wherever Markdown is drawn: a document, a card's text or a
-  // comment (placed under a heading), and a chat reply.
+  // bold weight wherever Markdown is drawn: a document, and a card's text or a
+  // comment (placed under a heading).
   it.each([
     ["a document", undefined],
     ["a card's text", 2],
@@ -225,19 +224,6 @@ describe("MarkdownText", () => {
       ["this", "bold"],
       ["Top", "bold"],
       ["Next", "bold"],
-    ]);
-  });
-
-  it("in a chat reply, bold text and headings draw at the bold weight", async () => {
-    const { container } = render(
-      <MessageResponse>{"## Plan\n\nSay **this** now."}</MessageResponse>,
-    );
-    await screen.findByText("this");
-    const strong = container.querySelector('[data-streamdown="strong"]');
-    const head = container.querySelector("h2");
-    expect([strong, head].map((el) => el && weightOf(el))).toEqual([
-      "bold",
-      "bold",
     ]);
   });
 

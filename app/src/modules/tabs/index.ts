@@ -4,8 +4,6 @@ export {
   useTabSwitcher,
 } from "./lib/useTabSwitcher";
 export {
-  type AiDiffStatus,
-  type AiDiffTab,
   DEFAULT_SPACE_ID,
   type EditorTab,
   type FeatureKind,

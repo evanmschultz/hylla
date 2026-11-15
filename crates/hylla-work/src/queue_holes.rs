@@ -12,7 +12,7 @@ use crate::assignment::{Assignment, assignment_of};
 use crate::head::WorkHead;
 use crate::queue::QueueRules;
 use crate::sight::{Place, Sight, Subject};
-use crate::{Author, ReceiptStage, WorkEdgeKind, WorkError, WorkGraph, WorkNodeKind};
+use crate::{Author, ReceiptStage, WorkError, WorkGraph, WorkNodeKind};
 
 /// The precise defect, not a proposed dispatch or mutation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -347,27 +347,22 @@ pub fn fresh_signal(
             keep(at, &id);
         }
     }
-    for id in head.ids_of(WorkNodeKind::Receipt) {
-        for edge in head.edges_from(&id)? {
-            if edge.kind != WorkEdgeKind::ReceiptOf || !head.ids_contains(&edge.to) {
-                continue;
-            }
-            let receipt = crate::receipt_from(&edge.to, head.node(&id)?)?;
-            if receipt.stage != ReceiptStage::Received || !mine(&receipt.to) {
-                continue;
-            }
-            let subject = if WorkNodeKind::of_id(&edge.to) == Some(WorkNodeKind::Card) {
-                Subject::Card(&edge.to)
-            } else {
-                Subject::Entry(&edge.to)
-            };
-            if let Some(at) = rfc3339(Some(&receipt.at))
-                && sight.sees(head, None, subject)?
-            {
-                keep(at, &id);
-            }
+    head.each_receipt(|id, receipt| {
+        if receipt.stage != ReceiptStage::Received || !mine(&receipt.to) {
+            return Ok(());
         }
-    }
+        let subject = if WorkNodeKind::of_id(&receipt.item) == Some(WorkNodeKind::Card) {
+            Subject::Card(&receipt.item)
+        } else {
+            Subject::Entry(&receipt.item)
+        };
+        if let Some(at) = rfc3339(Some(&receipt.at))
+            && sight.sees(head, None, subject)?
+        {
+            keep(at, id);
+        }
+        Ok(())
+    })?;
     Ok(match newest {
         Some(signal) if now - signal.at < quiet => Observed::Known(Some(signal)),
         _ => Observed::Unknown,

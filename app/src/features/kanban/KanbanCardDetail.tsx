@@ -162,6 +162,7 @@ import {
   DraftUnreachedNotice,
   notKept,
 } from "./boardDraftNotices";
+import { type Misses, useWaitCounts } from "./boardMisses";
 import { BoardNamesContext } from "./boardNames";
 import { CardBreadcrumb } from "./CardBreadcrumb";
 import { CardEditText } from "./CardEditText";
@@ -888,7 +889,7 @@ function AnswerForm({
   onAnswered,
   onStale,
   reads,
-  misses,
+  misses: missCount,
   boxRef,
   dock,
   defaultTo,
@@ -930,7 +931,7 @@ function AnswerForm({
   onSending: () => number;
   onStale?: () => void;
   reads: number;
-  misses: number;
+  misses: Misses;
   boardError: string | null;
   boxRef?: Ref<HTMLTextAreaElement>;
   dock: DockShape;
@@ -980,9 +981,8 @@ function AnswerForm({
 
   // The board keeps polling through a slow send, so the counts that matter are
   // the ones when the send gave up, not when it began.
-  const countsNow = useRef({ reads, misses });
-  countsNow.current = { reads, misses };
   const sending = state.kind === "sending" || state.kind === "checking";
+  const [misses, countsNow] = useWaitCounts(reads, missCount, sending);
   // A settings request takes only Approve or Deny, and words are optional.
   const asks = question.settings_request !== undefined;
   // Which of the two is on its way, for its button's words.
@@ -1119,7 +1119,7 @@ function AnswerForm({
       }
       setState(
         noReply(err) || dropped
-          ? { kind: "checking", ...countsNow.current, message, dropped }
+          ? { kind: "checking", ...countsNow(), message, dropped }
           : { kind: "failed", message, unsure: false, away: linkAway(err) },
       );
       // A refusal can be the board moving on under this box, as a timeout
@@ -1996,7 +1996,7 @@ function CommentForm({
   cardId,
   cardTitle,
   reads,
-  misses,
+  misses: missCount,
   threadReady,
   client,
   onSaved,
@@ -2012,7 +2012,7 @@ function CommentForm({
   cardTitle: string;
   client: HyllaClient;
   reads: number;
-  misses: number;
+  misses: Misses;
   threadReady: boolean;
   /** The comment landed, as this node, to `sentTo`, so the board is stale. */
   onSaved: (
@@ -2091,8 +2091,8 @@ function CommentForm({
     files: files.map((file) => file.path),
     links: linksInText(text, links),
   };
-  const counts = useRef({ reads, misses });
-  counts.current = { reads, misses };
+  const waiting = uncertain.length > 0;
+  const [misses, counts] = useWaitCounts(reads, missCount, waiting);
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<SendFailure | null>(null);
   const inFlight = useRef(false);
@@ -2185,7 +2185,7 @@ function CommentForm({
     const paths = files.map((f) => f.path);
     const sentLinks = linksInText(text, links);
     const content = { text, to: sentTo, files: paths, links: sentLinks };
-    const startedCounts = { ...counts.current };
+    const startedCounts = counts();
     const previousAttempt = uncertain.find((attempt) =>
       sameSendContent(attempt.content, content),
     );
@@ -3610,8 +3610,8 @@ interface Turn {
  *   take; a card kept behind a file opened from it is not
  * @param onStale an answer failed or went unanswered, so the board may be stale
  * @param reads board reads landed so far; a send that got no reply waits for the next
- * @param misses board reads failed with the link up; one after a send that got no
- *   reply ends the wait, since the board may not be readable again soon
+ * @param misses board reads failed with the link up, or the page's live count
+ *   (`boardMisses`); one after a send with no reply ends or renews its wait
  * @param boardError why the last board read failed, shown when the wait ends on it
  * @param loadFailed why the board cannot be read now, said at the top of the
  *   card's scrolling part; null where the read is fine or where the link's
@@ -3639,6 +3639,7 @@ export function KanbanCardDetail({
   loadFailed = null,
   feedFailed = null,
   threadFailed = null,
+  threadWaiting = false,
   onThreadRetry,
   deleted = false,
   writesOff = null,
@@ -3690,12 +3691,14 @@ export function KanbanCardDetail({
   shown?: boolean;
   onStale?: () => void;
   reads?: number;
-  misses?: number;
+  misses?: Misses;
   boardError?: string | null;
   loadFailed?: string | null;
   feedFailed?: string | null;
   /** Why the card's thread could not be read; null while it can. */
   threadFailed?: string | null;
+  /** Both reads of its thread are still away past the declared time. */
+  threadWaiting?: boolean;
   onThreadRetry?: () => void;
   /** The card left the board, and its read found it deleted. */
   deleted?: boolean;
@@ -4935,13 +4938,13 @@ export function KanbanCardDetail({
               testId="kanban-card-thread-error"
               title={card.thread_held === false ? THREAD_DOWN : THREAD_OLD}
               error={threadFailed}
+              waiting={threadWaiting}
               onRetry={onThreadRetry}
             />
             {left && (
-              // A notice, not an error: nothing here failed. An archived
-              // card's questions still take an answer and a deleted card's
-              // do not. Only a read that finds no card says deleted; until
-              // then both are said.
+              // A notice, not an error: nothing failed. An archived card's
+              // questions still take an answer; a deleted card's do not. Only a
+              // read that finds no card says deleted; until then both are said.
               <Alert role="status" data-testid="kanban-card-gone">
                 <AlertTitle>This card is no longer on the board.</AlertTitle>
                 <AlertDescription>
@@ -4969,9 +4972,8 @@ export function KanbanCardDetail({
             <DesktopMarkupStatus cardId={card.id} />
             {/* A copy from this card whose sheet was closed unsent. */}
             {isPhoneBuild() && <UnsentMarkup cardId={card.id} />}
-            {/* Who made the card, with its details on request as every entry
-              in its thread has them, then whom it was sent to as it was
-              made. */}
+            {/* Who made the card, its details on request as each thread entry
+              has them, then whom it was sent to as it was made. */}
             <div className="flex flex-col gap-1">
               <div
                 data-card-made-by=""
@@ -5005,13 +5007,11 @@ export function KanbanCardDetail({
                 <AttachmentList attachments={cardFiles} />
               </Section>
             )}
-            {/* Each question once, with its replies under it, ahead of the
-              comments (DL-559 item 3). A question is not a comment, so
-              "Comments (n)" counts the comments alone, and with none the
-              heading is not drawn. */}
-            {/* The board list carries no thread texts (the phone holds the
-              light list only); the thread is read when the card opens, and
-              until it arrives nothing blank stands in for it. */}
+            {/* Each question once, its replies under it, ahead of the comments
+              (DL-559 item 3). "Comments (n)" counts comments alone, and with
+              none the heading is not drawn. */}
+            {/* The board list carries no thread texts: the thread is read when
+              the card opens, and nothing blank stands in until it arrives. */}
             {card.thread_held === false && removed ? (
               <p
                 role="status"
@@ -5021,9 +5021,9 @@ export function KanbanCardDetail({
                 This card's thread wasn't saved on this device.
               </p>
             ) : card.thread_held === false ? (
-              // A failed read says so above, and a deleted card has no thread
-              // to wait for: neither says Loading.
+              // Failed, waiting or gone: a notice above says so, not Loading.
               threadFailed === null &&
+              !threadWaiting &&
               !deleted && (
                 <p
                   role="status"

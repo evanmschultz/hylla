@@ -19,8 +19,6 @@ type Props = {
   activeLeafId: number | null;
   cwd: string | null;
   home: string | null;
-  /** Opens the bar on a tab with no shell input; it stays empty there. */
-  panelOpen: boolean;
 };
 
 /** The block terminal's input: its chips over the shell input. */
@@ -30,7 +28,6 @@ export function WorkspaceInputBar({
   activeLeafId,
   cwd,
   home,
-  panelOpen,
 }: Props) {
   const { resolvedMode, themeId, customThemes } = useTheme();
   const themeKey = `${resolvedMode}:${themeId}:${customThemes.length}`;
@@ -49,8 +46,6 @@ export function WorkspaceInputBar({
     prevBlockMode.current = blockMode;
   }, [blockMode]);
   const branch = useGitBranch(isTerminalTab ? cwd : null, promptNonce);
-
-  const open = isBlockTab || panelOpen;
 
   const content = isBlockTab ? (
     <div className="shrink-0 border-t border-border/60 bg-card/40 px-3 py-2">
@@ -108,9 +103,9 @@ export function WorkspaceInputBar({
   return (
     <div
       data-ai-input-bar
-      data-state={open ? "open" : "closed"}
+      data-state={isBlockTab ? "open" : "closed"}
       className="hylla-reveal"
-      aria-hidden={!open}
+      aria-hidden={!isBlockTab}
     >
       <div>{content}</div>
     </div>

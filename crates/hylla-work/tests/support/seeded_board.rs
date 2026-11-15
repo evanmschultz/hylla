@@ -352,11 +352,8 @@ fn one_row(conn: &rusqlite::Connection, sql: &str, params: &[&str]) -> Row {
 
 fn insert(tx: &rusqlite::Transaction<'_>, table: &str, row: &Row) {
     let columns: Vec<&str> = row.0.iter().map(|(name, _)| name.as_str()).collect();
-    let marks = vec!["?"; columns.len()].join(",");
-    let sql = format!(
-        "INSERT INTO {table} ({}) VALUES ({marks})",
-        columns.join(",")
-    );
+    let (names, marks) = (columns.join(","), vec!["?"; columns.len()].join(","));
+    let sql = format!("INSERT INTO {table} ({names}) VALUES ({marks})");
     tx.prepare_cached(&sql)
         .expect("insert statement")
         .execute(rusqlite::params_from_iter(row.0.iter().map(|(_, v)| v)))
@@ -441,6 +438,9 @@ fn receipt_key(item: &str, stage: ReceiptStage) -> String {
 /// The board is empty and closed while this writes, and opened after.
 fn write_in_bulk(path: &Utf8Path, shape: &BoardShape, t: &Templates) -> Vec<NodeId> {
     let mut conn = rusqlite::Connection::open(path.as_std_path()).expect("work.db");
+    // A cache that holds the whole board keeps its pages off the log until commit.
+    conn.execute_batch("PRAGMA cache_size = -262144; PRAGMA temp_store = MEMORY")
+        .expect("seeding cache");
     let tx = conn.transaction().expect("bulk transaction");
     // Each real write lands one committed snapshot past the last.
     let mut writes: i64 = 0;

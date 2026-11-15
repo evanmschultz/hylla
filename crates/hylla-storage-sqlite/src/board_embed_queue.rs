@@ -1,0 +1,273 @@
+//! The queue of board text that waits for a vector: `board_embed_queue`, one
+//! row per open version of a card, comment, question, answer or outcome.
+//!
+//! Triggers on `nodes` keep it in the same write as the text, so no write can
+//! leave a piece of text out and no closed version stays queued. A row is
+//! keyed on the node's scope, id and `version_start`, never on `rowid`, so a
+//! full `VACUUM` leaves every key true. A file whose rows predate the queue
+//! is not filled here: the queue holds only what was written since.
+
+use hylla_model::{NodeId, Scope, Snapshot};
+use rusqlite::{Connection, TransactionBehavior};
+
+use crate::{SqliteError, SqliteStorage, scope_columns};
+
+const TABLE_SQL: &str = concat!(
+    "CREATE TABLE IF NOT EXISTS board_embed_queue (
+    scope_kind TEXT NOT NULL,
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    version_start INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting','failed','too_long')),
+    tries INTEGER NOT NULL DEFAULT 0 CHECK (tries >= 0),
+    last_error TEXT,
+    next_try_ms INTEGER,
+    uuid TEXT NOT NULL ",
+    hylla_sqlite::uuid_v4_default!(),
+    ",
+    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+) WITHOUT ROWID"
+);
+
+/// Whether row `r` waits for a vector: a row the keyword index holds, less a
+/// file and a run's step, which carry no text of their own to embed. Bad JSON
+/// is guarded first, as the keyword index guards it.
+pub(crate) fn qualifies(r: &str) -> String {
+    format!(
+        "({} AND {r}.kind <> 'work.attachment' AND CASE WHEN json_valid({r}.content) THEN {r}.kind <> 'work.card' OR json_extract({r}.content, '$.column') IS NOT NULL ELSE 0 END)",
+        crate::board_text::qualifies(r)
+    )
+}
+
+const KEY_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, version_start";
+
+/// `r`'s key, as the values of [`KEY_COLUMNS`].
+fn key_values(r: &str) -> String {
+    format!("{r}.scope_kind, {r}.artifact_id, {r}.branch, {r}.node_id, {r}.version_start")
+}
+
+/// The queue row whose key is `r`'s.
+fn at_key(r: &str) -> String {
+    format!(
+        "scope_kind = {r}.scope_kind AND artifact_id = {r}.artifact_id AND branch = {r}.branch AND node_id = {r}.node_id AND version_start = {r}.version_start"
+    )
+}
+
+/// A key queued again starts over: waiting, no tries, no error, no wait.
+const AFRESH: &str = "ON CONFLICT (scope_kind, artifact_id, branch, node_id, version_start) DO UPDATE SET state = 'waiting', tries = 0, last_error = NULL, next_try_ms = NULL";
+
+/// The three triggers as `(name, definition)`, each definition the exact text
+/// `sqlite_master` stores, so an up-to-date file compares equal and the open
+/// writes nothing. An update that leaves a queued row's name and content as
+/// they were keeps its tries and state.
+fn triggers() -> [(&'static str, String); 3] {
+    let (new, old) = (qualifies("NEW"), qualifies("OLD"));
+    let moved = "(OLD.scope_kind IS NOT NEW.scope_kind OR OLD.artifact_id IS NOT NEW.artifact_id OR OLD.branch IS NOT NEW.branch OR OLD.node_id IS NOT NEW.node_id OR OLD.version_start IS NOT NEW.version_start)";
+    [
+        (
+            "board_embed_queue_ai",
+            format!(
+                "CREATE TRIGGER board_embed_queue_ai AFTER INSERT ON nodes WHEN {new} BEGIN
+    INSERT INTO board_embed_queue({KEY_COLUMNS}) VALUES ({}) {AFRESH};
+END",
+                key_values("NEW")
+            ),
+        ),
+        (
+            "board_embed_queue_ad",
+            format!(
+                "CREATE TRIGGER board_embed_queue_ad AFTER DELETE ON nodes BEGIN
+    DELETE FROM board_embed_queue WHERE {};
+END",
+                at_key("OLD")
+            ),
+        ),
+        (
+            "board_embed_queue_au",
+            format!(
+                "CREATE TRIGGER board_embed_queue_au AFTER UPDATE OF kind, name, content, version_start, version_end ON nodes WHEN ({old}) OR ({new}) BEGIN
+    DELETE FROM board_embed_queue WHERE {} AND ({moved} OR NOT {new});
+    INSERT INTO board_embed_queue({KEY_COLUMNS}) SELECT {} WHERE {new} AND (NOT {old} OR {moved} OR NEW.name IS NOT OLD.name OR NEW.content IS NOT OLD.content) {AFRESH};
+END",
+                at_key("OLD"),
+                key_values("NEW")
+            ),
+        ),
+    ]
+}
+
+fn objects_present(conn: &Connection) -> Result<bool, SqliteError> {
+    Ok(conn.query_row(
+        "SELECT count(*) = 1 FROM sqlite_master WHERE type = 'table' AND name = 'board_embed_queue'",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+fn triggers_current(conn: &Connection) -> Result<bool, SqliteError> {
+    for (name, wanted) in triggers() {
+        if crate::schema::trigger_sql(conn, name)?.as_deref() != Some(wanted.as_str()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Makes the queue on a board file. A file that has the table and every
+/// trigger as written takes no lock and no write. Otherwise one immediate
+/// transaction creates what is missing and remakes each trigger whose text
+/// differs.
+pub(crate) fn ensure_board_embed_queue(conn: &mut Connection) -> Result<(), SqliteError> {
+    if objects_present(conn)? && triggers_current(conn)? {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(TABLE_SQL)?;
+    for (name, wanted) in triggers() {
+        if crate::schema::trigger_sql(&tx, name)?.as_deref() != Some(wanted.as_str()) {
+            tx.execute_batch(&format!("DROP TRIGGER IF EXISTS {name}; {wanted};"))?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// One queued piece of board text: the node and the version that waits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardEmbedWaiting {
+    pub node_id: NodeId,
+    pub version_start: Snapshot,
+}
+
+/// How many queued rows of a scope are in each state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BoardEmbedCounts {
+    pub waiting: u64,
+    pub failed: u64,
+    pub too_long: u64,
+}
+
+/// The queue is small in normal use and read in pages, so the primary key
+/// carries the read: a scope's rows in key order.
+const PAGE_SQL: &str = "SELECT node_id, version_start FROM board_embed_queue
+    WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND state = 'waiting'
+      AND (next_try_ms IS NULL OR next_try_ms <= ?4)
+    ORDER BY node_id, version_start
+    LIMIT ?5";
+
+const COUNTS_SQL: &str = "SELECT
+        count(*) FILTER (WHERE state = 'waiting'),
+        count(*) FILTER (WHERE state = 'failed'),
+        count(*) FILTER (WHERE state = 'too_long')
+    FROM board_embed_queue
+    WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3";
+
+impl SqliteStorage {
+    /// Up to `limit` waiting rows of `scope` whose next try is due at
+    /// `now_ms`, in key order: by node id, then version.
+    ///
+    /// # Errors
+    /// A file with no queue; a stored id that is not a node id; storage
+    /// failure.
+    pub async fn board_embed_queue_page(
+        &self,
+        scope: &Scope,
+        now_ms: i64,
+        limit: u32,
+    ) -> Result<Vec<BoardEmbedWaiting>, SqliteError> {
+        let (kind, artifact, branch) = scope_columns(scope);
+        let (artifact, branch) = (artifact.to_owned(), branch.to_owned());
+        let steps = self.conn.read_steps();
+        self.conn
+            .with_read(move |conn| {
+                let mut statement = conn.prepare(PAGE_SQL)?;
+                let mut rows = statement.query(rusqlite::params![
+                    kind,
+                    artifact,
+                    branch,
+                    now_ms,
+                    i64::from(limit)
+                ])?;
+                let mut page = Vec::new();
+                while let Some(row) = rows.next()? {
+                    page.push(BoardEmbedWaiting {
+                        node_id: crate::reads::parse_node_id(&row.get::<_, String>(0)?)?,
+                        version_start: Snapshot::new(row.get(1)?),
+                    });
+                }
+                drop(rows);
+                steps.add(&statement);
+                Ok(page)
+            })
+            .await
+    }
+
+    /// How many rows of `scope` wait, failed, or are too long to embed.
+    ///
+    /// # Errors
+    /// A file with no queue; storage failure.
+    pub async fn board_embed_queue_counts(
+        &self,
+        scope: &Scope,
+    ) -> Result<BoardEmbedCounts, SqliteError> {
+        let (kind, artifact, branch) = scope_columns(scope);
+        let (artifact, branch) = (artifact.to_owned(), branch.to_owned());
+        let steps = self.conn.read_steps();
+        self.conn
+            .with_read(move |conn| {
+                let mut statement = conn.prepare(COUNTS_SQL)?;
+                let counts =
+                    statement.query_row(rusqlite::params![kind, artifact, branch], |row| {
+                        let count = |i: usize| row.get::<_, i64>(i).map(|n| n.unsigned_abs());
+                        Ok(BoardEmbedCounts {
+                            waiting: count(0)?,
+                            failed: count(1)?,
+                            too_long: count(2)?,
+                        })
+                    })?;
+                steps.add(&statement);
+                Ok(counts)
+            })
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_trigger_is_named_for_the_queue() {
+        for (name, sql) in triggers() {
+            assert!(name.starts_with("board_embed_queue_"), "{name}");
+            assert!(
+                sql.starts_with(&format!("CREATE TRIGGER {name} ")),
+                "{name}"
+            );
+        }
+    }
+
+    /// A current file takes no lock: the second ensure runs while another
+    /// connection holds the write lock, and changes nothing.
+    #[test]
+    fn a_current_queue_takes_no_lock_and_writes_nothing() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("board.db");
+        let mut conn = Connection::open(&path).expect("open");
+        conn.execute_batch(
+            "CREATE TABLE nodes (scope_kind TEXT, artifact_id TEXT, branch TEXT, node_id TEXT,
+                 kind TEXT, name TEXT, version_start INTEGER, version_end INTEGER, content TEXT);",
+        )
+        .expect("nodes");
+        ensure_board_embed_queue(&mut conn).expect("first");
+        let changes = conn.total_changes();
+        let holder = Connection::open(&path).expect("holder");
+        holder
+            .execute_batch("BEGIN IMMEDIATE")
+            .expect("hold the lock");
+        ensure_board_embed_queue(&mut conn).expect("a current file needs no lock");
+        assert_eq!(conn.total_changes(), changes);
+        holder.execute_batch("ROLLBACK").expect("release");
+    }
+}

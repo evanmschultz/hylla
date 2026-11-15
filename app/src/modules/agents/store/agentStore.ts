@@ -19,7 +19,6 @@ import type {
   AgentNotification,
   AgentSession,
   AgentStatus,
-  LocalAgentState,
 } from "../lib/types";
 
 /*
@@ -371,7 +370,6 @@ let reading = 0;
 
 type AgentStoreState = {
   sessions: Record<number, AgentSession>;
-  localAgent: LocalAgentState;
   notifications: AgentNotification[];
   /**
    * The computer's list does not let this device use the bell, as its last
@@ -387,7 +385,6 @@ type AgentStoreState = {
   start: (leafId: number, tabId: number, agent: string) => void;
   setStatus: (leafId: number, status: AgentStatus) => void;
   finish: (leafId: number) => void;
-  setLocalAgent: (state: LocalAgentState) => void;
   /**
    * True the first time a waiting session asks for the person, and false for
    * every repeat until its state changes: one wait is one notice.
@@ -425,7 +422,6 @@ function withAttention(
 
 export const useAgentStore = create<AgentStoreState>((set, get) => ({
   sessions: {},
-  localAgent: null,
   notifications: [],
   notificationsBarred: false,
   notificationChangesBarred: false,
@@ -486,16 +482,6 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       const next = { ...s.sessions };
       delete next[leafId];
       return { sessions: next };
-    }),
-
-  setLocalAgent: (state) =>
-    set((s) => {
-      const a = s.localAgent;
-      if (a === state) return s;
-      if (a && state && a.status === state.status && a.agent === state.agent) {
-        return s;
-      }
-      return { localAgent: state };
     }),
 
   pushNotification: (n) => {
