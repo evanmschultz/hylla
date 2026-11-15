@@ -188,6 +188,7 @@ import {
 } from "./Composer";
 import { CopyText } from "./CopyText";
 import { everyFile, filesAsListed } from "./cardFiles";
+import { runCardAction } from "./cardActionRun";
 import { DeliveryLine } from "./Delivery";
 import { EntryDetails } from "./EntryDetails";
 import { detailsWhat } from "./itemDetails";
@@ -3032,28 +3033,9 @@ function CardActions({
   const right = at >= 0 && at < declared.length - 1 ? declared[at + 1] : null;
   const label = (c: KanbanColumn) => columnLabel(columns, c.name);
 
-  const run = async (
-    what: CardAction,
-    act: () => Promise<void>,
-  ): Promise<void> => {
-    setWorking(what);
-    onWorking(ACTION_LABELS[what].busy);
-    onFailed(null);
-    const takesOff = what === "archive" || what === "delete";
-    if (takesOff) onTakingOff(true);
-    try {
-      await act();
-    } catch (err) {
-      if (takesOff) onTakingOff(false);
-      onFailed({
-        what,
-        message: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setWorking(null);
-      onWorking(null);
-    }
-  };
+  const runs = { setWorking, onWorking, onFailed, onTakingOff };
+  const run = (what: CardAction, act: () => Promise<void>): Promise<void> =>
+    runCardAction(runs, ACTION_LABELS[what].busy, what, act);
   // A card leaving the person's own column for one that is not is sent to
   // whom it names, so the move says so before and after (DL-720 item 2).
   const ownColumn = (name: string) =>
