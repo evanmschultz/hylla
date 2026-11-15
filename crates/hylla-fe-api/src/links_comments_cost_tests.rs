@@ -2,7 +2,7 @@
 //! 4,400 cards, on both board-file formats: database steps, payload rows and
 //! time, printed by a measurement run by hand:
 //! `cargo nextest run -p hylla-fe-api --all-features comments_cost --run-ignored only --no-capture`.
-//! One step budget runs in the normal suite.
+//! Step budgets on boards of 500 and 50 cards run in the normal suite.
 //!
 //! The board is written through the real calls once, for one card and one
 //! comment, and every other row is a copy of those rows written in large
@@ -44,18 +44,23 @@ fn uuid(n: usize) -> String {
     format!("1{:07x}-1000-4000-8000-1{:011x}", n & 0x0fff_ffff, n)
 }
 
-/// What comment `n` on card `card` says: every comment holds `plan`; one
-/// holds `zymurgy`; every comment on a private card holds `hidden`, and three
-/// on public cards do. No word asked begins a line after the first: the
-/// Legacy index reads the stored JSON, where such a word follows `\n` and is
-/// indexed with the `n` in front.
+/// What comment `n` on card `card` says: every comment holds `plan`, and in
+/// three comments of eight it also begins a later line, in one of those after
+/// a tab; one comment holds `zymurgy`, at the start of a line; every comment
+/// on a private card holds `hidden` at the start of a line, and three on
+/// public cards do. No comment holds a word that begins `au` or `bo`.
 fn body(card: usize, n: usize, rare: (usize, usize)) -> String {
     let mut text = format!("the plan for card {card} moves on, step {n}");
+    match n % 8 {
+        1 | 5 => text.push_str("\nPlan b is ready"),
+        3 => text.push_str("\n\tplan c, indented"),
+        _ => {}
+    }
     if (card, n) == rare {
-        text.push_str("\nthe word zymurgy is rare");
+        text.push_str("\nzymurgy is the rare word");
     }
     if COLUMNS[card % COLUMNS.len()] == "ideas" || (card < 15 && card.is_multiple_of(5) && n == 0) {
-        text.push_str("\nthese hidden words");
+        text.push_str("\nhidden words follow");
     }
     text
 }
@@ -310,26 +315,140 @@ fn ask(query: &str) -> LinkCandidatesRequest {
 /// The steps of one search for `hidden` on 500 cards and 4,000 comments, whose
 /// 803 hits are all but three on private cards: the drain names every hit, in
 /// slices each eight times the last that each rank them all again, and drops
-/// the private ones unread. Measured, with about a quarter more as headroom,
-/// so a read that grows past that drain, such as one row read for each hit
-/// dropped, fails here. The board is 500 cards because one of 4,400 seeds in about 40 s a
-/// format, too slow for the normal suite; the measurement below has it.
+/// the private ones unread. A read that grows past that drain, such as one
+/// row read for each hit dropped, fails here. Each bound is the measured
+/// steps times 1.25, rounded up to the hundred: Legacy 164,294, Compact
+/// 108,690. The board is 500 cards because one of 4,400 seeds in about 15 s
+/// a format, too slow for the normal suite; the measurement below has it.
 const WEAK_CASE_STEPS: [(BoardFormat, u64); 2] = [
-    (BoardFormat::Legacy, 166_700),
-    (BoardFormat::Compact, 137_400),
+    (BoardFormat::Legacy, 205_400),
+    (BoardFormat::Compact, 135_900),
 ];
 
+/// The steps of the first page of 50 for `plan ` on the same board, a word
+/// every comment holds: one ranking of all 4,000 hits cut to a slice of 128.
+/// Measured steps times 1.25, rounded up to the hundred: Legacy 283,050,
+/// Compact 154,369.
+const COMMON_WORD_STEPS: [(BoardFormat, u64); 2] = [
+    (BoardFormat::Legacy, 353_900),
+    (BoardFormat::Compact, 193_000),
+];
+
+/// As [`COMMON_WORD_STEPS`], for the fifth page: the drain needs 251 hits, so
+/// a second ranking with a slice of 1,024 follows the first. Measured steps
+/// times 1.25, rounded up to the hundred: Legacy 296,403, Compact 161,850.
+const COMMON_WORD_PAGE_5_STEPS: [(BoardFormat, u64); 2] = [
+    (BoardFormat::Legacy, 370_600),
+    (BoardFormat::Compact, 202_400),
+];
+
+/// The steps of the first page for `au` on the same board: no comment holds
+/// a word it begins, but every Legacy row holds the key `author`, so the
+/// Legacy index names all 4,000 comments. The statement drops each by its own
+/// text, so this is one ranking that returns nothing and reads no row after
+/// it. Measured steps times 1.25, rounded up to the hundred: Legacy 183,223,
+/// Compact 18,151.
+const KEY_BEGINNING_STEPS: [(BoardFormat, u64); 2] = [
+    (BoardFormat::Legacy, 229_100),
+    (BoardFormat::Compact, 22_700),
+];
+
+/// The steps of the first page of 50 for `plan ` on 50 cards with 80
+/// comments each, ten times the comments per card of the board above and
+/// the same 4,000 in all. Measured steps times 1.25, rounded up to the
+/// hundred: Legacy 258,845, Compact 138,219.
+const DENSE_COMMON_WORD_STEPS: [(BoardFormat, u64); 2] = [
+    (BoardFormat::Legacy, 323_600),
+    (BoardFormat::Compact, 172_800),
+];
+
+/// The budget of `format` in `budgets`.
+fn budget_of(budgets: [(BoardFormat, u64); 2], format: BoardFormat) -> u64 {
+    budgets
+        .into_iter()
+        .find(|(f, _)| *f == format)
+        .map(|(_, b)| b)
+        .expect("a budget for each format")
+}
+
+/// Asks `request` of `board` and checks the page and its steps.
+async fn within(
+    board: &Seeded,
+    format: BoardFormat,
+    case: &str,
+    request: LinkCandidatesRequest,
+    page: Result<(usize, bool), String>,
+    budget: u64,
+) {
+    let (got, steps, rows, _) = measure(board, request).await;
+    println!("COMMENT_SEARCH_BUDGET {format:?} case={case:?} vm_steps={steps} payload_rows={rows}");
+    assert_eq!(got, page, "{format:?} {case}");
+    assert!(
+        steps <= budget,
+        "{format:?} {case}: {steps} steps, budget {budget}"
+    );
+}
+
 #[tokio::test]
-async fn a_word_on_private_cards_nearly_everywhere_stays_in_its_step_budget() {
-    for (format, budget) in WEAK_CASE_STEPS {
+async fn comment_searches_stay_in_their_step_budgets() {
+    for format in BOARD_FORMATS {
         let (board, _) = seed(500, PER_CARD, format).await;
-        let (page, steps, rows, _) = measure(&board, ask("hidden ")).await;
-        println!("COMMENT_SEARCH_BUDGET {format:?} vm_steps={steps} payload_rows={rows}");
-        assert_eq!(page, Ok((3, false)), "{format:?}: the three public hits");
-        assert!(
-            steps <= budget,
-            "{format:?}: {steps} steps, budget {budget}"
-        );
+        let cases = [
+            (
+                "hits nearly all hidden",
+                ask("hidden "),
+                Ok((3, false)),
+                WEAK_CASE_STEPS,
+            ),
+            (
+                "common word",
+                ask("plan "),
+                Ok((50, true)),
+                COMMON_WORD_STEPS,
+            ),
+            (
+                "common word, page 5",
+                LinkCandidatesRequest {
+                    cursor: Some(200),
+                    ..ask("plan ")
+                },
+                Ok((50, true)),
+                COMMON_WORD_PAGE_5_STEPS,
+            ),
+            (
+                "key beginning au",
+                ask("au"),
+                Ok((0, false)),
+                KEY_BEGINNING_STEPS,
+            ),
+        ];
+        for (case, request, page, budgets) in cases {
+            within(
+                &board,
+                format,
+                case,
+                request,
+                page,
+                budget_of(budgets, format),
+            )
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_board_dense_with_comments_stays_in_its_step_budget() {
+    for format in BOARD_FORMATS {
+        let (board, _) = seed(50, PER_CARD * 10, format).await;
+        within(
+            &board,
+            format,
+            "common word, dense",
+            ask("plan "),
+            Ok((50, true)),
+            budget_of(DENSE_COMMON_WORD_STEPS, format),
+        )
+        .await;
     }
 }
 
@@ -353,8 +472,9 @@ async fn comments_cost_on_4400_cards_compact() {
     cost_on(4_400, PER_CARD, BoardFormat::Compact).await;
 }
 
-/// Ten times the comments: seeding takes minutes, so run it with
-/// `cargo test` rather than under the suite's time limit.
+/// Ten times the comments, 352,000: a measurement, never a budget. Seeding
+/// takes minutes, so run it with `cargo test` rather than under the suite's
+/// time limit.
 #[tokio::test]
 #[ignore = "a measurement, run by hand"]
 async fn comments_cost_on_4400_cards_tenfold_legacy() {
@@ -407,6 +527,10 @@ async fn cost_on(cards: usize, per_card: usize, format: BoardFormat) {
                 ..ask("hidden ")
             },
         ),
+        // No comment's text holds a word that begins `au` or `bo`; a Legacy
+        // row's stored keys `author` and `body` do.
+        ("key beginning au", ask("au")),
+        ("key beginning bo", ask("bo")),
     ];
     for (name, request) in cases {
         let (page, steps, rows, ms) = measure(&board, request).await;

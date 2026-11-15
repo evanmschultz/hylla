@@ -438,6 +438,33 @@ async fn the_matched_line_is_left_out_when_first_line_was_made_from_it() {
     }
 }
 
+/// A word that begins a later line finds its entry, and that line is the
+/// matched line.
+#[tokio::test]
+async fn a_word_at_the_start_of_a_later_line_is_offered_with_that_line() {
+    for format in BOARD_FORMATS {
+        let b = Board::on(format).await;
+        b.write(
+            WorkNodeKind::Comment,
+            "two-lines",
+            "developer",
+            &b.alpha.clone(),
+            "Done.\nPlan ready",
+        )
+        .await;
+        let id = b.entry_id(WorkNodeKind::Comment, "two-lines");
+        for typed in ["plan ", "pla", "ready pla"] {
+            let page = b.sent(ask(typed)).await;
+            let found = item(&page, &id);
+            assert_eq!(
+                (&found["first_line"], &found["matched_line"]),
+                (&json!("Done."), &json!("Plan ready")),
+                "{format:?} {typed:?}: {found}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_match_is_on_entry_text_alone() {
     for format in BOARD_FORMATS {

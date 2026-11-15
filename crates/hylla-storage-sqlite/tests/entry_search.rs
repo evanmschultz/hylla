@@ -291,15 +291,21 @@ async fn a_board_change_line_is_never_a_hit() {
 }
 
 #[tokio::test]
-async fn a_word_held_only_by_metadata_is_a_hit_only_where_the_index_holds_it() {
+async fn a_word_held_only_by_metadata_is_a_hit_only_where_the_text_cannot_rule_it_out() {
     for format in FORMATS {
         let dir = tempfile::tempdir().expect("dir");
         let store = board(&dir.path().join("work.db"), format).await;
         comments(&store, &[]).await;
         land(&store, |at| {
             (
-                vec![entry("comment", "m", "zebrawriter", "plain words", at)],
-                vec![edge(&id("comment/m"), "on", &id("card/a"), at)],
+                vec![
+                    entry("comment", "m", "zebrawriter", "plain words", at),
+                    entry("comment", "u", "zebrawriter", "plain wörds", at),
+                ],
+                vec![
+                    edge(&id("comment/m"), "on", &id("card/a"), at),
+                    edge(&id("comment/u"), "on", &id("card/a"), at),
+                ],
             )
         })
         .await;
@@ -307,9 +313,112 @@ async fn a_word_held_only_by_metadata_is_a_hit_only_where_the_index_holds_it() {
         match format {
             // The Compact index holds the text alone.
             BoardFormat::Compact => assert!(found.is_empty(), "{found:?}"),
-            // The Legacy index holds the stored JSON: the caller checks the text.
-            BoardFormat::Legacy => assert_eq!(found, [on_a("comment/m")]),
+            // The Legacy index holds the stored JSON. A row whose own text is
+            // plain ASCII and lacks the word is dropped in the statement; any
+            // other is left for the caller's check of the text.
+            BoardFormat::Legacy => assert_eq!(found, [on_a("comment/u")]),
         }
+        for prefix in ["au", "bo"] {
+            let found = hits(&store, &[], Some(prefix), 0, 50).await;
+            match format {
+                BoardFormat::Compact => assert!(found.is_empty(), "{prefix}: {found:?}"),
+                BoardFormat::Legacy => {
+                    assert_eq!(found, [on_a("comment/u")], "{prefix}: a stored key alone");
+                }
+            }
+        }
+    }
+}
+
+/// A word whose own text is not plain ASCII is still a hit: SQLite folds the
+/// case of ASCII letters only, so the statement leaves such a row to the
+/// caller's check.
+#[tokio::test]
+async fn a_word_in_text_beyond_ascii_is_a_hit() {
+    for format in FORMATS {
+        let dir = tempfile::tempdir().expect("dir");
+        let store = board(&dir.path().join("work.db"), format).await;
+        comments(&store, &["the ÉLAN plan", "die Straße plan"]).await;
+        assert_eq!(
+            hits(&store, &["elan"], None, 0, 50).await,
+            [on_a("comment/c0")],
+            "{format:?}: an accented capital"
+        );
+        assert_eq!(
+            hits(&store, &[], Some("éla"), 0, 50).await,
+            [on_a("comment/c0")],
+            "{format:?}: an accented beginning"
+        );
+        assert_eq!(
+            hits(&store, &["straße"], None, 0, 50).await,
+            [on_a("comment/c1")],
+            "{format:?}: a word beyond ASCII"
+        );
+    }
+}
+
+/// A word holding a mark that stored JSON escapes is still a hit: the Legacy
+/// statement never looks for it in the row's JSON, where it is written
+/// otherwise. A word in capitals is looked for in lower case.
+#[tokio::test]
+async fn a_word_with_a_mark_json_escapes_is_a_hit() {
+    for format in FORMATS {
+        let dir = tempfile::tempdir().expect("dir");
+        let store = board(&dir.path().join("work.db"), format).await;
+        comments(&store, &["we say\"cheese here", "a back\\slash here"]).await;
+        assert_eq!(
+            hits(&store, &["say\"cheese"], None, 0, 50).await,
+            [on_a("comment/c0")],
+            "{format:?}: a double quote"
+        );
+        assert_eq!(
+            hits(&store, &["back\\slash"], None, 0, 50).await,
+            [on_a("comment/c1")],
+            "{format:?}: a backslash"
+        );
+        assert_eq!(
+            hits(&store, &["CHEESE"], None, 0, 50).await,
+            [on_a("comment/c0")],
+            "{format:?}: capitals"
+        );
+    }
+}
+
+/// A word that begins a later line is a hit on both formats, after a line
+/// break, a tab, and a carriage return with a line feed; every word asked must
+/// still be held.
+#[tokio::test]
+async fn a_word_at_the_start_of_a_later_line_is_a_hit() {
+    for format in FORMATS {
+        let dir = tempfile::tempdir().expect("dir");
+        let store = board(&dir.path().join("work.db"), format).await;
+        comments(
+            &store,
+            &[
+                "Done.\nPlan ready",
+                "Done.\n\tplan indented",
+                "Done.\r\nplan with a carriage return",
+                "Done.\nPlan later",
+            ],
+        )
+        .await;
+        let mut whole = hits(&store, &["plan"], None, 0, 50).await;
+        whole.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+        let every: Vec<WorkEntryHit> = (0..4).map(|n| on_a(&format!("comment/c{n}"))).collect();
+        assert_eq!(whole, every, "{format:?}: whole");
+        let mut begun = hits(&store, &[], Some("pla"), 0, 50).await;
+        begun.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+        assert_eq!(begun, every, "{format:?}: a beginning");
+        assert_eq!(
+            hits(&store, &["ready"], Some("pla"), 0, 50).await,
+            [on_a("comment/c0")],
+            "{format:?}: every word"
+        );
+        assert_eq!(
+            hits(&store, &["plan", "indented"], None, 0, 50).await,
+            [on_a("comment/c1")],
+            "{format:?}: every word, after a tab"
+        );
     }
 }
 

@@ -105,3 +105,44 @@ async fn only_true_hits_on_offered_cards_are_found_and_read() {
         );
     }
 }
+
+/// A word that begins a later line is found, after a line break, a tab, and a
+/// carriage return with a line feed; a text that holds the word only with an
+/// `n` or a `t` in front of it is not.
+#[tokio::test]
+async fn a_word_at_the_start_of_a_later_line_is_found() {
+    for format in BOARD_FORMATS {
+        let dir = tempfile::tempdir().expect("dir");
+        let work = open_as(&dir, format).await;
+        let on = card(&work, "on").await;
+        let mut wanted = vec![
+            comment(&work, "lf", "writer", &on, "Done.\nPlan ready")
+                .await
+                .id,
+            comment(&work, "tab", "writer", &on, "Done.\n\tplan indented")
+                .await
+                .id,
+            comment(&work, "crlf", "writer", &on, "Done.\r\nplan with crlf")
+                .await
+                .id,
+        ];
+        comment(&work, "n", "writer", &on, "the nplan word").await;
+        comment(&work, "t", "writer", &on, "the tplan word").await;
+        let at = work.high_water().await.expect("pin");
+        wanted.sort();
+        for typed in ["plan", "plan ", "pla"] {
+            let found = work
+                .entries_found(&EntryWords::of(typed), at, |c| *c == on.id, 50)
+                .await
+                .expect("found");
+            let mut ids: Vec<_> = found.hits.iter().map(|(id, _)| id.clone()).collect();
+            ids.sort();
+            assert_eq!(ids, wanted, "{format:?}: {typed:?}");
+        }
+        let both = work
+            .entries_found(&EntryWords::of("ready pla"), at, |c| *c == on.id, 50)
+            .await
+            .expect("found");
+        assert_eq!(both.hits.len(), 1, "{format:?}: every word");
+    }
+}
