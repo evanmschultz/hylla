@@ -326,6 +326,9 @@ describe("KanbanPage draws with a card open on a 30-comment thread", () => {
     // The new row draws, and at most one other; the old rows keep theirs.
     expect(numbers.named.Entry).toBeLessThanOrEqual(2);
     expect(numbers.named.MarkdownText).toBeLessThanOrEqual(1);
+    // What each old row holds draws no more than its row does.
+    for (const name of ["CardText", "EntryDetails", "DeliveryLine", "LinkRow"])
+      expect(numbers.named[name], name).toBeLessThanOrEqual(2);
   }, 30_000);
 
   // A row kept from the last read must never show what the board no longer
@@ -360,6 +363,14 @@ describe("KanbanPage draws with a card open on a 30-comment thread", () => {
     });
     report("new receipt", numbers);
     expect(numbers.named.Entry).toBe(1);
+    // The row's delivery line says what the receipt added.
+    const delivery = within(row() as HTMLElement).getByTestId("delivery");
+    expect(
+      delivery.querySelector('[data-delivery-state="received"]')?.textContent,
+    ).toMatch(/^Received by developer/);
+    expect(
+      delivery.querySelector('[data-delivery-state="pending"]'),
+    ).toBeNull();
   }, 30_000);
 
   /** One key typed in `box`, then what follows it: its draft saved, then the polls that see it. */
@@ -390,7 +401,17 @@ describe("KanbanPage draws with a card open on a 30-comment thread", () => {
       Entry: after.named.Entry,
       CardText: after.named.CardText,
       MarkdownText: after.named.MarkdownText,
-    }).toEqual({ Entry: 0, CardText: 0, MarkdownText: 0 });
+      EntryDetails: after.named.EntryDetails,
+      DeliveryLine: after.named.DeliveryLine,
+      LinkRow: after.named.LinkRow,
+    }).toEqual({
+      Entry: 0,
+      CardText: 0,
+      MarkdownText: 0,
+      EntryDetails: 0,
+      DeliveryLine: 0,
+      LinkRow: 0,
+    });
   }
 
   it("one key typed in the reply box of the open question", async () => {

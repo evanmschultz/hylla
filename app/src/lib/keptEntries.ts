@@ -15,6 +15,16 @@ export function keptMap<K, V>(
   return same ? was : new Map(now);
 }
 
+/** `was` when it holds the very items of `now`, in order, else `now`. */
+export function keptItems<T>(
+  was: readonly T[],
+  now: readonly T[],
+): readonly T[] {
+  const same =
+    was.length === now.length && now.every((v, i) => Object.is(was[i], v));
+  return same ? was : now;
+}
+
 /** `was` when it holds exactly `now`'s members, else a copy of `now`. */
 export function keptSet<T>(
   was: ReadonlySet<T>,

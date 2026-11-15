@@ -93,10 +93,13 @@ export function applyChanges(
     columns: changes.columns ?? base?.columns ?? [],
     orders: { ...(base?.orders ?? {}), ...changes.orders },
     runs: changes.runs ?? base?.runs ?? [],
-    recipients: changes.recipients_default ?? base?.recipients ?? [],
+    // Each answer sends these whole. Unchanged, each is the copy's own, so
+    // what is drawn from who is on the board does not draw again.
+    recipients: kept(
+      copy?.recipients,
+      changes.recipients_default ?? base?.recipients ?? [],
+    ),
     looks: changes.looks ?? base?.looks ?? NO_LOOKS,
-    // Unchanged, even in a whole answer, it is the copy's own, so what is
-    // drawn from who is on the board does not draw again.
     people: kept(copy?.people, changes.people ?? base?.people),
     archivedCount: changes.archived_count,
     digest: changes.ids_digest,

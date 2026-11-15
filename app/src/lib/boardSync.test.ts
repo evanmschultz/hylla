@@ -73,6 +73,25 @@ describe("the test desktop's board answers", () => {
     expect(boardOf(changed).participants).toBe(boardOf(first).participants);
   });
 
+  it("keeps the default recipients the same object while an answer resends them unchanged", () => {
+    const first = applyChanges(null, {
+      ...real,
+      recipients_default: ["lead", "planner"],
+    });
+    const again = applyChanges(first, {
+      ...real,
+      recipients_default: ["lead", "planner"],
+    });
+    expect(boardOf(again).recipients_default).toBe(
+      boardOf(first).recipients_default,
+    );
+    const changed = applyChanges(again, {
+      ...real,
+      recipients_default: ["lead"],
+    });
+    expect(boardOf(changed).recipients_default).toEqual(["lead"]);
+  });
+
   // Card phone-board-redraws-everything-slow-2026-11-12: a card the answer
   // left alone is the same object, so the board draws only what changed.
   it("keeps each card the changes left alone, and makes only the changed one anew", () => {

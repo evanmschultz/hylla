@@ -84,8 +84,12 @@ import {
   type KanbanTag,
   type SavedAttachment,
 } from "@/lib/hylla";
+// `kept` names the recipients kept on the device here.
+import { kept as keptEqual } from "@/lib/keptCard";
+import { keptItems } from "@/lib/keptEntries";
 import { requestQuestion } from "@/lib/questionLink";
 import { linkRemoved, onLinkRemoved } from "@/lib/remote/linkStatus";
+import { useKept } from "@/lib/useKept";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { KEYBOARD_BAR } from "@/mobile/KeyboardKeysBar";
 import {
@@ -1409,14 +1413,12 @@ type OpenLinked = (opening: LinkedFileOpening) => void;
 
 /** The card's file a file link names, or `undefined` when it is not on it. */
 function linkedFile(
-  card: DetailCard,
+  files: readonly KanbanAttachment[],
   link: KanbanLink,
 ): { file: KanbanAttachment; lines: LinkedLines } | undefined {
   const target = link.target;
   if (target.kind !== "file") return undefined;
-  const file = cardAttachments(card).find(
-    (a) => a.attachment_id === target.attachment_id,
-  );
+  const file = files.find((a) => a.attachment_id === target.attachment_id);
   return file === undefined ? undefined : { file, lines: target.lines };
 }
 
@@ -1426,9 +1428,11 @@ function linkedFile(
  * "not on the board" notice are the same. A file opens full size at its
  * pinned lines, read by its pin, asking first where it must. A person is not
  * a link, and a file not on the card opens nothing.
+ *
+ * @param files every file on the card (`cardAttachments`)
  */
 function linkOpener(
-  card: DetailCard,
+  files: readonly KanbanAttachment[],
   openLinked: OpenLinked,
 ): (link: KanbanLink) => ((from: HTMLElement) => void) | null {
   return (link) => {
@@ -1438,7 +1442,7 @@ function linkOpener(
       case "comment":
         return () => requestQuestion(target.id, linkTargetWhat(target));
       case "file": {
-        const found = linkedFile(card, link);
+        const found = linkedFile(files, link);
         return found === undefined
           ? null
           : (from) =>
@@ -1459,11 +1463,11 @@ function linkOpener(
 
 /** What Space on a link of the card previews: only a file on the card. */
 function linkPreviewer(
-  card: DetailCard,
+  files: readonly KanbanAttachment[],
   openLinked: OpenLinked,
 ): (link: KanbanLink) => LinkPreviewOpen | null {
   return (link) => {
-    const found = linkedFile(card, link);
+    const found = linkedFile(files, link);
     return found === undefined
       ? null
       : (from, how) =>
@@ -3609,7 +3613,7 @@ export function KanbanCardDetail({
   recipientsDefault = NO_NAMES,
   participants = NO_NAMES,
   aliases = NO_ALIASES,
-  boardCards = NO_CARDS,
+  boardCards: boardCardsRead = NO_CARDS,
   barEnd,
 }: {
   /** Every card the board holds, to name a link to another card by. */
@@ -3663,6 +3667,8 @@ export function KanbanCardDetail({
   deleted?: boolean;
   focusQuestionId?: string | null;
 }): ReactElement | null {
+  // A board read makes the list anew though no card in it changed.
+  const boardCards = useKept(boardCardsRead, keptItems);
   // The pinned box's text box, whichever question or comment it is on.
   const dockBox = useRef<HTMLTextAreaElement | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
@@ -3915,22 +3921,27 @@ export function KanbanCardDetail({
   };
 
   const cardFiles = card?.attachments ?? [];
+  // What a link opens changes only with the card's files: a new comment
+  // leaves every piece of text as it was.
+  const linkFiles = useKept(card && cardAttachments(card), keptEqual);
   const openLink = useMemo(
     () =>
-      card === null
+      linkFiles === null
         ? null
-        : linkOpener(card, (opening) => setLinked({ opening, view: "full" })),
-    [card],
+        : linkOpener(linkFiles, (opening) =>
+            setLinked({ opening, view: "full" }),
+          ),
+    [linkFiles],
   );
   // Space previews like Finder on the desktop; the phone opens by a tap.
   const previewLink = useMemo(
     () =>
-      card === null || isPhoneBuild()
+      linkFiles === null || isPhoneBuild()
         ? null
-        : linkPreviewer(card, (opening) =>
+        : linkPreviewer(linkFiles, (opening) =>
             setLinked({ opening, view: "preview" }),
           ),
-    [card],
+    [linkFiles],
   );
   const linkStatus = useLinkStatus(client, card);
   const linkRows = useMemo<LinkRowHost | null>(
