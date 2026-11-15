@@ -74,7 +74,12 @@ test("a second question with the card's title is shown, and the box names which 
 
   // Every answer the page itself reads that holds one of the two questions:
   // the marker must be on those too, not only on the MCP read above.
-  const seen: { path: string; id: string; marker: unknown }[] = [];
+  const seen: {
+    path: string;
+    id: string;
+    marker: unknown;
+    answers: number;
+  }[] = [];
   page.on("response", async (response) => {
     if (!(response.headers()["content-type"] ?? "").includes("json")) return;
     let body: unknown;
@@ -90,7 +95,12 @@ test("a second question with the card's title is shown, and the box names which 
       } else if (value !== null && typeof value === "object") {
         const o = value as Record<string, unknown>;
         if ((o.id === ownId || o.id === askedId) && Array.isArray(o.answers))
-          seen.push({ path, id: String(o.id), marker: o.raised_by_card });
+          seen.push({
+            path,
+            id: String(o.id),
+            marker: o.raised_by_card,
+            answers: o.answers.length,
+          });
         for (const item of Object.values(o)) walk(item);
       }
     };
@@ -158,7 +168,6 @@ test("a second question with the card's title is shown, and the box names which 
   expect(onAsked.startsWith(`Your reply to: ${title}`)).toBe(true);
   expect(onAsked).toContain(`asked by ${ORCH}`);
 
-  const beforeAnswer = seen.length;
   workWrite("hylla_question_answer", {
     question_id: ownId,
     author: ORCH,
@@ -167,10 +176,19 @@ test("a second question with the card's title is shown, and the box names which 
   await expect(ownItem).toHaveAttribute("data-question-open", "false", {
     timeout: 30_000,
   });
-  // The read that brought the change carries the marker as well.
-  const later = pageRead(beforeAnswer);
-  expect(later.wrong, "markers on the reads after the change").toEqual([]);
-  expect(later.own).toBeGreaterThan(0);
+  // The read that brought the change is one that holds the new answer: it is
+  // waited for by its content, and carries the marker as well.
+  const changed = () => seen.filter((s) => s.id === ownId && s.answers > 0);
+  await expect
+    .poll(() => changed().length, {
+      message: "a read the page made holds the answered question",
+    })
+    .toBeGreaterThan(0);
+  expect(
+    changed().filter((s) => s.marker !== true),
+    "markers on the reads that hold the answer",
+  ).toEqual([]);
+  expect(pageRead(0).wrong, "markers on every read the page made").toEqual([]);
   info.annotations.push({
     type: "marker-reads",
     description: [...new Set(seen.map((s) => s.path))].join(" "),
