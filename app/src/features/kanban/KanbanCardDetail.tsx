@@ -162,6 +162,7 @@ import {
   DraftUnreachedNotice,
   notKept,
 } from "./boardDraftNotices";
+import { type Misses, useWaitCounts } from "./boardMisses";
 import { BoardNamesContext } from "./boardNames";
 import { CardBreadcrumb } from "./CardBreadcrumb";
 import { CardEditText } from "./CardEditText";
@@ -888,7 +889,7 @@ function AnswerForm({
   onAnswered,
   onStale,
   reads,
-  misses,
+  misses: missCount,
   boxRef,
   dock,
   defaultTo,
@@ -930,7 +931,7 @@ function AnswerForm({
   onSending: () => number;
   onStale?: () => void;
   reads: number;
-  misses: number;
+  misses: Misses;
   boardError: string | null;
   boxRef?: Ref<HTMLTextAreaElement>;
   dock: DockShape;
@@ -980,9 +981,8 @@ function AnswerForm({
 
   // The board keeps polling through a slow send, so the counts that matter are
   // the ones when the send gave up, not when it began.
-  const countsNow = useRef({ reads, misses });
-  countsNow.current = { reads, misses };
   const sending = state.kind === "sending" || state.kind === "checking";
+  const [misses, countsNow] = useWaitCounts(reads, missCount, sending);
   // A settings request takes only Approve or Deny, and words are optional.
   const asks = question.settings_request !== undefined;
   // Which of the two is on its way, for its button's words.
@@ -1119,7 +1119,7 @@ function AnswerForm({
       }
       setState(
         noReply(err) || dropped
-          ? { kind: "checking", ...countsNow.current, message, dropped }
+          ? { kind: "checking", ...countsNow(), message, dropped }
           : { kind: "failed", message, unsure: false, away: linkAway(err) },
       );
       // A refusal can be the board moving on under this box, as a timeout
@@ -1996,7 +1996,7 @@ function CommentForm({
   cardId,
   cardTitle,
   reads,
-  misses,
+  misses: missCount,
   threadReady,
   client,
   onSaved,
@@ -2012,7 +2012,7 @@ function CommentForm({
   cardTitle: string;
   client: HyllaClient;
   reads: number;
-  misses: number;
+  misses: Misses;
   threadReady: boolean;
   /** The comment landed, as this node, to `sentTo`, so the board is stale. */
   onSaved: (
@@ -2091,8 +2091,8 @@ function CommentForm({
     files: files.map((file) => file.path),
     links: linksInText(text, links),
   };
-  const counts = useRef({ reads, misses });
-  counts.current = { reads, misses };
+  const waiting = uncertain.length > 0;
+  const [misses, counts] = useWaitCounts(reads, missCount, waiting);
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<SendFailure | null>(null);
   const inFlight = useRef(false);
@@ -2185,7 +2185,7 @@ function CommentForm({
     const paths = files.map((f) => f.path);
     const sentLinks = linksInText(text, links);
     const content = { text, to: sentTo, files: paths, links: sentLinks };
-    const startedCounts = { ...counts.current };
+    const startedCounts = counts();
     const previousAttempt = uncertain.find((attempt) =>
       sameSendContent(attempt.content, content),
     );
@@ -3610,8 +3610,8 @@ interface Turn {
  *   take; a card kept behind a file opened from it is not
  * @param onStale an answer failed or went unanswered, so the board may be stale
  * @param reads board reads landed so far; a send that got no reply waits for the next
- * @param misses board reads failed with the link up; one after a send that got no
- *   reply ends the wait, since the board may not be readable again soon
+ * @param misses board reads failed with the link up, or the page's live count
+ *   (`boardMisses`); one after a send with no reply ends or renews its wait
  * @param boardError why the last board read failed, shown when the wait ends on it
  * @param loadFailed why the board cannot be read now, said at the top of the
  *   card's scrolling part; null where the read is fine or where the link's
@@ -3691,7 +3691,7 @@ export function KanbanCardDetail({
   shown?: boolean;
   onStale?: () => void;
   reads?: number;
-  misses?: number;
+  misses?: Misses;
   boardError?: string | null;
   loadFailed?: string | null;
   feedFailed?: string | null;
