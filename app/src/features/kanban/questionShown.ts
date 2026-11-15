@@ -7,10 +7,13 @@ function sameWords(a: string | null, b: string | null): boolean {
   return a !== null && b !== null && a.trim() !== "" && a.trim() === b.trim();
 }
 
-/** Raised by the card from its own words: `ask_about_card` in hylla-work keys
- * it `card-<card uuid>`; a question asked of the card has a bare uuid key. */
-const raisedByTheCard = (q: KanbanQuestion) =>
-  /\/question\/card-[^/]+$/.test(q.id);
+/**
+ * Raised by the card from its own words, as the backend says. One that does
+ * not say is read by the id: `ask_about_card` in hylla-work keys its question
+ * `card-<card uuid>`; a question asked of the card has a bare uuid key.
+ */
+export const raisedByTheCard = (q: KanbanQuestion): boolean =>
+  q.raised_by_card ?? /\/question\/card-[^/]+$/.test(q.id);
 
 /**
  * What of a question is drawn, given its card (DL-521 item 11). The card's own
