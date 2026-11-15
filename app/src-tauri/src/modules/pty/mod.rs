@@ -9,6 +9,7 @@ pub(crate) mod shell_init;
 
 #[cfg(test)]
 pub(crate) use session::exported_terminal_name;
+pub(crate) use session::Printed;
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -681,6 +682,10 @@ impl RemoteSession {
     /// nothing. The size is read and grown in one sizing turn, so a resize
     /// landing between the two can neither be grown over nor restored over.
     /// Blocking, as every resize is.
+    ///
+    /// The output count and the clock are both read as soon as the resize
+    /// returns, still in the turn: output counted later is the program's
+    /// answer to the taller size, and the wait for it starts there.
     pub(crate) fn grow(&self) -> Result<Grown, String> {
         let session = self.session.upgrade().ok_or("session closed")?;
         let turn = session.sizing();
@@ -689,18 +694,22 @@ impl RemoteSession {
             .ok_or_else(|| format!("pty {}: size unreadable", self.id))?;
         let taller = (cols, rows.checked_add(1).unwrap_or(rows - 1));
         resize_in(&turn, self.id, taller.0, taller.1)?;
+        let printed = session.printed.count();
+        let at = std::time::Instant::now();
         Ok(Grown {
             was: (cols, rows),
             taller,
+            printed,
+            at,
         })
     }
 
-    /// Marks each later chunk the program prints, as its terminal reads it;
+    /// The count of chunks the program prints, as its terminal reads them;
     /// bytes handed straight to the viewers are not the program's. `None`
-    /// once the session has closed. Viewers are untouched: the watch holds
-    /// no bytes, only that something was printed.
-    pub(crate) fn watch_output(&self) -> Option<tokio::sync::watch::Receiver<()>> {
-        Some(self.session.upgrade()?.printed.subscribe())
+    /// once the session has closed. Holding it keeps neither the session nor
+    /// any output alive.
+    pub(crate) fn output(&self) -> Option<Arc<Printed>> {
+        Some(self.session.upgrade()?.printed.clone())
     }
 
     /// The second half: back to the size before [`Self::grow`]. A terminal
@@ -722,6 +731,21 @@ impl RemoteSession {
 pub(crate) struct Grown {
     was: (u16, u16),
     taller: (u16, u16),
+    printed: u64,
+    at: std::time::Instant,
+}
+
+impl Grown {
+    /// The program's output count just after the resize: only output counted
+    /// past it answers the taller size.
+    pub(crate) fn printed(&self) -> u64 {
+        self.printed
+    }
+
+    /// Just after the resize returned.
+    pub(crate) fn at(&self) -> std::time::Instant {
+        self.at
+    }
 }
 
 pub(crate) struct RemoteAttach {
@@ -2937,6 +2961,30 @@ mod tests {
             (mid_hold, restored, live_size(ID)),
             (Some((100, 31)), Ok(()), Some((120, 40)))
         );
+    }
+
+    /// The terminal counts each chunk it reads from the program, and a grow
+    /// reports the count as of its resize: output read before the resize is
+    /// already in it, so only later output reads as an answer.
+    #[test]
+    fn the_output_count_rises_as_the_program_prints_and_a_grow_reports_it() {
+        const ID: u32 = 7712;
+        let (data, _exit) = quiet();
+        let _spawned = test_support::spawn(ID, cat(), data);
+        let remote = remote_attach(ID).expect("a shared session").session;
+        let output = remote.output().expect("a live session");
+        let before = output.count();
+        remote.write(b"printed\n").expect("typed");
+        wait_for("the program's output counted", || output.count() > before);
+        let risen = output.count();
+        let grown = remote.grow().expect("grown");
+        let after = output.count();
+        assert!(
+            (risen..=after).contains(&grown.printed()),
+            "{risen} <= {} <= {after}",
+            grown.printed()
+        );
+        remote.restore(grown).expect("restored");
     }
 
     /// A real session daemon, served from this process on a socket of the
