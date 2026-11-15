@@ -5,7 +5,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, type TestContext } from "vitest";
 import { linkStubTool } from "./keychainFixture";
-import { fixtureRepo, genRel, git, roots, TEAM } from "./signedRepoFixture";
+import { fixtureRepo, genRel, git, roots, TEAM, warmFixtureRepos } from "./signedRepoFixture";
+
+warmFixtureRepos({ tauri: true });
 
 const mobile = dirname(dirname(fileURLToPath(import.meta.url)));
 

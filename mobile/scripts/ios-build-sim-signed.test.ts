@@ -5,15 +5,36 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
-import { certList, devSubject, identityList, linkStubTool, makeCert, stubKeychain } from "./keychainFixture";
-import { commitAll, copyScripts, fixtureRepo, genRel, git, pbxRel, roots, TEAM } from "./signedRepoFixture";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  type Cert,
+  certList,
+  devSubject,
+  identityList,
+  linkStubTool,
+  makeCert,
+  stubKeychain,
+} from "./keychainFixture";
+import {
+  commitAll,
+  copyScripts,
+  fixtureRepo,
+  genRel,
+  git,
+  pbxRel,
+  roots,
+  TEAM,
+  warmFixtureRepos,
+} from "./signedRepoFixture";
+
+warmFixtureRepos({ tauri: false }, { tauri: true });
 
 const scripts = dirname(fileURLToPath(import.meta.url));
 const mobile = dirname(scripts);
@@ -286,6 +307,17 @@ describe("ios-build-sim-signed.sh guards, against a real repo", () => {
 describe("ios-build-sim-signed.sh with the team read from the keychain", () => {
   const KEYCHAIN_TEAM = "ZZKEYCHN01";
 
+  // Every test here signs with the same certificate, so it is made once. The
+  // bound is a wait on the system's openssl making an RSA key, not a limit on
+  // our code; never use it to cover a wait on our code.
+  let certs: string;
+  let cert: Cert;
+  beforeAll(() => {
+    certs = mkdtempSync(join(tmpdir(), "ios-signed-cert-"));
+    cert = makeCert(certs, "dev", devSubject(KEYCHAIN_TEAM));
+  }, 120_000);
+  afterAll(() => rmSync(certs, { recursive: true, force: true }));
+
   const runDerived = (...args: string[]) => runDerivedWith({}, ...args);
 
   function runDerivedWith(extra: NodeJS.ProcessEnv, ...args: string[]) {
@@ -293,9 +325,6 @@ describe("ios-build-sim-signed.sh with the team read from the keychain", () => {
     // tauri records what it was given here, outside the repo, then stamps the id.
     const seen = mkdtempSync(join(tmpdir(), "ios-signed-seen-"));
     roots.push(seen);
-    const certs = mkdtempSync(join(tmpdir(), "ios-signed-cert-"));
-    roots.push(certs);
-    const cert = makeCert(certs, "dev", devSubject(KEYCHAIN_TEAM));
     const stub = stubKeychain(
       identityList([{ sha1: cert.sha1, label: "Apple Development: Test Person (ZZPERSON01)" }]),
       certList([cert]),
