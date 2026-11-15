@@ -52,6 +52,46 @@ describe("the test desktop's board answers", () => {
     expect(boardOf(older).participants).toBeUndefined();
   });
 
+  it("keeps who is on the board the same object while an answer resends it unchanged", () => {
+    const people = () => ({
+      participants: ["planner", "developer"],
+      sessions: ["planner"],
+      aliases: { plan: "planner" },
+    });
+    const first = applyChanges(null, { ...real, people: people() });
+    // A whole answer replaces the copy, and still keeps what did not change.
+    const again = applyChanges(first, { ...real, people: people() });
+    expect(boardOf(again).aliases).toBe(boardOf(first).aliases);
+    const changed = applyChanges(again, {
+      ...real,
+      people: { ...people(), aliases: { plan: "planner", dev: "developer" } },
+    });
+    expect(boardOf(changed).aliases).toEqual({
+      plan: "planner",
+      dev: "developer",
+    });
+    expect(boardOf(changed).participants).toBe(boardOf(first).participants);
+  });
+
+  it("keeps the default recipients the same object while an answer resends them unchanged", () => {
+    const first = applyChanges(null, {
+      ...real,
+      recipients_default: ["lead", "planner"],
+    });
+    const again = applyChanges(first, {
+      ...real,
+      recipients_default: ["lead", "planner"],
+    });
+    expect(boardOf(again).recipients_default).toBe(
+      boardOf(first).recipients_default,
+    );
+    const changed = applyChanges(again, {
+      ...real,
+      recipients_default: ["lead"],
+    });
+    expect(boardOf(changed).recipients_default).toEqual(["lead"]);
+  });
+
   // Card phone-board-redraws-everything-slow-2026-11-12: a card the answer
   // left alone is the same object, so the board draws only what changed.
   it("keeps each card the changes left alone, and makes only the changed one anew", () => {
