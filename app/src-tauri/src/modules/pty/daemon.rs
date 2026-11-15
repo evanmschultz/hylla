@@ -1028,6 +1028,7 @@ mod tests {
 
     use super::*;
     use hylla_sessions::proto::{self, Tag};
+    use hylla_test_support::warm_up::{admit, ADMIT_ARG, SCRIPT_ADMIT_LINE};
 
     fn ms(n: u64) -> NonZeroU64 {
         NonZeroU64::new(n).expect("nonzero")
@@ -1144,10 +1145,19 @@ mod tests {
         let exe = dir.path().join("never-serves");
         std::fs::write(
             &exe,
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\nexec sleep 2\n",
+            format!(
+                "#!/bin/sh\n{SCRIPT_ADMIT_LINE}printf '%s\\n' \"$@\" > \"$0.args\"\nexec sleep 2\n"
+            ),
         )
         .expect("write the stand-in daemon");
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        // macOS's check of this new file is paid here, so the 300 ms start
+        // bound below times the link, not the OS.
+        admit(&exe, &[ADMIT_ARG]);
+        assert!(
+            !dir.path().join("never-serves.args").exists(),
+            "the warm-up start was recorded as the daemon's start"
+        );
         let bounds = TerminalSessionBounds {
             connect_timeout_ms: ms(1000),
             start_timeout_ms: ms(300),
@@ -1355,10 +1365,17 @@ mod tests {
         std::fs::remove_file(&program).expect("remove the older program");
         std::fs::write(
             &program,
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\nexit 3\n",
+            format!("#!/bin/sh\n{SCRIPT_ADMIT_LINE}printf '%s\\n' \"$@\" > \"$0.args\"\nexit 3\n"),
         )
         .expect("write the failing program");
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        admit(&program, &[ADMIT_ARG]);
+        assert!(
+            !dir.path()
+                .join(format!("{}.args", hylla_sessions::serve::PROGRAM))
+                .exists(),
+            "the warm-up start was recorded as the move's start"
+        );
 
         let listed = link.list().expect("the old daemon still serves");
         link.list().expect("and is asked only once");
@@ -1450,6 +1467,13 @@ mod tests {
         into.join("debug").join(hylla_sessions::serve::PROGRAM)
     }
 
+    /// The daemon's own program at `program`, a file the test just copied
+    /// there, started once so macOS's check of a new file is paid outside
+    /// every timed wait: `--help` prints and exits, starting nothing.
+    fn admit_sessions_program(program: &Path) {
+        admit(program, &["--help"]);
+    }
+
     /// A real daemon from `program` serving `socket`, with `env` added to its
     /// own, once it answers. Ended when `reap` is dropped.
     fn serve_real(
@@ -1458,6 +1482,7 @@ mod tests {
         env: &[(&str, &str)],
         reap: &mut Reap,
     ) -> hylla_sessions::Identity {
+        admit_sessions_program(program);
         let mut serve = Command::new(program);
         serve
             .args(["serve", "--socket"])
@@ -1657,6 +1682,7 @@ mod tests {
         // The update: a new file where the older program was.
         std::fs::remove_file(&program).expect("remove the older program");
         std::fs::copy(&current, &program).expect("this version's program");
+        admit_sessions_program(&program);
 
         let listed = link.list().expect("the terminals, once moved");
         let after =
@@ -1772,6 +1798,7 @@ mod tests {
         reap.push(shell.pid);
         std::fs::remove_file(&program).expect("remove the older program");
         std::fs::copy(&current, &program).expect("this version's program");
+        admit_sessions_program(&program);
         Updated {
             link,
             _dir: dir,

@@ -1283,16 +1283,26 @@ const PARK_BUNDLE: &str = "app.hylla.test.bg-park-0";
 
 /// A window hook in `dir` that records each call's `$1 $2` as a line of
 /// `dir/calls`, then runs the shell in `then`, where `$n` is this call's count.
+/// macOS has already started it once, so each call's [`background::HOOK_TIMEOUT`]
+/// bounds the parker and the hook, not the OS's check of a new file. That
+/// start records no call.
 #[cfg(unix)]
 fn park_hook_script(dir: &Path, then: &str) -> PathBuf {
+    use hylla_test_support::warm_up::{admit, ADMIT_ARG, SCRIPT_ADMIT_LINE};
     use std::os::unix::fs::PermissionsExt;
     let hook = dir.join("hook");
     let body = format!(
-        "#!/bin/sh\nhere=$(dirname \"$0\")\necho \"$1 $2\" >> \"$here/calls\"\n\
+        "#!/bin/sh\n{SCRIPT_ADMIT_LINE}here=$(dirname \"$0\")\necho \"$1 $2\" >> \"$here/calls\"\n\
          n=$(wc -l < \"$here/calls\" | tr -d ' ')\n{then}\n"
     );
     std::fs::write(&hook, body).expect("write the hook");
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    admit(&hook, &[ADMIT_ARG]);
+    assert_eq!(
+        park_calls(dir),
+        Vec::<String>::new(),
+        "the warm-up start was recorded as a call"
+    );
     hook
 }
 
