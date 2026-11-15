@@ -31,8 +31,8 @@ fn delete_each(work: Arc<WorkGraph>, cards: Vec<NodeId>) -> BoxFuture<'static, (
 /// the slice records them, another handle deletes all three cards. The slice
 /// ends without a failure and records nothing, and the next poll hands over a
 /// new item on a new card, and none of the three again.
-/// Catches a slice that fails when nothing it sent is left to record, or that
-/// writes an empty receipt batch the store refuses.
+/// Catches a slice that fails once every item it sent has left the batch, or
+/// that holds a gone item as sent.
 #[tokio::test]
 async fn every_item_of_a_slice_gone_leaves_the_serve_running() {
     for format in BOARD_FORMATS {

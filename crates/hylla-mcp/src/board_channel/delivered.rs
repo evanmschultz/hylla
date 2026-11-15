@@ -1,10 +1,16 @@
 //! The Delivered receipts for the items one slice handed over.
 //!
 //! The receipt write for a slice is one write, refused whole when one of its
-//! items is gone. An item whose card was deleted after it went holds nothing a
-//! receipt can hang on, so it leaves the batch with a warning and the rest are
-//! recorded. Every other refusal stays the slice's failure, an id that never
-//! held a row included.
+//! items is gone. When the refusal names a requested item and the store holds
+//! a version of it closed since this serve's last read, as a delete of its
+//! card before or after the send closes it, that item leaves the batch with a
+//! warning and the rest are written again without it. Every other refusal
+//! stays the slice's failure, an id that never held a row included.
+//!
+//! On a Legacy file the item left out holds no receipt from this slice. On a
+//! Compact file the table stamp does not read the item, so a delete that
+//! lands inside the write need not be refused, and the stamp can still land
+//! on the item's row.
 
 use hylla_model::NodeId;
 use hylla_storage::{CasDriftCause, StorageError};
@@ -13,13 +19,16 @@ use hylla_work::{ReceiptStage, WorkError, WorkNodeKind};
 use super::{BoardChannelError, Watcher};
 
 impl Watcher {
-    /// Records `items` as delivered and returns the ones recorded: every item
-    /// but those closed since this serve read them. An empty batch writes
-    /// nothing.
+    /// Records `items` as delivered and returns the ones recorded. An item is
+    /// left out only when the writer refuses the batch naming it and the
+    /// store holds a version of it closed since this serve's read. An item
+    /// edited since is closed and reopened, and the writer does not refuse
+    /// it, so it is recorded. An empty batch writes nothing.
     ///
     /// # Errors
     /// A failed receipt write that names no requested item closed since this
-    /// serve's read.
+    /// serve's read. When whether it does cannot be read, the write's own
+    /// failure, and the failed read is logged.
     pub(super) async fn record_delivered(
         &self,
         mut items: Vec<NodeId>,
