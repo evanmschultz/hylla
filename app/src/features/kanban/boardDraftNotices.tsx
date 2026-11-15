@@ -88,13 +88,17 @@ export function DraftClashNotice({
   return null;
 }
 
-/** The board keeps none of the box's words: the card is deleted or archived. */
+/**
+ * The board keeps none of the box's words: the card is deleted or archived,
+ * or the board refused the last save.
+ */
 export function notKept(draft: BoardDraft): boolean {
-  return draft.gone || draft.archived !== null;
+  return draft.gone || draft.archived !== null || draft.refused !== null;
 }
 
 /**
- * The board keeps none of the words: the card was deleted, or is archived.
+ * The board keeps none of the words: the card was deleted, or is archived,
+ * or the board refused them, said in the board's own sentence.
  * Said over the box, as a refusal is (`Composer`'s `refused`), and read
  * whole: the words it speaks of then stay in sight beside it, the thread
  * giving way where the card is short. Under Send, a short card would scroll
@@ -127,6 +131,18 @@ export function DraftNotKeptNotice({
         className="text-small text-muted-foreground"
       >
         {draft.archived}
+      </p>
+    );
+  }
+  if (draft.refused !== null) {
+    return (
+      <p
+        role="status"
+        data-testid="draft-refused"
+        data-composer-whole=""
+        className="text-small text-muted-foreground"
+      >
+        {draft.refused.message}
       </p>
     );
   }
