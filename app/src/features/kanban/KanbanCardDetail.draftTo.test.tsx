@@ -41,8 +41,18 @@ await vi.hoisted(async () => {
  * shows its words, a Send carries its recipients, never the card's own.
  */
 
-beforeEach(() => stubDraftStorage());
+// React says so when one part sets another's state while it draws.
+let said: ReturnType<typeof vi.spyOn>;
+beforeEach(() => {
+  stubDraftStorage();
+  said = vi.spyOn(console, "error");
+});
 afterEach(() => {
+  const midDraw = said.mock.calls.filter((c: unknown[]) =>
+    String(c[0]).includes("while rendering a different component"),
+  );
+  said.mockRestore();
+  expect(midDraw).toEqual([]);
   cleanup();
   clearMocks();
   vi.unstubAllEnvs();
