@@ -142,6 +142,19 @@ impl Leader {
         status
     }
 
+    /// Sends `signal` to the leader alone, under the lock the reap takes, so
+    /// it reaches this child or, once reaped, nobody. False when reaped.
+    #[cfg(all(test, unix))]
+    fn signal_held_leader(&self, signal: libc::c_int) -> bool {
+        let reaped = self.lock_reaped();
+        if *reaped {
+            return false;
+        }
+        // SAFETY: kill(2) takes plain integers. The lock is held and the
+        // leader is not reaped, so the pid is this child's.
+        unsafe { libc::kill(self.pid as libc::pid_t, signal) == 0 }
+    }
+
     /// Waits for the leader to exit and reaps it. The open process handle
     /// keeps the pid ours, so this waits without the lock and `kill` never
     /// blocks behind it.
@@ -542,6 +555,15 @@ mod tests {
             ..Leader::new(child)
         };
         let session = Arc::new(session_with(leader, None));
+        // Ends the server however the test ends, through the session's own
+        // locked kill, so the waiter thread is never left behind a live one.
+        struct EndOnDrop(Arc<LspSession>);
+        impl Drop for EndOnDrop {
+            fn drop(&mut self) {
+                self.0.kill();
+            }
+        }
+        let _end = EndOnDrop(session.clone());
         let returned = Arc::new(AtomicBool::new(false));
         let waiter = {
             let (session, returned) = (session.clone(), returned.clone());
@@ -553,8 +575,10 @@ mod tests {
         };
 
         for signal in [libc::SIGSTOP, libc::SIGCONT] {
-            // SAFETY: the pid is this test's own child, held and not reaped.
-            assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+            assert!(
+                session.leader.signal_held_leader(signal),
+                "signal {signal} could not be sent: the server was already reaped"
+            );
             // No event can show that nothing happened: the wait is given this
             // long to wrongly return.
             thread::sleep(Duration::from_millis(300));
