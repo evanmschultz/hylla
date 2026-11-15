@@ -7,7 +7,7 @@
 
 import { type FieldSet, fieldPaused, useBoxChanges } from "@/lib/fieldDraft";
 import type { KanbanCard, KanbanFreeCard } from "@/lib/hylla";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   commentToKey,
   type KeptRecipients,
@@ -52,8 +52,16 @@ export function useCommentTo(
   const [shown, setShown] = useState<ReadonlyMap<string, Shown>>(new Map());
   const here = cardId === null ? undefined : shown.get(cardId);
   const key = commentToKey(cardId ?? "");
+  // Drawn again once, when a box seen closed opens. Any other change of the
+  // box is this page's own write, which may come while a form is drawing.
+  const closed = useRef(false);
+  if (fieldPaused(key)) closed.current = true;
   const [opened, setOpened] = useState(0);
-  useBoxChanges(key, () => setOpened((n) => n + 1));
+  useBoxChanges(key, () => {
+    if (!closed.current || fieldPaused(key)) return;
+    closed.current = false;
+    setOpened((n) => n + 1);
+  });
   // Once the store can take it, the person's To goes over what it held, as
   // typed words do, and the page's gives way to it. The store then holds the
   // card's To, and is read again.
