@@ -312,19 +312,37 @@ test("a licence dialog wraps a long file path and its texts", async ({
   page,
 }) => {
   await openAbout(page);
-  // Its only notice sits four folders deep, so the heading is one long path.
-  await page.getByLabel("Find a package or licence").fill("provider-utils");
-  await page
-    .getByRole("button", { name: /licence text of @ai-sdk\/provider-utils / })
-    .first()
-    .click();
-  const text = page.getByTestId("licence-text");
-  await expect(text).toContainText("zod3-to-json-schema/LICENSE");
-  await expect(page.getByTestId("standard-holder")).toBeVisible();
-  expect(await overflowing(page, '[role="dialog"]')).toEqual([]);
-  const box = await page.getByRole("dialog").boundingBox();
-  const width = page.viewportSize()?.width ?? 0;
-  expect(box && box.x + box.width).toBeLessThanOrEqual(width);
+  // No one package has both a deep path and a standard text, so two rows.
+  // libdbus-sys ships a notice four folders deep. rquickjs-sys gets a standard
+  // text, with the line naming its holder, beside its own nested file.
+  const rows = [
+    {
+      name: "libdbus-sys",
+      file: "vendor/dbus/cmake/modules/COPYING-CMAKE-SCRIPTS",
+      holder: false,
+    },
+    { name: "rquickjs-sys", file: "quickjs/LICENSE", holder: true },
+  ];
+  for (const row of rows) {
+    await page.getByLabel("Find a package or licence").fill(row.name);
+    await page
+      .getByRole("button", { name: new RegExp(`licence text of ${row.name} `) })
+      .first()
+      .click();
+    const text = page.getByTestId("licence-text");
+    await expect(
+      text.getByRole("heading", { level: 3, name: row.file, exact: true }),
+    ).toBeVisible();
+    if (row.holder) {
+      await expect(page.getByTestId("standard-holder")).toBeVisible();
+    }
+    expect(await overflowing(page, '[role="dialog"]')).toEqual([]);
+    const box = await page.getByRole("dialog").boundingBox();
+    const width = page.viewportSize()?.width ?? 0;
+    expect(box && box.x + box.width).toBeLessThanOrEqual(width);
+    await page.keyboard.press("Escape");
+    await expect(text).toHaveCount(0);
+  }
 });
 
 test("a licence dialog wraps a file name with nowhere to break", async ({

@@ -238,11 +238,15 @@ describe("one fold control on a card (DL-546 item 1)", () => {
     render(
       <KanbanCardDetail card={boardCard()} client={client()} {...props} />,
     );
-    expect(
-      within(entryWith("Plain words only.")).queryByRole("group", {
-        name: /as$/,
-      }),
-    ).toBeNull();
+    // Folded at open, it draws no text: unfolded, it draws its words.
+    const plain = document.querySelector<HTMLElement>(
+      '[data-entry-id="c-plain"]',
+    ) as HTMLElement;
+    fireEvent.click(
+      within(plain).getByRole("button", { name: "Show comment by builder" }),
+    );
+    expect(within(plain).getByText("Plain words only.")).toBeTruthy();
+    expect(within(plain).queryByRole("group", { name: /as$/ })).toBeNull();
     const marked = screen
       .getByText("bold")
       .closest<HTMLElement>("[data-entry-id]") as HTMLElement;

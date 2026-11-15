@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "2dc308ae0b7ffbc26f134dd162ae775f182445f69e942cb62def1ccba14dfde4",
+  "digest": "e49a0f8a5237f413fce002e21f8d4d20094b4954edfe6ff51f79236260aa08ff",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -184,6 +184,12 @@
           "title": "shared: build what a good engineer would",
           "body": "Use Rust best practice and Matt Pocock's skills; never build what a good engineer would not.",
           "source": "developer, 2026-11-08 08:58, recorded on ruling-chat-0833-0858-tooling-load-worktrunk-2026-11-08"
+        },
+        {
+          "id": "shared-the-core-daemon-owns-all-back-end-logic",
+          "title": "shared: the core daemon owns all back-end logic; clients hold none",
+          "body": "One core, a daemon, is the back end and runs by itself. It owns ingest, the language servers, the MCP servers and everything of that kind. MCP, the command line, the front end and the iOS app are clients: they hold, run and manage no core logic, and no client depends on another. MCP calls the core daemon, never the CLI.\n\nPut no new logic into a client crate (`hylla-cli`, `hylla-mcp`, `hylla-fe-api`, the app's or the phone's Rust). If a piece must add logic and no core home exists yet, tell orch before building. A fix of an existing rule where it lives today is not held.\n\nThis is the crate map's target, which only the developer rules. It starts no refactor: a move stays its own small piece, agreed with orch first, read by a verifier, with no behaviour change. Whether the session daemon joins the core or stays a second daemon is the developer's to rule; do not assume it.",
+          "source": "developer, 2026-11-15, on card q-ingest-speed-findings-and-four-decisions-2026-11-15; DL-773; card ruling-the-core-daemon-owns-all-logic-clients-only-call-it-2026-11-15"
         }
       ]
     },

@@ -358,6 +358,8 @@ test.describe("an open card shows its true state (live devserver)", () => {
     await expect(failed).toHaveAttribute("role", "alert");
     await expect(failed).toContainText("Thread unavailable");
     await expect(failed).toContainText(REASON);
+    // The board's sentence alone: the request line stays in the log.
+    await expect(failed).not.toContainText("/kanban_card");
     await expect(failed).toContainText("— retrying…");
     const again = failed.getByRole("button", { name: "Try again" });
     await expect(again).toBeVisible();
@@ -527,6 +529,7 @@ test.describe("an open card shows its true state (live devserver)", () => {
       await expect(notice).toContainText(
         `${REASON} Still waiting for an answer.`,
       );
+      await expect(notice).not.toContainText("/kanban_card");
       await expect(notice).not.toContainText("retrying");
       await expect(
         notice.getByRole("button", { name: "Try again" }),
