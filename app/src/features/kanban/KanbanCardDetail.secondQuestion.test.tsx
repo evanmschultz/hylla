@@ -338,8 +338,8 @@ describe("the pinned box's label", () => {
 
   it("tells two open questions with one title apart, and follows Reply", () => {
     show({ ...OBSERVED, firstAnswered: false });
-    openPinnedBox();
-    // The box starts on the card's own question.
+    // With two open, the box takes none until a Reply is pressed.
+    fireEvent.click(within(ownItem()).getByRole("button", { name: "Reply" }));
     const onOwn = boxLabel();
     expect(onOwn).toBe(
       `Your reply to: ${TITLE} · asked by orchestrator · ${timeOf(ownItem())}`,
@@ -360,7 +360,7 @@ describe("the pinned box's label", () => {
       card.questions[0].sent_at = "2026-11-14T10:42:00Z";
       card.questions[1].sent_at = "2026-11-14T10:42:30Z";
     });
-    openPinnedBox();
+    fireEvent.click(within(ownItem()).getByRole("button", { name: "Reply" }));
     const onOwn = boxLabel();
     fireEvent.click(
       within(secondItem()).getByRole("button", { name: "Reply" }),

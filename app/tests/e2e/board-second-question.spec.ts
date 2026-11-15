@@ -80,6 +80,12 @@ test("a second question with the card's title is shown, and the box names which 
   ).toHaveCount(1);
 
   await openPinnedBox(detail);
+  // With both open the box takes neither, and says to press Reply.
+  await expect(detail.locator("[data-pick-question-hint]")).toBeVisible();
+  await expect(detail.getByTestId("kanban-answer-form")).toHaveCount(0);
+  const ownItem = questions.locator(`[data-question-id="${ownId}"]`);
+  await ownItem.getByRole("button", { name: "Reply", exact: true }).click();
+  await expect(detail.locator("[data-pick-question-hint]")).toHaveCount(0);
   const before = await labelOf(detail);
   expect(before.startsWith(`Your reply to: ${title}`)).toBe(true);
   // The label keeps to the form's width, its controls in sight.
@@ -107,9 +113,9 @@ test("a second question with the card's title is shown, and the box names which 
     author: ORCH,
     body: "Seen.",
   });
-  await expect(
-    questions.locator(`[data-question-id="${ownId}"]`),
-  ).toHaveAttribute("data-question-open", "false", { timeout: 30_000 });
+  await expect(ownItem).toHaveAttribute("data-question-open", "false", {
+    timeout: 30_000,
+  });
   await expect(detail.getByText("Seen.", { exact: true })).toBeAttached();
   await expect(askedItem).toContainText("Your reply goes in the box below.");
   // The one open question left needs only its title.

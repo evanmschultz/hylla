@@ -11,7 +11,7 @@
  * stays in view as the thread scrolls. It starts as one line, grows with the
  * text to `COMPOSER_MAX_LINES`, then scrolls inside, and folds away with the
  * one fold arrow. It writes a comment, or a reply to the question picked with
- * that question's Reply; a card opens replying to its first open question.
+ * that question's Reply; a card opens replying to its only open question.
  * A reply closes its question and a comment does not (DL-534 item 6). The
  * stored kind stays `answer`; the app says "Reply".
  *
@@ -254,6 +254,7 @@ import {
 } from "./markup/PhoneMarkupViews";
 import { canMarkUp } from "./markup/phoneMarkup";
 import { ParentPickerList } from "./ParentPicker";
+import { openToReply, PickQuestionHint, startsOn } from "./pickQuestion";
 import { questionShown } from "./questionShown";
 import { ReplyBoxLabel } from "./ReplyBoxLabel";
 import {
@@ -3405,15 +3406,13 @@ interface BoxOn {
 }
 
 /**
- * The question the pinned box replies to, or `null` for a comment.
- *
- * What the reader picked holds while it still takes a reply. Else the box
- * stays on what it was showing, so a board read never moves it from under
- * what is being typed: a question while it takes a reply, a comment while it
- * holds text. Else the question a push named; else the first open question,
- * since a question is why the reader is here. A question this reader has
- * sent a reply to takes no other, and one that closed while text was kept
- * for it still shows that text in the box.
+ * The question the pinned box replies to, or `null` for a comment. What the
+ * reader picked holds while it still takes a reply. Else the box stays on what
+ * it showed, so a board read never moves it from under what is being typed:
+ * a question while it takes a reply, a comment while it holds text. Else the
+ * question a push named; else the only open question (`startsOn`). A question
+ * this reader has sent a reply to takes no other, and one that closed while
+ * text was kept for it still shows it in the box.
  */
 function replyTarget(
   card: DetailCard,
@@ -3422,8 +3421,7 @@ function replyTarget(
   linked: string | null,
   sent: Readonly<Record<string, KanbanEntry>>,
 ): KanbanQuestion | null {
-  const open = (q: KanbanQuestion) =>
-    !q.error && q.answers.length === 0 && !(q.id in sent);
+  const open = (q: KanbanQuestion) => openToReply(q, sent);
   const takes = (q: KanbanQuestion | undefined): q is KanbanQuestion =>
     q !== undefined &&
     !q.error &&
@@ -3446,7 +3444,7 @@ function replyTarget(
   }
   const named = linked === null ? undefined : find(linked);
   if (takes(named)) return named;
-  return card.questions.find(open) ?? null;
+  return startsOn(card.questions, sent);
 }
 
 /** A turn on the phone from one of the card's files to another (DL-662). */
@@ -5046,6 +5044,7 @@ export function KanbanCardDetail({
                   for the latest thread.
                 </p>
               )}
+              <PickQuestionHint on={replyTo} card={card} sent={sent} />
               {replyTo !== null ? (
                 <AnswerForm
                   key={replyTo.id}

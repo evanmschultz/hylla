@@ -54,6 +54,14 @@ import { THREAD_WAITING } from "./LoadError";
 import { openPinnedBox } from "./pinnedBox.test-support";
 import { questionShown } from "./questionShown";
 import {
+  BOARD_ID,
+  boardCard,
+  FIRST_Q,
+  FOLLOW_Q,
+  oneAsk,
+  replyFirst,
+} from "./releaseCard.test-support";
+import {
   ASKER,
   DECIDED,
   SETTINGS_CARD,
@@ -141,53 +149,6 @@ function card(): KanbanCard {
         body: "drafted the page",
       },
     ],
-  };
-}
-
-const BOARD_ID = "hylla.work@main/card/release";
-const FIRST_Q = "hylla.work@main/question/name";
-const FOLLOW_Q = "hylla.work@main/question/title-bar";
-
-function boardCard(): KanbanFreeCard {
-  return {
-    id: BOARD_ID,
-    title: "Release name",
-    column: "waiting_on_human",
-    branch: "work/release",
-    body: "The next build needs a name.",
-    version: "v-release",
-    author: "orchestrator",
-    created_seq: 1,
-    topped_seq: 1,
-    updated_seq: 3,
-    comments: [],
-    questions: [
-      {
-        id: FIRST_Q,
-        author: "orchestrator",
-        title: null,
-        body: "Which name should the release use?\nFjord or Lagom.",
-        caused_by: null,
-        answers: [],
-      },
-      {
-        id: FOLLOW_Q,
-        author: "orchestrator",
-        title: "Show it in the title bar?",
-        body: "The window title has room for it.",
-        caused_by: FIRST_Q,
-        answers: [],
-      },
-      {
-        id: "hylla.work@main/question/elsewhere",
-        author: "orchestrator",
-        title: "Keep the old icon?",
-        body: "",
-        caused_by: "hylla.work@main/question/on-another-card",
-        answers: [{ id: "a9", author: "developer", body: "yes" }],
-      },
-    ],
-    outcomes: [],
   };
 }
 
@@ -299,7 +260,7 @@ describe("the card's header opens and folds only at the person's press (DL-605, 
   });
 
   function opened() {
-    renderPanel(vi.fn(), boardCard());
+    renderPanel(vi.fn(), oneAsk());
     const panel = screen.getByRole("region", { name: "Release name" });
     const body = screen.getByTestId("kanban-card-body");
     // jsdom lays nothing out: give the body something to scroll through.
@@ -506,7 +467,7 @@ describe("the card's header opens and folds only at the person's press (DL-605, 
 
   it("folded for the writing, comes back to say the answer was saved", async () => {
     const answer = vi.fn().mockResolvedValue(boardOutcome);
-    renderPanel(answer, boardCard());
+    renderPanel(answer, oneAsk());
     const panel = screen.getByRole("region", { name: "Release name" });
     fireEvent.click(screen.getByTestId("kanban-card-head-toggle"));
     const { box } = typedLineOutOfSight(panel);
@@ -601,6 +562,7 @@ describe("KanbanCardDetail", () => {
       onMoved: vi.fn(),
     };
     const view = render(<KanbanCardDetail card={boardCard()} {...props} />);
+    replyFirst();
     fireEvent.click(screen.getByRole("button", { name: "Comment instead" }));
     expect(screen.getByLabelText("Comment")).toBeTruthy();
     view.rerender(
@@ -775,6 +737,7 @@ describe("an unsent answer is kept", () => {
 
   it("through closing the card and opening it again, each question's its own", () => {
     renderPanel(vi.fn(), boardCard());
+    replyFirst();
     fireEvent.change(screen.getByLabelText(Q_BOX), {
       target: { value: "Fjord, because" },
     });
@@ -787,6 +750,7 @@ describe("an unsent answer is kept", () => {
     cleanup();
     expect(screen.queryByLabelText(Q_BOX)).toBeNull();
     renderPanel(vi.fn(), boardCard());
+    replyFirst();
     expect(value(Q_BOX)).toBe("Fjord, because");
     expect(
       screen
@@ -799,11 +763,13 @@ describe("an unsent answer is kept", () => {
 
   it("apart from every other card's", () => {
     renderPanel(vi.fn(), boardCard());
+    replyFirst();
     fireEvent.change(screen.getByLabelText(Q_BOX), {
       target: { value: "Fjord" },
     });
     cleanup();
     renderPanel(vi.fn(), { ...boardCard(), id: "hylla.work@main/card/other" });
+    replyFirst();
     expect(value(Q_BOX)).toBe("");
   });
 
@@ -812,6 +778,7 @@ describe("an unsent answer is kept", () => {
       .fn()
       .mockRejectedValue(new RemoteNotConnected("hylla_card_answer"));
     renderPanel(answer, boardCard());
+    replyFirst();
     fireEvent.change(screen.getByLabelText(Q_BOX), {
       target: { value: "Fjord" },
     });
@@ -824,12 +791,14 @@ describe("an unsent answer is kept", () => {
     expect(screen.getByRole("alert").textContent).toContain("The link is down");
     cleanup();
     renderPanel(vi.fn(), boardCard());
+    replyFirst();
     expect(value(Q_BOX)).toBe("Fjord");
   });
 
   it("until it is sent, and no longer", async () => {
     const answer = vi.fn().mockResolvedValue(boardOutcome);
     renderPanel(answer, boardCard());
+    replyFirst();
     fireEvent.change(screen.getByLabelText(Q_BOX), {
       target: { value: "Fjord" },
     });
@@ -848,11 +817,13 @@ describe("an unsent answer is kept", () => {
     // The board has not re-read yet: the same open question holds no old text.
     cleanup();
     renderPanel(vi.fn(), boardCard());
+    replyFirst();
     expect(value(Q_BOX)).toBe("");
   });
 
   it("until the developer deletes it themselves", () => {
     renderPanel(vi.fn(), boardCard());
+    replyFirst();
     const box = screen.getByLabelText(Q_BOX);
     fireEvent.change(box, { target: { value: "Fjord" } });
     fireEvent.change(box, { target: { value: "" } });
@@ -1372,6 +1343,7 @@ describe("KanbanCardDetail on a board card", () => {
   it("answers through the board card and says the answer was saved", async () => {
     const answer = vi.fn().mockResolvedValue(boardOutcome);
     const { onAnswered } = renderPanel(answer, boardCard());
+    replyFirst();
     const box = screen.getByLabelText(
       "Your reply to: Which name should the release use?",
     );
@@ -1397,6 +1369,7 @@ describe("KanbanCardDetail on a board card", () => {
   it("rings the saved line clear of its words and of the heading under it", async () => {
     const answer = vi.fn().mockResolvedValue(boardOutcome);
     renderPanel(answer, boardCard());
+    replyFirst();
     fireEvent.change(
       screen.getByLabelText(
         "Your reply to: Which name should the release use?",
@@ -2229,6 +2202,7 @@ describe("an answer that fails", () => {
 describe("an answer just sent", () => {
   it("reads Closed with the words sent, before any board read holds it", async () => {
     renderPanel(vi.fn().mockResolvedValue(boardOutcome), boardCard());
+    replyFirst();
     const item = screen.getByRole("listitem", {
       name: "Which name should the release use?",
     });
@@ -2276,7 +2250,7 @@ describe("an answer just sent", () => {
       onMoved: vi.fn(),
     };
     const view = render(<KanbanCardDetail card={boardCard()} {...props} />);
-    openPinnedBox();
+    replyFirst();
     const name = "Which name should the release use?";
     fireEvent.change(screen.getByLabelText(`Your reply to: ${name}`), {
       target: { value: "Fjord" },
@@ -2368,10 +2342,10 @@ describe("opening a card on the phone build", () => {
     vi.unstubAllEnvs();
   });
 
-  function open(focusQuestionId: string | null = null) {
+  function open(focusQuestionId: string | null = null, shown = boardCard()) {
     render(
       <KanbanCardDetail
-        card={boardCard()}
+        card={shown}
         client={clientWith(vi.fn())}
         onAnswered={vi.fn()}
         onClose={vi.fn()}
@@ -2386,7 +2360,7 @@ describe("opening a card on the phone build", () => {
 
   it("focuses the panel and no answer box, so no keyboard comes up", async () => {
     vi.stubEnv("MODE", "mobile");
-    const panel = open();
+    const panel = open(null, oneAsk());
     await waitFor(() => expect(document.activeElement).toBe(panel));
     expect(document.activeElement).not.toBe(screen.getByLabelText(Q_BOX));
   });
@@ -2463,7 +2437,7 @@ describe("opening a card on the phone build", () => {
 
   it("the box takes focus when the person taps it", async () => {
     vi.stubEnv("MODE", "mobile");
-    const panel = open();
+    const panel = open(null, oneAsk());
     await waitFor(() => expect(document.activeElement).toBe(panel));
     openPinnedBox();
     const box = screen.getByLabelText(Q_BOX);
@@ -2510,7 +2484,7 @@ describe("touching the card's text while an answer is typed, on a phone", () => 
 
   async function typing(mode: "mobile" | "desktop") {
     if (mode === "mobile") vi.stubEnv("MODE", "mobile");
-    renderPanel(vi.fn(), boardCard());
+    renderPanel(vi.fn(), oneAsk());
     const box = screen.getByLabelText(Q_BOX) as HTMLTextAreaElement;
     const panel = screen.getByTestId("kanban-card-detail");
     // No build focuses a box by itself: the person moves into it.
@@ -3442,7 +3416,7 @@ describe("a growing dock keeps the thread's reading place", () => {
         try {
           renderPanel(vi.fn(), {
             ...boardCard(),
-            questions: question ? boardCard().questions : [],
+            questions: question ? oneAsk().questions : [],
           });
           body = screen.getByTestId("kanban-card-body");
           let scrollTop = 0;
@@ -3590,7 +3564,7 @@ describe("a growing dock keeps the thread's reading place", () => {
         return this.dataset.testid === "kanban-card-body" ? scrollHeight : 0;
       });
     try {
-      renderPanel(vi.fn(), boardCard());
+      renderPanel(vi.fn(), oneAsk());
       body = screen.getByTestId("kanban-card-body");
       let scrollTop = 0;
       Object.defineProperty(body, "scrollTop", {
@@ -3681,7 +3655,7 @@ describe("a growing dock keeps the thread's reading place", () => {
         for (const callback of callbacks) callback();
       });
     try {
-      renderPanel(vi.fn(), boardCard());
+      renderPanel(vi.fn(), oneAsk());
       body = screen.getByTestId("kanban-card-body");
       let scrollTop = 0;
       Object.defineProperty(body, "scrollTop", {
@@ -4450,7 +4424,7 @@ describe("a comment arriving while the card is open", () => {
     const initial =
       action === "comment"
         ? { ...withComments(EARLIER), questions: [] }
-        : boardCard();
+        : oneAsk();
     const shared = {
       ...props,
       client: desk.client,
@@ -4637,7 +4611,7 @@ describe("a comment arriving while the card is open", () => {
     });
     render(
       <KanbanCardDetail
-        card={action === "reply" ? boardCard() : settingsCard()}
+        card={action === "reply" ? oneAsk() : settingsCard()}
         {...props}
         client={desk.client}
         person={PERSON}
@@ -4701,7 +4675,7 @@ describe("a comment arriving while the card is open", () => {
     const desk = desktop({ hylla_card_answer: () => boardOutcome });
     render(
       <KanbanCardDetail
-        card={boardCard()}
+        card={oneAsk()}
         {...props}
         client={desk.client}
         person={PERSON}
