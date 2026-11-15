@@ -349,7 +349,9 @@ function prebuildCargoChildren(
  * `HYLLA_E2E_BUILT_PAGE=1` serves a production build with React's profiling
  * renderer (`vite.config.ts`) in place of the Vite dev server, so a measuring
  * probe reads React's render times without dev-build costs. The suite's specs
- * assume the dev server, so this run takes only `zz-` probe specs.
+ * assume the dev server, so this run takes only `zz-` probe specs. Never set it
+ * with `playwright.quiet.config.ts`: that config copies this page server and
+ * keeps its own spec list, so nothing there refuses the suite's specs.
  */
 const builtPage = process.env.HYLLA_E2E_BUILT_PAGE === "1";
 const BUILT_PAGE_SPECS = /(^|[\\/])zz-[^\\/]*\.spec\.ts$/;
