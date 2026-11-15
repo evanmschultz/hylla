@@ -4,6 +4,7 @@
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
+use hylla_test_support::board_format::{BOARD_FORMATS, BoardFormat, prepare_board_file};
 use hylla_work::{
     Author, DEVELOPER, DeclaredColumns, NewCard, NewQuestion, ReceiptStage, WorkError, WorkGraph,
     WorkLimits, WorkNode, WorkNodeKind,
@@ -28,6 +29,16 @@ async fn open(dir: &tempfile::TempDir) -> WorkGraph {
     WorkGraph::open_at(&path, &cascade())
         .await
         .expect("open work graph")
+}
+
+async fn open_as(dir: &tempfile::TempDir, format: BoardFormat) -> WorkGraph {
+    let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
+    prepare_board_file(path.as_std_path(), format).expect("board file");
+    let work = WorkGraph::open_at(&path, &cascade())
+        .await
+        .expect("open work graph");
+    assert_eq!(work.format(), format);
+    work
 }
 
 fn who(name: &str) -> Author {
@@ -217,6 +228,59 @@ async fn a_question_covers_its_terminal_only_while_pushed_unanswered_and_on_the_
         work.questions_covering(HERE).await.expect("read"),
         vec![silent.id.clone()]
     );
+}
+
+/// The same cover on either board-file format: a Legacy file keeps the push
+/// as a receipt node, a Compact one on its receipt table, and the question
+/// covers its terminal only once its push is recorded.
+#[tokio::test]
+async fn a_pushed_question_covers_its_terminal_on_either_format() {
+    for format in BOARD_FORMATS {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open_as(&dir, format).await;
+        let on = card(&work, "c").await;
+        let silent = work
+            .ask(&on.id, question("q-silent", Some(HERE)), &limits(), &[])
+            .await
+            .expect("ask, push not sent");
+        assert!(
+            work.questions_covering(HERE)
+                .await
+                .expect("read")
+                .is_empty(),
+            "{format}: a question whose push never went out covers its terminal"
+        );
+
+        pushed(&work, &silent).await;
+        assert_eq!(
+            work.questions_covering(HERE).await.expect("read"),
+            vec![silent.id.clone()],
+            "{format}: the pushed question covers its terminal"
+        );
+        let delivered = work
+            .ask(&on.id, question("q-delivered", Some(HERE)), &limits(), &[])
+            .await
+            .expect("ask");
+        work.record_receipt(&delivered.id, &who("orchestrator"), ReceiptStage::Delivered)
+            .await
+            .expect("a session receipt");
+        assert_eq!(
+            work.questions_covering(HERE).await.expect("read"),
+            vec![silent.id.clone()],
+            "{format}: a receipt that is not the phone push covers the terminal"
+        );
+
+        work.answer(&silent, who("developer"), "this one")
+            .await
+            .expect("answer");
+        assert!(
+            work.questions_covering(HERE)
+                .await
+                .expect("read")
+                .is_empty(),
+            "{format}: an answered question still covers its terminal"
+        );
+    }
 }
 
 /// A terminal name the app never writes is refused before anything lands.

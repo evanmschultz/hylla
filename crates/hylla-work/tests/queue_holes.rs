@@ -1130,7 +1130,7 @@ async fn a_fresh_signal_is_real_visible_and_never_inferred() {
     let head = f.work.head().await.unwrap();
     let now = time::OffsetDateTime::now_utc();
     match fresh_signal(&head, &names, &sight, now, quiet).unwrap() {
-        Observed::Known(Some(signal)) => assert_eq!(signal.node, received.node.id),
+        Observed::Known(Some(signal)) => assert_eq!(signal.node, received.id),
         other => panic!("a fresh ack: {other:?}"),
     }
     assert!(

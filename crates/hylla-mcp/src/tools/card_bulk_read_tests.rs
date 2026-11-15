@@ -1947,7 +1947,6 @@ async fn a_receipt_closed_under_receipt_of_seals_pending() {
         )
         .await
         .expect("receipt")
-        .node
         .id
         .to_string();
     rig.close_row(&receipt).await;
