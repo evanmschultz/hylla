@@ -1612,6 +1612,10 @@ pub struct CardMoveParams {
     /// card entering the column arrives on top, and one already there stays.
     #[serde(default)]
     pub position: Option<u32>,
+    /// What [`ASK_DOC`] says.
+    #[serde(default)]
+    #[schemars(description = ASK_DOC)]
+    pub ask: Option<bool>,
 }
 
 /// `hylla_card_pin` input.
@@ -3143,6 +3147,9 @@ pub enum LinkTargetDto {
 /// What `links` means on every board write that takes it, served as that argument's description.
 const LINKS_DOC: &str = "Links beside the text. Give each a key and write [label](./ref/<key>) in the text where it goes; the text is never read for links. target.kind is card (card_id: its key, and your own card's is the card_id hylla_card_get returns; a card may link itself once it is made), comment (node_id of a comment, question, answer or outcome), file (path: absolute; lines: {start, end}, omitted for the whole file; branch: only when the folder's git HEAD is on no branch, naming the branch it is compared with) or person (name of someone on the card, or named in this item's to). A file link attaches the file to the card, pinned to the commit HEAD is at in its folder (or to its bytes when no commit holds it); no other commit can be named. So it always shows the lines linked; whoever opens it in Hylla is asked first whether they trust the file. A person link is a mention and sends nothing: only to sends. A comment link reads back with the card_id of the card it is on. Every link is checked before anything is written.";
 
+/// What `ask` means on a create and on a move, served as that argument's description.
+const ASK_DOC: &str = "false enters a column declared needs_human without asking the developer: no question is raised and nothing is pushed. Whoever to names still gets the card. The card has then not asked, so it asks once when it later enters such a column with ask omitted. Omitted or true: the card asks, as the column declares. It changes nothing in any other column.";
+
 /// `hylla_card_create` input.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -3183,6 +3190,10 @@ pub struct CardCreateParams {
     #[serde(default)]
     #[schemars(description = LINKS_DOC)]
     pub links: Vec<LinkWire>,
+    /// What [`ASK_DOC`] says.
+    #[serde(default)]
+    #[schemars(description = ASK_DOC)]
+    pub ask: Option<bool>,
 }
 
 /// `hylla_card_attach` input.
@@ -3431,6 +3442,10 @@ pub enum BoardBatchItem {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[schemars(description = LINKS_DOC)]
         links: Vec<LinkWire>,
+        /// Whether it asks the developer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(description = ASK_DOC)]
+        ask: Option<bool>,
     },
     /// As hylla_card_move.
     Move {
@@ -3443,6 +3458,10 @@ pub enum BoardBatchItem {
         /// read with `include_position: true`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         position: Option<u32>,
+        /// Whether it asks the developer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(description = ASK_DOC)]
+        ask: Option<bool>,
     },
     /// As hylla_card_archive.
     Archive {
@@ -5777,6 +5796,7 @@ impl HyllaServer {
         work_refs: Vec<String>,
         parent_card_key: Option<String>,
         to: Vec<String>,
+        ask: Option<bool>,
     ) -> Result<CreateStep, CardToolError> {
         const TOOL: &str = "hylla_card_create";
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
@@ -5802,7 +5822,7 @@ impl HyllaServer {
             .transpose()
             .map_err(refuse)?;
         let columns = self.plan_columns(plan, TOOL).await?;
-        let asks = columns.needs_human(&column);
+        let asks = ask.unwrap_or(true) && columns.needs_human(&column);
         let admitted = columns.declared.admit(&column);
         columns.admit_agent(TOOL, &column)?;
         let limits = self.limits_for(TOOL)?;
@@ -5879,6 +5899,7 @@ impl HyllaServer {
 
     /// Checks one `move`; a card entering a column that needs the developer
     /// must also be askable as a question.
+    #[allow(clippy::too_many_arguments)]
     async fn plan_move(
         &self,
         work: &WorkGraph,
@@ -5887,6 +5908,7 @@ impl HyllaServer {
         card_key: String,
         column: String,
         position: Option<u32>,
+        ask: Option<bool>,
     ) -> Result<MoveStep, CardToolError> {
         const TOOL: &str = "hylla_card_move";
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
@@ -5894,7 +5916,7 @@ impl HyllaServer {
         let author = writer(TOOL, author)?;
         let card = self.plan_card(work, plan, TOOL, &card_key).await?;
         let columns = self.plan_columns(plan, TOOL).await?;
-        let asks = columns.needs_human(&column);
+        let asks = ask.unwrap_or(true) && columns.needs_human(&column);
         let admitted = columns.declared.admit(&column);
         if card.column.is_none() {
             return Err(refuse(WorkError::NotABoardCard { id: card.id }));
@@ -6177,6 +6199,7 @@ impl HyllaServer {
                 parent_card_key,
                 to,
                 links,
+                ask,
             } => {
                 let prior_creates = plan.created.len();
                 let mut step = self
@@ -6192,6 +6215,7 @@ impl HyllaServer {
                         work_refs,
                         parent_card_key,
                         to,
+                        ask,
                     )
                     .await?;
                 // Last, so a refusal above never leaves a copy made for a link.
@@ -6210,8 +6234,9 @@ impl HyllaServer {
                 card_key,
                 column,
                 position,
+                ask,
             } => self
-                .plan_move(work, plan, author, card_key, column, position)
+                .plan_move(work, plan, author, card_key, column, position, ask)
                 .await
                 .map(BoardStep::Move),
             BoardBatchItem::Archive { card_key } => self
@@ -6735,6 +6760,7 @@ impl HyllaServer {
                 params.work_refs,
                 params.parent_card_id,
                 params.to,
+                params.ask,
             )
             .await?;
         // Probed before any write, so a bad path refuses with nothing written.
@@ -6759,6 +6785,7 @@ impl HyllaServer {
                 params.card_key,
                 params.column,
                 params.position,
+                params.ask,
             )
             .await?;
         self.apply_move(work, &mut plan, step).await
@@ -10256,7 +10283,7 @@ impl HyllaServer {
     /// Posts a card to a declared column.
     #[tool(
         name = "hylla_card_create",
-        description = "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. The text is Markdown, shown rendered. A column declared needs_human makes the card ask the developer once: a question from its title and text, pushed like any question. to, e.g. [\"planner\"], sends the card to each named session over its board channel. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends), and on a new card whoever to names is on it; a card may link itself only once it is made, by the card_id hylla_card_get returns."
+        description = "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. The text is Markdown, shown rendered. A column declared needs_human makes the card ask the developer once: a question from its title and text, pushed like any question; ask false makes the card there without asking him. to, e.g. [\"planner\"], sends the card to each named session over its board channel. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends), and on a new card whoever to names is on it; a card may link itself only once it is made, by the card_id hylla_card_get returns."
     )]
     async fn hylla_card_create_tool(
         &self,
@@ -10271,7 +10298,7 @@ impl HyllaServer {
     /// Moves a board card to a declared column, at a place in its order.
     #[tool(
         name = "hylla_card_move",
-        description = "Orch-only: moves a board card to a declared column, or to another place in its own column with position (0 is the top of the column's order). A move with position, by a person or an agent, saves the column's whole order: each card keeps that place until its next activity. To get the places, first read with include_position true. Without position a card entering a column arrives on top. Refuses an undeclared column and a column private to the person. Records who moved it in the card's history (hylla_card_history), never in its thread. Entering a column declared needs_human makes the card ask the developer, once: a card whose own question is open or answered asks nothing again. Ask a new question with hylla_question_ask."
+        description = "Orch-only: moves a board card to a declared column, or to another place in its own column with position (0 is the top of the column's order). A move with position, by a person or an agent, saves the column's whole order: each card keeps that place until its next activity. To get the places, first read with include_position true. Without position a card entering a column arrives on top. Refuses an undeclared column and a column private to the person. Records who moved it in the card's history (hylla_card_history), never in its thread. Entering a column declared needs_human makes the card ask the developer, once: a card whose own question is open or answered asks nothing again; ask false enters such a column without asking him. Ask a new question with hylla_question_ask."
     )]
     async fn hylla_card_move_tool(
         &self,
@@ -11915,6 +11942,7 @@ mod tests {
                     author: BY.into(),
                     column: "todo".into(),
                     position: None,
+                    ask: None,
                 })
                 .map(|r| r.map(drop))
                 .boxed_local(),
@@ -11999,6 +12027,7 @@ mod tests {
                     attachments: Vec::new(),
                     to: Vec::new(),
                     links: Vec::new(),
+                    ask: None,
                 })
                 .map(|r| r.map(drop))
                 .boxed_local(),
@@ -12068,11 +12097,13 @@ mod tests {
                 parent_card_key: Some(CARD.into()),
                 to: Vec::new(),
                 links: Vec::new(),
+                ask: None,
             },
             BoardBatchItem::Move {
                 card_key: CARD.into(),
                 column: "todo".into(),
                 position: None,
+                ask: None,
             },
             BoardBatchItem::Archive {
                 card_key: CARD.into(),
@@ -12892,6 +12923,7 @@ mod tests {
                 attachments: Vec::new(),
                 to: Vec::new(),
                 links: Vec::new(),
+                ask: None,
             })
             .await
             .unwrap_err();
@@ -12906,6 +12938,7 @@ mod tests {
                 author: AGENT.into(),
                 column: "backlog".into(),
                 position: None,
+                ask: None,
             })
             .await
             .unwrap_err();
@@ -13972,6 +14005,7 @@ mod tests {
             attachments: Vec::new(),
             to: Vec::new(),
             links: Vec::new(),
+            ask: None,
         })
         .await
         .expect("card");
@@ -14029,6 +14063,7 @@ mod tests {
             attachments: Vec::new(),
             to: Vec::new(),
             links: Vec::new(),
+            ask: None,
         })
         .await
         .expect("card");
@@ -14069,7 +14104,7 @@ mod tests {
     }
 
     /// What a serve bound to `session` would hand its session now, as item ids.
-    async fn channel_items(dir: &tempfile::TempDir, session: &str) -> BTreeSet<String> {
+    pub(super) async fn channel_items(dir: &tempfile::TempDir, session: &str) -> BTreeSet<String> {
         let channel = crate::board_channel::BoardChannel::new(
             std::time::Duration::from_millis(1),
             Author::new(session).expect("session"),
@@ -14634,6 +14669,7 @@ mod tests {
             attachments,
             to: Vec::new(),
             links: Vec::new(),
+            ask: None,
         };
         let ask = |attachments: Vec<String>| QuestionAskParams {
             card_id: "shots".into(),
@@ -14729,6 +14765,7 @@ mod tests {
                 attachments: vec![shot.clone()],
                 to: Vec::new(),
                 links: Vec::new(),
+                ask: None,
             })
             .await
             .unwrap_err();
@@ -14752,6 +14789,7 @@ mod tests {
             attachments: Vec::new(),
             to: Vec::new(),
             links: Vec::new(),
+            ask: None,
         })
         .await
         .expect("a card to ask on");
@@ -14807,6 +14845,7 @@ mod tests {
             parent_card_key: None,
             to: Vec::new(),
             links: Vec::new(),
+            ask: None,
         };
         let mut plan = BoardPlan::default();
         let mut steps = Vec::new();
@@ -15766,6 +15805,7 @@ mod tests {
                 attachments: Vec::new(),
                 to: Vec::new(),
                 links: Vec::new(),
+                ask: None,
             })
             .await
             .expect_err("the column is being removed");
@@ -15775,6 +15815,7 @@ mod tests {
                 author: "orchestrator".into(),
                 column: "spare".into(),
                 position: None,
+                ask: None,
             })
             .await
             .expect_err("the column is being removed");
@@ -15821,6 +15862,7 @@ mod tests {
             attachments: Vec::new(),
             to: Vec::new(),
             links: Vec::new(),
+            ask: None,
         })
         .await
         .expect("card");
@@ -16066,6 +16108,7 @@ mod tests {
                         attachments: Vec::new(),
                         to: Vec::new(),
                         links: Vec::new(),
+                        ask: None,
                     })
                     .map(|r| r.map(drop))
                     .boxed_local(),
@@ -16077,6 +16120,7 @@ mod tests {
                         author: by(),
                         column: "ready".into(),
                         position: None,
+                        ask: None,
                     })
                     .map(|r| r.map(drop))
                     .boxed_local(),
@@ -16178,6 +16222,7 @@ mod tests {
                             card_key: "x".into(),
                             column: "ready".into(),
                             position: None,
+                            ask: None,
                         }],
                     })
                     .map(|r| r.map(drop))

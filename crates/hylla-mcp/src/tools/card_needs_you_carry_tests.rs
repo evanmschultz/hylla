@@ -79,6 +79,7 @@ async fn an_agent_moves_the_persons_long_card_to_ask_him_and_its_text_is_carried
             author: AGENT.into(),
             column: waiting.clone(),
             position: None,
+            ask: None,
         })
         .await
         .expect("the move lands");
@@ -166,6 +167,7 @@ async fn a_carried_card_that_cannot_be_asked_is_refused_the_move_and_stays() {
             author: AGENT.into(),
             column: waiting,
             position: None,
+            ask: None,
         })
         .await
         .expect_err("a card that cannot be asked is refused the move");
