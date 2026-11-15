@@ -21,13 +21,14 @@ const content = (text: string, links: LinkRequest[]): Content => ({
 
 /**
  * What the app's own renderer draws for `drawn`: each Hylla link as its label
- * and the card it opens, in order, and every word on screen. `links` is how
+ * and the card its key names in the draft's links, in order, and every word
+ * on screen. Nothing is opened: the opener does nothing. `count` is how
  * many links the text must draw before it is read.
  */
 async function drawn(
   { text, links }: Content,
   count: number,
-): Promise<{ links: [label: string, opens: string][]; words: string }> {
+): Promise<{ links: [label: string, names: string][]; words: string }> {
   const { container, unmount } = render(
     <LinkOpenerContext.Provider value={() => () => {}}>
       <CardText
@@ -83,7 +84,7 @@ describe("joinVersions, as the renderer draws it", () => {
       "1. **Read** [the plan](./ref/r1)\n2. [Ten](./ref/r10) *here*",
       2,
     ],
-  ])("after a clash, %s still opens the card it did, and no word changes", async (_, text, count) => {
+  ])("after a clash, %s is drawn with the key of the card it named, and no word changes", async (_, text, count) => {
     const board = content(text, BOARD_LINKS);
     expect(joinable(board)).toBe(true);
     const before = [
