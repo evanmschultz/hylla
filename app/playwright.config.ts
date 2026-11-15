@@ -27,7 +27,6 @@ import {
   readCheckout,
   resolvePortOffset,
 } from "./tests/e2e-ports";
-import { watchPageServerFailure } from "./tests/page-server-watch";
 
 const isFe3bCanonicalRun = process.env.HYLLA_FE3B_CANONICAL_RUN === "1";
 
@@ -223,9 +222,10 @@ process.env.HYLLA_E2E_RUN_ID = runId;
 
 const runDir = path.join(runsRoot, runId);
 /**
- * Where the page server's supervisor leaves its failure. This runner watches
- * it and interrupts itself (`tests/page-server-watch.ts`). A caller such as
- * the gate may name its own path; a file already there refuses the run.
+ * Where the page server's supervisor leaves its failure. The run's global
+ * setup watches it and the runner interrupts itself
+ * (`tests/page-server-watch.ts`). A caller such as the gate may name its own
+ * path; a file already there refuses the run.
  */
 const pageServerFailure =
   process.env.XTASK_E2E_PAGE_SERVER_FAILURE ??
@@ -275,8 +275,6 @@ if (prebuild.kind !== "none") {
   // Ahead of `webServer`, which writes the settings db below into it.
   mkdirSync(runDir, { recursive: true });
   mkdirSync(pinnedBinsRoot, { recursive: true });
-  // Only the runner reaches here: workers carry its run id and plan "none".
-  watchPageServerFailure(pageServerFailure);
   sweepRuns(runsRoot, RETAINED_RUNS);
   sweepRuns(pinnedBinsRoot, RETAINED_RUNS);
   const prepared = prepareOpenRoot({

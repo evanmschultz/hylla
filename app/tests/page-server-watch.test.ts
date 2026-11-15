@@ -8,6 +8,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   stopPageServerWatches,
   watchPageServerFailure,
+  watchPageServerForRun,
 } from "./page-server-watch";
 
 const made: string[] = [];
@@ -95,6 +96,17 @@ it("an old watch stopped again leaves a newer watch on its file known and runnin
   writeFileSync(file, JSON.stringify({ message: "late" }));
   await tick(100);
   expect(newer.interrupt).not.toHaveBeenCalled();
+});
+
+it("a run's watch ends the one an earlier run left, and its stop ends its own", async () => {
+  const file = failurePath();
+  const earlier = watch(file);
+  const stop = watchPageServerForRun(file);
+  stop();
+  writeFileSync(file, JSON.stringify({ message: "late" }));
+  await tick(400);
+  expect(earlier.interrupt).not.toHaveBeenCalled();
+  expect(() => watchPageServerForRun(file)).toThrow(file);
 });
 
 it("fires nothing after the run's teardown stops every watch", async () => {

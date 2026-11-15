@@ -11,7 +11,7 @@ import {
   pinnedBinary,
 } from "./e2e-bins";
 import { fixtureFailure } from "./fixture-bound";
-import { stopPageServerWatches } from "./page-server-watch";
+import { watchPageServerForRun } from "./page-server-watch";
 import { ViteWarmupOwner } from "./vite-warm-entry";
 
 /**
@@ -199,14 +199,19 @@ export default async function globalSetup(
   config: FullConfig,
 ): Promise<() => void> {
   const binDir = process.env.HYLLA_E2E_BIN_DIR;
+  let stopWatch = (): void => {};
   const teardown = () => {
     // The run is over: its page server's failure is no longer waited for.
-    stopPageServerWatches();
+    stopWatch();
     if (binDir) rmSync(binDir, { recursive: true, force: true });
   };
   const settingsDb = process.env.HYLLA_SETTINGS_DB;
   const workDb = process.env.HYLLA_WORK_DB;
+  const pageServerFailure = process.env.XTASK_E2E_PAGE_SERVER_FAILURE;
   try {
+    // This run owns the watch from here to its teardown; the runner
+    // interrupts itself when its page server's supervisor leaves a failure.
+    if (pageServerFailure) stopWatch = watchPageServerForRun(pageServerFailure);
     if (settingsDb && workDb) {
       runSeeder(
         "kanban seed",

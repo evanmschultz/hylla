@@ -18,8 +18,8 @@ export type PageServerWatchOptions = {
  * is refused and left in place: it may be an earlier run's cause nobody has
  * read, and removing it could also erase this run's own. Polled, not
  * `fs.watch`, which misses events on some file systems; the timer is unref'd,
- * so it never keeps a finished run alive, and the run's teardown ends it
- * (`stopPageServerWatches`). One watch per file in a process.
+ * so it never keeps a finished run alive. One watch per file in a process. A
+ * run starts its watch with `watchPageServerForRun`.
  */
 export function watchPageServerFailure(
   failureFile: string,
@@ -63,8 +63,20 @@ export function watchPageServerFailure(
 const watching = new Map<string, () => void>();
 
 /**
- * Ends every watch this process started. The runner calls it when its run
- * ends, so no timer of a finished run fires in a process that lives on.
+ * The watch one run owns, started by its global setup and ended by the stop
+ * returned, which that setup's teardown calls. Playwright starts the web
+ * servers before global setup, so a page server that already failed has its
+ * file here and this throws, naming it: the run fails with the cause in
+ * place. A watch left by an earlier run in this process is ended first.
+ */
+export function watchPageServerForRun(failureFile: string): () => void {
+  stopPageServerWatches();
+  return watchPageServerFailure(failureFile).stop;
+}
+
+/**
+ * Ends every watch this process started, so no timer of a finished run fires
+ * in a process that lives on.
  */
 export function stopPageServerWatches(): void {
   for (const stop of [...watching.values()]) stop();
