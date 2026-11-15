@@ -480,6 +480,9 @@ test.describe("the [[ picker's filters with the Rust half (live devserver)", () 
     await pickOption(page, "Waiting on you");
     await expect(list).not.toHaveAttribute("aria-busy", "true");
     await expect(options).toHaveText([row(c.charlie)]);
+    // The row names its column as the board does, never by its id.
+    await expect(options.first()).toHaveAccessibleName(/Waiting on you$/);
+    await expect(options.first()).not.toContainText("waiting_on_human");
     await expect(filtersOn(form)).toBeVisible();
     await expect(filtersOn(form).locator("[data-filters-on]")).toBeVisible();
 

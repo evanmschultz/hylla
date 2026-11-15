@@ -18,6 +18,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BoardColumnsContext } from "./boardNames";
 import { desktop } from "./desktop.test-support";
 import { LinkPicker } from "./LinkPicker";
 
@@ -119,10 +120,13 @@ function openPicker({
   phone = false,
   columns = COLUMNS,
   respond = answer,
+  boardColumns = [],
 }: {
   phone?: boolean;
   columns?: KanbanColumn[];
   respond?: (r: LinkCandidatesRequest) => LinkCandidates;
+  /** The columns of the board the picker is open on. */
+  boardColumns?: KanbanColumn[];
 } = {}) {
   const asked: LinkCandidatesRequest[] = [];
   const d = desktop({
@@ -142,14 +146,16 @@ function openPicker({
   const onPick = vi.fn();
   const onClose = vi.fn();
   const picker = (
-    <LinkPicker
-      client={d.client}
-      linking={{ links: [], setLinks: () => {} }}
-      phone={phone}
-      onPick={onPick}
-      onClose={onClose}
-      listMax={300}
-    />
+    <BoardColumnsContext.Provider value={boardColumns}>
+      <LinkPicker
+        client={d.client}
+        linking={{ links: [], setLinks: () => {} }}
+        phone={phone}
+        onPick={onPick}
+        onClose={onClose}
+        listMax={300}
+      />
+    </BoardColumnsContext.Provider>
   );
   const view = render(picker);
   return { asked, onPick, onClose, view, picker, desk: d };
@@ -411,6 +417,38 @@ describe("the [[ picker's Filters button", () => {
     await waitFor(() =>
       expect(desk.calls("hylla_board_columns")).toHaveLength(1),
     );
+  });
+});
+
+describe("a card row's column", () => {
+  const waiting = (column: string): LinkCandidates => {
+    const items = [card("Alpha", column)];
+    return { mode: "card", items, start: 0, total: items.length };
+  };
+
+  it("is the board's own name for it, in the row's words and its name", async () => {
+    openPicker({
+      respond: () => waiting("waiting_on_human"),
+      boardColumns: [
+        { name: "waiting_on_human", label: "Waiting on you", position: 0 },
+      ],
+    });
+    const alpha = await screen.findByRole("option", { name: /^Alpha/ });
+    expect(alpha.textContent).toBe("AlphaWaiting on you");
+    expect(alpha.textContent).not.toContain("waiting_on_human");
+    expect(screen.getByRole("option", { name: /Waiting on you$/ })).toBe(alpha);
+    expect(
+      screen.queryByRole("option", { name: /waiting_on_human/ }),
+    ).toBeNull();
+  });
+
+  it("is named from its id, as the board names it, where the board declares no such column", async () => {
+    openPicker({
+      respond: () => waiting("role_constitutions"),
+      boardColumns: [{ name: "backlog", label: "Backlog", position: 0 }],
+    });
+    const alpha = await screen.findByRole("option", { name: /^Alpha/ });
+    expect(alpha.textContent).toBe("AlphaRole constitutions");
   });
 });
 

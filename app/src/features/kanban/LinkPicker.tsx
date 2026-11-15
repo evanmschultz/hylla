@@ -39,11 +39,14 @@ import {
   type SetStateAction,
   type TouchEvent,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
+import { columnLabel } from "./board";
+import { BoardColumnsContext } from "./boardNames";
 import { baseName, LineChooser, wordsOf } from "./LinkLineChooser";
 import { useFirstRowOnNewWords } from "./linkPickerChoice";
 import { ArchivedMark, useLinkPickerFilters } from "./linkPickerFilters";
@@ -222,6 +225,7 @@ function Row({
   busy: boolean;
   onPick: (c: LinkCandidate) => void;
 }): ReactElement {
+  const columns = useContext(BoardColumnsContext);
   const icon =
     c.kind === "file"
       ? File01Icon
@@ -234,7 +238,7 @@ function Row({
     c.kind === "file"
       ? c.relative.slice(0, -baseName(c.relative).length).replace(/\/$/, "")
       : c.kind === "card"
-        ? c.column
+        ? columnLabel(columns, c.column)
         : c.first_line;
   return (
     <CommandItem
