@@ -131,6 +131,7 @@ async fn an_edit_with_a_link_keeps_the_persons_long_words_and_refuses_an_agents(
             key: "worked".to_owned(),
             target: LinkRequestTarget::Card {
                 id: linked.as_str().to_owned(),
+                title: None,
             },
         }])
     };
