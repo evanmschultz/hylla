@@ -666,19 +666,99 @@ fn a_launch_looks_past_a_listed_app_that_already_ended() {
     // 40 ended; 41 and 42 run.
     let alive = |pid| pid != 40;
     assert_eq!(
-        background::look(vec![40], true, &alive),
+        background::look(vec![40], &[], true, &alive),
         Look::Gone,
         "an app that ended read as running"
     );
-    assert_eq!(background::look(vec![40], false, &alive), Look::NotYet);
-    assert_eq!(background::look(vec![], true, &alive), Look::Gone);
-    assert_eq!(background::look(vec![], false, &alive), Look::NotYet);
-    assert_eq!(background::look(vec![40, 41], true, &alive), Look::App(41));
-    assert_eq!(background::look(vec![41], false, &alive), Look::App(41));
+    assert_eq!(background::look(vec![40], &[], false, &alive), Look::NotYet);
+    assert_eq!(background::look(vec![], &[], true, &alive), Look::Gone);
+    assert_eq!(background::look(vec![], &[], false, &alive), Look::NotYet);
     assert_eq!(
-        background::look(vec![41, 42], false, &alive),
+        background::look(vec![40, 41], &[], true, &alive),
+        Look::App(41)
+    );
+    assert_eq!(
+        background::look(vec![41], &[], false, &alive),
+        Look::App(41)
+    );
+    assert_eq!(
+        background::look(vec![41, 42], &[], false, &alive),
         Look::Many(vec![41, 42])
     );
+}
+
+/// A pid the launch ended as a leftover is never its app, even while the
+/// system still lists it and it still answers: the launch would watch, and
+/// later signal, the old app.
+#[test]
+fn a_launch_never_takes_a_leftover_it_ended_for_its_app() {
+    use background::Look;
+    let alive = |_: u32| true;
+    assert_eq!(
+        background::look(vec![40], &[40], false, &alive),
+        Look::NotYet,
+        "the ended leftover read as this launch's app"
+    );
+    assert_eq!(background::look(vec![40], &[40], true, &alive), Look::Gone);
+    assert_eq!(
+        background::look(vec![40, 41], &[40], false, &alive),
+        Look::App(41),
+        "the ended leftover read as a second app"
+    );
+}
+
+/// The process table names a leftover that LaunchServices does not list:
+/// it is ended all the same, never passed as nothing there.
+#[test]
+fn a_leftover_the_system_list_misses_is_still_ended() {
+    // 40 quit; 41 runs from the wrapper.
+    let alive = |pid| pid != 40;
+    assert_eq!(
+        background::leftovers(vec![], &[41], &alive),
+        Ok(vec![41]),
+        "an empty system list hid a live leftover"
+    );
+    assert_eq!(background::leftovers(vec![40], &[41], &alive), Ok(vec![41]));
+    assert_eq!(background::leftovers(vec![], &[40], &alive), Ok(vec![]));
+}
+
+/// An older build ran the terminal-session daemon as the app's own
+/// executable. The process table names it beside the app, and it is no
+/// leftover app: ended, the shells an update must keep would die.
+#[test]
+fn a_daemon_run_as_the_app_is_no_leftover_app() {
+    let exe = "/build/hylla-launch-x.app/Contents/MacOS/hylla-app";
+    assert!(background::runs_as_daemon(&format!(
+        "{exe} {} serve --socket /data/sessions.sock",
+        hylla_sessions::serve::APP_ARG
+    )));
+    assert!(
+        !background::runs_as_daemon(&format!("{exe} /build/hylla-launch-x.home/workspace")),
+        "the app read as a daemon"
+    );
+}
+
+/// A leftover counts as ended only once its pid is gone and the system no
+/// longer lists it: an `open` that meets the old app may attach to it.
+#[test]
+fn a_leftover_is_ended_only_once_gone_and_unlisted() {
+    // 40 ended and gone; 41 ended and still alive; 42 runs, not ended.
+    let alive = |pid| pid != 40;
+    assert_eq!(
+        background::not_yet_ended(&[40], vec![40], &alive),
+        vec![40],
+        "a gone leftover still listed read as ended"
+    );
+    assert_eq!(
+        background::not_yet_ended(&[41], vec![], &alive),
+        vec![41],
+        "a killed leftover still alive read as ended"
+    );
+    assert_eq!(
+        background::not_yet_ended(&[40], vec![], &alive),
+        Vec::<u32>::new()
+    );
+    assert_eq!(background::not_yet_ended(&[40], vec![42], &alive), vec![42]);
 }
 
 /// `open -W` also ends nonzero for an app that ended before it could start

@@ -169,7 +169,7 @@ impl Reaped {
             let _ = child.kill();
             let _ = child.wait();
         } else if let Some(pid) = self.pid {
-            end_pid(pid);
+            end_pid(pid, teardown_signal);
             // A second stop, from the drop, must not signal a pid the system
             // may since have given to another process.
             self.pid = None;
@@ -326,18 +326,35 @@ fn launchd_exit(_id: &str, _pid: u32, _since: Duration) -> String {
     "<no launchd here>".to_owned()
 }
 
-/// `kill <sig> <pid>`; whether it was delivered. Refuses pid 0 and 1: `kill 0`
-/// signals this whole process group.
+/// `kill <sig> <pid>`; whether it was delivered.
+///
+/// # Panics
+/// `kill` could not start. That says nothing about the pid, and read as "not
+/// delivered" it would make a live app read as gone.
 fn signal(sig: &str, pid: u32) -> bool {
+    try_signal(sig, pid).unwrap_or_else(|e| panic!("start kill {sig} {pid}: {e}"))
+}
+
+/// [`signal`] for teardown, which must not panic: a `kill` that could not
+/// start is said on stderr and reads as not delivered.
+fn teardown_signal(sig: &str, pid: u32) -> bool {
+    try_signal(sig, pid).unwrap_or_else(|e| {
+        eprintln!("teardown: kill {sig} {pid} could not start: {e}");
+        false
+    })
+}
+
+/// `kill <sig> <pid>`: whether it was delivered, or why `kill` could not
+/// start. Refuses pid 0 and 1: `kill 0` signals this whole process group.
+fn try_signal(sig: &str, pid: u32) -> std::io::Result<bool> {
     if pid <= 1 {
-        return false;
+        return Ok(false);
     }
     Command::new("kill")
         .args([sig, &pid.to_string()])
         .stderr(Stdio::null())
         .status()
         .map(|s| s.success())
-        .unwrap_or(false)
 }
 
 // Teardown must not copy arbitrary child output into the test runner's log.
@@ -529,7 +546,7 @@ impl Drop for Reaped {
                 );
             }
             for pid in ours {
-                signal("-TERM", pid);
+                teardown_signal("-TERM", pid);
             }
             // The wrapper stays, so the next launch of this id, from any lane,
             // replaces it ([`wrap_in`]) at the same path. Measured: with the id
@@ -631,13 +648,20 @@ fn resolved(path: &Path) -> PathBuf {
 }
 
 /// Every process as (pid, the path of the file it runs).
+///
+/// # Panics
+/// `ps` could not run or failed: an empty table would read as nothing running.
 fn running() -> Vec<(u32, String)> {
-    let Ok(out) = Command::new("ps")
+    let out = Command::new("ps")
         .args(["-axww", "-o", "pid=,comm="])
         .output()
-    else {
-        return Vec::new();
-    };
+        .unwrap_or_else(|e| panic!("run ps: {e}"));
+    assert!(
+        out.status.success(),
+        "ps ended {}: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|line| {
@@ -645,6 +669,24 @@ fn running() -> Vec<(u32, String)> {
             Some((pid.parse().ok()?, comm.trim().to_owned()))
         })
         .collect()
+}
+
+/// Whether a process's command line (`ps -o args=`) is the terminal-session
+/// daemon run as the app's own executable, as an older build ran it: an app's
+/// executable that is not an app.
+pub fn runs_as_daemon(args: &str) -> bool {
+    args.split_whitespace()
+        .any(|arg| arg == hylla_sessions::serve::APP_ARG)
+}
+
+/// The command line `pid` runs, while it runs.
+fn args_of(pid: u32) -> Option<String> {
+    let out = Command::new("ps")
+        .args(["-ww", "-o", "args=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let args = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (out.status.success() && !args.is_empty()).then_some(args)
 }
 
 /// The path of the file `pid` runs, while it runs.
@@ -1266,7 +1308,8 @@ fn launch_with(
             None,
         ),
     };
-    end_leftover(dir, &id);
+    // Never this launch's app: a pid the system still lists for a moment.
+    let ended_here = end_leftover(dir, &id);
     let canon = std::fs::canonicalize(bin).unwrap_or_else(|e| panic!("{}: {e}", bin.display()));
     let wrapper = wrap_in(&canon, dir, &id);
     let own = own_home(bin, &id, env);
@@ -1315,6 +1358,7 @@ fn launch_with(
         .stderr(open_err)
         .spawn()
         .expect("run open");
+    let opened = Instant::now();
     if first_look == FirstLook::OnceEnded {
         let deadline = Instant::now() + Duration::from_secs(60);
         while waiter.try_wait().expect("wait on open").is_none() {
@@ -1349,7 +1393,9 @@ fn launch_with(
         // Read before the pids: an `open` that has ended means the app has, so
         // no pid read after it can be a start this loop would miss.
         let ended = waiter.try_wait().expect("wait on open");
-        match look(app_pids(&id), ended.is_some(), &|pid| signal("-0", pid)) {
+        let found = lsappinfo_find(&id);
+        let alive = |pid| signal("-0", pid);
+        match look(pids_in(&found), &ended_here, ended.is_some(), &alive) {
             Look::App(pid) => {
                 app.pid = Some(pid);
                 app.parker = keep_parked(pid, &id, &out, made_log);
@@ -1362,6 +1408,22 @@ fn launch_with(
                 // caller's to judge from what it wrote; neither is worth a
                 // wait.
                 let said = std::fs::read_to_string(&open_out).unwrap_or_default();
+                // The app's log and home go with the drop, so what tells an
+                // app that quit from an `open` that met another app is said
+                // here.
+                let leftovers_now: Vec<(u32, bool)> =
+                    ended_here.iter().map(|&pid| (pid, alive(pid))).collect();
+                let from_wrapper = app.wrapper_path().map(daemon_pids).unwrap_or_default();
+                eprintln!(
+                    "NO PID: {id}, {:?} after open started. open ended {status}; open said:\n{}\n\
+                     the app's output so far:\n{}\nlsappinfo find said:\n{}\nleftovers this \
+                     launch ended, as (pid, still alive): {leftovers_now:?}\nprocesses running \
+                     from the wrapper: {from_wrapper:?}",
+                    opened.elapsed(),
+                    said.trim(),
+                    app.output(),
+                    found.trim()
+                );
                 assert!(
                     open_ended_well(status.success(), written() > before),
                     "open -g {}: {status}, and the app wrote nothing. open said:\n{said}\nthe \
@@ -1399,51 +1461,84 @@ fn launch_with(
 /// running any other executable than the shared wrapper in `dir` is refused,
 /// never ended: the pid would be a guess, and its wrapper must not be replaced
 /// under it.
+///
+/// The leftover is looked for in LaunchServices' list and in the process table
+/// both: either can miss an app the other names. It counts as ended only once
+/// its pids are gone, the list names none of them, and nothing runs from the
+/// wrapper any more, its daemon among them: the wrapper is rebuilt at the same
+/// path next, and an `open` of it must meet no part of the old app. Returns the
+/// pids it ended.
 #[cfg(target_os = "macos")]
-fn end_leftover(dir: &Path, id: &str) {
+fn end_leftover(dir: &Path, id: &str) -> Vec<u32> {
     let alive = |pid| signal("-0", pid);
+    let wrapper = dir.join(format!("{id}.app"));
+    let exe = wrapper.join("Contents/MacOS/hylla-app");
     let listed = app_pids(id);
-    if listed.is_empty() {
-        return;
-    }
-    let exe = dir
-        .join(format!("{id}.app"))
-        .join("Contents/MacOS/hylla-app");
-    let running = leftovers(listed, &pids_running(&exe), &alive).unwrap_or_else(|foreign| {
+    // An older build's daemon runs the app's executable too, and is no app.
+    let from_wrapper: Vec<u32> = pids_running(&exe)
+        .into_iter()
+        .filter(|&pid| !args_of(pid).is_some_and(|args| runs_as_daemon(&args)))
+        .collect();
+    let running = leftovers(listed.clone(), &from_wrapper, &alive).unwrap_or_else(|foreign| {
         panic!(
             "{id} already runs as {foreign:?}, not from {}; refusing",
             exe.display()
         )
     });
     if running.is_empty() {
-        return;
+        if !listed.is_empty() || !from_wrapper.is_empty() {
+            eprintln!(
+                "LEFTOVER: none of {id} is alive: the system list names {listed:?} and the \
+                 process table names {from_wrapper:?} for {}",
+                exe.display()
+            );
+        }
+        return running;
     }
     eprintln!(
-        "LEFTOVER: {id} already runs as {running:?} from {}, left by a killed run of this \
-         test; ending it before this launch",
+        "LEFTOVER: {id} already runs as {running:?} from {} (system list {listed:?}, process \
+         table {from_wrapper:?}), left by a killed run of this test; ending it before this \
+         launch",
         exe.display()
     );
     for pid in &running {
-        end_pid(*pid);
+        end_pid(*pid, signal);
     }
     // Its terminal-session daemon runs from the same wrapper, which is about
-    // to be replaced; the app's own pids are already gone.
-    for pid in daemon_pids(&dir.join(format!("{id}.app"))) {
+    // to be replaced.
+    for pid in daemon_pids(&wrapper) {
         signal("-TERM", pid);
     }
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let left = still_running(app_pids(id), &alive);
-        if left.is_empty() {
+        let left = not_yet_ended(&running, app_pids(id), &alive);
+        let in_wrapper = daemon_pids(&wrapper);
+        if left.is_empty() && in_wrapper.is_empty() {
             eprintln!("LEFTOVER: {running:?} ended; launching {id}");
-            return;
+            return running;
         }
         assert!(
             Instant::now() < deadline,
-            "{id} still runs as {left:?} 30s after its leftover was ended"
+            "{id} still runs or is listed as {left:?}, and {in_wrapper:?} still run from {}, \
+             30s after its leftover was ended",
+            wrapper.display()
         );
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// What still stands between ending a leftover's pids (`ended`) and the next
+/// launch: those still alive, and of the pids LaunchServices lists under the
+/// id, those still running or ended here. A quit app stays listed for a
+/// moment, and an `open` that meets it may attach to it.
+pub fn not_yet_ended(ended: &[u32], listed: Vec<u32>, alive: &dyn Fn(u32) -> bool) -> Vec<u32> {
+    let mut left: Vec<u32> = ended.iter().copied().filter(|pid| alive(*pid)).collect();
+    for pid in listed {
+        if !left.contains(&pid) && (ended.contains(&pid) || alive(pid)) {
+            left.push(pid);
+        }
+    }
+    left
 }
 
 /// Of the pids LaunchServices lists, those `alive` says still run. It lists a
@@ -1467,11 +1562,21 @@ pub enum Look {
     Many(Vec<u32>),
 }
 
-/// [`Look`] from the pids LaunchServices lists under the id, whether `open`
-/// (which ends once its app has) had ended before they were read, and which
-/// pids still run. Only a running pid is an app: a quit one stays listed for
-/// a moment, and read as the app it would be signalled in its place.
-pub fn look(listed: Vec<u32>, open_ended: bool, alive: &dyn Fn(u32) -> bool) -> Look {
+/// [`Look`] from the pids LaunchServices lists under the id, the pids this
+/// launch ended before it started (`ended_here`, never its app), whether
+/// `open` (which ends once its app has) had ended before they were read, and
+/// which pids still run. Only a running pid is an app: a quit one stays listed
+/// for a moment, and read as the app it would be signalled in its place.
+pub fn look(
+    listed: Vec<u32>,
+    ended_here: &[u32],
+    open_ended: bool,
+    alive: &dyn Fn(u32) -> bool,
+) -> Look {
+    let listed = listed
+        .into_iter()
+        .filter(|pid| !ended_here.contains(pid))
+        .collect();
     match still_running(listed, alive).as_slice() {
         [pid] => Look::App(*pid),
         [] if open_ended => Look::Gone,
@@ -1490,10 +1595,11 @@ pub fn open_ended_well(open_succeeded: bool, app_log_grew: bool) -> bool {
 }
 
 /// What a launch does about the pids LaunchServices lists under its id
-/// before it starts: `Ok` with the running ones to end, all running from the
-/// launch's own wrapper (`from_wrapper`), or `Err` with the running ones that
-/// run anything else. A listed pid that no longer runs is neither: it is an
-/// app that already quit.
+/// before it starts, and those the process table shows running the launch's
+/// own wrapper (`from_wrapper`): `Ok` with every running one of both to end,
+/// or `Err` with the listed running ones that run anything else. A pid that no
+/// longer runs is neither: it is an app that already quit. The process table
+/// counts on its own: the list can be empty while the app runs.
 ///
 /// # Errors
 /// A running pid under the id runs something other than the wrapper.
@@ -1508,11 +1614,15 @@ pub fn leftovers(
         .copied()
         .filter(|pid| !from_wrapper.contains(pid))
         .collect();
-    if foreign.is_empty() {
-        Ok(running)
-    } else {
-        Err(foreign)
+    if !foreign.is_empty() {
+        return Err(foreign);
     }
+    let unlisted: Vec<u32> = from_wrapper
+        .iter()
+        .copied()
+        .filter(|pid| !running.contains(pid) && alive(*pid))
+        .collect();
+    Ok(running.into_iter().chain(unlisted).collect())
 }
 
 /// The data dir `env` gives the app, made absolute and real so a daemon's
@@ -1522,15 +1632,17 @@ fn data_dir_in(env: &[(&str, String)]) -> Option<PathBuf> {
     std::fs::canonicalize(dir).ok()
 }
 
-/// TERM, then KILL after 10s, and wait for `pid` to go.
-fn end_pid(pid: u32) {
-    signal("-TERM", pid);
+/// TERM `pid`, wait up to 10s for it to go, then KILL it, each through
+/// `send`. It does not wait after the KILL; a caller that needs the pid gone
+/// waits for that itself.
+fn end_pid(pid: u32, send: fn(&str, u32) -> bool) {
+    send("-TERM", pid);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while signal("-0", pid) && Instant::now() < deadline {
+    while send("-0", pid) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
     }
-    if signal("-0", pid) {
-        signal("-KILL", pid);
+    if send("-0", pid) {
+        send("-KILL", pid);
     }
 }
 
@@ -1666,8 +1778,14 @@ fn info_plist(id: &str) -> String {
 /// path: an older build's terminal-session daemon ran the same executable.
 #[cfg(target_os = "macos")]
 pub fn app_pids(id: &str) -> Vec<u32> {
+    pids_in(&lsappinfo_find(id))
+}
+
+/// The pids of the apps an `lsappinfo find` answer (`found`) lists.
+#[cfg(target_os = "macos")]
+fn pids_in(found: &str) -> Vec<u32> {
     let mut pids = Vec::new();
-    for asn in app_asns(id) {
+    for asn in asns(found) {
         let info = Command::new("lsappinfo")
             .args(["info", "-only", "pid", &asn])
             .output()
@@ -1703,11 +1821,17 @@ pub fn listed_pid(info: &str) -> Result<Option<u32>, String> {
 /// The ASNs (`ASN:0x0-0x1a2b3c:`) of the apps LaunchServices runs as `id`.
 #[cfg(target_os = "macos")]
 fn app_asns(id: &str) -> Vec<String> {
+    asns(&lsappinfo_find(id))
+}
+
+/// The raw answer of `lsappinfo find bundleid=<id>`.
+#[cfg(target_os = "macos")]
+fn lsappinfo_find(id: &str) -> String {
     let found = Command::new("lsappinfo")
         .args(["find", &format!("bundleid={id}")])
         .output()
         .expect("run lsappinfo find");
-    asns(&String::from_utf8_lossy(&found.stdout))
+    String::from_utf8_lossy(&found.stdout).into_owned()
 }
 
 /// Every ASN in `lsappinfo find` or `front` output, in the bare form
