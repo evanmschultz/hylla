@@ -96,6 +96,11 @@ export function workWrites(
  * {@link workWrites}, returning each call's whole result: a settings call
  * answers in its text alone, saying it waits for the person. Calls run one
  * after another in one session, as {@link workWrites}' do.
+ *
+ * The session blocks this Playwright worker until serve ends. While it
+ * blocks, a page's `page.route` handlers do not run, so none of their
+ * requests go on: a slow serve start shows in a trace as the page's polls
+ * stalling.
  */
 export function workResults(
   calls: readonly WorkCall[],
