@@ -666,19 +666,99 @@ fn a_launch_looks_past_a_listed_app_that_already_ended() {
     // 40 ended; 41 and 42 run.
     let alive = |pid| pid != 40;
     assert_eq!(
-        background::look(vec![40], true, &alive),
+        background::look(vec![40], &[], true, &alive),
         Look::Gone,
         "an app that ended read as running"
     );
-    assert_eq!(background::look(vec![40], false, &alive), Look::NotYet);
-    assert_eq!(background::look(vec![], true, &alive), Look::Gone);
-    assert_eq!(background::look(vec![], false, &alive), Look::NotYet);
-    assert_eq!(background::look(vec![40, 41], true, &alive), Look::App(41));
-    assert_eq!(background::look(vec![41], false, &alive), Look::App(41));
+    assert_eq!(background::look(vec![40], &[], false, &alive), Look::NotYet);
+    assert_eq!(background::look(vec![], &[], true, &alive), Look::Gone);
+    assert_eq!(background::look(vec![], &[], false, &alive), Look::NotYet);
     assert_eq!(
-        background::look(vec![41, 42], false, &alive),
+        background::look(vec![40, 41], &[], true, &alive),
+        Look::App(41)
+    );
+    assert_eq!(
+        background::look(vec![41], &[], false, &alive),
+        Look::App(41)
+    );
+    assert_eq!(
+        background::look(vec![41, 42], &[], false, &alive),
         Look::Many(vec![41, 42])
     );
+}
+
+/// A pid the launch ended as a leftover is never its app, even while the
+/// system still lists it and it still answers: the launch would watch, and
+/// later signal, the old app.
+#[test]
+fn a_launch_never_takes_a_leftover_it_ended_for_its_app() {
+    use background::Look;
+    let alive = |_: u32| true;
+    assert_eq!(
+        background::look(vec![40], &[40], false, &alive),
+        Look::NotYet,
+        "the ended leftover read as this launch's app"
+    );
+    assert_eq!(background::look(vec![40], &[40], true, &alive), Look::Gone);
+    assert_eq!(
+        background::look(vec![40, 41], &[40], false, &alive),
+        Look::App(41),
+        "the ended leftover read as a second app"
+    );
+}
+
+/// The process table names a leftover that LaunchServices does not list:
+/// it is ended all the same, never passed as nothing there.
+#[test]
+fn a_leftover_the_system_list_misses_is_still_ended() {
+    // 40 quit; 41 runs from the wrapper.
+    let alive = |pid| pid != 40;
+    assert_eq!(
+        background::leftovers(vec![], &[41], &alive),
+        Ok(vec![41]),
+        "an empty system list hid a live leftover"
+    );
+    assert_eq!(background::leftovers(vec![40], &[41], &alive), Ok(vec![41]));
+    assert_eq!(background::leftovers(vec![], &[40], &alive), Ok(vec![]));
+}
+
+/// An older build ran the terminal-session daemon as the app's own
+/// executable. The process table names it beside the app, and it is no
+/// leftover app: ended, the shells an update must keep would die.
+#[test]
+fn a_daemon_run_as_the_app_is_no_leftover_app() {
+    let exe = "/build/hylla-launch-x.app/Contents/MacOS/hylla-app";
+    assert!(background::runs_as_daemon(&format!(
+        "{exe} {} serve --socket /data/sessions.sock",
+        hylla_sessions::serve::APP_ARG
+    )));
+    assert!(
+        !background::runs_as_daemon(&format!("{exe} /build/hylla-launch-x.home/workspace")),
+        "the app read as a daemon"
+    );
+}
+
+/// A leftover counts as ended only once its pid is gone and the system no
+/// longer lists it: an `open` that meets the old app may attach to it.
+#[test]
+fn a_leftover_is_ended_only_once_gone_and_unlisted() {
+    // 40 ended and gone; 41 ended and still alive; 42 runs, not ended.
+    let alive = |pid| pid != 40;
+    assert_eq!(
+        background::not_yet_ended(&[40], vec![40], &alive),
+        vec![40],
+        "a gone leftover still listed read as ended"
+    );
+    assert_eq!(
+        background::not_yet_ended(&[41], vec![], &alive),
+        vec![41],
+        "a killed leftover still alive read as ended"
+    );
+    assert_eq!(
+        background::not_yet_ended(&[40], vec![], &alive),
+        Vec::<u32>::new()
+    );
+    assert_eq!(background::not_yet_ended(&[40], vec![42], &alive), vec![42]);
 }
 
 /// `open -W` also ends nonzero for an app that ended before it could start
@@ -817,6 +897,227 @@ fn a_process_named_like_the_app_in_a_wrapper_is_found_by_its_path() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
     assert_eq!(found, [inside.0.id()], "outside is pid {}", outside.0.id());
+}
+
+/// `/bin/sleep 30` children of the test's own, killed and reaped however the
+/// test ends. Only they are ever signalled here.
+#[cfg(target_os = "macos")]
+struct Sleepers(Vec<std::process::Child>);
+
+#[cfg(target_os = "macos")]
+impl Sleepers {
+    fn start(n: usize) -> Self {
+        let mut held = Sleepers(Vec::new());
+        for _ in 0..n {
+            let child = std::process::Command::new("/bin/sleep")
+                .arg("30")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("start /bin/sleep");
+            held.0.push(child);
+        }
+        held
+    }
+
+    fn pid(&self, i: usize) -> u32 {
+        self.0[i].id()
+    }
+
+    /// Whether child `i` still runs, read from its own status: no signal.
+    fn running(&mut self, i: usize) -> bool {
+        matches!(self.0[i].try_wait(), Ok(None))
+    }
+
+    /// Waits up to 10 s for child `i` to end, and reaps it.
+    fn ended(&mut self, i: usize) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while self.running(i) {
+            if std::time::Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        true
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Sleepers {
+    fn drop(&mut self) {
+        for child in &mut self.0 {
+            // Best effort: the child is this test's own and may be gone.
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// The kernel delivers a signal through a token only to the very instance it
+/// names. Every end the launcher sends rests on this; a macOS that changes it
+/// fails here first. Catches: a token read wrongly (another field as the pid
+/// or version), or a `signal_token` that reads any refusal as delivered.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_kernel_signals_only_the_instance_a_token_names() {
+    use background::{signal_token, token_of, Signal};
+    let mut kids = Sleepers::start(2);
+    let (a, b) = (kids.pid(0), kids.pid(1));
+    let ta = token_of(a).expect("the first child's token");
+    let tb = token_of(b).expect("the second child's token");
+    assert_eq!((ta.pid(), tb.pid()), (a, b), "the token names another pid");
+    assert_ne!(ta, tb);
+
+    let mut later = ta;
+    later.0[7] = later.0[7].wrapping_add(1);
+    assert!(
+        !signal_token(&later, Signal::Term).expect("a refusal reads as gone"),
+        "a token of another instance on the same pid was delivered"
+    );
+    let mut crossed = ta;
+    crossed.0[5] = b;
+    assert!(
+        !signal_token(&crossed, Signal::Term).expect("a refusal reads as gone"),
+        "a token carrying another child's pid was delivered"
+    );
+    assert!(
+        kids.running(0) && kids.running(1),
+        "a refused token ended a child"
+    );
+
+    assert!(
+        signal_token(&ta, Signal::Term).expect("the true token"),
+        "the true token was refused"
+    );
+    assert!(
+        kids.ended(0),
+        "TERM through the true token did not end the child"
+    );
+    assert!(
+        kids.running(1),
+        "TERM to the first child reached the second"
+    );
+    assert!(
+        !signal_token(&ta, Signal::Term).expect("a refusal reads as gone"),
+        "the token of a reaped child was delivered"
+    );
+}
+
+/// A process is captured only when the file it runs lies inside the folder
+/// given: a child running `/bin/sleep` is refused against an empty folder of
+/// the test's own, and taken against `/bin`, the folder its program is really
+/// in. Catches: a capture that skips the path check, or checks it as a string
+/// prefix of an unresolved path.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_process_outside_the_shared_folder_is_never_captured() {
+    let kids = Sleepers::start(1);
+    let pid = kids.pid(0);
+    let shared = tempfile::tempdir().expect("an empty shared folder");
+    let refused = background::Proc::capture(pid, shared.path())
+        .expect_err("a process running /bin/sleep was captured inside an empty folder");
+    assert!(refused.contains(&format!("pid {pid}")), "{refused}");
+    let found = background::Proc::capture(pid, Path::new("/bin"))
+        .expect("a process running /bin/sleep is inside /bin")
+        .expect("the child still runs");
+    assert_eq!(found.pid, pid);
+    assert_eq!(
+        found.exe,
+        std::fs::canonicalize("/bin/sleep").expect("/bin/sleep")
+    );
+}
+
+/// An identity is alive only while its own instance runs: a token of another
+/// instance on the same pid reads as gone while the child lives, and the
+/// child's own reads as gone once it is reaped. Catches: an `alive` that asks
+/// only whether the pid exists.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_identity_is_alive_only_while_its_instance_runs() {
+    let mut kids = Sleepers::start(1);
+    let found = background::Proc::capture(kids.pid(0), Path::new("/bin"))
+        .expect("inside /bin")
+        .expect("the child still runs");
+    assert!(found.alive(), "a live child's identity reads as gone");
+    let mut other = found.clone();
+    other.token.0[7] = other.token.0[7].wrapping_add(1);
+    assert!(!other.alive(), "another instance's identity reads as alive");
+    let _ = kids.0[0].kill();
+    let _ = kids.0[0].wait();
+    assert!(!found.alive(), "a reaped child's identity reads as alive");
+}
+
+/// A wrapper whose program, `Contents/MacOS` or `Contents` links outside the
+/// shared folder, or into another wrapper inside it, or that is itself a link
+/// to another wrapper, gives no key to match a process by, even when the
+/// program behind the link is gone; one with no link gives its resolved paths.
+/// Catches: a bounds check made on the unresolved path, skipped when the file
+/// no longer exists, or satisfied by any place inside the shared folder.
+#[cfg(unix)]
+#[test]
+fn a_wrapper_path_that_links_anywhere_but_its_own_place_is_refused() {
+    use std::os::unix::fs::symlink;
+    let shared = tempfile::tempdir().expect("a shared folder");
+    let outside = tempfile::tempdir().expect("a folder outside it");
+    let foreign = outside.path().join("hylla-app");
+    std::fs::write(&foreign, b"not a test app").expect("a file outside");
+    let wrapper = |n: u32| {
+        shared
+            .path()
+            .join(format!("app.hylla.test.bg-bound-{n}.app"))
+    };
+
+    let program = wrapper(1);
+    std::fs::create_dir_all(program.join("Contents/MacOS")).expect("the wrapper");
+    symlink(foreign, program.join("Contents/MacOS/hylla-app")).expect("a linked program");
+    let refused = background::wrapper_bounds(&program, shared.path())
+        .expect_err("a program linked outside was taken as a key");
+    assert!(refused.contains("not to its own place"), "{refused}");
+
+    let folder = wrapper(2);
+    std::fs::create_dir_all(folder.join("Contents")).expect("the wrapper");
+    symlink(outside.path(), folder.join("Contents/MacOS")).expect("a linked folder");
+    background::wrapper_bounds(&folder, shared.path())
+        .expect_err("a Contents/MacOS linked outside was taken as a key");
+
+    let gone = wrapper(3);
+    std::fs::create_dir_all(&gone).expect("the wrapper");
+    symlink(outside.path(), gone.join("Contents")).expect("a linked Contents");
+    background::wrapper_bounds(&gone, shared.path())
+        .expect_err("a gone program behind a link outside was taken as a key");
+
+    let own = wrapper(4);
+    std::fs::create_dir_all(own.join("Contents/MacOS")).expect("the wrapper");
+    std::fs::write(own.join("Contents/MacOS/hylla-app"), b"a test app").expect("its program");
+    let keys = background::wrapper_bounds(&own, shared.path()).expect("a wrapper wholly inside");
+    let real = std::fs::canonicalize(own.join("Contents/MacOS/hylla-app")).expect("resolves");
+    assert_eq!(keys.exe, real);
+    assert_eq!(keys.macos, real.parent().expect("its folder"));
+
+    // Another test's wrapper is inside the shared folder too, and is as
+    // foreign as anything outside it: a link into it gives no key either.
+    let borrowed = wrapper(5);
+    std::fs::create_dir_all(borrowed.join("Contents")).expect("the wrapper");
+    symlink(own.join("Contents/MacOS"), borrowed.join("Contents/MacOS"))
+        .expect("a folder linked into another wrapper");
+    background::wrapper_bounds(&borrowed, shared.path())
+        .expect_err("a Contents/MacOS linked into another wrapper was taken as a key");
+
+    let lent = wrapper(6);
+    std::fs::create_dir_all(lent.join("Contents/MacOS")).expect("the wrapper");
+    symlink(
+        own.join("Contents/MacOS/hylla-app"),
+        lent.join("Contents/MacOS/hylla-app"),
+    )
+    .expect("a program linked into another wrapper");
+    background::wrapper_bounds(&lent, shared.path())
+        .expect_err("a program linked into another wrapper was taken as a key");
+
+    let whole = wrapper(7);
+    symlink(&own, &whole).expect("a wrapper that is a link to another wrapper");
+    background::wrapper_bounds(&whole, shared.path())
+        .expect_err("a wrapper linked to another wrapper was taken as a key");
 }
 
 fn fake_binary(dir: &Path) -> (PathBuf, Vec<u8>) {

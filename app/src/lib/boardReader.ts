@@ -545,7 +545,7 @@ export class BoardReader {
       const was = this.laid.get(c.id);
       if (was?.whole === w && was.light === c && was.stale === stale)
         return was.shown as T;
-      const shown = laidOver(w, c, stale);
+      const shown = laidOver(w, c, stale, was?.shown as T | undefined);
       this.laid.set(c.id, { whole: w, light: c, stale, shown });
       return shown;
     };

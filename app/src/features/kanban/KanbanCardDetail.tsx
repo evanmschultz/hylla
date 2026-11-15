@@ -59,11 +59,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Fold, FoldBar } from "@/components/ui/fold-bar";
 import { More } from "@/components/ui/fold-more";
-import { Input } from "@/components/ui/input";
 import { useAttachmentPlace } from "@/features/attachments/AddFiles";
 import { useBack } from "@/lib/back";
 import {
   clearFieldDraft,
+  type FieldSet,
   fieldDraftKey,
   readFieldDraft,
   useFieldDraft,
@@ -84,8 +84,12 @@ import {
   type KanbanTag,
   type SavedAttachment,
 } from "@/lib/hylla";
+// `kept` names the recipients kept on the device here.
+import { kept as keptEqual } from "@/lib/keptCard";
+import { keptItems } from "@/lib/keptEntries";
 import { requestQuestion } from "@/lib/questionLink";
 import { linkRemoved, onLinkRemoved } from "@/lib/remote/linkStatus";
+import { useKept } from "@/lib/useKept";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { KEYBOARD_BAR } from "@/mobile/KeyboardKeysBar";
 import {
@@ -116,6 +120,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type MouseEvent,
+  memo,
   type ReactElement,
   type ReactNode,
   type Ref,
@@ -187,14 +192,22 @@ import {
   sendFailure,
 } from "./Composer";
 import { CopyText } from "./CopyText";
+import { runCardAction } from "./cardActionRun";
 import { everyFile, filesAsListed } from "./cardFiles";
+import { useCommentTo } from "./commentTo";
 import { DeliveryLine } from "./Delivery";
 import { EntryDetails } from "./EntryDetails";
+import {
+  type Respond,
+  type RespondOn,
+  respondFor,
+  useRespondOn,
+  useUnavailable,
+} from "./entryRespond";
 import { detailsWhat } from "./itemDetails";
 import { useKeptLinks } from "./keptLinks";
 import {
   answerToKey,
-  commentToKey,
   type KeptRecipients,
   keepRecipients,
   readKept,
@@ -240,6 +253,7 @@ import {
   UnsentMarkup,
 } from "./markup/PhoneMarkupViews";
 import { canMarkUp } from "./markup/phoneMarkup";
+import { ParentPickerList } from "./ParentPicker";
 import {
   type Aliases,
   cardRecipients,
@@ -250,9 +264,6 @@ import {
   nextAfterSend,
   recipientChoices,
   replyRecipients,
-  respondAllDiffers,
-  respondAllTo,
-  respondTo,
   sentTo,
 } from "./recipients";
 import {
@@ -264,6 +275,7 @@ import {
 import { SubCardRow } from "./SubCardRow";
 import { othersCommentsOn } from "./seen";
 import { type SendContent, sameSendContent, useSendKeys } from "./sendKeys";
+import { moveSubCard } from "./subCardMove";
 import { UnsentComment } from "./UnsentComment";
 import { leavesTooLittleRoom, useCardHeader } from "./useCardHeader";
 import { WritesOffNote } from "./WritesOff";
@@ -528,7 +540,7 @@ function EntryHead({
  *
  * @param kind what it is, said with its arrow and switch: "reply", "comment"
  */
-function Entry({
+const Entry = memo(function Entry({
   entry,
   kind,
   under,
@@ -549,11 +561,11 @@ function Entry({
   linked?: boolean;
   /**
    * Respond and Respond all, on an entry someone else wrote: each opens the
-   * comment box addressed to exactly whom it says (DL-555 item 3). `all` is
-   * absent when it would address no one Respond does not.
+   * comment box addressed to exactly whom it says (DL-555 item 3).
    */
-  respond?: Respond;
+  respond?: RespondOn;
 }): ReactElement {
+  const responds = respond && respondFor(respond, entry);
   const [shownAs, setShownAs] = useState<ShownAs>("rendered");
   const [folded, setFolded] = useBaselineFold(startsFolded);
   const bodyId = useId();
@@ -575,8 +587,8 @@ function Entry({
         bodyId={bodyId}
         controls={
           <>
-            {respond !== undefined && (
-              <RespondButtons respond={respond} author={entry.author} />
+            {responds !== undefined && (
+              <RespondButtons respond={responds} author={entry.author} />
             )}
             {!folded && rendersDifferently(entry.body) && (
               <ShownAsSwitch
@@ -616,15 +628,7 @@ function Entry({
       </div>
     </li>
   );
-}
-
-/** What an entry's Respond and Respond all do. */
-interface Respond {
-  unavailable: boolean;
-  one: () => void;
-  /** Who Respond all addresses, and what it does; absent when it says nothing more. */
-  all?: { names: string[]; run: () => void };
-}
+});
 
 /**
  * Respond and Respond all, in an entry's first line. Each puts the pinned
@@ -639,6 +643,7 @@ function RespondButtons({
   author: string;
 }): ReactElement {
   const size = isPhoneBuild() ? "touch" : "sm";
+  const unavailable = useUnavailable(respond.unavailable);
   return (
     <>
       <Button
@@ -649,7 +654,7 @@ function RespondButtons({
         data-respond="one"
         // The visible word first, so a voice command that says it still works.
         aria-label={`Respond to ${author}`}
-        aria-disabled={respond.unavailable || undefined}
+        aria-disabled={unavailable}
         onMouseDown={(e) => e.preventDefault()}
         onClick={respond.one}
       >
@@ -663,7 +668,7 @@ function RespondButtons({
           data-reply-button=""
           data-respond="all"
           aria-label={`Respond all: ${respond.all.names.join(", ")}`}
-          aria-disabled={respond.unavailable || undefined}
+          aria-disabled={unavailable}
           onMouseDown={(e) => e.preventDefault()}
           onClick={respond.all.run}
         >
@@ -1410,14 +1415,12 @@ type OpenLinked = (opening: LinkedFileOpening) => void;
 
 /** The card's file a file link names, or `undefined` when it is not on it. */
 function linkedFile(
-  card: DetailCard,
+  files: readonly KanbanAttachment[],
   link: KanbanLink,
 ): { file: KanbanAttachment; lines: LinkedLines } | undefined {
   const target = link.target;
   if (target.kind !== "file") return undefined;
-  const file = cardAttachments(card).find(
-    (a) => a.attachment_id === target.attachment_id,
-  );
+  const file = files.find((a) => a.attachment_id === target.attachment_id);
   return file === undefined ? undefined : { file, lines: target.lines };
 }
 
@@ -1427,9 +1430,11 @@ function linkedFile(
  * "not on the board" notice are the same. A file opens full size at its
  * pinned lines, read by its pin, asking first where it must. A person is not
  * a link, and a file not on the card opens nothing.
+ *
+ * @param files every file on the card (`cardAttachments`)
  */
 function linkOpener(
-  card: DetailCard,
+  files: readonly KanbanAttachment[],
   openLinked: OpenLinked,
 ): (link: KanbanLink) => ((from: HTMLElement) => void) | null {
   return (link) => {
@@ -1439,7 +1444,7 @@ function linkOpener(
       case "comment":
         return () => requestQuestion(target.id, linkTargetWhat(target));
       case "file": {
-        const found = linkedFile(card, link);
+        const found = linkedFile(files, link);
         return found === undefined
           ? null
           : (from) =>
@@ -1460,11 +1465,11 @@ function linkOpener(
 
 /** What Space on a link of the card previews: only a file on the card. */
 function linkPreviewer(
-  card: DetailCard,
+  files: readonly KanbanAttachment[],
   openLinked: OpenLinked,
 ): (link: KanbanLink) => LinkPreviewOpen | null {
   return (link) => {
-    const found = linkedFile(card, link);
+    const found = linkedFile(files, link);
     return found === undefined
       ? null
       : (from, how) =>
@@ -1672,7 +1677,7 @@ function QuestionItem({
   cardId: string;
   bodyIntent: RefObject<number>;
   /** Respond and Respond all for a reply, absent on the reader's own. */
-  respond: (entry: KanbanEntry) => Respond | undefined;
+  respond: RespondOn;
   /** The card's title and body, which a question never repeats. */
   cardWords: { title: string; body: string | null };
   /** The card's title, which names a question asked in the card's words. */
@@ -1883,7 +1888,7 @@ function QuestionItem({
                 entry={a}
                 kind="reply"
                 under={SECTION_LEVEL}
-                respond={respond(a)}
+                respond={respond}
               />
             ))}
           </ul>
@@ -2005,6 +2010,7 @@ function CommentForm({
   dock,
   to,
   setTo,
+  claimTo,
   choices,
 }: {
   cardId: string;
@@ -2033,7 +2039,9 @@ function CommentForm({
    * from the thread.
    */
   to: readonly string[];
-  setTo: (to: string[]) => void;
+  setTo: (to: string[], how?: FieldSet) => void;
+  /** The person typed in the box: a To the page set is theirs now. */
+  claimTo: () => void;
   /** Everyone the person may pick. */
   choices: readonly string[];
 }): ReactElement {
@@ -2050,7 +2058,9 @@ function CommentForm({
     text,
     setText,
     to,
-    setTo,
+    // Taken in from the board, as its text is: the page's, not the person's.
+    // Over a hand pick made while drafts open, card edge-a-recipient-picked-over-a-board-draft-while-the-draft-store-is-closed-is-lost-when-it-opens-2026-11-15
+    setTo: (names) => setTo(names, { typed: false }),
     links,
     setLinks,
   });
@@ -2259,7 +2269,10 @@ function CommentForm({
       recipients={{ picked: to, choices, onChange: setTo }}
       boxRef={boxRef}
       text={text}
-      setText={setText}
+      setText={(next) => {
+        claimTo();
+        setText(next);
+      }}
       files={files}
       setFiles={setFiles}
       filesLabel="Files sent with your comment"
@@ -2665,34 +2678,6 @@ const REFUSED: Record<CardAction, string> = {
 };
 
 /**
- * The cards `card` may go under: every other board card except those already
- * under it at any depth, which would make a loop, in the board's order. A
- * stored loop, which no write makes, ends the walk.
- */
-export function parentChoices(
-  card: KanbanFreeCard,
-  cards: readonly DetailCard[],
-): KanbanFreeCard[] {
-  const board = cards.filter(isBoardCard);
-  const under = new Map<string, string[]>();
-  for (const c of board) {
-    if (c.parent === undefined) continue;
-    under.set(c.parent, [...(under.get(c.parent) ?? []), c.id]);
-  }
-  const below = new Set<string>([card.id]);
-  const todo = [card.id];
-  while (todo.length > 0) {
-    const at = todo.pop() as string;
-    for (const child of under.get(at) ?? []) {
-      if (below.has(child)) continue;
-      below.add(child);
-      todo.push(child);
-    }
-  }
-  return board.filter((c) => !below.has(c.id));
-}
-
-/**
  * Where a board card sits among the others, said after its column: the card
  * it is under, and its sub-cards counted by column (DL-665 item 1). Nothing
  * when it has neither.
@@ -2760,29 +2745,8 @@ function SubCardTree({
     () => new Map(),
   );
   const board = boardCards.filter(isBoardCard);
-  const move = async (child: KanbanFreeCard, column: string): Promise<void> => {
-    if (onMove === undefined) return;
-    const id = child.id;
-    setMoving((s) => new Set(s).add(id));
-    setFailures((f) => {
-      const next = new Map(f);
-      next.delete(id);
-      return next;
-    });
-    const fail = (why: string) => setFailures((f) => new Map(f).set(id, why));
-    try {
-      if (!(await onMove(child, column)))
-        fail("Card not moved. Its state has not changed.");
-    } catch (error) {
-      fail(error instanceof Error ? error.message : String(error));
-    } finally {
-      setMoving((s) => {
-        const next = new Set(s);
-        next.delete(id);
-        return next;
-      });
-    }
-  };
+  const move = (child: KanbanFreeCard, column: string): Promise<void> =>
+    moveSubCard(onMove, setMoving, setFailures, child, column);
   const under = new Map<string, KanbanFreeCard[]>();
   for (const c of board) {
     if (c.parent === undefined) continue;
@@ -3040,8 +3004,6 @@ function CardActions({
   const [askOpen, setAskOpen] = useState(false);
   const [picking, setPicking] = useState(false);
   const [choosing, setChoosing] = useState(false);
-  const [find, setFind] = useState("");
-  const findId = useId();
   const actionsButton = useRef<HTMLButtonElement | null>(null);
   // The button whose question or list is open, for focus to go back to.
   const trigger = useRef<HTMLButtonElement | null>(null);
@@ -3052,28 +3014,9 @@ function CardActions({
   const right = at >= 0 && at < declared.length - 1 ? declared[at + 1] : null;
   const label = (c: KanbanColumn) => columnLabel(columns, c.name);
 
-  const run = async (
-    what: CardAction,
-    act: () => Promise<void>,
-  ): Promise<void> => {
-    setWorking(what);
-    onWorking(ACTION_LABELS[what].busy);
-    onFailed(null);
-    const takesOff = what === "archive" || what === "delete";
-    if (takesOff) onTakingOff(true);
-    try {
-      await act();
-    } catch (err) {
-      if (takesOff) onTakingOff(false);
-      onFailed({
-        what,
-        message: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setWorking(null);
-      onWorking(null);
-    }
-  };
+  const runs = { setWorking, onWorking, onFailed, onTakingOff };
+  const run = (what: CardAction, act: () => Promise<void>): Promise<void> =>
+    runCardAction(runs, ACTION_LABELS[what].busy, what, act);
   // A card leaving the person's own column for one that is not is sent to
   // whom it names, so the move says so before and after (DL-720 item 2).
   const ownColumn = (name: string) =>
@@ -3141,12 +3084,6 @@ function CardActions({
         to === null ? null : to.id,
       );
     });
-  const choices = parentChoices(card, boardCards);
-  const words = find.trim().toLowerCase();
-  const found =
-    words === ""
-      ? choices
-      : choices.filter((c) => c.title.toLowerCase().includes(words));
   const confirm = (what: "archive" | "delete", shown: KanbanFreeCard) =>
     void run(what, async () => {
       if (what === "archive") {
@@ -3241,7 +3178,6 @@ function CardActions({
             data-testid="kanban-card-parent-choose"
             onSelect={() => {
               trigger.current = actionsButton.current;
-              setFind("");
               setChoosing(true);
             }}
           >
@@ -3307,63 +3243,15 @@ function CardActions({
                 : `It is under “${parent.title}” now.`}
             </DialogDescription>
           </DialogHeader>
-          <label htmlFor={findId} className="shrink-0 text-body">
-            Find a card
-          </label>
-          <Input
-            id={findId}
-            value={find}
-            autoComplete="off"
-            onChange={(e) => setFind(e.target.value)}
-            className="shrink-0"
+          <ParentPickerList
+            card={card}
+            columns={columns}
+            boardCards={boardCards}
+            onPick={(c) => {
+              setChoosing(false);
+              reparent(c);
+            }}
           />
-          {found.length === 0 ? (
-            <p role="status" className="text-body text-muted-foreground">
-              {choices.length === 0
-                ? "No other card can hold it."
-                : "No card has those words in its title."}
-            </p>
-          ) : (
-            <ul
-              aria-label="Cards"
-              className="flex min-h-0 flex-col gap-1 overflow-y-auto"
-            >
-              {found.map((c) => {
-                const here = c.id === card.parent;
-                return (
-                  <li key={c.id}>
-                    <Button
-                      type="button"
-                      variant={here ? "secondary" : "ghost"}
-                      size="touch"
-                      disabled={here}
-                      aria-current={here ? "true" : undefined}
-                      data-parent-choice={c.id}
-                      className="h-auto min-h-(--touch-target) w-full flex-col items-start justify-start gap-0 whitespace-normal py-1 text-left"
-                      onClick={() => {
-                        setChoosing(false);
-                        reparent(c);
-                      }}
-                    >
-                      <span className="flex max-w-full items-start gap-1">
-                        {here && (
-                          <HugeiconsIcon
-                            icon={Tick02Icon}
-                            aria-hidden="true"
-                            className="mt-1 shrink-0"
-                          />
-                        )}
-                        <span className="min-w-0 wrap-anywhere">{c.title}</span>
-                      </span>
-                      <span className="text-small font-normal text-muted-foreground">
-                        In {columnLabel(columns, c.column)}
-                      </span>
-                    </Button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
         </DialogContent>
       </Dialog>
       <AlertDialog
@@ -3650,7 +3538,7 @@ export function KanbanCardDetail({
   recipientsDefault = NO_NAMES,
   participants = NO_NAMES,
   aliases = NO_ALIASES,
-  boardCards = NO_CARDS,
+  boardCards: boardCardsRead = NO_CARDS,
   barEnd,
 }: {
   /** Every card the board holds, to name a link to another card by. */
@@ -3704,6 +3592,8 @@ export function KanbanCardDetail({
   deleted?: boolean;
   focusQuestionId?: string | null;
 }): ReactElement | null {
+  // A board read makes the list anew though no card in it changed.
+  const boardCards = useKept(boardCardsRead, keptItems);
   // The pinned box's text box, whichever question or comment it is on.
   const dockBox = useRef<HTMLTextAreaElement | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
@@ -3844,18 +3734,9 @@ export function KanbanCardDetail({
             questionId: replyTo?.id ?? null,
           };
   });
-  // Who the comment box addresses, once the reader or a Respond changed it
-  // from the default: kept on the device with its card's comment, so another
-  // card starts afresh and this one keeps it however the board is redrawn.
-  const [, redrawTo] = useState(0);
-  // `on` is the card as the pick was made on it: what it had seen then.
-  const setCommentTo = (
-    on: NonNullable<typeof card>,
-    names: string[] | null,
-  ): void => {
-    keepRecipients(commentToKey(on.id), names, lastRecipientsChange(on));
-    redrawTo((n) => n + 1);
-  };
+  // Who the comment box addresses, once the reader, a Respond or a board draft
+  // changed it from the default: per card, so another card starts afresh.
+  const [kept, setCommentTo, claimTo] = useCommentTo(card?.id ?? null);
   /**
    * Puts the pinned box on `questionId`, or on a comment when `null`; `to`
    * addresses that comment, as Respond and Respond all do.
@@ -3878,7 +3759,6 @@ export function KanbanCardDetail({
     [recipientsDefault, participants, aliases],
   );
   const choices = recipientChoices(names, writers, person);
-  const kept = card === null ? null : readKept(commentToKey(card.id));
   // A reply on a board card starts with the card's own recipients (card
   // 98ade94c item 4); a run's step card names no one, so its replies start
   // from the board's defaults. Until the card's history is here, who is off
@@ -3889,28 +3769,17 @@ export function KanbanCardDetail({
       : (defaultRecipients(names, person, card) ?? NO_NAMES);
   const commentRecipients: readonly string[] =
     kept === null ? startTo : (keptOnCard(kept, names, card) ?? kept.names);
-  // Only on what someone else wrote: the reader does not respond to themself.
-  // A desktop that names no reader cannot say which entries are someone
-  // else's, nor leave the reader out of Respond all, so it offers neither.
-  const respond = (entry: KanbanEntry): Respond | undefined => {
-    if (person === null || entry.author === person) return undefined;
-    const all = respondAllTo(writers, person, names);
-    // The box opening takes room from the thread: what is answered stays
-    // in sight above it.
-    const unavailable = card?.thread_stale === true;
-    const answer = (to: string[]) => {
-      if (unavailable) return;
+  // The box takes room from the thread: the entry answered stays in sight.
+  const respond = useRespondOn(
+    person,
+    writers,
+    aliases,
+    card?.thread_stale === true,
+    (entry, to) => {
       pick(null, to);
       revealInCard(entryIn(cardBody, entry.id), { block: "nearest" });
-    };
-    return {
-      unavailable,
-      one: () => answer(respondTo(entry.author, names)),
-      all: respondAllDiffers(writers, entry.author, person, names)
-        ? { names: all, run: () => answer(all) }
-        : undefined,
-    };
-  };
+    },
+  );
   const dock = (commentInstead?: () => void): DockShape => ({
     fold: {
       folded,
@@ -3966,22 +3835,27 @@ export function KanbanCardDetail({
   };
 
   const cardFiles = card?.attachments ?? [];
+  // What a link opens changes only with the card's files: a new comment
+  // leaves every piece of text as it was.
+  const linkFiles = useKept(card && cardAttachments(card), keptEqual);
   const openLink = useMemo(
     () =>
-      card === null
+      linkFiles === null
         ? null
-        : linkOpener(card, (opening) => setLinked({ opening, view: "full" })),
-    [card],
+        : linkOpener(linkFiles, (opening) =>
+            setLinked({ opening, view: "full" }),
+          ),
+    [linkFiles],
   );
   // Space previews like Finder on the desktop; the phone opens by a tap.
   const previewLink = useMemo(
     () =>
-      card === null || isPhoneBuild()
+      linkFiles === null || isPhoneBuild()
         ? null
-        : linkPreviewer(card, (opening) =>
+        : linkPreviewer(linkFiles, (opening) =>
             setLinked({ opening, view: "preview" }),
           ),
-    [card],
+    [linkFiles],
   );
   const linkStatus = useLinkStatus(client, card);
   const linkRows = useMemo<LinkRowHost | null>(
@@ -5088,7 +4962,7 @@ export function KanbanCardDetail({
                             e.id !== focusQuestionId &&
                             (openOn?.folds.has(e.id) ?? false)
                           }
-                          respond={respond(e)}
+                          respond={respond}
                         />
                       ))}
                     </ul>
@@ -5238,7 +5112,8 @@ export function KanbanCardDetail({
                   boxRef={dockBox}
                   dock={dock()}
                   to={commentRecipients}
-                  setTo={(names) => setCommentTo(card, names)}
+                  setTo={(names, how) => setCommentTo(card, names, how)}
+                  claimTo={() => claimTo(card.id)}
                   choices={choices}
                   onSending={() => {
                     setSaved(null);

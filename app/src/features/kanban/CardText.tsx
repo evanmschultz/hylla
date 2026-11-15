@@ -15,7 +15,13 @@ import {
 } from "@/modules/markdown/MarkdownText";
 import { MarkdownViewToggle } from "@/modules/markdown/MarkdownViewToggle";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import { createContext, type ReactElement, useContext, useMemo } from "react";
+import {
+  createContext,
+  memo,
+  type ReactElement,
+  useContext,
+  useMemo,
+} from "react";
 
 /** How one piece of card text is shown. */
 export type ShownAs = "rendered" | "raw";
@@ -46,8 +52,11 @@ const opensNothing = (): null => null;
  * @param inline one line inside a heading: no paragraph box, no heading
  * @param under the level of the heading the text sits under
  * @param links what this piece's text links to; a draft's opens nothing
+ *
+ * Drawn again only when what it is handed changes: a thread holds many, and
+ * a part of the card drawn again for another reason must not draw them all.
  */
-export function CardText({
+export const CardText = memo(function CardText({
   text,
   shownAs,
   inline = false,
@@ -93,7 +102,7 @@ export function CardText({
       )}
     </Box>
   );
-}
+});
 
 /**
  * Marks that make rendered text differ from what was written: emphasis, code,

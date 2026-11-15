@@ -684,6 +684,49 @@ describe("Respond and Respond all (DL-554 item 3, DL-555 item 3)", () => {
     fireEvent.click(fresh);
     expect(chips()).toEqual(["lead", "builder", "planner"]);
   });
+  // The row is not drawn again when the thread goes stale and comes back, so
+  // its buttons are the same ones throughout: each press must read the
+  // thread's state as it is then.
+  it("blocks a row's kept reply buttons while the thread goes stale, and frees them after", () => {
+    const c = client();
+    const props = {
+      person: ME,
+      recipientsDefault: ["planner"],
+      client: c.client,
+      onAnswered: vi.fn(),
+      onClose: vi.fn(),
+      onDeleted: vi.fn(),
+      onArchived: vi.fn(),
+      onMoved: vi.fn(),
+    };
+    const card = (stale: boolean) =>
+      boardCard({
+        thread_held: true,
+        ...(stale ? { thread_stale: true } : {}),
+        to: ["planner"],
+        writers: ["lead", ME],
+      });
+    const view = render(<KanbanCardDetail card={card(false)} {...props} />);
+    openPinnedBox();
+    const head = within(entry("c-builder"));
+    const one = head.getByRole("button", { name: "Respond to builder" });
+    const all = head.getByRole("button", { name: "Respond all: lead" });
+    expect(one.getAttribute("aria-disabled")).toBeNull();
+    view.rerender(<KanbanCardDetail card={card(true)} {...props} />);
+    expect(one.getAttribute("aria-disabled")).toBe("true");
+    expect(all.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(one);
+    expect(chips()).toEqual(["planner"]);
+    fireEvent.click(all);
+    expect(chips()).toEqual(["planner"]);
+    view.rerender(<KanbanCardDetail card={card(false)} {...props} />);
+    expect(one.getAttribute("aria-disabled")).toBeNull();
+    expect(all.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(all);
+    expect(chips()).toEqual(["lead"]);
+    fireEvent.click(one);
+    expect(chips()).toEqual(["builder"]);
+  });
   it("Respond all on a card another session started reaches everyone on it but the reader (DL-619 item 4)", async () => {
     const c = panel(
       boardCard({

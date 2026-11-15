@@ -23,8 +23,9 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { parentChoices } from "./board";
 import { DraftBoard } from "./boardDraft.test-support";
-import { KanbanCardDetail, parentChoices } from "./KanbanCardDetail";
+import { KanbanCardDetail } from "./KanbanCardDetail";
 
 await vi.hoisted(async () => {
   const mocks = await import("@tauri-apps/api/mocks");
