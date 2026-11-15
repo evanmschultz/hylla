@@ -581,6 +581,25 @@ describe("Put both in this box", () => {
     ]);
   });
 
+  // A link key written inside code may be the person's literal words; the
+  // join would have to rename it by its bytes, so it is not offered there.
+  it("is not offered where the board's version names a link key inside code", async () => {
+    await changedElsewhere(
+      "start",
+      "Write `[sample](./ref/r1)` to link [the plan](./ref/r1).",
+      "The Mac's version",
+      {
+        theirLinks: [
+          { key: "r1", target: { kind: "card", id: "card-the-plan" } },
+        ],
+      },
+    );
+    expect(choiceNames()).toEqual([
+      "Use the text in this box",
+      "Use the board's version",
+    ]);
+  });
+
   it("is not offered once the draft was sent or removed elsewhere", async () => {
     await removedElsewhere("Words sent on the phone");
     expect(choiceNames()).toEqual(["Keep it as a draft", "Clear this box"]);
