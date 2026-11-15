@@ -3899,6 +3899,31 @@ mod tests {
                 .iter()
                 .any(|p| matches!(p, Piece::Json(v) if v == json))
         }
+
+        /// The output read live since the newest replay ended; nothing while
+        /// a replay is still arriving.
+        fn live_since_replays(&self) -> Vec<u8> {
+            let newest = self
+                .pieces
+                .iter()
+                .rposition(|p| matches!(p, Piece::Json(v) if v.get("replay").is_some()));
+            let from = match newest {
+                Some(at) if matches!(&self.pieces[at], Piece::Json(v) if *v == replay_end()) => {
+                    at + 1
+                }
+                Some(_) => return Vec::new(),
+                None => 0,
+            };
+            self.pieces[from..]
+                .iter()
+                .filter_map(|p| match p {
+                    Piece::Raw(b) => Some(b.as_slice()),
+                    Piece::Json(_) => None,
+                })
+                .flatten()
+                .copied()
+                .collect()
+        }
     }
 
     async fn watch_until(ws: &mut Ws, got: &mut Viewer, done: impl Fn(&Viewer) -> bool) {
@@ -4735,6 +4760,183 @@ mod tests {
             String::from_utf8_lossy(&output[output.len().saturating_sub(200)..]),
             seen.stray,
         );
+    }
+
+    /// DL-488 on an attach, for a program a busy machine does not run while
+    /// its terminal is a row taller. The program reads the size only when it
+    /// runs, so it must still find a size it has not seen and redraw.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_phone_attaching_to_a_cut_full_screen_program_gets_a_repaint_though_the_program_runs_late(
+    ) {
+        let _fresh = testing::fresh();
+        const PTY: u32 = 9304;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (spawned, screen) = resize_listener(PTY, Flood::AtStart);
+        let ready = shows(&screen, b"ready-42", 1).await;
+        let server = testing::serve(
+            &declared_holding(Some(ATTACH_COMMANDS), &BOUNDS, "1"),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+
+        let stopped = Stopped::stop(&spawned);
+        let mut ip = phone(&server).await;
+        let mut seen = Viewer::default();
+        ask(&mut ip, &mut seen, attach_to(1, PTY, "iphone")).await;
+        let cut = serde_json::json!({"replay": "begin", "truncated": true});
+        watch_until(&mut ip, &mut seen, |g| g.saw(&cut)).await;
+        let attached_cut = seen.saw(&cut);
+        let over = go_on_after_repaints(&mut ip, &mut seen, &spawned, stopped).await;
+        watch_until(&mut ip, &mut seen, |g| {
+            occurrences(&g.output(), REDRAWN_AT_ITS_SIZE) > 0
+        })
+        .await;
+        let output = seen.output();
+
+        assert_eq!(
+            (
+                ready,
+                attached_cut,
+                over,
+                occurrences(&output, REDRAWN_AT_ITS_SIZE) > 0,
+                crate::modules::pty::live_size(PTY),
+                spawned.alive(),
+            ),
+            (true, true, true, true, Some((80, 24)), true),
+            "phone ends {:?}\nstray {:?}",
+            String::from_utf8_lossy(&output[output.len().saturating_sub(200)..]),
+            seen.stray,
+        );
+    }
+
+    /// DL-488 on a resync, for a program a busy machine does not run while
+    /// its terminal is a row taller: it must still redraw for the phone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_phone_resynced_to_a_cut_full_screen_program_gets_a_repaint_though_the_program_runs_late(
+    ) {
+        let _fresh = testing::fresh();
+        const PTY: u32 = 9305;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (spawned, screen) = resize_listener(PTY, Flood::Never);
+        let ready = shows(&screen, b"ready-42", 1).await;
+        let server = testing::serve(
+            &declared_holding(Some(ATTACH_COMMANDS), &BOUNDS, "1"),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+
+        let mut ip = phone(&server).await;
+        let mut seen = Viewer::default();
+        ask(&mut ip, &mut seen, attach_to(1, PTY, "iphone")).await;
+        watch_until(&mut ip, &mut seen, |g| g.saw(&replay_end())).await;
+        let whole = seen.saw(&serde_json::json!({"replay": "begin", "truncated": false}));
+        let stopped = Stopped::stop(&spawned);
+        spawned.outrun_viewers();
+        let cut = serde_json::json!({"replay": "begin", "truncated": true});
+        watch_until(&mut ip, &mut seen, |g| g.saw(&cut)).await;
+        let resynced = seen.saw(&cut);
+        let over = go_on_after_repaints(&mut ip, &mut seen, &spawned, stopped).await;
+        watch_until(&mut ip, &mut seen, |g| {
+            occurrences(&g.output(), REDRAWN_AT_ITS_SIZE) > 0
+        })
+        .await;
+        let output = seen.output();
+
+        assert_eq!(
+            (
+                ready,
+                whole,
+                resynced,
+                over,
+                occurrences(&output, REDRAWN_AT_ITS_SIZE) > 0,
+                crate::modules::pty::live_size(PTY),
+                spawned.alive(),
+            ),
+            (true, true, true, true, true, Some((80, 24)), true),
+            "phone ends {:?}\nstray {:?}",
+            String::from_utf8_lossy(&output[output.len().saturating_sub(200)..]),
+            seen.stray,
+        );
+    }
+
+    /// Far past the 50 ms repaint hold the tests declare, so the hold is over
+    /// while the program is stopped, and far short of `next`'s 15 s.
+    const STOPPED_AT_MOST: Duration = Duration::from_secs(2);
+
+    /// `sig` to this test's own child `pid`.
+    fn signal(pid: u32, sig: libc::c_int) -> std::io::Result<()> {
+        assert_ne!(pid, 0, "a pid of 0 would signal the test's own group");
+        // SAFETY: kill only sends a signal, and `pid` is the test's own child,
+        // not reaped while its `Spawned` lives.
+        if unsafe { libc::kill(pid as libc::pid_t, sig) } == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+
+    /// The program stopped, as a busy machine may leave a program unrun. A
+    /// SIGWINCH sent meanwhile waits, and is handled only once it goes on.
+    /// It goes on when this is dropped, so a failing test leaves it free.
+    struct Stopped(u32);
+
+    impl Stopped {
+        fn stop(spawned: &crate::modules::pty::test_support::Spawned) -> Self {
+            let pid = spawned.pid();
+            signal(pid, libc::SIGSTOP).expect("the program stops");
+            Self(pid)
+        }
+    }
+
+    impl Drop for Stopped {
+        fn drop(&mut self) {
+            // Fails only for a program already gone, which needs nothing.
+            let _ = signal(self.0, libc::SIGCONT);
+        }
+    }
+
+    /// Lets the stopped program go on once every repaint begun for the phone
+    /// is over, so all it can read is the size those repaints left. True when
+    /// they were seen over. A product that keeps the taller size until the
+    /// program answers never ends its repaint while the program is stopped,
+    /// so the program goes on after [`STOPPED_AT_MOST`] regardless.
+    async fn go_on_after_repaints(
+        ip: &mut Ws,
+        seen: &mut Viewer,
+        spawned: &crate::modules::pty::test_support::Spawned,
+        stopped: Stopped,
+    ) -> bool {
+        let pid = stopped.0;
+        let regardless = tokio::spawn(async move {
+            tokio::time::sleep(STOPPED_AT_MOST).await;
+            let _ = signal(pid, libc::SIGCONT);
+        });
+        // The stream reads live output only once the repaint after its newest
+        // replay is over. So a marker read live, after every replay, shows
+        // every repaint over. A marker that rode in a later replay comes
+        // before that replay's repaint, so another one is sent.
+        let mut over = false;
+        for round in 0..3 {
+            let marker = format!("repaints-over-{round}");
+            spawned.tell_viewers(marker.as_bytes());
+            watch_until(ip, seen, |g| {
+                occurrences(&g.output(), marker.as_bytes()) > 0
+            })
+            .await;
+            if occurrences(&seen.live_since_replays(), marker.as_bytes()) > 0 {
+                over = true;
+                break;
+            }
+        }
+        regardless.abort();
+        drop(stopped);
+        over
     }
 
     fn resize_listener(

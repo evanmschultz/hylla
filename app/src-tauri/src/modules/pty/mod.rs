@@ -1826,6 +1826,17 @@ pub(crate) mod test_support {
             }
         }
 
+        /// Hands the session's viewers `chunk` as if the program printed it.
+        pub(crate) fn tell_viewers(&self, chunk: &[u8]) {
+            let fanout = self.session.fanout.as_ref().expect("a shared session");
+            fanout.publish(chunk);
+        }
+
+        /// The program's process id: this test's own child.
+        pub(crate) fn pid(&self) -> u32 {
+            self.session.shell_pid
+        }
+
         /// The session's sizing turn, as a resize under way holds it.
         pub(super) fn sizing(&self) -> session::Sizing<'_> {
             self.session.sizing()
