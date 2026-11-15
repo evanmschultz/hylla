@@ -3357,14 +3357,14 @@ function CardGone({
   // Words set aside from the card's boxes are its text too.
   const asides = useAsidesOf(open ? card.id : null);
   const kept = typed === null ? null : [...typed, ...asides];
-  // A comment typed stays in its own box, which stays open under this.
-  const commented =
-    open && readFieldDraft(commentDraftKey(card.id)).trim() !== "";
-  // A store that could not be asked has not said anything was typed either.
-  // An empty one says what is kept, not what was typed: an answer that was
-  // sent and saved leaves nothing kept.
+  // A comment typed stays in its own box, which stays open under this; words
+  // held while its box is shut count, and a box not read is not known.
+  const comment = open ? heldOrKept(commentDraftKey(card.id)) : "";
+  const commented = comment !== null && comment.trim() !== "";
+  // A store not asked has not said anything was typed either. An empty one
+  // says what is kept, not what was typed: a sent, saved answer leaves none.
   const said =
-    kept === null
+    kept === null || (comment === null && kept.length === 0)
       ? "Hylla could not check for text you typed."
       : kept.length === 0 && !commented
         ? "Nothing you typed is kept here."
