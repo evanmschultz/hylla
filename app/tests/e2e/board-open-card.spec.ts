@@ -525,7 +525,7 @@ test.describe("an open card shows its true state (live devserver)", () => {
       await expect(notice).toHaveAttribute("role", "alert");
       await expect(notice).toContainText("Latest thread unavailable");
       await expect(notice).toContainText(
-        `${REASON}. Still waiting for an answer.`,
+        `${REASON} Still waiting for an answer.`,
       );
       await expect(notice).not.toContainText("retrying");
       await expect(

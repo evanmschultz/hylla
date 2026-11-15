@@ -538,10 +538,13 @@ async fn a_draft_is_removed_only_as_read() {
     );
 }
 
-/// A draft keeps text of any length the board takes, blank included, and
-/// one longer than the declared limit is refused whole, writing nothing.
+/// A draft is sized only by the limits its caller gives, and keeps a blank
+/// text with its picks. Over the declared limits it is refused whole,
+/// writing nothing; under unbounded text limits, as the person's own
+/// surfaces give, the same text is kept and reads back whole. Catches the
+/// work graph deciding on its own whose text is bounded.
 #[tokio::test]
-async fn a_draft_over_the_limit_is_refused_and_a_blank_one_is_kept() {
+async fn a_draft_is_sized_only_by_the_limits_given_and_a_blank_one_is_kept() {
     let d = devices().await;
     let on = card(&d.mac, "sized").await;
     let target = DraftTarget::Comment {
@@ -565,6 +568,22 @@ async fn a_draft_over_the_limit_is_refused_and_a_blank_one_is_kept() {
         "{refused:?}"
     );
     assert_eq!(d.mac.high_water().await.expect("mark"), before);
+    let unbounded = d.limits.without_text_limits();
+    let kept = d
+        .mac
+        .draft_save(&target, text(&long, &[]), Some(blank.version), &unbounded)
+        .await
+        .expect("unbounded text is kept");
+    assert_eq!(
+        d.phone
+            .draft(&target)
+            .await
+            .expect("read")
+            .map(|r| r.content.text),
+        Some(long),
+        "read back whole"
+    );
+    assert_eq!(kept.content.text.chars().count(), 200_000);
 }
 
 /// A removal racing a save from the same version never fails: one of them

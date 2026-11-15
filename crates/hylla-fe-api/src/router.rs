@@ -466,7 +466,7 @@ pub fn router(state: RouterState) -> Router {
 impl From<crate::drafts::DraftApiError> for SettingsHttpError {
     fn from(e: crate::drafts::DraftApiError) -> Self {
         match e {
-            crate::drafts::DraftApiError::Refused(said) => SettingsHttpError::Bad(said),
+            crate::drafts::DraftApiError::Refused { reason, .. } => SettingsHttpError::Bad(reason),
             crate::drafts::DraftApiError::Work(inner) => {
                 SettingsHttpError::Internal(inner.to_string())
             }
@@ -493,7 +493,7 @@ async fn draft_save_route(
     board_person(&state)?;
     let cascade = state.board_cascade.as_deref().ok_or_else(|| {
         SettingsHttpError::NotHosted(
-            "this host holds no work.limits declaration, so no draft can be sized".to_owned(),
+            "this host holds no work.limits declaration, so no draft can be saved".to_owned(),
         )
     })?;
     let limits = hylla_work::WorkLimits::resolve(cascade)
