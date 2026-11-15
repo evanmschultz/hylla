@@ -14,8 +14,14 @@ import {
 } from "@/lib/boardReader";
 import type { HyllaClient } from "@/lib/hylla";
 import { useCallback, useEffect, useState } from "react";
+import { MissCount, onlyMissesMoved } from "./boardMisses";
 
-export interface KanbanBoardState extends BoardReadState {
+export interface KanbanBoardState extends Omit<BoardReadState, "misses"> {
+  /**
+   * The board's misses, live: a failed poll that changes nothing else draws
+   * nothing here, and only a box waiting on a read hears it.
+   */
+  misses: MissCount;
   /** Settles once a read begun after the call landed; `true` if it read. */
   refresh: () => Promise<boolean>;
   /** Reads card `id`'s whole thread, and keeps it read; returns the release. */
@@ -38,8 +44,16 @@ export function useKanbanBoard(
     client === undefined ? sharedBoardReader() : boardReaderFor(client),
   );
   const [state, setState] = useState<BoardReadState>(() => reader.current);
+  const [misses] = useState(() => new MissCount(reader.current.misses));
 
-  useEffect(() => reader.watch(setState, intervalMs), [reader, intervalMs]);
+  useEffect(
+    () =>
+      reader.watch((s) => {
+        misses.set(s.misses);
+        setState((was) => (onlyMissesMoved(was, s) ? was : s));
+      }, intervalMs),
+    [reader, intervalMs, misses],
+  );
 
   const refresh = useCallback(() => reader.refresh(), [reader]);
   const hold = useCallback((id: string) => reader.hold(id), [reader]);
@@ -47,5 +61,5 @@ export function useKanbanBoard(
     (id: string) => reader.readThread(id),
     [reader],
   );
-  return { ...state, refresh, hold, readThread };
+  return { ...state, misses, refresh, hold, readThread };
 }
