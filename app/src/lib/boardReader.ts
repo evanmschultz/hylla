@@ -31,6 +31,7 @@ import {
   unchangedSince,
   type WholeCard,
 } from "@/lib/boardCardState";
+import { boardReadFailure, failureWords } from "@/lib/boardReadWords";
 import {
   applyChanges,
   askOf,
@@ -150,23 +151,6 @@ function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** The read every board view needs, which a desktop built before it lacks. */
-export const BOARD_SINCE_CMD = "hylla_kanban_board_since";
-
-/**
- * Why a board read failed, in words that say what to do. A desktop that does
- * not know the changes read is older than this app, or does not allow it:
- * the board cannot load until it does, and saying only "not declared" would
- * send the reader looking in the wrong place.
- */
-function readFailure(err: unknown): string {
-  const said = message(err);
-  // `dispatch` in `src-tauri/src/modules/remote/rpc.rs`: "is not declared"
-  // or "is declared ... but is not yet remotable".
-  if (!said.includes(`"${BOARD_SINCE_CMD}" is `)) return said;
-  return `Your computer does not answer the board read this app uses (${BOARD_SINCE_CMD}). Update Hylla on your computer, or allow it in its Pairing settings. It said: ${said}`;
-}
-
 const readHeard = new Set<() => void>();
 
 /**
@@ -200,6 +184,8 @@ export class BoardReader {
   private declaredMs: number | null = null;
   /** Why the declared cadence could not be read; kept until it can. */
   private declError: string | null = null;
+  /** The board read's failure last logged, so each is logged once. */
+  private logged: string | null = null;
   private loadedSaved = false;
   /** Cards a view holds open, by id, with how many views hold each. */
   private readonly held = new Map<string, number>();
@@ -601,7 +587,7 @@ export class BoardReader {
         `board: the thread of ${id} could not be read: ${message(err)}`,
       );
       // Said where the card is open, so its thread never waits unexplained.
-      this.failedWhy.set(id, message(err));
+      this.failedWhy.set(id, failureWords(err));
       this.publish({ ...this.state });
     }
   }
@@ -658,7 +644,12 @@ export class BoardReader {
       this.retime();
     } catch (err) {
       if (failedOnLink(err)) return;
-      this.declError = `How often the board checks for changes is not declared: ${message(err)}`;
+      const declError = `How often the board checks for changes is not declared: ${failureWords(err)}`;
+      if (declError !== this.declError)
+        console.warn(
+          `board: the board's cadence could not be read: ${message(err)}`,
+        );
+      this.declError = declError;
     }
   }
 
@@ -735,6 +726,7 @@ export class BoardReader {
         // The board is quiet: the newest copy is kept now.
         this.keepNewest();
         for (const id of this.wholeFailed) void this.readWhole(id);
+        this.logged = null;
         if (this.state.error !== this.declError)
           this.publish({ ...this.state, error: this.declError });
         return { ok: true };
@@ -775,6 +767,7 @@ export class BoardReader {
       }
       const savedAt = new Date().toISOString();
       const wasStale = this.state.stale;
+      this.logged = null;
       this.publish({
         ...this.state,
         board: this.shown(next),
@@ -794,7 +787,12 @@ export class BoardReader {
       return { ok: true };
     } catch (err) {
       if (this.ended) return this.endedOutcome();
-      const error = readFailure(err);
+      // The notice says the person's words; the log keeps the request line.
+      if (message(err) !== this.logged) {
+        this.logged = message(err);
+        console.warn(`board: the board could not be read: ${this.logged}`);
+      }
+      const error = boardReadFailure(err);
       const misses = this.state.misses + (failedOnLink(err) ? 0 : 1);
       if (error !== this.state.error || misses !== this.state.misses)
         this.publish({ ...this.state, error, misses });
