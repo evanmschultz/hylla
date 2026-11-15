@@ -413,6 +413,13 @@ impl SqliteStorage {
         if !node_embeddings_table_present(conn)? {
             return Ok(());
         }
+        // A table that has the column takes no lock.
+        if embedding_table_columns(conn)?
+            .iter()
+            .any(|(name, _)| name == "uuid")
+        {
+            return Ok(());
+        }
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let columns = embedding_table_columns(&tx)?;
         if columns.iter().any(|(name, _)| name == "uuid") {
@@ -557,6 +564,11 @@ impl SqliteStorage {
         if !node_embeddings_table_present(conn)? {
             return Ok(());
         }
+        // A versioned table takes no lock. Any other shape is decided by the
+        // re-probe under the lock below.
+        if classify_wg6(&embedding_table_columns(conn)?) == Wg6Shape::Versioned {
+            return Ok(());
+        }
 
         // IMMEDIATE txn: acquires the write lock at BEGIN, so a second handle
         // racing this same migration BLOCKS here until we commit, then re-probes
@@ -680,6 +692,10 @@ impl SqliteStorage {
         dim: NonZeroU32,
     ) -> Result<(), SqliteError> {
         if !node_embeddings_table_present(conn)? {
+            return Ok(());
+        }
+        // A faceted table takes no lock.
+        if classify_facet(&embedding_table_columns(conn)?) == FacetShape::Keyed {
             return Ok(());
         }
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1281,6 +1297,16 @@ enum SweepReach<'a> {
     WholeScope,
 }
 
+/// Whether one sweep retires what it finds or only counts it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SweepWrites {
+    Retire,
+    /// Reads only: `retired` counts the rows a retiring sweep would update.
+    /// While that count is zero, every other field is what a retiring sweep
+    /// returns, since it would write nothing either.
+    CountOnly,
+}
+
 /// Retires the embedding windows of the node windows THIS write closed,
 /// inside the caller's committed write transaction.
 ///
@@ -1332,6 +1358,7 @@ pub(crate) fn sweep_orphan_embedding_windows(
         artifact_id,
         branch,
         SweepReach::Closed(closed),
+        SweepWrites::Retire,
     )?;
     Ok(outcome.retired)
 }
@@ -1359,7 +1386,14 @@ pub(crate) fn sweep_every_orphan_embedding_window(
     artifact_id: &str,
     branch: &str,
 ) -> Result<SweepOutcome, SqliteError> {
-    sweep_embedding_windows(tx, scope_kind, artifact_id, branch, SweepReach::WholeScope)
+    sweep_embedding_windows(
+        tx,
+        scope_kind,
+        artifact_id,
+        branch,
+        SweepReach::WholeScope,
+        SweepWrites::Retire,
+    )
 }
 
 /// Runs [`sweep_every_orphan_embedding_window`] over every scope that holds an
@@ -1377,6 +1411,10 @@ pub(crate) fn sweep_every_orphan_embedding_window(
 /// Rows it cannot repair do not stop the store opening: they come back in
 /// [`SweepOutcome::refused`] for the caller to warn about.
 ///
+/// A read-only pass runs first, so a store with nothing to retire takes no
+/// write lock: its outcome is the one the locked sweep would return. Only a
+/// store with a row to retire, or a pass that failed, runs the locked sweep.
+///
 /// # Errors
 /// Any error ends the sweep, and dropping the transaction rolls it back:
 /// [`SqliteError::Backend`] on a driver failure or a badly typed row; an
@@ -1389,7 +1427,27 @@ pub(crate) fn sweep_orphan_embedding_windows_at_open(
     if !node_embeddings_table_present(conn)? {
         return Ok(SweepOutcome::default());
     }
+    let counted = {
+        // Deferred, and it only reads: one snapshot, no write lock.
+        let read = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
+        let counted = sweep_open_scopes(&read, SweepWrites::CountOnly);
+        read.rollback()?;
+        counted
+    };
+    if let Ok(outcome) = counted
+        && outcome.retired == 0
+    {
+        return Ok(outcome);
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let outcome = sweep_open_scopes(&tx, SweepWrites::Retire)?;
+    tx.commit()?;
+    Ok(outcome)
+}
+
+/// The open-time sweep's body over every scope holding an open embedding,
+/// inside the caller's transaction.
+fn sweep_open_scopes(tx: &Connection, writes: SweepWrites) -> Result<SweepOutcome, SqliteError> {
     let scopes: Vec<(String, String, String)> = {
         // Ordered so the scopes sweep, and fail, in the same order every open.
         let mut stmt = tx.prepare(
@@ -1408,15 +1466,26 @@ pub(crate) fn sweep_orphan_embedding_windows_at_open(
     };
     let mut outcome = SweepOutcome::default();
     for (scope_kind, artifact_id, branch) in &scopes {
-        let swept = sweep_every_orphan_embedding_window(&tx, scope_kind, artifact_id, branch)?;
-        if swept.retired > 0 && scope_kind == "artifact" {
+        let swept = match writes {
+            SweepWrites::Retire => {
+                sweep_every_orphan_embedding_window(tx, scope_kind, artifact_id, branch)?
+            }
+            SweepWrites::CountOnly => sweep_embedding_windows(
+                tx,
+                scope_kind,
+                artifact_id,
+                branch,
+                SweepReach::WholeScope,
+                SweepWrites::CountOnly,
+            )?,
+        };
+        if writes == SweepWrites::Retire && swept.retired > 0 && scope_kind == "artifact" {
             let artifact = hylla_model::ArtifactRef::new(artifact_id.as_str(), branch.as_str())?;
-            bump_mutation_epoch(&tx, &artifact)?;
+            bump_mutation_epoch(tx, &artifact)?;
         }
         outcome.retired += swept.retired;
         outcome.refused.extend(swept.refused);
     }
-    tx.commit()?;
     Ok(outcome)
 }
 
@@ -1487,6 +1556,7 @@ fn sweep_embedding_windows(
     artifact_id: &str,
     branch: &str,
     reach: SweepReach<'_>,
+    writes: SweepWrites,
 ) -> Result<SweepOutcome, SqliteError> {
     let identities: BTreeSet<&NodeId> = match reach {
         SweepReach::Closed(closed) => closed.iter().collect(),
@@ -1586,6 +1656,10 @@ fn sweep_embedding_windows(
         // and simply not this sweep's to stamp.
         if crate::apply::is_gdd_working_band(Snapshot::new(close_value)) {
             exempt.insert(key);
+            continue;
+        }
+        if writes == SweepWrites::CountOnly {
+            outcome.retired += 1;
             continue;
         }
 
@@ -2835,6 +2909,9 @@ mod tests {
 
     #[tokio::test]
     async fn the_open_time_sweep_returns_a_real_writer_lock_instead_of_a_warning() {
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/sweep-open-lock", "main").expect("artifact");
+        let scope = Scope::Artifact(artifact.clone());
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("sweep-lock.sqlite3");
         let storage = SqliteStorage::open_local(&path).await.expect("open");
@@ -2842,24 +2919,67 @@ mod tests {
             .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).expect("dim"))
             .expect("configure");
         storage.ensure_schema().await.expect("schema");
-        let rival = Connection::open(&path).expect("rival connection");
-        rival
-            .execute_batch("BEGIN IMMEDIATE")
-            .expect("hold writer lock");
-        let result = storage
+        let left = located_eligible_node(&artifact, "left-behind", s1(), "src/left.rs");
+        apply_nodes(&storage, scope.clone(), vec![left.clone()]).await;
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&left, 0)])
+            .await
+            .expect("seed the vector");
+        let (store, file) = (&storage, &path);
+        let sweep_under_a_held_lock = move || async move {
+            let rival = Connection::open(file).expect("rival connection");
+            rival
+                .execute_batch("BEGIN IMMEDIATE")
+                .expect("hold writer lock");
+            let result = store
+                .conn
+                .with_conn(|conn| {
+                    conn.busy_timeout(std::time::Duration::ZERO)?;
+                    embedding_sweep_at_open(conn)
+                })
+                .await;
+            rival
+                .execute_batch("ROLLBACK")
+                .expect("release writer lock");
+            result
+        };
+
+        // Nothing to retire: the sweep only reads, so the held lock is no
+        // obstacle.
+        assert_eq!(
+            sweep_under_a_held_lock()
+                .await
+                .expect("a sweep that only reads"),
+            None
+        );
+
+        // An orphan an older build left: the sweep must write, so it meets
+        // the lock and returns it for the open's retry.
+        let c2 = Snapshot::committed(2).expect("c2");
+        let (sk, aid, br) = scope_columns(&scope);
+        let closed = storage
             .conn
-            .with_conn(|conn| {
-                conn.busy_timeout(std::time::Duration::ZERO)?;
-                embedding_sweep_at_open(conn)
-            })
-            .await;
-        rival
-            .execute_batch("ROLLBACK")
-            .expect("release writer lock");
-        let error = result.expect_err("a held writer must reach the open's retry route");
+            .execute_returning(
+                "UPDATE nodes SET version_end = ?5
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                   AND node_id = ?4 AND version_end IS NULL
+                 RETURNING 1",
+                (sk, aid, br, left.core.id.as_str(), c2.value()),
+            )
+            .await
+            .expect("an older build's close");
+        assert_eq!(closed, 1);
+        let error = sweep_under_a_held_lock()
+            .await
+            .expect_err("a held writer must reach the open's retry route");
         assert!(
             matches!(error, SqliteError::WriteContentionUndeclared { .. }),
             "the connection reports the undeclared lock policy, not a data warning: {error:?}"
+        );
+        assert_eq!(
+            embedding_windows(&storage, &scope, &left.core.id).await,
+            vec![(s1().value(), None)],
+            "the refused sweep changed nothing"
         );
         let restored = storage
             .conn
@@ -2867,6 +2987,11 @@ mod tests {
             .await
             .expect("the same sweep succeeds after the rival releases");
         assert_eq!(restored, None);
+        assert_eq!(
+            embedding_windows(&storage, &scope, &left.core.id).await,
+            vec![(s1().value(), Some(c2.value()))],
+            "once free, the sweep retires the orphan"
+        );
     }
 
     #[tokio::test]
