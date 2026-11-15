@@ -43,7 +43,11 @@ pub fn manifest_dir() -> PathBuf {
 /// under the wrapper's bundle id. The wrapper itself is kept (see the drop).
 pub struct Reaped {
     /// None until the launched app is found; nothing is signalled before then.
+    /// A test that sets it to None stops every later signal to the app.
     pub pid: Option<u32>,
+    /// The app's own instance, found with `pid`: everything signalled to the
+    /// app goes through it, never through the bare pid.
+    found: Option<Proc>,
     /// Set when the app is this test's own child.
     child: Option<Child>,
     /// The launch wrapper and the bundle id macOS keeps the app's state under.
@@ -168,11 +172,11 @@ impl Reaped {
         if let Some(child) = &mut self.child {
             let _ = child.kill();
             let _ = child.wait();
-        } else if let Some(pid) = self.pid {
-            end_pid(pid, teardown_signal);
-            // A second stop, from the drop, must not signal a pid the system
-            // may since have given to another process.
+        } else if let Some(found) = self.found() {
+            end_pid(&found);
+            // A second stop, from the drop, has nothing left to end.
             self.pid = None;
+            self.found = None;
         }
         if let Some(parker) = self.parker.take() {
             parker.end();
@@ -185,51 +189,65 @@ impl Reaped {
         }
     }
 
+    /// The app's own instance while `pid` still names it: a test that cleared
+    /// `pid` has ended every signal to it.
+    fn found(&self) -> Option<Proc> {
+        self.found
+            .clone()
+            .filter(|found| Some(found.pid) == self.pid)
+    }
+
     /// Ends the app at once with SIGKILL, as a crash or a force quit does: no
-    /// handler of its own runs. Only the app this launch found is signalled,
-    /// and only while that pid still runs this launch's wrapper, so a pid the
-    /// system gave to another process since is never touched.
+    /// handler of its own runs. Only the instance this launch found, running
+    /// this launch's wrapper, is signalled: a pid the system gave to another
+    /// process since is never touched.
     ///
     /// # Panics
-    /// The launch had no wrapper, the app was never found, it runs another
-    /// program now, or it outlives the signal by 10 s.
+    /// The launch had no wrapper, the app was never found, it ran another
+    /// program, it is gone, or it outlives the signal by 10 s.
     pub fn kill_now(&mut self) {
-        let exe = self
+        let wrapper = self
             .wrapper_path()
-            .expect("only a background launch is killed this way")
-            .join("Contents/MacOS/hylla-app");
-        let exe = exe.as_path();
-        let pid = self
-            .pid
+            .expect("only a background launch is killed this way");
+        let exe = bounds(wrapper).exe;
+        let found = self
+            .found()
             .expect("the app was never found, so it cannot be killed");
+        let pid = found.pid;
         assert!(
-            pids_running(exe).contains(&pid),
+            found.exe == exe,
+            "pid {pid} ran {}, not {}; it is not this test's to kill",
+            found.exe.display(),
+            exe.display()
+        );
+        assert!(
+            found.alive(),
             "pid {pid} no longer runs {}; it is not this test's to kill",
             exe.display()
         );
         assert!(
-            signal("-KILL", pid),
+            found.signal(Signal::Kill),
             "SIGKILL to the app ({pid}) was refused"
         );
         let deadline = Instant::now() + Duration::from_secs(10);
-        while signal("-0", pid) {
+        while found.alive() {
             assert!(
                 Instant::now() < deadline,
                 "the app ({pid}) outlived SIGKILL"
             );
             std::thread::sleep(Duration::from_millis(50));
         }
-        // Gone: a later stop must not signal a pid the system may reuse.
+        // Gone: a later stop has nothing to end.
         self.pid = None;
+        self.found = None;
         self.stop();
     }
 
     pub fn alive(&mut self) -> bool {
-        match (&mut self.child, self.pid) {
-            (Some(child), _) => matches!(child.try_wait(), Ok(None)),
-            (None, Some(pid)) => signal("-0", pid),
-            (None, None) => false,
+        if let Some(child) = &mut self.child {
+            return matches!(child.try_wait(), Ok(None));
         }
+        self.found().is_some_and(|found| found.alive())
     }
 
     /// The exit code once the app has exited, when this process can observe
@@ -326,35 +344,280 @@ fn launchd_exit(_id: &str, _pid: u32, _since: Duration) -> String {
     "<no launchd here>".to_owned()
 }
 
-/// `kill <sig> <pid>`; whether it was delivered.
-///
-/// # Panics
-/// `kill` could not start. That says nothing about the pid, and read as "not
-/// delivered" it would make a live app read as gone.
-fn signal(sig: &str, pid: u32) -> bool {
-    try_signal(sig, pid).unwrap_or_else(|e| panic!("start kill {sig} {pid}: {e}"))
+/// One process instance as the kernel knows it: its audit token. `0[5]` is the
+/// pid and `0[7]` the instance's version, which a new process on the same pid,
+/// or an exec, changes. A signal sent through it reaches that instance or
+/// nothing: this launcher runs beside the developer's own app and its session
+/// daemon, and a bare pid may since name one of them.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Token(pub [u32; 8]);
+
+impl Token {
+    /// The pid the token names.
+    pub fn pid(&self) -> u32 {
+        self.0[5]
+    }
 }
 
-/// [`signal`] for teardown, which must not panic: a `kill` that could not
-/// start is said on stderr and reads as not delivered.
-fn teardown_signal(sig: &str, pid: u32) -> bool {
-    try_signal(sig, pid).unwrap_or_else(|e| {
-        eprintln!("teardown: kill {sig} {pid} could not start: {e}");
-        false
+/// The signals this launcher ends a process with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signal {
+    Term,
+    Kill,
+}
+
+#[cfg(target_os = "macos")]
+mod kernel {
+    #![allow(non_camel_case_types, non_upper_case_globals)]
+
+    use super::Token;
+
+    pub type mach_port_name_t = libc::c_uint;
+
+    /// `task_info` flavor for the audit token, from `mach/task_info.h`.
+    pub const TASK_AUDIT_TOKEN: libc::task_flavor_t = 15;
+    /// Its size in naturals: `sizeof(audit_token_t) / sizeof(natural_t)`.
+    pub const TASK_AUDIT_TOKEN_COUNT: libc::mach_msg_type_number_t = 8;
+
+    extern "C" {
+        /// This task's own port, which `mach_task_self()` reads.
+        pub static mach_task_self_: libc::mach_port_t;
+        /// From `mach/mach_traps.h`.
+        pub fn task_name_for_pid(
+            target_tport: mach_port_name_t,
+            pid: libc::c_int,
+            tn: *mut mach_port_name_t,
+        ) -> libc::kern_return_t;
+        /// From `mach/mach_port.h`.
+        pub fn mach_port_deallocate(
+            task: libc::mach_port_t,
+            name: mach_port_name_t,
+        ) -> libc::kern_return_t;
+        /// From `libproc.h`: `sig` to the instance `audittoken` names, or
+        /// `ESRCH` when no process is that instance now.
+        pub fn proc_signal_with_audittoken(audittoken: *mut Token, sig: libc::c_int)
+            -> libc::c_int;
+    }
+}
+
+/// The token of the process `pid` names now; `None` when it names none this
+/// process can see: it is gone, or not ours to see.
+#[cfg(target_os = "macos")]
+pub fn token_of(pid: u32) -> Option<Token> {
+    let raw = libc::c_int::try_from(pid).ok()?;
+    let mut name: kernel::mach_port_name_t = 0;
+    // SAFETY: `name` is a valid place for the port the call returns, and the
+    // task port read is this process's own, set before `main`.
+    let got = unsafe { kernel::task_name_for_pid(kernel::mach_task_self_, raw, &mut name) };
+    if got != 0 {
+        return None;
+    }
+    let mut token = Token([0; 8]);
+    let mut count = kernel::TASK_AUDIT_TOKEN_COUNT;
+    // SAFETY: `token` holds the eight naturals `count` says, and `name` is the
+    // live name port the call above returned.
+    let read = unsafe {
+        libc::task_info(
+            name,
+            kernel::TASK_AUDIT_TOKEN,
+            token.0.as_mut_ptr().cast(),
+            &mut count,
+        )
+    };
+    // SAFETY: `name` is a right this function holds, released once here.
+    unsafe { kernel::mach_port_deallocate(kernel::mach_task_self_, name) };
+    (read == 0 && count == kernel::TASK_AUDIT_TOKEN_COUNT && token.pid() == pid).then_some(token)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn token_of(_pid: u32) -> Option<Token> {
+    None
+}
+
+/// Sends `sig` to the instance `token` names: `Ok(true)` once delivered,
+/// `Ok(false)` when no process is that instance now (the kernel's `ESRCH`),
+/// `Err` for any other refusal.
+#[cfg(target_os = "macos")]
+pub fn signal_token(token: &Token, sig: Signal) -> std::io::Result<bool> {
+    let number = match sig {
+        Signal::Term => libc::SIGTERM,
+        Signal::Kill => libc::SIGKILL,
+    };
+    let mut token = *token;
+    // SAFETY: `token` is a whole audit token on this stack, which the call
+    // only reads.
+    let sent = unsafe { kernel::proc_signal_with_audittoken(&mut token, number) };
+    let code = match sent {
+        0 => return Ok(true),
+        -1 => std::io::Error::last_os_error().raw_os_error().unwrap_or(-1),
+        code => code,
+    };
+    if code == libc::ESRCH {
+        Ok(false)
+    } else {
+        Err(std::io::Error::from_raw_os_error(code))
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn signal_token(_token: &Token, _sig: Signal) -> std::io::Result<bool> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "a signal bound to a process instance is macOS's",
+    ))
+}
+
+/// The path of the file the process `pid` names runs, while one does.
+#[cfg(target_os = "macos")]
+fn path_of(pid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let raw = libc::c_int::try_from(pid).ok()?;
+    let mut buf = vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let size = u32::try_from(buf.len()).ok()?;
+    // SAFETY: `buf` is writable for the `size` bytes passed.
+    let n = unsafe { libc::proc_pidpath(raw, buf.as_mut_ptr().cast(), size) };
+    let n = usize::try_from(n)
+        .ok()
+        .filter(|n| *n > 0 && *n <= buf.len())?;
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..n])))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn path_of(_pid: u32) -> Option<PathBuf> {
+    None
+}
+
+/// A process this launcher may signal: one instance, known by its token, and
+/// the file it runs, resolved, inside folders of this launcher's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proc {
+    pub pid: u32,
+    pub token: Token,
+    pub exe: PathBuf,
+}
+
+impl Proc {
+    /// The process `pid` names now, once the file it runs is shown inside
+    /// `shared`, the folder of test apps.
+    ///
+    /// # Errors
+    /// It runs a file outside `shared`: not this launcher's, so never
+    /// signalled.
+    pub fn capture(pid: u32, shared: &Path) -> Result<Option<Proc>, String> {
+        Self::capture_in(pid, &[shared.to_path_buf()])
+    }
+
+    /// [`Proc::capture`] against several folders, each resolved first.
+    /// `Ok(None)` when `pid` names no process, or names another instance by
+    /// the second look than by the first: there is nothing of that one left
+    /// to end.
+    ///
+    /// # Errors
+    /// It runs a file outside every one of `roots`.
+    pub fn capture_in(pid: u32, roots: &[PathBuf]) -> Result<Option<Proc>, String> {
+        let Some(token) = token_of(pid) else {
+            return Ok(None);
+        };
+        let Some(exe) = path_of(pid) else {
+            return Ok(None);
+        };
+        // The same instance both times holds `pid` all the way between, so
+        // the path read is that instance's.
+        if token_of(pid) != Some(token) {
+            return Ok(None);
+        }
+        let exe = resolved(&exe);
+        let roots: Vec<PathBuf> = roots
+            .iter()
+            .filter_map(|root| std::fs::canonicalize(root).ok())
+            .collect();
+        if pid > 1 && roots.iter().any(|root| inside(&exe, root)) {
+            Ok(Some(Proc { pid, token, exe }))
+        } else {
+            Err(format!(
+                "pid {pid} runs {}, outside {roots:?}: not this launcher's to signal",
+                exe.display()
+            ))
+        }
+    }
+
+    /// Whether this very instance still runs.
+    pub fn alive(&self) -> bool {
+        token_of(self.pid) == Some(self.token)
+    }
+
+    /// Sends `sig` to this instance alone; whether it was delivered. A refusal
+    /// other than "gone" is said on stderr, never raised: teardown calls this.
+    pub fn signal(&self, sig: Signal) -> bool {
+        signal_token(&self.token, sig).unwrap_or_else(|e| {
+            eprintln!("{sig:?} to {self:?} was refused: {e}");
+            false
+        })
+    }
+}
+
+/// Whether `path` lies under `root` as a path, never as a string prefix:
+/// `/x/a` holds `/x/a/b`, never `/x/ab`, and never itself.
+fn inside(path: &Path, root: &Path) -> bool {
+    path.is_absolute() && root.is_absolute() && path.starts_with(root) && path != root
+}
+
+/// A wrapper's own paths, each resolved and shown inside the shared folder:
+/// the only keys a process is matched by before it is signalled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bounds {
+    /// The shared folder of test apps, resolved.
+    pub shared: PathBuf,
+    /// The wrapper itself.
+    pub wrapper: PathBuf,
+    /// Its `Contents/MacOS`, where the app and its daemon's program sit.
+    pub macos: PathBuf,
+    /// The app's program.
+    pub exe: PathBuf,
+}
+
+/// [`Bounds`] of `wrapper` in `shared`.
+///
+/// # Errors
+/// `shared` does not resolve, or the wrapper, its `Contents/MacOS` or its
+/// program resolves outside it: a link there would make a match name a
+/// process that is not a test app's.
+pub fn wrapper_bounds(wrapper: &Path, shared: &Path) -> Result<Bounds, String> {
+    let shared = std::fs::canonicalize(shared)
+        .map_err(|e| format!("resolve the shared folder {}: {e}", shared.display()))?;
+    let check = |path: &Path| {
+        let real = resolved(path);
+        if inside(&real, &shared) {
+            Ok(real)
+        } else {
+            Err(format!(
+                "{} resolves to {}, outside the shared folder {}: refusing to match or \
+                 signal anything by it",
+                path.display(),
+                real.display(),
+                shared.display()
+            ))
+        }
+    };
+    let macos = wrapper.join("Contents/MacOS");
+    let wrapper = check(wrapper)?;
+    let exe = check(&macos.join("hylla-app"))?;
+    let macos = check(&macos)?;
+    Ok(Bounds {
+        shared,
+        wrapper,
+        macos,
+        exe,
     })
 }
 
-/// `kill <sig> <pid>`: whether it was delivered, or why `kill` could not
-/// start. Refuses pid 0 and 1: `kill 0` signals this whole process group.
-fn try_signal(sig: &str, pid: u32) -> std::io::Result<bool> {
-    if pid <= 1 {
-        return Ok(false);
-    }
-    Command::new("kill")
-        .args([sig, &pid.to_string()])
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
+/// [`wrapper_bounds`] of `wrapper` in the [`shared_dir`].
+///
+/// # Panics
+/// A path of the wrapper resolves outside it.
+fn bounds(wrapper: &Path) -> Bounds {
+    wrapper_bounds(wrapper, shared_dir()).unwrap_or_else(|why| panic!("{why}"))
 }
 
 // Teardown must not copy arbitrary child output into the test runner's log.
@@ -519,8 +782,13 @@ impl Drop for Reaped {
             // ended only when the file it runs is inside this launch's own
             // folders, so a pid the system gave to another process since, and
             // nothing of the developer's, is ever reached.
-            // Resolved, as `ps` names a process's file.
-            let mut roots = vec![resolved(wrapper)];
+            // Resolved, as the kernel names a process's file. The wrapper
+            // counts only once it resolves inside the shared folder.
+            let mut roots = Vec::new();
+            match wrapper_bounds(wrapper, shared_dir()) {
+                Ok(bounds) => roots.push(bounds.wrapper),
+                Err(why) => eprintln!("reaping {id}: no daemon is matched by its wrapper: {why}"),
+            }
             roots.extend(self.made_home.as_deref().map(resolved));
             roots.extend(self.data_dir.clone());
             let mut evidence = self.handed_daemons.clone();
@@ -528,25 +796,25 @@ impl Drop for Reaped {
             evidence.extend(self.data_dir.as_deref().and_then(serving_daemon));
             evidence.sort_unstable();
             evidence.dedup();
-            let running: Vec<(u32, String)> = evidence
-                .into_iter()
-                .filter_map(|pid| exe_of(pid).map(|exe| (pid, exe)))
-                .collect();
-            let (ours, theirs) = owned_by(&running, &roots);
-            for (pid, exe) in theirs {
-                eprintln!(
-                    "daemon pid {pid}, named by this launch's log or data dir, now runs {exe}, \
-                     outside this launch's folders; left running"
-                );
+            let mut ours = Vec::new();
+            for pid in evidence {
+                match Proc::capture_in(pid, &roots) {
+                    Ok(Some(found)) => ours.push(found),
+                    Ok(None) => {}
+                    Err(why) => eprintln!(
+                        "daemon pid {pid}, named by this launch's log or data dir, is no longer \
+                         this launch's ({why}); left running"
+                    ),
+                }
             }
             if !ours.is_empty() {
                 eprintln!(
-                    "reaping {id}: TERM to its own daemon pids {ours:?} (from {})",
+                    "reaping {id}: TERM to its own daemons {ours:?} (from {})",
                     wrapper.display()
                 );
             }
-            for pid in ours {
-                teardown_signal("-TERM", pid);
+            for found in &ours {
+                found.signal(Signal::Term);
             }
             // The wrapper stays, so the next launch of this id, from any lane,
             // replaces it ([`wrap_in`]) at the same path. Measured: with the id
@@ -620,21 +888,20 @@ pub fn admit(exe: &Path, args: &[&str]) {
 /// Pids of every process running a file inside `wrapper`, whatever its name:
 /// its daemon program, its app executable as an older build ran the daemon,
 /// or any other file this launch put there. Called once the app has ended.
+/// A list to read, never to signal: the launcher signals only a [`Proc`]
+/// matched within [`Bounds`].
 pub fn daemon_pids(wrapper: &Path) -> Vec<u32> {
-    let macos = resolved(&wrapper.join("Contents/MacOS"));
-    let (ours, _) = owned_by(&running(), &[macos]);
+    pids_under(&resolved(&wrapper.join("Contents/MacOS")))
+}
+
+/// Pids of every process running a file inside `dir`, taken as resolved.
+fn pids_under(dir: &Path) -> Vec<u32> {
+    let (ours, _) = owned_by(&running(), &[dir.to_path_buf()]);
     ours
 }
 
-/// Pids whose executable is exactly `exe`, never a prefix or substring match.
-/// `exe` is resolved first: `ps` gives the path a process was started from,
-/// and LaunchServices starts a bundle from its resolved path (macOS's `/var`
-/// is `/private/var`), so a path reached through a link would never match the
-/// app it names.
-pub fn pids_running(exe: &Path) -> Vec<u32> {
-    // A file already removed has no resolved form; no process can then run
-    // from the resolved path either, so the literal one is all there is.
-    let exe = resolved(exe);
+/// Pids whose executable is exactly `exe`, taken as resolved.
+fn pids_at(exe: &Path) -> Vec<u32> {
     let want = exe.to_string_lossy();
     running()
         .into_iter()
@@ -642,9 +909,26 @@ pub fn pids_running(exe: &Path) -> Vec<u32> {
         .collect()
 }
 
-/// `path` with every link resolved, or as given when it no longer exists.
+/// Pids whose executable is exactly `exe`, never a prefix or substring match.
+/// `exe` is resolved first: `ps` gives the path a process was started from,
+/// and LaunchServices starts a bundle from its resolved path (macOS's `/var`
+/// is `/private/var`), so a path reached through a link would never match the
+/// app it names. A list to read, never to signal, as [`daemon_pids`] is.
+pub fn pids_running(exe: &Path) -> Vec<u32> {
+    pids_at(&resolved(exe))
+}
+
+/// `path` with every link resolved. When it no longer exists, its nearest
+/// existing folder is resolved and the rest joined as given: a link in a folder
+/// that still exists is followed all the same.
 fn resolved(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return real;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) if parent != path => resolved(parent).join(name),
+        _ => path.to_path_buf(),
+    }
 }
 
 /// Every process as (pid, the path of the file it runs).
@@ -689,16 +973,6 @@ fn args_of(pid: u32) -> Option<String> {
     (out.status.success() && !args.is_empty()).then_some(args)
 }
 
-/// The path of the file `pid` runs, while it runs.
-fn exe_of(pid: u32) -> Option<String> {
-    let out = Command::new("ps")
-        .args(["-ww", "-o", "comm=", "-p", &pid.to_string()])
-        .output()
-        .ok()?;
-    let exe = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    (out.status.success() && !exe.is_empty()).then_some(exe)
-}
-
 /// Of `candidates`, (pid, the file it runs), the pids whose file lies inside
 /// one of `roots`, and the rest. Inside means under the folder as a path, never
 /// as a string prefix: `/x/a` holds `/x/a/b`, never `/x/ab`.
@@ -706,11 +980,7 @@ pub fn owned_by(candidates: &[(u32, String)], roots: &[PathBuf]) -> (Vec<u32>, V
     let (mut ours, mut theirs) = (Vec::new(), Vec::new());
     for (pid, exe) in candidates {
         let path = Path::new(exe);
-        let inside = path.is_absolute()
-            && roots
-                .iter()
-                .any(|root| root.is_absolute() && path.starts_with(root) && path != root);
-        if inside && *pid > 1 {
+        if *pid > 1 && roots.iter().any(|root| inside(path, root)) {
             ours.push(*pid);
         } else {
             theirs.push((*pid, exe.clone()));
@@ -1309,9 +1579,11 @@ fn launch_with(
         ),
     };
     // Never this launch's app: a pid the system still lists for a moment.
-    let ended_here = end_leftover(dir, &id);
+    let ended_procs = end_leftover(dir, &id);
+    let ended_here: Vec<u32> = ended_procs.iter().map(|ended| ended.pid).collect();
     let canon = std::fs::canonicalize(bin).unwrap_or_else(|e| panic!("{}: {e}", bin.display()));
     let wrapper = wrap_in(&canon, dir, &id);
+    let wrapper_keys = bounds(&wrapper);
     let own = own_home(bin, &id, env);
     let (out, made_log) = match log {
         Some(log) => (log.to_path_buf(), false),
@@ -1372,6 +1644,7 @@ fn launch_with(
     }
     let mut app = Reaped {
         pid: None,
+        found: None,
         child: None,
         wrapper: Some((wrapper, id.clone())),
         home: own.home,
@@ -1394,14 +1667,34 @@ fn launch_with(
         // no pid read after it can be a start this loop would miss.
         let ended = waiter.try_wait().expect("wait on open");
         let found = lsappinfo_find(&id);
-        let alive = |pid| signal("-0", pid);
+        // Only a probe: nothing is signalled before its instance is captured.
+        let alive = |pid| token_of(pid).is_some();
         match look(pids_in(&found), &ended_here, ended.is_some(), &alive) {
-            Look::App(pid) => {
-                app.pid = Some(pid);
-                app.parker = keep_parked(pid, &id, &out, made_log);
-                app.waiter = Some(waiter);
-                return app;
-            }
+            Look::App(pid) => match Proc::capture(pid, &wrapper_keys.shared) {
+                Ok(Some(own)) => {
+                    // Another test's app sits in the shared folder too: only
+                    // this launch's own wrapper program is this launch's app.
+                    assert!(
+                        own.exe == wrapper_keys.exe,
+                        "{id} is listed as pid {pid}, which runs {}, not this launch's {}; \
+                         refusing",
+                        own.exe.display(),
+                        wrapper_keys.exe.display()
+                    );
+                    app.pid = Some(pid);
+                    app.parker = keep_parked(own.clone(), &id, &out, made_log);
+                    app.found = Some(own);
+                    app.waiter = Some(waiter);
+                    return app;
+                }
+                // Gone between the look and the capture: looked for again.
+                Ok(None) => assert!(
+                    Instant::now() < deadline,
+                    "{} did not start within {FIRST_START:?}: pid {pid} was listed, then gone",
+                    bin.display()
+                ),
+                Err(why) => panic!("{id} is listed as pid {pid}, no test app: {why}; refusing"),
+            },
             Look::Gone => {
                 let status = ended.expect("only an ended open reads as gone");
                 // Started and already gone, or never started: both are the
@@ -1411,14 +1704,16 @@ fn launch_with(
                 // The app's log and home go with the drop, so what tells an
                 // app that quit from an `open` that met another app is said
                 // here.
-                let leftovers_now: Vec<(u32, bool)> =
-                    ended_here.iter().map(|&pid| (pid, alive(pid))).collect();
-                let from_wrapper = app.wrapper_path().map(daemon_pids).unwrap_or_default();
+                let leftovers_now: Vec<(&Proc, bool)> = ended_procs
+                    .iter()
+                    .map(|leftover| (leftover, leftover.alive()))
+                    .collect();
+                let from_wrapper = pids_under(&wrapper_keys.macos);
                 eprintln!(
                     "NO PID: {id}, {:?} after open started. open ended {status}; open said:\n{}\n\
                      the app's output so far:\n{}\nlsappinfo find said:\n{}\nleftovers this \
-                     launch ended, as (pid, still alive): {leftovers_now:?}\nprocesses running \
-                     from the wrapper: {from_wrapper:?}",
+                     launch ended, as (identity, still alive): {leftovers_now:?}\nprocesses \
+                     running from the wrapper: {from_wrapper:?}",
                     opened.elapsed(),
                     said.trim(),
                     app.output(),
@@ -1466,18 +1761,41 @@ fn launch_with(
 /// both: either can miss an app the other names. It counts as ended only once
 /// its pids are gone, the list names none of them, and nothing runs from the
 /// wrapper any more, its daemon among them: the wrapper is rebuilt at the same
-/// path next, and an `open` of it must meet no part of the old app. Returns the
-/// pids it ended.
+/// path next, and an `open` of it must meet no part of the old app.
+///
+/// Every pid either source names is captured as one instance ([`Proc`])
+/// before anything is decided, and only those instances are signalled. Returns
+/// the ones it ended.
+///
+/// # Panics
+/// A wrapper path resolves outside `dir` ([`wrapper_bounds`]), a named pid
+/// runs a file outside `dir`, a listed one runs anything but the wrapper's
+/// program, or the leftover is not gone within 30 s.
 #[cfg(target_os = "macos")]
-fn end_leftover(dir: &Path, id: &str) -> Vec<u32> {
-    let alive = |pid| signal("-0", pid);
+fn end_leftover(dir: &Path, id: &str) -> Vec<Proc> {
     let wrapper = dir.join(format!("{id}.app"));
-    let exe = wrapper.join("Contents/MacOS/hylla-app");
+    let keys = wrapper_bounds(&wrapper, dir).unwrap_or_else(|why| panic!("{why}"));
+    let exe = keys.exe.as_path();
     let listed = app_pids(id);
-    // An older build's daemon runs the app's executable too, and is no app.
-    let from_wrapper: Vec<u32> = pids_running(&exe)
+    let table = pids_at(exe);
+    let mut named: Vec<u32> = listed.iter().chain(&table).copied().collect();
+    named.sort_unstable();
+    named.dedup();
+    let captured: Vec<Proc> = named
         .into_iter()
-        .filter(|&pid| !args_of(pid).is_some_and(|args| runs_as_daemon(&args)))
+        .filter_map(|pid| {
+            Proc::capture(pid, &keys.shared).unwrap_or_else(|why| {
+                panic!("{id} names pid {pid}: {why}; refusing, nothing signalled")
+            })
+        })
+        .collect();
+    let alive = |pid| captured.iter().any(|found| found.pid == pid);
+    // An older build's daemon runs the app's executable too, and is no app.
+    let from_wrapper: Vec<u32> = captured
+        .iter()
+        .filter(|found| found.exe == exe)
+        .filter(|found| !args_of(found.pid).is_some_and(|args| runs_as_daemon(&args)))
+        .map(|found| found.pid)
         .collect();
     let running = leftovers(listed.clone(), &from_wrapper, &alive).unwrap_or_else(|foreign| {
         panic!(
@@ -1485,43 +1803,57 @@ fn end_leftover(dir: &Path, id: &str) -> Vec<u32> {
             exe.display()
         )
     });
+    let running: Vec<Proc> = captured
+        .iter()
+        .filter(|found| running.contains(&found.pid))
+        .cloned()
+        .collect();
     if running.is_empty() {
-        if !listed.is_empty() || !from_wrapper.is_empty() {
+        if !listed.is_empty() || !table.is_empty() {
             eprintln!(
                 "LEFTOVER: none of {id} is alive: the system list names {listed:?} and the \
-                 process table names {from_wrapper:?} for {}",
+                 process table names {table:?} for {}",
                 exe.display()
             );
         }
         return running;
     }
     eprintln!(
-        "LEFTOVER: {id} already runs as {running:?} from {} (system list {listed:?}, process \
-         table {from_wrapper:?}), left by a killed run of this test; ending it before this \
-         launch",
-        exe.display()
+        "LEFTOVER: {id} already runs as {running:?} (system list {listed:?}, process table \
+         {table:?}), left by a killed run of this test; ending it before this launch"
     );
-    for pid in &running {
-        end_pid(*pid, signal);
+    for found in &running {
+        end_pid(found);
     }
     // Its terminal-session daemon runs from the same wrapper, which is about
     // to be replaced.
-    for pid in daemon_pids(&wrapper) {
-        signal("-TERM", pid);
+    for pid in pids_under(&keys.macos) {
+        match Proc::capture_in(pid, std::slice::from_ref(&keys.macos)) {
+            Ok(Some(daemon)) => {
+                daemon.signal(Signal::Term);
+            }
+            Ok(None) => {}
+            Err(why) => eprintln!("LEFTOVER: {why}; left running"),
+        }
     }
+    let ended: Vec<u32> = running.iter().map(|found| found.pid).collect();
+    let still = |pid| match running.iter().find(|found| found.pid == pid) {
+        Some(found) => found.alive(),
+        None => token_of(pid).is_some(),
+    };
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let left = not_yet_ended(&running, app_pids(id), &alive);
-        let in_wrapper = daemon_pids(&wrapper);
+        let left = not_yet_ended(&ended, app_pids(id), &still);
+        let in_wrapper = pids_under(&keys.macos);
         if left.is_empty() && in_wrapper.is_empty() {
-            eprintln!("LEFTOVER: {running:?} ended; launching {id}");
+            eprintln!("LEFTOVER: {ended:?} ended; launching {id}");
             return running;
         }
         assert!(
             Instant::now() < deadline,
             "{id} still runs or is listed as {left:?}, and {in_wrapper:?} still run from {}, \
              30s after its leftover was ended",
-            wrapper.display()
+            keys.macos.display()
         );
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -1632,17 +1964,17 @@ fn data_dir_in(env: &[(&str, String)]) -> Option<PathBuf> {
     std::fs::canonicalize(dir).ok()
 }
 
-/// TERM `pid`, wait up to 10s for it to go, then KILL it, each through
-/// `send`. It does not wait after the KILL; a caller that needs the pid gone
-/// waits for that itself.
-fn end_pid(pid: u32, send: fn(&str, u32) -> bool) {
-    send("-TERM", pid);
+/// TERM the instance `found`, wait up to 10s for it to go, then KILL it, each
+/// bound to that instance. It does not wait after the KILL; a caller that
+/// needs it gone waits on [`Proc::alive`] itself.
+fn end_pid(found: &Proc) {
+    found.signal(Signal::Term);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while send("-0", pid) && Instant::now() < deadline {
+    while found.alive() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
     }
-    if send("-0", pid) {
-        send("-KILL", pid);
+    if found.alive() {
+        found.signal(Signal::Kill);
     }
 }
 
@@ -1673,6 +2005,9 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
         .unwrap_or_else(|e| panic!("spawn {}: {e}", bin.display()));
     Reaped {
         pid: Some(child.id()),
+        // The child is this process's own and unreaped, so it alone is
+        // signalled, through `child`.
+        found: None,
         child: Some(child),
         wrapper: None,
         home: own.home,
@@ -2213,8 +2548,9 @@ impl Parker {
 /// The hook is declared but cannot run ([`park_hook`]), or `log` cannot be
 /// opened or written.
 #[cfg(target_os = "macos")]
-fn keep_parked(pid: u32, bundle: &str, log: &Path, transient_log: bool) -> Option<Parker> {
+fn keep_parked(app: Proc, bundle: &str, log: &Path, transient_log: bool) -> Option<Parker> {
     use std::io::Write as _;
+    let pid = app.pid;
     let mut out = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -2241,8 +2577,9 @@ fn keep_parked(pid: u32, bundle: &str, log: &Path, transient_log: bool) -> Optio
     let flag = std::sync::Arc::clone(&stop);
     let bundle = bundle.to_owned();
     let thread = std::thread::spawn(move || {
-        // SAFETY: signal 0 only asks whether the pid exists.
-        let alive = || unsafe { libc::kill(pid as libc::pid_t, 0) == 0 };
+        // The app's own instance: a pid the system gave another process since
+        // reads as the app gone.
+        let alive = || app.alive();
         park_loop_with_status(
             &hook,
             pid,
