@@ -2798,6 +2798,255 @@ mod tests {
         assert_eq!(shown["body"], "");
     }
 
+    /// Two cards: `asker` with its own raised question and an asked question
+    /// under the same title that links an answer on `answered` and carries
+    /// one file.
+    struct AskedBesideOwn {
+        work: WorkGraph,
+        settings: SettingsDb,
+        _files: tempfile::TempDir,
+        asker: WorkNode,
+        answered: WorkNode,
+        own: WorkNode,
+        asked: WorkNode,
+        answer: WorkNode,
+        attachment: WorkNode,
+    }
+
+    async fn asked_beside_own(asked_body: &str) -> AskedBesideOwn {
+        let work = work().await;
+        let settings = SettingsDb::open_in_memory().await.unwrap();
+        let cols = hylla_work::board_columns(&settings)
+            .await
+            .unwrap()
+            .declared()
+            .unwrap();
+        let mut asker_card = free_card("reask-asker");
+        asker_card.column = "running".into();
+        let mut answered_card = free_card("reask-answered");
+        answered_card.column = "running".into();
+        let asker = work.create_card(asker_card, &cols).await.unwrap();
+        let answered = work.create_card(answered_card, &cols).await.unwrap();
+        let mut cascade = hylla_config::Cascade::new();
+        cascade
+            .push(hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap());
+        let limits = hylla_work::WorkLimits::resolve(&cascade).unwrap();
+        let elsewhere = work
+            .ask_about_card(&answered, Author::new("orch").unwrap(), &limits, None)
+            .await
+            .unwrap();
+        let answer = work
+            .answer(&elsewhere, Author::new("orch").unwrap(), "yes")
+            .await
+            .unwrap();
+        let own = work
+            .ask_about_card(&asker, Author::new("orch").unwrap(), &limits, None)
+            .await
+            .unwrap();
+        let asked = work
+            .ask_with_links(
+                &asker.id,
+                hylla_work::NewQuestion {
+                    key: "reask".into(),
+                    author: Author::new("orch").unwrap(),
+                    title: asker.title.clone().unwrap(),
+                    body: asked_body.to_owned(),
+                    refs: Vec::new(),
+                    to: Vec::new(),
+                    terminal: None,
+                },
+                &limits,
+                &[],
+                hylla_work::ItemLinks {
+                    links: vec![hylla_work::NewLink {
+                        key: "a".into(),
+                        target: hylla_work::NewLinkTarget::Comment(answer.id.clone()),
+                    }],
+                    ..hylla_work::ItemLinks::none()
+                },
+            )
+            .await
+            .unwrap();
+        let files = tempfile::tempdir().unwrap();
+        let pdf = files.path().join("paper.pdf");
+        std::fs::write(&pdf, b"%PDF-1.7\nfirst").unwrap();
+        let policy = hylla_work::AttachPolicy::new(
+            hylla_settings::shipped_attachment_limits()
+                .unwrap()
+                .max_bytes,
+        );
+        let attachment = work
+            .attach(
+                &asked.id,
+                Author::new("orch").unwrap(),
+                hylla_work::AttachmentFile::probe(&pdf, None, &policy).unwrap(),
+            )
+            .await
+            .unwrap();
+        AskedBesideOwn {
+            work,
+            settings,
+            _files: files,
+            asker,
+            answered,
+            own,
+            asked,
+            answer,
+            attachment,
+        }
+    }
+
+    /// Writes a payload no reader can decode over the stored row of `id`.
+    async fn damage_row(work: &WorkGraph, id: &NodeId) {
+        use hylla_model::{ChangeSet, SnapshotWindow};
+        let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").unwrap());
+        let mut row = work.storage().get_node(&scope, id).await.unwrap();
+        row.core.content = Some("not valid work payload".into());
+        row.version = SnapshotWindow::open(Snapshot::new(
+            work.high_water().await.unwrap().value() + Snapshot::SCALE,
+        ));
+        work.storage()
+            .apply(ChangeSet {
+                scope,
+                nodes: vec![row],
+                edges: Vec::new(),
+                evict_file_paths: Vec::new(),
+            })
+            .await
+            .unwrap();
+    }
+
+    /// The board's whole changes read, from nothing held.
+    async fn changes_whole(work: &WorkGraph, settings: &SettingsDb) -> Vec<KanbanFreeCard> {
+        crate::board_sync::kanban_board_since(
+            work,
+            settings,
+            None,
+            &crate::dto::KanbanBoardSinceRequest::default(),
+        )
+        .await
+        .expect("other questions and cards still load")
+        .free_cards
+    }
+
+    /// Card `answered` reads normally, and the asked question on `asker`
+    /// carries an error naming it while the card's own question has none.
+    fn only_the_damaged_question_errs(f: &AskedBesideOwn, cards: &[KanbanFreeCard]) {
+        let answered = cards
+            .iter()
+            .find(|card| card.id == f.answered.id.as_str())
+            .expect("the other card loads");
+        assert_eq!(answered.questions.len(), 1);
+        assert_eq!(answered.questions[0].error, None);
+        assert_eq!(answered.questions[0].answers.len(), 1);
+        assert_eq!(answered.questions[0].answers[0].id, f.answer.id.as_str());
+        let asker = cards
+            .iter()
+            .find(|card| card.id == f.asker.id.as_str())
+            .expect("the card with the damaged question loads");
+        assert_eq!(asker.questions.len(), 2);
+        let own = asker
+            .questions
+            .iter()
+            .find(|q| q.id == f.own.id.as_str())
+            .expect("the card's own question");
+        assert_eq!(own.error, None);
+        let asked = asker
+            .questions
+            .iter()
+            .find(|q| q.id == f.asked.id.as_str())
+            .expect("the asked question");
+        assert!(
+            asked
+                .error
+                .as_deref()
+                .is_some_and(|error| !error.is_empty() && error.contains(f.asked.id.as_str())),
+            "the asked question says it cannot be read: {:?}",
+            asked.error
+        );
+    }
+
+    /// A failure in one question's attachments must not fail the whole board.
+    #[tokio::test]
+    async fn an_unreadable_question_attachment_is_a_question_error_not_a_board_failure() {
+        let f = asked_beside_own("Does [the answer](./ref/a) still hold?").await;
+        damage_row(&f.work, &f.attachment.id).await;
+        let board = kanban_board(&f.work, &f.settings, None)
+            .await
+            .expect("other questions and cards still load");
+        only_the_damaged_question_errs(&f, &board.free_cards);
+    }
+
+    /// A failure in one question's attachments must not fail the whole
+    /// changes read.
+    #[tokio::test]
+    async fn an_unreadable_question_attachment_is_a_question_error_not_a_changes_failure() {
+        let f = asked_beside_own("Does [the answer](./ref/a) still hold?").await;
+        damage_row(&f.work, &f.attachment.id).await;
+        let cards = changes_whole(&f.work, &f.settings).await;
+        only_the_damaged_question_errs(&f, &cards);
+    }
+
+    /// The asked question keeps its own title, body and links, and the card's
+    /// own question reads the card's words. `bodies` is false where the read
+    /// withholds thread texts.
+    fn each_question_keeps_its_words(
+        f: &AskedBesideOwn,
+        asked_body: &str,
+        cards: &[KanbanFreeCard],
+        bodies: bool,
+    ) {
+        let asker = cards
+            .iter()
+            .find(|card| card.id == f.asker.id.as_str())
+            .expect("the card");
+        assert_eq!(asker.questions.len(), 2);
+        let own = asker
+            .questions
+            .iter()
+            .find(|q| q.id == f.own.id.as_str())
+            .expect("the card's own question");
+        let asked = asker
+            .questions
+            .iter()
+            .find(|q| q.id == f.asked.id.as_str())
+            .expect("the asked question");
+        assert_ne!(own.id, asked.id);
+        assert_eq!(own.error, None);
+        assert_eq!(asked.error, None);
+        assert_eq!(own.title, f.asker.title);
+        assert_eq!(asked.title, f.asker.title);
+        if bodies {
+            assert_eq!(own.body, f.asker.body);
+            assert_eq!(asked.body, asked_body);
+            assert_ne!(asked.body, f.asker.body);
+        }
+        assert_eq!(
+            asked.links,
+            vec![crate::dto::KanbanLink {
+                key: "a".to_owned(),
+                target: crate::dto::KanbanLinkTarget::Comment {
+                    id: f.answer.id.as_str().to_owned(),
+                    entry: Some(crate::dto::KanbanLinkedEntry::Answer),
+                    card_id: Some(f.answered.id.as_str().to_owned()),
+                },
+            }]
+        );
+    }
+
+    /// A read must never swap a real question's words for its card's.
+    #[tokio::test]
+    async fn an_asked_question_under_the_cards_title_keeps_its_own_words() {
+        let asked_body = "Does [the answer](./ref/a) still hold?";
+        let f = asked_beside_own(asked_body).await;
+        let board = kanban_board(&f.work, &f.settings, None)
+            .await
+            .expect("board");
+        each_question_keeps_its_words(&f, asked_body, &board.free_cards, true);
+        let cards = changes_whole(&f.work, &f.settings).await;
+        each_question_keeps_its_words(&f, asked_body, &cards, false);
+    }
+
     /// The person reads their own card as it was when the question was
     /// answered, text written while the card sat in their own column included
     /// (DL-574 item 3): the withholding of such words is an agent read's, never
