@@ -189,7 +189,10 @@ export default defineConfig(
           extends: true,
           test: {
             name: "app",
-            setupFiles: ["tests/serve-folder.setup.ts"],
+            setupFiles: [
+              "tests/unmount-timers.setup.ts",
+              "tests/serve-folder.setup.ts",
+            ],
             exclude: [
               ...SPEC_EXCLUDE,
               ...PHONE_SPECS,
@@ -213,6 +216,7 @@ export default defineConfig(
           test: {
             name: "phone",
             include: PHONE_SPECS,
+            setupFiles: ["tests/unmount-timers.setup.ts"],
             exclude: [
               ...SPEC_EXCLUDE,
               ...PHONE_SPECS_ON_THE_DESKTOP_GRAPH,
