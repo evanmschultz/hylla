@@ -864,7 +864,7 @@ fn links_refused(e: crate::links::LinksError) -> SettingsHttpError {
     use crate::links::LinksError as E;
     match e {
         E::NotACard { .. } => SettingsHttpError::NotFound(e.to_string()),
-        E::EmptyPage | E::BadCursor { .. } | E::NoCardChosen => {
+        E::EmptyPage | E::BadCursor { .. } | E::NoCardChosen | E::NotAColumn { .. } => {
             SettingsHttpError::Bad(e.to_string())
         }
         // A declared frame the reader can widen, never a server fault.
