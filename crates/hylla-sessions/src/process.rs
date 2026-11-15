@@ -222,8 +222,13 @@ impl ClosingSession {
                     &mut kill_pinned,
                 );
                 // Every original exited in the grace: nothing was listed,
-                // and nothing could be shown to be this terminal's.
+                // and nothing could be shown to be this terminal's. Said, so
+                // a process left behind is never silent.
                 if rounds.lost && rounds.ended.is_empty() && rounds.left.is_empty() {
+                    crate::daemon::log!(
+                        "hylla-sessions: {session}: nothing ended after its hang-up; no \
+                         original process was left to prove the session was still the terminal's"
+                    );
                     return;
                 }
                 crate::daemon::log!(

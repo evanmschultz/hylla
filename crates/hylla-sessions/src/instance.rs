@@ -179,13 +179,17 @@ mod tests {
 
     /// A token with its version bumped, and one carrying the sibling's pid,
     /// are refused as gone and end nobody; then the true token ends its own
-    /// child alone, and is refused once that child is reaped. The refused
-    /// rows run before any true token is used. Catches: a token read from the
+    /// child alone. The refused rows run before any true token is used, and
+    /// nothing is sent once the child is reaped. Catches: a token read from the
     /// wrong words, a refusal read as delivered, or a signal that reaches a
     /// process by its number rather than its instance.
     #[test]
     fn a_token_ends_its_own_instance_and_a_wrong_one_ends_nobody() {
-        let mut kids = Owned(vec![sleeper(), sleeper()]);
+        // Owned before the next is started, so a failed start ends the first.
+        let mut kids = Owned(Vec::new());
+        for _ in 0..2 {
+            kids.0.push(sleeper());
+        }
         let target = settled_token(&kids.0[0]);
         let sibling = kids.0[1].id();
         assert_eq!(target.pid(), kids.0[0].id());
@@ -212,13 +216,7 @@ mod tests {
         );
         assert_eq!(ended_by(&mut kids.0[0]), Some(libc::SIGKILL));
         assert!(running(&mut kids.0[1]), "the true token ended the sibling");
-        // The kernel's refusal of a reaped instance. Its pid may name a
-        // stranger by now, but the bumped row above showed the kernel
-        // compares the version first, and a new process has a new one.
-        assert!(
-            !signal(&target, libc::SIGKILL).unwrap(),
-            "a reaped instance's token was delivered"
-        );
+        // No token is sent after the reap: the pid is no longer this test's.
     }
 
     /// A pid with no process has no token. Catches: a token made up from a
