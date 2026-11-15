@@ -76,56 +76,49 @@ export const joinVersions: Join = (board, box) => {
 /** The end of a link to `key`, as the box writes one. */
 const plain = (key: string) => `](./ref/${key})`;
 
-/** Opens or closes fenced code: up to three spaces, then the fence. */
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+/**
+ * What takes a text out of plain prose: a character that can open code
+ * (a backtick, a tilde), raw HTML (`<`), an escape (`\`) or math (`$`);
+ * what can indent code (a tab, four spaces in a row, anywhere, as a list
+ * marker may come first); a line that starts with a space or `>`; a
+ * definition (`]:`). Without any of these, Markdown has no code, no raw
+ * HTML, no escape and no named link.
+ */
+const NOT_PLAIN_PROSE = /[`~<\\$\t]| {4}|\]:|^[ >]/m;
 
 /**
- * Whether every use of `key` in `text` is the plain link the box writes, in a
- * place Markdown cannot read as code. The join renames a key by its bytes, so
- * a use that may be literal (in a fence, an indented block, or after a
- * backtick in its paragraph) or that is a link in another form (a title, an
- * address in angle brackets, a reference definition, the bare address) must
- * not be there. This reads no Markdown: it only refuses what it cannot tell.
+ * A link as the box writes one: at the start of a line or after a space, a
+ * label of one line with no brackets, then `](./ref/<key>)` and nothing more
+ * in the address.
  */
-function renamable(text: string, key: string): boolean {
-  const address = `./ref/${key}`;
-  // The character of the fence that is open; only its own kind closes it.
-  let open: string | null = null;
-  // Backticks seen since the last blank line: a span may run across lines.
-  let ticks = false;
-  for (const line of text.split("\n")) {
-    const mark = FENCE.exec(line)?.[1].charAt(0) ?? null;
-    const fence = mark !== null && (open === null || open === mark);
-    const fenced = open !== null;
-    if (fence) open = open === null ? mark : null;
-    if (line.trim() === "") ticks = false;
-    let from = line.indexOf(address);
-    while (from !== -1) {
-      const end = from + address.length;
-      const whole = !/[A-Za-z0-9_-]/.test(line.charAt(end));
-      if (whole) {
-        if (fenced || fence || /^(?: {4}|\t)/.test(line)) return false;
-        if (ticks || line.slice(0, from).includes("`")) return false;
-        if (line.slice(from - 2, from) !== "](" || line.charAt(end) !== ")")
-          return false;
-      }
-      from = line.indexOf(address, end);
-    }
-    if (line.includes("`")) ticks = true;
-  }
-  return true;
+const BOX_LINK = /(?<=^|[ \n])\[[^[\]\n]*\]\(\.\/ref\/[A-Za-z0-9_-]+\)/gm;
+
+const count = (text: string, part: string) => text.split(part).length - 1;
+
+/**
+ * Whether the join may rename a link key in `text` by its bytes: the text is
+ * plain prose (`NOT_PLAIN_PROSE`), and every `](` and every `./ref/` in it
+ * belongs to a link as the box writes one (`BOX_LINK`). So no link has a
+ * title or another address that could hold a key as plain words, and each
+ * `](./ref/<key>)` is a link. This reads no Markdown: it accepts one small
+ * form and refuses the rest.
+ */
+function plainLinksOnly(text: string): boolean {
+  if (NOT_PLAIN_PROSE.test(text)) return false;
+  const links = text.match(BOX_LINK)?.length ?? 0;
+  return count(text, "](") === links && count(text, "./ref/") === links;
 }
 
 /**
- * Whether "Put both in this box" may be offered for the board's version: its
- * every link key can be renamed safely, should the box use the same key for
- * another target.
+ * Whether "Put both in this box" may be offered for the board's version: a
+ * link key of its can be renamed safely, should the box use the same key for
+ * another target. A version with no links has nothing to rename.
  */
 export function joinable(board: {
   text: string;
   links?: readonly LinkRequest[];
 }): boolean {
-  return (board.links ?? []).every((l) => renamable(board.text, l.key));
+  return (board.links ?? []).length === 0 || plainLinksOnly(board.text);
 }
 
 /**
