@@ -579,6 +579,11 @@ async fn cost_on(cards: usize, per_card: usize, format: BoardFormat) {
         // `hat` in every other comment; one comment holds each word asked.
         ("beginning he", ask("he")),
         ("beginning hat", ask("hat")),
+        // A one-letter word asked whole beside a longer one: one comment in
+        // four holds `b` as a word, and one in eight has a line break before
+        // a tab, which the old format's index names for a lone `n`.
+        ("one-letter word beside a longer", ask("plan b ")),
+        ("line-break letter beside a longer", ask("plan n ")),
     ];
     for (name, request) in cases {
         let (page, steps, rows, ms) = measure(&board, request).await;

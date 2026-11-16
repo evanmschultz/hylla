@@ -339,7 +339,7 @@ pub async fn link_candidates(
         LinkMode::Comment => {
             let Some(in_card) = request.in_card.as_deref() else {
                 return crate::links_comments::comments_everywhere(
-                    work, settings, &request, &query, &sight, &columns,
+                    work, settings, &request, &sight, &columns,
                 )
                 .await;
             };

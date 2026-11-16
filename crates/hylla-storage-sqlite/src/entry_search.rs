@@ -134,8 +134,7 @@ const WORD_STARTS: [(&str, &str); 3] = [
 
 /// The Legacy clause that keeps a hit only when its own text may hold every
 /// word asked at a word's start, with one `?` for each word and each of its
-/// patterns;
-/// `None` when it names none. It is never stricter than the caller's check of
+/// patterns; `None` when it names none. It is never stricter than the caller's check of
 /// the text, which splits the text on every character that is not a letter or
 /// a digit. The text is searched as stored JSON, where only a run of ASCII
 /// letters and digits is certain to be written as it is, so any other word is

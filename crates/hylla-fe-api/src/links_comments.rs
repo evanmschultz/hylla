@@ -19,39 +19,30 @@ use crate::links::{
     fill_page, offered_column, page_room,
 };
 
-/// The fewest letters a search across the board needs.
+/// The fewest characters of a word that a search across the board needs.
 const FEWEST: usize = 2;
 
 /// An offered card: its title and whether it is archived.
 type Offered = HashMap<NodeId, (Option<String>, bool)>;
 
 /// One page of the entries on every card `sight` sees whose text holds
-/// `request.query`, best match first. `query` is the request's, trimmed and
-/// lower-cased.
+/// `request.query`, best match first.
 ///
 /// # Errors
-/// [`LinksError::NoCardChosen`] under two letters or digits in the last word
-/// typed;
+/// [`LinksError::NoCardChosen`] when no word asked has two characters, or
+/// the word still being typed has fewer;
 /// [`LinksError::NotAColumn`] for an undeclared `in_column`;
 /// [`LinksError::BadCursor`] past the last match; a read failure.
 pub(crate) async fn comments_everywhere(
     work: &WorkGraph,
     settings: &SettingsDb,
     request: &LinkCandidatesRequest,
-    query: &str,
     sight: &Sight,
     columns: &BoardColumns,
 ) -> Result<LinkCandidates, LinksError> {
-    // The search may ask for the last word as a beginning, and one letter
-    // begins nearly every word, so that word is what must be long enough. It
-    // is the last run of letters and digits, as the search splits it.
-    let last_word = query
-        .trim_end_matches(|c: char| !c.is_alphanumeric())
-        .chars()
-        .rev()
-        .take_while(|c| c.is_alphanumeric())
-        .count();
-    if last_word < FEWEST {
+    // The raw text, so a word followed by a space is asked whole.
+    let asked = EntryWords::of(&request.query);
+    if !asked.reaches(FEWEST) {
         return Err(LinksError::NoCardChosen);
     }
     declared(request.in_column.as_ref(), columns)?;
@@ -67,8 +58,6 @@ pub(crate) async fn comments_everywhere(
         .filter(|place| offered_column(place, sight, filter).is_some())
         .map(|place| (place.id, (place.title, place.archived)))
         .collect();
-    // The raw text, so a word followed by a space is asked whole.
-    let asked = EntryWords::of(&request.query);
     let start = request.cursor.unwrap_or(0);
     let end = start.saturating_add(u64::from(request.limit));
     let hylla_work::EntriesFound {

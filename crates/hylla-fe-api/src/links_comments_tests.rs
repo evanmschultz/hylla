@@ -248,15 +248,22 @@ async fn a_rare_word_offers_each_entry_holding_it_once_with_its_card() {
 async fn under_two_letters_is_refused_and_two_search() {
     for format in BOARD_FORMATS {
         let b = Board::on(format).await;
-        // The last word is what the search asks for, so one letter there is
-        // refused whatever comes before it.
-        for short in ["", "z", "  z  ", "x a", "-a", "zy z", "--"] {
+        // A last word still being typed is asked as a beginning, and one
+        // letter begins nearly every word, so it is refused whatever comes
+        // before it. So is an ask with no word of two characters or more,
+        // however its words end: on the old format the index names every
+        // line break for a lone `n`.
+        for short in [
+            "", "z", "  z", "  z  ", "x a", "-a", "zy z", "--", "  ", "x a ", "n t ",
+        ] {
             assert!(
                 matches!(b.get(ask(short)).await, Err(LinksError::NoCardChosen)),
                 "{format:?} {short:?}"
             );
         }
-        for enough in ["ab", "x ab", "-ab", "zy "] {
+        // Beside a longer word, a short one with a separator after it is
+        // asked whole.
+        for enough in ["ab", "x ab", "-ab", "zy ", "zy z ", "z zy ", "zy 2."] {
             assert!(b.get(ask(enough)).await.is_ok(), "{format:?} {enough:?}");
         }
         assert_eq!(
@@ -269,6 +276,34 @@ async fn under_two_letters_is_refused_and_two_search() {
             (none.items.len(), none.total, none.next),
             (0, None, None),
             "{format:?}"
+        );
+    }
+}
+
+/// A short last word is searched once a separator ends it: `part 2 ` asks
+/// for two whole words, and `part 2` waits, since `2` there is a beginning.
+#[tokio::test]
+async fn a_short_last_word_is_searched_once_a_separator_ends_it() {
+    for format in BOARD_FORMATS {
+        let b = Board::on(format).await;
+        let comment = WorkNodeKind::Comment;
+        b.write(comment, "p1", "developer", &b.alpha, "see part 2 of it")
+            .await;
+        b.write(comment, "p2", "developer", &b.alpha, "part 20 is later")
+            .await;
+        assert_eq!(
+            b.ids(ask("part 2 ")).await,
+            b.comments(&["p1"]),
+            "{format:?}: both whole words"
+        );
+        assert!(
+            matches!(b.get(ask("part 2")).await, Err(LinksError::NoCardChosen)),
+            "{format:?}: a one-digit beginning"
+        );
+        assert_eq!(
+            b.ids(ask("part 20")).await,
+            b.comments(&["p2"]),
+            "{format:?}: a two-digit beginning"
         );
     }
 }

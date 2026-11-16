@@ -49,6 +49,24 @@ impl EntryWords {
         self.0.whole.is_empty() && self.0.prefix.is_none()
     }
 
+    /// Whether the ask is worth a search across the board: some word asked
+    /// has `fewest` characters or more, and so has the last word when it is
+    /// still being typed. A shorter beginning starts nearly every word, and
+    /// on the old format the index names every line break for a lone `n`.
+    #[must_use]
+    pub fn reaches(&self, fewest: usize) -> bool {
+        let long = |word: &str| word.chars().count() >= fewest;
+        let typed = self.0.prefix.as_deref();
+        typed.is_none_or(long)
+            && self
+                .0
+                .whole
+                .iter()
+                .map(String::as_str)
+                .chain(typed)
+                .any(long)
+    }
+
     /// Whether `text` holds every whole word asked and a word the last one
     /// begins.
     #[must_use]
