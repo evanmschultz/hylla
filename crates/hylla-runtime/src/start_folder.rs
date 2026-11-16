@@ -1,7 +1,7 @@
 //! An agent's start folder: the folder an agent starts in, holding only the files chosen for it.
 //!
-//! [`prepare_start_folder`] makes a new private folder under a base folder, or uses a folder the
-//! user gave as it is. It then copies the chosen entries in as real files. Every check runs
+//! [`prepare_start_folder`](crate::start_folder::prepare_start_folder) makes a new private folder
+//! under a base folder, or uses a folder the user gave as it is. It then copies the chosen entries in as real files. Every check runs
 //! before anything is written. A failure after a write removes what the call wrote.
 //!
 //! It never writes a link and never writes outside the folder. It removes nothing but what it
