@@ -970,12 +970,15 @@ async fn one_board_read_at_five_hundred_cards() {
     let (work, spy) = counted_work(dir.path()).await;
     let seeded = seed_board(&work, 500, dir.path()).await;
     let settings = seeded_settings().await;
-    let (per_card, (old_calls, old_streams), old_mean) = measure(&spy, 3, || async {
-        super::legacy::kanban_board(&work, &settings, None)
-            .await
-            .expect("per-card board")
-    })
-    .await;
+    // Read once: the comparison below needs the board and its call count, and
+    // each further read of it costs more than the rest of this test.
+    spy.take();
+    let old_start = Instant::now();
+    let per_card = super::legacy::kanban_board(&work, &settings, None)
+        .await
+        .expect("per-card board");
+    let old_once = old_start.elapsed();
+    let (old_calls, old_streams) = spy.take();
     let (board, (calls, streams), mean) = measure(&spy, 5, || async {
         crate::work_board::kanban_board(&work, &settings, None)
             .await
@@ -993,13 +996,13 @@ async fn one_board_read_at_five_hundred_cards() {
     let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
     eprintln!(
         "BOARD_READ cards={} run_cards={} thread_nodes={} wire_bytes={wire}\n  \
-         per_card: storage_calls={old_calls} drains={old_streams} mean_ms={:.1}\n  \
+         per_card: storage_calls={old_calls} drains={old_streams} one_sample_ms={:.1}\n  \
          batched:  storage_calls={calls} drains={streams} mean_ms={:.1}\n  \
          mark:     storage_calls={mark_calls} drains={mark_streams} mean_ms={:.2}",
         board.free_cards.len(),
         board.cards.len(),
         seeded.thread_nodes,
-        ms(old_mean),
+        ms(old_once),
         ms(mean),
         ms(mark_mean),
     );
