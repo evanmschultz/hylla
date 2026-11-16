@@ -472,6 +472,10 @@ pub async fn open_settings_db(env: &HostEnv) -> anyhow::Result<SettingsDb> {
     db.seed_default_board_sessions()
         .await
         .with_context(|| format!("seed the board sessions window into {path}"))?;
+    // Insert-if-absent: whether an agent whose work is done ends or is kept.
+    db.seed_default_board_fresh_or_kept()
+        .await
+        .with_context(|| format!("seed the board's fresh or kept switch into {path}"))?;
     // Insert-if-absent: how the board queues and hands out work.
     db.seed_default_board_queue()
         .await

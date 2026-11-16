@@ -863,6 +863,12 @@ fn every_sm_op_refuses_before_deserialization() {
             // reaches the person.
             valid["sync"] = json!(false);
         }
+        if wire_name == "hylla_settings_board_fresh_or_kept_set" {
+            // The serve seeds agents=fresh and the generated witness takes the first value,
+            // so ask for the other one: a trial that changes nothing answers directly and
+            // never reaches the person.
+            valid["agents"] = json!("kept");
+        }
         if wire_name == "hylla_admin_agent_type_get" {
             // Both keys are optional, but the handler takes exactly one of them.
             valid["name"] = json!("summaries");

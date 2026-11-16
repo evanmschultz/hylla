@@ -843,6 +843,8 @@ async fn seed_and_capture_donor(
     settings.seed_default_board_recipients().await?;
     // Insert-if-absent: how long a session stays in the recipient picker.
     settings.seed_default_board_sessions().await?;
+    // Insert-if-absent: whether an agent whose work is done ends or is kept.
+    settings.seed_default_board_fresh_or_kept().await?;
     // Insert-if-absent: without it a person's move hands no agent its work.
     settings.seed_default_board_queue().await?;
     settings.seed_default_notices().await?;

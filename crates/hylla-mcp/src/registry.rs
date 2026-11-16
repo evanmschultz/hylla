@@ -386,6 +386,22 @@ pub const REGISTRY: &[ToolSpec] = &[
         planned: false,
     },
     ToolSpec {
+        wire_name: "hylla_settings_board_fresh_or_kept_set",
+        summary: "Orch-only: declares the board's switch for an agent whose work is done: agents fresh lets Hylla end it so new work gets a new agent; kept keeps it. An agent type's own value wins over the switch.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_board_fresh_or_kept_get",
+        summary: "Orch-only: reads the board's switch for an agent whose work is done, fresh or kept; absent means Hylla refuses to tell which.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
         wire_name: "hylla_settings_board_queue_set",
         summary: "Orch-only: replaces the whole board.queue declaration: states, eligible_columns, released_columns, quiet_seconds, owed_check_seconds, triggers, writes_as and holds_by. Only a serve started with --board-channel under the current holds_by may ask; the person still decides. owed_check_seconds is also how soon a column turning public is heard of, since that settings write sends nothing: a serve's next look tells a row it brought into sight, when that row has no offer. A row told before its column went private keeps its offer and is not told again.",
         category: ToolCategory::Settings,
@@ -682,7 +698,9 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Orch-only: creates one agent type, or replaces the one its id names. \
                   lagom_limit must name a declared lagom ceiling. \
                   when_cut_off is bring_back or offer; left out on create means \
-                  bring_back, and an update must give it.",
+                  bring_back, and an update must give it. \
+                  fresh_or_kept is fresh, kept or follow_board; left out on create \
+                  means follow_board, and an update must give it.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -1743,6 +1761,8 @@ mod tests {
             "hylla_settings_board_sync_get",
             "hylla_settings_board_sessions_set",
             "hylla_settings_board_sessions_get",
+            "hylla_settings_board_fresh_or_kept_set",
+            "hylla_settings_board_fresh_or_kept_get",
             "hylla_settings_board_queue_set",
             "hylla_settings_board_queue_get",
             "hylla_settings_concept_analogy_policy_get",
@@ -1937,6 +1957,8 @@ mod tests {
             ("hylla_settings_board_sync_get", Sm),
             ("hylla_settings_board_sessions_set", Sm),
             ("hylla_settings_board_sessions_get", Sm),
+            ("hylla_settings_board_fresh_or_kept_set", Sm),
+            ("hylla_settings_board_fresh_or_kept_get", Sm),
             ("hylla_settings_board_queue_set", Sm),
             ("hylla_settings_board_queue_get", Sm),
             ("hylla_settings_concept_analogy_policy_get", Sm),

@@ -2188,6 +2188,9 @@ impl IntoResponse for SettingsHttpError {
                     // update that left out a field: the caller's to fix.
                     | SettingsError::InvalidAgentTypeName { .. }
                     | SettingsError::AgentTypeFieldRequired { .. }
+                    // A fresh-or-kept spelling that is none of its field's
+                    // values: the caller's to fix. It names only the field.
+                    | SettingsError::InvalidFreshOrKept { .. }
                     // A declared run name that is blank or padded, or an argv
                     // with nothing to run: the caller's to fix.
                     | SettingsError::InvalidDeclaredRunName { .. }

@@ -1301,6 +1301,7 @@ mod tests {
             start_folder_rule: "copy the ignored files".to_owned(),
             working_folder_rule: "lanes/wt-{name}".to_owned(),
             when_cut_off: crate::WhenCutOff::Offer,
+            fresh_or_kept: crate::AgentTypeFreshOrKept::FollowBoard,
         };
         let created = db
             .agent_type_upsert(None, &declared.stated())

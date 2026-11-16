@@ -1486,6 +1486,10 @@ fn acting_witnesses(phone_link: Value, made: &MadeIds) -> Vec<Call> {
             json!({"shown_days": 9}),
         ),
         Call::acting(
+            "hylla_settings_board_fresh_or_kept_set",
+            json!({"agents": "kept"}),
+        ),
+        Call::acting(
             "hylla_settings_query_set",
             json!({"key": "query.k", "value": 37}),
         ),

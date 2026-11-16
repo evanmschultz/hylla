@@ -11,6 +11,7 @@
 //! dispatches concurrently, so pipelined writes let a read race its own write.
 
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 use serde_json::{Value, json};
@@ -103,6 +104,11 @@ impl Serve {
         }
     }
 
+    /// The data root this serve and the CLI share.
+    fn data_dir(&self) -> PathBuf {
+        self._config.path().join("state")
+    }
+
     fn call(&mut self, name: &str, args: Value) -> Value {
         let id = self.next_id;
         self.next_id += 1;
@@ -126,7 +132,7 @@ impl Serve {
         if hylla_mcp::tools::settings_request::needs_approval(name)
             && response.pointer("/result/isError") == Some(&json!(true))
         {
-            return settings_approval::approve(&self._config.path().join("state"), &response);
+            return settings_approval::approve(&self.data_dir(), &response);
         }
         response
             .pointer("/result/structuredContent")
@@ -150,7 +156,26 @@ impl Serve {
         );
         response.pointer("/error").cloned().expect("error object")
     }
+
+    /// The board's fresh-or-kept switch as the get tool reads it: `fresh`,
+    /// `kept`, or `None` when no switch is declared.
+    fn switch(&mut self) -> Option<String> {
+        let got = self.ok(FRESH_OR_KEPT_GET, json!({}));
+        match got.pointer("/switch/agents").and_then(Value::as_str) {
+            Some(agents) => {
+                assert_eq!(got.get("found"), Some(&json!(true)), "{got}");
+                Some(agents.to_owned())
+            }
+            None => {
+                assert_eq!(got.get("found"), Some(&json!(false)), "{got}");
+                None
+            }
+        }
+    }
 }
+
+const FRESH_OR_KEPT_SET: &str = "hylla_settings_board_fresh_or_kept_set";
+const FRESH_OR_KEPT_GET: &str = "hylla_settings_board_fresh_or_kept_get";
 
 impl Drop for Serve {
     fn drop(&mut self) {
@@ -778,6 +803,136 @@ fn serve_admin_agent_type_upsert_refuses_an_unknown_lagom_limit() {
         listed.get("agent_types"),
         Some(&json!([])),
         "a refused type wrote a row: {listed}"
+    );
+}
+
+/// A new board reads fresh; a set to kept, once the person approves it, is
+/// read back and survives a CLI open that reseeds the store; a spelling that
+/// is neither is refused naming the field, never asked, and the switch stays;
+/// the CLI's reset gives fresh again.
+#[test]
+fn serve_fresh_or_kept_the_board_switch_is_fresh_then_kept_then_reset_to_fresh() {
+    let mut serve = Serve::start("fresh-or-kept-switch");
+    assert_eq!(
+        serve.switch().as_deref(),
+        Some("fresh"),
+        "a new board ships fresh"
+    );
+
+    let set = serve.ok(FRESH_OR_KEPT_SET, json!({"agents": "kept"}));
+    assert_eq!(
+        set.pointer("/switch/agents").and_then(Value::as_str),
+        Some("kept"),
+        "the set must answer what it stored: {set}"
+    );
+    assert_eq!(serve.switch().as_deref(), Some("kept"));
+
+    // Any CLI write opens the store through the path that seeds every shipped
+    // row; resetting another row is a harmless way to take that path.
+    let reseed = settings_rows::hylla(&serve.data_dir())
+        .args(["settings", "reset", "board.sessions"])
+        .output()
+        .expect("run hylla settings reset board.sessions");
+    assert!(
+        reseed.status.success(),
+        "reseeding open refused: {}",
+        String::from_utf8_lossy(&reseed.stderr)
+    );
+    assert_eq!(
+        serve.switch().as_deref(),
+        Some("kept"),
+        "an edit must survive a reseed"
+    );
+
+    let err = serve.refused(
+        FRESH_OR_KEPT_SET,
+        json!({"agents": "warm"}),
+        "invalid-board-fresh-or-kept",
+    );
+    assert_eq!(
+        err.pointer("/data/field").and_then(Value::as_str),
+        Some("agents"),
+        "the refusal must name the field: {err}"
+    );
+    assert!(
+        !err.to_string().contains("warm"),
+        "the refusal must not echo the spelling: {err}"
+    );
+    assert_eq!(
+        serve.switch().as_deref(),
+        Some("kept"),
+        "a refused set must leave the switch as it was"
+    );
+
+    let reset = settings_rows::hylla(&serve.data_dir())
+        .args(["settings", "reset", "board.fresh_or_kept"])
+        .output()
+        .expect("run hylla settings reset");
+    assert!(
+        reset.status.success(),
+        "reset refused: {}",
+        String::from_utf8_lossy(&reset.stderr)
+    );
+    assert_eq!(
+        serve.switch().as_deref(),
+        Some("fresh"),
+        "a reset gives the shipped value"
+    );
+}
+
+/// An agent type created without the field reads follow the board; one
+/// created kept reads kept, on the write and on a get.
+#[test]
+fn serve_fresh_or_kept_an_agent_type_reads_its_own_value_or_follows_the_board() {
+    let mut serve = Serve::start("fresh-or-kept-agent-type");
+
+    let plain = serve.ok(
+        "hylla_admin_agent_type_upsert",
+        json!({"agent_type": agent_type("probe-plain-type-7f3a", "builder")}),
+    );
+    assert_eq!(
+        plain
+            .pointer("/agent_type/fresh_or_kept")
+            .and_then(Value::as_str),
+        Some("follow_board"),
+        "a create that leaves the field out follows the board: {plain}"
+    );
+    let plain_id = plain
+        .pointer("/agent_type/id")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("upsert must answer the id it made: {plain}"))
+        .to_owned();
+    let got = serve.ok("hylla_admin_agent_type_get", json!({"id": plain_id}));
+    assert_eq!(
+        got.pointer("/agent_type/fresh_or_kept")
+            .and_then(Value::as_str),
+        Some("follow_board"),
+        "{got}"
+    );
+
+    let mut declared = agent_type("probe-kept-type-7f3a", "builder");
+    declared["fresh_or_kept"] = json!("kept");
+    let kept = serve.ok(
+        "hylla_admin_agent_type_upsert",
+        json!({"agent_type": declared}),
+    );
+    assert_eq!(
+        kept.pointer("/agent_type/fresh_or_kept")
+            .and_then(Value::as_str),
+        Some("kept"),
+        "the write must answer the type's own value: {kept}"
+    );
+    let kept_id = kept
+        .pointer("/agent_type/id")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("upsert must answer the id it made: {kept}"))
+        .to_owned();
+    let got = serve.ok("hylla_admin_agent_type_get", json!({"id": kept_id}));
+    assert_eq!(
+        got.pointer("/agent_type/fresh_or_kept")
+            .and_then(Value::as_str),
+        Some("kept"),
+        "a type's own value must round-trip: {got}"
     );
 }
 

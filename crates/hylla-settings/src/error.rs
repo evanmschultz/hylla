@@ -741,6 +741,17 @@ pub enum SettingsError {
         field: &'static str,
     },
 
+    /// A fresh-or-kept value spelled as none of its field's values. The
+    /// spelling is left out: it is caller content, and the field and its
+    /// values say what to write.
+    #[error("{field} must be {allowed}")]
+    InvalidFreshOrKept {
+        /// The field the value was given for.
+        field: &'static str,
+        /// The spellings the field takes.
+        allowed: &'static str,
+    },
+
     /// A declared run's name is empty, or is not identical to its trimmed
     /// form. A padded name would be an entry nobody finds by the name they
     /// wrote.
@@ -961,6 +972,7 @@ impl SettingsError {
             | Self::InvalidAgentTypeName { .. }
             | Self::AgentTypeNameTaken { .. }
             | Self::AgentTypeFieldRequired { .. }
+            | Self::InvalidFreshOrKept { .. }
             | Self::InvalidDeclaredRunName { .. }
             | Self::InvalidDeclaredRunArgv { .. }
             | Self::DeclaredRunNameTaken { .. }
