@@ -57,6 +57,6 @@ crates[39]{crate,role,invariants}:
 **WHERE STATE ACTUALLY LIVES — ask the tool, never this file.** What exists, what calls what, and what
 is finished: `graphify query` then read the bytes (§7) · `git log`. Work in flight, owed and
 waiting on the developer: the board (DL-447). Unit specs and tracks:
-`docs/MVP_EXECUTION_PLAN.md`. Ratified intent, resolved by DL NUMBER: `docs/MVP_DECISIONS_LOG.md`.
+`docs/MVP_EXECUTION_PLAN.md`. Ratified intent: the developer's answers on the board; his latest answer wins.
 Process: THIS FILE — cascade is RETIRED (DL-355) and its docs are
 deleted; `git show <sha>:<path>` still reads them.

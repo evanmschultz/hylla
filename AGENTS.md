@@ -25,12 +25,15 @@ loaded at the end, holds each rule in full.
 - Code location: use graphify, then read the current bytes.
 - HYLLA.md and SPEC.md are deleted. Whenever you touch a file, in any crate or the front end,
   clean every citation of them in that file (`SPEC INV-…`, `SPEC §…`, `HYLLA §…`, a bare `§…`, the
-  file names): name where the rule lives now (a constitution rule, a skill, a decisions-log
-  number), or drop a bare pointer and keep the sentence true. No behaviour changes. The first
-  piece to touch a crate also cleans the whole crate, as its own small change landed beside it.
-  Find them with
+  file names): name where the rule lives now (a constitution rule or a skill), or drop a bare
+  pointer and keep the sentence true. No behaviour changes. The first piece to touch a crate also
+  cleans the whole crate, as its own small change landed beside it. Find them with
   `git grep -nE 'SPEC\.md|HYLLA\.md|SPEC (INV|DES|REQ)|INV-[0-9]+|§' -- <path>`. The list
   by area is on card docs-second-pass-bare-spec-citations-2026-11-12.
+- `docs/MVP_DECISIONS_LOG.md` is deleted. Never make it again and never write a `DL-` number as
+  the home of a decision. Whenever you touch a file, clean its `DL-` citations the same way: name
+  the rule or the board answer that holds it now, or drop the bare pointer and keep the sentence
+  true.
 
 ## Architecture: no new debt, and moves apart from improvements
 

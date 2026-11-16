@@ -34,7 +34,7 @@ Let the decider pick. Every card is a titled link.
 
 **triage: verify the claim.** Before any grilling, check that the claim holds. For a bug, reproduce it from the reporter's steps. Reading comes first; a run that builds or tests is a heavy run and takes the builder lock. Never touch the developer's real data or his running app. Report one result: confirmed (with the code path), failed, or not enough detail (a strong needs-info sign). A confirmed bug makes a much better brief.
 
-**triage: grill if needed.** If the card needs shaping, use the grilling and domain-modeling skills, one round of questions at a time. Sharpen terms on the glossary cards as decisions land. A decision the developer rules becomes a ruling card or a decisions-log entry; orch records it.
+**triage: grill if needed.** If the card needs shaping, use the grilling and domain-modeling skills, one round of questions at a time. Sharpen terms on the glossary cards as decisions land. A decision the developer rules is his answer on the board; nobody copies it elsewhere.
 
 **triage: apply the outcome.**
 - Ready for an agent: write the brief (appendix A), name the owner role, move the card to Ready.
