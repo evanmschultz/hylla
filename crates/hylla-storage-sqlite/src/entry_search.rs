@@ -121,16 +121,28 @@ fn match_expr(whole: &[String], prefix: Option<&str>, index: KeywordIndex) -> Op
 /// which can only let more rows through.
 const OWN_TEXT: &str = "lower(json_extract(n.content, '$.title', '$.body'))";
 
-/// Where a word starts in an entry's own text as stored JSON, as `GLOB`
-/// patterns around the word: after a character that is no ASCII letter or
-/// digit (a space, a mark, the quote that opens a string); after an escape
+/// Where a word starts in an entry's own text as stored JSON, as the `GLOB`
+/// pattern before the word: after a character that is no ASCII letter, digit
+/// or backslash (a space, a mark, the quote that opens a string); after two
+/// backslashes, which is how a typed backslash is stored; after an escape
 /// that ends in a letter (`\n`, `\t`, `\r`, `\b`, `\f`); and after a `\uXXXX`
-/// escape. `GLOB` reads a backslash as itself.
-const WORD_STARTS: [(&str, &str); 3] = [
-    ("*[^a-z0-9]", "*"),
-    ("*\\[nrtbf]", "*"),
-    ("*\\u[0-9a-f][0-9a-f][0-9a-f][0-9a-f]", "*"),
+/// escape. `GLOB` reads a backslash as itself, in a class too. A lone
+/// backslash is left out of the first pattern because it begins an escape:
+/// the `n` of a stored line break is no word.
+const WORD_STARTS: [&str; 4] = [
+    "*[^a-z0-9\\]",
+    "*\\\\",
+    "*\\[nrtbf]",
+    "*\\u[0-9a-f][0-9a-f][0-9a-f][0-9a-f]",
 ];
+
+/// What follows a word asked whole: a character that is no ASCII letter or
+/// digit. In stored JSON that is the string's closing quote, a mark, or the
+/// backslash of an escape; a character beyond ASCII keeps the row by itself.
+const WHOLE_WORD_END: &str = "[^a-z0-9]*";
+
+/// What follows the beginning of a word still being typed: anything.
+const BEGINNING_END: &str = "*";
 
 /// The Legacy clause that keeps a hit only when its own text may hold every
 /// word asked at a word's start, with one `?` for each word and each of its
@@ -143,12 +155,12 @@ const WORD_STARTS: [(&str, &str); 3] = [
 /// letters only, so a text beyond ASCII is always kept, and each word is
 /// looked for in lower case.
 fn own_text_clause(whole: &[String], prefix: Option<&str>) -> Option<(String, Vec<Value>)> {
-    let words: Vec<String> = whole
+    let words: Vec<(String, &str)> = whole
         .iter()
-        .map(String::as_str)
-        .chain(prefix)
-        .filter(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric()))
-        .map(str::to_ascii_lowercase)
+        .map(|word| (word.as_str(), WHOLE_WORD_END))
+        .chain(prefix.map(|word| (word, BEGINNING_END)))
+        .filter(|(w, _)| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .map(|(word, end)| (word.to_ascii_lowercase(), end))
         .collect();
     if words.is_empty() {
         return None;
@@ -160,11 +172,11 @@ fn own_text_clause(whole: &[String], prefix: Option<&str>) -> Option<(String, Ve
         vec![format!("(instr({OWN_TEXT}, ?) > 0 AND ({starts}))"); words.len()].join(" AND ");
     let patterns = words
         .iter()
-        .flat_map(|word| {
+        .flat_map(|(word, end)| {
             std::iter::once(Value::Text(word.clone())).chain(
                 WORD_STARTS
                     .iter()
-                    .map(move |(before, after)| Value::Text(format!("{before}{word}{after}"))),
+                    .map(move |before| Value::Text(format!("{before}{word}{end}"))),
             )
         })
         .collect();
@@ -328,26 +340,38 @@ mod tests {
     #[test]
     fn the_own_text_clause_looks_only_for_plain_words() {
         let words = |clause: Option<(String, Vec<Value>)>| clause.map(|(_, words)| words);
-        let text = |words: &[&str]| -> Vec<Value> {
+        // Each word with what may follow it: a whole word's end, or anything.
+        let text = |words: &[(&str, &str)]| -> Vec<Value> {
             words
                 .iter()
-                .flat_map(|w| {
+                .flat_map(|(w, end)| {
                     std::iter::once(Value::Text((*w).to_owned())).chain(
                         WORD_STARTS
                             .iter()
-                            .map(move |(before, after)| Value::Text(format!("{before}{w}{after}"))),
+                            .map(move |before| Value::Text(format!("{before}{w}{end}"))),
                     )
                 })
                 .collect()
         };
         assert_eq!(
-            text(&["re2"]),
-            [
+            words(own_text_clause(&[], Some("re2"))),
+            Some(vec![
                 Value::Text("re2".to_owned()),
-                Value::Text("*[^a-z0-9]re2*".to_owned()),
+                Value::Text(r"*[^a-z0-9\]re2*".to_owned()),
+                Value::Text(r"*\\re2*".to_owned()),
                 Value::Text(r"*\[nrtbf]re2*".to_owned()),
                 Value::Text(r"*\u[0-9a-f][0-9a-f][0-9a-f][0-9a-f]re2*".to_owned()),
-            ]
+            ])
+        );
+        assert_eq!(
+            words(own_text_clause(&["n".to_owned()], None)),
+            Some(vec![
+                Value::Text("n".to_owned()),
+                Value::Text(r"*[^a-z0-9\]n[^a-z0-9]*".to_owned()),
+                Value::Text(r"*\\n[^a-z0-9]*".to_owned()),
+                Value::Text(r"*\[nrtbf]n[^a-z0-9]*".to_owned()),
+                Value::Text(r"*\u[0-9a-f][0-9a-f][0-9a-f][0-9a-f]n[^a-z0-9]*".to_owned()),
+            ])
         );
         for odd in [
             "a\"b", "a\\b", "a/b", "a b", "a\nb", "a\u{1}b", "é", "a*", "a?", "[a]",
@@ -355,7 +379,7 @@ mod tests {
             let whole = ["plan".to_owned(), odd.to_owned()];
             assert_eq!(
                 words(own_text_clause(&whole, Some("re2"))),
-                Some(text(&["plan", "re2"])),
+                Some(text(&[("plan", WHOLE_WORD_END), ("re2", BEGINNING_END)])),
                 "{odd:?}"
             );
             assert_eq!(
@@ -367,7 +391,7 @@ mod tests {
         }
         assert_eq!(
             words(own_text_clause(&["Plan".to_owned()], None)),
-            Some(text(&["plan"]))
+            Some(text(&[("plan", WHOLE_WORD_END)]))
         );
     }
 
@@ -450,6 +474,104 @@ mod tests {
         assert!(kept(&stored(None, "the élan"), &[], Some("he")));
     }
 
+    /// A word asked whole is kept before every character that can end it in
+    /// stored JSON, and after a typed backslash or a quote; and a longer word
+    /// that only begins with it is dropped, where a beginning keeps it.
+    #[test]
+    fn the_own_text_clause_bounds_a_whole_word_at_its_end() {
+        let mut ends: Vec<String> = (0x20u8..0x7f)
+            .filter(|b| !b.is_ascii_alphanumeric())
+            .map(|b| char::from(b).to_string())
+            .collect();
+        ends.extend((0u8..0x20).chain([0x7f]).map(|b| char::from(b).to_string()));
+        ends.push("é".to_owned());
+        let mut missed = Vec::new();
+        for end in &ends {
+            for text in [
+                stored(None, &format!("say hello{end}x")),
+                stored(None, &format!("hello{end}")),
+                stored(Some(&format!("hello{end}x")), ""),
+            ] {
+                if !kept(&text, &["hello"], None) {
+                    missed.push(text);
+                }
+            }
+        }
+        for text in [
+            stored(None, "hello"),
+            stored(Some("hello"), "x"),
+            stored(None, r"a\hello"),
+            stored(None, r"a\\hello there"),
+            stored(None, "say \"hello\""),
+            stored(Some("\"hello\""), ""),
+        ] {
+            if !kept(&text, &["hello"], None) {
+                missed.push(text);
+            }
+        }
+        assert!(missed.is_empty(), "dropped: {missed:?}");
+        for text in ["helloes", "say hello2", "hellohello"] {
+            assert!(
+                !kept(&stored(None, text), &["hello"], None),
+                "{text:?}: a longer word"
+            );
+            assert!(kept(&stored(None, text), &[], Some("hello")), "{text:?}");
+        }
+    }
+
+    /// The letter of a stored escape is no word: a line break, a tab and the
+    /// other control characters are written `\n`, `\t`, `\r`, `\b`, `\f` and
+    /// `\u00XX`, and a search for that letter asked whole drops the row. The
+    /// same letter standing as a word after any of them is kept.
+    #[test]
+    fn the_own_text_clause_takes_no_escape_letter_for_a_word() {
+        let escapes = [
+            ("n", "\n"),
+            ("t", "\t"),
+            ("r", "\r"),
+            ("b", "\u{8}"),
+            ("f", "\u{c}"),
+            ("u", "\u{1f}"),
+        ];
+        let mut wrong = Vec::new();
+        for (letter, control) in escapes {
+            for body in [
+                control.to_owned(),
+                format!("{control}-"),
+                format!("{control}{control}"),
+                format!("plan{control}"),
+                format!("plan{control}\tplan c"),
+                format!("plan not far{control}- but {letter}ear"),
+            ] {
+                if kept(&stored(None, &body), &[letter], None) {
+                    wrong.push(("kept", letter, body));
+                }
+            }
+            for (_, before) in escapes {
+                for body in [
+                    format!("plan{before}{letter}"),
+                    format!("plan{before}{letter}-"),
+                    format!("plan{before}{letter} more"),
+                ] {
+                    if !kept(&stored(None, &body), &[letter], None) {
+                        wrong.push(("dropped", letter, body));
+                    }
+                }
+            }
+            for body in [
+                format!("plan \\{letter} typed"),
+                format!("plan \\\\{letter}"),
+                format!("plan \"{letter}\""),
+                letter.to_owned(),
+            ] {
+                if !kept(&stored(None, &body), &[letter], None) {
+                    wrong.push(("dropped", letter, body));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
     /// SQLite's `GLOB` reads a backslash as itself, never as an escape, in the
     /// pattern and in the text: the clause's escape patterns rely on it.
     #[test]
@@ -462,6 +584,11 @@ mod tests {
         assert!(glob(r"a\nb", r"*\[nrtbf]b*"));
         assert!(glob(r"a\u001fb", r"*\u[0-9a-f][0-9a-f][0-9a-f][0-9a-f]b*"));
         assert!(!glob("anb", r"*\[nrtbf]b*"), "the backslash is no escape");
+        // Inside a class too: the class ends at its own bracket.
+        assert!(!glob(r"a\nb", r"*[^a-z0-9\]nb*"));
+        assert!(glob("a nb", r"*[^a-z0-9\]nb*"));
+        assert!(glob(r"a\\nb", r"*\\nb*"));
+        assert!(!glob(r"a\nb", r"*\\nb*"));
         assert!(
             glob(r"a\xb", r"a\*b"),
             "`*` after a backslash is still a wildcard"
