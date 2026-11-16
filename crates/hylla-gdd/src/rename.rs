@@ -1,4 +1,4 @@
-//! Rename = versioned bulk transition (SPEC §6.7.7).
+//! Rename = versioned bulk transition.
 //!
 //! Node identity is path-based and intentionally NOT stable across a
 //! rename: this module closes the OLD identity's version window, opens a

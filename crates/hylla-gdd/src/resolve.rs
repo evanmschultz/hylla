@@ -20,7 +20,7 @@ use thiserror::Error;
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ResolveNodeError {
     /// No locator is known for this node — either the id is wrong or the
-    /// node is not byte-addressable (e.g. a PDF page, per SPEC §6.6).
+    /// node is not byte-addressable (e.g. a PDF page).
     #[error("no locator known for node {0}")]
     NotFound(NodeId),
 }

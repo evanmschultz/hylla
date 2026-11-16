@@ -19,12 +19,11 @@
 //! card's history: an agent reads it with `hylla_card_history`, never in a thread or a search
 //! ([`is_board_change`](hylla_work::WorkNode::is_board_change)). A column whose cards are the
 //! person's alone is not an agent's: its
-//! cards read as absent, and no agent puts a card there (DL-574 item 3).
+//! cards read as absent, and no agent puts a card there.
 //!
 //! No tool here writes as the person: they write in the app, on the phone or
 //! with the command line, so an agent's write never passes for theirs. A
-//! change to the person's columns needs their yes to exactly that change
-//! (DL-574 item 6).
+//! change to the person's columns needs their yes to exactly that change.
 //!
 //! Every tool that names a card asks [`reach`](crate::tools::card::reach) whether the caller reaches it,
 //! whether it comes as its own tool or as an item of `hylla_board_batch`: a
@@ -593,7 +592,7 @@ pub(crate) enum CardToolError {
         recipient: String,
     },
     /// A column whose cards are the person's alone: no agent reads or writes
-    /// them (DL-574 item 3).
+    /// them.
     #[error(
         "`{tool}` refused: the column `{column}` is the person's own; agents neither read nor put cards there"
     )]
@@ -614,8 +613,8 @@ pub(crate) enum CardToolError {
         #[source]
         source: Box<BoardControlError>,
     },
-    /// A change to the person's settings without their yes to it (DL-574
-    /// item 6), or with a yes already used.
+    /// A change to the person's settings without their yes to it, or with a
+    /// yes already used.
     #[error("`{tool}` refused: {source}")]
     NotApproved {
         tool: &'static str,
@@ -763,8 +762,8 @@ async fn card_writers(work: &WorkGraph, card: &NodeId) -> Result<Vec<String>, Wo
 
 impl HyllaServer {
     /// Who a write by `author` reaches: each of `to`, every one as the
-    /// current name it means. Nothing is read out of the text (DL-681 item
-    /// 2): a typed `@name` is plain text. Every name must be a bound
+    /// current name it means. Nothing is read out of the text: a typed
+    /// `@name` is plain text. Every name must be a bound
     /// session, the developer, a declared default, or a writer on `card`;
     /// anything else is refused before anything is written.
     async fn addressed(
@@ -3140,7 +3139,7 @@ pub enum LinkTargetDto {
         #[serde(skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
-    /// Something the caller may not see (DL-691 item 2): the link is there,
+    /// Something the caller may not see: the link is there,
     /// and nothing of what it points at is said.
     Unseen,
 }
@@ -3150,7 +3149,8 @@ const LINKS_DOC: &str = "Links beside the text. Give each a key and write [label
 
 /// What `ask` means on a create and on a move, served as that argument's description.
 /// The switch sits beside the rule it gates, a card entering a `needs_human` column
-/// asks, and moves with that rule when the core takes it (DL-773).
+/// asks, and moves with that rule when the core takes it (constitution rule
+/// shared-the-core-daemon-owns-all-back-end-logic).
 const ASK_DOC: &str = "false enters a column declared needs_human without asking the developer: no question is raised and nothing is pushed. Whoever to names still gets the card. false records nothing: a card that never asked still asks once when it later enters such a column with ask omitted, and a question the card already raised stays as it is. Omitted or true: the card asks as the column declares, once; true never asks again a card whose own question is open or answered, or one already in the column. It changes nothing in any other column.";
 
 /// `hylla_card_create` input.
@@ -4193,7 +4193,7 @@ fn attachments_on(head: &WorkHead, id: &NodeId) -> Result<Vec<AttachmentDto>, Wo
     Ok(out)
 }
 
-/// What a thread entry is, as the wire names it (DL-582 item 1).
+/// What a thread entry is, as the wire names it.
 fn entry_kind(node: &WorkNode) -> &'static str {
     match node.kind {
         WorkNodeKind::Comment if node.is_board_change() => "board_change",
@@ -4207,8 +4207,7 @@ fn entry_kind(node: &WorkNode) -> &'static str {
 }
 
 /// Whether the caller may see a subject: the one access check, which no
-/// agent passes for what is on a card in the person's own columns (DL-574
-/// item 3, DL-691 item 3).
+/// agent passes for what is on a card in the person's own columns.
 type Shows<'a> = &'a (dyn Fn(Subject<'_>) -> Result<bool, WorkError> + Sync);
 
 /// The board change `node` records, as an agent reads it. A parent the
@@ -4262,8 +4261,8 @@ fn change_wire(node: &WorkNode, shows: Shows<'_>) -> Result<Option<serde_json::V
     Ok(Some(value))
 }
 
-/// The [`Shows`] answer for a read pinned at `head`: the one access check
-/// (DL-691 item 3), each card's column as pending decisions leave it.
+/// The [`Shows`] answer for a read pinned at `head`: the one access check,
+/// each card's column as pending decisions leave it.
 fn shows_in<'a>(
     head: &'a WorkHead,
     ahead: &'a DecisionsAhead,
@@ -4280,7 +4279,7 @@ fn entry(
 ) -> Result<WorkEntryDto, WorkError> {
     let change = change_wire(&node, shows)?;
     // A parent the agent may not see is named only as a private card, and
-    // every other by its title now (DL-684 items 2-3). One with no row here is
+    // every other by its title now. One with no row here is
     // gone, as the thread view reads every card a line names, and reads as
     // removed, which says nothing of it.
     let body = node.words(|id| {
@@ -4631,7 +4630,7 @@ impl HyllaServer {
 
     /// The card node for `card_id`, refusing an id that is not a card, and a
     /// card in a column whose cards are the person's alone, which no agent
-    /// sees (DL-574 item 3): to an agent it is not there.
+    /// sees: to an agent it is not there.
     async fn existing_card(
         &self,
         work: &WorkGraph,
@@ -4660,8 +4659,8 @@ impl HyllaServer {
         Ok(node)
     }
 
-    /// What this serve's caller, an agent, sees: the one access check
-    /// (DL-691 item 3), over the columns whose cards are the person's alone,
+    /// What this serve's caller, an agent, sees: the one access check,
+    /// over the columns whose cards are the person's alone,
     /// read now. A serve with no `settings.db` declares no columns, so it
     /// knows of none.
     async fn sight(&self, tool: &'static str) -> Result<Sight, CardToolError> {
@@ -4969,7 +4968,7 @@ impl HyllaServer {
     /// The card's read boundary is applied before anything about the entry
     /// is returned: an entry on a card the caller does not reach, or on one
     /// in the person's own columns, reads exactly as an id that names
-    /// nothing, so neither its text nor its card's key leaks (DL-679 item 3).
+    /// nothing, so neither its text nor its card's key leaks.
     pub(crate) async fn run_board_entry_get(
         &self,
         params: BoardEntryGetParams,
@@ -7865,7 +7864,7 @@ impl HyllaServer {
         let stored = rows.len();
         // A version's own column decides, by that column's flag now, and the
         // version goes whole: text the person replaced before sending was
-        // never sent (DL-574 item 3).
+        // never sent.
         let versions: Vec<CardVersionDto> = rows
             .into_iter()
             .filter(|v| {
@@ -9391,7 +9390,7 @@ impl HyllaServer {
         };
         let mut project: Option<Option<String>> = None;
         // Every target passes the one access check, keyed on the caller,
-        // before it is read (DL-691 item 3). Each is looked up alone at one pin,
+        // before it is read. Each is looked up alone at one pin,
         // so the check costs a row or two per link, never a read of the board.
         let sight = self.sight(tool).await?;
         let at = work.high_water().await.map_err(work_err)?;
@@ -9620,7 +9619,7 @@ async fn entry_card(work: &WorkGraph, node: &WorkNode) -> Result<Option<NodeId>,
 
 /// `links` as an agent reads them: a card by its key, a person with the name `names` knows them
 /// by now, when it knows one. Each target passes `shows`, the one access check, before anything
-/// of it is read; one the caller may not see reads as unseen (DL-691 items 2-3).
+/// of it is read; one the caller may not see reads as unseen.
 fn link_dtos(
     head: &WorkHead,
     names: Option<&hylla_settings::BoardNames>,
@@ -9761,7 +9760,7 @@ impl BoardColumns {
             .any(|c| c.name == column && c.needs_human)
     }
 
-    /// Refuses a column whose cards are the person's alone (DL-574 item 3).
+    /// Refuses a column whose cards are the person's alone.
     fn admit_agent(&self, tool: &'static str, column: &str) -> Result<(), CardToolError> {
         if self.read.is_private(column) {
             return Err(CardToolError::PrivateColumn {
@@ -9910,8 +9909,7 @@ struct NoteStep {
     escalate: bool,
     /// A declared entry label, checked before the step was made.
     label: Option<String>,
-    /// The words the board shows for `label`, as the person declared them
-    /// (DL-582 item 2).
+    /// The words the board shows for `label`, as the person declared them.
     label_words: Option<String>,
     /// `Some(false)`: the writer asked that it notify no one.
     notify: Option<bool>,
@@ -9942,7 +9940,7 @@ impl NoteStep {
         self.reaches() && tells_developer(&self.to)
     }
 
-    /// What the entry records about itself (DL-582 item 1): its label, and
+    /// What the entry records about itself: its label, and
     /// whether it notifies. An outcome is never sent, so it says nothing of
     /// notifying.
     fn meta(&self) -> EntryMeta {
@@ -14330,7 +14328,7 @@ mod tests {
 
     /// An agent addresses a session only by setting `to`, and an older name
     /// reaches its session under its current name. Nothing is read out of
-    /// the text (DL-681 item 2): a typed `@name`, known or not, and an email
+    /// the text: a typed `@name`, known or not, and an email
     /// address add no one and refuse nothing, and the text saves as typed.
     #[tokio::test]
     async fn an_agent_addresses_by_to_or_alias_never_by_typed_name() {
@@ -14541,9 +14539,9 @@ mod tests {
             .expect("the maker is a writer on the card it made");
     }
 
-    /// An agent changes who a card goes to with `hylla_card_edit`'s `to`
-    /// (DL-681 item 6): each name checked as a pick is, a history line naming
-    /// who changed what (DL-688 item 3), and `to` on its own, never beside a
+    /// An agent changes who a card goes to with `hylla_card_edit`'s `to`:
+    /// each name checked as a pick is, a history line naming who changed
+    /// what, and `to` on its own, never beside a
     /// title, text or links. A card never goes to its maker.
     #[tokio::test]
     async fn an_agent_changes_who_a_card_goes_to_with_a_line_naming_it() {
@@ -16258,8 +16256,8 @@ mod tests {
         );
     }
 
-    /// A push says what the entry is in the words the person gave its label
-    /// (DL-582 item 2), and follows them when the person changes them.
+    /// A push says what the entry is in the words the person gave its label,
+    /// and follows them when the person changes them.
     #[tokio::test]
     async fn a_push_names_the_label_in_the_persons_words() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -16550,8 +16548,8 @@ mod tests {
     }
 
     /// An agent must not read, in an answered automatic question's words, card
-    /// text the person wrote while the card was in the person's own column
-    /// (DL-574 item 3): the words the person sent are the current ones, and
+    /// text the person wrote while the card was in the person's own column:
+    /// the words the person sent are the current ones, and
     /// the reply for the card must be the one an id that never existed gets.
     #[tokio::test]
     async fn card_get_after_an_answer_names_no_text_written_while_the_card_was_private() {
@@ -16674,8 +16672,8 @@ mod tests {
     }
 
     /// An agent must not read, in an answered automatic question's words, card
-    /// text the person wrote while the card was in the person's own column
-    /// (DL-574 item 3), even though the version the answer found was written by
+    /// text the person wrote while the card was in the person's own column,
+    /// even though the version the answer found was written by
     /// a later write that changed no text — a pin here. The write that produced
     /// that version carries no text mark, so the mark that decides is the one
     /// the text's own private write left.
