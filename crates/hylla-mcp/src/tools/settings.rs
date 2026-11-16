@@ -1,5 +1,5 @@
 //! `hylla_settings_model_{set,get,list}` — the ORCH-ONLY settings-admin family
-//! for per-algo model tiering (EM4B, DL-89) — and
+//! for per-algo model tiering (EM4B) — and
 //! `hylla_settings_enrichment_claim_policy_{set,get}`, the declared lease and
 //! foreign-submit rule every enrichment claim runs under — and
 //! `hylla_settings_attachment_limits_{set,get}`, the largest file a board card

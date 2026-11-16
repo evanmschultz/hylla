@@ -2,7 +2,7 @@
 //! `hylla.db`): user settings, harness profiles, per GROUP × node-TYPE × ACTION
 //! prompt templates, and workflow-definition envelopes (the declared harness
 //! tuple, and a template registry with no generic fallback). The prompt
-//! GROUP is the user-named, unbounded axis of DL-297: `math`, `ts project`,
+//! GROUP is the user-named, unbounded axis: `math`, `ts project`,
 //! however many they want, keyed on [`ProfileName`].
 //!
 //! Deliberately a *direct* SQLite client, NOT the corpus `Storage` trait:

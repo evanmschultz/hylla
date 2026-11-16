@@ -215,7 +215,7 @@ fn serve_admin_group_round_trip() {
         "a limit-less list can never be truncated: {listed}"
     );
 
-    // Names are unique, checked at creation (DL-383 item 2): a second create is
+    // Names are unique, checked at creation: a second create is
     // refused and does not rewrite the description; the update tool does.
     let err = serve.refused(
         "hylla_admin_group_create",

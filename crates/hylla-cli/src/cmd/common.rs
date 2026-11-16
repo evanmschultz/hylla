@@ -216,7 +216,7 @@ pub async fn build_cascade_with_settings(env: &HostEnv) -> anyhow::Result<Cascad
 
 /// [`build_cascade_with_settings`] with every unreadable `models.*` and
 /// `providers.*` row left out rather than refused on: for a caller that
-/// starts `hylla serve`, which names those rows at its own start (DL-627).
+/// starts `hylla serve`, which names those rows at its own start.
 ///
 /// # Errors
 /// As [`build_cascade_with_settings`], less an unreadable model or provider
@@ -528,7 +528,7 @@ pub async fn settings_for_read(env: &HostEnv) -> anyhow::Result<SettingsDb> {
 }
 
 /// Opens the persisted-trust store — the real settings.db `trusted_paths`
-/// table (DL-1/DL-10/DL-12) — as a [`TrustGate`] over [`open_settings_db`].
+/// table — as a [`TrustGate`] over [`open_settings_db`].
 ///
 /// This is the ONLY production trust source: there is exactly one trust store,
 /// so `hylla serve` wires it unconditionally (a read-only client simply never
@@ -647,7 +647,7 @@ pub async fn resolve_dirs_and_embedding_dim(
 ///
 /// DIMENSION-FIRST: `embedding_dim` is configured BEFORE `ensure_schema`
 /// renders the vector table's DDL, so the table is built at the operator's width
-/// (never a hardcoded constant, DL-88/89) and reopening a corpus at the WRONG
+/// (never a hardcoded constant) and reopening a corpus at the WRONG
 /// width fails loud (`SqliteError::VectorDimMismatch`) before `node_embeddings`
 /// could be rewritten. `None` = honestly vector-less: no `node_embeddings`
 /// table, `Storage::vector` probes `None`. The width arrives ALREADY resolved
@@ -789,7 +789,7 @@ pub struct ServeCorpus {
 }
 
 /// [`open_corpus_with_cascade`] for `hylla serve`, which starts whatever the
-/// embedding declaration's state (DL-627): an unreadable `models.*` or
+/// embedding declaration's state: an unreadable `models.*` or
 /// `providers.*` row is left out and handed back, and a width that does not
 /// resolve, or that the corpus's existing vectors are not, opens the corpus
 /// vector-less and is handed back as its typed reason. A vector-less open

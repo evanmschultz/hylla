@@ -1,5 +1,5 @@
 //! `hylla settings {set,get,list,reset,review}`: the operator door onto `settings.db`
-//! rows, so no host needs a config file (DL-390).
+//! rows, so no host needs a config file.
 //!
 //! Every write validates BEFORE it lands, through the resolver that later reads
 //! the row, and a refusal writes nothing. Read verbs never create

@@ -1714,7 +1714,7 @@ struct MarkupCopyBody {
 }
 
 /// `POST /markup_copy`: saves a copy of a card's file beside it, for another
-/// app to mark up (DL-585 item 3).
+/// app to mark up.
 async fn markup_copy_route(
     State(state): State<RouterState>,
     WireJson(req): WireJson<MarkupCopyBody>,
@@ -2583,7 +2583,7 @@ async fn trust_request_clear(
 ///
 /// `argv` crosses the wire as a JSON ARRAY and is NEVER joined/split — a
 /// string round-trip would shell-split any element containing a space, which
-/// `hylla-harness/src/profile.rs` forbids (DL-168).
+/// `hylla-harness/src/profile.rs` forbids.
 #[derive(Serialize, Deserialize)]
 struct HarnessWire {
     name: String,
@@ -2937,7 +2937,7 @@ struct PromptGroupCreateReq {
 /// write the desktop's `hylla_group_create` makes. 204 once created; 400 for an
 /// unusable name or a blank description; 409 when the name is taken — by a row
 /// or by a shipped component standing beneath the rows — which is refused
-/// rather than merged (DL-383 item 2).
+/// rather than merged.
 async fn prompt_group_create(
     State(state): State<RouterState>,
     WireJson(req): WireJson<PromptGroupCreateReq>,
@@ -4223,7 +4223,7 @@ mod tests {
         assert!(detail.contains("shot.png"), "{detail}");
 
         // Followed as a link, the edited file still sits in the folder the
-        // yes trusted, so it is not asked about again (DL-677 item 3); gone,
+        // yes trusted, so it is not asked about again; gone,
         // it is a refusal in words, never a server fault.
         let edited = facts(attached.id.as_str()).await.expect("infallible");
         assert_eq!(edited.status(), StatusCode::OK);
@@ -5904,7 +5904,7 @@ mod tests {
         );
     }
 
-    /// The nesting routes over real stores (DL-665 items 1-3): the person
+    /// The nesting routes over real stores: the person
     /// puts a card under another and takes it out, each time only the parent
     /// link changing; a card under itself, a loop, a stale version and a
     /// parent gone are 4xx refusals in the person's words that change
@@ -6017,7 +6017,7 @@ mod tests {
         assert_eq!(line["change"]["action"], serde_json::json!("reparented"));
         assert_eq!(line["author"], serde_json::json!("developer"));
         // The person sees every card: the line names the parent by its title,
-        // read when the board is read (DL-684 item 3).
+        // read when the board is read.
         assert_eq!(
             line["body"],
             serde_json::json!(format!(
@@ -7275,7 +7275,7 @@ mod tests {
 
     /// v11 wire contract: `argv` survives `HarnessWire` VERBATIM as a list.
     /// A join/split round-trip would turn `"two words"` into two elements —
-    /// the shell splitting `hylla-harness/src/profile.rs` forbids (DL-168).
+    /// the shell splitting `hylla-harness/src/profile.rs` forbids.
     /// Donor comes from a REAL `SettingsDb` (its `updated_at` type is
     /// un-nameable here).
     #[tokio::test]

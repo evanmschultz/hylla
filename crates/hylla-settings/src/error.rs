@@ -285,7 +285,7 @@ pub enum SettingsError {
     },
 
     /// A body that would give a stored profile two bodies for one kind and
-    /// action (DL-383 item 2): another component that profile names already
+    /// action: another component that profile names already
     /// holds one. Refused before the write, naming each profile and the
     /// components that would both answer.
     #[error(
@@ -338,7 +338,7 @@ pub enum SettingsError {
     /// to the filesystem ROOT (`/`, `/..`, `/a/..`, …). A root decision would
     /// blanket EVERY path on the machine from one consent row — an absurd blast
     /// radius in either direction — so trusting AND denying root are rejected
-    /// symmetrically, fail-loud (falsifier A6, DL-12). Simpler than a partial
+    /// symmetrically, fail-loud (falsifier A6). Simpler than a partial
     /// "deny-root-ok" carve-out and closes the accidental-`/` authority hole.
     #[error("trust path {path:?} normalizes to filesystem root — too broad to trust or deny")]
     TrustPathTooBroad {

@@ -560,7 +560,7 @@ fn assert_unbound_valid_response(wire_name: &str, response: &Value) {
         return;
     }
     // The reverse, over every registered tool: a settings write that answered
-    // without waiting went around the person's yes (DL-631 item 2), unless the
+    // without waiting went around the person's yes, unless the
     // witness asked for what each setting already is.
     if hylla_mcp::tools::settings_request::needs_approval(wire_name) {
         let unchanged = removed_nothing(result);

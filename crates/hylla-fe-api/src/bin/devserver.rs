@@ -441,8 +441,8 @@ async fn open_corpus_storage(
 /// seed only ever runs out its deadline. `fixtures/e2e-seed` carries its own
 /// `[workspace]` and no dependency, so the copy resolves standing on its own.
 ///
-/// Not `fixtures/foundation`: that tree is ruled a deliberately-moving target
-/// (DL-348 item 10), and a browser tier pinned to it would go red on work that
+/// Not `fixtures/foundation`: that tree is ruled a deliberately-moving target,
+/// and a browser tier pinned to it would go red on work that
 /// is supposed to move it.
 fn seed_fixture_repo() -> Result<Utf8PathBuf, BoxError> {
     let root = hylla_config::source_root::active_workspace_root()?;

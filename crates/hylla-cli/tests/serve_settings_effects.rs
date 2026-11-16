@@ -1,6 +1,6 @@
 //! Every tool the real `hylla serve` advertises, called with a valid witness,
 //! judged by what it DID to the data root rather than by how the registry
-//! files it (DL-631 item 2):
+//! files it:
 //!
 //! 1. A call that changed a `settings.db` row must have answered
 //!    `waiting_for_approval`, unless [`CHANGES_SETTINGS_WITHOUT_ASKING`] names
