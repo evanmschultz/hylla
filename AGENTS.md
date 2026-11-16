@@ -125,6 +125,9 @@ Developer's order, 2026-11-15. No bad code stays, even if old.
 ## Board state
 
 - Every agreed step, finding or promise becomes a card with a named owner in the same turn.
+- A decision of the developer is held only when a contract, a ticket or a rule carries it in his
+  words, with a link to his answer. A "settled" list holds nothing. Orch runs the audit of his
+  words once a day and after every long answer of his: each answer traced to where it lives now.
 - Every card sits in its true column. Whoever changes a card's state moves it in the same turn.
 - Discussions holds ONLY what the developer must address. Move a card out the moment it no longer
   needs him. If it needs him, ask.
@@ -152,6 +155,10 @@ Developer's order, 2026-11-15. No bad code stays, even if old.
 - Never rename a user-facing name without the developer's yes. No new external dependency without
   his approval.
 - Never signal the stable Hylla app or its session daemon. Never go around a refused action.
+- One case is not going around. When the safety checker refuses a shell command that only read or
+  edited a file inside the work's folders, do the same thing with the Read or Edit tool and report
+  the refusal on your card. Anything else refused (a delete, a search outside the work's folders,
+  a network call) stops and goes to the developer.
 
 ## What no hook checks: these rules hold by your own hand
 
