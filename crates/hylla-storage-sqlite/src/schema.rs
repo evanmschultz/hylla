@@ -1107,11 +1107,10 @@ fn ensure_work_receipt_projection(conn: &mut Connection) -> Result<(), SqliteErr
 }
 
 /// The board objects a Compact file holds beside the graph tables. The board read indexes serve
-/// both shapes; the board-change lines' index, the bell's notices table and, once they land, the
-/// routes filled by trigger are a Compact file's alone, and no Legacy projection is made here.
+/// both shapes; the bell's notices table and, once they land, the routes filled by trigger are a
+/// Compact file's alone, and no Legacy projection is made here.
 fn ensure_compact_work_schema(conn: &mut Connection) -> Result<(), SqliteError> {
     ensure_work_board_read_indexes(conn)?;
-    crate::reads::change_lines::ensure_index(conn)?;
     conn.execute_batch(&compact_receipt_schema_sql())?;
     crate::work_notices::ensure_schema(conn)
 }
@@ -2432,7 +2431,7 @@ mod tests {
         storage.ensure_schema().await.expect("schema");
         storage.conn.with_read(|conn| {
             let present: bool = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name LIKE 'work_receipt_%' OR name LIKE 'work_addressed_%' OR name IN ('idx_work_receipt_recipient','idx_work_addressed_recipient','idx_work_card_open_place','idx_work_card_live','idx_work_on_into','idx_work_answers_into','idx_work_requests','idx_work_change_lines'))",
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name LIKE 'work_receipt_%' OR name LIKE 'work_addressed_%' OR name IN ('idx_work_receipt_recipient','idx_work_addressed_recipient','idx_work_card_open_place','idx_work_card_live','idx_work_on_into','idx_work_answers_into','idx_work_requests'))",
                 [], |row| row.get(0),
             )?;
             assert!(!present, "corpus schema must not acquire Work projection objects");
