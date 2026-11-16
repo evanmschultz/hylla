@@ -47,8 +47,12 @@ pub const HOUR_MS: u64 = 3_600_000;
 /// route names as the agent's upstream. In hylla-cli it is that crate's own; in hylla-fe-api's
 /// devserver suite it is the one cargo builds beside the devserver. hylla-cli depends on
 /// hylla-fe-api, so a run that tests fe-api tests cli too and builds it from the same tree; a run
-/// that did not build it fails here by name. Run once before it is returned, so the OS's first-run
-/// cost of a new program file is paid before the run's upstream probe starts it.
+/// that did not build it fails here by name. A run of hylla-fe-api alone uses whatever `hylla` an
+/// earlier build left there, however old, and a test build and a plain build both write that
+/// path from their own profiles; nothing here can tell which it has (card
+/// poor-test-fe-api-devserver-tests-need-a-hylla-program-another-package-builds-2026-11-15).
+/// Run once before it is returned, so the OS's first-run cost of a new program file is paid
+/// before the run's upstream probe starts it.
 pub fn hylla_bin() -> PathBuf {
     let hylla = located_hylla_bin();
     hylla_test_support::warm_up(&hylla, None);
@@ -69,8 +73,10 @@ fn located_hylla_bin() -> PathBuf {
     let hylla = devserver.with_file_name(format!("hylla{}", std::env::consts::EXE_SUFFIX));
     assert!(
         hylla.is_file(),
-        "no hylla binary beside {}: build it into the same target dir with \
-         `cargo build -p hylla-cli --bin hylla`",
+        "no hylla binary beside {}: run hylla-fe-api's tests with hylla-cli in the same build, \
+         which builds it from this tree first: `cargo nextest run -p hylla-fe-api -p hylla-cli \
+         --all-features -E 'package(hylla-fe-api)'`; cold, this builds hylla-cli's tests and \
+         takes minutes",
         devserver.display()
     );
     hylla
