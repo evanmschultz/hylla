@@ -53,6 +53,8 @@ Developer's order, 2026-11-13. The crates are too coupled and the build is slow 
 
 Developer's order, 2026-11-14.
 
+- We leave no trash, whoever made it. Clean what is yours. Report what is not, in the same turn:
+  a plain small fix goes to orch, a complex one to the developer.
 - Whatever you start, you clean up: a test removes what it made, a script its scratch files, a
   session its helpers' output, a tool its old state. No separate watcher does it for you.
 - Kept on purpose, and only this: state that keeps the next run fast (a warm build folder, saved
