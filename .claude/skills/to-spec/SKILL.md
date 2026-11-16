@@ -10,7 +10,7 @@ constitution and your role's limits still apply.
 
 **to-spec: synthesise, do not interview.** Turn what this conversation and the code already show into a contract. Do not interview anyone. A gap you cannot fill from the conversation, the board or the code goes under "Further notes" as open. A gap that is a scope choice goes on a `Q:` card.
 
-**to-spec: know the current state.** If you have not explored the code, do it now with the `plan` rule "establish current premises": graphify, then current bytes. Use the glossary cards' terms throughout. Respect the decisions-log entries and ruling cards for the area.
+**to-spec: know the current state.** If you have not explored the code, do it now with the `plan` rule "establish current premises": graphify, then current bytes. Use the glossary cards' terms throughout. Respect the developer's answers on the board for the area.
 
 **to-spec: sketch the test seams.** Name the seams where the feature will be tested. Prefer existing seams. Use the highest seam possible. If a new seam is needed, put it as high as you can. Fewer is better; one is ideal. Check the seams with whoever is shaping the work: in chat if the developer is directing you there, otherwise one complete question on a `Q:` card.
 
