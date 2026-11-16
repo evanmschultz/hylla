@@ -11,13 +11,14 @@ loaded at the end, holds each rule in full.
 
 ## Where things live
 
-- The order of work is the board: the newest order card, the Running column, and Waiting on you.
+- The order of work is the board: the newest order card, the Running column, and Discussions.
   No file holds it.
 - Lasting rules and procedures live in `constitutions/hylla.json`. `cargo xtask constitution
   install` writes `.claude/constitution/shared.md`, the role files and the skills from it. Edit
   the JSON, then run the install. Never edit a written file.
 - Memory is for temporary notes only. Write one rarely, name the card that will replace it, and
-  delete it when that card holds the content. Never keep a rule in memory.
+  delete it when that card holds the content. Never keep a rule in memory. A lasting thing found
+  in memory moves to AGENTS.md or a constitution only with the developer's yes.
 - Code location: use graphify, then read the current bytes.
 - HYLLA.md and SPEC.md are deleted. Whenever you touch a file, in any crate or the front end,
   clean every citation of them in that file (`SPEC INV-…`, `SPEC §…`, `HYLLA §…`, a bare `§…`, the
@@ -86,20 +87,16 @@ Developer's order, 2026-11-14.
 
 - Every agreed step, finding or promise becomes a card with a named owner in the same turn.
 - Every card sits in its true column. Whoever changes a card's state moves it in the same turn.
-- Waiting on you holds only what waits on the developer. An answer he asked for stays there until
+- Discussions holds only what waits on the developer. An answer he asked for stays there until
   he says "heard".
 - Before a compaction, write the handoff card the handoff mod asks for. After one, read it, check
   it against git and the board, then archive it.
 
-<!-- The ledger rules below move to orch's constitution once sessions are started by the launcher. -->
-- The ledger card (ledger-2026-10-24) lists every ask of the developer with its card, column and
-  owner. Use it:
-  - Before you start, ask or create anything, find the ask's row. If the work is there, use its
-    card. Do not make a second one.
-  - When he asks for something new, add its row in the same turn.
-  - When a card's column or owner changes, change its row in the same turn, and add one line to
-    the ledger's Log.
-  - The first section of the ledger is the work that comes before any new work. Follow it.
+- The board queue holds who owns what. Before you start, ask or create anything, search the board
+  and read the queue. A card in Ready or Running has a queue row with its owner; orch writes the
+  rows, and a session reports the state of its own row. What blocks a piece is its row's blocker
+  and a link, never a column. The state `failed` is a verifier's finding: only orch sets and
+  clears it.
 
 ## Git and worktrees
 
@@ -116,6 +113,17 @@ Developer's order, 2026-11-14.
 - Never rename a user-facing name without the developer's yes. No new external dependency without
   his approval.
 - Never signal the stable Hylla app or its session daemon. Never go around a refused action.
+
+## What no hook checks: these rules hold by your own hand
+
+Developer's ruling, 2026-11-15: five guards are removed. Three stay: they protect his app, his
+keys and his data folder.
+
+- A helper writes to the board or to git only when its brief says so. A brief never lifts the
+  rule above: only an orchestrator session changes git.
+- Images go under the folders named for them, never beside code.
+- Never read or list the home folder, Documents, Downloads, Desktop, Mail or Messages. If macOS
+  asks for access, the answer is deny.
 
 @.claude/constitution/shared.md
 
