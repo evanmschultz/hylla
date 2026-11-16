@@ -26,7 +26,7 @@ use crate::routes::SpawnInputs;
 
 /// The DECLARED coordinate of one generation prompt: the full `prompt_templates` primary key.
 ///
-/// All three halves are carried because the registry is keyed on all three (DL-253): a group
+/// All three halves are carried because the registry is keyed on all three: a group
 /// alone selects a SET of bodies, and picking one out of that set would be Hylla choosing a
 /// prompt the user did not name.
 #[derive(Debug, Clone, PartialEq, Eq)]

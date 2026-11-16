@@ -1,4 +1,4 @@
-//! THE AGENT-PROTOCOL SKILL REACHES A REAL SPAWNED AGENT (DL-41).
+//! THE AGENT-PROTOCOL SKILL REACHES A REAL SPAWNED AGENT.
 //!
 //! The renderer has been tested since it was written and has never been CALLED by production;
 //! that is the defect this file exists to close, so a renderer assertion would re-prove the one

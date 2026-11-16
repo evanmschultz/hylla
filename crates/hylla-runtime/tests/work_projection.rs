@@ -319,7 +319,7 @@ async fn two_step_run_projects_one_run_two_cards_and_versioned_column_history() 
         );
         let current = work.node(card).await.expect("card at HEAD");
         assert_eq!(current.body, "done", "HEAD reads the last column");
-        // Written under the id the projection's writer keeps (DL-438 item 5),
+        // Written under the id the projection's writer keeps,
         // read through a handle that looks no id up.
         let kept = settings
             .setting_get(&format!(
