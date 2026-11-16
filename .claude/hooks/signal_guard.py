@@ -12,7 +12,8 @@ owns it, which signals from Rust, never through a Bash command.
 
 WHAT IS PROTECTED, by name and by live pid:
 - a process whose program is `Hylla`, `Hylla Dev`, `Hylla Test <job>`, `hylla-app` (and its
-  `hylla-app-*` builds), `hylla` (the CLI, and the board's `hylla serve`), or `hylla-sessions`;
+  `hylla-app-*` builds), `hylla` (the CLI, and the board's `hylla serve`), `hylla-sessions`, or
+  `hylla-core` (the name the daemon takes when it becomes the core);
 - any program inside a `Hylla*.app` bundle, and any process run with `sessions-daemon` (an
   older build's daemon, which ran the app's own executable).
 
@@ -95,9 +96,9 @@ from shell_words import HEREDOC_MARK, _body_substitutions, _cut_heredocs
 
 # Program names that are Hylla's own.
 PROTECTED_NAME = re.compile(
-    r"^(?:hylla(?: dev| test .+)?|hylla-app(?:-.+)?|hylla-sessions)$", re.I)
+    r"^(?:hylla(?: dev| test .+)?|hylla-app(?:-.+)?|hylla-sessions|hylla-core)$", re.I)
 # Words on a line that point a signal at Hylla when its target cannot be read.
-HYLLA_WORD = re.compile(r"hylla|sessions-daemon|sessions\.sock", re.I)
+HYLLA_WORD = re.compile(r"hylla|sessions-daemon|sessions\.sock|core\.sock", re.I)
 # How an install spells the protected processes, for a pattern matched before any run.
 SPELLINGS = (
     "Hylla",
@@ -106,6 +107,9 @@ SPELLINGS = (
     "hylla-app",
     "hylla",
     "hylla-sessions",
+    "hylla-core",
+    "/Applications/Hylla.app/Contents/MacOS/hylla-core serve --socket "
+    "/Users/someone/Library/Application Support/app.hylla/core.sock",
     "/Applications/Hylla.app/Contents/MacOS/Hylla",
     "/Applications/Hylla Dev.app/Contents/MacOS/Hylla Dev",
     "/Applications/Hylla.app/Contents/MacOS/hylla-sessions serve --socket "
