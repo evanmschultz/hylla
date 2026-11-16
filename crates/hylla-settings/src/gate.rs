@@ -228,8 +228,8 @@ impl SettingsDb {
     }
 
     /// Every `waiting` gate, soonest deadline first — what a restarted process
-    /// reads to find the runs it must resume or expire. Drain /
-    /// reported-truncation per SPEC §1.1.22.
+    /// reads to find the runs it must resume or expire. Drains by default; an
+    /// explicit limit truncates and reports it (no silent caps).
     ///
     /// # Errors
     /// Reconstruction or driver failures.

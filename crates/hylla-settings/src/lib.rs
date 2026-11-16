@@ -53,6 +53,7 @@ mod command;
 mod composite;
 mod concept_analogy;
 mod db;
+mod declared_runs;
 mod enrich_claim;
 mod enrich_kinds;
 mod error;
@@ -151,6 +152,7 @@ pub use command::{
     CommandTerminalOutcome,
 };
 pub use composite::{COMPOSITE_SEED_SET, CompositeRow, CompositeSeedReport};
+pub use declared_runs::{DeclaredRun, DeclaredRunRow};
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,
     InvalidClaimCaller, shipped_enrichment_claim_policy,
@@ -895,7 +897,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 66);
+        assert_eq!(v, 67);
 
         for table in [
             "settings",
@@ -931,6 +933,7 @@ mod tests {
             "board_entry_labels",
             "settings_decisions",
             "agent_types",
+            "declared_runs",
         ] {
             let mut rows = db
                 .conn()

@@ -871,6 +871,14 @@ fn every_sm_op_refuses_before_deserialization() {
             // A generated string is not a declared lagom ceiling; `builder` is shipped.
             valid["agent_type"]["lagom_limit"] = json!("builder");
         }
+        if wire_name == "hylla_admin_declared_run_get" {
+            // Both keys are optional, but the handler takes exactly one of them.
+            valid["name"] = json!("summaries");
+        }
+        if wire_name == "hylla_admin_declared_run_upsert" {
+            // A generated argv is empty, and a declared run needs a program.
+            valid["declared_run"]["argv"] = json!(["cargo"]);
+        }
         assert_unbound_valid_response(wire_name, &unbound.call(next_id, wire_name, valid.clone()));
         next_id += 1;
 

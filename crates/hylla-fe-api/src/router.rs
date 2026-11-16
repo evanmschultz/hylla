@@ -2188,6 +2188,10 @@ impl IntoResponse for SettingsHttpError {
                     // update that left out a field: the caller's to fix.
                     | SettingsError::InvalidAgentTypeName { .. }
                     | SettingsError::AgentTypeFieldRequired { .. }
+                    // A declared run name that is blank or padded, or an argv
+                    // with nothing to run: the caller's to fix.
+                    | SettingsError::InvalidDeclaredRunName { .. }
+                    | SettingsError::InvalidDeclaredRunArgv { .. }
                     // A board search setting no search could honour, such as
                     // embeddings on with no model named: the caller's to fix.
                     | SettingsError::InvalidBoardSearch { .. }
@@ -2202,6 +2206,7 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::UnknownPromptGroup { .. }
                     | SettingsError::LspNotRegistered { .. }
                     | SettingsError::AgentTypeNotFound { .. }
+                    | SettingsError::DeclaredRunNotFound { .. }
                     | SettingsError::NotShipped { .. } => StatusCode::NOT_FOUND,
                     // This group's criterion: a well-formed request the CURRENT
                     // resource state refuses — distinct from a malformed 400 or
@@ -2238,6 +2243,8 @@ impl IntoResponse for SettingsHttpError {
                     // Another agent type holds the name: cleared by choosing
                     // another or renaming that one first.
                     | SettingsError::AgentTypeNameTaken { .. }
+                    // Another declared run holds the name: the same remedy.
+                    | SettingsError::DeclaredRunNameTaken { .. }
                     // A write built on a read of a row another writer has
                     // since changed: cleared by reading it again.
                     | SettingsError::ConceptAnalogyPolicyChanged { .. }

@@ -106,7 +106,9 @@
 //! `terminal.sessions` row that predates it), then
 //! [`BOARD_SEARCH_DEADLINE_STEP`] the shipped `search_deadline_ms` into a
 //! `board.search` row that lacks it, with a durable migration record, then
-//! [`AGENT_TYPES_STEP`] `agent_types`, the types of agent a user defines. Each future change
+//! [`AGENT_TYPES_STEP`] `agent_types`, the types of agent a user defines, then
+//! [`DECLARED_RUNS_STEP`] `declared_runs`, the runs a user or a workflow declares
+//! by name. Each future change
 //! appends a `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released — later reshapes
 //! are new steps, never edits to an old block.
@@ -123,7 +125,33 @@ use crate::{SealDriverError, SettingsError, retry, util};
 mod race_tests;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = AGENT_TYPES_STEP;
+pub const SCHEMA_VERSION: i64 = DECLARED_RUNS_STEP;
+
+/// The runs a user or a workflow declares by name need a table of their own.
+pub(crate) const DECLARED_RUNS_STEP: i64 = AGENT_TYPES_STEP + 1;
+
+/// The [`DECLARED_RUNS_STEP`] table: one row per run a user or a workflow
+/// declares. `uuid` is the id Hylla makes at create and never changes. `argv`
+/// is a non-empty JSON array of strings: the program, then its arguments.
+/// Additive `CREATE TABLE IF NOT EXISTS`, so it is self-idempotent. FROZEN once
+/// shipped.
+fn declared_runs_ddl() -> String {
+    let uuid = command_uuid_sql();
+    format!(
+        "CREATE TABLE IF NOT EXISTS declared_runs (
+    uuid        TEXT PRIMARY KEY NOT NULL DEFAULT {uuid},
+    name        TEXT NOT NULL UNIQUE
+                CHECK (length(trim(name)) > 0 AND name = trim(name)),
+    argv        TEXT NOT NULL
+                CHECK (json_valid(argv) AND json_type(argv) = 'array'
+                       AND json_array_length(argv) > 0),
+    folder_rule TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+"
+    )
+}
 
 /// The types of agent a user defines need a table of their own.
 pub(crate) const AGENT_TYPES_STEP: i64 = BOARD_COMMENT_TIMEOUT_STEP + 1;
@@ -3080,6 +3108,10 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
             tx.execute_batch(&agent_types_ddl()).seal()?;
         }
+        from if from == DECLARED_RUNS_STEP - 1 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            tx.execute_batch(&declared_runs_ddl()).seal()?;
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -3532,6 +3564,114 @@ mod tests {
             rows.next().expect("row").get::<String>(0).expect("value"),
             "true"
         );
+    }
+
+    /// A file the previous build left has no `declared_runs`; opening it adds
+    /// the table and keeps what was stored, including an agent type.
+    #[tokio::test]
+    async fn declared_runs_step_adds_the_table_and_keeps_rows() {
+        let conn = Connection::open_in_memory().await.expect("open");
+        for from in 0..DECLARED_RUNS_STEP - 1 {
+            advance(&conn, from).await.expect("earlier step");
+        }
+        assert!(
+            !table_present(&conn, "declared_runs").await,
+            "the previous build's file must lack the table, or this test proves nothing"
+        );
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES ('legacy', 'true', 'then')",
+            (),
+        )
+        .await
+        .expect("legacy row");
+        conn.execute(
+            "INSERT INTO agent_types (name, constitutions, lagom_limit, profile, prompt_parts,
+                 skills, naming_rule, start_folder_rule, working_folder_rule, when_cut_off,
+                 created_at, updated_at)
+             VALUES ('kept-type', '[]', 'builder', 'p', '[]', '[]', 'n', 's', 'w', 'offer',
+                 'then', 'then')",
+            (),
+        )
+        .await
+        .expect("agent type row");
+        migrate(&conn).await.expect("upgrade");
+        assert!(table_present(&conn, "declared_runs").await);
+        assert_eq!(user_version(&conn).await.expect("version"), SCHEMA_VERSION);
+        let mut rows = conn
+            .query("SELECT value FROM settings WHERE key = 'legacy'", ())
+            .await
+            .expect("query");
+        assert_eq!(
+            rows.next().expect("row").get::<String>(0).expect("value"),
+            "true"
+        );
+        let mut rows = conn
+            .query(
+                "SELECT when_cut_off FROM agent_types WHERE name = 'kept-type'",
+                (),
+            )
+            .await
+            .expect("query");
+        assert_eq!(
+            rows.next().expect("row").get::<String>(0).expect("value"),
+            "offer"
+        );
+    }
+
+    /// A replay of the declared-runs step changes nothing: a stored entry
+    /// stays, and the table is not made twice.
+    #[tokio::test]
+    async fn declared_runs_step_replay_changes_nothing() {
+        let conn = Connection::open_in_memory().await.expect("open");
+        migrate(&conn).await.expect("fresh");
+        assert!(table_present(&conn, "declared_runs").await);
+        conn.execute(
+            "INSERT INTO declared_runs (name, argv, folder_rule, created_at, updated_at)
+             VALUES ('kept-run', '[\"cargo\",\"test\"]', 'the asked folder', 'then', 'then')",
+            (),
+        )
+        .await
+        .expect("declared run row");
+        run_step(&conn, DECLARED_RUNS_STEP - 1)
+            .await
+            .expect("a replayed step is a no-op");
+        migrate(&conn).await.expect("reopen");
+        assert_eq!(user_version(&conn).await.expect("version"), SCHEMA_VERSION);
+        let mut rows = conn
+            .query("SELECT name, argv, folder_rule FROM declared_runs", ())
+            .await
+            .expect("query");
+        let row = rows.next().expect("the stored entry stays");
+        assert_eq!(row.get::<String>(0).expect("name"), "kept-run");
+        assert_eq!(row.get::<String>(1).expect("argv"), "[\"cargo\",\"test\"]");
+        assert_eq!(row.get::<String>(2).expect("rule"), "the asked folder");
+        assert!(rows.next().is_none(), "the replay wrote a row");
+    }
+
+    /// The table refuses an argv that is not a non-empty JSON array, so a
+    /// write that went around the store still cannot store nothing to run.
+    /// A one-item array is the control, so the argv alone causes the refusal.
+    #[tokio::test]
+    async fn declared_runs_table_refuses_an_empty_argv() {
+        let conn = Connection::open_in_memory().await.expect("open");
+        migrate(&conn).await.expect("fresh");
+        conn.execute(
+            "INSERT INTO declared_runs (name, argv, folder_rule, created_at, updated_at)
+             VALUES ('control-run', '[\"cargo\"]', 'f', 'then', 'then')",
+            (),
+        )
+        .await
+        .expect("control: a one-item argv is stored");
+        for argv in ["[]", "\"cargo test\"", "not json"] {
+            let refused = conn
+                .execute(
+                    "INSERT INTO declared_runs (name, argv, folder_rule, created_at, updated_at)
+                     VALUES ('raw-run', ?1, 'f', 'then', 'then')",
+                    [Value::Text(argv.to_owned())],
+                )
+                .await;
+            assert!(refused.is_err(), "{argv:?} was stored");
+        }
     }
 
     /// Upgrade path: a real v4-shaped db (base + trust + events + lsp,
@@ -7164,10 +7304,11 @@ mod tests {
                 BOARD_SEARCH_DEADLINE_STEP,
                 BOARD_COMMENT_TIMEOUT_STEP,
                 AGENT_TYPES_STEP,
+                DECLARED_RUNS_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66
+                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -7411,7 +7552,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, AGENT_TYPES_STEP);
+        assert_eq!(SCHEMA_VERSION, DECLARED_RUNS_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await

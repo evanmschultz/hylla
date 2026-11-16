@@ -1,10 +1,10 @@
-//! The `usage_skills` repo: Hylla's harness usage-skill store (DL-88, SPEC §6.14 — "Hylla ships
-//! harness usage skills").
+//! The `usage_skills` repo: Hylla's harness usage-skill store (DL-88: Hylla ships harness
+//! usage skills).
 //!
 //! WHY it exists: `hylla skill install` renders the human onboarding skill (and, later, the
 //! per-spawn agent-protocol skill) and persists the canonical editable copy HERE, keyed by
 //! `name` (PK). The FE settings pane and the orch surface edit these rows; a spawned RunDir is
-//! seeded from them (the harness-layer wiring, §14.1). Content is OPAQUE markdown to this crate —
+//! seeded from them (the harness-layer wiring). Content is OPAQUE markdown to this crate —
 //! it is stored/round-tripped verbatim, never parsed.
 //!
 //! Keyed by `name` (PK), so [`SettingsDb::skills_set`] is an upsert. Mirrors the [`crate::lsp`]
@@ -95,7 +95,8 @@ impl SettingsDb {
         }
     }
 
-    /// Lists stored skills ordered by `name` (drain / reported-truncation per SPEC §1.1.22).
+    /// Lists stored skills ordered by `name`. Drains by default; an explicit limit truncates
+    /// and reports it (no silent caps).
     ///
     /// # Errors
     /// Reconstruction or driver failures.
@@ -205,7 +206,7 @@ mod tests {
         assert!(db.skills_list(None).await.expect("list").items.is_empty());
     }
 
-    /// List drains fully by default; an explicit limit truncates and reports it (SPEC §1.1.22).
+    /// List drains fully by default; an explicit limit truncates and reports it.
     #[tokio::test]
     async fn list_drain_vs_limit_truncation() {
         let db = SettingsDb::open_in_memory().await.expect("open");

@@ -781,6 +781,112 @@ fn serve_admin_agent_type_upsert_refuses_an_unknown_lagom_limit() {
     );
 }
 
+/// A declared run the storage leaf accepts.
+fn declared_run(name: &str, argv: Value) -> Value {
+    json!({
+        "name": name,
+        "argv": argv,
+        "folder_rule": "the asked folder",
+    })
+}
+
+/// The four declared-run tools round-trip one entry through the real serve:
+/// create makes the id, both gets and the list return every field, an update
+/// keeps the id and changes argv, delete removes it, and a get then finds none.
+#[test]
+fn serve_admin_declared_run_round_trip() {
+    let mut serve = Serve::start("admin-declared-run-roundtrip");
+    let name = "probe-declared-run-7f3a";
+    let argv = json!(["cargo", "test", "-p", "x"]);
+
+    let upserted = serve.ok(
+        "hylla_admin_declared_run_upsert",
+        json!({"declared_run": declared_run(name, argv.clone())}),
+    );
+    let id = upserted
+        .pointer("/declared_run/id")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("upsert must answer the id it made: {upserted}"))
+        .to_owned();
+    let stored = json!({
+        "id": id, "name": name, "argv": argv, "folder_rule": "the asked folder",
+    });
+
+    let got = serve.ok("hylla_admin_declared_run_get", json!({"id": id}));
+    assert_eq!(
+        got.get("declared_run"),
+        Some(&stored),
+        "get by id must return every field unchanged: {got}"
+    );
+    let by_name = serve.ok("hylla_admin_declared_run_get", json!({"name": name}));
+    assert_eq!(
+        by_name.get("declared_run"),
+        Some(&stored),
+        "get by name must return every field unchanged: {by_name}"
+    );
+
+    let listed = serve.ok("hylla_admin_declared_run_list", json!({}));
+    assert_eq!(
+        listed.get("declared_runs"),
+        Some(&json!([stored])),
+        "list must carry the entry: {listed}"
+    );
+
+    let changed = serve.ok(
+        "hylla_admin_declared_run_upsert",
+        json!({"id": id, "declared_run": declared_run(name, json!(["cargo", "check"]))}),
+    );
+    assert_eq!(
+        changed.pointer("/declared_run/id").and_then(Value::as_str),
+        Some(id.as_str()),
+        "an update keeps the id: {changed}"
+    );
+    let got = serve.ok("hylla_admin_declared_run_get", json!({"id": id}));
+    assert_eq!(
+        got.pointer("/declared_run/argv"),
+        Some(&json!(["cargo", "check"])),
+        "get must show the new argv: {got}"
+    );
+
+    let deleted = serve.ok("hylla_admin_declared_run_delete", json!({"id": id}));
+    assert_eq!(
+        deleted.get("deleted"),
+        Some(&json!(true)),
+        "delete must report the row it removed: {deleted}"
+    );
+    let gone = serve.ok("hylla_admin_declared_run_get", json!({"id": id}));
+    assert_eq!(
+        gone.get("declared_run"),
+        Some(&Value::Null),
+        "a deleted entry must not be found: {gone}"
+    );
+}
+
+/// An empty argv and a blank program are each refused with their own tag and
+/// reason, and write nothing.
+#[test]
+fn serve_admin_declared_run_upsert_refuses_a_blank_program() {
+    let mut serve = Serve::start("admin-declared-run-argv");
+    for (argv, reason) in [(json!([]), "empty"), (json!([""]), "blank program")] {
+        let err = serve.refused(
+            "hylla_admin_declared_run_upsert",
+            json!({"declared_run": declared_run("probe-declared-run-argv", argv)}),
+            "invalid-declared-run-argv",
+        );
+        assert_eq!(
+            err.pointer("/data/reason").and_then(Value::as_str),
+            Some(reason),
+            "the refusal must say what is wrong: {err}"
+        );
+    }
+    let listed = serve.ok("hylla_admin_declared_run_list", json!({}));
+    assert_eq!(
+        listed.get("declared_runs"),
+        Some(&json!([])),
+        "a refused entry wrote a row: {listed}"
+    );
+}
+
 /// A route naming an undeclared harness profile is refused NAMING THAT PROFILE.
 /// `agent_routes.profile_name` is a live foreign key, so without the typed arm
 /// the driver's constraint failure reaches the caller as an untyped server
