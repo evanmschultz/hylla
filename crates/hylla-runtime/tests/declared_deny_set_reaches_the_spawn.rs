@@ -445,7 +445,11 @@ async fn every_shipped_floor_is_exactly_this_document() {
                 "--tools",
                 "",
             ][..],
-            serde_json::json!({ "autoMemoryEnabled": false, "crossSessionInbound": "refuse" }),
+            serde_json::json!({
+                "autoMemoryEnabled": false,
+                "crossSessionInbound": "refuse",
+                "env": { "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1" },
+            }),
             &["claude", "-p", "--output-format", "--verbose", "--model"][..],
             // ANNOTATED because no shipped set declares a non-empty `config_allow` to infer from.
             &[] as &[&str],
