@@ -117,6 +117,16 @@ Developer's order, 2026-11-14.
   his approval.
 - Never signal the stable Hylla app or its session daemon. Never go around a refused action.
 
+## What no hook checks: these rules hold by your own hand
+
+Developer's ruling, 2026-11-15: five guards are removed. Three stay: they protect his app, his
+keys and his data folder.
+
+- A helper writes to the board or to git only when its brief says so.
+- Images go under the folders named for them, never beside code.
+- Never read or list the home folder, Documents, Downloads, Desktop, Mail or Messages. If macOS
+  asks for access, the answer is deny.
+
 @.claude/constitution/shared.md
 
 <!-- This import leaves for orch's constitution once sessions are started by the launcher. -->
