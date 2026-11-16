@@ -480,6 +480,7 @@ pub(crate) struct Seeded {
 /// another), outcomes, files on cards and comments; and workflow runs with
 /// their step cards. `free` free cards; a run of five steps per fifty.
 pub(crate) async fn seed_board(work: &WorkGraph, free: usize, files: &std::path::Path) -> Seeded {
+    let seeding = Instant::now();
     let cols = hylla_work::DeclaredColumns::new(["todo", "doing", "done"]).unwrap();
     let policy = hylla_work::AttachPolicy::new(
         hylla_settings::shipped_attachment_limits()
@@ -652,6 +653,10 @@ pub(crate) async fn seed_board(work: &WorkGraph, free: usize, files: &std::path:
             }
         }
     }
+    eprintln!(
+        "SEED_BOARD free={free} ms={:.0}",
+        seeding.elapsed().as_secs_f64() * 1000.0
+    );
     seeded
 }
 
@@ -663,6 +668,56 @@ pub(crate) async fn counted_work(dir: &std::path::Path) -> (WorkGraph, Arc<CallC
     let spy = Arc::new(CallCount::new(Arc::new(storage)));
     let work = WorkGraph::from_storage(spy.clone()).await.expect("schema");
     (work, spy)
+}
+
+/// One open, seeded board: its folder, its work graph and the counting spy.
+pub(crate) type SeededBoard = (tempfile::TempDir, WorkGraph, Arc<CallCount>);
+
+/// `count` boards of `free` free cards, each in its own folder. One is seeded
+/// through the app's writes; the others are copies of its files, taken after
+/// it is closed, so every board holds the same ids and the same writes.
+/// Seeding is thousands of commits that each wait on the disk, and a copy is
+/// a few file writes.
+pub(crate) async fn seeded_boards(free: usize, count: usize) -> Vec<SeededBoard> {
+    let seeded = tempfile::tempdir().unwrap();
+    {
+        let (work, _spy) = counted_work(seeded.path()).await;
+        seed_board(&work, free, seeded.path()).await;
+    }
+    // No journal and no write-ahead file beside the database: no write is in
+    // flight and none waits outside the file when the folder is copied.
+    for beside in ["work.db-journal", "work.db-wal", "work.db-shm"] {
+        assert!(
+            !seeded.path().join(beside).exists(),
+            "{beside} is beside the seeded database, so a copy could miss a write"
+        );
+    }
+    let mut dirs = vec![seeded];
+    for _ in 1..count {
+        let dir = tempfile::tempdir().unwrap();
+        copy_folder(dirs[0].path(), dir.path());
+        dirs.push(dir);
+    }
+    let mut boards = Vec::with_capacity(count);
+    for dir in dirs {
+        let (work, spy) = counted_work(dir.path()).await;
+        boards.push((dir, work, spy));
+    }
+    boards
+}
+
+/// Copies every file under `from` into `to`, keeping the folders.
+fn copy_folder(from: &std::path::Path, to: &std::path::Path) {
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            std::fs::create_dir(&target).unwrap();
+            copy_folder(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
 }
 
 /// Reads the board `n` times, returning the last board, the storage calls of
@@ -704,10 +759,7 @@ async fn answered_automatic_preparation_cost_is_measured_interleaved() {
         c
     })
     .unwrap();
-    for changed in [0, 10, 100] {
-        let dir = tempfile::tempdir().unwrap();
-        let (work, spy) = counted_work(dir.path()).await;
-        seed_board(&work, 500, dir.path()).await;
+    for (changed, (dir, work, spy)) in [0, 10, 100].into_iter().zip(seeded_boards(500, 3).await) {
         let settings = seeded_settings().await;
         let head = work.head().await.unwrap();
         for (i, id) in head

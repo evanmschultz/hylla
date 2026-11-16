@@ -15,10 +15,7 @@ async fn question_words_board_samples(rounds: usize) {
     let mut cascade = hylla_config::Cascade::new();
     cascade.push(hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap());
     let limits = hylla_work::WorkLimits::resolve(&cascade).unwrap();
-    for changed in [0, 10, 100] {
-        let dir = tempfile::tempdir().unwrap();
-        let (work, spy) = counted_work(dir.path()).await;
-        seed_board(&work, 500, dir.path()).await;
+    for (changed, (dir, work, spy)) in [0, 10, 100].into_iter().zip(seeded_boards(500, 3).await) {
         let settings = seeded_settings().await;
         let head = work.head().await.unwrap();
         let cards: Vec<_> = head
