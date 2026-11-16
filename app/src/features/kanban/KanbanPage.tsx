@@ -368,11 +368,12 @@ export default function KanbanPage({
   const removed = useSyncExternalStore(onLinkRemoved, linkRemoved);
   const boardDown = removed || linkDown ? null : boardError;
   const feedDown = removed || linkDown ? null : feedError;
-  // The desktop is the only truth and nothing is queued: with no way to reach
-  // it, every change is off, and says why, rather than failing on a press.
+  // The desktop is the only truth and nothing is queued: with the link down,
+  // or a board that has never matched in this run and cannot be read, every
+  // change is off and says why, rather than failing on a press.
   const writesOff = removed
     ? WRITES_REMOVED
-    : linkDown || (stale && boardError !== null)
+    : linkDown || (stale && boardError !== null && reads === 0)
       ? WRITES_OFF
       : null;
 
@@ -1218,8 +1219,9 @@ export default function KanbanPage({
           />
         )}
 
-        {/* A board saved on this device is shown at once, said to be the saved
-          one until it matches the computer's again. */}
+        {/* A board saved on this device, or kept while the link is lost or a
+          read fails, is said to be the saved one until it matches the
+          computer's again. */}
         {stale && board !== null && (
           <p
             role="status"
@@ -1230,7 +1232,9 @@ export default function KanbanPage({
               ? `Saved ${savedLabel(savedAt)}.`
               : boardError === null && !linkDown
                 ? "Updating from your computer…"
-                : `Saved ${savedLabel(savedAt)}. Not connected to your computer, so this may be out of date.`}
+                : linkDown
+                  ? `Saved ${savedLabel(savedAt)}. Not connected to your computer, so this may be out of date.`
+                  : `Saved ${savedLabel(savedAt)}. The board could not be read from your computer, so this may be out of date.`}
           </p>
         )}
         {/* The owner's keeping could not be honoured: said, so a board missing

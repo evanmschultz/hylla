@@ -84,8 +84,9 @@ export interface BoardReadState {
    */
   misses: number;
   /**
-   * The board shown is a saved copy not yet matched against the desktop: it
-   * may be out of date, and is shown as such.
+   * The board shown is not matched against the desktop now: a saved copy
+   * not yet matched, or the last matched one after the link was lost or a
+   * read failed. It may be out of date, and is shown as such.
    */
   stale: boolean;
   /** When the copy shown last matched the desktop (ISO time); null if never. */
@@ -794,8 +795,15 @@ export class BoardReader {
       }
       const error = boardReadFailure(err);
       const misses = this.state.misses + (failedOnLink(err) ? 0 : 1);
-      if (error !== this.state.error || misses !== this.state.misses)
-        this.publish({ ...this.state, error, misses });
+      // A board that cannot be read may change unseen, as with the link
+      // lost: the copy shown is said to be so until a read matches again.
+      const stale = this.state.stale || this.copy !== null;
+      if (
+        error !== this.state.error ||
+        misses !== this.state.misses ||
+        stale !== this.state.stale
+      )
+        this.publish({ ...this.state, error, misses, stale });
       return { ok: false, err };
     }
   }
