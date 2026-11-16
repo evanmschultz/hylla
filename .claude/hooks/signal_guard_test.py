@@ -29,6 +29,7 @@ DEV = 4103
 TEST_APP = 4104
 OLD_DAEMON = 4105
 BOARD = 4106
+CORE = 4107
 OTHER = 5001
 
 ROWS = [
@@ -42,6 +43,8 @@ ROWS = [
     (OLD_DAEMON, "/Volumes/B/old/Contents/MacOS/hylla-app",
      "/Volumes/B/old/Contents/MacOS/hylla-app sessions-daemon serve --socket /x/s.sock"),
     (BOARD, "/usr/local/bin/hylla", "/usr/local/bin/hylla serve"),
+    (CORE, "/Applications/Hylla.app/Contents/MacOS/hylla-core",
+     "/Applications/Hylla.app/Contents/MacOS/hylla-core serve --socket /x/core.sock"),
     (OTHER, "/opt/homebrew/bin/node", "node server.js"),
     (5002, "/usr/bin/sleep", "sleep 100"),
 ]
@@ -54,6 +57,12 @@ DENIED = [
     f"kill -- {TEST_APP}",
     f"kill {OLD_DAEMON}",
     f"kill {BOARD}",
+    f"kill {CORE}",
+    f"kill -9 {CORE}",
+    "pkill -f hylla-core",
+    "pkill -f core.sock",
+    "killall -9 hylla-core",
+    "pgrep -f hylla-core | xargs kill",
     f"kill {OTHER} {DAEMON}",
     f"/bin/kill {DAEMON}",
     f"command kill {DAEMON}",
@@ -234,6 +243,8 @@ ALLOWED = [
     "killall node",
     "killall -m '^cargo$'",
     "pgrep -f hylla-sessions",
+    "pgrep -f hylla-core",
+    "cargo build -p hylla-core",
     "ps -axo pid,comm | rg hylla-sessions",
     "rg -n 'pkill hylla' .claude",
     "rg -n kill crates/hylla-sessions",
