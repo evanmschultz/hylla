@@ -6,8 +6,8 @@ use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_test_support::board_format::{BOARD_FORMATS, BoardFormat, prepare_board_file};
 use hylla_work::{
-    Author, DeclaredColumns, EntryWords, NewCard, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNode,
-    WorkNodeKind,
+    Author, DeclaredColumns, EntryAsk, EntryPageError, EntryWords, NewCard, NewWorkNode,
+    WorkEdgeKind, WorkGraph, WorkNode, WorkNodeKind,
 };
 
 async fn open_as(dir: &tempfile::TempDir, format: BoardFormat) -> WorkGraph {
@@ -102,6 +102,75 @@ async fn only_true_hits_on_offered_cards_are_found_and_read() {
             by_writer.hits.is_empty(),
             "{format:?}: a writer's name is no entry's text: {:?}",
             by_writer.hits
+        );
+    }
+}
+
+/// A page says more follow only when a hit on an offered card follows it. The
+/// one hit a page asks beyond its own may be the last the index holds for the
+/// cards offered: the walk then fills on it, and the page still says one
+/// follows. A page that ends on that last hit says none follow, though hits on
+/// a card not offered are in the index too.
+#[tokio::test]
+async fn a_page_says_more_follow_only_when_a_hit_follows_it() {
+    for format in BOARD_FORMATS {
+        let dir = tempfile::tempdir().expect("dir");
+        let work = open_as(&dir, format).await;
+        let shown = card(&work, "shown").await;
+        let hidden = card(&work, "hidden").await;
+        for n in 0..3 {
+            comment(&work, &format!("s{n}"), "writer", &shown, "ocelot here").await;
+        }
+        for n in 0..2 {
+            comment(&work, &format!("h{n}"), "writer", &hidden, "ocelot here").await;
+        }
+        let at = work.high_water().await.expect("pin");
+        let offered = &std::sync::Arc::new(std::collections::HashSet::from([shown.id.clone()]));
+        let asked = &EntryAsk::of("ocelot").expect("a word long enough");
+
+        let first = work
+            .entry_page(asked, at, offered, None, 2)
+            .await
+            .expect("first page");
+        assert_eq!(first.shown.len(), 2, "{format:?}");
+        assert_eq!(
+            first.next_after(2),
+            Some(2),
+            "{format:?}: the third hit follows"
+        );
+
+        let last = work
+            .entry_page(asked, at, offered, Some(2), 2)
+            .await
+            .expect("last page");
+        assert_eq!(last.shown.len(), 1, "{format:?}");
+        assert_eq!(last.next_after(1), None, "{format:?}: none follow the last");
+
+        let whole = work
+            .entry_page(asked, at, offered, None, 3)
+            .await
+            .expect("a page of every hit");
+        assert_eq!(whole.shown.len(), 3, "{format:?}");
+        assert_eq!(
+            whole.next_after(3),
+            None,
+            "{format:?}: a full page that ends on the last hit"
+        );
+        assert!(
+            whole.shown.iter().all(|entry| entry.card == shown.id),
+            "{format:?}: only the offered card's"
+        );
+
+        let past = work.entry_page(asked, at, offered, Some(3), 2).await;
+        assert!(
+            matches!(
+                past,
+                Err(EntryPageError::PastTheEnd {
+                    cursor: 3,
+                    total: 3
+                })
+            ),
+            "{format:?}: {past:?}"
         );
     }
 }
