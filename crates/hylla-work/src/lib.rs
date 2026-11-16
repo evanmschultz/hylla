@@ -4215,6 +4215,33 @@ impl WorkGraph {
     /// # Errors
     /// Malformed row or storage failure.
     pub async fn open_card_question(&self, card: &NodeId) -> Result<Option<NodeId>, WorkError> {
+        for question in self.self_raised_questions(card).await? {
+            if self.answer_of(&question).await?.is_none() {
+                return Ok(Some(question));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The question `card` raised about itself, open or answered: the open
+    /// one as [`open_card_question`](Self::open_card_question) reads it, else
+    /// the answered one with the lowest id. `None` when the card never asked.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn raised_card_question(&self, card: &NodeId) -> Result<Option<NodeId>, WorkError> {
+        let raised = self.self_raised_questions(card).await?;
+        for question in &raised {
+            if self.answer_of(question).await?.is_none() {
+                return Ok(Some(question.clone()));
+            }
+        }
+        Ok(raised.into_iter().next())
+    }
+
+    /// Every question hung on `card` and `caused_by` it, whatever its answer
+    /// state, lowest id first.
+    async fn self_raised_questions(&self, card: &NodeId) -> Result<Vec<NodeId>, WorkError> {
         let rows: Vec<Edge> = self
             .storage
             .edges(EdgeQuery {
@@ -4230,6 +4257,7 @@ impl WorkGraph {
             .map(|e| e.from)
             .collect();
         raised.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        let mut questions = Vec::new();
         for question in raised {
             if self.read_node(&question).await?.kind != WorkNodeKind::Question {
                 continue;
@@ -4239,11 +4267,11 @@ impl WorkGraph {
                 .await?
                 .iter()
                 .any(|e| e.kind == WorkEdgeKind::On && e.to == *card);
-            if on_card && self.answer_of(&question).await?.is_none() {
-                return Ok(Some(question));
+            if on_card {
+                questions.push(question);
             }
         }
-        Ok(None)
+        Ok(questions)
     }
 
     /// Raises a question that replies to `question` rather than answering it:
@@ -8611,9 +8639,43 @@ mod tests {
             Err(WorkError::AlreadyExists { .. })
         ));
 
+        assert_eq!(
+            work.raised_card_question(&card.id).await.expect("read"),
+            Some(asked.id.clone()),
+            "an open question is the card's raised one"
+        );
+
         work.answer(&asked, author(), "done").await.expect("answer");
         assert_eq!(work.open_card_question(&card.id).await.expect("read"), None);
+        assert_eq!(
+            work.raised_card_question(&card.id).await.expect("read"),
+            Some(asked.id.clone()),
+            "an answered question is still the card's raised one"
+        );
         assert_ne!(other.id, asked.id);
+
+        let never = work
+            .create_card(
+                NewCard {
+                    key: "never".into(),
+                    author: author(),
+                    title: "Never asked".into(),
+                    column: "todo".into(),
+                    body: String::new(),
+                    to: Vec::new(),
+                },
+                &columns,
+            )
+            .await
+            .expect("card");
+        assert_eq!(
+            work.open_card_question(&never.id).await.expect("read"),
+            None
+        );
+        assert_eq!(
+            work.raised_card_question(&never.id).await.expect("read"),
+            None
+        );
     }
 
     #[tokio::test]
