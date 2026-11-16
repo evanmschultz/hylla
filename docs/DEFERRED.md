@@ -1163,21 +1163,19 @@ roadmap owes a per-project, per-route, and per-workflow credential binding, so a
 receives exactly the one credential its declaration named and structurally cannot enumerate the
 others.
 
-**What already exists to build on, verified 2026-09-07.** `keyring 3.6.3` ships in the desktop binary
-(macOS Keychain, Windows Credential Manager) with four registered Tauri commands, and
-`keyring::Entry::new(service, account)` takes both as caller strings, so nothing about the scoping
-vocabulary is compiled in. `settings.db` already holds the key NAME. **Linux has no keychain arm —
-its fallback is a plaintext mode-0600 JSON file — so Linux is part of this work, not a footnote to
-it.** The pin is `keyring` in `app/src-tauri/Cargo.toml`.
+**What exists to build on.** `settings.db` holds the key NAME, and nothing else: the desktop app has
+no credential store. The Keychain store it once carried (`keyring`, four Tauri commands, and on
+Linux a plaintext mode-0600 JSON file) served only the in-app chat and went out with it, by the
+developer's ruling on card q-fable5-remove-the-apps-unused-keychain-store-2026-11-14. So this work
+brings its own store, **and Linux, which has no keychain, is part of it, not a footnote to it.**
 
 **Why deferred:** at MVP the developer is the only user and the environment is their own shell, so
 scope has no observable consequence. Building a scoped credential model before a second declared
 route exists would fix the vocabulary to a case nobody has run.
 
 **Falsifiable:** a published claim that Hylla protects a user's keys from the agents it spawns, made
-before per-route scoping ships; an MVP droplet persisting a credential VALUE anywhere, including the
-Linux JSON fallback; a community-facing document describing MVP's single-process-env model without
-naming this row.
+before per-route scoping ships; an MVP droplet persisting a credential VALUE anywhere; a
+community-facing document describing MVP's single-process-env model without naming this row.
 
 ## RM36 · DEPRECATION AS A GATED WORKFLOW STATE (dev-ruled 2026-09-08)
 
