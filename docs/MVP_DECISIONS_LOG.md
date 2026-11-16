@@ -21839,3 +21839,28 @@ core daemon, and that is what holds the mcp servers, just like the lsps and so o
 
 Broken if: new logic lands in a client crate; a client is made to call another client; a move rides
 inside other work because of this ruling; the session daemon's place is assumed, not asked.
+
+## DL-774 · A MESSAGE GOES TO AN AGENT'S READABLE NAME; A NEW AGENT UNDER THAT NAME GETS WHAT WAS SENT TO IT; IF NO AGENT HOLDS THE NAME THE SENDER IS TOLD (dev-ruled 2026-11-15, his comment on card q-the-launcher-ten-open-questions-2026-11-15, answer to its question 16; supersedes DL-636 item 4, DL-637 item 3, and "nothing inherited by name" in DL-637 item 1)
+
+His words: "The whole point for the fact that agents can have human readable names, and by effing
+design, literally even in current app, and agent can die, and get the shit sent to an agent that
+shared its human readable name. That is what we designed and meant from the start. […] I NEVER said
+what you think I meant. Audit db needs to track the precise short uuid, name, and session id… […]
+Messages get to the agent and don't get lost. If the agent isn't there, the caller gets notified."
+
+1. **A message is addressed to an agent's readable name.** When an agent ends and a new agent takes
+   its name, the new agent gets what was sent to that name.
+2. **Nothing sent is lost.** An item waiting for a name stays addressed to that name.
+3. **If no agent holds the name when something is sent, the sender is told at once.**
+4. **The audit keeps the exact short id, the name and the session id** of every agent, so who truly
+   received an item is always known.
+5. **He says DL-636 item 4 and DL-637 item 3 were never his.** They said an item stays addressed to
+   the ended agent, marked ended, and a new send to it is refused. They no longer hold. So does
+   DL-637's "broken if" wherever it counts a new session receiving an old name's items as a fault.
+6. **Not asked, so not changed:** recipients as a structured field (DL-636 item 1), the at-sign
+   parse (DL-639), what a rename does to past entries (DL-636 item 2), and what a workflow may
+   declare for an ended agent (DL-636 item 5).
+
+Broken if: an item sent to a name is dropped or held back because the agent that first held the name
+ended; a new agent under the name does not get it; a send to a name nobody holds gives the sender no
+notice; the audit shows a name without the short id and session id behind it.
