@@ -10,6 +10,8 @@ constitution and your role's limits still apply.
 
 **to-spec: synthesise, do not interview.** Turn what this conversation and the code already show into a contract. Do not interview anyone. A gap you cannot fill from the conversation, the board or the code goes under "Further notes" as open. A gap that is a scope choice goes on a `Q:` card.
 
+**to-spec: decided means linked.** A sentence that says something is decided carries a link to the developer's answer and a quote of it. Fill no gap from an agent's summary of his words. Anything else is written as "engineering choice; a verifier may question it", or asked as a question. A contract with a decided line and no link is not ready for a builder. The link is for cases of confusion, to save context: a builder or a verifier who is unsure opens it, and escalates to the contract's writer, orch or the developer instead of guessing.
+
 **to-spec: know the current state.** If you have not explored the code, do it now with the `plan` rule "establish current premises": graphify, then current bytes. Use the glossary cards' terms throughout. Respect the developer's answers on the board for the area.
 
 **to-spec: sketch the test seams.** Name the seams where the feature will be tested. Prefer existing seams. Use the highest seam possible. If a new seam is needed, put it as high as you can. Fewer is better; one is ideal. Check the seams with whoever is shaping the work: in chat if the developer is directing you there, otherwise one complete question on a `Q:` card.
