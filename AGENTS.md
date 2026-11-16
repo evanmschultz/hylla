@@ -53,6 +53,8 @@ Developer's order, 2026-11-13. The crates are too coupled and the build is slow 
 
 Developer's order, 2026-11-14.
 
+- We leave no trash, whoever made it. Clean what is yours. Report what is not, in the same turn:
+  a plain small fix goes to orch, a complex one to the developer.
 - Whatever you start, you clean up: a test removes what it made, a script its scratch files, a
   session its helpers' output, a tool its old state. No separate watcher does it for you.
 - Kept on purpose, and only this: state that keeps the next run fast (a warm build folder, saved
@@ -74,6 +76,9 @@ Developer's order, 2026-11-15.
   free of what a workflow's own checkers should catch.
 - Workflow agents keep your limits: no git changes, board writes only when the brief says so,
   nothing heavy outside the one-run rule.
+- A workflow agent calls a tool from `node_modules/.bin`, never through `pnpm exec`.
+- A workflow agent runs no test unless its brief names it.
+  (Both lines go when no agent runs commands outside Hylla.)
 
 ## Bad code found on the way: report it, do not fix it alone
 
@@ -115,8 +120,8 @@ Developer's order, 2026-11-15. No bad code stays, even if old.
 
 - Every agreed step, finding or promise becomes a card with a named owner in the same turn.
 - Every card sits in its true column. Whoever changes a card's state moves it in the same turn.
-- Discussions holds only what waits on the developer. An answer he asked for stays there until
-  he says "heard".
+- Discussions holds ONLY what the developer must address. Move a card out the moment it no longer
+  needs him. If it needs him, ask.
 - Before a compaction, write the handoff card the handoff mod asks for. After one, read it, check
   it against git and the board, then archive it.
 

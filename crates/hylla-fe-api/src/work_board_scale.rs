@@ -92,9 +92,6 @@ async fn question_history_preparation_batches_deduplicates_and_reuses_pairs() {
     assert_eq!(spy.history_pairs.load(Ordering::SeqCst), 1);
 }
 
-#[path = "question_words_measure.rs"]
-mod question_words_measure;
-
 #[path = "phone_check_measure.rs"]
 mod phone_check_measure;
 
