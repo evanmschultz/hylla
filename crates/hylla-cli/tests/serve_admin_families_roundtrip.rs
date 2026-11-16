@@ -675,6 +675,112 @@ fn serve_admin_routes_round_trip() {
     );
 }
 
+/// A complete agent type the storage leaf accepts.
+fn agent_type(name: &str, lagom_limit: &str) -> Value {
+    json!({
+        "name": name,
+        "constitutions": ["shared"],
+        "lagom_limit": lagom_limit,
+        "profile": "start-builder",
+        "prompt_parts": ["role"],
+        "skills": ["build"],
+        "naming_rule": "builder-{n}",
+        "start_folder_rule": "copy the ignored files from main",
+        "working_folder_rule": "lanes/wt-{name}",
+    })
+}
+
+/// The four agent-type tools round-trip one type through the real serve:
+/// create makes the id, get and list find it, delete removes it. The type
+/// sends `offer`, the value that is not the default, so a dropped field shows.
+#[test]
+fn serve_admin_agent_type_round_trip() {
+    let mut serve = Serve::start("admin-agent-type-roundtrip");
+    let name = "probe-agent-type-7f3a";
+
+    let mut declared = agent_type(name, "builder");
+    declared["when_cut_off"] = json!("offer");
+    let upserted = serve.ok(
+        "hylla_admin_agent_type_upsert",
+        json!({"agent_type": declared}),
+    );
+    let id = upserted
+        .pointer("/agent_type/id")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("upsert must answer the id it made: {upserted}"))
+        .to_owned();
+
+    let got = serve.ok("hylla_admin_agent_type_get", json!({"id": id}));
+    assert_eq!(
+        got.pointer("/agent_type/name").and_then(Value::as_str),
+        Some(name),
+        "get by id must find the type: {got}"
+    );
+    assert_eq!(
+        got.pointer("/agent_type/when_cut_off")
+            .and_then(Value::as_str),
+        Some("offer"),
+        "when_cut_off must round-trip: {got}"
+    );
+    let by_name = serve.ok("hylla_admin_agent_type_get", json!({"name": name}));
+    assert_eq!(
+        by_name.pointer("/agent_type/id").and_then(Value::as_str),
+        Some(id.as_str()),
+        "get by name must find the same type: {by_name}"
+    );
+
+    let listed = serve.ok("hylla_admin_agent_type_list", json!({}));
+    let row = listed
+        .get("agent_types")
+        .and_then(Value::as_array)
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        })
+        .unwrap_or_else(|| panic!("list must carry the type: {listed}"));
+    assert_eq!(
+        row.get("lagom_limit").and_then(Value::as_str),
+        Some("builder"),
+        "the lagom limit must round-trip: {row}"
+    );
+
+    let deleted = serve.ok("hylla_admin_agent_type_delete", json!({"id": id}));
+    assert_eq!(
+        deleted.get("deleted"),
+        Some(&json!(true)),
+        "delete must report the row it removed: {deleted}"
+    );
+    let gone = serve.ok("hylla_admin_agent_type_get", json!({"id": id}));
+    assert_eq!(
+        gone.get("agent_type"),
+        Some(&Value::Null),
+        "a deleted type must not be found: {gone}"
+    );
+}
+
+/// An agent type naming an undeclared lagom ceiling is refused with its own
+/// tag, naming the ceiling, and writes nothing.
+#[test]
+fn serve_admin_agent_type_upsert_refuses_an_unknown_lagom_limit() {
+    let mut serve = Serve::start("admin-agent-type-lagom");
+    let err = serve.refused(
+        "hylla_admin_agent_type_upsert",
+        json!({"agent_type": agent_type("probe-agent-type-lagom", "no-such-ceiling")}),
+        "unknown-lagom-limit",
+    );
+    assert_eq!(
+        err.pointer("/data/name").and_then(Value::as_str),
+        Some("no-such-ceiling"),
+        "the refusal must name the ceiling: {err}"
+    );
+    let listed = serve.ok("hylla_admin_agent_type_list", json!({}));
+    assert_eq!(
+        listed.get("agent_types"),
+        Some(&json!([])),
+        "a refused type wrote a row: {listed}"
+    );
+}
+
 /// A route naming an undeclared harness profile is refused NAMING THAT PROFILE.
 /// `agent_routes.profile_name` is a live foreign key, so without the typed arm
 /// the driver's constraint failure reaches the caller as an untyped server

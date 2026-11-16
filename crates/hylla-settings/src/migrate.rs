@@ -105,7 +105,8 @@
 //! [`TERMINAL_LIVENESS_STEP`] the shipped `liveness_check_ms` into a
 //! `terminal.sessions` row that predates it), then
 //! [`BOARD_SEARCH_DEADLINE_STEP`] the shipped `search_deadline_ms` into a
-//! `board.search` row that lacks it, with a durable migration record. Each future change
+//! `board.search` row that lacks it, with a durable migration record, then
+//! [`AGENT_TYPES_STEP`] `agent_types`, the types of agent a user defines. Each future change
 //! appends a `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released — later reshapes
 //! are new steps, never edits to an old block.
@@ -122,7 +123,41 @@ use crate::{SealDriverError, SettingsError, retry, util};
 mod race_tests;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = BOARD_COMMENT_TIMEOUT_STEP;
+pub const SCHEMA_VERSION: i64 = AGENT_TYPES_STEP;
+
+/// The types of agent a user defines need a table of their own.
+pub(crate) const AGENT_TYPES_STEP: i64 = BOARD_COMMENT_TIMEOUT_STEP + 1;
+
+/// The [`AGENT_TYPES_STEP`] table: one row per type of agent the user defines.
+/// `uuid` is the id Hylla makes at create and never changes; everything that
+/// names a type stores it, so a rename breaks no reference. The name lists are
+/// JSON arrays of strings. Additive `CREATE TABLE IF NOT EXISTS`, so it is
+/// self-idempotent. FROZEN once shipped.
+fn agent_types_ddl() -> String {
+    let uuid = command_uuid_sql();
+    format!(
+        "CREATE TABLE IF NOT EXISTS agent_types (
+    uuid                TEXT PRIMARY KEY NOT NULL DEFAULT {uuid},
+    name                TEXT NOT NULL UNIQUE
+                        CHECK (length(trim(name)) > 0 AND name = trim(name)),
+    constitutions       TEXT NOT NULL
+                        CHECK (json_valid(constitutions) AND json_type(constitutions) = 'array'),
+    lagom_limit         TEXT NOT NULL,
+    profile             TEXT NOT NULL,
+    prompt_parts        TEXT NOT NULL
+                        CHECK (json_valid(prompt_parts) AND json_type(prompt_parts) = 'array'),
+    skills              TEXT NOT NULL
+                        CHECK (json_valid(skills) AND json_type(skills) = 'array'),
+    naming_rule         TEXT NOT NULL,
+    start_folder_rule   TEXT NOT NULL,
+    working_folder_rule TEXT NOT NULL,
+    when_cut_off        TEXT NOT NULL CHECK (when_cut_off IN ('bring_back', 'offer')),
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
+"
+    )
+}
 
 /// Existing board sync declarations need an editable comment confirmation wait.
 pub(crate) const BOARD_COMMENT_TIMEOUT_STEP: i64 = BOARD_SEARCH_DEADLINE_STEP + 1;
@@ -3041,6 +3076,10 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
                 .seal()?;
             }
         }
+        from if from == AGENT_TYPES_STEP - 1 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            tx.execute_batch(&agent_types_ddl()).seal()?;
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -3458,6 +3497,41 @@ mod tests {
         );
         assert!(!table_present(&conn, "command_outbox").await);
         assert!(!table_present(&conn, "command_reattach_operations").await);
+    }
+
+    /// A file the previous build left has no `agent_types`; opening it adds the
+    /// table, keeps what was stored, and a replay of the step changes nothing.
+    #[tokio::test]
+    async fn agent_types_step_adds_the_table_to_a_file_from_the_previous_build() {
+        let conn = Connection::open_in_memory().await.expect("open");
+        for from in 0..AGENT_TYPES_STEP - 1 {
+            advance(&conn, from).await.expect("earlier step");
+        }
+        assert!(
+            !table_present(&conn, "agent_types").await,
+            "the previous build's file must lack the table, or this test proves nothing"
+        );
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES ('legacy', 'true', 'then')",
+            (),
+        )
+        .await
+        .expect("legacy row");
+        migrate(&conn).await.expect("upgrade");
+        assert!(table_present(&conn, "agent_types").await);
+        assert_eq!(user_version(&conn).await.expect("version"), SCHEMA_VERSION);
+        run_step(&conn, AGENT_TYPES_STEP - 1)
+            .await
+            .expect("a replayed step is a no-op");
+        migrate(&conn).await.expect("reopen");
+        let mut rows = conn
+            .query("SELECT value FROM settings WHERE key = 'legacy'", ())
+            .await
+            .expect("query");
+        assert_eq!(
+            rows.next().expect("row").get::<String>(0).expect("value"),
+            "true"
+        );
     }
 
     /// Upgrade path: a real v4-shaped db (base + trust + events + lsp,
@@ -7089,10 +7163,11 @@ mod tests {
                 COMMAND_CONTINUATION_STEP,
                 BOARD_SEARCH_DEADLINE_STEP,
                 BOARD_COMMENT_TIMEOUT_STEP,
+                AGENT_TYPES_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                56, 57, 58, 59, 60, 61, 62, 63, 64, 65
+                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -7336,7 +7411,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, BOARD_COMMENT_TIMEOUT_STEP);
+        assert_eq!(SCHEMA_VERSION, AGENT_TYPES_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await

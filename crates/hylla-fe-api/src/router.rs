@@ -2184,6 +2184,10 @@ impl IntoResponse for SettingsHttpError {
                     // name the variable of a refused env entry, never its value.
                     | SettingsError::InvalidLagomAsset { .. }
                     | SettingsError::UnknownLagomAsset { .. }
+                    // An agent type name that is blank or padded, or an
+                    // update that left out a field: the caller's to fix.
+                    | SettingsError::InvalidAgentTypeName { .. }
+                    | SettingsError::AgentTypeFieldRequired { .. }
                     // A board search setting no search could honour, such as
                     // embeddings on with no model named: the caller's to fix.
                     | SettingsError::InvalidBoardSearch { .. }
@@ -2197,6 +2201,7 @@ impl IntoResponse for SettingsHttpError {
                     // component the request names is absent.
                     | SettingsError::UnknownPromptGroup { .. }
                     | SettingsError::LspNotRegistered { .. }
+                    | SettingsError::AgentTypeNotFound { .. }
                     | SettingsError::NotShipped { .. } => StatusCode::NOT_FOUND,
                     // This group's criterion: a well-formed request the CURRENT
                     // resource state refuses — distinct from a malformed 400 or
@@ -2230,6 +2235,9 @@ impl IntoResponse for SettingsHttpError {
                     // A board column a workflow event still moves steps to, or a
                     // colour still in use: cleared by changing those first.
                     | SettingsError::BoardDeclarationInUse { .. }
+                    // Another agent type holds the name: cleared by choosing
+                    // another or renaming that one first.
+                    | SettingsError::AgentTypeNameTaken { .. }
                     // A write built on a read of a row another writer has
                     // since changed: cleared by reading it again.
                     | SettingsError::ConceptAnalogyPolicyChanged { .. }

@@ -18,6 +18,7 @@ use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
+use crate::agent_types::agent_types_naming_ceiling;
 use crate::{
     SealDriverError, SettingsDb, SettingsError,
     db::{Query, Transaction, Value},
@@ -651,7 +652,8 @@ impl SettingsDb {
     }
 
     /// Deletes the ceiling row `name`. A shipped name falls back to its shipped
-    /// definition. A custom name that a route still names is refused.
+    /// definition. A custom name that a route or an agent type still names is
+    /// refused.
     ///
     /// # Errors
     /// [`SettingsError::InvalidLagomAsset`] for an unusable name;
@@ -781,8 +783,8 @@ impl SettingsDb {
     }
 
     /// The row delete and the in-use check share one write transaction, so a
-    /// route cannot be counted as absent and then bind the name before the row
-    /// goes.
+    /// route or an agent type cannot be counted as absent and then bind the
+    /// name before the row goes. Agent types name only ceilings.
     async fn reset_asset(&self, kind: LagomAsset, name: &str) -> Result<bool, SettingsError> {
         check_name(kind, name)?;
         let shipped = shipped_names(kind)?.iter().any(|n| n == name);
@@ -791,7 +793,14 @@ impl SettingsDb {
             .with_conn(move |conn| {
                 let tx = begin_migration_tx(conn)?;
                 if !shipped {
-                    let agent_types = routes_naming(&tx, kind, &name)?;
+                    let mut agent_types = routes_naming(&tx, kind, &name)?;
+                    if kind == LagomAsset::Policy {
+                        agent_types.extend(
+                            agent_types_naming_ceiling(&tx, &name)?
+                                .into_iter()
+                                .map(|type_name| format!("agent type {type_name}")),
+                        );
+                    }
                     if !agent_types.is_empty() {
                         return Err(SettingsError::LagomAssetInUse {
                             kind,
@@ -813,6 +822,28 @@ impl SettingsDb {
             })
             .await
     }
+}
+
+/// [`SettingsDb::lagom_asset_declared`] read inside the caller's transaction,
+/// so a write that names an asset checks it in the same transaction it writes in.
+pub(crate) fn lagom_asset_declared_on(
+    tx: &Transaction,
+    kind: LagomAsset,
+    name: &str,
+) -> Result<bool, SettingsError> {
+    if check_name(kind, name).is_err() {
+        return Ok(false);
+    }
+    if shipped_names(kind)?.iter().any(|n| n == name) {
+        return Ok(true);
+    }
+    let mut rows = tx
+        .query(
+            "SELECT 1 FROM settings WHERE key = ?1",
+            [Value::Text(kind.key(name))],
+        )
+        .seal()?;
+    Ok(rows.next().is_some())
 }
 
 /// `agent_type` of every route whose column for `kind` names `name`, ascending.
@@ -1250,6 +1281,80 @@ mod tests {
                 .expect("shipped resets")
         );
         assert!(db.lagom_policy_reset("mine").await.expect("unused resets"));
+    }
+
+    /// A custom ceiling an agent type names cannot be reset out from under it,
+    /// and the ceiling and the type stay as they were. Once the type names
+    /// another ceiling, the same reset goes through.
+    #[tokio::test]
+    async fn a_custom_ceiling_an_agent_type_names_cannot_be_reset() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.lagom_policy_set("mine", SEALED).await.expect("custom");
+        let declared = crate::AgentTypeDeclaration {
+            name: "mine-type".to_owned(),
+            constitutions: vec!["shared".to_owned()],
+            lagom_limit: "mine".to_owned(),
+            profile: "start-builder".to_owned(),
+            prompt_parts: vec!["role".to_owned()],
+            skills: vec!["build".to_owned()],
+            naming_rule: "builder-{n}".to_owned(),
+            start_folder_rule: "copy the ignored files".to_owned(),
+            working_folder_rule: "lanes/wt-{name}".to_owned(),
+            when_cut_off: crate::WhenCutOff::Offer,
+        };
+        let created = db
+            .agent_type_upsert(None, &declared.stated())
+            .await
+            .expect("the type names the ceiling");
+        let ceiling = db.lagom_policy("mine").await.expect("read");
+        assert!(ceiling.is_some());
+
+        match db.lagom_policy_reset("mine").await {
+            Err(SettingsError::LagomAssetInUse {
+                kind,
+                name,
+                agent_types,
+            }) => {
+                assert_eq!(kind, LagomAsset::Policy);
+                assert_eq!(name, "mine");
+                assert_eq!(agent_types, ["agent type mine-type"]);
+            }
+            other => panic!("expected LagomAssetInUse, got {other:?}"),
+        }
+        assert_eq!(db.lagom_policy("mine").await.expect("read"), ceiling);
+        assert_eq!(
+            db.agent_type_get(&created.id).await.expect("get"),
+            Some(created.clone())
+        );
+
+        let mut moved = declared;
+        moved.lagom_limit = "builder".to_owned();
+        db.agent_type_upsert(Some(&created.id), &moved.stated())
+            .await
+            .expect("the type names another ceiling");
+        assert!(db.lagom_policy_reset("mine").await.expect("unused resets"));
+        assert!(db.lagom_policy("mine").await.expect("read").is_none());
+    }
+
+    /// A route naming an undeclared ceiling reads exactly this message, the
+    /// same whether a route or an agent type shares the variant.
+    #[tokio::test]
+    async fn a_route_naming_an_undeclared_ceiling_reads_its_exact_message() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_agent_routes().await.expect("seed");
+        let mut route = db
+            .routes_get("enrichment")
+            .await
+            .expect("get")
+            .expect("ships");
+        route.base_policy_ref = "no-such".to_owned();
+        route.deny_set_ref = Some("claude-summary".to_owned());
+        let err = db.routes_set(&route).await.expect_err("refused");
+        assert_eq!(
+            err.to_string(),
+            "agent_routes.base_policy_ref names lagom policy \"no-such\", which is not \
+             declared; `hylla settings list` shows the declared names"
+        );
     }
 
     /// A route naming an asset nobody declared is refused at the write.

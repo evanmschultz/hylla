@@ -1258,14 +1258,14 @@ impl Serve {
     }
 
     /// Calls a settings tool and approves its request as the app does, so
-    /// the state an acting witness needs exists.
-    fn made(&mut self, data_dir: &Path, tool: &str, arguments: Value) {
+    /// the state an acting witness needs exists. Answers what the call did.
+    fn made(&mut self, data_dir: &Path, tool: &str, arguments: Value) -> Value {
         let response = self.call(tool, &arguments);
         assert!(
             matches!(answer_of(&response), Answer::Asked(_)),
             "{tool} must ask before it makes what a witness needs: {response}"
         );
-        settings_approval::approve(data_dir, &response);
+        settings_approval::approve(data_dir, &response)
     }
 
     fn finish(mut self) {
@@ -1319,6 +1319,8 @@ const SERVED_TYPE: &str = "probe-act-served";
 const HARNESS: &str = "probe-act-harness";
 /// The node kind the acting witnesses remove.
 const KIND: &str = "code.probe_act_item";
+/// The agent type the acting witnesses change and remove.
+const AGENT_TYPE: &str = "probe-act-agent-type";
 
 fn harness_profile(name: &str) -> Value {
     json!({
@@ -1339,8 +1341,9 @@ fn artifact_type(name: &str, description: &str, split: u64) -> Value {
     })
 }
 
-/// Makes, through approved requests, what the acting witnesses act on.
-fn make_what_witnesses_act_on(serve: &mut Serve, data: &Path) {
+/// Makes, through approved requests, what the acting witnesses act on, and
+/// answers the id of the agent type they change.
+fn make_what_witnesses_act_on(serve: &mut Serve, data: &Path) -> String {
     for set in [KEPT_SET, EMPTY_SET, SERVING_SET] {
         serve.made(
             data,
@@ -1379,6 +1382,25 @@ fn make_what_witnesses_act_on(serve: &mut Serve, data: &Path) {
         "hylla_admin_harness_upsert",
         json!({"profile": harness_profile(HARNESS)}),
     );
+    let made = serve.made(
+        data,
+        "hylla_admin_agent_type_upsert",
+        json!({"agent_type": agent_type(AGENT_TYPE)}),
+    );
+    made.pointer("/agent_type/id")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("the agent type upsert answers its id: {made}"))
+        .to_owned()
+}
+
+/// A complete agent type the storage leaf accepts.
+fn agent_type(name: &str) -> Value {
+    json!({
+        "name": name, "constitutions": ["shared"], "lagom_limit": "builder",
+        "profile": "start-builder", "prompt_parts": ["role"], "skills": ["build"],
+        "naming_rule": "builder-{n}", "start_folder_rule": "copy the ignored files",
+        "working_folder_rule": "lanes/wt-{name}",
+    })
 }
 
 /// The Pairing declaration as stored, or the shipped one when none is.
@@ -1392,7 +1414,7 @@ fn phone_link_now(serve: &mut Serve) -> Value {
 }
 
 /// A realistic call that changes something, for every tool that must ask.
-fn acting_witnesses(phone_link: Value) -> Vec<Call> {
+fn acting_witnesses(phone_link: Value, agent_type_id: &str) -> Vec<Call> {
     let mut link = phone_link;
     let recheck = link["tuning"]["settings_recheck_ms"]
         .as_u64()
@@ -1505,6 +1527,14 @@ fn acting_witnesses(phone_link: Value) -> Vec<Call> {
                 "upstream_env_names": ["ANTHROPIC_BASE_URL"], "deny_set_ref": null, "effort": null,
             }}),
         ),
+        Call::acting(
+            "hylla_admin_agent_type_upsert",
+            json!({"agent_type": agent_type("probe-act-agent-type-new")}),
+        ),
+        Call::acting(
+            "hylla_admin_agent_type_delete",
+            json!({"id": agent_type_id}),
+        ),
         Call::acting("hylla_admin_phone_link_set", json!({"phone_link": link})),
         Call::acting(
             "hylla_admin_phone_link_network_check_set",
@@ -1530,7 +1560,7 @@ fn every_advertised_tool_that_changes_a_setting_waits_and_asking_touches_nothing
         hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
     let root = root(&embed, &sink);
     let mut serve = Serve::spawn(&root.data, &root.cwd);
-    make_what_witnesses_act_on(&mut serve, &root.data);
+    let agent_type_id = make_what_witnesses_act_on(&mut serve, &root.data);
     let phone_link = phone_link_now(&mut serve);
     let mut calls: Vec<Call> = serve
         .tools()
@@ -1549,7 +1579,7 @@ fn every_advertised_tool_that_changes_a_setting_waits_and_asking_touches_nothing
         "the serve advertises its tools: {}",
         calls.len()
     );
-    calls.extend(acting_witnesses(phone_link));
+    calls.extend(acting_witnesses(phone_link, &agent_type_id));
 
     let (violations, outcomes) = judge(
         &root.data,

@@ -21864,3 +21864,33 @@ Messages get to the agent and don't get lost. If the agent isn't there, the call
 Broken if: an item sent to a name is dropped or held back because the agent that first held the name
 ended; a new agent under the name does not get it; a send to a name nobody holds gives the sender no
 notice; the audit shows a name without the short id and session id behind it.
+
+## DL-775 · A CARD IS HTML BY DEFAULT, DRAWN IN A CANVAS ON THE CARD; AGENTS SEND SHORT JSON BY DEFAULT AND MAY SEND HTML WITH SCRIPT IN FIELDS MADE FOR IT; MARKDOWN LIVES INSIDE (dev-ruled 2026-11-16, answer to question 6 on card q-map-cards-draw-components-and-applets-the-open-decisions-2026-11-16; replaces DL-682 item 2 and its "broken if: a template payload carries code" for cards)
+
+His words: "HTML is the default, and it renders in canvas. And we can offer Md, but default agnets
+send short JSON, but we also allow fields in the html where the agents can send html with even js
+and so on, inside canvas inside the cavas running json. So custom scripts are allowed, but default
+is they do simple shorty json. If user picks json on the settings, then that is what it is. Hylla
+shows what is there. […] it is porbably better to just go with the html version. Period, and Md can
+still be added inside of it! […] Their is no two choices. We expect html, users start with our
+defaults and can edit for their needs as they want. But, we render html in cnavas on cards, and if
+user wants html, they wrap html and have Md inside!"
+
+1. **A card is HTML by default.** Hylla draws it in a canvas on the card.
+2. **By default an agent sends short JSON.** Fields exist where an agent may send HTML, with script,
+   inside that canvas. Custom scripts are allowed; short JSON is the default.
+3. **Markdown lives inside the HTML.** It is not a second form of a card beside it.
+4. **Users start with Hylla's defaults and edit them for their needs.** A setting can choose JSON;
+   Hylla shows what is there.
+5. **There are not two choices.** The question that offered "a block in Markdown" or "a whole-card
+   document" stood on the wrong base.
+6. **For cards this replaces DL-682 item 2** ("a view is a template plus data: no code") and that
+   entry's "broken if: a template payload carries code".
+7. **Not said, so not decided here:** what the canvas is built from and what a card's script may
+   reach; whether DL-682 item 6 stands (generated content never draws Hylla's own controls); the
+   phone (DL-682 item 4); how search, links and edits by part read an HTML card. Each is asked of
+   him as what it must do.
+
+Broken if: a card's HTML or script is refused because "a view carries no code"; Markdown is built as
+a rival form of a card; an agent must send HTML where short JSON would do; any of item 7 is built on
+a guess.

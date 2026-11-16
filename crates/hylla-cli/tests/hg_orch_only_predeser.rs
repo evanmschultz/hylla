@@ -863,6 +863,14 @@ fn every_sm_op_refuses_before_deserialization() {
             // reaches the person.
             valid["sync"] = json!(false);
         }
+        if wire_name == "hylla_admin_agent_type_get" {
+            // Both keys are optional, but the handler takes exactly one of them.
+            valid["name"] = json!("summaries");
+        }
+        if wire_name == "hylla_admin_agent_type_upsert" {
+            // A generated string is not a declared lagom ceiling; `builder` is shipped.
+            valid["agent_type"]["lagom_limit"] = json!("builder");
+        }
         assert_unbound_valid_response(wire_name, &unbound.call(next_id, wire_name, valid.clone()));
         next_id += 1;
 
