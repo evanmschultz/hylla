@@ -660,9 +660,17 @@ pub(crate) async fn seed_board(work: &WorkGraph, free: usize, files: &std::path:
     seeded
 }
 
-/// A file-backed work graph behind the counting spy, the way the app opens it.
+/// A file-backed work graph behind the counting spy, opened by the app's own
+/// open of the board file: the work role, the shipped lock policy and the
+/// write-ahead log.
 pub(crate) async fn counted_work(dir: &std::path::Path) -> (WorkGraph, Arc<CallCount>) {
-    let storage = SqliteStorage::open_local(dir.join("work.db"))
+    let path = camino::Utf8PathBuf::from_path_buf(dir.join("work.db")).expect("a UTF-8 path");
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(
+        hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+            .expect("the shipped lock policy"),
+    );
+    let storage = hylla_work::open_sqlite_at(&path, &cascade)
         .await
         .expect("work.db");
     let spy = Arc::new(CallCount::new(Arc::new(storage)));
