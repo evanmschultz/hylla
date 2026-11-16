@@ -140,7 +140,7 @@ impl SettingsDb {
     /// Lists every declared granularity ordered by `(prompt_group, node_type)`.
     ///
     /// Drained by default; an explicit `limit` is truncation and is REPORTED on
-    /// [`Listing::truncated`] (SPEC §1.1.22, no silent caps).
+    /// [`Listing::truncated`] (no silent caps).
     ///
     /// # Errors
     /// [`SettingsError::LockRetryExhausted`] when contention outlasts the

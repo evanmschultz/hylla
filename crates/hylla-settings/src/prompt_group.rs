@@ -280,7 +280,7 @@ impl SettingsDb {
     /// Lists every registered group, ascending by name.
     ///
     /// Drained by default; an explicit `limit` is truncation and is REPORTED on
-    /// [`Listing::truncated`] (SPEC §1.1.22, no silent caps).
+    /// [`Listing::truncated`] (no silent caps).
     ///
     /// # Errors
     /// [`SettingsError::LockRetryExhausted`] when contention outlasts the
