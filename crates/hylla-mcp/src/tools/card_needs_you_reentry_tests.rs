@@ -34,6 +34,7 @@ fn move_to(key: &str, column: &str) -> CardMoveParams {
         author: ORCH.to_owned(),
         column: column.to_owned(),
         position: None,
+        ask: None,
     }
 }
 
@@ -42,6 +43,7 @@ fn batch_move(key: &str, column: &str) -> BoardBatchItem {
         card_key: key.to_owned(),
         column: column.to_owned(),
         position: None,
+        ask: None,
     }
 }
 
