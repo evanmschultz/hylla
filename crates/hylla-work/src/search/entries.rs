@@ -128,7 +128,7 @@ impl WorkGraph {
                 .collect();
             match self.format() {
                 BoardFormat::Legacy => {
-                    self.keep_legacy_hits_on_own_text(asked, at, on_offered, &mut found)
+                    self.keep_legacy_hits_on_own_text(asked, at, on_offered, want, &mut found)
                         .await?;
                 }
                 BoardFormat::Compact => found.hits.extend(on_offered),
@@ -143,33 +143,47 @@ impl WorkGraph {
     /// Legacy board files only: the index there holds each row's stored
     /// metadata and its board-change lines, so each hit's row is read and kept
     /// only when its own text holds the words and it is no board-change line.
+    /// The hits are read best first, as many at a time as `found` still lacks
+    /// of `want`, and no more once it holds `want`: a slice names many more
+    /// hits than a page shows.
     async fn keep_legacy_hits_on_own_text(
         &self,
         asked: &EntryWords,
         at: Snapshot,
         hits: Vec<(NodeId, NodeId)>,
+        want: u64,
         found: &mut EntriesFound,
     ) -> Result<(), WorkError> {
-        let ids: Vec<NodeId> = hits.iter().map(|(id, _)| id.clone()).collect();
-        let mut read: HashMap<NodeId, WorkNode> = self
-            .entries_at(&ids, at)
-            .await?
-            .into_iter()
-            .map(|node| (node.id.clone(), node))
-            .collect();
-        for (id, card) in hits {
-            let Some(node) = read.remove(&id) else {
-                continue;
-            };
-            // The text as the Compact index holds it: a question's title, a
-            // blank line, and the body.
-            let text = match &node.title {
-                Some(title) => format!("{title}\n\n{}", node.body),
-                None => node.body.clone(),
-            };
-            if !node.is_board_change() && asked.held_by(&text) {
-                found.rows.insert(id.clone(), node);
-                found.hits.push((id, card));
+        let mut hits = hits.as_slice();
+        while !hits.is_empty() {
+            let lacking = want.saturating_sub(found.hits.len() as u64);
+            if lacking == 0 {
+                break;
+            }
+            let (part, rest) =
+                hits.split_at(usize::try_from(lacking).map_or(hits.len(), |n| n.min(hits.len())));
+            hits = rest;
+            let ids: Vec<NodeId> = part.iter().map(|(id, _)| id.clone()).collect();
+            let mut read: HashMap<NodeId, WorkNode> = self
+                .entries_at(&ids, at)
+                .await?
+                .into_iter()
+                .map(|node| (node.id.clone(), node))
+                .collect();
+            for (id, card) in part {
+                let Some(node) = read.remove(id) else {
+                    continue;
+                };
+                // The text as the Compact index holds it: a question's title,
+                // a blank line, and the body.
+                let text = match &node.title {
+                    Some(title) => format!("{title}\n\n{}", node.body),
+                    None => node.body.clone(),
+                };
+                if !node.is_board_change() && asked.held_by(&text) {
+                    found.rows.insert(id.clone(), node);
+                    found.hits.push((id.clone(), card.clone()));
+                }
             }
         }
         Ok(())

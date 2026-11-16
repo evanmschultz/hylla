@@ -480,6 +480,37 @@ async fn comment_searches_stay_in_their_step_budgets() {
     }
 }
 
+/// The most rows a search may read for a page of 50: the page and the one
+/// entry more that says whether a page follows.
+const PAGE_ROWS: u64 = 51;
+
+/// A page of 50 for `plan ` on 500 cards and 4,000 comments that all hold
+/// the word, asked of every column and of one column of five. In one column
+/// the first 128 hits do not fill the page, so a second slice of 1,024 hits
+/// follows; neither ask reads a row past its page.
+#[tokio::test]
+async fn a_page_of_a_common_word_reads_only_its_page() {
+    for format in BOARD_FORMATS {
+        let (board, _) = seed(500, PER_CARD, format).await;
+        let one_column = LinkCandidatesRequest {
+            in_column: Some("doing".to_owned()),
+            ..ask("plan ")
+        };
+        for (case, request) in [("every column", ask("plan ")), ("one column", one_column)] {
+            let (page, steps, rows, _) = measure(&board, request).await;
+            println!(
+                "COMMENT_SEARCH_BUDGET {format:?} case=\"common word, {case}\" vm_steps={steps} \
+                 payload_rows={rows}"
+            );
+            assert_eq!(page, Ok((50, true)), "{format:?} {case}");
+            assert!(
+                rows <= PAGE_ROWS,
+                "{format:?} {case}: {rows} rows read for a page of 50"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_board_dense_with_comments_stays_in_its_step_budget() {
     for format in BOARD_FORMATS {
