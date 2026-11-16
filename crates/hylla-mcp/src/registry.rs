@@ -677,6 +677,41 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::Sm,
         planned: false,
     },
+    ToolSpec {
+        wire_name: "hylla_admin_agent_type_upsert",
+        summary: "Orch-only: creates one agent type, or replaces the one its id names. \
+                  lagom_limit must name a declared lagom ceiling. \
+                  when_cut_off is bring_back or offer; left out on create means \
+                  bring_back, and an update must give it.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_agent_type_get",
+        summary: "Orch-only: fetches one agent type by its id or by its name.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_agent_type_list",
+        summary: "Orch-only: lists agent types with explicit truncation only.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_agent_type_delete",
+        summary: "Orch-only: deletes one agent type by its id.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
     // The phone link's settings.db row: the same declaration the desktop app's
     // Settings > Pairing writes, through the same validated write.
     ToolSpec {
@@ -1706,6 +1741,10 @@ mod tests {
             "hylla_admin_harness_delete",
             "hylla_admin_routes_set",
             "hylla_admin_routes_list",
+            "hylla_admin_agent_type_upsert",
+            "hylla_admin_agent_type_get",
+            "hylla_admin_agent_type_list",
+            "hylla_admin_agent_type_delete",
             "hylla_admin_phone_link_get",
             "hylla_admin_phone_link_set",
             "hylla_admin_phone_link_network_check_get",
@@ -1892,6 +1931,10 @@ mod tests {
             ("hylla_admin_harness_delete", Sm),
             ("hylla_admin_routes_set", Sm),
             ("hylla_admin_routes_list", Sm),
+            ("hylla_admin_agent_type_upsert", Sm),
+            ("hylla_admin_agent_type_get", Sm),
+            ("hylla_admin_agent_type_list", Sm),
+            ("hylla_admin_agent_type_delete", Sm),
             ("hylla_admin_phone_link_get", Sm),
             ("hylla_admin_phone_link_set", Sm),
             ("hylla_admin_phone_link_network_check_get", Sm),

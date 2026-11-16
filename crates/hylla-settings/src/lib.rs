@@ -1,7 +1,7 @@
 //! `settings.db` — Hylla's second database (distinct from the corpus
 //! `hylla.db`): user settings, harness profiles, per GROUP × node-TYPE × ACTION
-//! prompt templates, and workflow-definition envelopes (INV-204's declared
-//! harness tuple, INV-101's no-generic-fallback template registry). The prompt
+//! prompt templates, and workflow-definition envelopes (the declared harness
+//! tuple, and a template registry with no generic fallback). The prompt
 //! GROUP is the user-named, unbounded axis of DL-297: `math`, `ts project`,
 //! however many they want, keyed on [`ProfileName`].
 //!
@@ -15,8 +15,8 @@
 //! Layout:
 //! - [`SettingsDb::open`] opens/creates the file and migrates to
 //!   [`SCHEMA_VERSION`].
-//! - [`Listing`] + cursor-drained list reads honor SPEC §1.1.22 (no silent
-//!   caps): default reads drain fully, an explicit `limit` reports truncation.
+//! - [`Listing`] + cursor-drained list reads make no silent cap: default
+//!   reads drain fully, an explicit `limit` reports truncation.
 //! - Repos are inherent `impl SettingsDb` blocks per table (`settings`,
 //!   `harness`, `prompt`, `granularity`, `workflow`, `event_log` modules).
 //! - Secrets: a harness write refuses THREE declarations before serialization —
@@ -27,6 +27,7 @@
 //!   at all: it is stored exactly as declared, so a literal typed there is
 //!   persisted in plaintext.
 
+mod agent_types;
 mod apns_devices;
 mod archive_purge;
 mod artifact_profile;
@@ -97,6 +98,7 @@ mod vocab;
 mod workbench;
 mod workflow;
 
+pub use agent_types::{AgentTypeDeclaration, AgentTypeRow, AgentTypeWrite, WhenCutOff};
 pub use apns_devices::{APNS_DEVICE_KEY_PREFIX, ApnsDevice, ApnsDeviceError, ApnsEnvironment};
 pub use archive_purge::{
     ARCHIVE_PURGE_KEY, ArchiveKeepRule, ArchivePurgeDeclaration, shipped_archive_purge,
@@ -893,7 +895,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 65);
+        assert_eq!(v, 66);
 
         for table in [
             "settings",
@@ -928,6 +930,7 @@ mod tests {
             "board_card_kinds",
             "board_entry_labels",
             "settings_decisions",
+            "agent_types",
         ] {
             let mut rows = db
                 .conn()
