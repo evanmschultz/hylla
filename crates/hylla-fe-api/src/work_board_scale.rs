@@ -494,6 +494,7 @@ pub(crate) struct Seeded {
 /// another), outcomes, files on cards and comments; and workflow runs with
 /// their step cards. `free` free cards; a run of five steps per fifty.
 pub(crate) async fn seed_board(work: &WorkGraph, free: usize, files: &std::path::Path) -> Seeded {
+    let seeding = Instant::now();
     let cols = hylla_work::DeclaredColumns::new(["todo", "doing", "done"]).unwrap();
     let policy = hylla_work::AttachPolicy::new(
         hylla_settings::shipped_attachment_limits()
@@ -666,17 +667,79 @@ pub(crate) async fn seed_board(work: &WorkGraph, free: usize, files: &std::path:
             }
         }
     }
+    eprintln!(
+        "SEED_BOARD free={free} ms={:.0}",
+        seeding.elapsed().as_secs_f64() * 1000.0
+    );
     seeded
 }
 
-/// A file-backed work graph behind the counting spy, the way the app opens it.
+/// A file-backed work graph behind the counting spy, opened by the app's own
+/// open of the board file: the work role, the shipped lock policy and the
+/// write-ahead log.
 pub(crate) async fn counted_work(dir: &std::path::Path) -> (WorkGraph, Arc<CallCount>) {
-    let storage = SqliteStorage::open_local(dir.join("work.db"))
+    let path = camino::Utf8PathBuf::from_path_buf(dir.join("work.db")).expect("a UTF-8 path");
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(
+        hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+            .expect("the shipped lock policy"),
+    );
+    let storage = hylla_work::open_sqlite_at(&path, &cascade)
         .await
         .expect("work.db");
     let spy = Arc::new(CallCount::new(Arc::new(storage)));
     let work = WorkGraph::from_storage(spy.clone()).await.expect("schema");
     (work, spy)
+}
+
+/// One open, seeded board: its folder, its work graph and the counting spy.
+pub(crate) type SeededBoard = (tempfile::TempDir, WorkGraph, Arc<CallCount>);
+
+/// `count` boards of `free` free cards, each in its own folder. One is seeded
+/// through the app's writes; the others are copies of its files, taken after
+/// it is closed, so every board holds the same ids and the same writes.
+/// Seeding is thousands of commits that each wait on the disk, and a copy is
+/// a few file writes.
+pub(crate) async fn seeded_boards(free: usize, count: usize) -> Vec<SeededBoard> {
+    let seeded = tempfile::tempdir().unwrap();
+    {
+        let (work, _spy) = counted_work(seeded.path()).await;
+        seed_board(&work, free, seeded.path()).await;
+    }
+    // No journal and no write-ahead file beside the database: no write is in
+    // flight and none waits outside the file when the folder is copied.
+    for beside in ["work.db-journal", "work.db-wal", "work.db-shm"] {
+        assert!(
+            !seeded.path().join(beside).exists(),
+            "{beside} is beside the seeded database, so a copy could miss a write"
+        );
+    }
+    let mut dirs = vec![seeded];
+    for _ in 1..count {
+        let dir = tempfile::tempdir().unwrap();
+        copy_folder(dirs[0].path(), dir.path());
+        dirs.push(dir);
+    }
+    let mut boards = Vec::with_capacity(count);
+    for dir in dirs {
+        let (work, spy) = counted_work(dir.path()).await;
+        boards.push((dir, work, spy));
+    }
+    boards
+}
+
+/// Copies every file under `from` into `to`, keeping the folders.
+fn copy_folder(from: &std::path::Path, to: &std::path::Path) {
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            std::fs::create_dir(&target).unwrap();
+            copy_folder(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
 }
 
 /// Reads the board `n` times, returning the last board, the storage calls of
@@ -718,10 +781,7 @@ async fn answered_automatic_preparation_cost_is_measured_interleaved() {
         c
     })
     .unwrap();
-    for changed in [0, 10, 100] {
-        let dir = tempfile::tempdir().unwrap();
-        let (work, spy) = counted_work(dir.path()).await;
-        seed_board(&work, 500, dir.path()).await;
+    for (changed, (dir, work, spy)) in [0, 10, 100].into_iter().zip(seeded_boards(500, 3).await) {
         let settings = seeded_settings().await;
         let head = work.head().await.unwrap();
         for (i, id) in head
@@ -924,12 +984,15 @@ async fn one_board_read_at_five_hundred_cards() {
     let (work, spy) = counted_work(dir.path()).await;
     let seeded = seed_board(&work, 500, dir.path()).await;
     let settings = seeded_settings().await;
-    let (per_card, (old_calls, old_streams), old_mean) = measure(&spy, 3, || async {
-        super::legacy::kanban_board(&work, &settings, None)
-            .await
-            .expect("per-card board")
-    })
-    .await;
+    // Read once: the comparison below needs the board and its call count, and
+    // each further read of it costs more than the rest of this test.
+    spy.take();
+    let old_start = Instant::now();
+    let per_card = super::legacy::kanban_board(&work, &settings, None)
+        .await
+        .expect("per-card board");
+    let old_once = old_start.elapsed();
+    let (old_calls, old_streams) = spy.take();
     let (board, (calls, streams), mean) = measure(&spy, 5, || async {
         crate::work_board::kanban_board(&work, &settings, None)
             .await
@@ -947,13 +1010,13 @@ async fn one_board_read_at_five_hundred_cards() {
     let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
     eprintln!(
         "BOARD_READ cards={} run_cards={} thread_nodes={} wire_bytes={wire}\n  \
-         per_card: storage_calls={old_calls} drains={old_streams} mean_ms={:.1}\n  \
+         per_card: storage_calls={old_calls} drains={old_streams} first_read_ms={:.1}\n  \
          batched:  storage_calls={calls} drains={streams} mean_ms={:.1}\n  \
          mark:     storage_calls={mark_calls} drains={mark_streams} mean_ms={:.2}",
         board.free_cards.len(),
         board.cards.len(),
         seeded.thread_nodes,
-        ms(old_mean),
+        ms(old_once),
         ms(mean),
         ms(mark_mean),
     );
