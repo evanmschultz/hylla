@@ -5,7 +5,7 @@
 //! how many candidates match in all, and where the next page starts, so a
 //! page that holds fewer than match is never mistaken for all of them.
 //! Comments searched across the board say no total: they are found a slice at
-//! a time ([`links_comments`](crate::links_comments)), and `next` alone says
+//! a time ([`crate::links_comments`]), and `next` alone says
 //! more follow.
 
 use hylla_settings::{FileTrust, SettingsDb, SettingsError};
