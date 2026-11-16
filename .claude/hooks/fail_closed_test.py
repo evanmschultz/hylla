@@ -62,7 +62,7 @@ def file_tool(tool, args):
 
 BENIGN = payload("ls")
 HONEST = [payload("ls"), payload("git status --short"), payload("git log --oneline -1", True),
-          payload("rg '^## DL-455' -A 20 docs/MVP_DECISIONS_LOG.md", True),
+          payload("rg '^## Talking' -A 20 AGENTS.md", True),
           payload("python3 -B .claude/hooks/fail_closed_test.py", True),
           payload("git worktree list")]
 HONEST_FILE = [file_tool("Read", {"file_path": str(REPO / "README.md")}),

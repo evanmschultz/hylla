@@ -126,9 +126,8 @@ COMMIT;
 /// v3: `workflow_admissions` — the spawn-lineage row. Without it a fresh child
 /// PROCESS reaches a workflow-start surface with no ancestry to recover and
 /// starts at depth 0. See [`crate::AdmissionRecord`] in `model.rs`.
-/// `docs/MVP_DECISIONS_LOG.md`
-/// DL-171 rules the fail-closed typed rejection and DEFERS the cross-process
-/// budget accounting — this table is lineage storage, not that ledger.
+/// The rejection is typed and fail-closed; cross-process budget accounting is
+/// not built — this table is lineage storage, not that ledger.
 ///
 /// Additive `CREATE TABLE IF NOT EXISTS` — self-idempotent like [`DDL_V1`], so
 /// no `column_exists`-style guard is needed (contrast an `ALTER`/`DROP` step,
@@ -221,7 +220,7 @@ COMMIT;
 
 /// v5: `runs.applied_deny_json` — the builtin-tool deny declaration a run
 /// actually applied, so an EMPTY deny set (a full-shell spawn) is a recorded
-/// choice rather than an accident. `docs/MVP_DECISIONS_LOG.md` DL-304 (a).
+/// choice rather than an accident.
 ///
 /// NULLABLE WITH NO SQL DEFAULT, and that is the invariant, not an oversight. A
 /// default would state that every pre-existing run deliberately denied that set;
@@ -452,7 +451,7 @@ const V8_COLUMN_PRESENT: &str =
 
 /// v9: every time moves from epoch milliseconds to the one stored time form
 /// every Hylla database uses, RFC 3339 UTC with milliseconds
-/// ([`hylla_sqlite::utc`], DL-595 item 2), and each `*_ms` column is renamed
+/// ([`hylla_sqlite::utc`]), and each `*_ms` column is renamed
 /// for what it now holds: `runs.started_at`/`ended_at`, `tool_calls.at`,
 /// `gc_log.at`, `workflow_admissions.created_at`, `workflow_audits.created_at`.
 ///
@@ -1237,7 +1236,7 @@ mod tests {
             && b"89ab".contains(&b[19])
     }
 
-    /// The DL-321 observable: every table declares `uuid NOT NULL UNIQUE`, and
+    /// The observable: every table declares `uuid NOT NULL UNIQUE`, and
     /// every row holds a distinct, v4-shaped value. Every table must hold a row,
     /// or an empty table would pass without a single uuid being read.
     fn assert_every_row_carries_a_unique_uuid(conn: &Connection) {

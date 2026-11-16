@@ -59,8 +59,7 @@ pub struct RunMeta {
     ///
     /// `Some` of an empty floor and `None` are DIFFERENT facts: an empty floor
     /// is a full-shell spawn, `None` is a run that recorded no floor, and
-    /// collapsing them makes an accident indistinguishable from a decision
-    /// (`docs/MVP_DECISIONS_LOG.md` DL-304 (a)).
+    /// collapsing them makes an accident indistinguishable from a decision.
     ///
     /// The RESOLVED declaration, never the reference alone: the referenced asset
     /// is editable, so a stored pointer would later describe a policy that never

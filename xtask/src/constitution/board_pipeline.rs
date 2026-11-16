@@ -662,7 +662,7 @@ mod tests {
 
     #[test]
     fn published_nameless_rule_preserves_transport_identity_title_and_prose() {
-        let body = "+++\nschema_version = 1\ntype = \"rule\"\napplies_to = \"all\"\nroles = []\nrequires = []\n+++\n\nUse the latest applicable decisions-log ruling for intent; resolve by DL number and explicit supersession. A summary's omission or narrower wording is a defect, not repeal. Only the developer may drop or defer ruled scope. Silence is never consent. Keep ruled-but-unbuilt obligations.\n\nDistinguish intended behaviour from shipped evidence. Code/git describe implementation; the board holds work order/status. Cite headings/searchable phrases; re-derive line coordinates.\n\nSource: preamble precedence; DL-348 item 11, DL-447/729. Required for every task.\n";
+        let body = "+++\nschema_version = 1\ntype = \"rule\"\napplies_to = \"all\"\nroles = []\nrequires = []\n+++\n\nUse the developer's newest answer on the board for intent. A summary's omission or narrower wording is a defect, not repeal. Only the developer may drop or defer ruled scope. Silence is never consent. Keep ruled-but-unbuilt obligations.\n\nDistinguish intended behaviour from shipped evidence. Code/git describe implementation; the board holds work order/status. Cite headings/searchable phrases; re-derive line coordinates.\n\nSource: preamble precedence. Required for every task.\n";
         let mut reader = fixture();
         let mut wire: serde_json::Value =
             serde_json::from_str(&reader.cards["shared-leaf"]).unwrap();
