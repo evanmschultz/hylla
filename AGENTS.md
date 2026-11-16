@@ -62,6 +62,31 @@ Developer's order, 2026-11-14.
 - Code for an idea we dropped goes out when you meet it: a dead leftover as its own small piece;
   anything a person could still want, by the developer's ruling.
 
+## Meaningful work runs as Claude Code workflows
+
+Developer's order, 2026-11-15.
+
+- Run every meaningful piece of work as a Claude Code workflow, not by hand in your own context.
+  You manage it: scout the work-list, write the workflow (workers side by side, a stage that tries
+  to refute, a synthesis), read its result, and check it once more yourself before a verifier
+  sees it. A small mechanical step needs no workflow.
+- This keeps your own context small enough to finish your tickets, and keeps the verifier agents
+  free of what a workflow's own checkers should catch.
+- Workflow agents keep your limits: no git changes, board writes only when the brief says so,
+  nothing heavy outside the one-run rule.
+
+## Bad code found on the way: report it, do not fix it alone
+
+Developer's order, 2026-11-15. No bad code stays, even if old.
+
+- When you meet an anti-pattern, bad code, a poor test or a wrong structure, old or new, report it
+  to orch on a card in the same turn: what it is, where, why it is wrong, and how big the fix
+  looks. Go on with your own piece.
+- Do not fix it yourself beyond the module you are already touching, unless orch or the developer
+  says so in words.
+- Orch has a plain, small fix that fits the developer's intent done then or soon after, and tells
+  him. A complex or heavy one goes to the developer with the research and a recommendation.
+
 ## Talking
 
 - All communication goes through the board. Chat is three to five words plus a card's title and
