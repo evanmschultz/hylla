@@ -41,4 +41,6 @@ pub use proto::{
     Attached, Exited, Handover, HandoverResult, Identity, InputStalled, Listed, Open, Owner,
     PROTOCOL, Resize,
 };
+#[cfg(unix)]
+pub use pty::wait_exited;
 pub use ring::SizeAt;

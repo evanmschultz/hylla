@@ -393,6 +393,42 @@ async fn automatic_question_requires_ownership_and_one_cause() {
 }
 
 #[tokio::test]
+async fn only_the_cards_own_question_is_raised_by_the_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = open(&dir).await;
+    let item = work
+        .create_card(card("raised-by"), &columns())
+        .await
+        .unwrap();
+    let limits = hylla_work::WorkLimits::resolve(&cascade()).unwrap();
+    let own = work
+        .ask_about_card(&item, who("orch"), &limits, None)
+        .await
+        .unwrap();
+    let question = |key: &str| hylla_work::NewQuestion {
+        key: key.into(),
+        author: who("orch"),
+        title: own.title.clone().unwrap(),
+        body: own.body.clone(),
+        refs: Vec::new(),
+        to: Vec::new(),
+        terminal: None,
+    };
+    let asked = work
+        .ask(&item.id, question("same-title"), &limits, &[])
+        .await
+        .unwrap();
+    let follow = work
+        .follow_up(&own.id, question("follow-up"), &limits, &[])
+        .await
+        .unwrap();
+    let head = work.head().await.unwrap();
+    assert!(head.raised_by_card(&own.id, &item.id).unwrap());
+    assert!(!head.raised_by_card(&asked.id, &item.id).unwrap());
+    assert!(!head.raised_by_card(&follow.id, &item.id).unwrap());
+}
+
+#[tokio::test]
 async fn recipient_cached_head_reuses_only_unchanged_decoded_rows() {
     use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
     let dir = tempfile::tempdir().expect("tempdir");

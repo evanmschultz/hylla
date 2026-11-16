@@ -146,5 +146,8 @@ async fn the_named_tools_write_nothing() {
 #[path = "card_needs_you_carry_tests.rs"]
 mod needs_you_carry_tests;
 
+#[path = "card_needs_you_reentry_tests.rs"]
+mod needs_you_reentry_tests;
+
 #[path = "card_agent_text_limit_tests.rs"]
 mod agent_text_limit_tests;
