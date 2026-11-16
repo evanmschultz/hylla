@@ -100,7 +100,7 @@ Pre-1.0: only the latest release receives security fixes.
     blocking where it runs.
 - Deviation rationale: `docs/constitution/dependencies.md` requires every pin that departs from
   latest stable to record its observed failure, rejected alternatives, advisory/yank status and
-  re-evaluation trigger in `docs/MVP_DECISIONS_LOG.md`. Which of the workspace's current pins
+  re-evaluation trigger on a card with the evidence. Which of the workspace's current pins
   actually carry that record has not been audited — a named gap, not a claim.
 
 ## Valv: planned, not built

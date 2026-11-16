@@ -6,7 +6,7 @@
 > board before acting on any row.
 
 > Integrates `docs/PLATFORM_VISION.md` (what is out of MVP: its `## roadmap` heading).
-> Rulings live in `docs/MVP_DECISIONS_LOG.md`.
+> Rulings live in the developer's answers on the board.
 
 ## 1. Workflow definition format (RATIFIED)
 

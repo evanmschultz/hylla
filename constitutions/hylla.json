@@ -26,8 +26,8 @@
         {
           "id": "shared-preserve-authority-and-ruled-scope",
           "title": "shared: preserve authority and ruled scope",
-          "body": "Use the latest applicable decisions-log ruling for intent; resolve by DL number and explicit supersession. A summary's omission or narrower wording is a defect, not repeal. Only the developer may drop or defer ruled scope. Silence is never consent. Keep ruled-but-unbuilt obligations.\n\nDistinguish intended behaviour from shipped evidence. Code/git describe implementation; the board holds work order/status. Cite headings/searchable phrases; re-derive line coordinates.\n\nSource: HYLLA.md authority; preamble precedence; DL-348 item 11, DL-447/729. Required for every task.",
-          "source": "card constitution-shared-authority-draft; DL-348 item 11, DL-447, DL-729"
+          "body": "Use the developer's latest applicable answer on the board for intent: link to it and quote it. A newer answer of his outranks an older one. A summary's omission or narrower wording is a defect, not repeal. Only the developer may drop or defer ruled scope. Silence is never consent. Keep ruled-but-unbuilt obligations.\n\nDistinguish intended behaviour from shipped evidence. Code/git describe implementation; the board holds work order/status. Cite headings/searchable phrases; re-derive line coordinates.\n\nSource: HYLLA.md authority; preamble precedence. Required for every task.",
+          "source": "card constitution-shared-authority-draft"
         },
         {
           "id": "shared-load-required-rules-before-dependent-work",
@@ -140,7 +140,7 @@
         {
           "id": "shared-write-present-reasons-not-implementation-history",
           "title": "shared: write present reasons, not implementation history",
-          "body": "Comments, docstrings and prose explain present reasons, not algorithm narration or incident history. Keep the append-only decisions log and one genuinely load-bearing prevention line as exceptions. New/touched material conforms now.\n\nDependency state belongs in manifests/locks, not a prose pin ledger. Prefer short, direct text without sacrificing load-bearing qualifiers.\n\nSource: process §8; preamble dependency authority.",
+          "body": "Comments, docstrings and prose explain present reasons, not algorithm narration or incident history. Keep one genuinely load-bearing prevention line as the only exception. New/touched material conforms now.\n\nDependency state belongs in manifests/locks, not a prose pin ledger. Prefer short, direct text without sacrificing load-bearing qualifiers.\n\nSource: process §8; preamble dependency authority.",
           "source": "card constitution-shared-style-draft"
         },
         {
@@ -413,7 +413,7 @@
         {
           "id": "build-verify-exact-dependencies-and-licence-authority",
           "title": "build: verify exact dependencies and licence authority",
-          "body": "Pin every manifest exactly. Use the shared dependency-approval rule before additions or dependency commands.\n\nA dependency deviation requires a dated decisions-log entry plus a WHY at the pin. Record the failure/security evidence, rejected alternatives and reevaluation trigger. Never downgrade silently. Manifests and lockfiles own dependency state, not a prose ledger.\n\nRequired related children cover freshness, licences and owned-package fixes.\n\nSource: HYLLA.md §2; DL-305; dependencies “Exact pins” and “Licences”.",
+          "body": "Pin every manifest exactly. Use the shared dependency-approval rule before additions or dependency commands.\n\nA dependency deviation requires a card with the evidence, linked from a WHY at the pin. Record the failure/security evidence, rejected alternatives and reevaluation trigger. Never downgrade silently. Manifests and lockfiles own dependency state, not a prose ledger.\n\nRequired related children cover freshness, licences and owned-package fixes.\n\nSource: HYLLA.md §2; DL-305; dependencies “Exact pins” and “Licences”.",
           "source": "card skill-build-deps-draft; DL-305"
         },
         {
