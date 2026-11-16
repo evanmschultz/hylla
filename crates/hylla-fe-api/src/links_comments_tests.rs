@@ -248,11 +248,16 @@ async fn a_rare_word_offers_each_entry_holding_it_once_with_its_card() {
 async fn under_two_letters_is_refused_and_two_search() {
     for format in BOARD_FORMATS {
         let b = Board::on(format).await;
-        for short in ["", "z", "  z  "] {
+        // The last word is what the search asks for, so one letter there is
+        // refused whatever comes before it.
+        for short in ["", "z", "  z  ", "x a", "-a", "zy z", "--"] {
             assert!(
                 matches!(b.get(ask(short)).await, Err(LinksError::NoCardChosen)),
                 "{format:?} {short:?}"
             );
+        }
+        for enough in ["ab", "x ab", "-ab", "zy "] {
+            assert!(b.get(ask(enough)).await.is_ok(), "{format:?} {enough:?}");
         }
         assert_eq!(
             b.ids(ask(" zy")).await,

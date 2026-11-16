@@ -26,11 +26,12 @@ impl SqliteStorage {
     /// first `offset`. An empty ask finds nothing and reads nothing.
     ///
     /// On a Legacy file the index holds each row's stored JSON, so a hit may
-    /// hold a word only in a name or a key of it. The statement drops a hit
-    /// whose own text cannot hold the words and keeps any it cannot rule
-    /// out; the caller checks the entry's own text. A board-change line is
-    /// left out in the statement too, so a slice still holds `rows` hits
-    /// while more follow.
+    /// hold a word only in a name or a key of it, or inside a longer word
+    /// after a line break's `n`. The statement drops a hit whose own text
+    /// cannot hold each word at a word's start, and any board-change line; it
+    /// keeps any hit it cannot rule out, so the caller still checks the
+    /// entry's own text. The slice's `LIMIT` counts the hits kept, so fewer
+    /// than `rows` means none follow.
     ///
     /// # Errors
     /// [`SqliteError::KeywordPinOutrun`] on a Compact file when a row the pin
@@ -120,28 +121,57 @@ fn match_expr(whole: &[String], prefix: Option<&str>, index: KeywordIndex) -> Op
 /// which can only let more rows through.
 const OWN_TEXT: &str = "lower(json_extract(n.content, '$.title', '$.body'))";
 
+/// Where a word starts in an entry's own text as stored JSON, as `GLOB`
+/// patterns around the word: after a character that is no ASCII letter or
+/// digit (a space, a mark, the quote that opens a string); after an escape
+/// that ends in a letter (`\n`, `\t`, `\r`, `\b`, `\f`); and after a `\uXXXX`
+/// escape. `GLOB` reads a backslash as itself.
+const WORD_STARTS: [(&str, &str); 3] = [
+    ("*[^a-z0-9]", "*"),
+    ("*\\[nrtbf]", "*"),
+    ("*\\u[0-9a-f][0-9a-f][0-9a-f][0-9a-f]", "*"),
+];
+
 /// The Legacy clause that keeps a hit only when its own text may hold every
-/// word asked, with one `?` for each word it names; `None` when it names none.
-/// It is never stricter than the caller's check of the text. The text is
-/// searched as stored JSON, where only a run of ASCII letters and digits is
-/// certain to be written as it is, so any other word is never looked for.
-/// SQLite's `lower` folds ASCII letters only, so a text beyond ASCII is always
-/// kept, and each word is looked for in lower case.
+/// word asked at a word's start, with one `?` for each word and each of its
+/// patterns;
+/// `None` when it names none. It is never stricter than the caller's check of
+/// the text, which splits the text on every character that is not a letter or
+/// a digit. The text is searched as stored JSON, where only a run of ASCII
+/// letters and digits is certain to be written as it is, so any other word is
+/// never looked for; such a word holds no `GLOB` mark (`*`, `?`, `[`, `]`), so
+/// each pattern matches the word as typed. SQLite's `lower` folds ASCII
+/// letters only, so a text beyond ASCII is always kept, and each word is
+/// looked for in lower case.
 fn own_text_clause(whole: &[String], prefix: Option<&str>) -> Option<(String, Vec<Value>)> {
-    let words: Vec<Value> = whole
+    let words: Vec<String> = whole
         .iter()
         .map(String::as_str)
         .chain(prefix)
         .filter(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric()))
-        .map(|w| Value::Text(w.to_ascii_lowercase()))
+        .map(str::to_ascii_lowercase)
         .collect();
     if words.is_empty() {
         return None;
     }
-    let held = vec![format!("instr({OWN_TEXT}, ?) > 0"); words.len()].join(" AND ");
+    // A plain `instr` first: most rows that lack the word fail there, before
+    // the slower patterns run.
+    let starts = vec![format!("{OWN_TEXT} GLOB ?"); WORD_STARTS.len()].join(" OR ");
+    let held =
+        vec![format!("(instr({OWN_TEXT}, ?) > 0 AND ({starts}))"); words.len()].join(" AND ");
+    let patterns = words
+        .iter()
+        .flat_map(|word| {
+            std::iter::once(Value::Text(word.clone())).chain(
+                WORD_STARTS
+                    .iter()
+                    .map(move |(before, after)| Value::Text(format!("{before}{word}{after}"))),
+            )
+        })
+        .collect();
     Some((
         format!("(length({OWN_TEXT}) <> length(CAST({OWN_TEXT} AS BLOB)) OR ({held}))"),
-        words,
+        patterns,
     ))
 }
 
@@ -215,8 +245,10 @@ fn entry_hits_sql(
             kept = format!("{kept} AND {clause}");
             node_params.extend(words);
         }
+        // As a `WHEN` condition the clause stops at its first deciding part;
+        // as a value SQLite would work out every part of it for each hit.
         clauses.push(format!(
-            "CASE WHEN json_valid(n.content) THEN {kept} ELSE 0 END"
+            "CASE WHEN json_valid(n.content) THEN (CASE WHEN {kept} THEN 1 ELSE 0 END) ELSE 0 END"
         ));
     }
     push_snapshot_predicate(
@@ -297,12 +329,34 @@ mod tests {
     #[test]
     fn the_own_text_clause_looks_only_for_plain_words() {
         let words = |clause: Option<(String, Vec<Value>)>| clause.map(|(_, words)| words);
-        let text = |w: &str| Value::Text(w.to_owned());
-        for odd in ["a\"b", "a\\b", "a/b", "a b", "a\nb", "a\u{1}b", "é"] {
+        let text = |words: &[&str]| -> Vec<Value> {
+            words
+                .iter()
+                .flat_map(|w| {
+                    std::iter::once(Value::Text((*w).to_owned())).chain(
+                        WORD_STARTS
+                            .iter()
+                            .map(move |(before, after)| Value::Text(format!("{before}{w}{after}"))),
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(
+            text(&["re2"]),
+            [
+                Value::Text("re2".to_owned()),
+                Value::Text("*[^a-z0-9]re2*".to_owned()),
+                Value::Text(r"*\[nrtbf]re2*".to_owned()),
+                Value::Text(r"*\u[0-9a-f][0-9a-f][0-9a-f][0-9a-f]re2*".to_owned()),
+            ]
+        );
+        for odd in [
+            "a\"b", "a\\b", "a/b", "a b", "a\nb", "a\u{1}b", "é", "a*", "a?", "[a]",
+        ] {
             let whole = ["plan".to_owned(), odd.to_owned()];
             assert_eq!(
                 words(own_text_clause(&whole, Some("re2"))),
-                Some(vec![text("plan"), text("re2")]),
+                Some(text(&["plan", "re2"])),
                 "{odd:?}"
             );
             assert_eq!(
@@ -314,7 +368,104 @@ mod tests {
         }
         assert_eq!(
             words(own_text_clause(&["Plan".to_owned()], None)),
-            Some(vec![text("plan")])
+            Some(text(&["plan"]))
+        );
+    }
+
+    /// Whether the own-text clause keeps a row whose stored JSON is `content`.
+    fn kept(content: &str, whole: &[&str], prefix: Option<&str>) -> bool {
+        let whole: Vec<String> = whole.iter().map(|w| (*w).to_owned()).collect();
+        let (clause, words) = own_text_clause(&whole, prefix).expect("a clause");
+        let conn = rusqlite::Connection::open_in_memory().expect("db");
+        conn.execute("CREATE TABLE nodes (content TEXT)", [])
+            .expect("table");
+        conn.execute("INSERT INTO nodes (content) VALUES (?)", [content])
+            .expect("row");
+        conn.query_row(
+            &format!("SELECT {clause} FROM nodes n"),
+            rusqlite::params_from_iter(words.iter()),
+            |row| row.get(0),
+        )
+        .expect("kept")
+    }
+
+    /// A row's stored JSON, as a work entry's is written.
+    fn stored(title: Option<&str>, body: &str) -> String {
+        match title {
+            Some(title) => serde_json::json!({"author": "w", "title": title, "body": body}),
+            None => serde_json::json!({"author": "w", "body": body}),
+        }
+        .to_string()
+    }
+
+    /// The clause keeps a row for every way the caller's check can start a
+    /// word: the start of a title or a body, and after a space, any ASCII
+    /// mark, or a control character, however stored JSON writes it. It drops
+    /// a row that holds the word only inside a longer one.
+    #[test]
+    fn the_own_text_clause_keeps_every_word_start_and_no_word_inside() {
+        let mut marks: Vec<String> = (0x20u8..0x7f)
+            .filter(|b| !b.is_ascii_alphanumeric())
+            .map(|b| char::from(b).to_string())
+            .collect();
+        assert_eq!(marks.len(), 33, "space and the 32 ASCII marks");
+        marks.extend((0u8..0x20).chain([0x7f]).map(|b| char::from(b).to_string()));
+        marks.push("\r\n".to_owned());
+        let mut missed = Vec::new();
+        for (whole, prefix) in [(&["hello"][..], None), (&[][..], Some("he"))] {
+            let mut texts = vec![
+                stored(Some("hello"), ""),
+                stored(Some("Hello there"), "x"),
+                stored(None, "hello"),
+                stored(Some("x"), "Hello"),
+            ];
+            for mark in &marks {
+                texts.push(stored(None, &format!("x{mark}hello")));
+                texts.push(stored(None, &format!("{mark}hello")));
+                texts.push(stored(Some(&format!("x{mark}Hello")), ""));
+                texts.push(stored(Some(&format!("{mark}hello")), "x"));
+            }
+            for text in texts {
+                if !kept(&text, whole, prefix) {
+                    missed.push((whole, prefix, text));
+                }
+            }
+        }
+        assert!(missed.is_empty(), "dropped: {missed:?}");
+        for text in ["the other", "and that", "nhello", "thello", "x1hello"] {
+            assert!(
+                !kept(&stored(None, text), &[], Some("he")),
+                "{text:?}: he only inside a word"
+            );
+        }
+        assert!(!kept(&stored(Some("that"), "the"), &[], Some("hat")));
+        assert!(!kept(&stored(None, "the hatch"), &["hello"], Some("hat")));
+        assert!(kept(
+            &stored(None, "the hatch, hello"),
+            &["hello"],
+            Some("hat")
+        ));
+        // Looser than the check, never stricter: typed `\n` before a word.
+        assert!(kept(&stored(None, r"x\nhello"), &[], Some("he")));
+        // Text beyond ASCII is always kept.
+        assert!(kept(&stored(None, "the élan"), &[], Some("he")));
+    }
+
+    /// SQLite's `GLOB` reads a backslash as itself, never as an escape, in the
+    /// pattern and in the text: the clause's escape patterns rely on it.
+    #[test]
+    fn glob_reads_a_backslash_as_itself() {
+        let conn = rusqlite::Connection::open_in_memory().expect("db");
+        let glob = |text: &str, pattern: &str| -> bool {
+            conn.query_row("SELECT ? GLOB ?", [text, pattern], |row| row.get(0))
+                .expect("glob")
+        };
+        assert!(glob(r"a\nb", r"*\[nrtbf]b*"));
+        assert!(glob(r"a\u001fb", r"*\u[0-9a-f][0-9a-f][0-9a-f][0-9a-f]b*"));
+        assert!(!glob("anb", r"*\[nrtbf]b*"), "the backslash is no escape");
+        assert!(
+            glob(r"a\xb", r"a\*b"),
+            "`*` after a backslash is still a wildcard"
         );
     }
 

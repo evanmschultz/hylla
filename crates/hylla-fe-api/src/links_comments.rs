@@ -30,7 +30,8 @@ type Offered = HashMap<NodeId, (Option<String>, bool)>;
 /// lower-cased.
 ///
 /// # Errors
-/// [`LinksError::NoCardChosen`] under two letters typed;
+/// [`LinksError::NoCardChosen`] under two letters or digits in the last word
+/// typed;
 /// [`LinksError::NotAColumn`] for an undeclared `in_column`;
 /// [`LinksError::BadCursor`] past the last match; a read failure.
 pub(crate) async fn comments_everywhere(
@@ -41,7 +42,16 @@ pub(crate) async fn comments_everywhere(
     sight: &Sight,
     columns: &BoardColumns,
 ) -> Result<LinkCandidates, LinksError> {
-    if query.chars().count() < FEWEST {
+    // The search may ask for the last word as a beginning, and one letter
+    // begins nearly every word, so that word is what must be long enough. It
+    // is the last run of letters and digits, as the search splits it.
+    let last_word = query
+        .trim_end_matches(|c: char| !c.is_alphanumeric())
+        .chars()
+        .rev()
+        .take_while(|c| c.is_alphanumeric())
+        .count();
+    if last_word < FEWEST {
         return Err(LinksError::NoCardChosen);
     }
     declared(request.in_column.as_ref(), columns)?;

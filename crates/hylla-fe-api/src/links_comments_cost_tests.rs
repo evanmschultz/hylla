@@ -44,13 +44,20 @@ fn uuid(n: usize) -> String {
     format!("1{:07x}-1000-4000-8000-1{:011x}", n & 0x0fff_ffff, n)
 }
 
-/// What comment `n` on card `card` says: every comment holds `plan`, and in
-/// three comments of eight it also begins a later line, in one of those after
-/// a tab; one comment holds `zymurgy`, at the start of a line; every comment
-/// on a private card holds `hidden` at the start of a line, and three on
-/// public cards do. No comment holds a word that begins `au` or `bo`.
+/// What comment `n` on card `card` says: every comment holds `plan` and
+/// `the`, and every other one `that`; in three comments of eight `plan` also
+/// begins a later line, in one of those after a tab; one comment holds
+/// `zymurgy`, at the start of a line; one holds `hatch`, at the start of a
+/// line, and one `hello`, after a space; every comment on a private card holds
+/// `hidden` at the start of a line, and three on public cards do. No comment
+/// holds a word that begins `au` or `bo`, and only those two hold a word that
+/// begins `he` or `hat`: on the old format the index finds `the` and `that`
+/// for those.
 fn body(card: usize, n: usize, rare: (usize, usize)) -> String {
     let mut text = format!("the plan for card {card} moves on, step {n}");
+    if n.is_multiple_of(2) {
+        text.push_str(" and that is that");
+    }
     match n % 8 {
         1 | 5 => text.push_str("\nPlan b is ready"),
         3 => text.push_str("\n\tplan c, indented"),
@@ -58,6 +65,12 @@ fn body(card: usize, n: usize, rare: (usize, usize)) -> String {
     }
     if (card, n) == rare {
         text.push_str("\nzymurgy is the rare word");
+    }
+    if (card, n) == (rare.0, rare.1 + 1) {
+        text.push_str("\nhatch opens");
+    }
+    if (card, n) == (rare.0, rare.1 + 2) {
+        text.push_str(", so we say hello");
     }
     if COLUMNS[card % COLUMNS.len()] == "ideas" || (card < 15 && card.is_multiple_of(5) && n == 0) {
         text.push_str("\nhidden words follow");
@@ -317,49 +330,68 @@ fn ask(query: &str) -> LinkCandidatesRequest {
 /// slices each eight times the last that each rank them all again, and drops
 /// the private ones unread. A read that grows past that drain, such as one
 /// row read for each hit dropped, fails here. Each bound is the measured
-/// steps times 1.25, rounded up to the hundred: Legacy 164,294, Compact
-/// 108,690. The board is 500 cards because one of 4,400 seeds in about 15 s
+/// steps times 1.25, rounded up to the hundred: Legacy 175,073, Compact
+/// 108,775. The board is 500 cards because one of 4,400 seeds in about 15 s
 /// a format, too slow for the normal suite; the measurement below has it.
 const WEAK_CASE_STEPS: [(BoardFormat, u64); 2] = [
-    (BoardFormat::Legacy, 205_400),
-    (BoardFormat::Compact, 135_900),
+    (BoardFormat::Legacy, 218_900),
+    (BoardFormat::Compact, 136_000),
 ];
 
 /// The steps of the first page of 50 for `plan ` on the same board, a word
 /// every comment holds: one ranking of all 4,000 hits cut to a slice of 128.
-/// Measured steps times 1.25, rounded up to the hundred: Legacy 283,050,
-/// Compact 154,369.
+/// Measured steps times 1.25, rounded up to the hundred: Legacy 286,904,
+/// Compact 154,214.
 const COMMON_WORD_STEPS: [(BoardFormat, u64); 2] = [
-    (BoardFormat::Legacy, 353_900),
-    (BoardFormat::Compact, 193_000),
+    (BoardFormat::Legacy, 358_700),
+    (BoardFormat::Compact, 192_800),
 ];
 
 /// As [`COMMON_WORD_STEPS`], for the fifth page: the drain needs 251 hits, so
 /// a second ranking with a slice of 1,024 follows the first. Measured steps
-/// times 1.25, rounded up to the hundred: Legacy 296,403, Compact 161,850.
+/// times 1.25, rounded up to the hundred: Legacy 300,107, Compact 161,540.
 const COMMON_WORD_PAGE_5_STEPS: [(BoardFormat, u64); 2] = [
-    (BoardFormat::Legacy, 370_600),
-    (BoardFormat::Compact, 202_400),
+    (BoardFormat::Legacy, 375_200),
+    (BoardFormat::Compact, 202_000),
 ];
 
 /// The steps of the first page for `au` on the same board: no comment holds
 /// a word it begins, but every Legacy row holds the key `author`, so the
 /// Legacy index names all 4,000 comments. The statement drops each by its own
 /// text, so this is one ranking that returns nothing and reads no row after
-/// it. Measured steps times 1.25, rounded up to the hundred: Legacy 183,223,
+/// it. Measured steps times 1.25, rounded up to the hundred: Legacy 159,226,
 /// Compact 18,151.
 const KEY_BEGINNING_STEPS: [(BoardFormat, u64); 2] = [
-    (BoardFormat::Legacy, 229_100),
+    (BoardFormat::Legacy, 199_100),
     (BoardFormat::Compact, 22_700),
+];
+
+/// The steps of the first page for `he` on the same board: one comment holds
+/// `hello`, and every comment `the`, which the Legacy index finds for it. The
+/// statement keeps only the row that holds `he` at a word's start, so this is
+/// one ranking of every `the` that returns one row, and no slice after it.
+/// Measured steps times 1.25, rounded up to the hundred: Legacy 215,321,
+/// Compact 18,325.
+const COMMON_WORD_INSIDE_HE_STEPS: [(BoardFormat, u64); 2] = [
+    (BoardFormat::Legacy, 269_200),
+    (BoardFormat::Compact, 23_000),
+];
+
+/// As [`COMMON_WORD_INSIDE_HE_STEPS`], for `hat`: one comment holds `hatch`,
+/// and every other one `that`. Measured steps times 1.25, rounded up to the
+/// hundred: Legacy 121,326, Compact 18,325.
+const COMMON_WORD_INSIDE_HAT_STEPS: [(BoardFormat, u64); 2] = [
+    (BoardFormat::Legacy, 151_700),
+    (BoardFormat::Compact, 23_000),
 ];
 
 /// The steps of the first page of 50 for `plan ` on 50 cards with 80
 /// comments each, ten times the comments per card of the board above and
 /// the same 4,000 in all. Measured steps times 1.25, rounded up to the
-/// hundred: Legacy 258,845, Compact 138,219.
+/// hundred: Legacy 262,694, Compact 138,059.
 const DENSE_COMMON_WORD_STEPS: [(BoardFormat, u64); 2] = [
-    (BoardFormat::Legacy, 323_600),
-    (BoardFormat::Compact, 172_800),
+    (BoardFormat::Legacy, 328_400),
+    (BoardFormat::Compact, 172_600),
 ];
 
 /// The budget of `format` in `budgets`.
@@ -420,6 +452,18 @@ async fn comment_searches_stay_in_their_step_budgets() {
                 ask("au"),
                 Ok((0, false)),
                 KEY_BEGINNING_STEPS,
+            ),
+            (
+                "beginning he",
+                ask("he"),
+                Ok((1, false)),
+                COMMON_WORD_INSIDE_HE_STEPS,
+            ),
+            (
+                "beginning hat",
+                ask("hat"),
+                Ok((1, false)),
+                COMMON_WORD_INSIDE_HAT_STEPS,
             ),
         ];
         for (case, request, page, budgets) in cases {
@@ -531,6 +575,10 @@ async fn cost_on(cards: usize, per_card: usize, format: BoardFormat) {
         // row's stored keys `author` and `body` do.
         ("key beginning au", ask("au")),
         ("key beginning bo", ask("bo")),
+        // On the old format the index finds `the` for `he` and `that` for
+        // `hat` in every other comment; one comment holds each word asked.
+        ("beginning he", ask("he")),
+        ("beginning hat", ask("hat")),
     ];
     for (name, request) in cases {
         let (page, steps, rows, ms) = measure(&board, request).await;

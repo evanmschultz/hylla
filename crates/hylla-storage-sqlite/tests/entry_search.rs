@@ -422,6 +422,148 @@ async fn a_word_at_the_start_of_a_later_line_is_a_hit() {
     }
 }
 
+/// A beginning whose form with an `n` or a `t` in front is a common word: on
+/// the old format the index finds `that` for `hat` and `the` for `he`. The
+/// statement keeps only the row that holds the word at a word's start, so a
+/// slice holds that one hit and none of the others.
+#[tokio::test]
+async fn a_beginning_inside_a_common_word_finds_only_its_true_hit() {
+    for format in FORMATS {
+        let dir = tempfile::tempdir().expect("dir");
+        let store = board(&dir.path().join("work.db"), format).await;
+        let mut bodies = vec!["and that is that"; 20];
+        bodies.extend(["the plan, then the rest"; 20]);
+        bodies.push("Done.\nhatch opens");
+        bodies.push("we say hello");
+        comments(&store, &bodies).await;
+        assert_eq!(
+            hits(&store, &[], Some("hat"), 0, 128).await,
+            [on_a("comment/c40")],
+            "{format:?}: hat"
+        );
+        assert_eq!(
+            hits(&store, &[], Some("he"), 0, 128).await,
+            [on_a("comment/c41")],
+            "{format:?}: he"
+        );
+        assert_eq!(
+            hits(&store, &["hatch"], None, 0, 128).await,
+            [on_a("comment/c40")],
+            "{format:?}: hatch, whole"
+        );
+    }
+}
+
+/// Every way the caller's check can start a word, at the start of a title, at
+/// the start of a body, and after each mark below in either, is a hit on both
+/// formats: the statement is never stricter than the check. The check splits
+/// text on every character that is not a letter or a digit; stored JSON
+/// writes some of those as an escape that ends in a letter or a digit.
+///
+/// The Legacy index asks for a word with an `n` or a `t` in front only, so it
+/// never names a word right after a lone `\r`, `\b`, `\f` or `\u00XX` escape;
+/// those marks are asked of the Compact file alone here, and the own-text
+/// clause's unit test shows the statement keeps them.
+#[tokio::test]
+async fn a_word_after_any_mark_is_a_hit() {
+    let mut marks: Vec<String> = (0x20u8..0x7f)
+        .filter(|b| !b.is_ascii_alphanumeric())
+        .map(|b| char::from(b).to_string())
+        .collect();
+    assert_eq!(marks.len(), 33, "space and the 32 ASCII marks");
+    for mark in ["\n", "\t", "\r\n", "\u{7f}", "\n\t"] {
+        marks.push(mark.to_owned());
+    }
+    let unnamed_by_legacy = ["\r", "\u{8}", "\u{c}", "\u{1}", "\u{1f}"];
+    for format in FORMATS {
+        let mut marks = marks.clone();
+        if format == BoardFormat::Compact {
+            marks.extend(unnamed_by_legacy.map(str::to_owned));
+        }
+        let dir = tempfile::tempdir().expect("dir");
+        let store = board(&dir.path().join("work.db"), format).await;
+        comments(&store, &[]).await;
+        let mut texts: Vec<(Option<String>, String)> = vec![
+            (Some("hello there".to_owned()), "body".to_owned()),
+            (None, "hello there".to_owned()),
+            (Some("Title".to_owned()), "hello there".to_owned()),
+        ];
+        for mark in &marks {
+            texts.push((None, format!("x{mark}hello")));
+            texts.push((None, format!("{mark}hello")));
+            texts.push((Some(format!("x{mark}hello")), String::new()));
+            texts.push((Some(format!("{mark}Hello")), "x".to_owned()));
+        }
+        land(&store, |at| {
+            let mut nodes = Vec::new();
+            let mut edges = Vec::new();
+            for (n, (title, body)) in texts.iter().enumerate() {
+                let name = format!("m{n}");
+                let content = match title {
+                    Some(title) => {
+                        serde_json::json!({"author": "writer", "title": title, "body": body})
+                    }
+                    None => serde_json::json!({"author": "writer", "body": body}),
+                };
+                nodes.push(row("question", &name, &content, at));
+                edges.push(edge(
+                    &id(&format!("question/{name}")),
+                    "on",
+                    &id("card/a"),
+                    at,
+                ));
+            }
+            (nodes, edges)
+        })
+        .await;
+        let all = u32::try_from(texts.len()).expect("few");
+        let mut missed = Vec::new();
+        for (whole, prefix) in [(&["hello"][..], None), (&[][..], Some("he"))] {
+            let mut found: Vec<String> = hits(&store, whole, prefix, 0, all + 1)
+                .await
+                .into_iter()
+                .map(|hit| hit.id.as_str().to_owned())
+                .collect();
+            found.sort();
+            for (n, text) in texts.iter().enumerate() {
+                let want = id(&format!("question/m{n}")).as_str().to_owned();
+                if found.binary_search(&want).is_err() {
+                    missed.push((whole, prefix, text));
+                }
+            }
+        }
+        assert!(missed.is_empty(), "{format:?}: no hit for {missed:?}");
+    }
+}
+
+/// A word right after a line break or a control character is a hit, and a
+/// word inside a longer one is not: in stored JSON the first follows an
+/// escape that ends in a letter or a digit, the second only a letter.
+#[tokio::test]
+async fn a_word_right_after_an_escape_is_a_hit_but_not_inside_a_word() {
+    for format in FORMATS {
+        let dir = tempfile::tempdir().expect("dir");
+        let store = board(&dir.path().join("work.db"), format).await;
+        comments(
+            &store,
+            &[
+                "Done.\nhello",
+                "Done.\n\thello",
+                "the other",
+                "nhello thello",
+            ],
+        )
+        .await;
+        let mut found = hits(&store, &[], Some("he"), 0, 50).await;
+        found.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+        assert_eq!(
+            found,
+            [on_a("comment/c0"), on_a("comment/c1")],
+            "{format:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn slices_join_to_the_whole_list_in_rank_order() {
     for format in FORMATS {
