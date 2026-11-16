@@ -21894,3 +21894,25 @@ user wants html, they wrap html and have Md inside!"
 Broken if: a card's HTML or script is refused because "a view carries no code"; Markdown is built as
 a rival form of a card; an agent must send HTML where short JSON would do; any of item 7 is built on
 a guess.
+
+## DL-776 · APPLETS OPEN ON THE PHONE AND THE IPAD IN THE FIRST STEP, BUILT WITH HYLLA'S OWN LIBRARIES AND JSON AS THE MAIN FORM, THE LIBRARIES LIMITED AT FIRST (dev-ruled 2026-11-16, answer to question 4 on card q-map-cards-draw-components-and-applets-the-open-decisions-2026-11-16; replaces DL-682 item 4 for applets made with Hylla's libraries)
+
+His words: "We can get it opening on phone and iPad first if we use our libs and json primary, but
+limit libraries first, and we can see more and also learn more from watching the connection. Applets
+in hylla are KEY! We start assuming they work with our stuff, and expand to other things. Either way
+applets PERIOD need to work! It they are limited; we find out how!"
+
+1. **Applets open on the phone and the iPad in the first step.**
+2. **In that step they are built with Hylla's own libraries, with JSON as the main form.** The set of
+   libraries is limited at first.
+3. **Other things come after.** We start by assuming applets work with Hylla's own parts, and widen
+   from there. We learn from watching the connection.
+4. **Applets must work.** Where they are limited, we find out how.
+5. **For applets made with Hylla's libraries this replaces DL-682 item 4** ("custom applet code runs
+   on the desktop first; the phone shows template views").
+6. **Not said, so not decided here:** which libraries; whether an applet's own script runs on the
+   phone in the first step; what watching the connection is to show; whether applet content rides
+   the existing phone link. Each is asked of him as what it must do.
+
+Broken if: the first step ships applets for the desktop only; an applet made with Hylla's libraries
+is kept off the phone because of DL-682 item 4; any of item 6 is built on a guess.
