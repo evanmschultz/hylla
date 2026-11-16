@@ -27,6 +27,9 @@ pub mod admission;
 /// Core host: the functions the core calls at its start and on each tick, and a host for tests.
 pub mod core_host;
 
+/// End decision: whether Hylla may end an agent by itself, from facts the caller passes in.
+pub mod end_decision;
+
 /// Start folder: the folder an agent starts in, made or given, holding only its chosen files.
 pub mod start_folder;
 
