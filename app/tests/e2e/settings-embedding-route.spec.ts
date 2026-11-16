@@ -196,7 +196,6 @@ async function installTauriBridge(page: Page): Promise<void> {
       // The Models page's concept-threshold panel reads this; `null` is the
       // desktop's answer when no policy is stored.
       hylla_concept_analogy_policy_get: { value: null },
-      secrets_get: { value: null },
       hylla_app_store_entries: { value: [] },
     },
   });
@@ -244,10 +243,6 @@ async function installTauriBridge(page: Page): Promise<void> {
           throw new Error(`${response.status} ${await response.text()}`);
         return true;
       },
-      secrets_get_all: (payload) =>
-        Array.isArray(payload?.accounts)
-          ? payload.accounts.map(() => null)
-          : [],
     });
   }, ORIGIN);
 }
