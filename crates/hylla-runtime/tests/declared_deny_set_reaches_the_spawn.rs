@@ -791,7 +791,7 @@ async fn only_listed_env_switches_may_carry_values_and_only_in_a_floor() {
         .expect_err("a profile env value is refused even for a listed switch");
 }
 
-/// THE ORACLE: absence REFUSES, naming the route. A compiled fallback would be the §1 violation
+/// THE ORACLE: absence REFUSES, naming the route. A compiled fallback would be the violation
 /// DL-304 removed; an empty fallback would hand the agent a full shell.
 #[tokio::test]
 async fn a_route_with_no_declared_deny_set_refuses_naming_the_agent_type() {

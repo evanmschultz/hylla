@@ -224,7 +224,7 @@ pub enum AdmissionError {
 ///
 /// The snapshot grant is PINNED — EQUALITY, never an ordering. An ordering comparison would widen
 /// the grant into a range nobody declared, and a range grant is a ruling to be declared, not a
-/// relation to compile in (HYLLA §1).
+/// relation to compile in.
 ///
 /// The requested scope is passed dimension by dimension rather than as a struct, so no field
 /// exists here that nothing reads.
