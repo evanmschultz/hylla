@@ -712,6 +712,41 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::Sm,
         planned: false,
     },
+    ToolSpec {
+        wire_name: "hylla_admin_declared_run_upsert",
+        summary: "Orch-only: creates one declared run, or replaces the one its id names. \
+                  argv is the program, then its arguments, never split by a shell; \
+                  it is not empty and the program is not blank. \
+                  folder_rule is stored as written. Nothing runs yet.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_declared_run_get",
+        summary: "Orch-only: fetches one declared run by its id or by its name.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_declared_run_list",
+        summary: "Orch-only: lists declared runs with explicit truncation only.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_declared_run_delete",
+        summary: "Orch-only: deletes one declared run by its id.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
     // The phone link's settings.db row: the same declaration the desktop app's
     // Settings > Pairing writes, through the same validated write.
     ToolSpec {
@@ -1745,6 +1780,10 @@ mod tests {
             "hylla_admin_agent_type_get",
             "hylla_admin_agent_type_list",
             "hylla_admin_agent_type_delete",
+            "hylla_admin_declared_run_upsert",
+            "hylla_admin_declared_run_get",
+            "hylla_admin_declared_run_list",
+            "hylla_admin_declared_run_delete",
             "hylla_admin_phone_link_get",
             "hylla_admin_phone_link_set",
             "hylla_admin_phone_link_network_check_get",
@@ -1935,6 +1974,10 @@ mod tests {
             ("hylla_admin_agent_type_get", Sm),
             ("hylla_admin_agent_type_list", Sm),
             ("hylla_admin_agent_type_delete", Sm),
+            ("hylla_admin_declared_run_upsert", Sm),
+            ("hylla_admin_declared_run_get", Sm),
+            ("hylla_admin_declared_run_list", Sm),
+            ("hylla_admin_declared_run_delete", Sm),
             ("hylla_admin_phone_link_get", Sm),
             ("hylla_admin_phone_link_set", Sm),
             ("hylla_admin_phone_link_network_check_get", Sm),

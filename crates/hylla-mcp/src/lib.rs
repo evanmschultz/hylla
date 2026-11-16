@@ -44,6 +44,9 @@ pub mod tools {
     /// and `hylla_admin_prompt_set_types_set` — orch-only artifact-type
     /// registry administration.
     pub mod admin_artifact_types;
+    /// `hylla_admin_declared_run_{upsert,get,list,delete}` — orch-only
+    /// administration of the runs a user or a workflow declares by name.
+    pub mod admin_declared_runs;
     /// `hylla_admin_group_{create,get,list,delete}` — construction-stage
     /// orch-only prompt-group administration.
     pub mod admin_groups;
@@ -1308,6 +1311,7 @@ impl HyllaServer {
             + Self::admin_harnesses_tool_router()
             + Self::admin_routes_tool_router()
             + Self::admin_agent_types_tool_router()
+            + Self::admin_declared_runs_tool_router()
             + Self::admin_phone_link_tool_router()
             + Self::terminal_tool_router()
             + Self::card_tool_router()
@@ -4630,6 +4634,10 @@ mod tests {
             (
                 "tools/admin_artifact_types.rs",
                 include_str!("tools/admin_artifact_types.rs"),
+            ),
+            (
+                "tools/admin_declared_runs.rs",
+                include_str!("tools/admin_declared_runs.rs"),
             ),
             (
                 "tools/admin_groups.rs",

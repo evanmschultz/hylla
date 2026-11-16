@@ -741,6 +741,37 @@ pub enum SettingsError {
         field: &'static str,
     },
 
+    /// A declared run's name is empty, or is not identical to its trimmed
+    /// form. A padded name would be an entry nobody finds by the name they
+    /// wrote.
+    #[error("declared run name is not usable: {reason}")]
+    InvalidDeclaredRunName {
+        /// Which half of the rule the name broke.
+        reason: &'static str,
+    },
+
+    /// A declared run's argv is empty, or its program is blank, so there is
+    /// nothing to run.
+    #[error("declared run argv is not usable: {reason}")]
+    InvalidDeclaredRunArgv {
+        /// What is wrong with it: `empty` or `blank program`.
+        reason: &'static str,
+    },
+
+    /// Another declared run already has this name.
+    #[error("a declared run named {name:?} already exists")]
+    DeclaredRunNameTaken {
+        /// The name the write asked for.
+        name: String,
+    },
+
+    /// An update named a declared run id that no row has.
+    #[error("no declared run has id {id:?}")]
+    DeclaredRunNotFound {
+        /// The id the update named.
+        id: String,
+    },
+
     /// A reset targeted a ceiling or deny set with no shipped default that
     /// routes or agent types still name; removing it would strand them.
     #[error("{kind} {name:?} is still named by agent routes {agent_types:?}")]
@@ -930,10 +961,14 @@ impl SettingsError {
             | Self::InvalidAgentTypeName { .. }
             | Self::AgentTypeNameTaken { .. }
             | Self::AgentTypeFieldRequired { .. }
+            | Self::InvalidDeclaredRunName { .. }
+            | Self::InvalidDeclaredRunArgv { .. }
+            | Self::DeclaredRunNameTaken { .. }
             | Self::InvalidBoardSearch { .. }
             | Self::InvalidBoardDeclaration { .. } => true,
             // A miss, as `PromptNotFound` is.
             Self::AgentTypeNotFound { .. }
+            | Self::DeclaredRunNotFound { .. }
             | Self::LagomAssetInUse { .. }
             | Self::UnknownBoardDeclaration { .. }
             | Self::BoardDeclarationInUse { .. }
