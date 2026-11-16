@@ -76,6 +76,9 @@ Developer's order, 2026-11-15.
   free of what a workflow's own checkers should catch.
 - Workflow agents keep your limits: no git changes, board writes only when the brief says so,
   nothing heavy outside the one-run rule.
+- A workflow agent calls a tool from `node_modules/.bin`, never through `pnpm exec`.
+- A workflow agent runs no test unless its brief names it.
+  (Both lines go when no agent runs commands outside Hylla.)
 
 ## Bad code found on the way: report it, do not fix it alone
 
