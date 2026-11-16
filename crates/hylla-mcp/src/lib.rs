@@ -4624,6 +4624,10 @@ mod tests {
     fn every_tools_module_header_states_exactly_the_wire_surface_that_file_routes() {
         const HEADERS: &[(&str, &str)] = &[
             (
+                "tools/admin_agent_types.rs",
+                include_str!("tools/admin_agent_types.rs"),
+            ),
+            (
                 "tools/admin_artifact_types.rs",
                 include_str!("tools/admin_artifact_types.rs"),
             ),
