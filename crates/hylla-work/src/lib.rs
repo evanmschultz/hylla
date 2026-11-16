@@ -81,7 +81,8 @@ pub use queue_rows::{QueueCursor, QueueRow, QueueRows};
 pub use receipt_write::ReceiptWrite;
 pub use search::{
     BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, CardHit, CardKind, CardState,
-    EntriesFound, EntryWords, MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
+    EntriesFound, EntryAsk, EntryPage, EntryPageError, EntryShown, EntryWords, MatchField,
+    MatchReason, MatchVia, MixedWeights, SearchMode,
 };
 pub use settings_request::{AskedChange, SettingsApproval, SettingsCall};
 pub use sight::{Place, Reader, Sight, SightHead, Subject};
