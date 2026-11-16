@@ -236,7 +236,7 @@ test.describe("accessibility floor", () => {
     // deterministically instead: the Toaster draws descriptions in the theme's
     // muted text (`src/components/ui/sonner.test.tsx`), and every shipped
     // theme's muted text is AA-tested (`themes/contrast.test.ts`).
-    // `openHome` raises no toast: its shell bridge answers the keyring read.
+    // `openHome` raises no toast: the app reads no keychain when it starts.
     const { violations } = await new AxeBuilder({ page })
       .withRules(["color-contrast"])
       .exclude("[data-sonner-toaster]")
