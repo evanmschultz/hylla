@@ -2221,7 +2221,7 @@ fn node_predicates(q: &NodeQuery) -> (Vec<String>, Vec<Value>) {
 
 /// Builds the `WHERE` predicate clauses + bound params shared by every
 /// `edges`/`edges_page` query, from `q`'s filters.
-fn edge_predicates(q: &EdgeQuery) -> (Vec<String>, Vec<Value>) {
+pub(crate) fn edge_predicates(q: &EdgeQuery) -> (Vec<String>, Vec<Value>) {
     let mut clauses = Vec::new();
     let mut params = Vec::new();
 

@@ -4,6 +4,9 @@
 //! The picker's answer is drained by cursor: every page says where it starts,
 //! how many candidates match in all, and where the next page starts, so a
 //! page that holds fewer than match is never mistaken for all of them.
+//! Comments searched across the board say no total: they are found a slice at
+//! a time ([`crate::links_comments`]), and `next` alone says
+//! more follow.
 
 use hylla_settings::{FileTrust, SettingsDb, SettingsError};
 use hylla_work::{Changed, Place, Sight, SightHead, Subject, WorkError, WorkGraph};
@@ -31,7 +34,8 @@ pub enum LinksError {
         /// The name as given.
         column: String,
     },
-    /// Comment mode lists the entries of one card, and none was named.
+    /// Comment mode lists the entries of one card, and none was named, nor
+    /// two letters typed to search every card's.
     #[error("comment mode needs in_card: the card whose comments to offer")]
     NoCardChosen,
     /// A cursor past the last candidate, which no earlier page gave.
@@ -87,7 +91,8 @@ pub enum LinkMode {
     File,
     /// Cards on the board.
     Card,
-    /// Comments, questions, answers and outcomes on one card, `in_card`.
+    /// Comments, questions, answers and outcomes on one card, `in_card`, or
+    /// without it, those on any card whose text holds the typed words.
     Comment,
 }
 
@@ -99,6 +104,8 @@ pub struct LinkCandidatesRequest {
     pub mode: LinkMode,
     /// In comment mode, the card whose entries are offered, as a file's
     /// lines are chosen inside the file (DL-687 item 3); ignored otherwise.
+    /// Absent, comment mode searches the entries of every card for a query
+    /// of two or more letters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_card: Option<String>,
     /// The card being written on; absent while a new card is written.
@@ -113,13 +120,15 @@ pub struct LinkCandidatesRequest {
     /// In card mode, list only the cards in the column of this name; absent
     /// lists every column. A name the board does not declare is refused. A
     /// private column is listed only as far as the writer may see it, so
-    /// while public text is written it lists nothing. Ignored in file and
-    /// comment mode.
+    /// while public text is written it lists nothing. Comments searched
+    /// across the board are filtered the same way, by their card's column.
+    /// Ignored in file mode and for one card's comments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_column: Option<String>,
     /// In card mode, offer archived cards too, after the board's cards of an
-    /// equal match; false offers only cards on the board. Ignored in file
-    /// and comment mode.
+    /// equal match; false offers only cards on the board. Comments searched
+    /// across the board come from archived cards too only when set. Ignored
+    /// in file mode and for one card's comments.
     #[serde(default)]
     pub archived: bool,
     /// What the person typed after `[[`; matched case-blind anywhere in a
@@ -159,7 +168,8 @@ pub enum LinkCandidate {
         /// Whether it is archived; offered so only when the request asked.
         archived: bool,
     },
-    /// A comment, question, answer or outcome on the card `in_card` names.
+    /// A comment, question, answer or outcome on the card `in_card` names,
+    /// or, searched across the board, on any card the writer may see.
     Comment {
         /// Its work-graph id.
         id: String,
@@ -171,6 +181,18 @@ pub enum LinkCandidate {
         author: String,
         /// Its first line, as the picker shows it.
         first_line: String,
+        /// Searched across the board: the whole title of the card it is on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card_title: Option<String>,
+        /// Searched across the board: the card it is on is archived. Sent
+        /// only when true.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        card_archived: bool,
+        /// Searched across the board: the first whole line of its text, as
+        /// written, that holds a typed word; absent when that is its first
+        /// line or no line holds one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        matched_line: Option<String>,
     },
 }
 
@@ -184,8 +206,10 @@ pub struct LinkCandidates {
     pub items: Vec<LinkCandidate>,
     /// Where this page starts among all that match.
     pub start: u64,
-    /// How many match in all.
-    pub total: u64,
+    /// How many match in all; absent for comments searched across the
+    /// board, which are found a slice at a time and never all counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
     /// Where the next page starts; absent on the last page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<u64>,
@@ -262,7 +286,8 @@ fn ranked(mut group: Vec<(u8, LinkCandidate)>) -> Vec<LinkCandidate> {
 
 /// One page of what the picker may offer for `request`, in its one mode: the
 /// open project's files, the board's cards, or the entries on the card
-/// `in_card` names. A card in a private column, and the entries on one, are
+/// `in_card` names, or without it, on every card, by their words. A card in a
+/// private column, and the entries on one, are
 /// offered only while writing on a private card, so a private title or text
 /// never lands in text others read.
 ///
@@ -298,13 +323,7 @@ pub async fn link_candidates(
             file_candidates(work, settings, &view, &sight, &query).await?
         }
         LinkMode::Card => {
-            if let Some(column) = &request.in_column
-                && !columns.list().iter().any(|c| c.name == *column)
-            {
-                return Err(LinksError::NotAColumn {
-                    column: column.clone(),
-                });
-            }
+            declared(request.in_column.as_ref(), &columns)?;
             // Each card's own row holds its place and title, so no thread,
             // receipt or closed version is read.
             let places = work.card_places_at(work.high_water().await?).await?;
@@ -318,7 +337,12 @@ pub async fn link_candidates(
             )
         }
         LinkMode::Comment => {
-            let in_card = request.in_card.as_deref().ok_or(LinksError::NoCardChosen)?;
+            let Some(in_card) = request.in_card.as_deref() else {
+                return crate::links_comments::comments_everywhere(
+                    work, settings, &request, &sight, &columns,
+                )
+                .await;
+            };
             // Said as a card that is not there, so the refusal shows nothing
             // a card the reader may not see holds.
             let not_there = || LinksError::NotACard {
@@ -347,23 +371,41 @@ pub async fn link_candidates(
             total,
         });
     }
-    let room = page_room(settings).await?;
     // Sized with `next` at its widest, so the page only shrinks once the
     // real `next` is known.
     let mut page = LinkCandidates {
         mode: request.mode,
         items: Vec::new(),
         start,
-        total,
+        total: Some(total),
         next: Some(total),
         project,
     };
-    let mut size = encoded_len(&page)?;
-    for item in all
-        .into_iter()
-        .skip(usize::try_from(start).unwrap_or(usize::MAX))
-        .take(request.limit as usize)
-    {
+    fill_page(
+        &mut page,
+        all.into_iter()
+            .skip(usize::try_from(start).unwrap_or(usize::MAX))
+            .take(request.limit as usize),
+        page_room(settings).await?,
+    )?;
+    let end = start + page.items.len() as u64;
+    page.next = (end < total).then_some(end);
+    Ok(page)
+}
+
+/// Puts `items` on `page` in order while the page still fits `room`, the
+/// bytes one answer frame carries, as `page` encodes now. `page.next` is
+/// already at its widest, so the page only shrinks once the real one is set.
+///
+/// # Errors
+/// [`LinksError::PageTooSmall`] when not even the first item fits.
+pub(crate) fn fill_page(
+    page: &mut LinkCandidates,
+    items: impl Iterator<Item = LinkCandidate>,
+    room: Option<usize>,
+) -> Result<(), LinksError> {
+    let mut size = encoded_len(page)?;
+    for item in items {
         let grows = encoded_len(&item)? + usize::from(!page.items.is_empty());
         if let Some(room) = room
             && size + grows > room
@@ -379,9 +421,7 @@ pub async fn link_candidates(
         size += grows;
         page.items.push(item);
     }
-    let end = start + page.items.len() as u64;
-    page.next = (end < total).then_some(end);
-    Ok(page)
+    Ok(())
 }
 
 /// The board card `card_id`, refused unless it is one.
@@ -465,13 +505,51 @@ async fn file_candidates(
     Ok((files, project))
 }
 
-/// Which cards card mode lists, as the request asked.
+/// Which cards card mode lists, and whose comments a search across the board
+/// offers, as the request asked.
 #[derive(Debug, Clone, Copy)]
-struct CardFilter<'a> {
+pub(crate) struct CardFilter<'a> {
     /// Only this column's cards; `None` for every column.
-    in_column: Option<&'a str>,
+    pub(crate) in_column: Option<&'a str>,
     /// Archived cards too.
-    archived: bool,
+    pub(crate) archived: bool,
+}
+
+/// The column of the card at `place` when `filter` keeps it and `sight` sees
+/// it; `None` otherwise. A run's card has no column of its own, so it is
+/// never offered. The card's own column is all `Sight::sees` reads of a card.
+pub(crate) fn offered_column<'p>(
+    place: &'p hylla_storage::WorkCardPlace,
+    sight: &Sight,
+    filter: CardFilter<'_>,
+) -> Option<&'p str> {
+    if place.archived && !filter.archived {
+        return None;
+    }
+    let column = place.column.as_deref()?;
+    if filter.in_column.is_some_and(|only| only != column) {
+        return None;
+    }
+    sight
+        .sees_place(Place::Card {
+            column: Some(column),
+        })
+        .then_some(column)
+}
+
+/// The refusal of `in_column` when the board declares no column of that name.
+pub(crate) fn declared(
+    in_column: Option<&String>,
+    columns: &hylla_work::BoardColumns,
+) -> Result<(), LinksError> {
+    match in_column {
+        Some(column) if !columns.list().iter().any(|c| c.name == *column) => {
+            Err(LinksError::NotAColumn {
+                column: column.clone(),
+            })
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The cards in `places` that `filter` keeps and whose titles match `query`
@@ -489,20 +567,12 @@ fn card_candidates(
     let mut cards: Vec<(u8, bool, String, String, String)> = Vec::new();
     for place in places {
         // A link from a card to itself goes nowhere it is not already.
-        if here.is_some_and(|h| h.id == place.id.as_str()) || (place.archived && !filter.archived) {
+        if here.is_some_and(|h| h.id == place.id.as_str()) {
             continue;
         }
-        // A run's card has no column of its own, so it is never offered.
-        let Some(column) = place.column else { continue };
-        if filter.in_column.is_some_and(|only| only != column) {
+        let Some(column) = offered_column(&place, sight, filter).map(str::to_owned) else {
             continue;
-        }
-        // The card's own column is all `Sight::sees` reads of a card.
-        if !sight.sees_place(Place::Card {
-            column: Some(column.as_str()),
-        }) {
-            continue;
-        }
+        };
         let title = place.title.unwrap_or_default();
         if let Some(at) = rank_title(query, &title) {
             cards.push((
@@ -538,6 +608,9 @@ fn comment_candidates(card: &KanbanFreeCard, query: &str) -> Vec<LinkCandidate> 
         entry: kind.to_owned(),
         author: e.author.clone(),
         first_line: first_line(&e.body),
+        card_title: None,
+        card_archived: false,
+        matched_line: None,
     };
     let mut entries: Vec<LinkCandidate> = Vec::new();
     for c in &card.comments {
@@ -553,6 +626,9 @@ fn comment_candidates(card: &KanbanFreeCard, query: &str) -> Vec<LinkCandidate> 
                 .title
                 .as_deref()
                 .map_or_else(|| first_line(&q.body), hylla_work::plain_words),
+            card_title: None,
+            card_archived: false,
+            matched_line: None,
         });
         for a in &q.answers {
             entries.push(entry(a, "answer"));
@@ -578,7 +654,7 @@ fn comment_candidates(card: &KanbanFreeCard, query: &str) -> Vec<LinkCandidate> 
 /// declared phone link carries, so any page the phone asks for crosses
 /// whole. `None` when no phone link is declared, where no frame bounds an
 /// answer and `limit` alone sizes the page.
-async fn page_room(settings: &SettingsDb) -> Result<Option<usize>, LinksError> {
+pub(crate) async fn page_room(settings: &SettingsDb) -> Result<Option<usize>, LinksError> {
     Ok(settings.phone_link_as_launched().await?.map(|link| {
         usize::try_from(
             link.tuning
@@ -683,6 +759,12 @@ pub async fn link_status(
     })
 }
 
+#[cfg(test)]
+#[path = "links_comments_cost_tests.rs"]
+mod comments_cost_tests;
+#[cfg(test)]
+#[path = "links_comments_tests.rs"]
+mod comments_tests;
 #[cfg(test)]
 #[path = "links_filter_tests.rs"]
 mod filter_tests;

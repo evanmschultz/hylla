@@ -1,0 +1,248 @@
+//! The thread entries across the board whose text holds the typed words, for
+//! a picker that links one comment from another card: the words asked, read
+//! as the board search reads them, the true hits on the cards offered, and
+//! the hit rows.
+//!
+//! The keyword index names its hits a slice at a time in its rank order, each
+//! with its card; a hit on a card not offered is dropped unread. The Legacy
+//! index also holds each row's stored metadata, so there every hit on an
+//! offered card is read and kept only when its own text holds the words.
+
+use std::collections::HashMap;
+
+use futures::TryStreamExt;
+use hylla_model::{Node, NodeId, Snapshot};
+use hylla_storage::{BoardFormat, WorkEntryHit};
+
+use super::{Asked, words};
+use crate::{WorkError, WorkGraph, WorkNode};
+
+/// The fewest index hits the first read names. The first read names at least
+/// what was asked for, and each next read eight times the last. A slice is a
+/// step of the read, not a bound on what it finds.
+const SLICE: u32 = 128;
+
+/// The entries a search across the board found on the cards offered.
+#[derive(Debug, Default)]
+pub struct EntriesFound {
+    /// Each true hit and the card it is on, best match first.
+    pub hits: Vec<(NodeId, NodeId)>,
+    /// The hit rows read on the way, by id; a caller reads only the others.
+    pub rows: HashMap<NodeId, WorkNode>,
+}
+
+/// The words a picker query asks for, read as a keyword board search reads
+/// them: the last word, while nothing follows it, is the start of a word.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryWords(Asked);
+
+impl EntryWords {
+    /// The words `text` asks for.
+    #[must_use]
+    pub fn of(text: &str) -> Self {
+        Self(Asked::of(text))
+    }
+
+    /// Whether `text` asks for no word at all.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.whole.is_empty() && self.0.prefix.is_none()
+    }
+
+    /// Whether the ask is worth a search across the board: some word asked
+    /// has `fewest` characters or more, and so has the last word when it is
+    /// still being typed. A shorter beginning starts nearly every word, and
+    /// on the old format the index names every line break for a lone `n`.
+    #[must_use]
+    pub fn reaches(&self, fewest: usize) -> bool {
+        let long = |word: &str| word.chars().count() >= fewest;
+        let typed = self.0.prefix.as_deref();
+        typed.is_none_or(long)
+            && self
+                .0
+                .whole
+                .iter()
+                .map(String::as_str)
+                .chain(typed)
+                .any(long)
+    }
+
+    /// Whether `text` holds every whole word asked and a word the last one
+    /// begins.
+    #[must_use]
+    pub fn held_by(&self, text: &str) -> bool {
+        let held = words(text);
+        self.0.whole.iter().all(|w| held.contains(w))
+            && self
+                .0
+                .prefix
+                .as_ref()
+                .is_none_or(|p| held.iter().any(|w| w.starts_with(p.as_str())))
+    }
+
+    /// Whether `line` holds any one word asked, or a word the last one begins.
+    #[must_use]
+    pub fn touches(&self, line: &str) -> bool {
+        words(line).iter().any(|w| {
+            self.0.whole.contains(w)
+                || self
+                    .0
+                    .prefix
+                    .as_ref()
+                    .is_some_and(|p| w.starts_with(p.as_str()))
+        })
+    }
+}
+
+impl WorkGraph {
+    /// The thread entries at `at` whose own text holds `asked`, on the cards
+    /// `offered` keeps, best match first, until `want` are found or the index
+    /// has no more; with the rows read on the way. A hit on a card not offered
+    /// is dropped unread.
+    ///
+    /// # Errors
+    /// A row that cannot be read as a work node, storage failure, or a pin
+    /// the index can no longer answer.
+    pub async fn entries_found(
+        &self,
+        asked: &EntryWords,
+        at: Snapshot,
+        offered: impl Fn(&NodeId) -> bool,
+        want: u64,
+    ) -> Result<EntriesFound, WorkError> {
+        let mut found = EntriesFound::default();
+        let mut offset = 0;
+        // Each slice ranks every hit again before it skips the ones read. A
+        // first slice of what was asked for finds a page of mostly visible
+        // hits in one ranking. A slice eight times the last keeps the
+        // rankings few when most hits are on cards not offered.
+        let mut slice = u32::try_from(want).unwrap_or(u32::MAX).max(SLICE);
+        while (found.hits.len() as u64) < want {
+            let hits = self.entry_hits_at(asked, at, offset, slice).await?;
+            offset += hits.len() as u64;
+            let ended = hits.len() < slice as usize;
+            slice = slice.saturating_mul(8);
+            let on_offered: Vec<(NodeId, NodeId)> = hits
+                .into_iter()
+                .filter_map(|hit| Some((hit.id, hit.card.filter(|c| offered(c))?)))
+                .collect();
+            match self.format() {
+                BoardFormat::Legacy => {
+                    self.keep_legacy_hits_on_own_text(asked, at, on_offered, &mut found)
+                        .await?;
+                }
+                BoardFormat::Compact => found.hits.extend(on_offered),
+            }
+            if ended {
+                break;
+            }
+        }
+        Ok(found)
+    }
+
+    /// Legacy board files only: the index there holds each row's stored
+    /// metadata and its board-change lines, so each hit's row is read and kept
+    /// only when its own text holds the words and it is no board-change line.
+    async fn keep_legacy_hits_on_own_text(
+        &self,
+        asked: &EntryWords,
+        at: Snapshot,
+        hits: Vec<(NodeId, NodeId)>,
+        found: &mut EntriesFound,
+    ) -> Result<(), WorkError> {
+        let ids: Vec<NodeId> = hits.iter().map(|(id, _)| id.clone()).collect();
+        let mut read: HashMap<NodeId, WorkNode> = self
+            .entries_at(&ids, at)
+            .await?
+            .into_iter()
+            .map(|node| (node.id.clone(), node))
+            .collect();
+        for (id, card) in hits {
+            let Some(node) = read.remove(&id) else {
+                continue;
+            };
+            // The text as the Compact index holds it: a question's title, a
+            // blank line, and the body.
+            let text = match &node.title {
+                Some(title) => format!("{title}\n\n{}", node.body),
+                None => node.body.clone(),
+            };
+            if !node.is_board_change() && asked.held_by(&text) {
+                found.rows.insert(id.clone(), node);
+                found.hits.push((id, card));
+            }
+        }
+        Ok(())
+    }
+
+    /// The thread entries at `at` whose indexed text holds `asked`, best
+    /// match first, each with its card: the `rows` index hits after the first
+    /// `offset`. Fewer than `rows` means none follow. On a Legacy board a hit
+    /// may hold a word only in its stored metadata.
+    ///
+    /// # Errors
+    /// Storage failure, or a pin the index can no longer answer.
+    async fn entry_hits_at(
+        &self,
+        asked: &EntryWords,
+        at: Snapshot,
+        offset: u64,
+        rows: u32,
+    ) -> Result<Vec<WorkEntryHit>, WorkError> {
+        let whole: Vec<String> = asked.0.whole.iter().cloned().collect();
+        Ok(self
+            .storage
+            .work_entry_hits(
+                &self.scope,
+                &whole,
+                asked.0.prefix.as_deref(),
+                at,
+                offset,
+                rows,
+            )
+            .await?)
+    }
+
+    /// The rows of `ids` open at `at`, in the order of `ids`, read in one
+    /// batch; an id with no row there is left out.
+    ///
+    /// # Errors
+    /// A row that cannot be read as a work node, or storage failure.
+    pub async fn entries_at(
+        &self,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<WorkNode>, WorkError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, ids, at)
+            .try_collect()
+            .await?;
+        let mut by_id = HashMap::with_capacity(rows.len());
+        for row in &rows {
+            let node = crate::decode(row)?;
+            by_id.insert(node.id.clone(), node);
+        }
+        Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_word_typed_is_a_beginning() {
+        let asked = EntryWords::of("ready pl");
+        assert!(asked.held_by("The plan is ready."));
+        assert!(!asked.held_by("The plan is set."));
+        assert!(asked.touches("a plan"));
+        assert!(asked.touches("ready now"));
+        assert!(!asked.touches("nothing here"));
+        assert!(EntryWords::of(" -- ").is_empty());
+        assert!(!EntryWords::of("pl").is_empty());
+    }
+}

@@ -16,9 +16,12 @@ loaded at the end, holds each rule in full.
 - Lasting rules and procedures live in `constitutions/hylla.json`. `cargo xtask constitution
   install` writes `.claude/constitution/shared.md`, the role files and the skills from it. Edit
   the JSON, then run the install. Never edit a written file.
-- Memory is for temporary notes only. Write one rarely, name the card that will replace it, and
-  delete it when that card holds the content. Never keep a rule in memory. A lasting thing found
-  in memory moves to AGENTS.md or a constitution only with the developer's yes.
+- Memory is the board's Memory column, never Claude Code's built-in memory, which is switched
+  off. At every start, read the titles of the Memory column's cards and open the ones your work
+  touches. (The launcher will put those titles into the first prompt; this line goes then.)
+  A memory card is a temporary note only. Write one rarely, name the card that will replace it,
+  and archive it when that card holds the content. Never keep a rule in memory. A lasting thing
+  found in memory moves to AGENTS.md or a constitution only with the developer's yes.
 - Code location: use graphify, then read the current bytes.
 - HYLLA.md and SPEC.md are deleted. Whenever you touch a file, in any crate or the front end,
   clean every citation of them in that file (`SPEC INV-…`, `SPEC §…`, `HYLLA §…`, a bare `§…`, the

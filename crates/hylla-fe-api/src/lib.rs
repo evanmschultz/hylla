@@ -43,6 +43,9 @@ pub mod dto;
 /// What the `[[` picker offers and what a card's links read as today.
 #[cfg(feature = "work-board")]
 pub mod links;
+/// The `[[` picker's comments searched across every card.
+#[cfg(feature = "work-board")]
+mod links_comments;
 /// A copy of a card's file for another app to mark up, where the desktop has
 /// no markup tools of its own (DL-585 item 3).
 #[cfg(feature = "work-board")]

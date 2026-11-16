@@ -1037,6 +1037,20 @@ impl Storage for StorageAdapter {
         self.0.keyword_terms_at(scope, words, prefix, at).await
     }
 
+    async fn work_entry_hits(
+        &self,
+        scope: &Scope,
+        whole: &[String],
+        prefix: Option<&str>,
+        at: hylla_model::Snapshot,
+        offset: u64,
+        rows: u32,
+    ) -> Result<Vec<hylla_storage::WorkEntryHit>, StorageError> {
+        self.0
+            .work_entry_hits(scope, whole, prefix, at, offset, rows)
+            .await
+    }
+
     async fn graph_head(
         &self,
         scope: Option<Scope>,

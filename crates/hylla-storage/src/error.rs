@@ -972,6 +972,14 @@ pub enum StorageError {
         method: &'static str,
     },
 
+    /// The trait default of [`crate::traits::Storage::work_entry_hits`]: a
+    /// store or wrapper that does not answer it. Nothing was read.
+    #[error("{method} is not supported by this storage adapter; a wrapper must forward it")]
+    WorkEntryHitsUnsupported {
+        /// Stable name of the refused [`crate::traits::Storage`] method.
+        method: &'static str,
+    },
+
     /// A board receipt was asked for in the corpus scope. A Compact board file
     /// is one board, which is an artifact scope. Nothing was read or written.
     #[error("board receipts live in the board's artifact scope, never the corpus scope")]
