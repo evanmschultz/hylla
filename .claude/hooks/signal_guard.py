@@ -90,8 +90,8 @@ import sys
 
 from shell_words import (SUBST, _has_unquoted_paren, _mask_substitutions, _prerender,
                          _redirection_span, _word_break, split_segments, split_tokens)
-# A here-document's body is input, not commands, as tcc_guard reads it.
-from tcc_guard import HEREDOC_MARK, _body_substitutions, _cut_heredocs
+# A here-document's body is input, not commands.
+from shell_words import HEREDOC_MARK, _body_substitutions, _cut_heredocs
 
 # Program names that are Hylla's own.
 PROTECTED_NAME = re.compile(
