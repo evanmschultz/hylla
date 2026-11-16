@@ -996,7 +996,7 @@ async fn one_board_read_at_five_hundred_cards() {
     let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
     eprintln!(
         "BOARD_READ cards={} run_cards={} thread_nodes={} wire_bytes={wire}\n  \
-         per_card: storage_calls={old_calls} drains={old_streams} one_sample_ms={:.1}\n  \
+         per_card: storage_calls={old_calls} drains={old_streams} first_read_ms={:.1}\n  \
          batched:  storage_calls={calls} drains={streams} mean_ms={:.1}\n  \
          mark:     storage_calls={mark_calls} drains={mark_streams} mean_ms={:.2}",
         board.free_cards.len(),

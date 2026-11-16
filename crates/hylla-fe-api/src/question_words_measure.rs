@@ -5,11 +5,6 @@ async fn matched_question_words_board_measure() {
     question_words_board_samples(9).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn interleaved_question_words_board_sample() {
-    question_words_board_samples(1).await;
-}
-
 async fn question_words_board_samples(rounds: usize) {
     let mut fixtures = Vec::new();
     let mut cascade = hylla_config::Cascade::new();
