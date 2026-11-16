@@ -91,14 +91,15 @@ const LOOKUP_SUPERVISOR: &str =
 
 /// How long the phone link polls for a lookup child it has told to end. It
 /// bounds the polling: each sleep is cut to the time left.
+#[cfg(unix)]
 const LOOKUP_CLEANUP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A lookup child as the phone link drives it. A test records the calls.
+#[cfg(unix)]
 trait LookupChild {
     /// The child's exit, if it has ended, without blocking.
     fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>>;
     /// KILL to the child's own process group, by its number.
-    #[cfg(unix)]
     fn kill_group(&mut self) -> std::io::Result<()>;
     /// KILL to the child itself, through its handle.
     fn kill(&mut self) -> std::io::Result<()>;
@@ -107,14 +108,15 @@ trait LookupChild {
 }
 
 /// The lookup child this process started and has not yet seen to exit.
+#[cfg(unix)]
 struct OwnedLookup(std::process::Child);
 
+#[cfg(unix)]
 impl LookupChild for OwnedLookup {
     fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
         self.0.try_wait()
     }
 
-    #[cfg(unix)]
     fn kill_group(&mut self) -> std::io::Result<()> {
         let Some(group) = group_operand(self.0.id()) else {
             return Err(std::io::Error::other(
@@ -147,6 +149,7 @@ fn group_operand(id: u32) -> Option<libc::pid_t> {
 }
 
 /// How a lookup child ended, as far as this process saw.
+#[cfg(unix)]
 enum Settled {
     /// It exited by itself before the lookup's deadline.
     Exited(std::process::ExitStatus),
@@ -163,6 +166,7 @@ enum Settled {
 /// process's, so that arm sends no signal and waits no more; the pipe this
 /// process holds closes when the lookup returns, and the watcher in the
 /// child's group acts on that by itself.
+#[cfg(unix)]
 fn settle_lookup(
     child: &mut impl LookupChild,
     wait: std::time::Duration,
@@ -195,6 +199,7 @@ fn settle_lookup(
 /// it and its group. Card
 /// unsafe-product-code-signals-a-group-or-pid-it-no-longer-holds-2026-11-15
 /// holds that question.
+#[cfg(unix)]
 fn stop_at_deadline(
     child: &mut impl LookupChild,
     poll: std::time::Duration,
@@ -203,10 +208,7 @@ fn stop_at_deadline(
     // Its own process group, so giving up kills the whole CLI: Tailscale's
     // shipped wrapper script runs the real binary without `exec`, and killing
     // only the script orphaned one hung CLI per look.
-    #[cfg(unix)]
     let group = said(&child.kill_group());
-    #[cfg(not(unix))]
-    let group = "not sent on this platform";
     let leader = said(&child.kill());
     let until = std::time::Instant::now() + grace;
     let polled = loop {
@@ -250,6 +252,7 @@ fn stop_at_deadline(
 }
 
 /// A signal's result, for a log line.
+#[cfg(unix)]
 fn said(sent: &std::io::Result<()>) -> String {
     match sent {
         Ok(()) => "sent".to_owned(),
@@ -261,6 +264,7 @@ fn said(sent: &std::io::Result<()>) -> String {
 /// starts its child, so two lookups never both start one, and a child not
 /// seen to exit stays here: at most one owned lookup leader per app process.
 /// What that leader started is not counted here.
+#[cfg(unix)]
 enum LookupSlot<C> {
     /// No lookup runs and none is unresolved.
     Free,
@@ -270,17 +274,20 @@ enum LookupSlot<C> {
     Unresolved(C),
 }
 
+#[cfg(unix)]
 static LOOKUP_SLOT: std::sync::Mutex<LookupSlot<OwnedLookup>> =
     std::sync::Mutex::new(LookupSlot::Free);
 
 /// The slot, held by one lookup. Dropping it gives the slot back: free when
 /// the child was seen to exit or never started, else holding the child, on
 /// an unwind too.
+#[cfg(unix)]
 struct Reserved<'a, C: LookupChild> {
     slot: &'a std::sync::Mutex<LookupSlot<C>>,
     child: Option<C>,
 }
 
+#[cfg(unix)]
 impl<C: LookupChild> Reserved<'_, C> {
     /// Takes the started child, and lends it back to be driven.
     fn hold(&mut self, child: C) -> &mut C {
@@ -293,6 +300,7 @@ impl<C: LookupChild> Reserved<'_, C> {
     }
 }
 
+#[cfg(unix)]
 impl<C: LookupChild> Drop for Reserved<'_, C> {
     fn drop(&mut self) {
         let mut slot = self
@@ -317,6 +325,7 @@ impl<C: LookupChild> Drop for Reserved<'_, C> {
 /// child is polled once, without blocking and without a signal: only its
 /// exit, seen here, frees the slot. A poll that fails leaves it closed, for
 /// as long as the failure lasts, which may be until the app restarts.
+#[cfg(unix)]
 fn reserve<C: LookupChild>(
     slot: &std::sync::Mutex<LookupSlot<C>>,
 ) -> Result<Reserved<'_, C>, String> {
@@ -347,8 +356,160 @@ fn reserve<C: LookupChild>(
     Ok(Reserved { slot, child: None })
 }
 
+/// The most bytes of a lookup's answer that are used. `tailscale ip -4`
+/// prints a few short lines.
+#[cfg(unix)]
+const LOOKUP_ANSWER_CAP: usize = 64 * 1024;
+
+/// How many interrupted reads one drain tries again, over the whole drain.
+#[cfg(unix)]
+const LOOKUP_DRAIN_RETRIES: u32 = 8;
+
+/// The read end of a lookup child's output as the drain uses it. A test
+/// scripts the answers.
+#[cfg(unix)]
+trait AnswerPipe {
+    /// Makes a read of the empty pipe return at once, keeping every other
+    /// status flag.
+    fn set_nonblocking(&mut self) -> std::io::Result<()>;
+    /// One `read(2)` into `buf`, with the system's own error number on failure.
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize>;
+}
+
+/// A read end this process owns and shares with no other reader of its own.
+#[cfg(unix)]
+struct OwnedAnswer<R>(R);
+
+#[cfg(unix)]
+impl<R: std::os::fd::AsRawFd> AnswerPipe for OwnedAnswer<R> {
+    fn set_nonblocking(&mut self) -> std::io::Result<()> {
+        let fd = self.0.as_raw_fd();
+        // POSIX, fcntl: "Applications using these functions should do a
+        // read-modify-write operation on them", so the flags read are kept.
+        // SAFETY: fcntl(F_GETFL) takes a descriptor this value owns and no pointer.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: fcntl(F_SETFL) takes the same descriptor and a plain integer.
+        if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        // SAFETY: `buf` is a live, writable slice of `buf.len()` bytes.
+        let n = unsafe { libc::read(self.0.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+        usize::try_from(n).map_err(|_| std::io::Error::last_os_error())
+    }
+}
+
+/// The bytes `pipe` gives before its end, before it would block, or before
+/// the cap: never a wait for a writer.
+///
+/// The read end is made non-blocking first, so an empty pipe a writer still
+/// holds answers at once. POSIX, read, on an empty pipe: "If some process has
+/// the pipe open for writing and O_NONBLOCK is set, read() shall return -1
+/// and set errno to \[EAGAIN\]", and "If no process has the pipe open for
+/// writing, read() shall return 0 to indicate end-of-file." Every turn of the
+/// loop takes at least one byte of a fixed budget, spends one of a fixed
+/// count of retries, or returns.
+///
+/// What it does not do: wait for an answer a process writes after the drain
+/// (a wrapper that exits before its child answers gives a short or empty
+/// answer), or free a child that filled the pipe before it exited (that one
+/// stays blocked until the lookup's deadline).
+///
+/// # Errors
+/// Why nothing may be used: the flag could not be set, a read failed, more
+/// interrupted reads than the retries, or more bytes than the cap. No part
+/// of the bytes is returned then.
+#[cfg(unix)]
+fn drain_answer(pipe: &mut impl AnswerPipe) -> Result<Vec<u8>, String> {
+    pipe.set_nonblocking()
+        .map_err(|e| format!("its output could not be made non-blocking ({e})"))?;
+    // One byte past the cap tells an answer of exactly the cap from a longer one.
+    let mut buf = vec![0u8; LOOKUP_ANSWER_CAP + 1];
+    let mut taken = 0;
+    let mut retries = LOOKUP_DRAIN_RETRIES;
+    while taken < buf.len() {
+        match pipe.read(&mut buf[taken..]) {
+            Ok(0) => {
+                buf.truncate(taken);
+                return Ok(buf);
+            }
+            Ok(n) => taken = taken.saturating_add(n).min(buf.len()),
+            Err(e) => match e.raw_os_error() {
+                Some(code) if code == libc::EAGAIN || code == libc::EWOULDBLOCK => {
+                    buf.truncate(taken);
+                    return Ok(buf);
+                }
+                Some(libc::EINTR) if retries > 0 => retries -= 1,
+                Some(libc::EINTR) => {
+                    return Err(format!(
+                        "its output was interrupted more than {LOOKUP_DRAIN_RETRIES} times"
+                    ))
+                }
+                _ => return Err(format!("its output could not be read ({e})")),
+            },
+        }
+    }
+    Err(format!("it wrote more than {LOOKUP_ANSWER_CAP} bytes"))
+}
+
+/// The addresses in a lookup's answer, one a line; any other line is dropped.
+#[cfg(unix)]
+fn answer_addresses(out: &str) -> Vec<std::net::Ipv4Addr> {
+    out.lines().filter_map(|l| l.trim().parse().ok()).collect()
+}
+
+/// Without the one-slot rule and the bounded drain, which are built for Unix
+/// only: this lookup waits, ends its child through its handle, and reads to
+/// the end of the pipe, with no bound on that read. Card
+/// unsafe-product-code-signals-a-group-or-pid-it-no-longer-holds-2026-11-15
+/// holds the scope.
+#[cfg(not(unix))]
 fn tailscale_ip4(cli: &str, lookup: &TailscaleLookup) -> Option<Vec<std::net::Ipv4Addr>> {
     use std::io::Read as _;
+    let (mut command, owner_alive) = {
+        let mut command = std::process::Command::new(cli);
+        command.stdin(std::process::Stdio::null());
+        (command, ())
+    };
+    command
+        .args(["ip", "-4"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut child = command.spawn().ok()?;
+    drop(command);
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_millis(lookup.wait_ms.get());
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(lookup.poll_ms.get()));
+            }
+            Ok(None) | Err(_) => {
+                // Best effort: a child that will not die is reaped by the OS
+                // when this process exits; the lookup has already given up.
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    drop(owner_alive);
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    status
+        .success()
+        .then(|| out.lines().filter_map(|l| l.trim().parse().ok()).collect())
+}
+
+#[cfg(unix)]
+fn tailscale_ip4(cli: &str, lookup: &TailscaleLookup) -> Option<Vec<std::net::Ipv4Addr>> {
     // Before the child exists, so a refused lookup starts nothing.
     let mut reserved = match reserve(&LOOKUP_SLOT) {
         Ok(reserved) => reserved,
@@ -357,7 +518,6 @@ fn tailscale_ip4(cli: &str, lookup: &TailscaleLookup) -> Option<Vec<std::net::Ip
             return None;
         }
     };
-    #[cfg(unix)]
     let (mut command, owner_alive) = {
         // std's pipe is close-on-exec, so no other child this app spawns can
         // hold the write end open past this process.
@@ -371,12 +531,6 @@ fn tailscale_ip4(cli: &str, lookup: &TailscaleLookup) -> Option<Vec<std::net::Ip
         // killing only the script orphaned one hung CLI per look.
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         (command, writer)
-    };
-    #[cfg(not(unix))]
-    let (mut command, owner_alive) = {
-        let mut command = std::process::Command::new(cli);
-        command.stdin(std::process::Stdio::null());
-        (command, ())
     };
     command
         .args(["ip", "-4"])
@@ -404,11 +558,19 @@ fn tailscale_ip4(cli: &str, lookup: &TailscaleLookup) -> Option<Vec<std::net::Ip
     // The CLI has exited; closing the pipe lets the watcher end itself and
     // anything the CLI left running in its group.
     drop(owner_alive);
-    let mut out = String::new();
-    child.stdout.take()?.read_to_string(&mut out).ok()?;
-    status
-        .success()
-        .then(|| out.lines().filter_map(|l| l.trim().parse().ok()).collect())
+    // Taken once, into this local: no other reader in this process holds it.
+    let mut answer = OwnedAnswer(child.stdout.take()?);
+    let out = match drain_answer(&mut answer) {
+        Ok(bytes) => String::from_utf8(bytes).ok()?,
+        Err(why) => {
+            log::error!(
+                "phone link: the Tailscale lookup's answer was not used: {why}; this look has \
+                 no Tailscale list"
+            );
+            return None;
+        }
+    };
+    status.success().then(|| answer_addresses(&out))
 }
 
 /// The source address the OS would use to reach `probe`. A UDP connect only
@@ -1124,6 +1286,215 @@ mod lookup_cleanup_tests {
         }
         assert_eq!(group_operand(2), Some(2));
         assert_eq!(group_operand(i32::MAX.unsigned_abs()), Some(i32::MAX));
+    }
+}
+
+/// The drain of a lookup's answer, through a scripted pipe and through small
+/// pipes made in the test: no test here starts a process or sends a signal.
+#[cfg(all(test, unix))]
+mod lookup_drain_tests {
+    use std::collections::VecDeque;
+    use std::io::Write as _;
+
+    use super::*;
+
+    /// One scripted answer of `read`.
+    enum Step {
+        /// These bytes, as many as the caller has room for; the rest follow.
+        Bytes(Vec<u8>),
+        /// The end of the pipe.
+        End,
+        /// A failure with this error number.
+        Errno(i32),
+    }
+
+    /// A pipe that answers each read from a script and counts the reads.
+    struct Scripted {
+        flag_fails: bool,
+        steps: VecDeque<Step>,
+        reads: usize,
+    }
+
+    impl Scripted {
+        fn new(steps: Vec<Step>) -> Self {
+            Self {
+                flag_fails: false,
+                steps: steps.into(),
+                reads: 0,
+            }
+        }
+    }
+
+    impl AnswerPipe for Scripted {
+        fn set_nonblocking(&mut self) -> std::io::Result<()> {
+            if self.flag_fails {
+                Err(std::io::Error::from_raw_os_error(libc::EBADF))
+            } else {
+                Ok(())
+            }
+        }
+
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.reads += 1;
+            match self.steps.pop_front().expect("a read beyond the script") {
+                Step::Bytes(mut bytes) => {
+                    let n = bytes.len().min(buf.len());
+                    buf[..n].copy_from_slice(&bytes[..n]);
+                    let rest = bytes.split_off(n);
+                    if !rest.is_empty() {
+                        self.steps.push_front(Step::Bytes(rest));
+                    }
+                    Ok(n)
+                }
+                Step::End => Ok(0),
+                Step::Errno(code) => Err(std::io::Error::from_raw_os_error(code)),
+            }
+        }
+    }
+
+    fn interrupted(times: usize) -> impl Iterator<Item = Step> {
+        std::iter::repeat_with(|| Step::Errno(libc::EINTR)).take(times)
+    }
+
+    #[test]
+    fn bytes_then_would_block_are_the_answer() {
+        let mut pipe = Scripted::new(vec![
+            Step::Bytes(b"100.64.0.1\n".to_vec()),
+            Step::Errno(libc::EAGAIN),
+        ]);
+        assert_eq!(drain_answer(&mut pipe).expect("an answer"), b"100.64.0.1\n");
+        assert_eq!(pipe.reads, 2);
+    }
+
+    #[test]
+    fn bytes_buffered_behind_a_closed_writer_are_taken_before_the_end() {
+        let mut pipe = Scripted::new(vec![
+            Step::Bytes(b"100.64".to_vec()),
+            Step::Bytes(b".0.1\n".to_vec()),
+            Step::End,
+        ]);
+        assert_eq!(drain_answer(&mut pipe).expect("an answer"), b"100.64.0.1\n");
+    }
+
+    #[test]
+    fn an_empty_pipe_that_would_block_is_an_empty_answer() {
+        let mut pipe = Scripted::new(vec![Step::Errno(libc::EAGAIN)]);
+        assert!(drain_answer(&mut pipe).expect("an answer").is_empty());
+        assert_eq!(pipe.reads, 1);
+    }
+
+    #[test]
+    fn exactly_the_cap_is_accepted() {
+        for last in [Step::Errno(libc::EAGAIN), Step::End] {
+            let mut pipe = Scripted::new(vec![Step::Bytes(vec![b'1'; LOOKUP_ANSWER_CAP]), last]);
+            let answer = drain_answer(&mut pipe).expect("the cap itself is allowed");
+            assert_eq!(answer.len(), LOOKUP_ANSWER_CAP);
+        }
+    }
+
+    #[test]
+    fn one_byte_past_the_cap_refuses_the_whole_answer_and_reads_no_more() {
+        let mut pipe = Scripted::new(vec![
+            Step::Bytes(vec![b'1'; LOOKUP_ANSWER_CAP]),
+            Step::Bytes(vec![b'1'; 10]),
+        ]);
+        assert!(drain_answer(&mut pipe).is_err());
+        // The cap, then the one byte past it; the nine bytes left are never asked for.
+        assert_eq!(pipe.reads, 2);
+        assert!(matches!(pipe.steps.front(), Some(Step::Bytes(rest)) if rest.len() == 9));
+    }
+
+    #[test]
+    fn eight_interrupted_reads_over_the_whole_drain_are_tried_again() {
+        let mut steps: Vec<Step> = interrupted(4).collect();
+        steps.push(Step::Bytes(b"100.64.0.1\n".to_vec()));
+        steps.extend(interrupted(4));
+        steps.push(Step::Bytes(b"100.64.0.2\n".to_vec()));
+        steps.push(Step::End);
+        let mut pipe = Scripted::new(steps);
+        assert_eq!(
+            drain_answer(&mut pipe).expect("an answer"),
+            b"100.64.0.1\n100.64.0.2\n"
+        );
+    }
+
+    #[test]
+    fn a_ninth_interrupted_read_fails_though_bytes_came_between() {
+        let mut steps: Vec<Step> = interrupted(4).collect();
+        steps.push(Step::Bytes(b"100.64.0.1\n".to_vec()));
+        steps.extend(interrupted(5));
+        let mut pipe = Scripted::new(steps);
+        assert!(drain_answer(&mut pipe).is_err());
+        assert!(
+            pipe.steps.is_empty(),
+            "the ninth was read, and nothing after"
+        );
+    }
+
+    #[test]
+    fn a_failed_read_after_some_bytes_gives_none_of_them() {
+        let mut pipe = Scripted::new(vec![
+            Step::Bytes(b"100.64.0.1\n".to_vec()),
+            Step::Errno(libc::EIO),
+        ]);
+        assert!(drain_answer(&mut pipe).is_err());
+    }
+
+    #[test]
+    fn a_flag_that_cannot_be_set_reads_nothing() {
+        let mut pipe = Scripted::new(vec![Step::Bytes(b"100.64.0.1\n".to_vec())]);
+        pipe.flag_fails = true;
+        assert!(drain_answer(&mut pipe).is_err());
+        assert_eq!(pipe.reads, 0);
+    }
+
+    // The four below use a real pipe with a few bytes already written. Each
+    // ends only if the drain does not wait for the writer.
+
+    #[test]
+    fn a_pipe_with_bytes_and_an_open_writer_gives_them_without_waiting() {
+        let (reader, mut writer) = std::io::pipe().expect("a pipe");
+        writer.write_all(b"100.64.0.1\n").expect("written");
+        let answer = drain_answer(&mut OwnedAnswer(reader)).expect("an answer");
+        assert_eq!(answer, b"100.64.0.1\n");
+        drop(writer);
+    }
+
+    #[test]
+    fn a_pipe_with_bytes_and_a_closed_writer_gives_them() {
+        let (reader, mut writer) = std::io::pipe().expect("a pipe");
+        writer.write_all(b"100.64.0.1\n").expect("written");
+        drop(writer);
+        let answer = drain_answer(&mut OwnedAnswer(reader)).expect("an answer");
+        assert_eq!(answer, b"100.64.0.1\n");
+    }
+
+    #[test]
+    fn an_empty_pipe_with_an_open_writer_gives_nothing_without_waiting() {
+        let (reader, writer) = std::io::pipe().expect("a pipe");
+        let answer = drain_answer(&mut OwnedAnswer(reader)).expect("an answer");
+        assert!(answer.is_empty());
+        drop(writer);
+    }
+
+    #[test]
+    fn an_empty_pipe_with_a_closed_writer_gives_nothing() {
+        let (reader, writer) = std::io::pipe().expect("a pipe");
+        drop(writer);
+        let answer = drain_answer(&mut OwnedAnswer(reader)).expect("an answer");
+        assert!(answer.is_empty());
+    }
+
+    #[test]
+    fn an_answer_is_its_address_lines_and_any_other_line_is_dropped() {
+        assert_eq!(
+            answer_addresses("100.64.0.1\n not an address\n  100.64.0.2 \n\n"),
+            [
+                std::net::Ipv4Addr::new(100, 64, 0, 1),
+                std::net::Ipv4Addr::new(100, 64, 0, 2)
+            ]
+        );
+        assert!(answer_addresses("").is_empty());
     }
 }
 
