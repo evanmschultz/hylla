@@ -1,8 +1,14 @@
 //! An agent's start folder: the folder an agent starts in, holding only the files chosen for it.
 //!
 //! [`prepare_start_folder`](crate::start_folder::prepare_start_folder) makes a new private folder
-//! under a base folder, or uses a folder the user gave as it is. It then copies the chosen entries in as real files. Every check runs
-//! before anything is written. A failure after a write removes what the call wrote.
+//! under a base folder, or uses a folder the user gave as it is. It then copies the chosen
+//! entries in as real files. Every check runs before anything is written. A failure after a
+//! write removes what the call wrote.
+//!
+//! A link in a source is followed only when its real target lies inside a source chosen for this
+//! call; its content is then copied as a real file or folder. A link whose real target lies
+//! outside refuses the whole call before anything is written, and the error names the link and
+//! where it points. A link to nothing is a missing source.
 //!
 //! It never writes a link and never writes outside the folder. It removes nothing but what it
 //! wrote in the same call. It reads no environment variable and no clock, and starts no process:
@@ -36,11 +42,17 @@ pub enum FolderRule {
 /// What one entry puts in the start folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EntrySource {
-    /// A file, copied as a real file. A link is followed and its target's content copied.
+    /// A file, copied as a real file. If the path is a link, its real target must lie inside
+    /// another chosen source that is not itself a link; its target's content is then copied.
     File(PathBuf),
-    /// A folder, copied whole as real folders and files. A link inside it is followed.
+    /// A folder, copied whole as real folders and files. If the path is a link, or holds one,
+    /// each link's real target must lie inside a chosen source that is not itself a link; it is
+    /// then followed.
     Folder(PathBuf),
     /// Bytes Hylla holds, such as a built `AGENTS.md`, written as a file.
+    ///
+    /// Text is written as a new file with the default mode, while a copied file keeps its
+    /// source's mode. In a given folder that others can read, a written text is readable by them.
     Text(Vec<u8>),
 }
 
@@ -117,6 +129,20 @@ pub enum StartFolderError {
         /// The folder whose copy would never end.
         path: PathBuf,
     },
+    /// A link points outside every source chosen for this start.
+    #[error("link {} points to {}, outside every chosen source", .link.display(), .target.display())]
+    LinkOutside {
+        /// The link, as it was met.
+        link: PathBuf,
+        /// The link's real target.
+        target: PathBuf,
+    },
+    /// A file source became a link, or a link pointing elsewhere, after it was checked.
+    #[error("source {} changed into a link after it was checked", .path.display())]
+    SourceChanged {
+        /// The source file.
+        path: PathBuf,
+    },
     /// The base folder does not exist or is not a folder.
     #[error("base folder {} does not exist or is not a folder", .path.display())]
     BaseMissing {
@@ -186,14 +212,22 @@ pub enum StartFolderError {
 /// `entries` are written in order. A working folder, when given, must exist. It is returned
 /// unchanged, and nothing is written to it.
 ///
+/// The chosen sources are the entries' files and folders. A link met in a source, or a source
+/// that is a link, is followed only when its real target lies inside a chosen source that is
+/// not itself a link. A link in a folder above a source's path is not judged.
+///
 /// Every check runs before anything is written. If a write then fails, the call removes what it
-/// wrote: the whole folder if it made it, else only the files and folders it wrote.
+/// wrote: the whole folder if it made it, else only the files and folders it wrote. A file
+/// source that became a link after the checks, other than the link they allowed, fails its
+/// write.
 ///
 /// # Errors
 ///
 /// A [`StartFolderError`] that names what it refused: a missing working, given or base folder; a
 /// place outside the folder; two places that overlap; a missing, unreadable or wrong source; a
-/// base inside a repo; a place in a given folder that is taken or runs through a link; a failed
+/// link to nothing, which is a missing source; a link loop; a link whose real target lies
+/// outside every chosen source; a file source that changed into a link after the checks; a base
+/// inside a repo; a place in a given folder that is taken or runs through a link; a failed
 /// write; or a clean-up that left something behind.
 pub fn prepare_start_folder(
     rule: FolderRule,
@@ -235,8 +269,11 @@ enum Step<'a> {
     Folder(PathBuf),
     /// Copy a file's content into a new file.
     Copy {
-        /// The source file. A link is followed.
+        /// The source file. A link here was checked to lie inside a chosen source.
         from: PathBuf,
+        /// The real target planning allowed, when `from` was a link. At write time `from` may be
+        /// a link only to this same target.
+        link_target: Option<PathBuf>,
         /// The new file's place.
         to: PathBuf,
     },
@@ -344,19 +381,23 @@ fn plan<'a>(
     entries: &'a [StartEntry],
     places: &[PathBuf],
 ) -> Result<Vec<Step<'a>>, StartFolderError> {
+    let chosen = chosen_roots(entries);
     let mut steps = Vec::new();
     for (entry, place) in entries.iter().zip(places) {
         match &entry.source {
             EntrySource::File(from) => {
                 expect_kind(from, Kind::File)?;
+                let link_target = refuse_link_outside(from, &chosen)?;
                 steps.push(Step::Copy {
                     from: from.clone(),
+                    link_target,
                     to: place.clone(),
                 });
             }
             EntrySource::Folder(from) => {
                 expect_kind(from, Kind::Folder)?;
-                plan_folder(from, place.clone(), &mut Vec::new(), &mut steps)?;
+                refuse_link_outside(from, &chosen)?;
+                plan_folder(from, place.clone(), &chosen, &mut Vec::new(), &mut steps)?;
             }
             EntrySource::Text(bytes) => steps.push(Step::Text {
                 to: place.clone(),
@@ -372,6 +413,7 @@ fn plan<'a>(
 fn plan_folder(
     from: &Path,
     to: PathBuf,
+    chosen: &[PathBuf],
     open: &mut Vec<PathBuf>,
     steps: &mut Vec<Step<'_>>,
 ) -> Result<(), StartFolderError> {
@@ -392,16 +434,94 @@ fn plan_folder(
     for name in names {
         let child = from.join(&name);
         let child_to = to.join(name);
-        match source_kind(&child)? {
+        let kind = source_kind(&child)?;
+        let link_target = refuse_link_outside(&child, chosen)?;
+        match kind {
             Kind::File => steps.push(Step::Copy {
                 from: child,
+                link_target,
                 to: child_to,
             }),
-            Kind::Folder => plan_folder(&child, child_to, open, steps)?,
+            Kind::Folder => plan_folder(&child, child_to, chosen, open, steps)?,
         }
     }
     open.pop();
     Ok(())
+}
+
+/// The real paths of the chosen file and folder sources that are not links themselves. A link
+/// met in planning is followed only when its real target lies inside one of them.
+///
+/// A source that is itself a link is left out, so two links cannot make each other's targets
+/// chosen. A source that cannot be read is left out here; its own check refuses it.
+fn chosen_roots(entries: &[StartEntry]) -> Vec<PathBuf> {
+    entries
+        .iter()
+        .filter_map(|entry| match &entry.source {
+            EntrySource::File(path) | EntrySource::Folder(path) => Some(own_spelling(path)),
+            EntrySource::Text(_) => None,
+        })
+        .filter(|path| fs::symlink_metadata(path).is_ok_and(|meta| !meta.file_type().is_symlink()))
+        .filter_map(|path| fs::canonicalize(path).ok())
+        .collect()
+}
+
+/// `path` without a trailing `/` or a `.` part. The system follows a link through a trailing
+/// `/` or `/.`, so a link at the end of the path is seen only in this spelling.
+fn own_spelling(path: &Path) -> PathBuf {
+    path.components().collect()
+}
+
+/// Refuses `path` when it is a link whose real target lies outside every chosen source. Returns
+/// the real target of a link it allows, and nothing for a path that is not a link.
+///
+/// Only the last part of `path` is judged, not the folders above it: a link in a parent folder,
+/// such as the system temporary folder on a Mac, is part of how the chosen path was spelled. A
+/// path that ends in `..` therefore names a folder above a part that is not judged. In a chain
+/// of links only the real end is judged.
+fn refuse_link_outside(
+    path: &Path,
+    chosen: &[PathBuf],
+) -> Result<Option<PathBuf>, StartFolderError> {
+    let path = &own_spelling(path);
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if is_not_found(&error) => return Err(source_missing(path)),
+        Err(error) => return Err(unreadable_at(path)(error)),
+    };
+    if !meta.file_type().is_symlink() {
+        return Ok(None);
+    }
+    let target = match fs::canonicalize(path) {
+        Ok(target) => target,
+        Err(error) if is_not_found(&error) => return Err(source_missing(path)),
+        Err(error) => return Err(unreadable_at(path)(error)),
+    };
+    if chosen.iter().any(|root| target.starts_with(root)) {
+        Ok(Some(target))
+    } else {
+        Err(StartFolderError::LinkOutside {
+            link: path.clone(),
+            target,
+        })
+    }
+}
+
+/// Refuses a file source that is a link now when planning did not allow that same link: one
+/// made, or pointed elsewhere, after the check.
+fn refuse_changed_link(from: &Path, allowed: Option<&Path>) -> Result<(), StartFolderError> {
+    let meta = fs::symlink_metadata(from).map_err(unreadable_at(from))?;
+    if !meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    let target = fs::canonicalize(from).map_err(unreadable_at(from))?;
+    if allowed == Some(target.as_path()) {
+        Ok(())
+    } else {
+        Err(StartFolderError::SourceChanged {
+            path: from.to_path_buf(),
+        })
+    }
 }
 
 fn source_kind(path: &Path) -> Result<Kind, StartFolderError> {
@@ -537,7 +657,12 @@ fn write_steps(
                 let path = make_parents(root, place, written)?;
                 make_folder(&path, written)?;
             }
-            Step::Copy { from, to } => {
+            Step::Copy {
+                from,
+                link_target,
+                to,
+            } => {
+                refuse_changed_link(from, link_target.as_deref())?;
                 let path = make_parents(root, to, written)?;
                 copy_file(from, &path, written)?;
             }
