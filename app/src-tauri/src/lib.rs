@@ -2711,10 +2711,8 @@ fn announce_terminal_owner<R: tauri::Runtime>(emitter: tauri::AppHandle<R>) {
 /// of the vendored shell take a concrete `AppHandle`, which pins the whole list
 /// to the real runtime and is why no mock-runtime test can drive it.
 ///
-/// The in-app AI chat's commands (`secrets_*`, `ai_http_*`, `lm_ping`) are
-/// left out: the chat is off in every build, and while the app declares no ACL
-/// manifest this list IS the allowlist, so a hidden button alone would leave
-/// the keychain and a direct model call one `invoke` away.
+/// The app declares no ACL manifest, so this list IS the allowlist: a command
+/// named here is one `invoke` away from every webview.
 fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static
 {
     tauri::generate_handler![
