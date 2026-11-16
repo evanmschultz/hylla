@@ -453,12 +453,13 @@ impl Storage for CallCount {
         whole: &[String],
         prefix: Option<&str>,
         at: Snapshot,
-        offset: u64,
-        rows: u32,
-    ) -> Result<Vec<hylla_storage::WorkEntryHit>, StorageError> {
+        offered: std::sync::Arc<std::collections::HashSet<hylla_model::NodeId>>,
+        want: u32,
+        skip: u64,
+    ) -> Result<hylla_storage::WorkEntryWalk, StorageError> {
         self.call();
         self.inner
-            .work_entry_hits(scope, whole, prefix, at, offset, rows)
+            .work_entry_hits(scope, whole, prefix, at, offered, want, skip)
             .await
     }
     fn vector(&self) -> Option<&dyn VectorIndex> {

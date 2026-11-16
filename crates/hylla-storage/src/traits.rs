@@ -12,10 +12,11 @@
 //! store: &dyn Storage, ...)`, the FE API, the MCP tool handlers) needs
 //! `&dyn Storage`, not a generic parameter.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::num::NonZeroU32;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures::stream::BoxStream;
@@ -115,8 +116,25 @@ pub struct WorkEntryHit {
     /// The entry: a comment, question, answer or outcome.
     pub id: NodeId,
     /// The card it is on at the pin, by its `on` edge, or an answer's through
-    /// its question's; `None` when no open edge ties it to one.
-    pub card: Option<NodeId>,
+    /// its question's.
+    pub card: NodeId,
+}
+
+/// What one walk of the ranked entry hits found
+/// ([`Storage::work_entry_hits`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkEntryWalk {
+    /// The hits kept, best match first: each is on an offered card. A hit
+    /// that no open edge ties to a card is on none, and is never kept.
+    pub hits: Vec<WorkEntryHit>,
+    /// How many hits the walk read after those it was told to skip, kept or
+    /// not. The next walk skips these too.
+    pub walked: u64,
+    /// Whether the walk looked past the last hit of the ranking and found no
+    /// more. `false` when it stopped because it held enough, even if the hit
+    /// it stopped on was the last, and always `false` for a walk that wants
+    /// none: a caller loops on what it still lacks, never on this alone.
+    pub ended: bool,
 }
 
 /// One word the keyword index holds on one row, and where in the row
@@ -3589,24 +3607,29 @@ pub trait Storage: Send + Sync {
 
     /// The thread entries of `scope` open at `at` whose text, as the keyword
     /// index holds it, has every word of `whole` and a word that begins with
-    /// `prefix`, best match first: the `rows` index hits after the first
-    /// `offset`, each with its card. Fewer than `rows` means none follow. No
-    /// board-change line is a hit. An index that holds a row's stored
-    /// metadata as well may find an entry by a word held only there; the
-    /// caller checks the entry's own text.
+    /// `prefix`, best match first. The walk passes the first `skip` hits,
+    /// then keeps each hit on a card in `offered` until it holds `want`; it
+    /// says how many hits it read and whether the ranking ended. `offered`
+    /// holds at most the board's cards, and the store only tests whether a
+    /// card is in it. One walk ranks the hits once and goes as deep as its
+    /// hits lie. No board-change line is a hit. An index that holds a row's
+    /// stored metadata as well may find an entry by a word held only there;
+    /// the caller checks the entry's own text.
     ///
     /// # Errors
     /// Storage failure, or a pin the index can no longer answer. The default
     /// is [`StorageError::WorkEntryHitsUnsupported`]: a wrapper forwards this.
+    #[allow(clippy::too_many_arguments)]
     async fn work_entry_hits(
         &self,
         _scope: &Scope,
         _whole: &[String],
         _prefix: Option<&str>,
         _at: Snapshot,
-        _offset: u64,
-        _rows: u32,
-    ) -> Result<Vec<WorkEntryHit>, StorageError> {
+        _offered: Arc<HashSet<NodeId>>,
+        _want: u32,
+        _skip: u64,
+    ) -> Result<WorkEntryWalk, StorageError> {
         Err(StorageError::WorkEntryHitsUnsupported {
             method: "work_entry_hits",
         })
@@ -4150,8 +4173,9 @@ mod tests {
                 &["plan".to_owned()],
                 None,
                 Snapshot::committed(1).unwrap(),
-                0,
+                Arc::default(),
                 50,
+                0,
             )
             .await;
         assert!(

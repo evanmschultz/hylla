@@ -1,15 +1,17 @@
 //! The thread entries whose text holds typed words, across every card, on both
 //! board-file formats: one row per entry, each with its card, no board-change
-//! line, slices that join to the whole list, and what each format's index
+//! line, walks that join to the whole list, and what each format's index
 //! holds. Real files; costs are the adapter's own read counters.
 
+use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
 
 use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeId, NodeIdBuilder, Scope,
     Snapshot, SnapshotWindow,
 };
-use hylla_storage::{BoardFormat, CasDriftCause, Storage, WorkEntryHit};
+use hylla_storage::{BoardFormat, CasDriftCause, Storage, WorkEntryHit, WorkEntryWalk};
 use hylla_storage_sqlite::{SqliteError, SqliteStorage, StoreRole, WriteContention};
 use hylla_test_support::board_format::create_compact_at;
 use hylla_test_support::fixtures::make_node;
@@ -144,6 +146,33 @@ async fn comments(store: &SqliteStorage, bodies: &[&str]) {
     }
 }
 
+/// One walk at the newest pin for the hits on the cards named in `offered`.
+async fn walk(
+    store: &SqliteStorage,
+    whole: &[&str],
+    prefix: Option<&str>,
+    offered: &[&str],
+    want: u32,
+    skip: u64,
+) -> WorkEntryWalk {
+    let at = store.high_water(&scope()).await.expect("pin");
+    let whole: Vec<String> = whole.iter().map(|w| (*w).to_owned()).collect();
+    let offered: HashSet<NodeId> = offered.iter().map(|name| id(name)).collect();
+    Storage::work_entry_hits(
+        store,
+        &scope(),
+        &whole,
+        prefix,
+        at,
+        Arc::new(offered),
+        want,
+        skip,
+    )
+    .await
+    .expect("walk")
+}
+
+/// The `rows` hits on card `a` that follow the first `offset` index hits.
 async fn hits(
     store: &SqliteStorage,
     whole: &[&str],
@@ -151,17 +180,15 @@ async fn hits(
     offset: u64,
     rows: u32,
 ) -> Vec<WorkEntryHit> {
-    let at = store.high_water(&scope()).await.expect("pin");
-    let whole: Vec<String> = whole.iter().map(|w| (*w).to_owned()).collect();
-    Storage::work_entry_hits(store, &scope(), &whole, prefix, at, offset, rows)
+    walk(store, whole, prefix, &["card/a"], rows, offset)
         .await
-        .expect("hits")
+        .hits
 }
 
 fn on_a(name: &str) -> WorkEntryHit {
     WorkEntryHit {
         id: id(name),
-        card: Some(id("card/a")),
+        card: id("card/a"),
     }
 }
 
@@ -425,7 +452,7 @@ async fn a_word_at_the_start_of_a_later_line_is_a_hit() {
 /// A beginning whose form with an `n` or a `t` in front is a common word: on
 /// the old format the index finds `that` for `hat` and `the` for `he`. The
 /// statement keeps only the row that holds the word at a word's start, so a
-/// slice holds that one hit and none of the others.
+/// walk finds that one hit and none of the others.
 #[tokio::test]
 async fn a_beginning_inside_a_common_word_finds_only_its_true_hit() {
     for format in FORMATS {
@@ -437,17 +464,17 @@ async fn a_beginning_inside_a_common_word_finds_only_its_true_hit() {
         bodies.push("we say hello");
         comments(&store, &bodies).await;
         assert_eq!(
-            hits(&store, &[], Some("hat"), 0, 128).await,
+            hits(&store, &[], Some("hat"), 0, 50).await,
             [on_a("comment/c40")],
             "{format:?}: hat"
         );
         assert_eq!(
-            hits(&store, &[], Some("he"), 0, 128).await,
+            hits(&store, &[], Some("he"), 0, 50).await,
             [on_a("comment/c41")],
             "{format:?}: he"
         );
         assert_eq!(
-            hits(&store, &["hatch"], None, 0, 128).await,
+            hits(&store, &["hatch"], None, 0, 50).await,
             [on_a("comment/c40")],
             "{format:?}: hatch, whole"
         );
@@ -565,7 +592,7 @@ async fn a_word_right_after_an_escape_is_a_hit_but_not_inside_a_word() {
 }
 
 #[tokio::test]
-async fn slices_join_to_the_whole_list_in_rank_order() {
+async fn walks_join_to_the_whole_list_in_rank_order() {
     for format in FORMATS {
         let dir = tempfile::tempdir().expect("dir");
         let store = board(&dir.path().join("work.db"), format).await;
@@ -578,19 +605,36 @@ async fn slices_join_to_the_whole_list_in_rank_order() {
         assert_eq!(whole.len(), 7, "{format:?}");
         let mut joined = Vec::new();
         let mut sizes = Vec::new();
-        let mut offset = 0;
+        let mut skip = 0;
         loop {
-            let slice = hits(&store, &["ocelot"], None, offset, 3).await;
-            sizes.push(slice.len());
-            offset += slice.len() as u64;
-            let ended = slice.len() < 3;
-            joined.extend(slice);
-            if ended {
+            let part = walk(&store, &["ocelot"], None, &["card/a"], 3, skip).await;
+            sizes.push((part.hits.len(), part.walked, part.ended));
+            skip += part.walked;
+            joined.extend(part.hits);
+            if part.ended {
                 break;
             }
         }
-        assert_eq!(sizes, [3, 3, 1], "{format:?}");
+        // A walk that stops because it holds enough has not seen the end,
+        // even when the hit it stopped on was the last.
+        assert_eq!(
+            sizes,
+            [(3, 3, false), (3, 3, false), (1, 1, true)],
+            "{format:?}"
+        );
         assert_eq!(joined, whole, "{format:?}");
+        let full = walk(&store, &["ocelot"], None, &["card/a"], 7, 0).await;
+        assert_eq!(
+            (full.hits.len(), full.walked, full.ended),
+            (7, 7, false),
+            "{format:?}: enough kept on the last hit is not the end"
+        );
+        let after = walk(&store, &["ocelot"], None, &["card/a"], 1, 7).await;
+        assert_eq!(
+            (after.hits.len(), after.walked, after.ended),
+            (0, 0, true),
+            "{format:?}: nothing follows the last hit"
+        );
         assert_eq!(
             whole.first(),
             Some(&on_a("comment/c0")),
@@ -599,8 +643,121 @@ async fn slices_join_to_the_whole_list_in_rank_order() {
     }
 }
 
+/// Card `a` and card `b` hold the word turn about. A walk for `b` alone
+/// passes `a`'s hits, counts them as walked, and joins to `b`'s hits in the
+/// rank order of the whole list.
 #[tokio::test]
-async fn a_hit_whose_card_tie_is_gone_carries_no_card() {
+async fn a_walk_for_one_card_passes_the_hits_on_the_others_and_counts_them() {
+    for format in FORMATS {
+        let dir = tempfile::tempdir().expect("dir");
+        let store = board(&dir.path().join("work.db"), format).await;
+        land(&store, |at| {
+            (vec![card("a", at), card("b", at)], Vec::new())
+        })
+        .await;
+        for n in 0..8 {
+            let name = format!("c{n}");
+            let on = if n % 2 == 0 { "card/a" } else { "card/b" };
+            let body = format!("ocelot {}", "filler ".repeat(n));
+            land(&store, |at| {
+                (
+                    vec![entry("comment", &name, "writer", &body, at)],
+                    vec![edge(&id(&format!("comment/{name}")), "on", &id(on), at)],
+                )
+            })
+            .await;
+        }
+        let both = walk(&store, &["ocelot"], None, &["card/a", "card/b"], 50, 0).await;
+        assert_eq!(
+            (both.hits.len(), both.walked, both.ended),
+            (8, 8, true),
+            "{format:?}"
+        );
+        let on_b: Vec<WorkEntryHit> = both
+            .hits
+            .iter()
+            .filter(|hit| hit.card == id("card/b"))
+            .cloned()
+            .collect();
+        assert_eq!(on_b.len(), 4, "{format:?}");
+
+        // The shortest text ranks first and it is on `a`, so two hits on `b`
+        // lie four hits deep.
+        let first = walk(&store, &["ocelot"], None, &["card/b"], 2, 0).await;
+        assert_eq!(first.hits, on_b[..2], "{format:?}");
+        assert_eq!(
+            (first.walked, first.ended),
+            (4, false),
+            "{format:?}: the hits passed on `a` are walked too"
+        );
+        let rest = walk(&store, &["ocelot"], None, &["card/b"], 50, first.walked).await;
+        assert_eq!(rest.hits, on_b[2..], "{format:?}: no hit twice, none lost");
+        assert_eq!((rest.walked, rest.ended), (4, true), "{format:?}");
+
+        let none = walk(&store, &["ocelot"], None, &[], 50, 0).await;
+        assert_eq!(
+            (none.hits.len(), none.walked, none.ended),
+            (0, 8, true),
+            "{format:?}: no card offered keeps nothing and still walks to the end"
+        );
+    }
+}
+
+/// More than a thousand hits: one walk names them all, losing none and
+/// repeating none, and a walk told to skip most of them starts where it was
+/// told.
+#[tokio::test]
+async fn a_long_walk_names_every_hit_once_and_a_deep_skip_starts_where_told() {
+    const HITS: usize = 1_100;
+    for format in FORMATS {
+        let dir = tempfile::tempdir().expect("dir");
+        let store = board(&dir.path().join("work.db"), format).await;
+        land(&store, |at| (vec![card("a", at)], Vec::new())).await;
+        land(&store, |at| {
+            let names: Vec<String> = (0..HITS).map(|n| format!("c{n}")).collect();
+            (
+                names
+                    .iter()
+                    .map(|name| entry("comment", name, "writer", "ocelot", at))
+                    .collect(),
+                names
+                    .iter()
+                    .map(|name| edge(&id(&format!("comment/{name}")), "on", &id("card/a"), at))
+                    .collect(),
+            )
+        })
+        .await;
+        let whole = walk(&store, &["ocelot"], None, &["card/a"], u32::MAX, 0).await;
+        assert_eq!(
+            (whole.hits.len(), whole.walked, whole.ended),
+            (HITS, HITS as u64, true),
+            "{format:?}"
+        );
+        let ids: HashSet<&NodeId> = whole.hits.iter().map(|hit| &hit.id).collect();
+        assert_eq!(ids.len(), HITS, "{format:?}: no hit twice");
+
+        let near = walk(&store, &["ocelot"], None, &["card/a"], 1_080, 10).await;
+        assert_eq!(
+            near.hits,
+            whole.hits[10..1_090],
+            "{format:?}: a long walk after a short skip"
+        );
+        assert_eq!((near.walked, near.ended), (1_080, false), "{format:?}");
+        let past = walk(&store, &["ocelot"], None, &["card/a"], 100, 1_050).await;
+        assert_eq!(past.hits, whole.hits[1_050..], "{format:?}: a deep skip");
+        assert_eq!((past.walked, past.ended), (50, true), "{format:?}");
+
+        let none = walk(&store, &["ocelot"], None, &[], 1, 0).await;
+        assert_eq!(
+            (none.hits.len(), none.walked, none.ended),
+            (0, HITS as u64, true),
+            "{format:?}: a walk that keeps nothing still ends"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_hit_whose_card_tie_is_gone_is_walked_and_never_kept() {
     for format in FORMATS {
         let dir = tempfile::tempdir().expect("dir");
         let store = board(&dir.path().join("work.db"), format).await;
@@ -625,13 +782,11 @@ async fn a_hit_whose_card_tie_is_gone_carries_no_card() {
             (Vec::new(), vec![closed])
         })
         .await;
+        let found = walk(&store, &["pangolin"], None, &["card/a"], 50, 0).await;
         assert_eq!(
-            hits(&store, &["pangolin"], None, 0, 50).await,
-            [WorkEntryHit {
-                id: id("comment/c0"),
-                card: None,
-            }],
-            "{format:?}"
+            (found.hits.as_slice(), found.walked, found.ended),
+            (&[][..], 1, true),
+            "{format:?}: a hit on no card is on no offered card"
         );
     }
 }

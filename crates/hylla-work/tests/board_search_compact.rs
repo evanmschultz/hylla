@@ -624,6 +624,8 @@ struct CloseBeforeSearch {
     inner: Arc<dyn Storage>,
     writes: std::sync::Mutex<VecDeque<BoxFuture<'static, ()>>>,
     searches: AtomicUsize,
+    /// How many walks of the entry hits were asked of the store.
+    entry_walks: AtomicUsize,
 }
 
 impl CloseBeforeSearch {
@@ -791,11 +793,13 @@ impl Storage for CloseBeforeSearch {
         whole: &[String],
         prefix: Option<&str>,
         at: Snapshot,
-        offset: u64,
-        rows: u32,
-    ) -> Result<Vec<hylla_storage::WorkEntryHit>, StorageError> {
+        offered: std::sync::Arc<std::collections::HashSet<NodeId>>,
+        want: u32,
+        skip: u64,
+    ) -> Result<hylla_storage::WorkEntryWalk, StorageError> {
+        self.entry_walks.fetch_add(1, Ordering::SeqCst);
         self.inner
-            .work_entry_hits(scope, whole, prefix, at, offset, rows)
+            .work_entry_hits(scope, whole, prefix, at, offered, want, skip)
             .await
     }
     fn vector(&self) -> Option<&dyn VectorIndex> {
@@ -817,6 +821,7 @@ async fn racing(
         inner: Arc::clone(plain.storage()),
         writes: std::sync::Mutex::new(VecDeque::new()),
         searches: AtomicUsize::new(0),
+        entry_walks: AtomicUsize::new(0),
     });
     for n in 0..closes {
         let plain = Arc::clone(&plain);
@@ -838,6 +843,61 @@ async fn racing(
         .await
         .expect("searching graph");
     (searching, plain, store, raced.id)
+}
+
+/// Comments the Legacy index names for a word they hold only in a stored key,
+/// with texts beyond ASCII, which the statement cannot rule out.
+const KEPT_THEN_DROPPED: usize = 400;
+
+/// On a Legacy board the index names every comment for `au`, by the stored
+/// key `author`. The statement cannot rule out a text beyond ASCII, so the
+/// store keeps all 400 hits, and the text check above it drops every one: the
+/// page never fills, and no true hit ranks anywhere. Each further walk ranks
+/// every hit anew, so the walks must stay few. A walk asks for at least eight
+/// times the last one's hits: 51, then 408, which reaches the end, so two
+/// walks. Asking each time only for what the page lacks would take eight.
+#[tokio::test]
+async fn hits_the_text_check_drops_cost_a_few_walks_not_one_a_page() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (searching, plain, store, raced) = racing(&dir, BoardFormat::Legacy, 0).await;
+    let on = plain.node(&raced).await.expect("card");
+    for n in 0..KEPT_THEN_DROPPED {
+        comment(
+            &plain,
+            &format!("k{n}"),
+            &on,
+            &format!("café plan {n}"),
+            &[],
+        )
+        .await;
+    }
+    let at = searching.high_water().await.expect("pin");
+    let offered = Arc::new(std::collections::HashSet::from([raced]));
+    let found = searching
+        .entries_found(&hylla_work::EntryWords::of("au"), at, &offered, 51)
+        .await
+        .expect("found");
+    assert!(found.hits.is_empty(), "{:?}", found.hits);
+    // Control: the store did keep them, so the walks below were needed.
+    let kept = plain
+        .storage()
+        .work_entry_hits(
+            &Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("artifact")),
+            &[],
+            Some("au"),
+            at,
+            Arc::clone(&offered),
+            u32::MAX,
+            0,
+        )
+        .await
+        .expect("walk");
+    assert_eq!(kept.hits.len(), KEPT_THEN_DROPPED, "the store keeps each");
+    let walks = store.entry_walks.load(Ordering::SeqCst);
+    assert!(
+        (2..=3).contains(&walks),
+        "{walks} walks for {KEPT_THEN_DROPPED} hits kept and then dropped"
+    );
 }
 
 /// A close after the pin sends the search back for a newer pin, and the reply

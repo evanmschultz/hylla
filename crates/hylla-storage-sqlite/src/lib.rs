@@ -2550,10 +2550,11 @@ impl Storage for SqliteStorage {
         whole: &[String],
         prefix: Option<&str>,
         at: Snapshot,
-        offset: u64,
-        rows: u32,
-    ) -> Result<Vec<hylla_storage::WorkEntryHit>, StorageError> {
-        SqliteStorage::work_entry_hits(self, scope, whole, prefix, at, offset, rows)
+        offered: std::sync::Arc<std::collections::HashSet<NodeId>>,
+        want: u32,
+        skip: u64,
+    ) -> Result<hylla_storage::WorkEntryWalk, StorageError> {
+        SqliteStorage::work_entry_hits(self, scope, whole, prefix, at, offered, want, skip)
             .await
             .map_err(StorageError::from)
     }

@@ -66,7 +66,7 @@ async fn only_true_hits_on_offered_cards_are_found_and_read() {
         }
         comment(&work, "m", "zebrawriter", &shown, "plain words").await;
         let at = work.high_water().await.expect("pin");
-        let offered = |c: &hylla_model::NodeId| *c == shown.id;
+        let offered = &std::sync::Arc::new(std::collections::HashSet::from([shown.id.clone()]));
 
         let found = work
             .entries_found(&EntryWords::of("ocelot"), at, offered, 50)
@@ -129,10 +129,11 @@ async fn a_word_at_the_start_of_a_later_line_is_found() {
         comment(&work, "n", "writer", &on, "the nplan word").await;
         comment(&work, "t", "writer", &on, "the tplan word").await;
         let at = work.high_water().await.expect("pin");
+        let offered = &std::sync::Arc::new(std::collections::HashSet::from([on.id.clone()]));
         wanted.sort();
         for typed in ["plan", "plan ", "pla"] {
             let found = work
-                .entries_found(&EntryWords::of(typed), at, |c| *c == on.id, 50)
+                .entries_found(&EntryWords::of(typed), at, offered, 50)
                 .await
                 .expect("found");
             let mut ids: Vec<_> = found.hits.iter().map(|(id, _)| id.clone()).collect();
@@ -140,7 +141,7 @@ async fn a_word_at_the_start_of_a_later_line_is_found() {
             assert_eq!(ids, wanted, "{format:?}: {typed:?}");
         }
         let both = work
-            .entries_found(&EntryWords::of("ready pla"), at, |c| *c == on.id, 50)
+            .entries_found(&EntryWords::of("ready pla"), at, offered, 50)
             .await
             .expect("found");
         assert_eq!(both.hits.len(), 1, "{format:?}: every word");

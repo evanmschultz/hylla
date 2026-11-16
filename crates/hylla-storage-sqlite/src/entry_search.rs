@@ -1,14 +1,18 @@
-//! The thread entries whose text holds a set of words, across every card, best
-//! match first, one slice at a time: what the `[[` picker offers when a
-//! comment is linked from another card.
+//! The thread entries whose text holds a set of words, on the cards offered,
+//! best match first: what the `[[` picker offers when a comment is linked
+//! from another card.
 //!
 //! The keyword index drives the read, so it costs the words' hits, never the
-//! board's comments. Each hit's card is found in the same statement, by a seek
-//! on its own `on` edge (an answer's through its `answers` edge first), and
-//! only for the rows of the slice.
+//! board's comments. One statement ranks the hits; a second finds each hit's
+//! card as the walk reaches it, by a seek on its own `on` edge (an answer's
+//! through its `answers` edge first). Both run in one read, so they see the
+//! same file.
 
-use hylla_model::{EdgeQuery, Scope, Snapshot, SnapshotPredicate};
-use hylla_storage::WorkEntryHit;
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use hylla_model::{EdgeQuery, NodeId, Scope, Snapshot, SnapshotPredicate};
+use hylla_storage::{WorkEntryHit, WorkEntryWalk};
 use rusqlite::types::Value;
 
 use crate::board_text::PinCheck;
@@ -22,33 +26,46 @@ impl SqliteStorage {
     /// Backs [`hylla_storage::Storage::work_entry_hits`]: the entries of
     /// `scope` open at `at` whose indexed text holds every word of `whole`
     /// and a word that begins with `prefix`, best match first and, among
-    /// equal matches, the newest row first: the `rows` hits that follow the
-    /// first `offset`. An empty ask finds nothing and reads nothing.
+    /// equal matches, the newest row first. The walk passes the first `skip`
+    /// hits unread, then keeps each hit whose card is in `offered` until it
+    /// holds `want`. An empty ask finds nothing and reads nothing.
+    ///
+    /// The hits are ranked once, with no cut: a walk for one column goes as
+    /// deep as its hits lie without ranking again. The ranking carries each
+    /// hit's row number and nothing else of the row; a hit the walk reaches
+    /// costs one more statement, which reads its id and seeks its card. The
+    /// ranking and every seek run in one read on one connection, at the same
+    /// `at`.
     ///
     /// On a Legacy file the index holds each row's stored JSON, so a hit may
     /// hold a word only in a name or a key of it, or inside a longer word
     /// after a line break's `n`. The statement drops a hit whose own text
     /// cannot hold each word at a word's start, and any board-change line; it
     /// keeps any hit it cannot rule out, so the caller still checks the
-    /// entry's own text. The slice's `LIMIT` counts the hits kept, so fewer
-    /// than `rows` means none follow.
+    /// entry's own text.
     ///
     /// # Errors
     /// [`SqliteError::KeywordPinOutrun`] on a Compact file when a row the pin
     /// saw has closed since; [`SqliteError::CorruptRow`] for an id this
     /// adapter did not write; [`SqliteError::Backend`] on a query failure.
+    #[allow(clippy::too_many_arguments)]
     pub async fn work_entry_hits(
         &self,
         scope: &Scope,
         whole: &[String],
         prefix: Option<&str>,
         at: Snapshot,
-        offset: u64,
-        rows: u32,
-    ) -> Result<Vec<WorkEntryHit>, SqliteError> {
+        offered: Arc<HashSet<NodeId>>,
+        want: u32,
+        skip: u64,
+    ) -> Result<WorkEntryWalk, SqliteError> {
         let index = self.keyword_index();
         let Some(expr) = match_expr(whole, prefix, index) else {
-            return Ok(Vec::new());
+            return Ok(WorkEntryWalk {
+                hits: Vec::new(),
+                walked: 0,
+                ended: true,
+            });
         };
         let pin_check = match index {
             KeywordIndex::Legacy => None,
@@ -59,27 +76,51 @@ impl SqliteStorage {
             whole,
             prefix,
         };
-        let (sql, params) = entry_hits_sql(scope, &ask, at, offset, rows, index);
+        let (ranked_sql, ranked_params) = ranked_hits_sql(scope, &ask, at, skip, index);
+        let card_seek = CardSeek::of(scope, at);
         let steps = self.conn.read_steps();
         self.conn
             .with_read(move |conn| {
                 if let Some(check) = &pin_check {
                     check.run(conn, &steps)?;
                 }
-                let mut stmt = conn.prepare(&sql)?;
-                let mut found = stmt.query(rusqlite::params_from_iter(params.iter()))?;
-                let mut hits = Vec::new();
-                while let Some(row) = found.next()? {
-                    let id: String = row.get(0)?;
-                    let card: Option<String> = row.get(1)?;
-                    hits.push(WorkEntryHit {
-                        id: parse_node_id(&id)?,
-                        card: card.as_deref().map(parse_node_id).transpose()?,
-                    });
+                let mut ranked = conn.prepare(&ranked_sql)?;
+                let mut card_of = conn.prepare(&card_seek.sql)?;
+                let mut found = ranked.query(rusqlite::params_from_iter(ranked_params.iter()))?;
+                // One list of values for every seek: only the hit's row
+                // number, the last of them, changes from hit to hit.
+                let mut seek_params = card_seek.params.clone();
+                let row_number_at = seek_params.len() - 1;
+                let mut walk = WorkEntryWalk {
+                    hits: Vec::new(),
+                    walked: 0,
+                    ended: false,
+                };
+                while walk.hits.len() < want as usize {
+                    let Some(row) = found.next()? else {
+                        walk.ended = true;
+                        break;
+                    };
+                    walk.walked += 1;
+                    seek_params[row_number_at] = Value::Integer(row.get(0)?);
+                    let (id, card): (String, Option<String>) = card_of
+                        .query_row(rusqlite::params_from_iter(seek_params.iter()), |hit| {
+                            Ok((hit.get(0)?, hit.get(1)?))
+                        })?;
+                    let Some(card) = card.as_deref().map(parse_node_id).transpose()? else {
+                        continue;
+                    };
+                    if offered.contains(&card) {
+                        walk.hits.push(WorkEntryHit {
+                            id: parse_node_id(&id)?,
+                            card,
+                        });
+                    }
                 }
                 drop(found);
-                steps.add(&stmt);
-                Ok(hits)
+                steps.add(&ranked);
+                steps.add(&card_of);
+                Ok(walk)
             })
             .await
     }
@@ -217,7 +258,7 @@ fn edge_clauses(scope: &Scope, at: Snapshot) -> (String, Vec<Value>) {
     (clauses.join(" AND "), params)
 }
 
-/// What one slice asks of the index: its FTS5 expression, and the words it
+/// What one walk asks of the index: its FTS5 expression, and the words it
 /// was made from.
 struct Ask<'a> {
     expr: &'a str,
@@ -225,19 +266,56 @@ struct Ask<'a> {
     prefix: Option<&'a str>,
 }
 
-/// The slice's statement. The inner query ranks and cuts the slice, so the
-/// card seeks of the outer one run for its rows alone; its `OFFSET` keeps
-/// SQLite from flattening it into the outer query.
-fn entry_hits_sql(
+/// The statement that reads one hit by its row number: its id, and the card
+/// its `on` edge names, or for an answer the card its question's `on` edge
+/// names; `NULL` for the card when no open edge ties the hit to one.
+struct CardSeek {
+    sql: String,
+    /// The values in the order of the statement's marks. The last is the
+    /// hit's row number, still to fill in.
+    params: Vec<Value>,
+}
+
+impl CardSeek {
+    fn of(scope: &Scope, at: Snapshot) -> Self {
+        let (edges, edge_params) = edge_clauses(scope, at);
+        let on = |from: &str| {
+            format!(
+                "(SELECT to_id FROM edges WHERE relation_kind = 'on' AND {edges} AND from_id = {from} LIMIT 1)"
+            )
+        };
+        let question = format!(
+            "(SELECT to_id FROM edges WHERE relation_kind = 'answers' AND {edges} AND from_id = h.node_id LIMIT 1)"
+        );
+        let sql = format!(
+            "SELECT h.node_id,
+                 CASE WHEN h.kind = 'work.answer' THEN {through} ELSE {direct} END
+             FROM nodes h WHERE h.rowid = ?",
+            through = on(&question),
+            direct = on("h.node_id"),
+        );
+        // In the order the marks appear: the answer's two seeks, the direct
+        // seek, then the row number.
+        let mut params = Vec::new();
+        params.extend(edge_params.iter().cloned());
+        params.extend(edge_params.iter().cloned());
+        params.extend(edge_params);
+        params.push(Value::Null);
+        Self { sql, params }
+    }
+}
+
+/// The statement that ranks every hit of the ask and passes the first `skip`.
+/// It carries each hit's row number alone and reads no edge, so a hit the
+/// walk never reaches costs neither its id nor a card seek.
+fn ranked_hits_sql(
     scope: &Scope,
     ask: &Ask<'_>,
     at: Snapshot,
-    offset: u64,
-    rows: u32,
+    skip: u64,
     index: KeywordIndex,
 ) -> (String, Vec<Value>) {
     let table = index.table();
-    let (edges, edge_params) = edge_clauses(scope, at);
     let mut clauses = vec![
         format!("{table} MATCH ?"),
         format!("n.kind IN ({ENTRY_KINDS})"),
@@ -276,36 +354,16 @@ fn entry_hits_sql(
         clauses.push(format!("n.{column} = ?"));
         node_params.push(Value::Text(value.to_owned()));
     }
-    let on = |from: &str| {
-        format!(
-            "(SELECT to_id FROM edges WHERE relation_kind = 'on' AND {edges} AND from_id = {from} LIMIT 1)"
-        )
-    };
-    let question = format!(
-        "(SELECT to_id FROM edges WHERE relation_kind = 'answers' AND {edges} AND from_id = h.node_id LIMIT 1)"
-    );
     let sql = format!(
-        "SELECT h.node_id,
-             CASE WHEN h.kind = 'work.answer' THEN {through} ELSE {direct} END
-         FROM (SELECT n.node_id AS node_id, n.kind AS kind, -bm25({table}) AS relevance, n.rowid AS r
-               FROM {table} CROSS JOIN nodes n ON n.rowid = {table}.rowid
-               WHERE {}
-               ORDER BY relevance DESC, n.rowid DESC
-               LIMIT ? OFFSET ?) h
-         ORDER BY h.relevance DESC, h.r DESC",
+        "SELECT n.rowid, -bm25({table}) AS relevance
+         FROM {table} CROSS JOIN nodes n ON n.rowid = {table}.rowid
+         WHERE {}
+         ORDER BY relevance DESC, n.rowid DESC
+         LIMIT -1 OFFSET ?",
         clauses.join(" AND "),
-        through = on(&question),
-        direct = on("h.node_id"),
     );
-    // In the order the marks appear: the answer's two seeks, the direct seek,
-    // then the ranked slice.
-    let mut params = Vec::new();
-    params.extend(edge_params.iter().cloned());
-    params.extend(edge_params.iter().cloned());
-    params.extend(edge_params);
-    params.extend(node_params);
-    params.push(Value::Integer(i64::from(rows)));
-    params.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
+    let mut params = node_params;
+    params.push(Value::Integer(i64::try_from(skip).unwrap_or(i64::MAX)));
     (sql, params)
 }
 
@@ -595,9 +653,10 @@ mod tests {
         );
     }
 
-    /// The slice's statement, planned on both formats: each card seek, the
+    /// The walk's two statements, planned on both formats: each card seek, the
     /// answer's two and the direct one, searches `edges` by an index and never
-    /// scans it, so a slice costs its own rows' seeks, not the board's edges.
+    /// scans it, so a hit walked costs its own seeks, not the board's edges;
+    /// and the ranking reads no edge at all.
     #[tokio::test]
     async fn each_card_seek_searches_an_edges_index() {
         for format in [BoardFormat::Legacy, BoardFormat::Compact] {
@@ -631,21 +690,29 @@ mod tests {
                 prefix: Some("re"),
             };
             let at = Snapshot::committed(1).expect("pin");
-            let (sql, params) = entry_hits_sql(&scope, &ask, at, 0, 128, index);
-            let plan = storage
+            let (ranked_sql, ranked_params) = ranked_hits_sql(&scope, &ask, at, 0, index);
+            let card_seek = CardSeek::of(&scope, at);
+            let (ranked, plan) = storage
                 .conn
                 .with_read(move |conn| {
-                    let mut plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
-                    let plan = plan
-                        .query_map(rusqlite::params_from_iter(params.iter()), |row| {
-                            row.get::<_, String>(3)
-                        })?
-                        .collect::<Result<Vec<_>, _>>()?;
-                    Ok(plan)
+                    let planned = |sql: &str, params: &[Value]| {
+                        conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                            .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                                row.get::<_, String>(3)
+                            })?
+                            .collect::<Result<Vec<_>, _>>()
+                    };
+                    let ranked = planned(&ranked_sql, &ranked_params)?;
+                    let seek = planned(&card_seek.sql, &card_seek.params)?;
+                    Ok((ranked, seek))
                 })
                 .await
                 .expect("plan");
-            eprintln!("ENTRY_HITS_PLAN {format:?} {plan:?}");
+            eprintln!("ENTRY_HITS_PLAN {format:?} ranked {ranked:?} card seek {plan:?}");
+            assert!(
+                !ranked.iter().any(|detail| detail.contains("edges")),
+                "{format:?}: the ranking reads no edge: {ranked:?}"
+            );
             let seeks = plan
                 .iter()
                 .filter(|detail| detail.starts_with("SEARCH edges USING INDEX"))
@@ -662,7 +729,8 @@ mod tests {
             // Each hit's row is read once, by its rowid, and the Legacy
             // own-text check reads that same row: no other read of `nodes`.
             assert_eq!(
-                plan.iter()
+                ranked
+                    .iter()
                     .filter(|detail| detail.contains(" n ") || detail.ends_with(" n"))
                     .collect::<Vec<_>>(),
                 ["SEARCH n USING INTEGER PRIMARY KEY (rowid=?)"],

@@ -2,7 +2,7 @@
 //! 4,400 cards, on both board-file formats: database steps, payload rows and
 //! time, printed by a measurement run by hand:
 //! `cargo nextest run -p hylla-fe-api --all-features comments_cost --run-ignored only --no-capture`.
-//! Step budgets on boards of 500 and 50 cards run in the normal suite.
+//! Step budgets on boards of 700, 500 and 50 cards run in the normal suite.
 //!
 //! The board is written through the real calls once, for one card and one
 //! comment, and every other row is a copy of those rows written in large
@@ -217,8 +217,24 @@ async fn templates(work: &WorkGraph, settings: &SettingsDb, path: &camino::Utf8P
     }
 }
 
-/// A board of `cards` cards with `per_card` comments on each.
+/// A board of `cards` cards with `per_card` comments on each, a card's column
+/// its number's place in [`COLUMNS`].
 async fn seed(cards: usize, per_card: usize, format: BoardFormat) -> (Seeded, (usize, usize)) {
+    seed_in(cards, per_card, format, |card| {
+        COLUMNS[card % COLUMNS.len()]
+    })
+    .await
+}
+
+/// A board of `cards` cards with `per_card` comments on each, card `n` in the
+/// column `column_of(n)`. What a comment says still goes by its card's
+/// number, as [`body`] has it.
+async fn seed_in(
+    cards: usize,
+    per_card: usize,
+    format: BoardFormat,
+    column_of: impl Fn(usize) -> &'static str,
+) -> (Seeded, (usize, usize)) {
     let dir = tempfile::tempdir().expect("dir");
     let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
     prepare_board_file(path.as_std_path(), format).expect("board file");
@@ -248,7 +264,7 @@ async fn seed(cards: usize, per_card: usize, format: BoardFormat) -> (Seeded, (u
         ordinal += 1;
         nodes.push(copied(card_row, card_id.clone(), &key, |c| {
             c["title"] = serde_json::json!(format!("Seeded card {card}"));
-            c["column"] = serde_json::json!(COLUMNS[card % COLUMNS.len()]);
+            c["column"] = serde_json::json!(column_of(card));
             c["uuid"] = serde_json::json!(uuid(ordinal));
         }));
         for n in 0..per_card {
@@ -326,30 +342,31 @@ fn ask(query: &str) -> LinkCandidatesRequest {
 }
 
 /// The steps of one search for `hidden` on 500 cards and 4,000 comments, whose
-/// 803 hits are all but three on private cards: the drain names every hit, in
-/// slices each eight times the last that each rank them all again, and drops
-/// the private ones unread. A read that grows past that drain, such as one
-/// row read for each hit dropped, fails here. Each bound is the measured
-/// steps times 1.25, rounded up to the hundred: Legacy 175,073, Compact
-/// 108,775. The board is 500 cards because one of 4,400 seeds in about 15 s
-/// a format, too slow for the normal suite; the measurement below has it.
+/// 803 hits are all but three on private cards: one ranking names every hit,
+/// the walk seeks the card of each one, and drops the private ones unread. A
+/// read that grows past that walk, such as one row read for each hit dropped,
+/// fails here, and so does a second ranking of the hits. Each bound is the
+/// measured steps times 1.25, rounded up to the hundred: Legacy 143,764,
+/// Compact 102,628. The board is 500 cards because one of 4,400 seeds in
+/// about 15 s a format, too slow for the normal suite; the measurement below
+/// has it.
 const WEAK_CASE_STEPS: [(BoardFormat, u64); 2] = [
-    (BoardFormat::Legacy, 218_900),
-    (BoardFormat::Compact, 136_000),
+    (BoardFormat::Legacy, 179_800),
+    (BoardFormat::Compact, 128_300),
 ];
 
 /// The steps of the first page of 50 for `plan ` on the same board, a word
-/// every comment holds: one ranking of all 4,000 hits cut to a slice of 128.
-/// Measured steps times 1.25, rounded up to the hundred: Legacy 286,904,
-/// Compact 154,214.
+/// every comment holds: one ranking of all 4,000 hits, and one card seek for
+/// each hit walked until the page and one entry more are found. The bound
+/// leaves room above the measured steps: Legacy 277,453, Compact 148,388.
 const COMMON_WORD_STEPS: [(BoardFormat, u64); 2] = [
     (BoardFormat::Legacy, 358_700),
     (BoardFormat::Compact, 192_800),
 ];
 
-/// As [`COMMON_WORD_STEPS`], for the fifth page: the drain needs 251 hits, so
-/// a second ranking with a slice of 1,024 follows the first. Measured steps
-/// times 1.25, rounded up to the hundred: Legacy 300,107, Compact 161,540.
+/// As [`COMMON_WORD_STEPS`], for the fifth page: the walk needs 251 hits, and
+/// finds them in the same one ranking, one card seek for each. The bound
+/// leaves room above the measured steps: Legacy 302,053, Compact 163,188.
 const COMMON_WORD_PAGE_5_STEPS: [(BoardFormat, u64); 2] = [
     (BoardFormat::Legacy, 375_200),
     (BoardFormat::Compact, 202_000),
@@ -359,8 +376,8 @@ const COMMON_WORD_PAGE_5_STEPS: [(BoardFormat, u64); 2] = [
 /// a word it begins, but every Legacy row holds the key `author`, so the
 /// Legacy index names all 4,000 comments. The statement drops each by its own
 /// text, so this is one ranking that returns nothing and reads no row after
-/// it. Measured steps times 1.25, rounded up to the hundred: Legacy 159,226,
-/// Compact 18,151.
+/// it. The bound leaves room above the measured steps: Legacy 159,197,
+/// Compact 18,119.
 const KEY_BEGINNING_STEPS: [(BoardFormat, u64); 2] = [
     (BoardFormat::Legacy, 199_100),
     (BoardFormat::Compact, 22_700),
@@ -369,17 +386,17 @@ const KEY_BEGINNING_STEPS: [(BoardFormat, u64); 2] = [
 /// The steps of the first page for `he` on the same board: one comment holds
 /// `hello`, and every comment `the`, which the Legacy index finds for it. The
 /// statement keeps only the row that holds `he` at a word's start, so this is
-/// one ranking of every `the` that returns one row, and no slice after it.
-/// Measured steps times 1.25, rounded up to the hundred: Legacy 215,321,
-/// Compact 18,325.
+/// one ranking of every `the` that returns one row, and one card seek for
+/// it. The bound leaves room above the measured steps: Legacy 235,314,
+/// Compact 18,320.
 const COMMON_WORD_INSIDE_HE_STEPS: [(BoardFormat, u64); 2] = [
     (BoardFormat::Legacy, 269_200),
     (BoardFormat::Compact, 23_000),
 ];
 
 /// As [`COMMON_WORD_INSIDE_HE_STEPS`], for `hat`: one comment holds `hatch`,
-/// and every other one `that`. Measured steps times 1.25, rounded up to the
-/// hundred: Legacy 121,326, Compact 18,325.
+/// and every other one `that`. The bound leaves room above the measured
+/// steps: Legacy 131,324, Compact 18,320.
 const COMMON_WORD_INSIDE_HAT_STEPS: [(BoardFormat, u64); 2] = [
     (BoardFormat::Legacy, 151_700),
     (BoardFormat::Compact, 23_000),
@@ -387,8 +404,8 @@ const COMMON_WORD_INSIDE_HAT_STEPS: [(BoardFormat, u64); 2] = [
 
 /// The steps of the first page of 50 for `plan ` on 50 cards with 80
 /// comments each, ten times the comments per card of the board above and
-/// the same 4,000 in all. Measured steps times 1.25, rounded up to the
-/// hundred: Legacy 262,694, Compact 138,059.
+/// the same 4,000 in all. The bound leaves room above the measured steps:
+/// Legacy 253,153, Compact 132,188.
 const DENSE_COMMON_WORD_STEPS: [(BoardFormat, u64); 2] = [
     (BoardFormat::Legacy, 328_400),
     (BoardFormat::Compact, 172_600),
@@ -484,10 +501,17 @@ async fn comment_searches_stay_in_their_step_budgets() {
 /// entry more that says whether a page follows.
 const PAGE_ROWS: u64 = 51;
 
+/// The most steps a page asked of one column of five may take, as a hundredth
+/// part of the same page asked of every column, when the column holds a fifth
+/// of the hits. Both rank every hit once; the one column then walks five
+/// times as many hits to fill its page, one card seek each. A second ranking
+/// would double the steps.
+const ONE_COLUMN_STEPS_PER_CENT: u64 = 110;
+
 /// A page of 50 for `plan ` on 500 cards and 4,000 comments that all hold
-/// the word, asked of every column and of one column of five. In one column
-/// the first 128 hits do not fill the page, so a second slice of 1,024 hits
-/// follows; neither ask reads a row past its page.
+/// the word, asked of every column and of one column of five. Neither ask
+/// reads a row past its page, and the one column costs little more than
+/// every column: its hits are ranked once, however deep its page lies.
 #[tokio::test]
 async fn a_page_of_a_common_word_reads_only_its_page() {
     for format in BOARD_FORMATS {
@@ -496,6 +520,7 @@ async fn a_page_of_a_common_word_reads_only_its_page() {
             in_column: Some("doing".to_owned()),
             ..ask("plan ")
         };
+        let mut taken = Vec::new();
         for (case, request) in [("every column", ask("plan ")), ("one column", one_column)] {
             let (page, steps, rows, _) = measure(&board, request).await;
             println!(
@@ -507,7 +532,68 @@ async fn a_page_of_a_common_word_reads_only_its_page() {
                 rows <= PAGE_ROWS,
                 "{format:?} {case}: {rows} rows read for a page of 50"
             );
+            taken.push(steps);
         }
+        let (every, one) = (taken[0], taken[1]);
+        assert!(
+            one * 100 <= every * ONE_COLUMN_STEPS_PER_CENT,
+            "{format:?}: one column took {one} steps, every column {every}"
+        );
+    }
+}
+
+/// Cards on the thin-column board, and how many cards apart the cards of its
+/// thin column lie: 5 of the 700 cards, so 40 of the 5,600 hits.
+const THIN_BOARD_CARDS: usize = 700;
+const THIN_COLUMN_EVERY: usize = 140;
+
+/// The most steps one hit may add when a walk passes it: its card seek, and
+/// its share of stepping the ranking past it; see
+/// [`a_thin_column_ranks_once_and_seeks_one_card_a_hit`].
+const WALKED_HIT_STEPS: u64 = 90;
+
+/// A column that holds few of the hits: its page is not full, so the walk
+/// reads every hit of the ranking and finds each one's card. That is one
+/// ranking and one card seek for each hit walked, which this test can only
+/// see as steps: at most the steps of the same words' first page over every
+/// column, which ranks the same hits once, and [`WALKED_HIT_STEPS`] for each
+/// hit. A second ranking would add about the whole first page again, far more
+/// than the room. A thin column still costs about twice a first page over
+/// every column; it does not cost the same.
+#[tokio::test]
+async fn a_thin_column_ranks_once_and_seeks_one_card_a_hit() {
+    for format in BOARD_FORMATS {
+        let (board, _) = seed_in(THIN_BOARD_CARDS, PER_CARD, format, |card| {
+            if card % THIN_COLUMN_EVERY == 1 {
+                "doing"
+            } else {
+                "todo"
+            }
+        })
+        .await;
+        let hits = (THIN_BOARD_CARDS * PER_CARD) as u64;
+        let (page, every, _, _) = measure(&board, ask("plan ")).await;
+        assert_eq!(page, Ok((50, true)), "{format:?} every column");
+        let thin = LinkCandidatesRequest {
+            in_column: Some("doing".to_owned()),
+            ..ask("plan ")
+        };
+        let (page, steps, rows, _) = measure(&board, thin).await;
+        println!(
+            "COMMENT_SEARCH_BUDGET {format:?} case=\"common word, thin column\" vm_steps={steps} \
+             payload_rows={rows} every_column_steps={every} a_hit={}",
+            steps.saturating_sub(every) / hits
+        );
+        let on_thin = THIN_BOARD_CARDS.div_ceil(THIN_COLUMN_EVERY) * PER_CARD;
+        assert_eq!(page, Ok((on_thin, false)), "{format:?} thin column");
+        assert!(
+            rows <= PAGE_ROWS,
+            "{format:?} thin column: {rows} rows read for a page of {on_thin}"
+        );
+        assert!(
+            steps <= every + hits * WALKED_HIT_STEPS,
+            "{format:?} thin column: {steps} steps for {hits} hits walked, every column {every}"
+        );
     }
 }
 

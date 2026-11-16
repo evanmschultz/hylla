@@ -6,6 +6,9 @@
 //! page shows and the search did not read already are read, in one batch. The
 //! list is never counted whole, so a page says no total.
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use hylla_model::{NodeId, Snapshot};
 
 use super::EntryWords;
@@ -106,7 +109,7 @@ impl WorkGraph {
         &self,
         asked: &EntryAsk,
         at: Snapshot,
-        offered: impl Fn(&NodeId) -> bool,
+        offered: &Arc<HashSet<NodeId>>,
         cursor: Option<u64>,
         limit: u32,
     ) -> Result<EntryPage, EntryPageError> {
