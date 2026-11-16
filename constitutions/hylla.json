@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "e49a0f8a5237f413fce002e21f8d4d20094b4954edfe6ff51f79236260aa08ff",
+  "digest": "5bb6db940454848dafc0d8961cceb5c4d2df1b664d2189a1dae8db6c5a7e7421",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -50,7 +50,7 @@
         {
           "id": "shared-keep-owned-work-in-its-true-state",
           "title": "shared: keep owned work in its true state",
-          "body": "Every agreed step, finding or promise becomes a card with an owner in the same turn. The newest order and actual work determine its state. Running means active work; Ready means specified and startable; Backlog means owed but not ready; Blocked names its dependency; Done records completed purpose and proof; Deferred requires a post-MVP ruling. Move state in the same turn as the event.\n\nNo agent sits idle behind a block. Tell orch the exact block at once. Orch reads the ledger and board, then dispatches the blocking work to that agent or another builder. A block does not grant permission to change scope, bypass a guard or start unauthorized work.\n\nArchive a Done card once all connected work is finished. Check that it has no open question; every child and linked card is Done, Archived or Deferred; and no live lane, unlanded branch or Running card names it. Whoever closes the last connected item checks these conditions and archives the completed parent in the same turn. Unknown or truncated connection or lane evidence does not establish that the check passed.\n\nArchive preserves history, never proves completion, deletes content or hides owed work. Name replacements. Do not rewrite the developer's title/body without approval; comment instead.\n\nSource: CLAUDE.md “EVERY CARD”, “EVERY AGREED STEP”; DL-703; direct 0bcc1782 settlement; developer's INGESTION ruling “archiving things when all the things connected to it are done”, relayed on done-column-archive-sweep-2026-10-23; developer ruling “Agents don’t stay idle from blocks”. Temporary orders stay on order cards.",
+          "body": "Every agreed step, finding or promise becomes a card with an owner in the same turn. The newest order and actual work determine its state. Running means active work; Ready means specified and startable; Backlog means owed but not ready; a blocked piece stays in its column, and its queue row is blocked and names what it waits on; Done records completed purpose and proof; Deferred requires a post-MVP ruling. Move state in the same turn as the event.\n\nNo agent sits idle behind a block. Tell orch the exact block at once. Orch reads the queue and board, then dispatches the blocking work to that agent or another builder. A block does not grant permission to change scope, bypass a guard or start unauthorized work.\n\nArchive a Done card once all connected work is finished. Check that it has no open question; every child and linked card is Done, Archived or Deferred; and no live lane, unlanded branch or Running card names it. Whoever closes the last connected item checks these conditions and archives the completed parent in the same turn. Unknown or truncated connection or lane evidence does not establish that the check passed.\n\nArchive preserves history, never proves completion, deletes content or hides owed work. Name replacements. Do not rewrite the developer's title/body without approval; comment instead.\n\nSource: CLAUDE.md “EVERY CARD”, “EVERY AGREED STEP”; DL-703; direct 0bcc1782 settlement; developer's INGESTION ruling “archiving things when all the things connected to it are done”, relayed on done-column-archive-sweep-2026-10-23; developer ruling “Agents don’t stay idle from blocks”. Temporary orders stay on order cards.",
           "source": "card constitution-shared-state-draft; DL-703"
         },
         {
@@ -158,7 +158,7 @@
         {
           "id": "shared-keep-developer-questions-and-answers-in-their-true-state",
           "title": "shared: keep developer questions and answers in their true state",
-          "body": "Waiting on you holds a needed developer question or an answer they requested. Requested answers stay until “heard”; info-only answer cards use kind note and end “Reply heard”. Move a card out to where its work is as soon as that need/acknowledgement condition ends. Routine status stays on its work card without paging the developer.\n\nSource: DL-561/695; CLAUDE.md Waiting/answer rules.",
+          "body": "Discussions holds a needed developer question or an answer they requested. Requested answers stay until “heard”; info-only answer cards use kind note and end “Reply heard”. Move a card out to where its work is as soon as that need/acknowledgement condition ends. Routine status stays on its work card without paging the developer.\n\nSource: DL-561/695; CLAUDE.md Waiting/answer rules.",
           "source": "card constitution-shared-waiting-draft; DL-561, DL-695"
         },
         {
@@ -166,12 +166,6 @@
           "title": "shared: read-only work never waits for load",
           "body": "Only builds, test suites, apps and simulators are heavy runs, and only they wait (one at a time per agent, and for disk). Read-only research, audits, reviews and board triage start at once and run in parallel; never hold them behind independent work or heavy runs.\n\nA real evidence, authority or safety dependency still applies. Name it and block only the dependent part. A read-only task that needs a build, suite, app or simulator waits only for that heavy action, not for its independent reading. Read-only permission never authorizes cleanup, private-state probes or other effects.\n\nSource: developer on ALMANAC, 2026-10-24 (\"What the fuck else are we stupidly queueing when load doesn't affect them?\").",
           "source": "card constitution-librarian-role-2026-10-23 (planner draft 520a7a16)"
-        },
-        {
-          "id": "shared-the-almanac-is-not-used",
-          "title": "shared: the almanac is not used",
-          "body": "The almanac is not used. Do not read, search, update or cite it: neither the nested code almanac nor the Almanac column cards. To locate code, use graphify, then read the current bytes. A loaded rule or file that still says to use it is overruled until it is fixed. Do not delete almanac cards: removal waits on the developer's word.\n\nSource: developer, 2026-11-03, relayed on order-stop-using-almanac-2026-11-04: \"tell ALL agents to stop using alamanac and make sure their handoffs make that clear, and fix the constitutions and everything mentioning it!\"",
-          "source": "card constitution-shared-almanac-edits-draft; order-stop-using-almanac-2026-11-04"
         },
         {
           "id": "shared-everything-works-under-load",
@@ -211,7 +205,7 @@
         {
           "id": "orch-dispatch-with-current-premises-and-explicit-limits",
           "title": "Orch: dispatch with current premises and explicit limits",
-          "body": "Derive dispatch premises from the current checkout, available dependencies, accepted rules and board. Name owner, write scope, task dependencies, model/effort, impact and checks. Isolate mutation; require independent verification for costly mistakes and entropy for surfaces.\n\nDo not leave an agent idle behind a block. Require it to name the exact block at once. Read the ledger and board to identify the blocking work and its current owner, then dispatch it to that agent or another builder. Keep the blocked card and the blocking work in their true states. Existing role, scope, approval and heavy-run limits still apply.\n\nRequired related children: model routing and effect comparison. Current staffing and work order live on order cards.\n\nSource: process §6/§7; preamble §4; DL-702/705; developer ruling “Agents don’t stay idle from blocks”.",
+          "body": "Derive dispatch premises from the current checkout, available dependencies, accepted rules and board. Name owner, write scope, task dependencies, model/effort, impact and checks. Isolate mutation; require independent verification for costly mistakes and entropy for surfaces.\n\nDo not leave an agent idle behind a block. Require it to name the exact block at once. Read the queue and board to identify the blocking work and its current owner, then dispatch it to that agent or another builder. Keep the blocked card and the blocking work in their true states. Existing role, scope, approval and heavy-run limits still apply.\n\nRequired related children: model routing and effect comparison. Current staffing and work order live on order cards.\n\nSource: process §6/§7; preamble §4; DL-702/705; developer ruling “Agents don’t stay idle from blocks”.",
           "source": "card constitution-orch-dispatch-draft; DL-702, DL-705"
         },
         {
@@ -460,6 +454,18 @@
           "title": "review: audit the work and narrow the verdict",
           "body": "UNTIL MVP (card order-mvp-edge-cases-never-block-2026-11-04): a rare-edge finding (rare layout, unlikely race, a11y corner) is a card under release card 7a432ca1, never a block. Check that its test is a declared skip naming the card, the code comment names the card, and the gate and hosted CI stay green. Slow, unsafe (leak, data loss, security hole) or core-breaking findings, core look, and UI/UX not solid in normal use still block. A turned-off foundation test blocks.\n\nCheck red-before-green, touched-package quality, required tier wiring, actual test counts/skips, screenshot reading and no refusal workaround. Refuse stand-ins for Hylla's own implementation as sole proof. Green compile is not runtime proof; green browser suite is not desktop IPC or seen design.\n\nSurface checks include entropy/relaunch/data and retained old behaviour. Re-map consumers and realistic transport boundaries. Name unrun/sampled coverage, original flakes and reruns, tool/model mismatch and remaining risk. Record reproducing findings as owned work, not report-only promises.\n\nSource: DL-702; preamble entropy/graph/coverage; quality correctness; gate tier/verdict.",
           "source": "card skill-review-verdict-draft; DL-702"
+        },
+        {
+          "id": "review-pin-the-commit-and-read-on-two-axes",
+          "title": "review: pin the commit and read on two axes",
+          "body": "Take the commit hash and the base from the piece's card; if either is missing, ask on the card. Check both resolve and that the diff between them is not empty, and list the commits. A bad hash or empty diff stops here.\n\nRead on two axes, kept apart, with two readers of fresh context where the piece is large. Standards: each place the diff breaks a written rule (AGENTS.md, the shared constitution, the skills the change touches), citing the rule's title; watch for a move and an improvement in one commit, new logic in a client crate, an old SPEC or HYLLA citation left in a touched file, and a test turned off without its card. Spec: what the card asked for that is missing or partial; behaviour the card did not ask for; what looks done but looks wrong; quote the card's line for each. Scope comparison itself stays in \"review: rederive claims and actual effects\".\n\nReport the axes side by side in one comment on the piece's card, under Standards and Spec; do not merge or re-rank across them. End with findings per axis and the worst in each.\n\nSource: developer, 2026-11-15, on card q-approve-fourteen-rewritten-skills-2026-11-15. Adapted from \"code-review\" in github.com/mattpocock/skills, MIT licence, copyright 2026 Matt Pocock.",
+          "source": "card q-approve-fourteen-rewritten-skills-2026-11-15"
+        },
+        {
+          "id": "review-check-the-smell-baseline",
+          "title": "review: check the smell baseline",
+          "body": "Each smell is a labelled guess (\"possible Feature Envy\"), never a hard breach; a written rule of ours overrides it. Name the smell and quote the hunk.\n\n- Mysterious Name: a name that hides what it does or holds.\n- Duplicated Code: the same logic shape in more than one hunk or file.\n- Feature Envy: a function that uses another type's data more than its own.\n- Data Clumps: the same few fields or arguments always travel together.\n- Primitive Obsession: a string or number standing for a domain idea.\n- Repeated Switches: the same match on the same enum in several places.\n- Shotgun Surgery: one logical change forces edits scattered over many files.\n- Divergent Change: one module edited for several unrelated reasons.\n- Speculative Generality: a trait, parameter or hook the spec does not need.\n- Message Chains: long call walks the caller should not depend on.\n- Middle Man: a type or function that mostly passes calls on.\n- Refused Bequest: a trait implementation that stubs most of its methods.\n\nSource: developer, 2026-11-15, on card q-approve-fourteen-rewritten-skills-2026-11-15. Adapted from \"code-review\" in github.com/mattpocock/skills, MIT licence, copyright 2026 Matt Pocock.",
+          "source": "card q-approve-fourteen-rewritten-skills-2026-11-15"
         }
       ]
     },
@@ -478,14 +484,20 @@
         {
           "id": "test-prove-real-boundaries-with-real-data",
           "title": "test: prove real boundaries with real data",
-          "body": "Follow pinned ecosystem practice. Use real storage adapter/bage/data; real configured models where model semantics are tested. A stand-in belongs at a true external boundary with an actually-run real tier. Nothing Hylla builds is accepted only through its substitute.\n\nWire fixtures prove protocol/errors/timeouts, not model quality. Fixture bytes come from exact locked revisions through declared preparation/config; missing fails loud, no local-folder fallback. Preserve graph identities, relative layout and expected keys. Incumbent fixture/guard cutover waits for real consumer proof.\n\nSource: quality “Correctness”; process §8; DL-435/566/726; fixture design 9117f597.",
+          "body": "Follow pinned ecosystem practice. Use real storage adapter/bage/data; real configured models where model semantics are tested. A stand-in belongs at a true external boundary with an actually-run real tier. Nothing Hylla builds is accepted only through its substitute.\n\nWire fixtures prove protocol/errors/timeouts, not model quality. Fixture bytes come from exact locked revisions through declared preparation/config; missing fails loud, no local-folder fallback. Preserve graph identities, relative layout and expected keys. Incumbent fixture/guard cutover waits for real consumer proof.\n\nDesign a true external boundary for stubbing: pass the dependency in, do not build it inside; give each external operation its own method, not one generic request call; add the trait only where a real and a test implementation both exist.\n\nSource: quality “Correctness”; process §8; DL-435/566/726; fixture design 9117f597.",
           "source": "card skill-test-boundaries-draft; DL-435, DL-566, DL-726"
         },
         {
           "id": "test-make-the-oracle-discriminate",
           "title": "test: make the oracle discriminate",
-          "body": "Use real caller/edge inputs, absent versus malformed and meaningful partial states. Test a wrong-but-passing implementation. Prove the intended assertion, not setup failure; include an accepted control and observed guard firing.\n\nUniversal behaviour ranges over the actual producer domain with liveness. Membership expectations are independent of the implementation/query. Vary offender positions/names/grammar; use parsed/exact token boundaries, not substring coincidence. Try constructing forbidden type states before claiming impossibility. Verify actual selected/executed counts; zero selected is not a pass.\n\nSource: approved oracle/acceptance map; process absence; gotchas nextest; DL-281/702.",
+          "body": "Use real caller/edge inputs, absent versus malformed and meaningful partial states. Test a wrong-but-passing implementation. Prove the intended assertion, not setup failure; include an accepted control and observed guard firing.\n\nUniversal behaviour ranges over the actual producer domain with liveness. Membership expectations are independent of the implementation/query. Vary offender positions/names/grammar; use parsed/exact token boundaries, not substring coincidence. Try constructing forbidden type states before claiming impossibility. Verify actual selected/executed counts; zero selected is not a pass.\n\nTest behaviour through the public interface: a test calls what a caller calls and checks what a caller sees. An implementation-coupled test stubs one of our own modules, tests a private function, asserts call counts or call order, or checks through a side channel such as a direct SQL read; its tell is that it breaks on a refactor that kept behaviour. A tautological test computes the expected value the way the code computes it, so it passes by construction; take expected values from a known literal, a worked example or the contract.\n\nSource: approved oracle/acceptance map; process absence; gotchas nextest; DL-281/702.",
           "source": "card skill-test-oracles-draft; DL-281, DL-702"
+        },
+        {
+          "id": "test-drive-the-loop-in-vertical-slices-at-agreed-seams",
+          "title": "test: drive the loop in vertical slices at agreed seams",
+          "body": "A seam is the public place where you observe behaviour without reaching inside. Before any test, write the seams under test on the piece's card, each with one line on what it catches and what it misses. Take them from the contract card; if it has none, propose them there and get the planner's agreement. Write no test at a seam not on the card.\n\nWork in vertical slices: one seam, one failing test, the least code that passes it, then the next. Do not write all tests first: bulk tests check imagined behaviour. Refactoring is not part of red-green: it is its own commit after green, with no behaviour change, and the unchanged tests prove it.\n\nSource: developer, 2026-11-15, on card q-approve-fourteen-rewritten-skills-2026-11-15. Adapted from \"tdd\" in github.com/mattpocock/skills, MIT licence, copyright 2026 Matt Pocock.",
+          "source": "card q-approve-fourteen-rewritten-skills-2026-11-15"
         },
         {
           "id": "test-run-the-tiers-the-change-actually-reaches",
@@ -595,6 +607,12 @@
           "title": "research: name the question and evidence boundary",
           "body": "State the decision, consumer contract, current ruling and what would change the recommendation. Read current bytes/primary evidence before inferring a gap. Name allowed sources/tools, model/effort, time-independent work bounds and omitted scope.\n\nUse pinned documentation evidence for library/tool claims. Distinguish local-source investigation, external documented behaviour and runtime proof. Do not spend, install, mutate state or probe user resources merely because research would benefit.\n\nSource: shared evidence/approval; plan skill; DL-707 read-only research boundary.",
           "source": "card skill-research-scope-draft; DL-707"
+        },
+        {
+          "id": "research-read-primary-sources-in-the-background",
+          "title": "research: read primary sources in the background",
+          "body": "Send the reading to a background agent with a fresh context, so you keep working. Brief it in full: the question, what is already ruled out, where to look. It reads primary sources: current code, official docs pinned to our version, specs, first-party APIs. It follows every claim back to the source that owns it, never stopping at a write-up of it. It posts its findings as one comment on the work card, and each claim names its source with a link. A claim it could not trace is marked unverified.\n\nSource: developer, 2026-11-15, on card q-approve-fourteen-rewritten-skills-2026-11-15. Adapted from \"research\" in github.com/mattpocock/skills, MIT licence, copyright 2026 Matt Pocock.",
+          "source": "card q-approve-fourteen-rewritten-skills-2026-11-15"
         },
         {
           "id": "research-compare-independent-alternatives",
