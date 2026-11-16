@@ -140,23 +140,23 @@ pub struct AgentTypeRow {
 const COLUMNS: &str = "uuid, name, constitutions, lagom_limit, profile, prompt_parts, skills, \
      naming_rule, start_folder_rule, working_folder_rule, when_cut_off, created_at, updated_at";
 
-/// Binds [`declared_params`] as `?1..?10` and the time as `?11`.
+/// Binds [`declared_params`] as `?1..?10` and the time as `?11`. The caller
+/// appends `RETURNING` [`COLUMNS`].
 const INSERT_SQL: &str = "INSERT INTO agent_types (
         name, constitutions, lagom_limit, profile, prompt_parts, skills,
         naming_rule, start_folder_rule, working_folder_rule, when_cut_off,
         created_at, updated_at
-     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)
-     RETURNING uuid";
+     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)";
 
 /// Binds [`declared_params`] as `?1..?10`, the time as `?11` and the id as `?12`.
-/// Returns no row when no type has the id.
+/// The caller appends `RETURNING` [`COLUMNS`]; no row comes back when no type
+/// has the id.
 const UPDATE_SQL: &str = "UPDATE agent_types SET
         name = ?1, constitutions = ?2, lagom_limit = ?3, profile = ?4,
         prompt_parts = ?5, skills = ?6, naming_rule = ?7,
         start_folder_rule = ?8, working_folder_rule = ?9, when_cut_off = ?10,
         updated_at = ?11
-     WHERE uuid = ?12
-     RETURNING uuid";
+     WHERE uuid = ?12";
 
 impl SettingsDb {
     /// Creates a type when `id` is `None`, and makes its id. Otherwise replaces
@@ -189,8 +189,7 @@ impl SettingsDb {
         let now = util::now_rfc3339()?;
         let id = id.map(str::to_owned);
         let declaration = declaration.clone().with_when_cut_off(when_cut_off);
-        let written = self
-            .conn()
+        self.conn()
             .with_conn(move |conn| {
                 let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
                 if !lagom_asset_declared_on(&tx, LagomAsset::Policy, &declaration.lagom_limit)? {
@@ -222,23 +221,23 @@ impl SettingsDb {
                     }
                     None => INSERT_SQL,
                 };
-                let mut rows = tx.query(sql, params).seal()?;
+                // The row comes back from the write itself, inside its
+                // transaction: a read after the commit could miss a row that
+                // another writer deleted in between.
+                let mut rows = tx
+                    .query(&format!("{sql} RETURNING {COLUMNS}"), params)
+                    .seal()?;
                 let Some(row) = rows.next() else {
                     // Only an update returns no row: an insert always writes one.
                     return Err(SettingsError::AgentTypeNotFound {
                         id: id.unwrap_or_default(),
                     });
                 };
-                let written: String = row.get(0).seal()?;
+                let written = row_to_agent_type(&row)?;
                 commit_with_lock_retry(tx)?;
                 Ok(written)
             })
-            .await?;
-        self.agent_type_get(&written).await?.ok_or_else(|| {
-            SettingsError::CorruptRow(format!(
-                "agent_types row {written:?} absent after a successful write"
-            ))
-        })
+            .await
     }
 
     /// The type with id `id`; a miss is `Ok(None)`.
