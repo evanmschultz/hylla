@@ -24,6 +24,9 @@
 
 pub mod admission;
 
+/// Core host: the functions the core calls at its start and on each tick, and a host for tests.
+pub mod core_host;
+
 /// The gate every spawned agent's MCP entry launches runs inside the host's own Hylla binary.
 /// Re-exported so a host names its program and answers the gate argv without a harness edge.
 pub use hylla_harness::{
@@ -1691,8 +1694,8 @@ pub mod run {
 /// Typed failure of resolving a declaration into a run.
 ///
 /// Transparent-only: each variant carries the ORIGINATING crate's error unchanged so callers
-/// branch on the real cause (§8) instead of a re-worded string. Adding a variant that describes
-/// a *policy* outcome rather than a *mechanism* failure would breach §1.
+/// branch on the real cause instead of a re-worded string. Adding a variant that describes a
+/// *policy* outcome rather than a *mechanism* failure would compile policy in, which is forbidden.
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
     /// Reading the persisted declaration (workflow def, harness tuple, prompt) failed.
@@ -1708,7 +1711,7 @@ pub enum RuntimeError {
     /// `Result` the crate returns.
     #[error(transparent)]
     Projection(Box<crate::work_projection::ProjectionError>),
-    /// Recording the run's tool-call lifecycle to `audit.db` failed (§14.5).
+    /// Recording the run's tool-call lifecycle to `audit.db` failed.
     #[error(transparent)]
     Audit(#[from] hylla_audit::AuditError),
     /// A declared harness tuple failed the harness's own structural `validate()`.
@@ -1869,9 +1872,9 @@ pub enum RuntimeError {
     },
     /// A persisted route has no caller-supplied [`crate::routes::SpawnInputs`]. The six spawn-scoped
     /// fields are deliberately absent from the row, so a route resolved without them could only be
-    /// completed by synthesizing prompt text, identity and credentials — compiled-in policy §1
-    /// forbids, and a silently half-populated route would spawn an agent under a declaration nobody
-    /// wrote. Carries the route key, which is a row key and not caller content.
+    /// completed by synthesizing prompt text, identity and credentials — compiled-in policy,
+    /// which is forbidden — and a silently half-populated route would spawn an agent under a
+    /// declaration nobody wrote. Carries the route key, which is a row key and not caller content.
     #[error("route {agent_type:?}: no spawn inputs supplied for the declared route")]
     MissingSpawnInputs {
         /// `agent_routes` primary key the caller supplied nothing for.

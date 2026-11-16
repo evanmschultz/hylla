@@ -503,7 +503,7 @@ pub struct RouteDriver {
 ///
 /// The read is LIMIT-LESS: `routes_list(None)` cursor-drains and its `Listing::truncated` is
 /// documented `false` for a fully drained read, so the table is the complete declaration and there
-/// is no cap to report (SPEC §1.1.22).
+/// is no cap to report.
 ///
 /// `inputs` supplies the per-SPAWN half for each key. It is caller-owned rather than sourced here
 /// for the reason `agent_routes` omits those six columns: `task_text`, identity, live tool schemas

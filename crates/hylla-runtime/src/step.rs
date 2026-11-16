@@ -330,7 +330,7 @@ pub async fn probe_route_inputs(
 ///
 /// Rendered from `pin_tools` — the same live `tools/list` inventory the authority compiler pins —
 /// rather than from any list written here, so the skill names exactly the tools the spawn can
-/// call and no name in it can rot when the registry changes (§1.1.26). That is also why this
+/// call and no name in it can rot when the registry changes. That is also why this
 /// crate needs no `hylla-mcp` edge to render it (DL-286): the inventory arrives as an argument,
 /// and the body lives in `hylla-agent-skill`, below both.
 ///

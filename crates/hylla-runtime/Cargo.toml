@@ -23,7 +23,7 @@ hylla-harness = { path = "../hylla-harness" }
 hylla-agent-skill = { path = "../hylla-agent-skill" }
 # sole reader of the persisted DECLARATIONS (workflow defs, harness tuples, prompts).
 hylla-settings = { path = "../hylla-settings" }
-# audit.db run/tool-call lifecycle — a composed run must be durably recorded (§14.5).
+# audit.db run/tool-call lifecycle — a composed run must be durably recorded.
 hylla-audit = { path = "../hylla-audit" }
 # SOLE reader of the process environment (xtask env-guard allowlists nothing else), so the
 # spawn-time api-key resolution this crate owns MUST route through its EnvVarName +
@@ -31,7 +31,7 @@ hylla-audit = { path = "../hylla-audit" }
 # hylla edge.
 hylla-config = { path = "../hylla-config" }
 # `base_url` crosses the settings→harness seam as String→Url; parsing it here is FALLIBLE, so the
-# parser's own typed error must be nameable rather than flattened to a string (§8).
+# parser's own typed error must be nameable rather than flattened to a string.
 url = { workspace = true }
 # capability hash. SHA-256 is the ONE definition both mint and admit read; xxHash64 is a
 # non-cryptographic digest and is forbidden on this path.
