@@ -18,11 +18,10 @@
 //!   and the four inequality comparators select COMMITTED history by
 //!   `version_start`. Working-band GDD rows (the in-flight edit overlay) are
 //!   excluded from every COMMITTED read: the four inequalities (F2) AND an
-//!   `At(committed)` point-in-time read (DL-69 ruling 3 — the RETRO ghost).
+//!   `At(committed)` point-in-time read (the RETRO ghost).
 //!   Only HEAD and a working-pinned `At(working)` read keep the overlay; see
 //!   [`push_snapshot_predicate`].
 
-pub(crate) mod change_lines;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -2357,7 +2356,7 @@ fn committed_successor_exists_sql(id: SnapshotIdentity) -> String {
 ///   AND (`version_end IS NULL` OR `version_end > v`)), including a closed
 ///   history row. This is the `as_of` read. When `v` is itself a COMMITTED
 ///   snapshot (`v % SCALE == 0`) it is a release-history question and gains TWO
-///   coherence guards (DL-69 ruling 3 + DL-70 item d):
+///   coherence guards:
 ///   1. the `version_end` guard honors ONLY committed end-stamps — a WORKING
 ///      `version_end` (`>= SCALE`, off a boundary) is a not-yet-promoted
 ///      first-edit close, so the committed original stays resolvable at a
@@ -2402,7 +2401,7 @@ fn push_snapshot_predicate(
             clauses.push("version_start <= ?".to_string());
             params.push(Value::Integer(v.value()));
             if v.is_committed() {
-                // COMMITTED as_of (DL-69 r3 + DL-70 item d + D6). The version_end
+                // COMMITTED as_of (D6). The version_end
                 // guard honors ONLY committed end-stamps: a WORKING `version_end`
                 // (`>= SCALE`, off a `SCALE` boundary) is a not-yet-promoted
                 // first-edit close, so it must NOT hide the committed original
@@ -2491,8 +2490,8 @@ fn push_committed_only(clauses: &mut Vec<String>, params: &mut Vec<Value>) {
     params.push(Value::Integer(Snapshot::SCALE));
 }
 
-/// Excludes GDD working-band rows from a COMMITTED `At` point-in-time read
-/// (DL-69 ruling 3). A working-band row is `version_start >= SCALE AND
+/// Excludes GDD working-band rows from a COMMITTED `At` point-in-time read.
+/// A working-band row is `version_start >= SCALE AND
 /// version_start % SCALE != 0` (the ratified band-≥1 overlay); the complement
 /// `version_start < SCALE OR version_start % SCALE = 0` KEEPS both committed
 /// rows AND legacy band-0 raw committed content (`version_start ∈ 1..SCALE`),
@@ -3287,7 +3286,7 @@ fn row_to_edge(row: &Row<'_>) -> Result<Edge, SqliteError> {
     let version_start: i64 = row.get(10)?;
     let version_end: Option<i64> = row.get(11)?;
     // NULL veracity → `None`; production never writes `Some` on edges yet
-    // (DL-33 OQ2, EG1-gated), but the column round-trips faithfully regardless.
+    // (EG1-gated), but the column round-trips faithfully regardless.
     let veracity: Option<f64> = row.get(12)?;
     let span = span_from_columns(row.get(13)?, row.get(14)?, row.get(15)?)?;
 
@@ -3341,7 +3340,7 @@ mod tests {
 
     use super::*;
 
-    pub(super) async fn store() -> SqliteStorage {
+    async fn store() -> SqliteStorage {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
@@ -5461,7 +5460,7 @@ mod tests {
     /// A range over every row of a table, a scan of one by any alias, or a temp object
     /// that SQLite spills past its own small cache (sqlite.org/tempfiles.html). Each
     /// makes a read cost what the board holds, or write the disk.
-    pub(super) fn assert_no_whole_table_or_temp_object(plan: &[String], what: &str) {
+    fn assert_no_whole_table_or_temp_object(plan: &[String], what: &str) {
         for refused in [
             "idx_nodes_opened",
             "idx_edges_opened",
@@ -5481,7 +5480,7 @@ mod tests {
         );
     }
 
-    pub(super) fn assert_plan_holds(plan: &[String], needed: &[&str], what: &str) {
+    fn assert_plan_holds(plan: &[String], needed: &[&str], what: &str) {
         assert!(
             plan.iter()
                 .any(|step| needed.iter().all(|part| step.contains(part))),
@@ -5491,7 +5490,7 @@ mod tests {
 
     /// A file of what a planner weighs: cards, closed versions, threads and receipts. Only
     /// `ANALYZE` gives a planner stats, so a plan's test runs on this file with and without.
-    pub(super) async fn populated_facts_store(analyzed: bool) -> SqliteStorage {
+    async fn populated_facts_store(analyzed: bool) -> SqliteStorage {
         let storage = store().await;
         storage
             .ensure_work_receipt_schema()
@@ -7940,7 +7939,7 @@ mod tests {
         }
     }
 
-    /// A node's split label (DL-386 item 2) round-trips through apply and
+    /// A node's split label round-trips through apply and
     /// both read paths, and a node with none reads back with none; the
     /// artifact row carries its own label through upsert, get and list.
     #[tokio::test]
@@ -8000,7 +7999,7 @@ mod tests {
         assert!(listed.contains(&(artifact.clone(), meta)), "{listed:?}");
     }
 
-    /// The structural-only label (DL-320 item 4) round-trips on a node through
+    /// The structural-only label round-trips on a node through
     /// apply and both read paths, and on the artifact through upsert, get and
     /// list; an unlabelled node beside it reads back unlabelled.
     #[tokio::test]
@@ -9162,7 +9161,7 @@ mod tests {
         );
     }
 
-    /// DL-69 ruling-3 RETRO discriminator (nodes AND edges): a FRESH identity
+    /// RETRO discriminator (nodes AND edges): a FRESH identity
     /// that only ever opened a working-band row (`working(1,1)`, no committed
     /// history) is a GHOST at a later COMMITTED `as_of` — a committed
     /// point-in-time read must NOT surface the in-flight overlay, yet HEAD and
@@ -9305,7 +9304,7 @@ mod tests {
         );
     }
 
-    /// DL-70 item-d P1-vanish discriminator: a committed original FIRST-EDITED
+    /// P1-vanish discriminator: a committed original FIRST-EDITED
     /// this session (its committed row closed at a WORKING end-stamp
     /// `working(1,1)`, an open working successor above it) must STILL resolve its
     /// committed truth at `At(committed(*))` mid-session — a working end-stamp is
@@ -9696,8 +9695,8 @@ mod tests {
     }
 
     /// Wt1 AC5: `Edge.veracity` exists, serializes, and hydrates through real
-    /// SQLite. Production edge paths always write `None` (EG1-gated, DL-33
-    /// OQ2) — proven by the sibling `imports` edge from the production-shaped
+    /// SQLite. Production edge paths always write `None` (EG1-gated) —
+    /// proven by the sibling `imports` edge from the production-shaped
     /// `edge_between` builder reading back `None` — while a test-only
     /// `Some(0.7)` proves the column round-trips a real value faithfully when
     /// EG1 later starts writing it.

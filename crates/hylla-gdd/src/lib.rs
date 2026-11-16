@@ -2,7 +2,7 @@
 //!
 //! Wraps `bage::session::Session`'s two-phase, region-anchored, WAL-backed
 //! edit protocol (prepare → commit/rollback) behind a `NodeId`-addressed API
-//! (SPEC §8, `HYLLA_NODE_CONTRACT.md`). Three seams:
+//! (`HYLLA_NODE_CONTRACT.md`). Three seams:
 //!
 //! - [`resolve`] — `NodeId` → the bage `Region`/`FileAnchor` shapes
 //!   `Session` consumes, via the [`resolve::NodeLocatorResolver`] port.
@@ -10,9 +10,9 @@
 //!   `NodeId`, drives `prepare`/`commit`, and rolls back on a rejected
 //!   commit so a failed edit never leaves a dangling WAL intent.
 //! - [`reingest`] — folds a bage `EditResult` back into a graph [`hylla_model::Node`]'s
-//!   locator, structural-only (SPEC §6.7.6.4): CST/byte-range/hashes
+//!   locator, structural-only: CST/byte-range/hashes
 //!   update, `enrichment` never does.
-//! - [`rename`] — the versioned bulk identity transition (SPEC §6.7.7):
+//! - [`rename`] — the versioned bulk identity transition:
 //!   closes the old node identity, opens the new one, and migrates every
 //!   touching edge in the same atomic `ChangeSet` so none is left orphaned.
 //! - [`wal_home`] — one process's own locked write-ahead-log directory under

@@ -2806,8 +2806,16 @@ mod tests {
             (
                 door(
                     "work_entry_hits",
-                    view.work_entry_hits(&scope, &[], Some("probe"), band, 0, 1)
-                        .await,
+                    view.work_entry_hits(
+                        &scope,
+                        &[],
+                        Some("probe"),
+                        band,
+                        std::sync::Arc::default(),
+                        1,
+                        0,
+                    )
+                    .await,
                 ),
                 "work-entry-hits-unsupported",
             ),

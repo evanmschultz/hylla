@@ -952,7 +952,7 @@ impl AuditDb {
     }
 
     /// Durably records ONE workflow's spawn lineage
-    /// ([`AdmissionRecord`], `docs/MVP_DECISIONS_LOG.md` DL-171). Fail-CLOSED:
+    /// ([`AdmissionRecord`]). Fail-CLOSED:
     /// the existence probe and the INSERT share one `IMMEDIATE` transaction, and
     /// the statement is a plain `INSERT` (never `OR REPLACE`), so a replayed
     /// admission can NEVER rewrite the lineage or `capability_hash` already on
@@ -2798,7 +2798,7 @@ mod tests {
     /// An EMPTY deny declaration survives promote + read as EMPTY and stays
     /// distinguishable from a run that declared nothing. Collapsing the two makes
     /// a full-shell spawn look like a missing field instead of the recorded
-    /// choice DL-304 (a) requires it to be.
+    /// choice it must be.
     ///
     /// File-backed and read through a SECOND handle on purpose: a value can
     /// survive on the writer's own connection without ever crossing a durable
