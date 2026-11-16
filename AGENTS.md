@@ -154,6 +154,11 @@ Developer's order, 2026-11-15. No bad code stays, even if old.
   developer's ruling; when it is on, its run of that commit must also end green.
 - Never rename a user-facing name without the developer's yes. No new external dependency without
   his approval.
+- No telemetry, ever. Developer's order, 2026-11-16: "we don’t do ANY telemetry in hylla. EVER!
+  and anything we have as a dep that does, we turn that off!" Hylla sends no usage, crash or
+  tracking data anywhere. Whoever adds or updates a dependency or a tool checks whether it sends
+  any, turns it off in the same change, and says on the card how it is turned off and how that
+  was checked. A dependency whose telemetry cannot be turned off is not used.
 - Never signal the stable Hylla app or its session daemon. Never go around a refused action.
 - One case is not going around. When the safety checker refuses a shell command that only read or
   edited a file inside the work's folders, do the same thing with the Read or Edit tool and report
