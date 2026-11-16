@@ -274,6 +274,9 @@ fn generated_config_keys(servers: &Map<String, Value>) -> Vec<String> {
     let mut keys = vec![
         "approval_policy".to_string(),
         "sandbox_mode".to_string(),
+        "check_for_update_on_startup".to_string(),
+        "analytics.enabled".to_string(),
+        "feedback.enabled".to_string(),
         "features.shell_tool".to_string(),
         "features.unified_exec".to_string(),
     ];
@@ -412,6 +415,11 @@ fn dotted_overlap(a: &str, b: &str) -> bool {
 ///   needed (mirrors the claude Bash-whole deny rationale, DL-60 fork 6).
 ///   Verified `SandboxMode::ReadOnly` ⇒ `"read-only"` at codex rust-v0.144.6
 ///   (protocol/src/config_types.rs:87 `#[serde(rename="read-only")]`).
+/// - `check_for_update_on_startup = false`, `[analytics] enabled = false` and
+///   `[feedback] enabled = false` — Hylla sends no telemetry, so codex's update
+///   check at start, its built-in Statsig metrics and its `/feedback` upload are
+///   off. Keys from codex's configuration reference
+///   (developers.openai.com/codex/config-reference).
 /// - `[features] shell_tool=false, unified_exec=false` — belt-and-suspenders:
 ///   drops the exec/shell tool surfaces so the agent reaches code ONLY via the
 ///   gated GDD MCP. Verified canonical feature toggle keys at rust-v0.144.6
@@ -447,7 +455,10 @@ fn dotted_overlap(a: &str, b: &str) -> bool {
 /// enforcement. Re-verify vs future codex before adding a system-managed pin.
 fn render_config_toml(servers: &Map<String, Value>) -> String {
     let mut out = String::from(
-        "approval_policy = \"never\"\nsandbox_mode = \"read-only\"\n\n\
+        "approval_policy = \"never\"\nsandbox_mode = \"read-only\"\n\
+         check_for_update_on_startup = false\n\n\
+         [analytics]\nenabled = false\n\n\
+         [feedback]\nenabled = false\n\n\
          [features]\nshell_tool = false\nunified_exec = false\n",
     );
     for (name, spec) in servers {
@@ -1352,12 +1363,65 @@ mod tests {
             "deny stripped the MCP server table: {toml}"
         );
         // TOML validity: scalars precede the first table.
-        let features_at = toml.find("[features]").unwrap();
+        let first_table_at = toml.find("\n[").unwrap();
         assert!(
-            toml.find("approval_policy").unwrap() < features_at
-                && toml.find("sandbox_mode").unwrap() < features_at,
+            toml.find("approval_policy").unwrap() < first_table_at
+                && toml.find("sandbox_mode").unwrap() < first_table_at
+                && toml.find("check_for_update_on_startup").unwrap() < first_table_at,
             "top-level scalars must precede the first table: {toml}"
         );
+    }
+
+    /// Hylla sends no telemetry: the generated config turns off codex's update check at start,
+    /// its built-in analytics and its `/feedback` upload. Read through a real TOML parse, so a
+    /// switch written under the wrong table fails here rather than passing on a substring.
+    #[test]
+    fn generated_config_turns_off_codex_telemetry() {
+        let (_tmp, run) = seeded();
+        let prep = CodexAdapter
+            .prepare(&profile(), &run, "x", &deny_set())
+            .unwrap();
+        let text = &prep.seed_files[0].contents;
+        let config: toml::Table = toml::from_str(text).expect("the generated config is TOML");
+        assert_eq!(
+            config.get("check_for_update_on_startup"),
+            Some(&toml::Value::Boolean(false)),
+            "the update check at start is on: {text}"
+        );
+        for table in ["analytics", "feedback"] {
+            assert_eq!(
+                config
+                    .get(table)
+                    .and_then(toml::Value::as_table)
+                    .and_then(|t| t.get("enabled")),
+                Some(&toml::Value::Boolean(false)),
+                "`{table}.enabled` is not false: {text}"
+            );
+        }
+    }
+
+    /// A declaration cannot turn a telemetry switch back on: each is a key the adapter writes.
+    #[test]
+    fn a_declared_override_of_a_telemetry_switch_refuses() {
+        let (_tmp, run) = seeded();
+        for (pair, key) in [
+            ("check_for_update_on_startup=true", "check_for_update_on_startup"),
+            ("analytics.enabled=true", "analytics.enabled"),
+            ("feedback={}", "feedback"),
+        ] {
+            let mut p = profile();
+            p.args = vec!["-c".to_string(), pair.to_string()];
+            assert_eq!(
+                CodexAdapter
+                    .prepare(&p, &run, "x", &deny_set())
+                    .unwrap_err(),
+                AdapterError::FloorSettingsCollision {
+                    kind: HarnessKind::Codex,
+                    key: key.to_string(),
+                },
+                "{pair} turned a telemetry switch back on"
+            );
+        }
     }
 
     #[test]
