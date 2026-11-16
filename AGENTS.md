@@ -115,8 +115,8 @@ Developer's order, 2026-11-15. No bad code stays, even if old.
 
 - Every agreed step, finding or promise becomes a card with a named owner in the same turn.
 - Every card sits in its true column. Whoever changes a card's state moves it in the same turn.
-- Discussions holds only what waits on the developer. An answer he asked for stays there until
-  he says "heard".
+- Discussions holds ONLY what the developer must address. Move a card out the moment it no longer
+  needs him. If it needs him, ask.
 - Before a compaction, write the handoff card the handoff mod asks for. After one, read it, check
   it against git and the board, then archive it.
 
