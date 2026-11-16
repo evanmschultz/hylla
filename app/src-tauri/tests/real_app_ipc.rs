@@ -99,9 +99,9 @@ if (!internals || typeof internals.invoke !== 'function') {
 }
 ";
 
-/// The in-app AI chat's commands, which no MVP build serves over IPC: a hidden
-/// button alone would leave the keychain one `invoke` away. Kept in step with `CHAT_ONLY_UNSERVED` in `shipped_commands.rs`,
-/// which fails if the crate defines one this list could miss.
+/// The removed in-app AI chat's commands: its keychain, its direct model proxy
+/// and its provider ping. The app defines none of them, and the real app must
+/// answer each as a command it does not have.
 const CHAT_ONLY: &[&str] = &[
     "ai_http_request",
     "ai_http_stream",
