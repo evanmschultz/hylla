@@ -89,8 +89,274 @@ fn tailnet_ips(lookup: &TailscaleLookup) -> Vec<std::net::Ipv4Addr> {
 const LOOKUP_SUPERVISOR: &str =
     "exec 3<&0; (read -r _ <&3; kill -s KILL 0) >/dev/null 2>&1 & exec \"$@\" 3<&- </dev/null";
 
+/// How long the phone link polls for a lookup child it has told to end. It
+/// bounds the polling: each sleep is cut to the time left.
+const LOOKUP_CLEANUP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// A lookup child as the phone link drives it. A test records the calls.
+trait LookupChild {
+    /// The child's exit, if it has ended, without blocking.
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>>;
+    /// KILL to the child's own process group, by its number.
+    #[cfg(unix)]
+    fn kill_group(&mut self) -> std::io::Result<()>;
+    /// KILL to the child itself, through its handle.
+    fn kill(&mut self) -> std::io::Result<()>;
+    /// The child's process number, for a log line only.
+    fn id(&self) -> u32;
+}
+
+/// The lookup child this process started and has not yet seen to exit.
+struct OwnedLookup(std::process::Child);
+
+impl LookupChild for OwnedLookup {
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        self.0.try_wait()
+    }
+
+    #[cfg(unix)]
+    fn kill_group(&mut self) -> std::io::Result<()> {
+        let Some(group) = group_operand(self.0.id()) else {
+            return Err(std::io::Error::other(
+                "the child's number names no group of its own",
+            ));
+        };
+        // SAFETY: kill(2) takes plain integers and touches no memory.
+        if unsafe { libc::kill(-group, libc::SIGKILL) } == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+
+    fn kill(&mut self) -> std::io::Result<()> {
+        self.0.kill()
+    }
+
+    fn id(&self) -> u32 {
+        self.0.id()
+    }
+}
+
+/// `id` as the number `kill` negates to name a group: only 2 and above, and
+/// only what fits. Zero names the caller's own group, one names every process
+/// the user may signal, and a number that wraps names another target.
+#[cfg(unix)]
+fn group_operand(id: u32) -> Option<libc::pid_t> {
+    libc::pid_t::try_from(id).ok().filter(|group| *group >= 2)
+}
+
+/// How a lookup child ended, as far as this process saw.
+enum Settled {
+    /// It exited by itself before the lookup's deadline.
+    Exited(std::process::ExitStatus),
+    /// It was told to end at the deadline and was then seen to exit.
+    EndedByCleanup,
+    /// It was not seen to exit. Its handle is kept, and it is never signalled
+    /// again.
+    Unresolved,
+}
+
+/// Waits for `child` until `wait` has passed, then tells it to end.
+///
+/// A failed wait says nothing about whether the child is still this
+/// process's, so that arm sends no signal and waits no more; the pipe this
+/// process holds closes when the lookup returns, and the watcher in the
+/// child's group acts on that by itself.
+fn settle_lookup(
+    child: &mut impl LookupChild,
+    wait: std::time::Duration,
+    poll: std::time::Duration,
+    grace: std::time::Duration,
+) -> Settled {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Settled::Exited(status),
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(poll),
+            Ok(None) => return stop_at_deadline(child, poll, grace),
+            Err(e) => {
+                log::error!(
+                    "phone link: the Tailscale lookup's child {} cannot be waited on ({e}); its \
+                     state is unknown, so this process sent it no signal",
+                    child.id()
+                );
+                return Settled::Unresolved;
+            }
+        }
+    }
+}
+
+/// Tells a child still running at the deadline to end, once, then polls for
+/// its exit until `grace` has passed. No signal follows the first poll.
+///
+/// The signals rest on a premise this function does not establish: that
+/// nothing else in this process reaps the child, so its number still names
+/// it and its group. Card
+/// unsafe-product-code-signals-a-group-or-pid-it-no-longer-holds-2026-11-15
+/// holds that question.
+fn stop_at_deadline(
+    child: &mut impl LookupChild,
+    poll: std::time::Duration,
+    grace: std::time::Duration,
+) -> Settled {
+    // Its own process group, so giving up kills the whole CLI: Tailscale's
+    // shipped wrapper script runs the real binary without `exec`, and killing
+    // only the script orphaned one hung CLI per look.
+    #[cfg(unix)]
+    let group = said(&child.kill_group());
+    #[cfg(not(unix))]
+    let group = "not sent on this platform";
+    let leader = said(&child.kill());
+    let until = std::time::Instant::now() + grace;
+    let polled = loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break Ok(true),
+            Ok(None) => {
+                let left = until.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    break Ok(false);
+                }
+                std::thread::sleep(poll.min(left));
+            }
+            Err(e) => break Err(e),
+        }
+    };
+    let id = child.id();
+    match polled {
+        Ok(true) => {
+            log::warn!(
+                "phone link: the Tailscale lookup's child {id} was ended at its deadline \
+                 (group KILL: {group}; KILL: {leader})"
+            );
+            Settled::EndedByCleanup
+        }
+        Ok(false) => {
+            log::error!(
+                "phone link: UNRESOLVED: the Tailscale lookup's child {id} was not seen to exit \
+                 within {grace:?} of its deadline (group KILL: {group}; KILL: {leader})"
+            );
+            Settled::Unresolved
+        }
+        Err(e) => {
+            log::error!(
+                "phone link: UNRESOLVED: the Tailscale lookup's child {id} cannot be waited on \
+                 after its deadline ({e}); its state is unknown (group KILL: {group}; KILL: \
+                 {leader})"
+            );
+            Settled::Unresolved
+        }
+    }
+}
+
+/// A signal's result, for a log line.
+fn said(sent: &std::io::Result<()>) -> String {
+    match sent {
+        Ok(()) => "sent".to_owned(),
+        Err(e) => format!("failed: {e}"),
+    }
+}
+
+/// The phone link's one lookup child. A lookup takes the slot before it
+/// starts its child, so two lookups never both start one, and a child not
+/// seen to exit stays here: at most one owned lookup leader per app process.
+/// What that leader started is not counted here.
+enum LookupSlot<C> {
+    /// No lookup runs and none is unresolved.
+    Free,
+    /// A lookup holds the slot.
+    Running,
+    /// A lookup ended without seeing this child exit.
+    Unresolved(C),
+}
+
+static LOOKUP_SLOT: std::sync::Mutex<LookupSlot<OwnedLookup>> =
+    std::sync::Mutex::new(LookupSlot::Free);
+
+/// The slot, held by one lookup. Dropping it gives the slot back: free when
+/// the child was seen to exit or never started, else holding the child, on
+/// an unwind too.
+struct Reserved<'a, C: LookupChild> {
+    slot: &'a std::sync::Mutex<LookupSlot<C>>,
+    child: Option<C>,
+}
+
+impl<C: LookupChild> Reserved<'_, C> {
+    /// Takes the started child, and lends it back to be driven.
+    fn hold(&mut self, child: C) -> &mut C {
+        self.child.insert(child)
+    }
+
+    /// The child, once it was seen to exit; the slot is free when this drops.
+    fn seen_to_exit(&mut self) -> Option<C> {
+        self.child.take()
+    }
+}
+
+impl<C: LookupChild> Drop for Reserved<'_, C> {
+    fn drop(&mut self) {
+        let mut slot = self
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *slot = match self.child.take() {
+            Some(child) => {
+                log::error!(
+                    "phone link: the Tailscale lookup's child {} is kept unresolved; no new \
+                     lookup starts until it is seen to exit",
+                    child.id()
+                );
+                LookupSlot::Unresolved(child)
+            }
+            None => LookupSlot::Free,
+        };
+    }
+}
+
+/// Takes `slot` for one lookup, or says why none may start. An unresolved
+/// child is polled once, without blocking and without a signal: only its
+/// exit, seen here, frees the slot. A poll that fails leaves it closed, for
+/// as long as the failure lasts, which may be until the app restarts.
+fn reserve<C: LookupChild>(
+    slot: &std::sync::Mutex<LookupSlot<C>>,
+) -> Result<Reserved<'_, C>, String> {
+    let mut state = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match &mut *state {
+        LookupSlot::Free => {}
+        LookupSlot::Running => return Err("another Tailscale lookup is running".to_owned()),
+        LookupSlot::Unresolved(child) => match child.try_wait() {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return Err(format!(
+                    "an earlier lookup's child {} has still not been seen to exit",
+                    child.id()
+                ))
+            }
+            Err(e) => {
+                return Err(format!(
+                    "an earlier lookup's child {} cannot be waited on ({e}), so its state is \
+                     unknown; this lasts until the wait succeeds or Hylla restarts",
+                    child.id()
+                ))
+            }
+        },
+    }
+    *state = LookupSlot::Running;
+    Ok(Reserved { slot, child: None })
+}
+
 fn tailscale_ip4(cli: &str, lookup: &TailscaleLookup) -> Option<Vec<std::net::Ipv4Addr>> {
     use std::io::Read as _;
+    // Before the child exists, so a refused lookup starts nothing.
+    let mut reserved = match reserve(&LOOKUP_SLOT) {
+        Ok(reserved) => reserved,
+        Err(refusal) => {
+            log::error!("phone link: no Tailscale lookup was started: {refusal}");
+            return None;
+        }
+    };
     #[cfg(unix)]
     let (mut command, owner_alive) = {
         // std's pipe is close-on-exec, so no other child this app spawns can
@@ -116,33 +382,25 @@ fn tailscale_ip4(cli: &str, lookup: &TailscaleLookup) -> Option<Vec<std::net::Ip
         .args(["ip", "-4"])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-    let mut child = command.spawn().ok()?;
+    let child = command.spawn().ok()?;
     // Drops this process's copy of the read end; only the watcher reads.
     drop(command);
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_millis(lookup.wait_ms.get());
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(lookup.poll_ms.get()));
-            }
-            Ok(None) | Err(_) => {
-                // The child is not yet reaped, so its pid still names its
-                // group and cannot have been reused for another.
-                #[cfg(unix)]
-                if let Ok(group) = libc::pid_t::try_from(child.id()) {
-                    // SAFETY: kill(2) takes plain integers and touches no memory.
-                    unsafe { libc::kill(-group, libc::SIGKILL) };
-                }
-                // Best effort: a child that will not die is reaped by the OS
-                // when this process exits; the lookup has already given up.
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
+    let settled = settle_lookup(
+        reserved.hold(OwnedLookup(child)),
+        std::time::Duration::from_millis(lookup.wait_ms.get()),
+        std::time::Duration::from_millis(lookup.poll_ms.get()),
+        LOOKUP_CLEANUP_GRACE,
+    );
+    let status = match settled {
+        Settled::Exited(status) => status,
+        Settled::EndedByCleanup => {
+            drop(reserved.seen_to_exit());
+            return None;
         }
+        // The child stays with `reserved`, which puts it in the slot.
+        Settled::Unresolved => return None,
     };
+    let mut child = reserved.seen_to_exit()?.0;
     // The CLI has exited; closing the pipe lets the watcher end itself and
     // anything the CLI left running in its group.
     drop(owner_alive);
@@ -659,6 +917,214 @@ pub(crate) fn full_app_declaration() -> Cascade {
         ..hylla_settings::shipped_phone_link().expect("the seed parses")
     };
     cascade(&link, Utf8Path::new("/nonexistent/hylla-phone-link-test")).expect("valid")
+}
+
+/// The lookup's clean-up and its slot, driven through a recorder: no test
+/// here starts a process or sends a signal.
+#[cfg(all(test, unix))]
+mod lookup_cleanup_tests {
+    use std::collections::VecDeque;
+    use std::os::unix::process::ExitStatusExt as _;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use super::*;
+
+    type Poll = std::io::Result<Option<std::process::ExitStatus>>;
+
+    /// A child that answers each poll from a script and records every call.
+    struct Recorder {
+        polls: VecDeque<Poll>,
+        signals_fail: bool,
+        calls: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl Recorder {
+        fn new(polls: Vec<Poll>) -> (Self, Arc<Mutex<Vec<&'static str>>>) {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let recorder = Self {
+                polls: polls.into(),
+                signals_fail: false,
+                calls: Arc::clone(&calls),
+            };
+            (recorder, calls)
+        }
+
+        fn signal(&self, call: &'static str) -> std::io::Result<()> {
+            self.calls.lock().expect("calls").push(call);
+            if self.signals_fail {
+                Err(std::io::Error::other("refused"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    impl LookupChild for Recorder {
+        fn try_wait(&mut self) -> Poll {
+            self.calls.lock().expect("calls").push("try_wait");
+            self.polls.pop_front().expect("a poll beyond the script")
+        }
+
+        fn kill_group(&mut self) -> std::io::Result<()> {
+            self.signal("kill_group")
+        }
+
+        fn kill(&mut self) -> std::io::Result<()> {
+            self.signal("kill")
+        }
+
+        fn id(&self) -> u32 {
+            4242
+        }
+    }
+
+    fn running() -> Poll {
+        Ok(None)
+    }
+
+    fn exited() -> Poll {
+        Ok(Some(std::process::ExitStatus::from_raw(0)))
+    }
+
+    fn failed() -> Poll {
+        Err(std::io::Error::other("no such child"))
+    }
+
+    fn said(calls: &Arc<Mutex<Vec<&'static str>>>) -> Vec<&'static str> {
+        calls.lock().expect("calls").clone()
+    }
+
+    const NONE: Duration = Duration::ZERO;
+    const STEP: Duration = Duration::from_millis(1);
+    const LONG: Duration = Duration::from_secs(600);
+
+    #[test]
+    fn an_exit_seen_is_never_signalled() {
+        let (mut child, calls) = Recorder::new(vec![running(), exited()]);
+        let settled = settle_lookup(&mut child, LONG, STEP, NONE);
+        assert!(matches!(settled, Settled::Exited(status) if status.success()));
+        assert_eq!(said(&calls), ["try_wait", "try_wait"]);
+    }
+
+    #[test]
+    fn a_wait_error_sends_no_parent_signal_and_polls_no_more() {
+        let (mut child, calls) = Recorder::new(vec![running(), failed()]);
+        let settled = settle_lookup(&mut child, LONG, STEP, LONG);
+        assert!(matches!(settled, Settled::Unresolved));
+        assert_eq!(said(&calls), ["try_wait", "try_wait"]);
+    }
+
+    #[test]
+    fn the_deadline_signals_the_group_then_the_child_once_before_any_further_poll() {
+        let (mut child, calls) = Recorder::new(vec![running(), running(), exited()]);
+        let settled = settle_lookup(&mut child, NONE, STEP, LONG);
+        assert!(matches!(settled, Settled::EndedByCleanup));
+        assert_eq!(
+            said(&calls),
+            ["try_wait", "kill_group", "kill", "try_wait", "try_wait"]
+        );
+    }
+
+    #[test]
+    fn cleanup_not_seen_to_exit_within_the_grace_is_unresolved() {
+        let (mut child, calls) = Recorder::new(vec![running(), running()]);
+        let settled = settle_lookup(&mut child, NONE, STEP, NONE);
+        assert!(matches!(settled, Settled::Unresolved));
+        assert_eq!(said(&calls), ["try_wait", "kill_group", "kill", "try_wait"]);
+    }
+
+    #[test]
+    fn cleanup_stops_at_a_failed_poll_and_signals_no_more() {
+        let (mut child, calls) = Recorder::new(vec![running(), running(), failed()]);
+        let settled = settle_lookup(&mut child, NONE, STEP, LONG);
+        assert!(matches!(settled, Settled::Unresolved));
+        assert_eq!(
+            said(&calls),
+            ["try_wait", "kill_group", "kill", "try_wait", "try_wait"]
+        );
+    }
+
+    #[test]
+    fn cleanup_with_both_signals_failed_still_polls_and_is_unresolved() {
+        let (mut child, calls) = Recorder::new(vec![running(), running()]);
+        child.signals_fail = true;
+        let settled = settle_lookup(&mut child, NONE, STEP, NONE);
+        assert!(matches!(settled, Settled::Unresolved));
+        assert_eq!(said(&calls), ["try_wait", "kill_group", "kill", "try_wait"]);
+    }
+
+    #[test]
+    fn a_second_lookup_is_refused_while_one_holds_the_slot() {
+        let slot = Mutex::new(LookupSlot::<Recorder>::Free);
+        let first = reserve(&slot).expect("the slot is free");
+        assert!(reserve(&slot).is_err(), "a lookup runs");
+        drop(first);
+        assert!(
+            reserve(&slot).is_ok(),
+            "no child was started, so it is free"
+        );
+    }
+
+    #[test]
+    fn a_child_seen_to_exit_frees_the_slot() {
+        let slot = Mutex::new(LookupSlot::<Recorder>::Free);
+        let (child, _) = Recorder::new(Vec::new());
+        let mut reserved = reserve(&slot).expect("free");
+        reserved.hold(child);
+        assert!(reserved.seen_to_exit().is_some());
+        drop(reserved);
+        assert!(matches!(*slot.lock().expect("slot"), LookupSlot::Free));
+    }
+
+    #[test]
+    fn an_unresolved_child_closes_the_slot_until_it_is_seen_to_exit_and_is_never_signalled() {
+        let slot = Mutex::new(LookupSlot::<Recorder>::Free);
+        let (child, calls) = Recorder::new(vec![running(), failed(), exited()]);
+        let mut reserved = reserve(&slot).expect("free");
+        reserved.hold(child);
+        drop(reserved);
+        assert!(matches!(
+            *slot.lock().expect("slot"),
+            LookupSlot::Unresolved(_)
+        ));
+        assert!(reserve(&slot).is_err(), "still running");
+        assert!(reserve(&slot).is_err(), "a failed poll keeps it closed");
+        assert!(matches!(
+            *slot.lock().expect("slot"),
+            LookupSlot::Unresolved(_)
+        ));
+        let reserved = reserve(&slot).expect("seen to exit");
+        assert!(matches!(*slot.lock().expect("slot"), LookupSlot::Running));
+        drop(reserved);
+        assert_eq!(said(&calls), ["try_wait", "try_wait", "try_wait"]);
+    }
+
+    #[test]
+    fn an_unwind_while_a_child_is_held_puts_it_in_the_slot() {
+        let slot = Mutex::new(LookupSlot::<Recorder>::Free);
+        let (child, calls) = Recorder::new(Vec::new());
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut reserved = reserve(&slot).expect("free");
+            reserved.hold(child);
+            panic!("the lookup failed part way");
+        }));
+        assert!(unwound.is_err());
+        assert!(matches!(
+            *slot.lock().expect("slot"),
+            LookupSlot::Unresolved(_)
+        ));
+        assert!(said(&calls).is_empty());
+    }
+
+    #[test]
+    fn group_operand_refuses_numbers_that_name_other_targets() {
+        for refused in [0, 1, u32::MAX, i32::MAX.unsigned_abs() + 1] {
+            assert_eq!(group_operand(refused), None, "{refused}");
+        }
+        assert_eq!(group_operand(2), Some(2));
+        assert_eq!(group_operand(i32::MAX.unsigned_abs()), Some(i32::MAX));
+    }
 }
 
 #[cfg(test)]
