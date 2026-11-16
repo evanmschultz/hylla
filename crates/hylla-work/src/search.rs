@@ -51,7 +51,12 @@ use crate::embed::BoardVectors;
 use crate::head::WorkHead;
 use crate::{WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
+mod entries;
+mod entry_page;
 mod narrow;
+
+pub use entries::{EntriesFound, EntryWords};
+pub use entry_page::{EntryAsk, EntryPage, EntryPageError, EntryShown};
 
 /// A state a card is in. A card is in every state that holds for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

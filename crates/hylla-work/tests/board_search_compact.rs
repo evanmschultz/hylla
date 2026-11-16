@@ -785,6 +785,19 @@ impl Storage for CloseBeforeSearch {
         self.land_next_write().await;
         self.inner.keyword_prefix_ids(scope, prefix, at).await
     }
+    async fn work_entry_hits(
+        &self,
+        scope: &Scope,
+        whole: &[String],
+        prefix: Option<&str>,
+        at: Snapshot,
+        offset: u64,
+        rows: u32,
+    ) -> Result<Vec<hylla_storage::WorkEntryHit>, StorageError> {
+        self.inner
+            .work_entry_hits(scope, whole, prefix, at, offset, rows)
+            .await
+    }
     fn vector(&self) -> Option<&dyn VectorIndex> {
         self.inner.vector()
     }
