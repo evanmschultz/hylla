@@ -285,7 +285,7 @@ pub enum SettingsError {
     },
 
     /// A body that would give a stored profile two bodies for one kind and
-    /// action (DL-383 item 2): another component that profile names already
+    /// action: another component that profile names already
     /// holds one. Refused before the write, naming each profile and the
     /// components that would both answer.
     #[error(
@@ -338,7 +338,7 @@ pub enum SettingsError {
     /// to the filesystem ROOT (`/`, `/..`, `/a/..`, …). A root decision would
     /// blanket EVERY path on the machine from one consent row — an absurd blast
     /// radius in either direction — so trusting AND denying root are rejected
-    /// symmetrically, fail-loud (falsifier A6, DL-12). Simpler than a partial
+    /// symmetrically, fail-loud (falsifier A6). Simpler than a partial
     /// "deny-root-ok" carve-out and closes the accidental-`/` authority hole.
     #[error("trust path {path:?} normalizes to filesystem root — too broad to trust or deny")]
     TrustPathTooBroad {
@@ -741,6 +741,17 @@ pub enum SettingsError {
         field: &'static str,
     },
 
+    /// A fresh-or-kept value spelled as none of its field's values. The
+    /// spelling is left out: it is caller content, and the field and its
+    /// values say what to write.
+    #[error("{field} must be {allowed}")]
+    InvalidFreshOrKept {
+        /// The field the value was given for.
+        field: &'static str,
+        /// The spellings the field takes.
+        allowed: &'static str,
+    },
+
     /// A declared run's name is empty, or is not identical to its trimmed
     /// form. A padded name would be an entry nobody finds by the name they
     /// wrote.
@@ -961,6 +972,7 @@ impl SettingsError {
             | Self::InvalidAgentTypeName { .. }
             | Self::AgentTypeNameTaken { .. }
             | Self::AgentTypeFieldRequired { .. }
+            | Self::InvalidFreshOrKept { .. }
             | Self::InvalidDeclaredRunName { .. }
             | Self::InvalidDeclaredRunArgv { .. }
             | Self::DeclaredRunNameTaken { .. }

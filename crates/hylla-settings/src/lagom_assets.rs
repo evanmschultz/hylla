@@ -197,7 +197,7 @@ pub struct DenySetDocument {
     pub config_allow: Vec<String>,
 }
 
-/// The env switches a floor's `settings.env` may set (DL-387 item 4). Each
+/// The env switches a floor's `settings.env` may set. Each
 /// turns a harness feature OFF and carries no secret. Any other name is
 /// refused: a declared env value belongs in the environment, never on disk.
 pub const FLOOR_ENV_SWITCHES: [&str; 5] = [
@@ -1332,6 +1332,7 @@ mod tests {
             start_folder_rule: "copy the ignored files".to_owned(),
             working_folder_rule: "lanes/wt-{name}".to_owned(),
             when_cut_off: crate::WhenCutOff::Offer,
+            fresh_or_kept: crate::AgentTypeFreshOrKept::FollowBoard,
         };
         let created = db
             .agent_type_upsert(None, &declared.stated())
