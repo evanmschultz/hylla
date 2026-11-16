@@ -79,6 +79,7 @@ use crate::HyllaServer;
 
 #[path = "card_units.rs"]
 mod units;
+use units::UnitRefusal as _;
 
 /// The card and agent one serve is pinned to.
 #[derive(Debug, Clone, PartialEq, Eq)]

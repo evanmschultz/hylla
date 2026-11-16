@@ -2,12 +2,17 @@
 //!
 //! A host editing text that lives in no file, such as a board card's body, anchors it by the
 //! same block kinds, byte spans and region hashes GDD anchors a Markdown file by, so a hash
-//! an agent echoes names the bytes bage would name.
+//! an agent echoes names the bytes bage would name. The blocks are the units a patch names
+//! and changes.
 
 use std::sync::OnceLock;
 
 pub use bage::inspect::{Block, InspectError};
 pub use bage::region::hash_region;
+
+mod patch;
+
+pub use patch::{Op, OpKind, Unit, UnitError, patched, units};
 
 /// What a parse of in-memory text is labelled: bage picks its language by the name.
 const MARKDOWN_NAME: &str = "text.md";
