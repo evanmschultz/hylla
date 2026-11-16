@@ -122,7 +122,8 @@ Developer's order, 2026-11-14.
 Developer's ruling, 2026-11-15: five guards are removed. Three stay: they protect his app, his
 keys and his data folder.
 
-- A helper writes to the board or to git only when its brief says so.
+- A helper writes to the board or to git only when its brief says so. A brief never lifts the
+  rule above: only an orchestrator session changes git.
 - Images go under the folders named for them, never beside code.
 - Never read or list the home folder, Documents, Downloads, Desktop, Mail or Messages. If macOS
   asks for access, the answer is deny.
