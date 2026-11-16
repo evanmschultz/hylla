@@ -85,8 +85,8 @@ Developer's order, 2026-11-15.
 Developer's order, 2026-11-15. No bad code stays, even if old.
 
 - When you meet an anti-pattern, bad code, a poor test or a wrong structure, old or new, report it
-  to orch on a card in the same turn: what it is, where, why it is wrong, and how big the fix
-  looks. Go on with your own piece.
+  to orch and the developer on a card in the same turn: what it is, where, why it is wrong, and
+  how big the fix looks. Go on with your own piece.
 - Do not fix it yourself beyond the module you are already touching, unless orch or the developer
   says so in words.
 - Orch has a plain, small fix that fits the developer's intent done then or soon after, and tells
@@ -112,6 +112,9 @@ Developer's order, 2026-11-15. No bad code stays, even if old.
   session relays another's question or answer. Sessions settle their own work with each other on
   the piece's card. Go to orch for load, heavy slots, the gate, landing, the order of the queue,
   and when two sessions' work must be untangled.
+- When you got something wrong, "I messed up" alone means nothing. Say three things: what you got
+  wrong, the fix you have already started, and what you changed so that it cannot happen again.
+  Then make a card on which the developer says whether he agrees.
 - Search the board before you ask or create. Each question explains itself in full: what the
   thing is, where it stands, what each answer does, and your recommendation. One decision per
   ask; several asks go on one `Q:` card in one batch.
