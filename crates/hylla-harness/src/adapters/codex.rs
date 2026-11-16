@@ -1405,7 +1405,10 @@ mod tests {
     fn a_declared_override_of_a_telemetry_switch_refuses() {
         let (_tmp, run) = seeded();
         for (pair, key) in [
-            ("check_for_update_on_startup=true", "check_for_update_on_startup"),
+            (
+                "check_for_update_on_startup=true",
+                "check_for_update_on_startup",
+            ),
             ("analytics.enabled=true", "analytics.enabled"),
             ("feedback={}", "feedback"),
         ] {
