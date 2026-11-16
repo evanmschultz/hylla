@@ -560,6 +560,21 @@ impl WorkHead {
         card: &NodeId,
     ) -> Result<Option<(Option<String>, String)>, WorkError> {
         let node = self.node(question)?;
+        if self.raised_by_card(question, card)? {
+            return Ok(None);
+        }
+        Ok(Some((node.title, node.body)))
+    }
+
+    /// Whether `question` is the one `card` raised about itself: its single
+    /// `caused_by` edge points at `card`, and it hangs `on` it. Read from the
+    /// stored edges alone, so a question whose own row is damaged still
+    /// answers; a question asked on purpose or a follow-up answers `false`.
+    ///
+    /// # Errors
+    /// [`WorkError::Corrupt`] for an unknown edge kind, more than one cause,
+    /// or a question caused by `card` but not on it.
+    pub fn raised_by_card(&self, question: &NodeId, card: &NodeId) -> Result<bool, WorkError> {
         let edges = self.edges_from(question)?;
         let causes: Vec<_> = edges
             .iter()
@@ -572,7 +587,7 @@ impl WorkHead {
             });
         }
         if !causes.first().is_some_and(|cause| cause.to == *card) {
-            return Ok(Some((node.title, node.body)));
+            return Ok(false);
         }
         if !edges
             .iter()
@@ -583,7 +598,7 @@ impl WorkHead {
                 reason: "automatic question is not on its causing card".into(),
             });
         }
-        Ok(None)
+        Ok(true)
     }
 
     fn question_word_source(

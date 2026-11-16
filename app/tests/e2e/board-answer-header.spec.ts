@@ -2003,9 +2003,15 @@ test.describe("answering a board question (live devserver)", () => {
                 node.parentElement?.closest('[aria-hidden="true"]')
               )
                 continue;
+              // The reply label's title is cut to one line on purpose; its box,
+              // not its whole text, must stay inside and clear of icons.
+              const cut = node.parentElement?.closest("[data-reply-label-cut]");
               const range = document.createRange();
               range.selectNodeContents(node);
-              for (const rect of range.getClientRects()) {
+              const rects = cut
+                ? [cut.getBoundingClientRect()]
+                : [...range.getClientRects()];
+              for (const rect of rects) {
                 if (rect.width === 0) continue;
                 if (
                   rect.left < bounds.left - 0.5 ||
@@ -2032,6 +2038,7 @@ test.describe("answering a board question (live devserver)", () => {
               const parent = node.parentElement;
               if (
                 parent &&
+                !cut &&
                 (parent.scrollWidth > parent.clientWidth + 1 ||
                   getComputedStyle(parent).textOverflow === "ellipsis")
               )
@@ -2052,8 +2059,12 @@ test.describe("answering a board question (live devserver)", () => {
           questionReadable(await layout(page)),
           "question stays visible while replying",
         ).toBe("readable");
-        await expect(form.locator("[data-composer-head] label")).toHaveText(
-          "Your reply",
+        // One line names the question; its whole text is its title.
+        const heading = form.locator("[data-composer-head] label");
+        await expect(heading).toHaveText(`Your reply to: ${HEADLINE}`);
+        await expect(heading.locator("[data-reply-label]")).toHaveAttribute(
+          "title",
+          `Your reply to: ${HEADLINE}`,
         );
         await expect(box).toBeFocused();
         const send = form.getByRole("button", { name: "Send reply" });
@@ -2820,20 +2831,15 @@ test.describe("answering a board question (live devserver)", () => {
     const key = `e2e-own-words-${project}-${testInfo.testId}-${Date.now().toString(36)}`;
     const TITLE = `Pick the retry policy ${project}`;
     const BODY = "The embedding step fails loud when the provider is down.";
+    // Made in the needs-you column, the card raises its own question: the
+    // card's title, the card's text. A question asked of it keeps its words.
     const card = workWrite("hylla_card_create", {
       card_id: key,
       author: "e2e-orchestrator",
-      column: "backlog",
+      column: "waiting_on_human",
       title: TITLE,
       body: BODY,
     }) as { node_id: string };
-    // The shape a needs-you column raises: the card's title, the card's text.
-    workWrite("hylla_question_ask", {
-      card_id: key,
-      author: "e2e-orchestrator",
-      title: TITLE,
-      body: BODY,
-    });
 
     await page.goto(KANBAN_URL);
     const opener = await boardTile(page, card.node_id);
