@@ -24,6 +24,9 @@
 
 pub mod admission;
 
+/// Core host: the functions the core calls at its start and on each tick, and a host for tests.
+pub mod core_host;
+
 /// The gate every spawned agent's MCP entry launches runs inside the host's own Hylla binary.
 /// Re-exported so a host names its program and answers the gate argv without a harness edge.
 pub use hylla_harness::{
