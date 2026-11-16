@@ -1424,6 +1424,9 @@ pub struct KanbanQuestion {
     pub notify: Option<bool>,
     /// Id of the question this one follows up, when it is a follow-up.
     pub caused_by: Option<String>,
+    /// `true` for the question the card raised about itself; `false` for one
+    /// asked on purpose. From the stored cause edge, never the title or the id.
+    pub raised_by_card: bool,
     /// Answers, in the order they were added; empty while the question is open.
     pub answers: Vec<KanbanEntry>,
     /// Files attached to the question, in the order they were added.

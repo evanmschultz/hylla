@@ -1348,6 +1348,11 @@ export interface KanbanQuestion {
   notify?: boolean | null;
   /** Id of the question this one follows up, when it is a follow-up. */
   caused_by: string | null;
+  /**
+   * Whether the card raised this question about itself, from its own words.
+   * Absent from a backend that does not send it.
+   */
+  raised_by_card?: boolean;
   answers: KanbanEntry[];
   /** Files attached to the question, in the order they were added. */
   attachments?: KanbanAttachment[];
