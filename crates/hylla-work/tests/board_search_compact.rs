@@ -894,8 +894,8 @@ async fn hits_the_text_check_drops_cost_a_few_walks_not_one_a_page() {
         .expect("walk");
     assert_eq!(kept.hits.len(), KEPT_THEN_DROPPED, "the store keeps each");
     let walks = store.entry_walks.load(Ordering::SeqCst);
-    assert!(
-        (2..=3).contains(&walks),
+    assert_eq!(
+        walks, 2,
         "{walks} walks for {KEPT_THEN_DROPPED} hits kept and then dropped"
     );
 }

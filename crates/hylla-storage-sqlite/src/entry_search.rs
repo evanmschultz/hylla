@@ -726,8 +726,10 @@ mod tests {
                     .all(|detail| detail.starts_with("SEARCH")),
                 "{format:?}: {plan:?}"
             );
-            // Each hit's row is read once, by its rowid, and the Legacy
-            // own-text check reads that same row: no other read of `nodes`.
+            // The ranking reads each hit's row once, by its rowid, and the
+            // Legacy own-text check reads that same row: no other read of
+            // `nodes` there. The card seek reads a walked hit's row again by
+            // its row number, which is what keeps a hit never walked cheap.
             assert_eq!(
                 ranked
                     .iter()

@@ -302,7 +302,10 @@ async fn seed_in(
 }
 
 /// One measured ask: the page's items and whether `next` is set, or the
-/// refusal of a cursor past the last match; then steps, rows, ms.
+/// refusal of a cursor past the last match; then steps, rows, ms. The steps
+/// are what the store's counter added: a read that the store runs again
+/// after contention counts both tries, so a budget holds on a board no
+/// other writer touches, as these are.
 type Measured = (Result<(usize, bool), String>, u64, u64, f64);
 
 async fn measure(board: &Seeded, request: LinkCandidatesRequest) -> Measured {
