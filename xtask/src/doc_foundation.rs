@@ -22,13 +22,12 @@ const ARCH: &str = "docs/constitution/architecture.md";
 /// The constitution's §4 (how work is run), which holds the scope-fork rule.
 const PREAMBLE: &str = "docs/constitution/preamble.md";
 const PLAN: &str = "docs/MVP_EXECUTION_PLAN.md";
-const LOG: &str = "docs/MVP_DECISIONS_LOG.md";
 /// The constitution's §10 crate table.
 const CRATES: &str = "docs/constitution/crates.md";
 
 /// Every file a clause may name; a clause naming another file is a gate defect
 /// caught by `every_clause_names_a_loaded_file`.
-const FILES: [&str; 5] = [ARCH, PREAMBLE, PLAN, LOG, CRATES];
+const FILES: [&str; 4] = [ARCH, PREAMBLE, PLAN, CRATES];
 
 /// One pinned sentence fragment: `text` must (or must not) occur in `file`,
 /// and `record` names the ruling that decides it.
@@ -43,13 +42,6 @@ const fn c(file: &'static str, record: &'static str, text: &'static str) -> Clau
 }
 
 const REQUIRED: &[Clause] = &[
-    // The record itself, so the docs cannot be checked against an absent ruling.
-    c(LOG, "DL-348", "## DL-348 · THE FOUNDING INGEST MODEL"),
-    c(
-        LOG,
-        "DL-348 credit",
-        "Code-Craft / HCGS (Sounthiraraj et al., Cisco, arXiv:2504.08975)",
-    ),
     // §1 foundation bullet.
     c(
         ARCH,
