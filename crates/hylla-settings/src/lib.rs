@@ -27,6 +27,7 @@
 //!   at all: it is stored exactly as declared, so a literal typed there is
 //!   persisted in plaintext.
 
+mod agent_types;
 mod apns_devices;
 mod archive_purge;
 mod artifact_profile;
@@ -97,6 +98,7 @@ mod vocab;
 mod workbench;
 mod workflow;
 
+pub use agent_types::{AgentTypeDeclaration, AgentTypeRow, AgentTypeWrite, WhenCutOff};
 pub use apns_devices::{APNS_DEVICE_KEY_PREFIX, ApnsDevice, ApnsDeviceError, ApnsEnvironment};
 pub use archive_purge::{
     ARCHIVE_PURGE_KEY, ArchiveKeepRule, ArchivePurgeDeclaration, shipped_archive_purge,
@@ -893,7 +895,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 65);
+        assert_eq!(v, 66);
 
         for table in [
             "settings",
@@ -928,6 +930,7 @@ mod tests {
             "board_card_kinds",
             "board_entry_labels",
             "settings_decisions",
+            "agent_types",
         ] {
             let mut rows = db
                 .conn()

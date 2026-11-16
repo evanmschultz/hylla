@@ -153,6 +153,7 @@ impl SettingsDb {
             if !self.lagom_asset_declared(kind, name).await? {
                 return Err(SettingsError::UnknownLagomAsset {
                     kind,
+                    table: ROUTE_SEED_SET,
                     column: kind.route_column(),
                     name: name.to_owned(),
                 });

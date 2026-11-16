@@ -693,30 +693,65 @@ pub enum SettingsError {
         reason: String,
     },
 
-    /// A route names a ceiling or deny set that no row and no shipped
-    /// definition declares, so the spawn could not resolve it.
+    /// A route or an agent type names a ceiling or deny set that no row and no
+    /// shipped definition declares, so the spawn could not resolve it.
     #[error(
-        "agent_routes.{column} names {kind} {name:?}, which is not declared; \
+        "{table}.{column} names {kind} {name:?}, which is not declared; \
          `hylla settings list` shows the declared names"
     )]
     UnknownLagomAsset {
         /// Which kind of document.
         kind: crate::LagomAsset,
-        /// The route column that named it.
+        /// The table whose row named it.
+        table: &'static str,
+        /// The column that named it.
         column: &'static str,
         /// The name that resolved to nothing.
         name: String,
     },
 
+    /// An agent type's name is empty, or is not identical to its trimmed form.
+    /// The name is how a person finds the type, so a padded name would be a
+    /// second entry nobody finds by the name they wrote.
+    #[error("agent type name is not usable: {reason}")]
+    InvalidAgentTypeName {
+        /// Which half of the rule the name broke.
+        reason: &'static str,
+    },
+
+    /// Another agent type already has this name.
+    #[error("an agent type named {name:?} already exists")]
+    AgentTypeNameTaken {
+        /// The name the write asked for.
+        name: String,
+    },
+
+    /// An update named an agent type id that no row has.
+    #[error("no agent type has id {id:?}")]
+    AgentTypeNotFound {
+        /// The id the update named.
+        id: String,
+    },
+
+    /// An agent type update left out a field. An update replaces the whole
+    /// entry, so a left-out field would silently overwrite what is stored.
+    #[error("an agent type update must give {field}")]
+    AgentTypeFieldRequired {
+        /// The field the update left out.
+        field: &'static str,
+    },
+
     /// A reset targeted a ceiling or deny set with no shipped default that
-    /// routes still name; removing it would strand them.
+    /// routes or agent types still name; removing it would strand them.
     #[error("{kind} {name:?} is still named by agent routes {agent_types:?}")]
     LagomAssetInUse {
         /// Which kind of document.
         kind: crate::LagomAsset,
         /// The name the reset targeted.
         name: String,
-        /// `agent_type` of every route naming it, ascending.
+        /// `agent_type` of every route naming it, ascending; then
+        /// `agent type <name>` for every agent type whose lagom limit names
+        /// it, ascending by name.
         agent_types: Vec<String>,
     },
 
@@ -892,9 +927,14 @@ impl SettingsError {
             | Self::InvalidProfileEnvName { .. }
             | Self::InvalidLagomAsset { .. }
             | Self::UnknownLagomAsset { .. }
+            | Self::InvalidAgentTypeName { .. }
+            | Self::AgentTypeNameTaken { .. }
+            | Self::AgentTypeFieldRequired { .. }
             | Self::InvalidBoardSearch { .. }
             | Self::InvalidBoardDeclaration { .. } => true,
-            Self::LagomAssetInUse { .. }
+            // A miss, as `PromptNotFound` is.
+            Self::AgentTypeNotFound { .. }
+            | Self::LagomAssetInUse { .. }
             | Self::UnknownBoardDeclaration { .. }
             | Self::BoardDeclarationInUse { .. }
             | Self::PromptNotFound { .. }

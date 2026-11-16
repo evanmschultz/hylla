@@ -37,6 +37,9 @@ pub mod view;
 /// block itself lives in, so this needs no `tools/mod.rs` beyond the
 /// per-tool files and this declaration.
 pub mod tools {
+    /// `hylla_admin_agent_type_{upsert,get,list,delete}` — orch-only
+    /// administration of the types of agent a user defines.
+    pub mod admin_agent_types;
     /// `hylla_admin_artifact_type_{list,get,create,update,delete,default_set}`
     /// and `hylla_admin_prompt_set_types_set` — orch-only artifact-type
     /// registry administration.
@@ -1304,6 +1307,7 @@ impl HyllaServer {
             + Self::admin_workflows_tool_router()
             + Self::admin_harnesses_tool_router()
             + Self::admin_routes_tool_router()
+            + Self::admin_agent_types_tool_router()
             + Self::admin_phone_link_tool_router()
             + Self::terminal_tool_router()
             + Self::card_tool_router()
