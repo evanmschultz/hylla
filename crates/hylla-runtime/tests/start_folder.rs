@@ -171,12 +171,14 @@ fn no_link_is_written_even_from_a_link_source() {
     write(&real, b"{\"real\":true}");
     symlink(&real, sources.join("link.json")).expect("the link is made");
     let linked = folder(&sources, "linked");
-    symlink(real, linked.join("inner.json")).expect("the link is made");
+    symlink(&real, linked.join("inner.json")).expect("the link is made");
     let base = folder(tmp.path(), "base");
 
+    // The links' target is chosen too, so both links may be followed.
     let prepared = make(
         &base,
         &[
+            entry(EntrySource::File(real.clone()), "real.json"),
             entry(EntrySource::File(sources.join("link.json")), "link.json"),
             entry(EntrySource::Folder(linked), "linked"),
         ],
@@ -188,6 +190,271 @@ fn no_link_is_written_even_from_a_link_source() {
         assert!(is_real_file(&path), "{place} is a real file");
         assert_eq!(read(&path), b"{\"real\":true}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_inside_a_folder_source_to_a_file_in_the_same_source_is_copied_as_a_real_file() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().expect("a temporary folder");
+    let skills = folder(tmp.path(), "skills");
+    write(&skills.join("review/SKILL.md"), b"review");
+    symlink(skills.join("review/SKILL.md"), skills.join("alias.md")).expect("the link is made");
+    let base = folder(tmp.path(), "base");
+
+    let prepared = make(&base, &[entry(EntrySource::Folder(skills), "skills")])
+        .expect("the start folder is prepared");
+
+    let copy = prepared.path.join("skills/alias.md");
+    assert!(is_real_file(&copy));
+    assert_eq!(read(&copy), b"review");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_file_in_another_chosen_source_is_copied_as_a_real_file() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().expect("a temporary folder");
+    let settings = tmp.path().join("settings.json");
+    write(&settings, b"{}");
+    let skills = folder(tmp.path(), "skills");
+    symlink(&settings, skills.join("settings.json")).expect("the link is made");
+    let base = folder(tmp.path(), "base");
+
+    let prepared = make(
+        &base,
+        &[
+            entry(EntrySource::Folder(skills), "skills"),
+            entry(EntrySource::File(settings), "settings.json"),
+        ],
+    )
+    .expect("the start folder is prepared");
+
+    let copy = prepared.path.join("skills/settings.json");
+    assert!(is_real_file(&copy));
+    assert_eq!(read(&copy), b"{}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_inside_a_folder_source_to_a_folder_inside_it_is_copied_as_real_folders_and_files() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().expect("a temporary folder");
+    let skills = folder(tmp.path(), "skills");
+    write(&skills.join("shared/notes.md"), b"notes");
+    write(&skills.join("review/SKILL.md"), b"review");
+    // A sibling folder, not one that holds the link, so no loop is made.
+    symlink(skills.join("shared"), skills.join("review/shared")).expect("the link is made");
+    let base = folder(tmp.path(), "base");
+
+    let prepared = make(&base, &[entry(EntrySource::Folder(skills), "skills")])
+        .expect("the start folder is prepared");
+
+    let copy = prepared.path.join("skills/review/shared");
+    let meta = fs::symlink_metadata(&copy).expect("the copy exists");
+    assert!(
+        meta.file_type().is_dir(),
+        "the linked folder is a real folder"
+    );
+    assert!(is_real_file(&copy.join("notes.md")));
+    assert_eq!(read(&copy.join("notes.md")), b"notes");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_out_of_every_chosen_source_is_refused_and_names_both_paths() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().expect("a temporary folder");
+    let secret = tmp.path().join("secret.txt");
+    write(&secret, b"not chosen");
+    let skills = folder(tmp.path(), "skills");
+    let link = skills.join("leak.txt");
+    symlink(&secret, &link).expect("the link is made");
+    let target = fs::canonicalize(&secret).expect("the target resolves");
+    let base = folder(tmp.path(), "base");
+
+    let err = make(&base, &[entry(EntrySource::Folder(skills), "skills")])
+        .expect_err("a link out is refused");
+
+    assert!(
+        matches!(&err, StartFolderError::LinkOutside { link: found, target: to }
+            if *found == link && *to == target),
+        "{err:?}"
+    );
+    let message = err.to_string();
+    assert!(message.contains(&link.display().to_string()), "{message}");
+    assert!(message.contains(&target.display().to_string()), "{message}");
+    assert_eq!(count(&base), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_out_in_the_second_entry_leaves_no_made_folder() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().expect("a temporary folder");
+    let secret = tmp.path().join("secret.txt");
+    write(&secret, b"not chosen");
+    let skills = folder(tmp.path(), "skills");
+    symlink(&secret, skills.join("leak.txt")).expect("the link is made");
+    let base = folder(tmp.path(), "base");
+
+    let err = make(
+        &base,
+        &[
+            entry(text("rules"), "AGENTS.md"),
+            entry(EntrySource::Folder(skills), "skills"),
+        ],
+    )
+    .expect_err("a link out is refused");
+
+    assert!(
+        matches!(&err, StartFolderError::LinkOutside { .. }),
+        "{err:?}"
+    );
+    assert_eq!(count(&base), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_out_into_a_given_folder_call_adds_nothing_to_it() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().expect("a temporary folder");
+    let secret = tmp.path().join("secret.txt");
+    write(&secret, b"not chosen");
+    let skills = folder(tmp.path(), "skills");
+    symlink(&secret, skills.join("leak.txt")).expect("the link is made");
+    let given = folder(tmp.path(), "given");
+    write(&given.join("notes.txt"), b"kept");
+    let before = listing(&given);
+    // A given folder no one may write to: a write before the refusal would fail with another
+    // error, so only a refusal in planning gives `LinkOutside`.
+    set_mode(&given, 0o555);
+
+    let result = prepare_start_folder(
+        FolderRule::UseGiven(given.clone()),
+        tmp.path(),
+        &[
+            entry(text("rules"), "AGENTS.md"),
+            entry(EntrySource::Folder(skills), "skills"),
+        ],
+        None,
+    );
+    set_mode(&given, 0o755);
+    let err = result.expect_err("a link out is refused");
+
+    assert!(
+        matches!(&err, StartFolderError::LinkOutside { .. }),
+        "{err:?}"
+    );
+    assert_eq!(listing(&given), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_source_that_is_a_link_to_something_not_chosen_is_refused() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().expect("a temporary folder");
+    let secret = tmp.path().join("secret.json");
+    write(&secret, b"{}");
+    let link = tmp.path().join("settings.json");
+    symlink(&secret, &link).expect("the link is made");
+    let target = fs::canonicalize(&secret).expect("the target resolves");
+    let base = folder(tmp.path(), "base");
+
+    let err = make(
+        &base,
+        &[entry(EntrySource::File(link.clone()), "settings.json")],
+    )
+    .expect_err("a link source to something not chosen is refused");
+
+    assert!(
+        matches!(&err, StartFolderError::LinkOutside { link: found, target: to }
+            if *found == link && *to == target),
+        "{err:?}"
+    );
+    assert_eq!(count(&base), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_source_that_is_a_link_is_judged_however_its_end_is_spelled() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().expect("a temporary folder");
+    let outside = folder(tmp.path(), "outside");
+    write(&outside.join("secret.txt"), b"not chosen");
+    let target = fs::canonicalize(&outside).expect("the target resolves");
+    let link = tmp.path().join("skills");
+    symlink(&outside, &link).expect("the link is made");
+    // A second source with a link into the same place: it must not be allowed by the first.
+    let other = folder(tmp.path(), "other");
+    symlink(outside.join("secret.txt"), other.join("leak.txt")).expect("the link is made");
+    let base = folder(tmp.path(), "base");
+
+    // A trailing `/` or `/.` makes the system follow the link, so the spelling must not hide it.
+    for spelled in [link.join(""), link.join(".")] {
+        let err = make(
+            &base,
+            &[
+                entry(EntrySource::Folder(spelled.clone()), "skills"),
+                entry(EntrySource::Folder(other.clone()), "other"),
+            ],
+        )
+        .expect_err("a link source to something not chosen is refused");
+
+        assert!(
+            matches!(&err, StartFolderError::LinkOutside { link: found, target: to }
+                if *found == link && *to == target),
+            "{}: {err:?}",
+            spelled.display()
+        );
+    }
+    assert_eq!(count(&base), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_source_under_a_linked_parent_folder_is_not_refused() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().expect("a temporary folder");
+    let real = folder(tmp.path(), "real");
+    let alias = tmp.path().join("alias");
+    symlink(&real, &alias).expect("the link is made");
+    // Every source is given through the linked parent, as the system temp folder is on a Mac.
+    write(&alias.join("settings.json"), b"{}");
+    write(&alias.join("skills/review/SKILL.md"), b"review");
+    symlink(
+        alias.join("skills/review/SKILL.md"),
+        alias.join("skills/alias.md"),
+    )
+    .expect("the link is made");
+    let base = folder(&real, "base");
+    let base = alias.join(base.file_name().expect("the base has a name"));
+
+    let prepared = make(
+        &base,
+        &[
+            entry(
+                EntrySource::File(alias.join("settings.json")),
+                "settings.json",
+            ),
+            entry(EntrySource::Folder(alias.join("skills")), "skills"),
+        ],
+    )
+    .expect("the start folder is prepared");
+
+    assert!(is_real_file(&prepared.path.join("settings.json")));
+    let copy = prepared.path.join("skills/alias.md");
+    assert!(is_real_file(&copy));
+    assert_eq!(read(&copy), b"review");
 }
 
 #[test]
