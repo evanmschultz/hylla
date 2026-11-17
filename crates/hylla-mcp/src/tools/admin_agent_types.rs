@@ -6,7 +6,7 @@
 //! Every rule a type must follow is the storage leaf's; this surface lowers the
 //! wire shape, makes one call, and carries the refusal out by its own tag.
 
-use hylla_settings::{AgentTypeDeclaration, AgentTypeRow, AgentTypeWrite, WhenCutOff};
+use hylla_settings::{AgentTypeFreshOrKept, AgentTypeRow, AgentTypeWrite, WhenCutOff};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
@@ -54,6 +54,10 @@ pub(crate) enum AdminAgentTypeToolError {
     /// left out: it is caller content.
     #[error("agent type when_cut_off must be bring_back or offer")]
     InvalidWhenCutOff,
+    /// The `fresh_or_kept` token is not `fresh`, `kept` or `follow_board`. The
+    /// value is left out: it is caller content.
+    #[error("agent type fresh_or_kept must be fresh, kept or follow_board")]
+    InvalidFreshOrKept,
     /// No `settings.db` is wired, or it refused the operation.
     #[error(transparent)]
     Settings(#[from] crate::tools::settings::SettingsModelToolError),
@@ -125,17 +129,28 @@ impl From<AdminAgentTypeToolError> for rmcp::ErrorData {
             ),
             AdminAgentTypeToolError::InvalidWhenCutOff => rmcp::ErrorData::invalid_params(
                 message,
-                Some(serde_json::json!({ "hylla_error": "invalid-agent-type-when-cut-off" })),
+                Some(serde_json::json!({
+                    "hylla_error": "invalid-agent-type-when-cut-off",
+                    "field": "when_cut_off",
+                })),
+            ),
+            AdminAgentTypeToolError::InvalidFreshOrKept => rmcp::ErrorData::invalid_params(
+                message,
+                Some(serde_json::json!({
+                    "hylla_error": "invalid-agent-type-fresh-or-kept",
+                    "field": "fresh_or_kept",
+                })),
             ),
             AdminAgentTypeToolError::Settings(inner) => inner.into(),
         }
     }
 }
 
-/// Caller-supplied agent type. Every field but `when_cut_off` is required: the
-/// write replaces the declaration, so a default would silently clear what is
-/// stored. A create may leave out `when_cut_off` and gets the settings
-/// default; an update that leaves it out is refused by the store.
+/// Caller-supplied agent type. Every field but `when_cut_off` and
+/// `fresh_or_kept` is required: the write replaces the declaration, so a
+/// default would silently clear what is stored. A create may leave either out
+/// and gets the settings default; an update that leaves one out is refused by
+/// the store.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AgentTypeDeclarationWire {
@@ -162,17 +177,29 @@ pub struct AgentTypeDeclarationWire {
     /// update must give it.
     #[serde(default)]
     pub when_cut_off: Option<String>,
+    /// What Hylla does with an agent of this type once its work is done:
+    /// `fresh`, `kept` or `follow_board`, which takes the board's switch. Left
+    /// out on create means `follow_board`; an update must give it.
+    #[serde(default)]
+    pub fresh_or_kept: Option<String>,
 }
 
 impl AgentTypeDeclarationWire {
     /// Lowers the wire declaration onto the write. A left-out `when_cut_off`
-    /// stays left out: the store decides what that means.
+    /// or `fresh_or_kept` stays left out: the store decides what that means.
     fn lower(self) -> Result<AgentTypeWrite, AdminAgentTypeToolError> {
         let when_cut_off = self
             .when_cut_off
             .map(|raw| WhenCutOff::declared(&raw).ok_or(AdminAgentTypeToolError::InvalidWhenCutOff))
             .transpose()?;
-        Ok(AgentTypeDeclaration {
+        let fresh_or_kept = self
+            .fresh_or_kept
+            .map(|raw| {
+                AgentTypeFreshOrKept::declared(&raw)
+                    .ok_or(AdminAgentTypeToolError::InvalidFreshOrKept)
+            })
+            .transpose()?;
+        Ok(AgentTypeWrite {
             name: self.name,
             constitutions: self.constitutions,
             lagom_limit: self.lagom_limit,
@@ -183,6 +210,7 @@ impl AgentTypeDeclarationWire {
             start_folder_rule: self.start_folder_rule,
             working_folder_rule: self.working_folder_rule,
             when_cut_off,
+            fresh_or_kept,
         })
     }
 }
@@ -213,6 +241,9 @@ pub struct AgentTypeOutput {
     /// What Hylla does with an agent of this type whose session was cut off:
     /// `bring_back` or `offer`.
     pub when_cut_off: String,
+    /// What Hylla does with an agent of this type once its work is done:
+    /// `fresh`, `kept` or `follow_board`.
+    pub fresh_or_kept: String,
 }
 
 impl From<AgentTypeRow> for AgentTypeOutput {
@@ -230,6 +261,7 @@ impl From<AgentTypeRow> for AgentTypeOutput {
             start_folder_rule: d.start_folder_rule,
             working_folder_rule: d.working_folder_rule,
             when_cut_off: d.when_cut_off.as_str().to_owned(),
+            fresh_or_kept: d.fresh_or_kept.as_str().to_owned(),
         }
     }
 }
@@ -367,7 +399,9 @@ impl HyllaServer {
         description = "Orch-only: creates one agent type, or replaces the one its id names. \
                        lagom_limit must name a declared lagom ceiling. \
                        when_cut_off is bring_back or offer; left out on create means \
-                       bring_back, and an update must give it."
+                       bring_back, and an update must give it. \
+                       fresh_or_kept is fresh, kept or follow_board; left out on create \
+                       means follow_board, and an update must give it."
     )]
     async fn hylla_admin_agent_type_upsert_tool(
         &self,
@@ -456,11 +490,105 @@ mod tests {
         .expect("a complete declaration parses")
     }
 
-    /// [`wire`] with `when_cut_off` set to `token`.
+    /// [`wire`] with `when_cut_off` set to `token` and `fresh_or_kept` given,
+    /// so an update states every field.
     fn wire_cut_off(name: &str, token: &str) -> AgentTypeDeclarationWire {
         let mut declared = wire(name, "builder");
         declared.when_cut_off = Some(token.to_owned());
+        declared.fresh_or_kept = Some("follow_board".to_owned());
         declared
+    }
+
+    /// [`wire`] with `fresh_or_kept` set to `token` and `when_cut_off` given.
+    fn wire_fresh_or_kept(name: &str, token: &str) -> AgentTypeDeclarationWire {
+        let mut declared = wire_cut_off(name, "bring_back");
+        declared.fresh_or_kept = Some(token.to_owned());
+        declared
+    }
+
+    /// A create that leaves out `fresh_or_kept` reads back `follow_board`;
+    /// one that sends `kept` reads back `kept` on a get; an update that leaves
+    /// it out is refused naming the field and writes nothing; a token that is
+    /// none of the three is refused with its own tag.
+    #[tokio::test]
+    async fn fresh_or_kept_round_trips_and_an_update_must_give_it() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let server = orch_server(db.clone()).await;
+        let mut left_out = wire_cut_off("plain-type", "bring_back");
+        left_out.fresh_or_kept = None;
+        let plain = server
+            .run_admin_agent_type_upsert(AdminAgentTypeUpsertParams {
+                id: None,
+                agent_type: left_out,
+            })
+            .await
+            .expect("create without fresh_or_kept")
+            .agent_type;
+        assert_eq!(plain.fresh_or_kept, "follow_board");
+
+        let kept = server
+            .run_admin_agent_type_upsert(AdminAgentTypeUpsertParams {
+                id: None,
+                agent_type: wire_fresh_or_kept("kept-type", "kept"),
+            })
+            .await
+            .expect("create kept")
+            .agent_type;
+        let got = server
+            .run_admin_agent_type_get(AdminAgentTypeGetParams {
+                id: Some(kept.id.clone()),
+                name: None,
+            })
+            .await
+            .expect("get")
+            .agent_type
+            .expect("found");
+        assert_eq!(got.fresh_or_kept, "kept");
+
+        let mut update = wire_cut_off("kept-renamed", "bring_back");
+        update.fresh_or_kept = None;
+        let err: rmcp::ErrorData = server
+            .run_admin_agent_type_upsert(AdminAgentTypeUpsertParams {
+                id: Some(kept.id.clone()),
+                agent_type: update,
+            })
+            .await
+            .expect_err("an update without fresh_or_kept must refuse")
+            .into();
+        let data = err.data.as_ref().expect("data");
+        assert_eq!(data["hylla_error"], "agent-type-field-required", "{err:?}");
+        assert_eq!(data["field"], "fresh_or_kept", "{err:?}");
+        let stored = db
+            .agent_type_get(&kept.id)
+            .await
+            .expect("get")
+            .expect("row");
+        assert_eq!(
+            stored.declaration.name, "kept-type",
+            "a refused update wrote"
+        );
+        assert_eq!(stored.declaration.fresh_or_kept, AgentTypeFreshOrKept::Kept);
+
+        let err: rmcp::ErrorData = server
+            .run_admin_agent_type_upsert(AdminAgentTypeUpsertParams {
+                id: None,
+                agent_type: wire_fresh_or_kept("odd-type", "warm"),
+            })
+            .await
+            .expect_err("an unknown token must refuse")
+            .into();
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        let data = err.data.as_ref().expect("data");
+        assert_eq!(
+            data["hylla_error"], "invalid-agent-type-fresh-or-kept",
+            "{err:?}"
+        );
+        assert_eq!(data["field"], "fresh_or_kept", "{err:?}");
+        assert_eq!(
+            db.agent_type_get_by_name("odd-type").await.expect("get"),
+            None,
+            "a refused entry wrote a row"
+        );
     }
 
     /// A create that leaves out `when_cut_off` reads back `bring_back`; one
@@ -571,6 +699,7 @@ mod tests {
             data["hylla_error"], "invalid-agent-type-when-cut-off",
             "{err:?}"
         );
+        assert_eq!(data["field"], "when_cut_off", "{err:?}");
         assert!(
             db.agent_type_list(None)
                 .await

@@ -62,17 +62,58 @@ impl WhenCutOff {
     }
 }
 
-/// What a person declares for one type of agent.
-///
-/// `C` is what `when_cut_off` holds. A stored type always holds a
-/// [`WhenCutOff`]. A write takes [`AgentTypeWrite`], where `None` means the
-/// field was left out: a create then stores the default, and an update is
-/// refused.
-///
-/// One parameter serves one optional field. A second field with a rule of its
-/// own wants a separate write struct, not a second parameter.
+/// What Hylla does with an agent of a type once its work is done: the type's
+/// own value, or the board's switch ([`crate::BoardFreshOrKept`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AgentTypeFreshOrKept {
+    /// Hylla may end the agent, whatever the board says.
+    Fresh,
+    /// The agent stays for more work, whatever the board says.
+    Kept,
+    /// The board's switch decides. This is the default a person gets when
+    /// they give none.
+    #[default]
+    FollowBoard,
+}
+
+impl AgentTypeFreshOrKept {
+    /// On-disk discriminant.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentTypeFreshOrKept::Fresh => "fresh",
+            AgentTypeFreshOrKept::Kept => "kept",
+            AgentTypeFreshOrKept::FollowBoard => "follow_board",
+        }
+    }
+
+    /// Reads a caller-declared discriminant. `None` is an undeclared spelling,
+    /// which a surface owes an invalid-input refusal naming the field.
+    pub fn declared(raw: &str) -> Option<Self> {
+        match raw {
+            "fresh" => Some(AgentTypeFreshOrKept::Fresh),
+            "kept" => Some(AgentTypeFreshOrKept::Kept),
+            "follow_board" => Some(AgentTypeFreshOrKept::FollowBoard),
+            _ => None,
+        }
+    }
+
+    /// Parses the stored discriminant, failing loudly on any other value. The
+    /// error names the column and the id only, so no stored value renders
+    /// into it.
+    fn parse(raw: &str, id: &str) -> Result<Self, SettingsError> {
+        Self::declared(raw).ok_or_else(|| {
+            SettingsError::CorruptRow(format!(
+                "agent_types.fresh_or_kept holds an unknown value for agent type {id:?}"
+            ))
+        })
+    }
+}
+
+/// What a person declares for one type of agent, as stored. A write takes
+/// [`AgentTypeWrite`], where some fields may be left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentTypeDeclaration<C = WhenCutOff> {
+pub struct AgentTypeDeclaration {
     /// The name a person finds the type by: unique, not blank, not padded.
     pub name: String,
     /// Constitution names, in the order given.
@@ -92,34 +133,97 @@ pub struct AgentTypeDeclaration<C = WhenCutOff> {
     /// The rule for the working folder, stored as written.
     pub working_folder_rule: String,
     /// What Hylla does with an agent of this type whose session was cut off.
-    pub when_cut_off: C,
+    pub when_cut_off: WhenCutOff,
+    /// What Hylla does with an agent of this type once its work is done.
+    pub fresh_or_kept: AgentTypeFreshOrKept,
 }
 
-/// A declaration as a write takes it: `when_cut_off` may be left out.
-pub type AgentTypeWrite = AgentTypeDeclaration<Option<WhenCutOff>>;
+/// A declaration as a write takes it. `when_cut_off` and `fresh_or_kept` may
+/// be left out (`None`): a create then stores the field's default, and an
+/// update is refused, since an update replaces every field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentTypeWrite {
+    /// As [`AgentTypeDeclaration::name`].
+    pub name: String,
+    /// As [`AgentTypeDeclaration::constitutions`].
+    pub constitutions: Vec<String>,
+    /// As [`AgentTypeDeclaration::lagom_limit`].
+    pub lagom_limit: String,
+    /// As [`AgentTypeDeclaration::profile`].
+    pub profile: String,
+    /// As [`AgentTypeDeclaration::prompt_parts`].
+    pub prompt_parts: Vec<String>,
+    /// As [`AgentTypeDeclaration::skills`].
+    pub skills: Vec<String>,
+    /// As [`AgentTypeDeclaration::naming_rule`].
+    pub naming_rule: String,
+    /// As [`AgentTypeDeclaration::start_folder_rule`].
+    pub start_folder_rule: String,
+    /// As [`AgentTypeDeclaration::working_folder_rule`].
+    pub working_folder_rule: String,
+    /// As [`AgentTypeDeclaration::when_cut_off`]; `None` when left out.
+    pub when_cut_off: Option<WhenCutOff>,
+    /// As [`AgentTypeDeclaration::fresh_or_kept`]; `None` when left out.
+    pub fresh_or_kept: Option<AgentTypeFreshOrKept>,
+}
 
 impl AgentTypeDeclaration {
     /// The same declaration as a write that gives every field.
+    #[must_use]
     pub fn stated(&self) -> AgentTypeWrite {
-        self.clone().with_when_cut_off(Some(self.when_cut_off))
+        let d = self.clone();
+        AgentTypeWrite {
+            name: d.name,
+            constitutions: d.constitutions,
+            lagom_limit: d.lagom_limit,
+            profile: d.profile,
+            prompt_parts: d.prompt_parts,
+            skills: d.skills,
+            naming_rule: d.naming_rule,
+            start_folder_rule: d.start_folder_rule,
+            working_folder_rule: d.working_folder_rule,
+            when_cut_off: Some(d.when_cut_off),
+            fresh_or_kept: Some(d.fresh_or_kept),
+        }
     }
 }
 
-impl<C> AgentTypeDeclaration<C> {
-    /// The same declaration with `when_cut_off` replaced.
-    fn with_when_cut_off<D>(self, when_cut_off: D) -> AgentTypeDeclaration<D> {
-        AgentTypeDeclaration {
-            name: self.name,
-            constitutions: self.constitutions,
-            lagom_limit: self.lagom_limit,
-            profile: self.profile,
-            prompt_parts: self.prompt_parts,
-            skills: self.skills,
-            naming_rule: self.naming_rule,
-            start_folder_rule: self.start_folder_rule,
-            working_folder_rule: self.working_folder_rule,
-            when_cut_off,
-        }
+impl AgentTypeWrite {
+    /// The declaration this write stores: a create fills each left-out field
+    /// with its default.
+    ///
+    /// # Errors
+    /// [`SettingsError::AgentTypeFieldRequired`] when an update leaves a
+    /// field out.
+    fn declaration(&self, update: bool) -> Result<AgentTypeDeclaration, SettingsError> {
+        let w = self.clone();
+        Ok(AgentTypeDeclaration {
+            when_cut_off: given(w.when_cut_off, update, "when_cut_off")?,
+            fresh_or_kept: given(w.fresh_or_kept, update, "fresh_or_kept")?,
+            name: w.name,
+            constitutions: w.constitutions,
+            lagom_limit: w.lagom_limit,
+            profile: w.profile,
+            prompt_parts: w.prompt_parts,
+            skills: w.skills,
+            naming_rule: w.naming_rule,
+            start_folder_rule: w.start_folder_rule,
+            working_folder_rule: w.working_folder_rule,
+        })
+    }
+}
+
+/// A field a write may leave out: what it gave, its default on a create, or a
+/// refusal naming `field` on an update.
+fn given<T: Default>(
+    value: Option<T>,
+    update: bool,
+    field: &'static str,
+) -> Result<T, SettingsError> {
+    match (value, update) {
+        (Some(given), _) => Ok(given),
+        (None, false) => Ok(T::default()),
+        (None, true) => Err(SettingsError::AgentTypeFieldRequired { field }),
     }
 }
 
@@ -138,35 +242,38 @@ pub struct AgentTypeRow {
 
 /// The `SELECT` column list, in the order [`row_to_agent_type`] reads.
 const COLUMNS: &str = "uuid, name, constitutions, lagom_limit, profile, prompt_parts, skills, \
-     naming_rule, start_folder_rule, working_folder_rule, when_cut_off, created_at, updated_at";
+     naming_rule, start_folder_rule, working_folder_rule, when_cut_off, fresh_or_kept, \
+     created_at, updated_at";
 
-/// Binds [`declared_params`] as `?1..?10` and the time as `?11`. The caller
+/// Binds [`declared_params`] as `?1..?11` and the time as `?12`. The caller
 /// appends `RETURNING` [`COLUMNS`].
 const INSERT_SQL: &str = "INSERT INTO agent_types (
         name, constitutions, lagom_limit, profile, prompt_parts, skills,
         naming_rule, start_folder_rule, working_folder_rule, when_cut_off,
-        created_at, updated_at
-     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)";
+        fresh_or_kept, created_at, updated_at
+     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)";
 
-/// Binds [`declared_params`] as `?1..?10`, the time as `?11` and the id as `?12`.
+/// Binds [`declared_params`] as `?1..?11`, the time as `?12` and the id as `?13`.
 /// The caller appends `RETURNING` [`COLUMNS`]; no row comes back when no type
 /// has the id.
 const UPDATE_SQL: &str = "UPDATE agent_types SET
         name = ?1, constitutions = ?2, lagom_limit = ?3, profile = ?4,
         prompt_parts = ?5, skills = ?6, naming_rule = ?7,
         start_folder_rule = ?8, working_folder_rule = ?9, when_cut_off = ?10,
-        updated_at = ?11
-     WHERE uuid = ?12";
+        fresh_or_kept = ?11, updated_at = ?12
+     WHERE uuid = ?13";
 
 impl SettingsDb {
     /// Creates a type when `id` is `None`, and makes its id. Otherwise replaces
     /// the declaration of the type `id` names, keeping its id and `created_at`.
-    /// A create that leaves out `when_cut_off` stores [`WhenCutOff::default`].
+    /// A create that leaves out `when_cut_off` stores [`WhenCutOff::default`],
+    /// and one that leaves out `fresh_or_kept` stores
+    /// [`AgentTypeFreshOrKept::default`].
     ///
     /// # Errors
     /// [`SettingsError::InvalidAgentTypeName`] for a blank or padded name;
     /// [`SettingsError::AgentTypeFieldRequired`] for an update that leaves out
-    /// `when_cut_off`, since an update replaces every field;
+    /// `when_cut_off` or `fresh_or_kept`, since an update replaces every field;
     /// [`SettingsError::UnknownLagomAsset`] when `lagom_limit` names no declared
     /// ceiling; [`SettingsError::AgentTypeNameTaken`] when another type has the
     /// name; [`SettingsError::AgentTypeNotFound`] when no type has `id`; JSON,
@@ -177,18 +284,9 @@ impl SettingsDb {
         declaration: &AgentTypeWrite,
     ) -> Result<AgentTypeRow, SettingsError> {
         check_name(&declaration.name)?;
-        let when_cut_off = match (declaration.when_cut_off, id) {
-            (Some(given), _) => given,
-            (None, None) => WhenCutOff::default(),
-            (None, Some(_)) => {
-                return Err(SettingsError::AgentTypeFieldRequired {
-                    field: "when_cut_off",
-                });
-            }
-        };
+        let declaration = declaration.declaration(id.is_some())?;
         let now = util::now_rfc3339()?;
         let id = id.map(str::to_owned);
-        let declaration = declaration.clone().with_when_cut_off(when_cut_off);
         self.conn()
             .with_conn(move |conn| {
                 let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
@@ -357,7 +455,7 @@ pub(crate) fn agent_types_naming_ceiling(
     .collect()
 }
 
-/// The declared columns as `?1..?10`, in the order of [`INSERT_SQL`].
+/// The declared columns as `?1..?11`, in the order of [`INSERT_SQL`].
 fn declared_params(d: &AgentTypeDeclaration) -> Result<Vec<Value>, SettingsError> {
     Ok(vec![
         Value::Text(d.name.clone()),
@@ -370,6 +468,7 @@ fn declared_params(d: &AgentTypeDeclaration) -> Result<Vec<Value>, SettingsError
         Value::Text(d.start_folder_rule.clone()),
         Value::Text(d.working_folder_rule.clone()),
         Value::Text(d.when_cut_off.as_str().to_owned()),
+        Value::Text(d.fresh_or_kept.as_str().to_owned()),
     ])
 }
 
@@ -386,8 +485,9 @@ fn row_to_agent_type(row: &Row) -> Result<AgentTypeRow, SettingsError> {
     let start_folder_rule: String = row.get(8).seal()?;
     let working_folder_rule: String = row.get(9).seal()?;
     let when_cut_off: String = row.get(10).seal()?;
-    let created_at: String = row.get(11).seal()?;
-    let updated_at: String = row.get(12).seal()?;
+    let fresh_or_kept: String = row.get(11).seal()?;
+    let created_at: String = row.get(12).seal()?;
+    let updated_at: String = row.get(13).seal()?;
     Ok(AgentTypeRow {
         declaration: AgentTypeDeclaration {
             constitutions: names(&constitutions, "constitutions", &id)?,
@@ -400,6 +500,7 @@ fn row_to_agent_type(row: &Row) -> Result<AgentTypeRow, SettingsError> {
             start_folder_rule,
             working_folder_rule,
             when_cut_off: WhenCutOff::parse(&when_cut_off, &id)?,
+            fresh_or_kept: AgentTypeFreshOrKept::parse(&fresh_or_kept, &id)?,
         },
         created_at: util::parse_rfc3339(&created_at)?,
         updated_at: util::parse_rfc3339(&updated_at)?,
@@ -444,7 +545,61 @@ mod tests {
             start_folder_rule: "copy the ignored files from main".to_owned(),
             working_folder_rule: "lanes/wt-{name}".to_owned(),
             when_cut_off: WhenCutOff::Offer,
+            fresh_or_kept: AgentTypeFreshOrKept::Kept,
         }
+    }
+
+    /// A create that leaves out `fresh_or_kept` stores follow the board; an
+    /// update that leaves it out is refused naming the field and writes
+    /// nothing; the same update giving it is the control.
+    #[tokio::test]
+    async fn fresh_or_kept_defaults_to_follow_the_board_and_an_update_must_give_it() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let mut declared = every_field("plain-type").stated();
+        declared.fresh_or_kept = None;
+        let created = db.agent_type_upsert(None, &declared).await.expect("create");
+        assert_eq!(
+            created.declaration.fresh_or_kept,
+            AgentTypeFreshOrKept::FollowBoard
+        );
+        let read = db
+            .agent_type_get(&created.id)
+            .await
+            .expect("get")
+            .expect("row");
+        assert_eq!(read, created);
+
+        declared.name = "plain-renamed".to_owned();
+        let err = db
+            .agent_type_upsert(Some(&created.id), &declared)
+            .await
+            .expect_err("an update without fresh_or_kept must refuse");
+        assert!(
+            matches!(
+                &err,
+                SettingsError::AgentTypeFieldRequired {
+                    field: "fresh_or_kept"
+                }
+            ),
+            "{err:?}"
+        );
+        assert!(err.is_declaration_refusal(), "{err:?}");
+        assert_eq!(
+            db.agent_type_get(&created.id).await.expect("get"),
+            Some(created.clone()),
+            "a refused update wrote"
+        );
+
+        declared.fresh_or_kept = Some(AgentTypeFreshOrKept::Fresh);
+        let updated = db
+            .agent_type_upsert(Some(&created.id), &declared)
+            .await
+            .expect("control: the same update giving the field");
+        assert_eq!(updated.declaration.name, "plain-renamed");
+        assert_eq!(
+            updated.declaration.fresh_or_kept,
+            AgentTypeFreshOrKept::Fresh
+        );
     }
 
     /// A create that leaves out `when_cut_off` stores the default, bring back,

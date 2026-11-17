@@ -270,7 +270,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::O,
         planned: false,
     },
-    // Orch-only settings-admin family (EM4B/DL-89): per-algo model tiering.
+    // Orch-only settings-admin family (EM4B): per-algo model tiering.
     // Grouped under its OWN `Settings` doc heading (doc-grouping only, no gating
     // semantics — `hylla-mcp/src/view.rs` renders a fixed category set); the
     // runtime gate is `AuthorityClass::Sm` (orch-only), NOT the category. `set`
@@ -380,6 +380,22 @@ pub const REGISTRY: &[ToolSpec] = &[
     ToolSpec {
         wire_name: "hylla_settings_board_sessions_get",
         summary: "Orch-only: reads how many days a session stays in the board's recipient picker; absent means the picker refuses to list sessions.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_board_fresh_or_kept_set",
+        summary: "Orch-only: declares the board's switch for an agent whose work is done: agents fresh lets Hylla end it so new work gets a new agent; kept keeps it. An agent type's own value wins over the switch.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_board_fresh_or_kept_get",
+        summary: "Orch-only: reads the board's switch for an agent whose work is done, fresh or kept; absent means Hylla refuses to tell which.",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -682,7 +698,9 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Orch-only: creates one agent type, or replaces the one its id names. \
                   lagom_limit must name a declared lagom ceiling. \
                   when_cut_off is bring_back or offer; left out on create means \
-                  bring_back, and an update must give it.",
+                  bring_back, and an update must give it. \
+                  fresh_or_kept is fresh, kept or follow_board; left out on create \
+                  means follow_board, and an update must give it.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -790,7 +808,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         planned: false,
     },
     // The desktop's terminals, as its Settings and the phone list and close
-    // them (DL-429). `Sm`: a terminal runs anything its user can, so only the
+    // them. `Sm`: a terminal runs anything its user can, so only the
     // orchestrator's unpinned serve sees or ends one.
     ToolSpec {
         wire_name: "hylla_terminal_list",
@@ -825,7 +843,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::O,
         planned: false,
     },
-    // The narrow reads (DL-679 item 3): one entry, or a card's children by
+    // The narrow reads: one entry, or a card's children by
     // key, so reading a part never carries the whole card. Both answer an
     // agent for its own card and the orchestrator for any card it reaches.
     ToolSpec {
@@ -1743,6 +1761,8 @@ mod tests {
             "hylla_settings_board_sync_get",
             "hylla_settings_board_sessions_set",
             "hylla_settings_board_sessions_get",
+            "hylla_settings_board_fresh_or_kept_set",
+            "hylla_settings_board_fresh_or_kept_get",
             "hylla_settings_board_queue_set",
             "hylla_settings_board_queue_get",
             "hylla_settings_concept_analogy_policy_get",
@@ -1937,6 +1957,8 @@ mod tests {
             ("hylla_settings_board_sync_get", Sm),
             ("hylla_settings_board_sessions_set", Sm),
             ("hylla_settings_board_sessions_get", Sm),
+            ("hylla_settings_board_fresh_or_kept_set", Sm),
+            ("hylla_settings_board_fresh_or_kept_get", Sm),
             ("hylla_settings_board_queue_set", Sm),
             ("hylla_settings_board_queue_get", Sm),
             ("hylla_settings_concept_analogy_policy_get", Sm),
@@ -2372,7 +2394,7 @@ mod tests {
         assert_eq!(over, BTreeMap::new(), "past what an older client keeps");
     }
 
-    /// Card text is Markdown (DL-464), and agents write it so. An agent knows
+    /// Card text is Markdown, and agents write it so. An agent knows
     /// only what a tool's description and its catalogue summary say, so every
     /// routed board write that takes text says it is Markdown in both. Ranges
     /// over the router: a new board write that takes a body is checked the
@@ -2488,7 +2510,7 @@ mod tests {
         assert!(spec.summary.contains(CARD_GET_DOC), "{}", spec.summary);
     }
 
-    /// The tool descriptions explain linking (DL-644 item 8). Ranges over the router: a board
+    /// The tool descriptions explain linking. Ranges over the router: a board
     /// write that comes to take links is checked the moment it is routed, in its description and
     /// in its catalogue summary.
     #[test]

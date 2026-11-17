@@ -1,6 +1,6 @@
 //! Every tool the real `hylla serve` advertises, called with a valid witness,
 //! judged by what it DID to the data root rather than by how the registry
-//! files it (DL-631 item 2):
+//! files it:
 //!
 //! 1. A call that changed a `settings.db` row must have answered
 //!    `waiting_for_approval`, unless [`CHANGES_SETTINGS_WITHOUT_ASKING`] names
@@ -1484,6 +1484,10 @@ fn acting_witnesses(phone_link: Value, made: &MadeIds) -> Vec<Call> {
         Call::acting(
             "hylla_settings_board_sessions_set",
             json!({"shown_days": 9}),
+        ),
+        Call::acting(
+            "hylla_settings_board_fresh_or_kept_set",
+            json!({"agents": "kept"}),
         ),
         Call::acting(
             "hylla_settings_query_set",

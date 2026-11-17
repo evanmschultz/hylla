@@ -197,7 +197,7 @@ pub struct DenySetDocument {
     pub config_allow: Vec<String>,
 }
 
-/// The env switches a floor's `settings.env` may set (DL-387 item 4). Each
+/// The env switches a floor's `settings.env` may set. Each
 /// turns a harness feature OFF and carries no secret. Any other name is
 /// refused: a declared env value belongs in the environment, never on disk.
 pub const FLOOR_ENV_SWITCHES: [&str; 5] = [
@@ -995,6 +995,37 @@ mod tests {
         );
     }
 
+    /// Hylla sends no telemetry, so every shipped Claude floor turns off Claude Code's
+    /// non-essential traffic (usage metrics, error reports, surveys). A Claude set is one whose
+    /// vouch list starts with `claude`, so a new set cannot escape by its name.
+    #[test]
+    fn every_shipped_claude_deny_set_turns_off_nonessential_traffic() {
+        let claude: Vec<ShippedDenySet> = shipped_deny_sets()
+            .expect("shipped deny sets")
+            .into_iter()
+            .filter(|s| s.deny_set.argv_allow.first().map(String::as_str) == Some("claude"))
+            .collect();
+        assert!(
+            claude.len() >= 4,
+            "the shipped Claude deny sets read short, so the check below could pass vacuously: {:?}",
+            claude.iter().map(|s| &s.name).collect::<Vec<_>>()
+        );
+        for set in &claude {
+            let switch = set
+                .deny_set
+                .settings
+                .get("env")
+                .and_then(|env| env.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"))
+                .and_then(Json::as_str);
+            assert_eq!(
+                switch,
+                Some(FLOOR_ENV_SWITCH_ON),
+                "{}: Claude Code's non-essential traffic is not turned off",
+                set.name
+            );
+        }
+    }
+
     /// The shipped routes name only shipped assets, so a fresh install resolves.
     #[test]
     fn every_shipped_route_names_a_shipped_asset() {
@@ -1301,6 +1332,7 @@ mod tests {
             start_folder_rule: "copy the ignored files".to_owned(),
             working_folder_rule: "lanes/wt-{name}".to_owned(),
             when_cut_off: crate::WhenCutOff::Offer,
+            fresh_or_kept: crate::AgentTypeFreshOrKept::FollowBoard,
         };
         let created = db
             .agent_type_upsert(None, &declared.stated())

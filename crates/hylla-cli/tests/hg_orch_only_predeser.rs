@@ -560,7 +560,7 @@ fn assert_unbound_valid_response(wire_name: &str, response: &Value) {
         return;
     }
     // The reverse, over every registered tool: a settings write that answered
-    // without waiting went around the person's yes (DL-631 item 2), unless the
+    // without waiting went around the person's yes, unless the
     // witness asked for what each setting already is.
     if hylla_mcp::tools::settings_request::needs_approval(wire_name) {
         let unchanged = removed_nothing(result);
@@ -862,6 +862,12 @@ fn every_sm_op_refuses_before_deserialization() {
             // for the other value: a trial that changes nothing answers directly and never
             // reaches the person.
             valid["sync"] = json!(false);
+        }
+        if wire_name == "hylla_settings_board_fresh_or_kept_set" {
+            // The serve seeds agents=fresh and the generated witness takes the first value,
+            // so ask for the other one: a trial that changes nothing answers directly and
+            // never reaches the person.
+            valid["agents"] = json!("kept");
         }
         if wire_name == "hylla_admin_agent_type_get" {
             // Both keys are optional, but the handler takes exactly one of them.

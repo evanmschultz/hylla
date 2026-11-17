@@ -2,7 +2,7 @@
 //! `hylla.db`): user settings, harness profiles, per GROUP × node-TYPE × ACTION
 //! prompt templates, and workflow-definition envelopes (the declared harness
 //! tuple, and a template registry with no generic fallback). The prompt
-//! GROUP is the user-named, unbounded axis of DL-297: `math`, `ts project`,
+//! GROUP is the user-named, unbounded axis: `math`, `ts project`,
 //! however many they want, keyed on [`ProfileName`].
 //!
 //! Deliberately a *direct* SQLite client, NOT the corpus `Storage` trait:
@@ -40,6 +40,7 @@ mod board_claim;
 mod board_control;
 mod board_delivery;
 mod board_embedding;
+mod board_fresh_or_kept;
 mod board_names;
 mod board_queue;
 mod board_recipients;
@@ -99,7 +100,9 @@ mod vocab;
 mod workbench;
 mod workflow;
 
-pub use agent_types::{AgentTypeDeclaration, AgentTypeRow, AgentTypeWrite, WhenCutOff};
+pub use agent_types::{
+    AgentTypeDeclaration, AgentTypeFreshOrKept, AgentTypeRow, AgentTypeWrite, WhenCutOff,
+};
 pub use apns_devices::{APNS_DEVICE_KEY_PREFIX, ApnsDevice, ApnsDeviceError, ApnsEnvironment};
 pub use archive_purge::{
     ARCHIVE_PURGE_KEY, ArchiveKeepRule, ArchivePurgeDeclaration, shipped_archive_purge,
@@ -126,6 +129,9 @@ pub use board_control::{
 pub use board_delivery::{
     BOARD_DELIVERY_KEY, BoardDeliverySettings, BoardDeliveryState, BoardDeliveryToken,
     shipped_board_delivery,
+};
+pub use board_fresh_or_kept::{
+    BOARD_FRESH_OR_KEPT_KEY, BoardFreshOrKept, FreshOrKept, shipped_board_fresh_or_kept,
 };
 pub use board_names::{
     BOARD_ALIASES_KEY, BOARD_AUTHOR_KEY_PREFIX, BOARD_IDENTITY_KEY_PREFIX, BoardAliases,
@@ -897,7 +903,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 67);
+        assert_eq!(v, 68);
 
         for table in [
             "settings",

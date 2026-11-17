@@ -108,7 +108,8 @@
 //! `board.search` row that lacks it, with a durable migration record, then
 //! [`AGENT_TYPES_STEP`] `agent_types`, the types of agent a user defines, then
 //! [`DECLARED_RUNS_STEP`] `declared_runs`, the runs a user or a workflow declares
-//! by name. Each future change
+//! by name, then [`AGENT_FRESH_OR_KEPT_STEP`] `agent_types.fresh_or_kept`,
+//! whether a type's agents end once their work is done. Each future change
 //! appends a `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released — later reshapes
 //! are new steps, never edits to an old block.
@@ -125,7 +126,18 @@ use crate::{SealDriverError, SettingsError, retry, util};
 mod race_tests;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = DECLARED_RUNS_STEP;
+pub const SCHEMA_VERSION: i64 = AGENT_FRESH_OR_KEPT_STEP;
+
+/// Each agent type holds whether its agents end once their work is done, or
+/// follow the board's switch.
+pub(crate) const AGENT_FRESH_OR_KEPT_STEP: i64 = DECLARED_RUNS_STEP + 1;
+
+/// The [`AGENT_FRESH_OR_KEPT_STEP`] column. A type stored before it follows
+/// the board, the value a create that leaves the field out stores. `ALTER
+/// TABLE ADD COLUMN` is not idempotent, so its step checks for the column
+/// first. FROZEN once shipped.
+const DDL_AGENT_FRESH_OR_KEPT: &str = "ALTER TABLE agent_types ADD COLUMN fresh_or_kept TEXT \
+     NOT NULL DEFAULT 'follow_board' CHECK (fresh_or_kept IN ('fresh', 'kept', 'follow_board'));";
 
 /// The runs a user or a workflow declares by name need a table of their own.
 pub(crate) const DECLARED_RUNS_STEP: i64 = AGENT_TYPES_STEP + 1;
@@ -237,8 +249,8 @@ pub(crate) const LSP_MISSING_EXECUTABLE_PATTERNS_STEP: i64 = FILE_TRUST_OWN_ATTA
 const DDL_LSP_MISSING_EXECUTABLE_PATTERNS: &str = "ALTER TABLE lsp_servers ADD COLUMN missing_executable_patterns TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(missing_executable_patterns));";
 
 /// The version the step adding `file_trust.own_attach` stamps: whether a
-/// per-file "trusted" is the person's own attach (DL-534), the one per-file
-/// answer a folder marked "don't trust" does not override (DL-680 item 2).
+/// per-file "trusted" is the person's own attach, the one per-file
+/// answer a folder marked "don't trust" does not override.
 /// ONE constant, so its place in the sequence moves in one place.
 pub(crate) const FILE_TRUST_OWN_ATTACH_STEP: i64 = LSP_QUERY_BOUNDS_STEP + 1;
 
@@ -703,10 +715,10 @@ FROM harness_profiles;
 
 /// The v12 DDL: `agent_routes`, the user-DECLARED binding from an
 /// `agent_type` to the harness profile, model, sealed base policy and upstream
-/// command a spawn uses (DL-188). Without it every one of those bindings is a
+/// command a spawn uses. Without it every one of those bindings is a
 /// compiled-in convention, which the hardcode-nothing rule forbids outright.
 ///
-/// The column set is EXACTLY the nine DL-188's follow-up ruling fixed, and its
+/// The column set is EXACTLY these nine, and its
 /// ABSENCES are the load-bearing half. No `task_text`/`extra_seed_files`
 /// (per-invocation, not per-route), no `agent_id` (per workflow × node), no
 /// `pin_tools` (in-process), no `bind_gdd_identity` (derivable from the sealed
@@ -739,7 +751,7 @@ CREATE TABLE IF NOT EXISTS agent_routes (
 "#;
 
 /// The v13 DDL: the REBUILT `prompt_templates` under its staging name, keyed on
-/// `(prompt_group, node_type, action)` (DL-297 obligation 2 — a prompt group is
+/// `(prompt_group, node_type, action)` (a prompt group is
 /// a user-named, unbounded set, so the same `(node_type, action)` must be
 /// declarable once per group).
 ///
@@ -1208,8 +1220,8 @@ CREATE TABLE IF NOT EXISTS enrichment_claims (
 );
 "#;
 
-/// The v27 columns: the container a language forms ABOVE its files (DL-348
-/// item 2) — the language's own word for it and how its members group.
+/// The v27 columns: the container a language forms ABOVE its files — the
+/// language's own word for it and how its members group.
 ///
 /// Nullable together: a language declaring neither forms no container, which is
 /// how a language whose grouping Hylla cannot yet form stays honest instead of
@@ -1294,7 +1306,7 @@ ALTER TABLE lsp_servers ADD COLUMN send_process_id INTEGER NOT NULL DEFAULT 1 CH
 /// The v30 DDL: `artifact_roots`, the checkout an artifact@branch was last
 /// ingested from.
 ///
-/// A path id is relative to the ARTIFACT root (DL-348 item 4), so nothing in the
+/// A path id is relative to the ARTIFACT root, so nothing in the
 /// corpus names a directory on this machine — which is the point, and which
 /// leaves every disk-touching surface (GDD) with no way back to the file. The
 /// anchor belongs HERE rather than in the corpus: it is machine-local state, and
@@ -1303,7 +1315,7 @@ ALTER TABLE lsp_servers ADD COLUMN send_process_id INTEGER NOT NULL DEFAULT 1 CH
 ///
 /// `root` is absolute (the write path refuses a relative one). One row per
 /// `(artifact_id, branch)`: a branch is a line of development with its own
-/// checkout (DL-257), and a re-ingest from elsewhere REPLACES the row rather
+/// checkout, and a re-ingest from elsewhere REPLACES the row rather
 /// than accumulating candidates a reader would have to choose between.
 /// Additive `CREATE TABLE IF NOT EXISTS` — self-idempotent. FROZEN once shipped.
 const DDL_V30_ARTIFACT_ROOTS: &str = r#"
@@ -1519,8 +1531,8 @@ ALTER TABLE file_trust ADD COLUMN own_attach INTEGER NOT NULL DEFAULT 0
 "#;
 
 /// The [`BOARD_CONTROL_STEP`] registries: the colours a board offers, the
-/// kinds a card may be, and the labels a thread entry may carry (DL-452 items
-/// 2-3, DL-582 item 2). Each is the user's: seeded below, every row editable.
+/// kinds a card may be, and the labels a thread entry may carry. Each is the
+/// user's: seeded below, every row editable.
 /// A kind's or a label's colour must be an offered colour, so a colour still in
 /// use cannot be withdrawn. FROZEN once shipped.
 fn board_registries_ddl() -> String {
@@ -1571,8 +1583,8 @@ INSERT OR IGNORE INTO board_entry_labels (name, label, colour, position) VALUES
 "#;
 
 /// The [`BOARD_CONTROL_STEP`] columns on `workflow_board_columns`: whether the
-/// board hides the column (DL-531 item 3), whether its cards are the person's
-/// alone, which no agent reads (DL-574 item 3), and its colour. FROZEN once
+/// board hides the column, whether its cards are the person's
+/// alone, which no agent reads, and its colour. FROZEN once
 /// shipped.
 const DDL_BOARD_COLUMN_FLAGS: [(&str, &str); 3] = [
     (
@@ -1593,7 +1605,7 @@ const DDL_BOARD_COLUMN_FLAGS: [(&str, &str); 3] = [
 ];
 
 /// The [`BOARD_CONTROL_STEP`] column seed: "Drafts", the person's scratch pad,
-/// private and placed after every column the file holds (DL-568 item 1). Rides
+/// private and placed after every column the file holds. Rides
 /// the column guard, so a user who later removes it does not get it back.
 /// FROZEN once shipped.
 const DDL_BOARD_DRAFTS_SEED: &str = r#"
@@ -1686,7 +1698,7 @@ ALTER TABLE shipped_seed_rows ADD COLUMN seeded_hash TEXT;
 /// inserts included, without a dependency this crate does not have.
 const UUID_V4_SQL: &str = "(lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-' || substr('89ab', 1 + (abs(random()) % 4), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))))";
 
-/// The [`ARTIFACT_TYPES_STEP`] tables (DL-383 item 3): the open artifact-type
+/// The [`ARTIFACT_TYPES_STEP`] tables: the open artifact-type
 /// registry, which types each prompt set serves, and the user's declared
 /// per-type prompt set.
 ///
@@ -1916,7 +1928,7 @@ ALTER TABLE prompt_groups ADD COLUMN description TEXT NOT NULL DEFAULT '';
 "#;
 
 /// The prompt-profiles step's table: `prompt_profiles`, a named, ordered list
-/// of prompt components (DL-378 item 3).
+/// of prompt components.
 ///
 /// `components` is a JSON array of component names in the user's order: one
 /// row per profile, so a profile carries one uuid and its order is the array's.
@@ -3112,6 +3124,13 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
             tx.execute_batch(&declared_runs_ddl()).seal()?;
         }
+        from if from == AGENT_FRESH_OR_KEPT_STEP - 1 => {
+            if table_exists(tx, "agent_types")?
+                && !column_exists(tx, "agent_types", "fresh_or_kept")?
+            {
+                tx.execute_batch(DDL_AGENT_FRESH_OR_KEPT).seal()?;
+            }
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -3646,6 +3665,50 @@ mod tests {
         assert_eq!(row.get::<String>(1).expect("argv"), "[\"cargo\",\"test\"]");
         assert_eq!(row.get::<String>(2).expect("rule"), "the asked folder");
         assert!(rows.next().is_none(), "the replay wrote a row");
+    }
+
+    /// A type the previous build stored has no `fresh_or_kept`; opening the
+    /// file adds the column, the type reads as following the board, and a
+    /// replay of the step changes nothing.
+    #[tokio::test]
+    async fn fresh_or_kept_step_reads_an_existing_type_as_following_the_board() {
+        let conn = Connection::open_in_memory().await.expect("open");
+        for from in 0..AGENT_FRESH_OR_KEPT_STEP - 1 {
+            advance(&conn, from).await.expect("earlier step");
+        }
+        assert!(
+            !column_exists(&conn, "agent_types", "fresh_or_kept")
+                .await
+                .expect("table_info"),
+            "the previous build's file must lack the column, or this test proves nothing"
+        );
+        conn.execute(
+            "INSERT INTO agent_types (name, constitutions, lagom_limit, profile, prompt_parts,
+                 skills, naming_rule, start_folder_rule, working_folder_rule, when_cut_off,
+                 created_at, updated_at)
+             VALUES ('kept-type', '[]', 'builder', 'p', '[]', '[]', 'n', 's', 'w', 'offer',
+                 '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            (),
+        )
+        .await
+        .expect("agent type row");
+        migrate(&conn).await.expect("upgrade");
+        assert_eq!(user_version(&conn).await.expect("version"), SCHEMA_VERSION);
+        run_step(&conn, AGENT_FRESH_OR_KEPT_STEP - 1)
+            .await
+            .expect("a replayed step is a no-op");
+        migrate(&conn).await.expect("reopen");
+        let settings = crate::SettingsDb::over(conn);
+        let row = settings
+            .agent_type_get_by_name("kept-type")
+            .await
+            .expect("read")
+            .expect("the stored type stays");
+        assert_eq!(
+            row.declaration.fresh_or_kept,
+            crate::AgentTypeFreshOrKept::FollowBoard
+        );
+        assert_eq!(row.declaration.when_cut_off, crate::WhenCutOff::Offer);
     }
 
     /// The table refuses an argv that is not a non-empty JSON array, so a
@@ -5234,8 +5297,8 @@ mod tests {
     }
 
     /// Every ruled `agent_routes` column, in `table_info` order: the nine
-    /// DL-188's follow-up ruling fixed, then the deny-set reference DL-304
-    /// rules PER ROUTE, then the route's declared effort.
+    /// route columns, then the deny-set reference held PER ROUTE, then the
+    /// route's declared effort.
     const ROUTE_COLUMNS: &str = "agent_type,kind,profile_name,model,base_policy_ref,\
                                  upstream_command,upstream_args,upstream_env_names,updated_at,\
                                  deny_set_ref,uuid,effort";
@@ -5771,7 +5834,7 @@ mod tests {
     /// THE ORACLE for the absence of an SQL default. Every production write
     /// BINDS `prompt_group`, so a `DEFAULT` added to the DDL would be invisible
     /// to every other assertion here while silently reinstating the compiled
-    /// default group DL-253 forbids. A raw insert that OMITS the column is the
+    /// default group a user-named group set forbids. A raw insert that OMITS the column is the
     /// only shape that can see it, and it must be REFUSED.
     #[tokio::test]
     async fn a_raw_insert_omitting_the_group_column_is_refused() {
@@ -7305,10 +7368,11 @@ mod tests {
                 BOARD_COMMENT_TIMEOUT_STEP,
                 AGENT_TYPES_STEP,
                 DECLARED_RUNS_STEP,
+                AGENT_FRESH_OR_KEPT_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67
+                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -7442,7 +7506,7 @@ mod tests {
     }
 
     /// A file a released build left at the column-label step gains `file_trust`,
-    /// and a raw insert there carries a uuid (DL-321).
+    /// and a raw insert there carries a uuid.
     #[tokio::test]
     async fn file_trust_step_upgrades_a_shipped_file() {
         assert_eq!(COLUMN_LABEL_STEP, 46, "a shipped step number never moves");
@@ -7552,7 +7616,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, DECLARED_RUNS_STEP);
+        assert_eq!(SCHEMA_VERSION, AGENT_FRESH_OR_KEPT_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await
@@ -7584,7 +7648,7 @@ mod tests {
 
     /// A file left just before the own-attach step keeps its per-file answers
     /// and reads each one as an old answer, not an own attach: the reading a
-    /// folder marked "don't trust" may override (DL-680 item 2).
+    /// folder marked "don't trust" may override.
     #[tokio::test]
     async fn own_attach_step_keeps_rows_and_reads_them_as_old_answers() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -7763,7 +7827,7 @@ mod tests {
     }
 
     /// A file a released build left at the lsp-status step gains `trust_requests`,
-    /// and a raw insert there carries a uuid (DL-321) and a second request for
+    /// and a raw insert there carries a uuid and a second request for
     /// the same path is refused by the key rather than duplicated.
     #[tokio::test]
     async fn trust_requests_step_upgrades_a_shipped_file() {
