@@ -804,6 +804,27 @@ impl HyllaServer {
         })
     }
 
+    /// What [`hylla_work::not_held`] tells the sender of `to`, read through
+    /// this serve's board-name locks; `None` when it tells nothing. It never
+    /// refuses the write. A serve with no settings names no recipient, so
+    /// there is nothing to read.
+    async fn not_held(&self, tool: &'static str, to: &[String]) -> Option<NotHeldOutput> {
+        let settings = self.settings.as_ref()?;
+        if to.is_empty() {
+            return None;
+        }
+        let unheld = hylla_work::not_held(
+            settings,
+            to,
+            hylla_work::board_locks(self.board_sessions_dir.as_deref()),
+        )
+        .await;
+        if let hylla_work::Unheld::NotRead(error) = &unheld {
+            tracing::warn!(%error, tool, "who holds the names written to could not be read");
+        }
+        NotHeldOutput::told(&unheld)
+    }
+
     /// Who a write may name beside the bound sessions: the developer, each
     /// declared default, and each writer on `card`.
     async fn known_besides_sessions(
@@ -3399,6 +3420,31 @@ pub struct CardWriteOutput {
     /// developer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub needs_you: Option<NeedsYouOutput>,
+    /// Present when the write reached a name nobody holds now, or when who
+    /// holds its names could not be checked. The write is stored either way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_held: Option<NotHeldOutput>,
+}
+
+/// The names a write reached that nobody holds now. The write is kept for
+/// each, as for any name.
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct NotHeldOutput {
+    /// Each such name, as the write stores it. Empty when who holds the
+    /// names could not be checked.
+    pub names: Vec<String>,
+    /// What that means for the write.
+    pub note: String,
+}
+
+impl NotHeldOutput {
+    /// What `unheld` tells the sender, as [`hylla_work::Unheld::told`] says it.
+    fn told(unheld: &hylla_work::Unheld) -> Option<Self> {
+        unheld.told().map(|(names, note)| Self {
+            names: names.to_vec(),
+            note: note.to_owned(),
+        })
+    }
 }
 
 /// `hylla_board_batch` input: board writes applied in order.
@@ -6507,6 +6553,7 @@ impl HyllaServer {
         let author = step.new.author.clone();
         let column = step.new.column.clone();
         let columns = self.plan_columns(plan, TOOL).await.map_err(unlinked)?;
+        let not_held = self.not_held(TOOL, &step.new.to).await;
         // Copied in before the card is written, so a copy that fails writes
         // no card.
         let landed = land_files(work, TOOL, step.files).await.map_err(unlinked)?;
@@ -6546,6 +6593,7 @@ impl HyllaServer {
             author: card.author.as_str().to_owned(),
             notify: None,
             needs_you,
+            not_held,
         })
     }
 
@@ -6645,6 +6693,7 @@ impl HyllaServer {
             .map_err(unlinked)?;
         let key = step.question.key.clone();
         let author = step.question.author.clone();
+        let not_held = self.not_held(TOOL, &step.question.to).await;
         // Copied in before the question is written, so a copy that fails
         // writes no question.
         let landed = land_files(work, TOOL, step.files).await.map_err(unlinked)?;
@@ -6678,6 +6727,7 @@ impl HyllaServer {
             author: asked.author.as_str().to_owned(),
             notify: Some(pushed),
             needs_you: None,
+            not_held,
         })
     }
 
@@ -8284,6 +8334,7 @@ impl HyllaServer {
         } else {
             None
         };
+        let not_held = self.not_held(note.tool, &note.to).await;
         let key = uuid::Uuid::new_v4().to_string();
         let meta = note.meta();
         let push_title = note.push_title();
@@ -8343,6 +8394,7 @@ impl HyllaServer {
             author: node.author.as_str().to_owned(),
             notify: pushed,
             needs_you: None,
+            not_held,
         })
     }
 
@@ -14102,6 +14154,166 @@ mod tests {
 
     fn named(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    /// Saves a living agent named `name` in `settings`, so its record holds
+    /// the name.
+    #[cfg(target_os = "macos")]
+    async fn a_living_agent(settings: &hylla_settings::SettingsDb, name: &str) {
+        let declared = hylla_settings::AgentTypeDeclaration {
+            name: "reviewer".to_owned(),
+            constitutions: Vec::new(),
+            lagom_limit: "builder".to_owned(),
+            profile: "start-builder".to_owned(),
+            prompt_parts: Vec::new(),
+            skills: Vec::new(),
+            naming_rule: "{type}-{n}".to_owned(),
+            start_folder_rule: "a fresh folder".to_owned(),
+            working_folder_rule: "a lent checkout".to_owned(),
+            when_cut_off: hylla_settings::WhenCutOff::Offer,
+            fresh_or_kept: hylla_settings::AgentTypeFreshOrKept::FollowBoard,
+        };
+        let kind = settings
+            .agent_type_upsert(None, &declared.stated())
+            .await
+            .expect("a stored type");
+        let agent = hylla_settings::NewAgentRecord {
+            short_id: hylla_settings::ShortId::parse("aaaaaa").expect("a short id"),
+            name: name.to_owned(),
+            type_id: kind.id,
+            terminal: Some("term-aaaaaa".to_owned()),
+            start_folder: camino::Utf8PathBuf::from("/agents/aaaaaa"),
+            hylla_made_start_folder: true,
+            working_folder: None,
+            started_at: time::OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("a time"),
+        };
+        settings.agent_record_save(&agent).await.expect("saved");
+        settings
+            .agent_record_mark_living(&agent.short_id)
+            .await
+            .expect("living");
+    }
+
+    /// A card, a comment and a question to a name whose lock is free answer
+    /// with that name and what it means. A name whose lock cannot be read, or
+    /// whose free lock a living agent's record holds, counts as held; the
+    /// developer is never named. Each item is stored and delivered by name as
+    /// before. With every name held the answer carries nothing new. The lock
+    /// read answers only on macOS.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn names_held_a_write_answers_with_the_names_nobody_holds() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sessions = tempfile::tempdir().expect("lock folder");
+        for name in ["planner", "reviewer"] {
+            std::fs::write(sessions.path().join(format!("{name}.lock")), b"").expect("a free lock");
+        }
+        let orch = board_server(&dir)
+            .await
+            .with_board_sessions_dir(sessions.path().to_owned());
+        let settings = orch.settings_db().expect("settings");
+        for name in ["planner", "builder-1", "reviewer"] {
+            settings
+                .board_identity_bind(name, &format!("u-{name}"))
+                .await
+                .expect("bound");
+        }
+        a_living_agent(settings, "reviewer").await;
+        let sent = named(&["planner", "builder-1", "reviewer", "developer"]);
+        let card = orch
+            .run_card_create(CardCreateParams {
+                card_id: Some("plan".into()),
+                author: "orchestrator".into(),
+                column: "backlog".into(),
+                title: "plan".into(),
+                body: "b".into(),
+                to: sent.clone(),
+                ..CardCreateParams::default()
+            })
+            .await
+            .expect("card");
+        let comment = |to: &[&str]| CardCommentParams {
+            card_key: Some("plan".into()),
+            author: Some("orchestrator".into()),
+            body: "over to you".into(),
+            to: named(to),
+            ..CardCommentParams::default()
+        };
+        let said = orch
+            .run_card_comment(comment(&["planner", "builder-1", "reviewer", "developer"]))
+            .await
+            .expect("comment");
+        let asked = orch
+            .run_question_ask(QuestionAskParams {
+                card_id: "plan".into(),
+                author: "orchestrator".into(),
+                title: "Which first?".into(),
+                body: "a or b".into(),
+                to: sent.clone(),
+                ..QuestionAskParams::default()
+            })
+            .await
+            .expect("ask");
+        for out in [&card, &said, &asked] {
+            assert_eq!(
+                serde_json::to_value(out).expect("json")["not_held"],
+                serde_json::json!({"names": ["planner"], "note": hylla_work::NOT_HELD_NOTE}),
+                "{out:?}"
+            );
+        }
+        let work = work_graph_reopen(&dir).await;
+        for out in [&card, &said, &asked] {
+            let item = work
+                .node(&super::super::search::parse_node_id(out.node_id.clone()))
+                .await
+                .expect("stored");
+            assert_eq!(item.to, sent, "stored by name as before: {out:?}");
+        }
+        let expected: BTreeSet<String> = [&card.node_id, &said.node_id, &asked.node_id]
+            .into_iter()
+            .cloned()
+            .collect();
+        for name in ["planner", "builder-1", "reviewer"] {
+            assert_eq!(
+                channel_items(&dir, name).await,
+                expected,
+                "{name}'s channel gets all three, held or not"
+            );
+        }
+
+        let held = orch
+            .run_card_comment(comment(&["builder-1", "reviewer"]))
+            .await
+            .expect("comment");
+        assert!(
+            serde_json::to_value(&held)
+                .expect("json")
+                .get("not_held")
+                .is_none(),
+            "{held:?}"
+        );
+    }
+
+    /// When who holds the names could not be read, the answer names nobody
+    /// and carries the core's text for that; a read that names nobody adds
+    /// nothing to the answer.
+    #[test]
+    fn names_held_a_failed_read_is_told_and_names_nobody() {
+        let failed =
+            hylla_work::Unheld::NotRead(hylla_settings::SettingsError::UnknownAgentState {
+                short_id: "aaaaaa".to_owned(),
+            });
+        assert_eq!(
+            NotHeldOutput::told(&failed),
+            Some(NotHeldOutput {
+                names: Vec::new(),
+                note: hylla_work::NOT_READ_NOTE.to_owned(),
+            })
+        );
+        assert_eq!(
+            NotHeldOutput::told(&hylla_work::Unheld::Names(Vec::new())),
+            None
+        );
     }
 
     /// What a serve bound to `session` would hand its session now, as item ids.

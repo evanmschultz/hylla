@@ -2319,6 +2319,21 @@ pub struct CardWriteOutcome {
     pub card_id: String,
     /// How many files were attached with it.
     pub attached: usize,
+    /// Present when it reached a name nobody holds now, or when who holds
+    /// its names could not be checked. The write is stored either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_held: Option<NotHeld>,
+}
+
+/// The names a write reached that nobody holds now. The write is kept for
+/// each, as for any name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotHeld {
+    /// Each such name, as the write stores it. Empty when who holds the
+    /// names could not be checked.
+    pub names: Vec<String>,
+    /// What that means for the write.
+    pub note: String,
 }
 
 /// What a delete closed.

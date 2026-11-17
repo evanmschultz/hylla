@@ -36,7 +36,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-pub use address::{AddressError, address};
+pub use address::{
+    AddressError, NOT_HELD_NOTE, NOT_READ_NOTE, Unheld, address, board_locks, names_held, not_held,
+};
 pub use archive_purge::{
     ArchivePurgeKept, ArchivePurgePlan, ArchivePurgePolicy, ArchivePurgePolicyError,
     ArchivePurgeResult, AttachmentCleanup, AttachmentCleanupError, AttachmentCleanupResult,

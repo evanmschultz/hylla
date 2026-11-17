@@ -96,7 +96,8 @@ pub struct RouterState {
     /// the host wired none: vector and mixed board search then refuse.
     board_cascade: Option<Arc<hylla_config::Cascade>>,
     /// Where each live session holds its name, or `None` when the host
-    /// declares no data root: taking a session off the board then refuses.
+    /// declares no data root: taking a session off the board then refuses,
+    /// and a card or comment names no recipient as held by nobody.
     board_sessions: Option<Arc<std::path::PathBuf>>,
     /// The recovery store the page keeps unsent words in, or `None` when the
     /// host declares no data root: its routes then refuse.
@@ -1675,7 +1676,18 @@ async fn card_create_route(
     };
     // Each file attached is recorded as trusted in settings.db.
     let _write = state.settings_write.lock().await;
-    match crate::card_write::card_create(&state.work, &state.settings, &person, req).await {
+    match crate::card_write::card_create_with_locks(
+        &state.work,
+        &state.settings,
+        state
+            .board_sessions
+            .as_deref()
+            .map(std::path::PathBuf::as_path),
+        &person,
+        req,
+    )
+    .await
+    {
         Ok(made) => Json(made).into_response(),
         Err(e) => write_refused(&e),
     }
@@ -1698,7 +1710,18 @@ async fn card_comment_route(
         Err(e) => return e.into_response(),
     };
     let _write = state.settings_write.lock().await;
-    match crate::card_write::card_comment(&state.work, &state.settings, &person, req).await {
+    match crate::card_write::card_comment_with_locks(
+        &state.work,
+        &state.settings,
+        state
+            .board_sessions
+            .as_deref()
+            .map(std::path::PathBuf::as_path),
+        &person,
+        req,
+    )
+    .await
+    {
         Ok(said) => Json(said).into_response(),
         Err(e) => write_refused(&e),
     }

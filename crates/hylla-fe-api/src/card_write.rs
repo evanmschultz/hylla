@@ -21,7 +21,7 @@ use crate::attachment_save::{
 };
 use crate::dto::{
     CardCommentRequest, CardCreateRequest, CardWriteOutcome, LinkRequest, LinkRequestTarget,
-    MarkupCopy, MarkupOriginal,
+    MarkupCopy, MarkupOriginal, NotHeld,
 };
 use crate::work_board::{
     KanbanBoardError, card_writers_of, default_recipients, file_of, trust_own_file,
@@ -244,6 +244,29 @@ where
         return Err(RecipientError::NoneChosen.into());
     }
     Ok(to)
+}
+
+/// What [`hylla_work::not_held`] tells the sender of `to`, read through the
+/// board-name locks in `sessions`; `None` when it tells nothing. It never
+/// refuses the write.
+pub(crate) async fn nobody_holds(
+    settings: &SettingsDb,
+    sessions: Option<&std::path::Path>,
+    to: &[String],
+) -> Option<NotHeld> {
+    let unheld = hylla_work::not_held(settings, to, hylla_work::board_locks(sessions)).await;
+    if let hylla_work::Unheld::NotRead(error) = &unheld {
+        tracing::warn!(%error, "who holds the names written to could not be read");
+    }
+    told(&unheld)
+}
+
+/// What `unheld` tells the sender, as [`hylla_work::Unheld::told`] says it.
+fn told(unheld: &hylla_work::Unheld) -> Option<NotHeld> {
+    unheld.told().map(|(names, note)| NotHeld {
+        names: names.to_vec(),
+        note: note.to_owned(),
+    })
 }
 
 /// `e` in words the person writing can act on, with the full text behind
@@ -624,6 +647,22 @@ pub async fn card_create(
     author: &Author,
     request: CardCreateRequest,
 ) -> Result<CardWriteOutcome, CardWriteError> {
+    card_create_with_locks(work, settings, None, author, request).await
+}
+
+/// [`crate::card_write::card_create`], whose answer names each recipient
+/// nobody holds now, read by the board-name locks in `sessions`. With no
+/// folder every name counts as held.
+///
+/// # Errors
+/// As [`crate::card_write::card_create`].
+pub async fn card_create_with_locks(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    sessions: Option<&std::path::Path>,
+    author: &Author,
+    request: CardCreateRequest,
+) -> Result<CardWriteOutcome, CardWriteError> {
     if request.title.trim().is_empty() {
         return Err(WorkError::EmptyTitle.into());
     }
@@ -647,6 +686,7 @@ pub async fn card_create(
     } else {
         addressed::<CardWriteError>(work, settings, author, None, &picked).await?
     };
+    let not_held = nobody_holds(settings, sessions, &to).await;
     let files = attachment_save::probe(work, settings, request.attachments).await?;
     let (links, copies) = item_links(work, settings, None, request.links).await?;
     let key = request.key;
@@ -680,6 +720,7 @@ pub async fn card_create(
         node_id: card.id.as_str().to_owned(),
         card_id: card.id.as_str().to_owned(),
         attached: attached.len(),
+        not_held,
     })
 }
 
@@ -695,9 +736,26 @@ pub async fn card_comment(
     author: &Author,
     request: CardCommentRequest,
 ) -> Result<CardWriteOutcome, CardWriteError> {
+    card_comment_with_locks(work, settings, None, author, request).await
+}
+
+/// [`crate::card_write::card_comment`], whose answer names each recipient
+/// nobody holds now, read by the board-name locks in `sessions`. With no
+/// folder every name counts as held.
+///
+/// # Errors
+/// As [`crate::card_write::card_comment`].
+pub async fn card_comment_with_locks(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    sessions: Option<&std::path::Path>,
+    author: &Author,
+    request: CardCommentRequest,
+) -> Result<CardWriteOutcome, CardWriteError> {
     card_comment_at(
         work,
         settings,
+        sessions,
         author,
         request,
         std::time::SystemTime::now(),
@@ -705,10 +763,12 @@ pub async fn card_comment(
     .await
 }
 
-/// [`card_comment`] with the sweep of other sends' files judged as of `now`.
+/// [`crate::card_write::card_comment_with_locks`] with the sweep of other
+/// sends' files judged as of `now`.
 pub(crate) async fn card_comment_at(
     work: &WorkGraph,
     settings: &SettingsDb,
+    sessions: Option<&std::path::Path>,
     author: &Author,
     request: CardCommentRequest,
     now: std::time::SystemTime,
@@ -745,6 +805,7 @@ pub(crate) async fn card_comment_at(
     } else {
         addressed::<CardWriteError>(work, settings, author, Some(&request.card_id), &picked).await?
     };
+    let not_held = nobody_holds(settings, sessions, &to).await;
     hylla_work::check_entry_label(settings, request.label.as_deref()).await?;
     // Sent to someone, so it notifies them (DL-582 item 1).
     let meta = EntryMeta {
@@ -800,6 +861,7 @@ pub(crate) async fn card_comment_at(
         node_id: comment.id.as_str().to_owned(),
         card_id: card.id.as_str().to_owned(),
         attached: attached.len(),
+        not_held,
     })
 }
 
@@ -1194,6 +1256,125 @@ mod tests {
                 .free_card
                 .is_none()
         );
+    }
+
+    /// A card and a comment to a name whose lock is free answer with that name
+    /// and what it means; a name whose lock cannot be read counts as held, and
+    /// with every name held the answer carries nothing new. The lock read
+    /// answers only on macOS.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn names_held_a_write_answers_with_the_names_nobody_holds() {
+        let (work, settings) = (work().await, settings().await);
+        settings
+            .board_identity_bind("valv", "u-valv")
+            .await
+            .expect("valv bound");
+        let sessions = tempfile::tempdir().expect("lock folder");
+        std::fs::write(sessions.path().join("valv.lock"), b"").expect("a free lock");
+        let column = a_column(&settings).await;
+        let mut request = create("k-held", "For valv", &column, vec![]);
+        request.to = Some(to(&["valv", DEFAULT]));
+        let made =
+            card_create_with_locks(&work, &settings, Some(sessions.path()), &person(), request)
+                .await
+                .expect("a name nobody holds is kept, not refused");
+        let said = card_comment_with_locks(
+            &work,
+            &settings,
+            Some(sessions.path()),
+            &person(),
+            comment_to(&made.card_id, "c-held", &["valv", DEFAULT]),
+        )
+        .await
+        .expect("comment");
+        for outcome in [&made, &said] {
+            assert_eq!(
+                serde_json::to_value(outcome).expect("json")["not_held"],
+                serde_json::json!({"names": ["valv"], "note": hylla_work::NOT_HELD_NOTE}),
+                "{outcome:?}"
+            );
+        }
+        let card = kanban_card(&work, &made.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card");
+        assert_eq!(card.to, to(&["valv", DEFAULT]), "stored as before");
+        let comment = work
+            .node(&crate::parse_node_id(&said.node_id).expect("id"))
+            .await
+            .expect("comment stored");
+        assert_eq!(comment.to, to(&["valv", DEFAULT]), "stored as before");
+
+        let held = card_comment_with_locks(
+            &work,
+            &settings,
+            Some(sessions.path()),
+            &person(),
+            comment_to(&made.card_id, "c-default", &[DEFAULT]),
+        )
+        .await
+        .expect("comment");
+        assert_eq!(held.not_held, None);
+        assert!(
+            serde_json::to_value(&held)
+                .expect("json")
+                .get("not_held")
+                .is_none()
+        );
+    }
+
+    /// When who holds the names could not be read, the answer names nobody
+    /// and carries the core's text for that; a read that names nobody adds
+    /// nothing to the answer.
+    #[test]
+    fn names_held_a_failed_read_is_told_and_names_nobody() {
+        let failed = hylla_work::Unheld::NotRead(SettingsError::UnknownAgentState {
+            short_id: "aaaaaa".to_owned(),
+        });
+        assert_eq!(
+            told(&failed),
+            Some(NotHeld {
+                names: Vec::new(),
+                note: hylla_work::NOT_READ_NOTE.to_owned(),
+            })
+        );
+        assert_eq!(told(&hylla_work::Unheld::Names(Vec::new())), None);
+    }
+
+    /// With no lock folder every name counts as held, on every system, so a
+    /// card and a comment answer as before and are stored as before.
+    #[tokio::test]
+    async fn names_held_no_lock_folder_names_nobody() {
+        let (work, settings) = (work().await, settings().await);
+        settings
+            .board_identity_bind("valv", "u-valv")
+            .await
+            .expect("valv bound");
+        let column = a_column(&settings).await;
+        let mut request = create("k-none", "For valv", &column, vec![]);
+        request.to = Some(to(&["valv"]));
+        let made = card_create_with_locks(&work, &settings, None, &person(), request)
+            .await
+            .expect("card");
+        let said = card_comment_with_locks(
+            &work,
+            &settings,
+            None,
+            &person(),
+            comment_to(&made.card_id, "c-none", &["valv"]),
+        )
+        .await
+        .expect("comment");
+        for outcome in [&made, &said] {
+            assert_eq!(outcome.not_held, None, "{outcome:?}");
+            let stored = work
+                .node(&crate::parse_node_id(&outcome.node_id).expect("id"))
+                .await
+                .expect("stored");
+            assert_eq!(stored.to, to(&["valv"]), "stored as before");
+        }
     }
 
     /// An old name is an alias: a comment addressed to it is stored, and so
