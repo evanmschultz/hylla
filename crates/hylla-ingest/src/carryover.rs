@@ -2,7 +2,7 @@
 //!
 //! A node that depends on nothing that changed KEEPS its summary; a node whose
 //! own bytes changed, or any of whose dependencies changed, owes a new one all
-//! the way up to the artifact (DL-348 item 3). Without this, every re-ingest
+//! the way up to the artifact. Without this, every re-ingest
 //! re-spends the whole corpus's tokens.
 //!
 //! "Changed" is a node that is new, whose [`hylla_model::content_fingerprint`]
@@ -15,7 +15,7 @@
 //!
 //! The same set is what the unchanged-row keep must restate: a dependant owes
 //! a new generation, and with it a new row id, whether or not it held a
-//! summary (DL-217).
+//! summary.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU32;
@@ -166,7 +166,7 @@ pub(crate) fn carry(
 /// One carried summary that owes a vector on its node's new generation.
 ///
 /// The old vector closed with the old generation, and a summary is always
-/// embedded (DL-320 item 3), so a carried text without one is unfindable by
+/// embedded, so a carried text without one is unfindable by
 /// what it means.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CarriedSummary {
@@ -486,8 +486,7 @@ mod tests {
     }
 
     /// A changed trait re-summarises its implementor, and a changed exposed
-    /// name the barrel re-exporting it, though neither dependant's bytes moved
-    /// (DL-398 item 3, DL-348 item 3).
+    /// name the barrel re-exporting it, though neither dependant's bytes moved.
     #[test]
     fn a_changed_trait_or_re_exported_name_re_summarises_its_dependant() {
         for verb in ["implements", "re-exports"] {
