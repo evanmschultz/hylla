@@ -1,10 +1,10 @@
-//! §6.3.2 over-cap embedding FALLBACK: the typed, REPORTED record
-//! ([`FallbackEvent`]) + the §6.3.2.3 phase matrix ([`resolve_fallback`]).
+//! Over-cap embedding FALLBACK: the typed, REPORTED record
+//! ([`FallbackEvent`]) + the phase matrix ([`resolve_fallback`]).
 //!
 //! Why: [`crate::guard::guard_embed`] proves an input is over-cap and yields a
 //! typed `TooLong` slot — but WHAT happens to that input (resummarize, split,
 //! terminal reject) is a per-PHASE decision, and every fired fallback must be
-//! SURFACED, never silently swallowed (§1.1.22 NO SILENT CAPS). This module
+//! SURFACED, never silently swallowed (no silent caps). This module
 //! supplies both halves the consumer wiring needs:
 //!   1. [`resolve_fallback`] — the phase matrix: given the embedding phase
 //!      (content vs summary) + the configured policy token + the attempt count,
@@ -23,7 +23,7 @@
 
 use thiserror::Error;
 
-/// Which embedding phase an over-cap item fell in (§6.3.2.3).
+/// Which embedding phase an over-cap item fell in.
 ///
 /// Load-bearing because it gates policy validity: `resummarize` regenerates a
 /// shorter SUMMARY and is nonsensical for a raw-CONTENT embedding, so the phase
@@ -37,7 +37,7 @@ pub enum FallbackField {
     Summary,
 }
 
-/// The §6.3.2.3-resolved action for one over-cap item — the [`FallbackEvent`]
+/// The phase-matrix action for one over-cap item — the [`FallbackEvent`]
 /// `outcome`. Terminal states (`Reject`) are still REPORTED, never a silent drop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FallbackAction {
@@ -48,14 +48,14 @@ pub enum FallbackAction {
         /// 1-based resummarize attempt this action authorizes.
         attempt: u8,
     },
-    /// Split the node into sub-cap semantic fragments (§6.10).
+    /// Split the node into sub-cap semantic fragments.
     Split,
     /// Terminal: persist an `embedding_rejected` flag, reported — the over-cap
     /// item is neither embedded nor silently discarded.
     Reject,
 }
 
-/// Config-free mirror of `hylla_config::FallbackPolicy`'s domain (§6.3.2).
+/// Config-free mirror of `hylla_config::FallbackPolicy`'s domain.
 ///
 /// Re-declared here because `hylla-llm` deliberately does NOT depend on
 /// `hylla-config` (token_counter.rs rationale); the wiring caller bridges the
@@ -100,12 +100,12 @@ impl FallbackPolicy {
 }
 
 /// Max resummarize retries before the summary phase falls to terminal
-/// [`FallbackAction::Reject`] (§6.3.2.3): a summary STILL over-cap after two
+/// [`FallbackAction::Reject`]: a summary STILL over-cap after two
 /// shorter regenerations is rejected, never retried unbounded — an unbounded
 /// resummarize loop is the silent-cost class the bound forbids.
 pub const MAX_RESUMMARIZE_ATTEMPTS: u8 = 2;
 
-/// §6.3.2.3 phase-matrix resolution errors — typed so a caller branches on the
+/// Phase-matrix resolution errors — typed so a caller branches on the
 /// invalidity kind, never string-matches a message.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum FallbackMatrixError {
@@ -132,14 +132,14 @@ pub enum FallbackMatrixError {
     AttemptBelowOne,
 }
 
-/// Resolve the §6.3.2.3 fallback action for one over-cap item.
+/// Resolve the fallback action for one over-cap item.
 ///
 /// `policy_token` is a canonical token (`FallbackPolicy::as_str()`); it is
 /// PARSED to the typed [`FallbackPolicy`] first, then the decision branches on
 /// the typed `(field, policy)` tuple — this is parse-then-branch-typed, NOT the
 /// forbidden freeform string-match on messages.
 ///
-/// Matrix (§6.3.2.3):
+/// Matrix:
 /// - `content + resummarize` → [`FallbackMatrixError::ResummarizeInvalidForContent`].
 /// - `_ + split` → [`FallbackAction::Split`]; `_ + reject` → [`FallbackAction::Reject`].
 /// - `summary + resummarize` → [`FallbackAction::Resummarize`] while
@@ -181,7 +181,7 @@ pub fn resolve_fallback(
     }
 }
 
-/// A REPORTED over-cap embedding fallback (§6.3.2, §1.1.22 NO SILENT CAPS).
+/// A REPORTED over-cap embedding fallback (no silent caps).
 ///
 /// One is emitted per over-cap item so a run report / MCP output carries the
 /// full provenance verbatim — WHICH node, WHICH phase/model, the diagnostic
@@ -204,15 +204,15 @@ pub struct FallbackEvent {
     /// `u64` (finding S6): the guard's count is a `usize`, so a lossless
     /// `usize → u64` widening carries the REAL number verbatim on Hylla's 64-bit
     /// targets. A narrowing `u32` clamp would fabricate `u32::MAX` for a
-    /// pathologically large count — a silent data cap the §1.1.22 posture
-    /// forbids on the very field that exists to report the over-cap honestly.
+    /// pathologically large count — a silent data cap, forbidden on the very
+    /// field that exists to report the over-cap honestly.
     pub tokens: Option<u64>,
     /// The effective cap in force (`max_input_tokens − margin`).
     pub cap: usize,
     /// Canonical fallback-policy token (`FallbackPolicy::as_str()`), stamped by
     /// the caller so no config type crosses this crate's boundary.
     pub policy: String,
-    /// The §6.3.2.3-resolved action for this item.
+    /// The phase-matrix action for this item.
     pub outcome: FallbackAction,
     /// Caller-supplied run/pass correlation id (a `String`; this crate takes no
     /// `uuid` dependency — id minting is the caller's job).

@@ -1,13 +1,13 @@
 //! LLM seam for Hylla: embedder, chat model, and analogy judge ports.
 //!
-//! Hylla is a deterministic PROVIDER, not an agent harness (SPEC 1.1.20) —
+//! Hylla is a deterministic PROVIDER, not an agent harness —
 //! this crate is the narrow seam where a model call is unavoidable: embedding
 //! concept summaries for the analogy prefilter and judging cross-domain
 //! analogy pairs. `traits` defines the abstract ports; `openai_compat` is the
 //! openai-compat HTTP adapter (`/v1/embeddings` + `/v1/chat/completions`) —
-//! a user-configured backend, NOT an implicit default (DL-41 / SPEC §7.7:
-//! fail-loud when unset). Other crates (`hylla-concept`, `hylla-enrich`)
-//! depend on only through the traits, never this module directly.
+//! a user-configured backend, NOT an implicit default (fail-loud when unset).
+//! Other crates (`hylla-concept`, `hylla-enrich`) depend on only through the
+//! traits, never this module directly.
 
 pub mod batch;
 pub mod bounded;

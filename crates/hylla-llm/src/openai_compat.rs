@@ -2,8 +2,8 @@
 //! `ChatModel` against `/v1/embeddings` and `/v1/chat/completions`.
 //!
 //! The openai-compat wire adapter — a SUPPORTED backend, NOT an implicit
-//! default (DL-41 / SPEC §7.7: no bundled default, fail-loud when the endpoint
-//! is unconfigured; the operator picks OpenAI/vLLM/Ollama). One wire shape
+//! default (no bundled default, fail-loud when the endpoint is unconfigured;
+//! the operator picks OpenAI/vLLM/Ollama). One wire shape
 //! covers OpenAI/vLLM (bearer-authed) AND Ollama's `http://localhost:11434/v1`
 //! (no auth) without provider-specific branches; auth is per-instance
 //! ([`OpenAiCompat::new`]'s `api_key`) so an authless local endpoint and an
@@ -54,8 +54,8 @@ pub struct OpenAiCompat {
     model: String,
     /// Bearer token sent as `Authorization: Bearer <token>` on every request,
     /// or `None` for an authless endpoint (e.g. a local Ollama). Held as the
-    /// resolved SECRET VALUE, never serialized (INV-205: values are
-    /// spawn-time-only); the caller resolves it from its key env var.
+    /// resolved SECRET VALUE, never serialized (values are spawn-time-only);
+    /// the caller resolves it from its key env var.
     api_key: Option<String>,
     /// `None` = no width declared to this client; downstream storage still
     /// refuses a vector that does not fit its index.
@@ -107,7 +107,7 @@ pub struct Completion {
 impl OpenAiCompat {
     /// The SOLE ctor. Both timeouts are REQUIRED positionally because reqwest's
     /// async client defaults to NO timeout, and a hung provider is a silent
-    /// failure (HYLLA §1, §8): no build can reach an untimed client.
+    /// failure: no build can reach an untimed client.
     ///
     /// `api_key` covers BOTH auth arms (`None` = authless local endpoint) and is
     /// the resolved secret VALUE, supplied at call time and never persisted.
@@ -172,7 +172,7 @@ impl OpenAiCompat {
     /// tokens a model accepts varies BY MODEL).
     ///
     /// Infallible and unvalidated BY DESIGN: the domain belongs to the endpoint,
-    /// not to Hylla (§1 hardcodes-nothing), so a token this adapter does not
+    /// not to Hylla (Hylla hardcodes nothing), so a token this adapter does not
     /// recognise must reach the provider and surface the provider's own refusal
     /// rather than a guess made here. The caller supplies a token its own
     /// declaration layer already resolved.
@@ -1244,7 +1244,7 @@ mod tests {
     /// A token outside Hylla's own tier vocabulary still reaches the endpoint —
     /// the effort domain is the PROVIDER's, and "varies by model" is the
     /// documented rule, so an adapter-side filter would refuse a value the
-    /// endpoint accepts (§1 hardcodes-nothing).
+    /// endpoint accepts (Hylla hardcodes nothing).
     ///
     /// No production surface can hand over `minimal` today: the one caller
     /// passes `ReasoningEffort::as_str()`, whose domain is the compiled set. The
