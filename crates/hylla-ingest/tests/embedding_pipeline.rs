@@ -101,8 +101,8 @@ fn utf8_root(dir: &TempDir) -> Utf8PathBuf {
     Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 repo tempdir")
 }
 
-/// A graph containing eligible content may not publish without vectors
-/// (DL-161), so the undeclared ingest of a content-bearing fixture is a typed
+/// A graph containing eligible content may not publish without vectors,
+/// so the undeclared ingest of a content-bearing fixture is a typed
 /// reject naming the eligible count — never a vectorless success report.
 #[tokio::test]
 async fn vectorless_pipeline_rejects_eligible_content_without_a_declaration() {

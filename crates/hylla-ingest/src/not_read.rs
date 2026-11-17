@@ -1,5 +1,5 @@
 //! Files the main walk leaves out, counted and named so none is dropped
-//! silently (DL-383 item 3). Some are read another way (a build surface,
+//! silently. Some are read another way (a build surface,
 //! dependency data) and are reported apart from those not read at all.
 //! Grouped by reason, then by top-level entry, so a vendored tree of
 //! thousands of files reads as one line.
@@ -17,7 +17,7 @@ use crate::skiplist::SkipList;
 #[serde(rename_all = "snake_case")]
 pub enum NotReadReason {
     /// `.env`, any `*.env` or any `.env.*` file but `.env.example`: may hold
-    /// secrets, so it is never ingested (DL-386 item 4, DL-408).
+    /// secrets, so it is never ingested.
     NeverIngested,
     /// On the declared skip list (`ingest.skip`, over the shipped definition).
     SkipList,
@@ -26,16 +26,15 @@ pub enum NotReadReason {
     /// Read by its build-surface reader (Dockerfile, CI workflow), not the
     /// main walk, so the two never mint one node twice.
     BuildSurface,
-    /// A lockfile, read by the lockfile surface as dependency data
-    /// (DL-386 item 4).
+    /// A lockfile, read by the lockfile surface as dependency data.
     DependencyData,
 }
 
 impl NotReadReason {
-    /// The file name DL-386 item 4 bars from every ingest.
+    /// The file name barred from every ingest.
     pub const NEVER_INGESTED_NAME: &'static str = hylla_model::NEVER_INGESTED_NAME;
 
-    /// The dot-named file DL-386 item 4 ingests: an env template carries the
+    /// The dot-named file ingest reads: an env template carries the
     /// variable names a project reads and none of their values.
     pub const ENV_TEMPLATE_NAME: &'static str = hylla_model::ENV_TEMPLATE_NAME;
 
