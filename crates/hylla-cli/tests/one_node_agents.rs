@@ -1,4 +1,4 @@
-//! A summary agent sees only its prompt and writes only its node (DL-387 item 1), proved against
+//! A summary agent sees only its prompt and writes only its node, proved against
 //! the REAL stack: a real ingest, the real `hylla workflow run`, the real lagom mint and the refire
 //! built into `hylla` (no `lagom` on PATH), the real `hylla serve` behind it, and the SHIPPED
 //! ceilings and floors.
@@ -383,7 +383,11 @@ fn header(role: &str, dir: &Path, others: &str) -> String {
 /// Points the named route's profile at the agent and its upstream at the real `hylla serve`.
 async fn declare_route(s: &Sandbox, db: &SettingsDb, row: AgentRouteRow) {
     let mut profile = db
-        .harness_get(&row.profile_name)
+        .harness_get(
+            row.profile_name
+                .as_deref()
+                .expect("the route names a profile"),
+        )
         .await
         .expect("read")
         .expect("the claude profile ships");
@@ -471,7 +475,7 @@ fn assert_floor_reached(record: &Value, flags: &[&str]) {
     );
 }
 
-/// THE ORACLE (DL-387 item 1), on the SHIPPED `enrich` definition, route, ceiling and floor.
+/// THE ORACLE, on the SHIPPED `enrich` definition, route, ceiling and floor.
 ///
 /// Each spawn is handed ONE node, with that node's grounding in its prompt; is offered exactly
 /// `hylla_submit_summary` with the node, holder and scope hidden; is refused the ready feed and
@@ -955,7 +959,7 @@ async fn the_concept_and_gdd_roles_spawn_under_their_own_ceiling_and_floor() {
             AgentRouteRow {
                 agent_type: role.to_owned(),
                 kind: "claude".to_owned(),
-                profile_name: "claude".to_owned(),
+                profile_name: Some("claude".to_owned()),
                 model: "sonnet".to_owned(),
                 base_policy_ref: ceiling.to_owned(),
                 deny_set_ref: Some(floor.to_owned()),
@@ -966,6 +970,7 @@ async fn the_concept_and_gdd_roles_spawn_under_their_own_ceiling_and_floor() {
                 upstream_args: Vec::new(),
                 upstream_env_names: vec!["PATH".to_owned(), "HOME".to_owned()],
                 updated_at: time::OffsetDateTime::UNIX_EPOCH,
+                max_turns: None,
             },
         )
         .await;
@@ -1115,7 +1120,7 @@ const OTHER_ARTIFACT: &str = "github.com/hylla-io/one-node-agents-other";
 /// The model the shipped judge route runs, which every verdict must be held to and name.
 const SHIPPED_JUDGE_MODEL: &str = "sonnet";
 
-/// THE ORACLE for the SHIPPED `concepts` process (DL-383 item 5, DL-393 items 3-4), on its
+/// THE ORACLE for the SHIPPED `concepts` process, on its
 /// shipped definition, routes, ceilings and floor.
 ///
 /// Two artifacts are summarised, then each runs the process. Each extract agent is handed ONE

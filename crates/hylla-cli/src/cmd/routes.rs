@@ -91,8 +91,9 @@ pub struct RouteEntry {
     pub agent_type: String,
     /// Harness kind label, verbatim.
     pub kind: String,
-    /// Harness profile this route spawns through.
-    pub profile_name: String,
+    /// Harness profile this route spawns through; `null` only for a stored row
+    /// that names none, which the write door never stores.
+    pub profile_name: Option<String>,
     /// Model id handed to the harness.
     pub model: String,
     /// Name of the sealed lagom ceiling.
@@ -178,7 +179,7 @@ async fn dispatch(db: &SettingsDb, action: RoutesAction) -> anyhow::Result<Route
             let route = AgentRouteRow {
                 agent_type,
                 kind,
-                profile_name,
+                profile_name: Some(profile_name),
                 model,
                 base_policy_ref,
                 upstream_command,
@@ -189,6 +190,7 @@ async fn dispatch(db: &SettingsDb, action: RoutesAction) -> anyhow::Result<Route
                 updated_at: OffsetDateTime::UNIX_EPOCH,
                 deny_set_ref,
                 effort,
+                max_turns: None,
             };
             // The store's undeclared-profile refusal is already the whole line
             // the operator needs, so it goes out without the call's context.
@@ -272,7 +274,7 @@ mod tests {
             RoutesReport::Declared(e) => {
                 assert_eq!(e.agent_type, "enrichment");
                 assert_eq!(e.kind, "claude-code");
-                assert_eq!(e.profile_name, "claude");
+                assert_eq!(e.profile_name.as_deref(), Some("claude"));
                 assert_eq!(e.model, "opus");
                 assert_eq!(e.upstream_command, "claude");
                 assert_eq!(e.upstream_args, vec!["-p".to_string()]);
@@ -319,7 +321,7 @@ mod tests {
             .await
             .expect("get")
             .expect("the workflow lookup must now resolve");
-        assert_eq!(resolved.profile_name, "claude");
+        assert_eq!(resolved.profile_name.as_deref(), Some("claude"));
         assert_eq!(resolved.model, "opus");
     }
 

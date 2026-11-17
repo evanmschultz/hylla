@@ -111,7 +111,9 @@
 //! by name, then [`AGENT_FRESH_OR_KEPT_STEP`] `agent_types.fresh_or_kept`,
 //! whether a type's agents end once their work is done, then
 //! [`AGENT_RECORDS_STEP`] `agent_records` and `agent_short_ids_given`, one row
-//! per started agent and every short id ever given. Each future change
+//! per started agent and every short id ever given, then [`ROUTE_MAX_TURNS_STEP`]
+//! rebuilds `agent_routes` with a nullable `profile_name` and a `max_turns`
+//! column, a route's own turn limit. Each future change
 //! appends a `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released — later reshapes
 //! are new steps, never edits to an old block.
@@ -128,7 +130,123 @@ use crate::{SealDriverError, SettingsError, retry, util};
 mod race_tests;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = AGENT_RECORDS_STEP;
+pub const SCHEMA_VERSION: i64 = ROUTE_MAX_TURNS_STEP;
+
+/// A route may be stored without a harness profile, carrying its own turn
+/// limit instead. The write door still refuses both until such a route is
+/// ruled in.
+pub(crate) const ROUTE_MAX_TURNS_STEP: i64 = AGENT_RECORDS_STEP + 1;
+
+/// The [`ROUTE_MAX_TURNS_STEP`] table under its staging name. The copy of
+/// every stored route into it is [`DDL_ROUTE_MAX_TURNS_COPY`].
+///
+/// SQLite cannot drop a `NOT NULL` in place, hence the rebuild. Every other
+/// column, type, default and `CHECK` is the table as the earlier steps left
+/// it: the v12 nine, then `deny_set_ref`, the v31 `uuid` and `effort`, in that
+/// order. The v31 index and triggers go with the old table, so
+/// [`rebuild_agent_routes_for_max_turns`] makes them again after the rename.
+///
+/// The three table `CHECK`s hold the shape on every write path, the seed and
+/// the reset included: a route has a profile or a turn limit, never both and
+/// never neither; a turn limit is an integer from 1 to `u32::MAX`, the range
+/// the reader takes, so no raw write can store a cell that breaks the listing;
+/// a route without a profile
+/// declares no effort and no deny set, which only a harness reads. No `CHECK`
+/// names a kind.
+///
+/// `DROP TABLE IF EXISTS` first, on the v11 argument: the staging name is only
+/// reached while the original is intact, so residue there is garbage, never
+/// data. FROZEN once shipped.
+const DDL_ROUTE_MAX_TURNS: &str = r#"
+DROP TABLE IF EXISTS agent_routes_v70;
+
+CREATE TABLE agent_routes_v70 (
+    agent_type         TEXT PRIMARY KEY NOT NULL,
+    kind               TEXT NOT NULL,
+    profile_name       TEXT REFERENCES harness_profiles(name),
+    model              TEXT NOT NULL,
+    base_policy_ref    TEXT NOT NULL,
+    upstream_command   TEXT NOT NULL,
+    upstream_args      TEXT NOT NULL CHECK (json_valid(upstream_args)),
+    upstream_env_names TEXT NOT NULL CHECK (json_valid(upstream_env_names)),
+    updated_at         TEXT NOT NULL,
+    deny_set_ref       TEXT,
+    uuid               TEXT,
+    effort             TEXT,
+    max_turns          INTEGER,
+    CHECK ((profile_name IS NULL) = (max_turns IS NOT NULL)),
+    CHECK (max_turns IS NULL OR
+        (typeof(max_turns) = 'integer' AND max_turns BETWEEN 1 AND 4294967295)),
+    CHECK (profile_name IS NOT NULL OR (effort IS NULL AND deny_set_ref IS NULL))
+);
+"#;
+
+/// The copy of every stored route into the [`DDL_ROUTE_MAX_TURNS`] table, the
+/// turn limit NULL. FROZEN once shipped.
+const DDL_ROUTE_MAX_TURNS_COPY: &str = r#"
+INSERT INTO agent_routes_v70 (agent_type, kind, profile_name, model, base_policy_ref,
+    upstream_command, upstream_args, upstream_env_names, updated_at, deny_set_ref, uuid,
+    effort, max_turns)
+SELECT agent_type, kind, profile_name, model, base_policy_ref,
+    upstream_command, upstream_args, upstream_env_names, updated_at, deny_set_ref, uuid,
+    effort, NULL
+FROM agent_routes;
+"#;
+
+/// Rebuilds `agent_routes` onto [`DDL_ROUTE_MAX_TURNS`], keeping every row,
+/// its uuid included, then makes the v31 uuid index and triggers again on the
+/// renamed table, with the total mint the uuid-mint step left in every file.
+///
+/// FIVE ENTRY STATES, as in [`regroup_prompt_templates`] plus two:
+/// 1. source present without `max_turns`: copy, drop, rename;
+/// 2. source present without `max_turns`, no `harness_profiles` table and no
+///    route: drop, rename, no copy. Fixtures building only `settings` produce
+///    it. With keys on, SQLite will not prepare an insert into a child whose
+///    parent table is missing, and an empty source has nothing to copy. A
+///    source that holds routes in that state still runs the copy, and its
+///    refusal comes through;
+/// 3. source present with `max_turns`: already rebuilt, nothing to do;
+/// 4. source absent, staging present: a replay between the drop and the
+///    rename, so the probe is the SURVIVOR, as in v11;
+/// 5. neither present: a file that reached this step without routes. Nothing
+///    to carry, so nothing is made, as on the `15` arm.
+///
+/// Foreign keys are deferred to the commit for the copy. A route naming a
+/// profile that no longer exists, which a file written with keys off can
+/// hold, is carried as it was rather than refusing the whole file: its copy
+/// counts one violation and the drop of the old row clears it, so the commit
+/// sees the same file the step found.
+///
+/// # Errors
+/// Driver failures, including BUSY, and the copy's refusal in state 2 with routes.
+fn rebuild_agent_routes_for_max_turns(tx: &Transaction) -> Result<(), SettingsError> {
+    if table_exists(tx, "agent_routes")? {
+        if column_exists(tx, "agent_routes", "max_turns")? {
+            return Ok(());
+        }
+        let copy = table_exists(tx, "harness_profiles")? || holds_a_route(tx)?;
+        // Reset by SQLite at the step's commit or rollback.
+        tx.execute_batch("PRAGMA defer_foreign_keys = ON").seal()?;
+        tx.execute_batch(DDL_ROUTE_MAX_TURNS).seal()?;
+        if copy {
+            tx.execute_batch(DDL_ROUTE_MAX_TURNS_COPY).seal()?;
+        }
+        tx.execute_batch("DROP TABLE agent_routes").seal()?;
+    } else if !table_exists(tx, "agent_routes_v70")? {
+        return Ok(());
+    }
+    tx.execute_batch("ALTER TABLE agent_routes_v70 RENAME TO agent_routes")
+        .seal()?;
+    let uuid_ddl = v31_uuid_ddl("agent_routes").replace("abs(random()) % 4", "random() & 3");
+    tx.execute_batch(&uuid_ddl).seal()?;
+    Ok(())
+}
+
+/// Whether `agent_routes` holds at least one row.
+fn holds_a_route(tx: &Transaction) -> Result<bool, SettingsError> {
+    let mut rows = tx.query("SELECT 1 FROM agent_routes LIMIT 1", ()).seal()?;
+    Ok(rows.next().is_some())
+}
 
 /// Each agent Hylla starts needs a stored record, and every short id ever
 /// given must stay given.
@@ -3179,6 +3297,11 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
             tx.execute_batch(&agent_records_ddl()).seal()?;
         }
+        from if from == ROUTE_MAX_TURNS_STEP - 1 => {
+            // NOT a `column_exists` guard alone — like v11 this is a
+            // multi-statement rebuild, so the probe is the SURVIVOR.
+            rebuild_agent_routes_for_max_turns(tx)?;
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -5505,10 +5628,10 @@ mod tests {
 
     /// Every ruled `agent_routes` column, in `table_info` order: the nine
     /// route columns, then the deny-set reference held PER ROUTE, then the
-    /// route's declared effort.
+    /// route's declared effort, then its own turn limit.
     const ROUTE_COLUMNS: &str = "agent_type,kind,profile_name,model,base_policy_ref,\
                                  upstream_command,upstream_args,upstream_env_names,updated_at,\
-                                 deny_set_ref,uuid,effort";
+                                 deny_set_ref,uuid,effort,max_turns";
 
     /// Comma-joined column names of `table`, in `PRAGMA table_info` order.
     async fn table_column_list(conn: &Connection, table: &str) -> String {
@@ -5602,7 +5725,7 @@ mod tests {
         let declared = crate::AgentRouteRow {
             agent_type: "enricher".to_owned(),
             kind: "claude-code".to_owned(),
-            profile_name: "claude".to_owned(),
+            profile_name: Some("claude".to_owned()),
             model: "opus".to_owned(),
             base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
@@ -5612,6 +5735,7 @@ mod tests {
             updated_at: time::OffsetDateTime::UNIX_EPOCH,
             deny_set_ref: None,
             effort: None,
+            max_turns: None,
         };
         db.routes_set(&declared).await.expect("write route");
         drop(db);
@@ -7577,10 +7701,11 @@ mod tests {
                 DECLARED_RUNS_STEP,
                 AGENT_FRESH_OR_KEPT_STEP,
                 AGENT_RECORDS_STEP,
+                ROUTE_MAX_TURNS_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69
+                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -7824,7 +7949,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, AGENT_RECORDS_STEP);
+        assert_eq!(SCHEMA_VERSION, ROUTE_MAX_TURNS_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await
@@ -8174,6 +8299,522 @@ mod tests {
             .expect("get")
             .expect("the carried route survives the step");
         assert_eq!(route.effort, None);
+    }
+
+    /// Every column a route held before the max-turns step, `uuid` included.
+    const ROUTE_COLUMNS_BEFORE_MAX_TURNS: &str = "agent_type, kind, profile_name, model, \
+         base_policy_ref, upstream_command, upstream_args, upstream_env_names, updated_at, \
+         deny_set_ref, uuid, effort";
+
+    /// Every stored route's cells over [`ROUTE_COLUMNS_BEFORE_MAX_TURNS`], as
+    /// stored, in key order. Reads the values, so a step that changed any cell
+    /// fails a comparison.
+    async fn stored_routes(conn: &Connection) -> Vec<Vec<Option<String>>> {
+        let rows = conn
+            .query(
+                &format!(
+                    "SELECT {ROUTE_COLUMNS_BEFORE_MAX_TURNS} FROM agent_routes ORDER BY agent_type"
+                ),
+                (),
+            )
+            .await
+            .expect("stored routes");
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(
+                (0..12)
+                    .map(|i| row.get::<Option<String>>(i).expect("cell"))
+                    .collect(),
+            );
+        }
+        out
+    }
+
+    /// A REAL file at version 69, the last version whose routes all need a
+    /// profile, holding the `claude` profile a route names.
+    async fn v69_file(path: &camino::Utf8Path) -> Connection {
+        let early = Connection::open(path.as_std_path()).await.expect("open");
+        for from in 0..ROUTE_MAX_TURNS_STEP - 1 {
+            advance(&early, from).await.expect("shipped step");
+        }
+        assert_eq!(user_version(&early).await.expect("uv"), 69);
+        assert!(
+            !column_exists(&early, "agent_routes", "max_turns")
+                .await
+                .expect("probe"),
+            "the prior-version file must lack the column, or this test proves nothing"
+        );
+        early
+            .execute(
+                "INSERT INTO harness_profiles (name, argv, config_dir, output_mode, timeout_ms, \
+                 api_auth_mode, updated_at) VALUES ('claude', '[\"claude\"]', '/cfg', 'json', \
+                 120000, 'subscription', '2020-01-01T00:00:00Z')",
+                (),
+            )
+            .await
+            .expect("the profile a route names");
+        early
+    }
+
+    /// One route row written straight to the table in a chosen shape, past
+    /// every check of the write door, so only the schema can refuse it.
+    async fn insert_route_shape(
+        conn: &Connection,
+        key: &str,
+        profile: Option<&str>,
+        max_turns: Option<i64>,
+        effort: Option<&str>,
+        deny_set_ref: Option<&str>,
+    ) -> Result<u64, crate::db::Error> {
+        conn.execute(
+            "INSERT INTO agent_routes (agent_type, kind, profile_name, model, base_policy_ref, \
+             upstream_command, upstream_args, upstream_env_names, updated_at, deny_set_ref, \
+             effort, max_turns) VALUES (?1, 'k', ?2, 'm', 'policy', 'hylla', '[]', '[]', \
+             '2020-01-01T00:00:00Z', ?3, ?4, ?5)",
+            (key, profile, deny_set_ref, effort, max_turns),
+        )
+        .await
+    }
+
+    /// The names of the indexes and triggers made for `agent_routes`, the
+    /// key's own automatic index left out.
+    async fn route_schema_objects(conn: &Connection) -> Vec<String> {
+        let rows = conn
+            .query(
+                "SELECT name FROM sqlite_master WHERE tbl_name = 'agent_routes' \
+                 AND type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY name",
+                (),
+            )
+            .await
+            .expect("route schema objects");
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.get::<String>(0).expect("name"));
+        }
+        out
+    }
+
+    /// A file a released build left at version 69 holding a route opens at
+    /// the new version with that route kept cell for cell, its uuid included,
+    /// and no turn limit, on disk across a reopen. The uuid index and both
+    /// uuid triggers stand on the rebuilt table and still work.
+    #[tokio::test]
+    async fn route_max_turns_step_keeps_every_route_cell_and_its_uuid() {
+        assert_eq!(AGENT_RECORDS_STEP, 69, "a shipped step number never moves");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let early = v69_file(&path).await;
+        early
+            .execute(
+                "INSERT INTO agent_routes (agent_type, kind, profile_name, model, base_policy_ref, \
+                 upstream_command, upstream_args, upstream_env_names, updated_at, deny_set_ref, \
+                 effort) VALUES ('carried', 'claude', 'claude', 'sonnet', 'summary', '{hylla}', \
+                 '[\"serve\"]', '[\"SYNTHETIC_NAME\"]', '2020-01-01T00:00:00Z', \
+                 'claude-summary', 'low')",
+                (),
+            )
+            .await
+            .expect("a route the shipped build held");
+        let before = stored_routes(&early).await;
+        assert_eq!(before.len(), 1, "the fixture carries the route");
+        assert!(
+            before[0].iter().all(Option::is_some),
+            "every cell is set, uuid included, so a dropped one shows: {before:?}"
+        );
+        drop(early);
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        assert_eq!(
+            table_column_list(db.conn(), "agent_routes").await,
+            ROUTE_COLUMNS
+        );
+        assert_eq!(stored_routes(db.conn()).await, before);
+        let mut rows = db
+            .conn()
+            .query(
+                "SELECT max_turns FROM agent_routes WHERE agent_type = 'carried'",
+                (),
+            )
+            .await
+            .expect("max_turns");
+        assert_eq!(
+            rows.next()
+                .expect("row")
+                .get::<Option<i64>>(0)
+                .expect("cell"),
+            None,
+            "a carried route declares no turn limit"
+        );
+        let read = db
+            .routes_get("carried")
+            .await
+            .expect("get")
+            .expect("present");
+        assert_eq!(read.profile_name.as_deref(), Some("claude"));
+        assert_eq!(read.max_turns, None);
+        assert_eq!(
+            route_schema_objects(db.conn()).await,
+            [
+                "agent_routes_uuid_mint",
+                "agent_routes_uuid_required",
+                "idx_agent_routes_uuid"
+            ]
+        );
+        assert_every_uuid_mint_is_total(db.conn()).await;
+        insert_route_shape(db.conn(), "fresh", Some("claude"), None, None, None)
+            .await
+            .expect("a new route");
+        let mut rows = db
+            .conn()
+            .query(
+                "SELECT uuid FROM agent_routes WHERE agent_type = 'fresh'",
+                (),
+            )
+            .await
+            .expect("uuid");
+        assert!(
+            rows.next()
+                .expect("row")
+                .get::<Option<String>>(0)
+                .expect("cell")
+                .is_some(),
+            "the mint trigger gives a new route a uuid"
+        );
+        assert!(
+            db.conn()
+                .execute(
+                    "UPDATE agent_routes SET uuid = NULL WHERE agent_type = 'carried'",
+                    ()
+                )
+                .await
+                .is_err(),
+            "the guard trigger refuses a uuid set back to NULL"
+        );
+        drop(db);
+
+        let reopened = crate::SettingsDb::open(&path).await.expect("reopen");
+        let after = stored_routes(reopened.conn()).await;
+        assert_eq!(
+            after.iter().find(|r| r[0].as_deref() == Some("carried")),
+            Some(&before[0]),
+            "the carried route is kept on disk"
+        );
+    }
+
+    /// A route naming a profile that is gone, which a file written with keys
+    /// off can hold, is carried as it was; it does not refuse the whole file.
+    #[tokio::test]
+    async fn route_max_turns_step_keeps_a_route_whose_profile_is_gone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let early = v69_file(&path).await;
+        early
+            .execute_batch("PRAGMA foreign_keys = OFF")
+            .await
+            .expect("keys off");
+        early
+            .execute(
+                "INSERT INTO agent_routes (agent_type, kind, profile_name, model, base_policy_ref, \
+                 upstream_command, upstream_args, upstream_env_names, updated_at) \
+                 VALUES ('orphan', 'claude', 'gone', 'sonnet', 'summary', 'hylla', '[]', '[]', \
+                 '2020-01-01T00:00:00Z')",
+                (),
+            )
+            .await
+            .expect("a route whose profile is gone");
+        let before = stored_routes(&early).await;
+        drop(early);
+
+        let db = crate::SettingsDb::open(&path)
+            .await
+            .expect("a route naming a gone profile does not refuse the file");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        assert_eq!(stored_routes(db.conn()).await, before);
+    }
+
+    /// A replay of the step on a rebuilt table changes nothing, and a replay
+    /// that finds only the staging table renames it back with the uuid index
+    /// and triggers in place.
+    #[tokio::test]
+    async fn route_max_turns_step_replays_cleanly() {
+        let conn = Connection::open_in_memory().await.expect("open");
+        migrate(&conn).await.expect("fresh");
+        conn.execute(
+            "INSERT INTO harness_profiles (name, argv, config_dir, output_mode, timeout_ms, \
+             api_auth_mode, updated_at) VALUES ('claude', '[\"claude\"]', '/cfg', 'json', \
+             120000, 'subscription', '2020-01-01T00:00:00Z')",
+            (),
+        )
+        .await
+        .expect("profile");
+        insert_route_shape(&conn, "kept", Some("claude"), None, Some("low"), None)
+            .await
+            .expect("route");
+        let before = stored_routes(&conn).await;
+        let objects = route_schema_objects(&conn).await;
+        assert_eq!(objects.len(), 3, "{objects:?}");
+
+        run_step(&conn, ROUTE_MAX_TURNS_STEP - 1)
+            .await
+            .expect("a replay on the rebuilt table");
+        assert_eq!(stored_routes(&conn).await, before);
+        assert_eq!(route_schema_objects(&conn).await, objects);
+
+        conn.execute_batch("ALTER TABLE agent_routes RENAME TO agent_routes_v70")
+            .await
+            .expect("the state between the drop and the rename");
+        run_step(&conn, ROUTE_MAX_TURNS_STEP - 1)
+            .await
+            .expect("a replay that finds only the staging table");
+        assert!(!table_present(&conn, "agent_routes_v70").await);
+        assert_eq!(
+            table_column_list(&conn, "agent_routes").await,
+            ROUTE_COLUMNS
+        );
+        assert_eq!(stored_routes(&conn).await, before);
+        assert_eq!(route_schema_objects(&conn).await, objects);
+    }
+
+    /// A file that began with only `settings` at version 1 reaches the step
+    /// with an empty `agent_routes` and no `harness_profiles` table. It opens
+    /// at the new version with the rebuilt table, its uuid index and triggers.
+    #[tokio::test]
+    async fn route_max_turns_step_rebuilds_an_empty_table_without_profiles() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let early = Connection::open(path.as_std_path()).await.expect("open");
+        early
+            .execute_batch(
+                "CREATE TABLE settings (key TEXT PRIMARY KEY NOT NULL, \
+                 value TEXT NOT NULL, updated_at TEXT NOT NULL); \
+                 PRAGMA user_version = 1;",
+            )
+            .await
+            .expect("a settings-only v1 file");
+        for from in 1..ROUTE_MAX_TURNS_STEP - 1 {
+            advance(&early, from).await.expect("shipped step");
+        }
+        assert_eq!(user_version(&early).await.expect("uv"), 69);
+        assert!(
+            table_present(&early, "agent_routes").await
+                && !table_present(&early, "harness_profiles").await,
+            "the step must meet routes without profiles, or this test proves nothing"
+        );
+        assert!(stored_routes(&early).await.is_empty());
+        drop(early);
+
+        let db = crate::SettingsDb::open(&path)
+            .await
+            .expect("an empty route table without profiles does not refuse the file");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        assert!(!table_present(db.conn(), "agent_routes_v70").await);
+        assert_eq!(
+            table_column_list(db.conn(), "agent_routes").await,
+            ROUTE_COLUMNS
+        );
+        assert_eq!(
+            route_schema_objects(db.conn()).await,
+            [
+                "agent_routes_uuid_mint",
+                "agent_routes_uuid_required",
+                "idx_agent_routes_uuid"
+            ]
+        );
+    }
+
+    /// The schema holds a route's shape on every write path: a profile or a
+    /// turn limit, never both and never neither; an integer limit from 1 to
+    /// `u32::MAX`; no effort
+    /// and no deny set without a profile. Both allowed shapes insert, so each
+    /// refusal is the rule and not a malformed statement.
+    #[tokio::test]
+    async fn agent_routes_checks_refuse_every_unruled_shape() {
+        let db = crate::SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_harness_profiles()
+            .await
+            .expect("seed referents");
+        let conn = db.conn();
+        for (key, profile, max_turns, effort, deny) in [
+            ("neither", None, None, None, None),
+            ("both", Some("claude"), Some(5), None, None),
+            ("zero", None, Some(0), None, None),
+            ("negative", None, Some(-1), None, None),
+            ("too large", None, Some(i64::from(u32::MAX) + 1), None, None),
+            ("effort", None, Some(5), Some("low"), None),
+            ("deny", None, Some(5), None, Some("claude-default")),
+        ] {
+            let err = insert_route_shape(conn, key, profile, max_turns, effort, deny)
+                .await
+                .expect_err("the schema must refuse this shape");
+            assert!(
+                err.to_string().contains("CHECK constraint failed"),
+                "{key}: {err}"
+            );
+        }
+        // A cell the integer column cannot convert keeps its own type, so the
+        // limit's type is checked as well as its range.
+        for (key, cell) in [("text", "'x'"), ("real", "5.5")] {
+            let err = conn
+                .execute(
+                    &format!(
+                        "INSERT INTO agent_routes (agent_type, kind, profile_name, model, \
+                         base_policy_ref, upstream_command, upstream_args, upstream_env_names, \
+                         updated_at, max_turns) VALUES ('{key}', 'k', NULL, 'm', 'policy', \
+                         'hylla', '[]', '[]', '2020-01-01T00:00:00Z', {cell})"
+                    ),
+                    (),
+                )
+                .await
+                .expect_err("the schema must refuse a turn limit that is not an integer");
+            assert!(
+                err.to_string().contains("CHECK constraint failed"),
+                "{key}: {err}"
+            );
+        }
+        insert_route_shape(conn, "largest", None, Some(i64::from(u32::MAX)), None, None)
+            .await
+            .expect("the largest limit the reader takes");
+        conn.execute("DELETE FROM agent_routes WHERE agent_type = 'largest'", ())
+            .await
+            .expect("clear the bound probe");
+        assert!(
+            db.routes_list(None).await.expect("list").items.is_empty(),
+            "a refused shape leaves no row"
+        );
+
+        insert_route_shape(conn, "harness", Some("claude"), None, Some("low"), None)
+            .await
+            .expect("a route with a profile and no turn limit");
+        insert_route_shape(conn, "limited", None, Some(5), None, None)
+            .await
+            .expect("a route with a turn limit and no profile");
+        let rows = conn
+            .query(
+                "SELECT agent_type FROM agent_routes ORDER BY agent_type",
+                (),
+            )
+            .await
+            .expect("keys");
+        let mut keys = Vec::new();
+        for row in rows {
+            keys.push(row.get::<String>(0).expect("key"));
+        }
+        assert_eq!(keys, ["harness", "limited"]);
+    }
+
+    /// Puts a current file's `agent_routes` back in the shape a released build
+    /// left at version 69, every row kept, through the frozen blocks.
+    fn routes_back_to_v69() -> String {
+        let uuid = v31_uuid_ddl("agent_routes").replace("abs(random()) % 4", "random() & 3");
+        format!(
+            "ALTER TABLE agent_routes RENAME TO agent_routes_current;
+{DDL_V12}{DDL_V16}ALTER TABLE agent_routes ADD COLUMN uuid TEXT;
+{DDL_ROUTE_EFFORT}INSERT INTO agent_routes ({ROUTE_COLUMNS_BEFORE_MAX_TURNS})
+SELECT {ROUTE_COLUMNS_BEFORE_MAX_TURNS} FROM agent_routes_current;
+DROP TABLE agent_routes_current;
+{uuid}PRAGMA user_version = 69;
+"
+        )
+    }
+
+    /// A shipped route seeded before the step still reads as unedited after
+    /// it: the rebuild carries the row as stored, and a route with no turn
+    /// limit hashes as it did before the column existed.
+    #[tokio::test]
+    async fn a_shipped_route_reads_as_unedited_after_the_max_turns_step() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let db = crate::SettingsDb::open(&path).await.expect("open");
+        let seeded = db.seed_default_agent_routes().await.expect("seed");
+        assert!(
+            seeded
+                .inserted
+                .contains(&"agent_routes/enrichment".to_owned()),
+            "{seeded:?}"
+        );
+        // The hash an older build recorded, built by hand in the shape it
+        // rendered: the bare profile name, effort only when declared, and no
+        // turn limit key. The reseed compares the new rendering against it.
+        let shipped = db
+            .routes_get("enrichment")
+            .await
+            .expect("get")
+            .expect("ships");
+        let mut old_body = serde_json::json!({
+            "kind": shipped.kind,
+            "profile_name": shipped.profile_name.clone().expect("a shipped route names a profile"),
+            "model": shipped.model,
+            "base_policy_ref": shipped.base_policy_ref,
+            "upstream_command": shipped.upstream_command,
+            "upstream_args": shipped.upstream_args,
+            "upstream_env_names": shipped.upstream_env_names,
+            "deny_set_ref": shipped.deny_set_ref,
+        });
+        if let Some(effort) = &shipped.effort {
+            old_body["effort"] = serde_json::Value::String(effort.clone());
+        }
+        let old_hash = crate::seed::canonical_hash(&old_body).expect("hash");
+        db.conn()
+            .execute(
+                "UPDATE shipped_seed_rows SET seeded_hash = ?1 \
+                 WHERE seed_set = 'agent_routes' AND seed_key = 'enrichment'",
+                [old_hash.as_str()],
+            )
+            .await
+            .expect("the hash an older build recorded");
+        db.conn()
+            .execute_batch(&routes_back_to_v69())
+            .await
+            .expect("the shape a released build left");
+        assert!(
+            !column_exists(db.conn(), "agent_routes", "max_turns")
+                .await
+                .expect("probe"),
+            "the prior-version file must lack the column, or this test proves nothing"
+        );
+        drop(db);
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert!(
+            column_exists(db.conn(), "agent_routes", "max_turns")
+                .await
+                .expect("probe"),
+            "the step ran"
+        );
+        assert!(
+            db.routes_get("enrichment").await.expect("get").is_some(),
+            "the shipped route is carried"
+        );
+        let report = db.seed_default_agent_routes().await.expect("reseed");
+        assert!(
+            report.edited_kept.is_empty() && report.updated.is_empty(),
+            "the carried shipped route must read as unedited: {report:?}"
+        );
+        // A reseed rewrites the record only when the stored row's hash differs
+        // from it, so a kept record proves the new rendering matches the old.
+        let mut rows = db
+            .conn()
+            .query(
+                "SELECT seeded_hash FROM shipped_seed_rows \
+                 WHERE seed_set = 'agent_routes' AND seed_key = 'enrichment'",
+                (),
+            )
+            .await
+            .expect("record");
+        let recorded: String = rows
+            .next()
+            .expect("the shipped route keeps its record")
+            .get(0)
+            .expect("hash");
+        assert_eq!(
+            recorded, old_hash,
+            "the step must not move a stored route's conffile hash"
+        );
     }
 
     /// A file a released build left at the lagom-assets step gains the three

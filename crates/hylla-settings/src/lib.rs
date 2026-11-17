@@ -82,6 +82,7 @@ mod prompt;
 mod prompt_group;
 mod prompt_profile;
 mod prompt_seed;
+mod providers;
 mod question_link;
 mod repair;
 mod retry;
@@ -241,6 +242,7 @@ pub use prompt_seed::{
     BodySeed, ComponentSeed, ProfileSeed, PromptSeedReport, ShippedPromptLayer, SkippedBody,
     SkippedProfile,
 };
+pub use providers::{ProviderEntry, ProviderSettingError};
 pub use question_link::{QUESTION_LINK_KEY, QuestionLink, shipped_question_link};
 pub use repair::{BrokenRow, import_toml_command, sh_quote};
 pub use retry::{OpenLockBudget, declared_lock_policy};
@@ -911,7 +913,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 69);
+        assert_eq!(v, 70);
 
         for table in [
             "settings",

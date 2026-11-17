@@ -112,7 +112,7 @@ fn route_row(kind: &str, deny_set_ref: Option<&str>) -> AgentRouteRow {
     AgentRouteRow {
         agent_type: "enricher".to_owned(),
         kind: kind.to_owned(),
-        profile_name: PROFILE.to_owned(),
+        profile_name: Some(PROFILE.to_owned()),
         model: "declared-deny-model".to_owned(),
         base_policy_ref: "researcher".to_owned(),
         upstream_command: "declared-upstream".to_owned(),
@@ -121,6 +121,7 @@ fn route_row(kind: &str, deny_set_ref: Option<&str>) -> AgentRouteRow {
         updated_at: OffsetDateTime::UNIX_EPOCH,
         deny_set_ref: deny_set_ref.map(str::to_owned),
         effort: None,
+        max_turns: None,
     }
 }
 
@@ -953,7 +954,7 @@ async fn shipped_route(
     let row = AgentRouteRow {
         agent_type: "enricher".to_owned(),
         kind: kind.to_owned(),
-        profile_name: profile.to_owned(),
+        profile_name: Some(profile.to_owned()),
         model: "declared-shipped-model".to_owned(),
         base_policy_ref: "enrichment".to_owned(),
         upstream_command: "declared-upstream".to_owned(),
@@ -962,6 +963,7 @@ async fn shipped_route(
         updated_at: OffsetDateTime::UNIX_EPOCH,
         deny_set_ref: Some(deny.to_owned()),
         effort: None,
+        max_turns: None,
     };
     db.routes_set(&row).await.expect("persist the route");
     to_agent_route(&db, &row, spawn_inputs())
@@ -1131,7 +1133,11 @@ async fn the_seeded_enrichment_route_prepares_under_the_shipped_floor() {
     );
 
     let mut bare = db
-        .harness_get(&row.profile_name)
+        .harness_get(
+            row.profile_name
+                .as_deref()
+                .expect("the route names a profile"),
+        )
         .await
         .expect("read")
         .expect("the seeded profile");

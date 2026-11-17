@@ -176,7 +176,7 @@ impl AgentRouteDeclarationWire {
         AgentRouteRow {
             agent_type: self.agent_type,
             kind: self.kind,
-            profile_name: self.profile_name,
+            profile_name: Some(self.profile_name),
             model: self.model,
             base_policy_ref: self.base_policy_ref,
             upstream_command: self.upstream_command,
@@ -185,6 +185,7 @@ impl AgentRouteDeclarationWire {
             updated_at: OffsetDateTime::UNIX_EPOCH,
             deny_set_ref: self.deny_set_ref,
             effort: self.effort,
+            max_turns: None,
         }
     }
 }
@@ -214,12 +215,17 @@ pub struct AgentRouteOutput {
     pub effort: Option<String>,
 }
 
-impl From<AgentRouteRow> for AgentRouteOutput {
-    fn from(row: AgentRouteRow) -> Self {
-        Self {
+/// The output names a profile on every route, so a stored route with none is
+/// refused rather than given a name nobody declared; no write stores one today.
+impl TryFrom<AgentRouteRow> for AgentRouteOutput {
+    type Error = hylla_settings::SettingsError;
+
+    fn try_from(row: AgentRouteRow) -> Result<Self, Self::Error> {
+        let profile_name = row.profile()?.to_owned();
+        Ok(Self {
             agent_type: row.agent_type,
             kind: row.kind,
-            profile_name: row.profile_name,
+            profile_name,
             model: row.model,
             base_policy_ref: row.base_policy_ref,
             upstream_command: row.upstream_command,
@@ -227,7 +233,7 @@ impl From<AgentRouteRow> for AgentRouteOutput {
             upstream_env_names: row.upstream_env_names,
             deny_set_ref: row.deny_set_ref,
             effort: row.effort,
-        }
+        })
     }
 }
 
@@ -284,7 +290,11 @@ impl HyllaServer {
         let limit = params.limit.map(|n| n as usize);
         let listing = self.settings_db()?.routes_list(limit).await?;
         Ok(AdminRoutesListOutput {
-            routes: listing.items.into_iter().map(Into::into).collect(),
+            routes: listing
+                .items
+                .into_iter()
+                .map(AgentRouteOutput::try_from)
+                .collect::<Result<_, _>>()?,
             truncated: listing.truncated,
         })
     }

@@ -134,7 +134,7 @@ fn declared_route(deny_set_ref: String) -> AgentRouteRow {
     AgentRouteRow {
         agent_type: AGENT_TYPE.to_string(),
         kind: "claude".to_string(),
-        profile_name: PROFILE.to_string(),
+        profile_name: Some(PROFILE.to_string()),
         model: "seed-model".to_string(),
         base_policy_ref: "enrichment".to_string(),
         upstream_command: hylla_settings::HYLLA_PLACEHOLDER.to_string(),
@@ -143,6 +143,7 @@ fn declared_route(deny_set_ref: String) -> AgentRouteRow {
         updated_at: OffsetDateTime::UNIX_EPOCH,
         deny_set_ref: Some(deny_set_ref),
         effort: Some(EFFORT.to_string()),
+        max_turns: None,
     }
 }
 
@@ -366,7 +367,7 @@ async fn a_route_naming_the_data_dir_variable_is_refused() {
         .await
         .expect("seed referents");
     let mut route = declared_route("claude-default".to_string());
-    route.profile_name = "claude".to_string();
+    route.profile_name = Some("claude".to_string());
     route.upstream_env_names = vec![DATA_DIR_VAR.to_string()];
     let err = settings
         .routes_set(&route)

@@ -1,6 +1,6 @@
 //! The `agent_routes` repo: the user-DECLARED binding from an `agent_type` to
 //! the harness profile, model, sealed base policy and upstream command a spawn
-//! uses (DL-188).
+//! uses.
 //!
 //! Storage only. LOWERING a row into `hylla_harness::AgentRoute` is a
 //! consumer's job in a wiring crate; keeping it out of here preserves the
@@ -43,7 +43,8 @@ const SEED_AGENT_ROUTES: &str = include_str!("../seed/agent_routes.json");
 struct SeedRoute {
     agent_type: String,
     kind: String,
-    profile_name: String,
+    #[serde(default)]
+    profile_name: Option<String>,
     model: String,
     base_policy_ref: String,
     deny_set_ref: String,
@@ -52,11 +53,13 @@ struct SeedRoute {
     upstream_env_names: Vec<String>,
     #[serde(default)]
     effort: Option<String>,
+    #[serde(default)]
+    max_turns: Option<u32>,
 }
 
 /// One declared route, keyed by [`AgentRouteRow::agent_type`].
 ///
-/// EXACTLY the eleven persisted columns. A field of `hylla_harness::AgentRoute`
+/// EXACTLY the twelve persisted columns besides `uuid`. A field of `hylla_harness::AgentRoute`
 /// absent here is absent because it is not per-route state — adding a column to
 /// hold one would mint the compiled-in policy the hardcode-nothing rule forbids, or a second
 /// source of truth for something `harness_profiles` or the sealed policy
@@ -69,8 +72,11 @@ pub struct AgentRouteRow {
     /// kinds exist, and it is NOT derivable from the profile —
     /// `harness_profiles` stores no kind.
     pub kind: String,
-    /// `harness_profiles.name` this route spawns through.
-    pub profile_name: String,
+    /// `harness_profiles.name` this route spawns through. The schema lets a
+    /// route hold none when it holds [`AgentRouteRow::max_turns`] instead;
+    /// [`SettingsDb::routes_set`] still refuses `None`, so every route a write
+    /// stores names one.
+    pub profile_name: Option<String>,
     /// Model id handed to the harness.
     pub model: String,
     /// Name of the lagom ceiling sealed at spawn (`hylla settings get
@@ -109,21 +115,40 @@ pub struct AgentRouteRow {
     /// (`low`, `high`, …) — no compiled list decides which levels exist. `None` declares none,
     /// and the harness runs its own default.
     pub effort: Option<String>,
+    /// The most turns a route without a harness profile may take. The schema
+    /// holds it on exactly the routes with no profile and refuses zero;
+    /// [`SettingsDb::routes_set`] refuses `Some` until such a route is accepted.
+    pub max_turns: Option<u32>,
+}
+
+impl AgentRouteRow {
+    /// The harness profile this route names. A reader that needs a name calls
+    /// this rather than filling in one nobody declared.
+    ///
+    /// # Errors
+    /// [`SettingsError::RouteNeedsProfile`] when the route names none, which
+    /// no write stores today.
+    pub fn profile(&self) -> Result<&str, SettingsError> {
+        route_profile(&self.agent_type, self.profile_name.as_deref())
+    }
 }
 
 impl SettingsDb {
     /// Upserts a route, stamping `updated_at = now()`.
     ///
     /// # Errors
+    /// [`SettingsError::RouteNeedsProfile`] when the route names no profile and
     /// [`SettingsError::UnknownRouteProfile`] when no harness profile has the
-    /// route's `profile_name`, checked first;
+    /// route's `profile_name`, both checked first;
+    /// [`SettingsError::RouteMaxTurnsNotAccepted`] when it declares `max_turns`;
     /// [`SettingsError::InvalidRouteKey`] when `agent_type` is not a usable
     /// lookup key; [`SettingsError::InvalidRouteEnvName`] when an
     /// `upstream_env_names` element is not a variable NAME;
     /// [`SettingsError::UnknownLagomAsset`] when its ceiling or deny set is not
     /// declared; JSON serialization, timestamp formatting, or driver failures.
     pub async fn routes_set(&self, route: &AgentRouteRow) -> Result<(), SettingsError> {
-        self.check_route_profile(&route.profile_name).await?;
+        self.check_route_profile(route.profile()?).await?;
+        check_route_max_turns(&route.agent_type, route.max_turns)?;
         check_route_key(&route.agent_type)?;
         reject_non_name_env_names(&route.upstream_env_names)?;
         check_route_effort(route.effort.as_deref())?;
@@ -143,8 +168,9 @@ impl SettingsDb {
 
     /// Refuses a route whose harness profile is not declared, naming the
     /// profile instead of letting the foreign key reach the caller as a driver
-    /// fault. It runs before every other check, so a request that fails several
-    /// checks is refused for its profile first.
+    /// fault. It runs, with the refusal of a route naming none, before every
+    /// other check, so a request that fails several checks is refused for its
+    /// profile first.
     ///
     /// The probe does not replace the foreign key: a profile deleted between
     /// the probe and the upsert still fails the key in the write.
@@ -184,7 +210,7 @@ impl SettingsDb {
 
     /// Fetches one route by `agent_type`; miss = `Ok(None)`.
     ///
-    /// A miss is NOT a fallback: DL-188 rules the declaration fail-loud, so the
+    /// A miss is NOT a fallback: the declaration is fail-loud, so the
     /// caller decides, and no default route is substituted here.
     ///
     /// # Errors
@@ -371,6 +397,28 @@ fn check_route_key(agent_type: &str) -> Result<(), SettingsError> {
     Ok(())
 }
 
+/// The profile a route names, or the refusal of a route that names none. The
+/// schema can hold a route without a profile; no write accepts one yet.
+fn route_profile<'a>(
+    agent_type: &str,
+    profile_name: Option<&'a str>,
+) -> Result<&'a str, SettingsError> {
+    profile_name.ok_or_else(|| SettingsError::RouteNeedsProfile {
+        agent_type: agent_type.to_owned(),
+    })
+}
+
+/// Refuses a declared turn limit. Only a route without a profile takes one,
+/// and no write accepts such a route yet.
+fn check_route_max_turns(agent_type: &str, max_turns: Option<u32>) -> Result<(), SettingsError> {
+    if max_turns.is_some() {
+        return Err(SettingsError::RouteMaxTurnsNotAccepted {
+            agent_type: agent_type.to_owned(),
+        });
+    }
+    Ok(())
+}
+
 /// Refuses a declared effort that is empty or holds whitespace. Nothing narrower: which levels
 /// exist is the harness's vocabulary, never a compiled list.
 fn check_route_effort(effort: Option<&str>) -> Result<(), SettingsError> {
@@ -416,19 +464,27 @@ fn reject_non_name_env_names(names: &[String]) -> Result<(), SettingsError> {
 /// declaration-site label cannot drift from the column they describe.
 const ENV_NAMES_COLUMN: &str = "upstream_env_names";
 
-/// The `SELECT` column list — 11 names, positions `0..=10`, EXACTLY the order
+/// The `SELECT` column list — 12 names, positions `0..=11`, EXACTLY the order
 /// [`row_to_route`] indexes. Index contract: a name moved/added/removed here
 /// silently misassigns every later field, so `route_columns_index_contract`
 /// locks the order against a real row's `column_name`.
 const ROUTE_COLUMNS: &str = "agent_type, kind, profile_name, model, base_policy_ref, \
-     upstream_command, upstream_args, upstream_env_names, updated_at, deny_set_ref, effort";
+     upstream_command, upstream_args, upstream_env_names, updated_at, deny_set_ref, effort, \
+     max_turns";
+
+/// [`ROUTE_COLUMNS`] as a table before [`crate::migrate::ROUTE_MAX_TURNS_STEP`]
+/// can answer it: no `max_turns` column yet, so the position reads NULL, the
+/// value every such route has.
+const ROUTE_COLUMNS_BEFORE_MAX_TURNS: &str = "agent_type, kind, profile_name, model, \
+     base_policy_ref, upstream_command, upstream_args, upstream_env_names, updated_at, \
+     deny_set_ref, effort, NULL";
 
 /// One atomic statement, so the lock retry replays it whole without partial work.
 const ROUTE_UPSERT_SQL: &str = "INSERT INTO agent_routes (
         agent_type, kind, profile_name, model, base_policy_ref,
         upstream_command, upstream_args, upstream_env_names, updated_at,
-        deny_set_ref, effort
-     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+        deny_set_ref, effort, max_turns
+     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
      ON CONFLICT(agent_type) DO UPDATE SET
         kind = excluded.kind, profile_name = excluded.profile_name,
         model = excluded.model, base_policy_ref = excluded.base_policy_ref,
@@ -437,7 +493,8 @@ const ROUTE_UPSERT_SQL: &str = "INSERT INTO agent_routes (
         upstream_env_names = excluded.upstream_env_names,
         updated_at = excluded.updated_at,
         deny_set_ref = excluded.deny_set_ref,
-        effort = excluded.effort";
+        effort = excluded.effort,
+        max_turns = excluded.max_turns";
 
 pub(crate) const ROUTE_SEED_SET: &str = "agent_routes";
 
@@ -451,6 +508,8 @@ pub fn shipped_agent_routes() -> Result<Vec<AgentRouteRow>, SettingsError> {
     seeds
         .into_iter()
         .map(|s| {
+            route_profile(&s.agent_type, s.profile_name.as_deref())?;
+            check_route_max_turns(&s.agent_type, s.max_turns)?;
             check_route_key(&s.agent_type)?;
             reject_non_name_env_names(&s.upstream_env_names)?;
             check_route_effort(s.effort.as_deref())?;
@@ -466,6 +525,7 @@ pub fn shipped_agent_routes() -> Result<Vec<AgentRouteRow>, SettingsError> {
                 updated_at: OffsetDateTime::UNIX_EPOCH,
                 deny_set_ref: Some(s.deny_set_ref),
                 effort: s.effort,
+                max_turns: s.max_turns,
             })
         })
         .collect()
@@ -476,7 +536,10 @@ fn route_params(route: &AgentRouteRow, now: &str) -> Result<Vec<Value>, Settings
     Ok(vec![
         Value::Text(route.agent_type.clone()),
         Value::Text(route.kind.clone()),
-        Value::Text(route.profile_name.clone()),
+        match &route.profile_name {
+            Some(declared) => Value::Text(declared.clone()),
+            None => Value::Null,
+        },
         Value::Text(route.model.clone()),
         Value::Text(route.base_policy_ref.clone()),
         Value::Text(route.upstream_command.clone()),
@@ -492,13 +555,18 @@ fn route_params(route: &AgentRouteRow, now: &str) -> Result<Vec<Value>, Settings
             Some(declared) => Value::Text(declared.clone()),
             None => Value::Null,
         },
+        match route.max_turns {
+            Some(limit) => Value::Integer(i64::from(limit)),
+            None => Value::Null,
+        },
     ])
 }
 
 /// The declared columns the conffile hash covers: everything but the key and the timestamp.
 ///
-/// `effort` joins only when declared, so a row that declares none hashes as it did before the
-/// column existed and an unedited shipped route is not mistaken for an edited one.
+/// `effort` and `max_turns` join only when declared, so a row that declares neither hashes as it
+/// did before the column existed and an unedited shipped route is not mistaken for an edited one.
+/// A named profile renders as the bare name, as it did when every route had one.
 fn route_declared_json(r: &AgentRouteRow) -> Json {
     let mut declared = serde_json::json!({
         "kind": r.kind,
@@ -513,6 +581,9 @@ fn route_declared_json(r: &AgentRouteRow) -> Json {
     if let Some(effort) = &r.effort {
         declared["effort"] = Json::String(effort.clone());
     }
+    if let Some(limit) = r.max_turns {
+        declared["max_turns"] = Json::from(limit);
+    }
     declared
 }
 
@@ -521,9 +592,29 @@ pub(crate) fn current_route_hash(
     tx: &Transaction,
     agent_type: &str,
 ) -> Result<Option<String>, SettingsError> {
+    route_hash_over(tx, ROUTE_COLUMNS, agent_type)
+}
+
+/// [`current_route_hash`] for a migration step that runs before
+/// [`crate::migrate::ROUTE_MAX_TURNS_STEP`], on a table without `max_turns`.
+/// The hash is the same: an absent turn limit does not join it.
+pub(crate) fn route_hash_before_max_turns(
+    tx: &Transaction,
+    agent_type: &str,
+) -> Result<Option<String>, SettingsError> {
+    route_hash_over(tx, ROUTE_COLUMNS_BEFORE_MAX_TURNS, agent_type)
+}
+
+/// The conffile hash of the route keyed `agent_type`, read over `columns`,
+/// which must hold [`row_to_route`]'s positions.
+fn route_hash_over(
+    tx: &Transaction,
+    columns: &str,
+    agent_type: &str,
+) -> Result<Option<String>, SettingsError> {
     let mut rows = tx
         .query(
-            &format!("SELECT {ROUTE_COLUMNS} FROM agent_routes WHERE agent_type = ?1"),
+            &format!("SELECT {columns} FROM agent_routes WHERE agent_type = ?1"),
             [Value::Text(agent_type.to_string())],
         )
         .seal()?;
@@ -539,7 +630,7 @@ pub(crate) fn current_route_hash(
 fn row_to_route(row: &Row) -> Result<AgentRouteRow, SettingsError> {
     let agent_type: String = row.get(0).seal()?;
     let kind: String = row.get(1).seal()?;
-    let profile_name: String = row.get(2).seal()?;
+    let profile_name: Option<String> = row.get(2).seal()?;
     let model: String = row.get(3).seal()?;
     let base_policy_ref: String = row.get(4).seal()?;
     let upstream_command: String = row.get(5).seal()?;
@@ -549,10 +640,21 @@ fn row_to_route(row: &Row) -> Result<AgentRouteRow, SettingsError> {
     // NULL stays None: a coalesce here would report a declaration nobody made.
     let deny_set_ref: Option<String> = row.get(9).seal()?;
     let effort: Option<String> = row.get(10).seal()?;
+    let max_turns: Option<i64> = row.get(11).seal()?;
+    let max_turns = max_turns
+        .map(|limit| {
+            u32::try_from(limit).map_err(|_| {
+                SettingsError::CorruptRow(format!(
+                    "agent_routes.max_turns is out of range for route {agent_type:?}"
+                ))
+            })
+        })
+        .transpose()?;
 
     Ok(AgentRouteRow {
         deny_set_ref,
         effort,
+        max_turns,
         upstream_args: decode_string_array(&upstream_args, "upstream_args", &agent_type)?,
         upstream_env_names: decode_string_array(
             &upstream_env_names,
@@ -886,7 +988,7 @@ mod tests {
         AgentRouteRow {
             agent_type: agent_type.to_owned(),
             kind: "claude-code".to_owned(),
-            profile_name: "claude".to_owned(),
+            profile_name: Some("claude".to_owned()),
             model: "opus".to_owned(),
             base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
@@ -896,6 +998,7 @@ mod tests {
             updated_at: OffsetDateTime::UNIX_EPOCH,
             deny_set_ref: Some("claude-default".to_owned()),
             effort: Some("medium".to_owned()),
+            max_turns: None,
         }
     }
 
@@ -1083,7 +1186,7 @@ mod tests {
     async fn routes_set_refuses_a_dangling_profile_name() {
         let unseeded = SettingsDb::open_in_memory().await.expect("open");
         let mut route = sample("enricher");
-        route.profile_name = "no-such-profile".to_owned();
+        route.profile_name = Some("no-such-profile".to_owned());
         unseeded
             .routes_set(&route)
             .await
@@ -1114,7 +1217,7 @@ mod tests {
     async fn routes_set_names_an_undeclared_profile_and_writes_nothing() {
         let db = open_seeded().await;
         let mut route = sample("enricher");
-        route.profile_name = "no-such-profile".to_owned();
+        route.profile_name = Some("no-such-profile".to_owned());
         let err = db.routes_set(&route).await.expect_err("must refuse");
         assert!(
             matches!(
@@ -1131,6 +1234,89 @@ mod tests {
         assert_eq!(db.routes_get("enricher").await.expect("get"), None);
 
         db.routes_set(&sample("enricher")).await.expect("control");
+    }
+
+    /// A route that names no profile is refused by the write door, typed and
+    /// as caller input, and nothing is written; the same route with its
+    /// profile lands.
+    #[tokio::test]
+    async fn routes_set_refuses_a_route_without_a_profile_and_writes_nothing() {
+        let db = open_seeded().await;
+        let mut route = sample("enricher");
+        route.profile_name = None;
+        let err = db.routes_set(&route).await.expect_err("must refuse");
+        assert!(
+            matches!(
+                &err,
+                SettingsError::RouteNeedsProfile { agent_type } if agent_type == "enricher"
+            ),
+            "{err:?}"
+        );
+        assert!(err.is_declaration_refusal(), "{err:?}");
+        assert_eq!(db.routes_get("enricher").await.expect("get"), None);
+
+        db.routes_set(&sample("enricher")).await.expect("control");
+    }
+
+    /// A declared turn limit is refused, and nothing is written. A route with
+    /// a profile is refused for the limit; the shape the schema allows, a limit
+    /// and no profile, is refused for the missing profile, which is checked
+    /// first. The same route without the limit lands.
+    #[tokio::test]
+    async fn routes_set_refuses_a_turn_limit_and_writes_nothing() {
+        let db = open_seeded().await;
+        let mut with_profile = sample("enricher");
+        with_profile.max_turns = Some(5);
+        let err = db.routes_set(&with_profile).await.expect_err("must refuse");
+        assert!(
+            matches!(
+                &err,
+                SettingsError::RouteMaxTurnsNotAccepted { agent_type } if agent_type == "enricher"
+            ),
+            "{err:?}"
+        );
+        assert!(err.is_declaration_refusal(), "{err:?}");
+        assert_eq!(db.routes_get("enricher").await.expect("get"), None);
+
+        let mut without_profile = sample("enricher");
+        without_profile.profile_name = None;
+        without_profile.effort = None;
+        without_profile.deny_set_ref = None;
+        without_profile.max_turns = Some(5);
+        let err = db
+            .routes_set(&without_profile)
+            .await
+            .expect_err("must refuse");
+        assert!(
+            matches!(
+                &err,
+                SettingsError::RouteNeedsProfile { agent_type } if agent_type == "enricher"
+            ),
+            "{err:?}"
+        );
+        assert_eq!(db.routes_get("enricher").await.expect("get"), None);
+
+        db.routes_set(&sample("enricher")).await.expect("control");
+    }
+
+    /// The conffile hash names a profile as the bare name and leaves out a
+    /// turn limit nobody declared, so a stored route hashes as it did before
+    /// the column existed; a declared limit moves the hash.
+    #[test]
+    fn route_declared_json_names_max_turns_only_when_declared() {
+        let route = sample("enricher");
+        let declared = route_declared_json(&route);
+        assert_eq!(declared["profile_name"], Json::String("claude".to_owned()));
+        assert!(declared.get("max_turns").is_none(), "{declared}");
+
+        let mut limited = route.clone();
+        limited.max_turns = Some(5);
+        let declared_limit = route_declared_json(&limited);
+        assert_eq!(declared_limit["max_turns"], Json::from(5_u32));
+        assert_ne!(
+            canonical_hash(&declared).expect("hash"),
+            canonical_hash(&declared_limit).expect("hash")
+        );
     }
 
     /// A fresh database gets the shipped enrichment route, over a shipped profile whose argv
@@ -1162,7 +1348,12 @@ mod tests {
             "a shipped route declares its deny set"
         );
         let profile = db
-            .harness_get(&route.profile_name)
+            .harness_get(
+                route
+                    .profile_name
+                    .as_deref()
+                    .expect("a shipped route names a profile"),
+            )
             .await
             .expect("get")
             .expect("the route's profile ships with it");
@@ -1213,7 +1404,7 @@ mod tests {
         assert_eq!(db.routes_get("enrichment").await.expect("get"), None);
     }
 
-    /// A miss is `None`, never a substituted default route (DL-188 fail-loud).
+    /// A miss is `None`, never a substituted default route (fail-loud).
     #[tokio::test]
     async fn routes_get_miss_is_none() {
         let db = open_seeded().await;
@@ -1261,6 +1452,7 @@ mod tests {
             "updated_at",
             "deny_set_ref",
             "effort",
+            "max_turns",
         ]
         .into_iter()
         .enumerate()
@@ -1271,6 +1463,17 @@ mod tests {
                 "column {i} moved"
             );
         }
+    }
+
+    /// The pre-step list holds [`row_to_route`]'s positions: it is
+    /// [`ROUTE_COLUMNS`] with only the turn limit read as NULL.
+    #[test]
+    fn route_columns_before_max_turns_keep_every_position() {
+        assert_eq!(ROUTE_COLUMNS.matches("max_turns").count(), 1);
+        assert_eq!(
+            ROUTE_COLUMNS_BEFORE_MAX_TURNS,
+            ROUTE_COLUMNS.replace("max_turns", "NULL")
+        );
     }
 
     /// A blank or whitespace-padded `agent_type` is not a usable lookup key, so
@@ -1443,7 +1646,7 @@ mod tests {
         let mut judge = sample("judge");
         // A distinct referent, so the survivor differs from the deleted route in
         // more than its key.
-        judge.profile_name = "codex".to_owned();
+        judge.profile_name = Some("codex".to_owned());
         db.routes_set(&judge).await.expect("second");
         assert_eq!(
             db.routes_list(None).await.expect("list").items.len(),

@@ -915,7 +915,8 @@ pub(crate) fn rename_route_refs(tx: &Transaction) -> Result<(), SettingsError> {
         }
     }
     for (agent_type, base, deny) in renames {
-        let before = crate::routes::current_route_hash(tx, &agent_type)?;
+        // This step runs before the table has `max_turns`.
+        let before = crate::routes::route_hash_before_max_turns(tx, &agent_type)?;
         let recorded = crate::seed::seed_record(tx, crate::routes::ROUTE_SEED_SET, &agent_type)?;
         tx.execute(
             "UPDATE agent_routes SET base_policy_ref = ?2, deny_set_ref = ?3 WHERE agent_type = ?1",
@@ -927,7 +928,9 @@ pub(crate) fn rename_route_refs(tx: &Transaction) -> Result<(), SettingsError> {
         )
         .seal()?;
         let unedited = matches!((&recorded, &before), (Some(Some(r)), Some(b)) if r == b);
-        if unedited && let Some(after) = crate::routes::current_route_hash(tx, &agent_type)? {
+        if unedited
+            && let Some(after) = crate::routes::route_hash_before_max_turns(tx, &agent_type)?
+        {
             tx.execute(
                 "UPDATE shipped_seed_rows SET seeded_hash = ?3 WHERE seed_set = ?1 AND seed_key = ?2",
                 [
