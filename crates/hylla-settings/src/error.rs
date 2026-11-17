@@ -710,6 +710,16 @@ pub enum SettingsError {
         name: String,
     },
 
+    /// A route names a harness profile that no `harness_profiles` row declares.
+    /// The column is a live foreign key, so without this refusal the driver's
+    /// constraint failure would reach the caller as an untyped fault for what
+    /// is the caller's own input.
+    #[error("route names harness profile {profile_name:?}, which is not declared")]
+    UnknownRouteProfile {
+        /// The profile name the route named.
+        profile_name: String,
+    },
+
     /// An agent type's name is empty, or is not identical to its trimmed form.
     /// The name is how a person finds the type, so a padded name would be a
     /// second entry nobody finds by the name they wrote.
@@ -1029,6 +1039,7 @@ impl SettingsError {
             | Self::InvalidProfileEnvName { .. }
             | Self::InvalidLagomAsset { .. }
             | Self::UnknownLagomAsset { .. }
+            | Self::UnknownRouteProfile { .. }
             | Self::InvalidAgentTypeName { .. }
             | Self::AgentTypeNameTaken { .. }
             | Self::AgentTypeFieldRequired { .. }

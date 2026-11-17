@@ -2184,6 +2184,9 @@ impl IntoResponse for SettingsHttpError {
                     // name the variable of a refused env entry, never its value.
                     | SettingsError::InvalidLagomAsset { .. }
                     | SettingsError::UnknownLagomAsset { .. }
+                    // A route the caller declared names a harness profile that
+                    // does not exist: the same class. It names only the profile.
+                    | SettingsError::UnknownRouteProfile { .. }
                     // An agent type name that is blank or padded, or an
                     // update that left out a field: the caller's to fix.
                     | SettingsError::InvalidAgentTypeName { .. }
@@ -8825,6 +8828,30 @@ mod tests {
             vec!["enricher"],
             "a refused declaration must leave no row"
         );
+    }
+
+    /// A route naming an undeclared harness profile is the caller's to fix: the
+    /// store refuses it by name before the foreign key fires, so the answer is
+    /// a 400 naming the profile, never a 500 driver fault, and nothing lands.
+    #[tokio::test]
+    async fn a_route_naming_an_undeclared_profile_is_a_bad_request() {
+        let state = declaration_state().await;
+        let refused = routes_set(
+            State(state.clone()),
+            WireJson(route_wire("enricher", "no-such-profile")),
+        )
+        .await
+        .into_response();
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body_text(refused).await,
+            serde_json::json!({
+                "error": "route names harness profile \"no-such-profile\", which is not declared"
+            })
+            .to_string()
+        );
+        let Json(after) = routes_list(State(state.clone())).await.expect("list");
+        assert!(after.is_empty(), "a refused declaration must leave no row");
     }
 
     fn unknown_composite() -> WorkflowPersistError {
