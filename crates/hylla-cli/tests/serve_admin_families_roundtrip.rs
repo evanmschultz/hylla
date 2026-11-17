@@ -806,6 +806,38 @@ fn serve_admin_agent_type_upsert_refuses_an_unknown_lagom_limit() {
     );
 }
 
+/// An agent type whose naming rule has an unknown slot is refused with its
+/// own tag, naming the field, and writes nothing.
+#[test]
+fn serve_admin_agent_type_upsert_refuses_a_naming_rule_that_does_not_parse() {
+    let mut serve = Serve::start("admin-agent-type-naming-rule");
+    let name = "probe-agent-type-naming";
+    let mut declared = agent_type(name, "builder");
+    declared["naming_rule"] = json!("{type}-{count}");
+    let err = serve.refused(
+        "hylla_admin_agent_type_upsert",
+        json!({"agent_type": declared}),
+        "invalid-agent-type-naming-rule",
+    );
+    assert_eq!(
+        err.pointer("/data/field").and_then(Value::as_str),
+        Some("naming_rule"),
+        "the refusal must name the field: {err}"
+    );
+    let listed = serve.ok("hylla_admin_agent_type_list", json!({}));
+    assert_eq!(
+        listed.get("agent_types"),
+        Some(&json!([])),
+        "a refused type wrote a row: {listed}"
+    );
+    let got = serve.ok("hylla_admin_agent_type_get", json!({"name": name}));
+    assert_eq!(
+        got.get("agent_type"),
+        Some(&Value::Null),
+        "a refused type must not be found: {got}"
+    );
+}
+
 /// A new board reads fresh; a set to kept, once the person approves it, is
 /// read back and survives a CLI open that reseeds the store; a spelling that
 /// is neither is refused naming the field, never asked, and the switch stays;
