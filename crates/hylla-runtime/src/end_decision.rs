@@ -1,8 +1,8 @@
 //! Whether Hylla may end an agent by itself, or must ask first.
 //!
-//! [`may_end_by_itself`] decides only. It ends nothing, and it reads no clock, database or
-//! setting: every value, the quiet time included, is an argument the caller resolves and passes
-//! in [`EndFacts`].
+//! [`may_end_by_itself`](crate::end_decision::may_end_by_itself) decides only. It ends nothing,
+//! and it reads no clock, database or setting: every value, the quiet time included, is an
+//! argument the caller resolves and passes in [`EndFacts`](crate::end_decision::EndFacts).
 
 use std::time::Duration;
 
