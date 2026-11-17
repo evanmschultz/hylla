@@ -312,13 +312,20 @@ impl SettingsDb {
     /// [`crate::readable_name`] takes.
     ///
     /// # Errors
-    /// Contention past the budget or driver failures.
+    /// [`crate::SettingsError::UnknownAgentState`] when a holder's stored state
+    /// is an unknown word; contention past the budget or driver failures.
     pub async fn agent_held_names(&self) -> Result<BTreeSet<String>, SettingsError> {
         let listing = list_drained(
             self.conn(),
-            "SELECT name FROM agent_records WHERE holds_name = 1 ORDER BY name",
+            "SELECT name, state, short_id FROM agent_records WHERE holds_name = 1 ORDER BY name",
             None,
-            |row| row.get::<String>(0).seal(),
+            |row| {
+                let name: String = row.get(0).seal()?;
+                let state: String = row.get(1).seal()?;
+                let short_id: String = row.get(2).seal()?;
+                AgentState::parse(&state, &short_id)?;
+                Ok(name)
+            },
         )
         .await?;
         Ok(listing.items.into_iter().collect())
@@ -1160,6 +1167,16 @@ mod tests {
             .await
             .expect_err("list must fail");
         assert!(unknown(&err), "{err:?}");
+        let err = db
+            .agent_held_names()
+            .await
+            .expect_err("held names must fail");
+        assert!(unknown(&err), "{err:?}");
+        assert_eq!(
+            db.agent_short_ids_given().await.expect("ids given"),
+            BTreeSet::from([agent.short_id.clone()]),
+            "the ids ever given hold no state and stay readable"
+        );
         let err = db
             .agent_record_mark_living(&agent.short_id)
             .await
