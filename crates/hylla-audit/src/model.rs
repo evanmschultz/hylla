@@ -293,6 +293,229 @@ pub struct WorkflowAudit {
     pub report_json: String,
 }
 
+/// How one model call ended — the `model_calls.outcome` column. `Pending` is
+/// the state between [`crate::AuditDb::begin_model_call`] and
+/// [`crate::AuditDb::finish_model_call`]; every other arm is terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelCallOutcome {
+    /// Begun, not yet finished: the request may have been sent.
+    Pending,
+    /// The provider answered with a success status and content.
+    Ok,
+    /// The provider answered with a non-success HTTP status.
+    Status,
+    /// No answer arrived within the caller's time limit.
+    Timeout,
+    /// The connection failed before an answer arrived.
+    Transport,
+    /// An answer arrived but could not be read.
+    Decode,
+    /// An answer arrived with no content.
+    NoContent,
+    /// The provider refused the request.
+    Refused,
+    /// The caller stopped the call.
+    Cancelled,
+}
+
+impl ModelCallOutcome {
+    /// Every outcome, in declaration order.
+    pub const ALL: [Self; 9] = [
+        Self::Pending,
+        Self::Ok,
+        Self::Status,
+        Self::Timeout,
+        Self::Transport,
+        Self::Decode,
+        Self::NoContent,
+        Self::Refused,
+        Self::Cancelled,
+    ];
+
+    /// The stored text.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Ok => "ok",
+            Self::Status => "status",
+            Self::Timeout => "timeout",
+            Self::Transport => "transport",
+            Self::Decode => "decode",
+            Self::NoContent => "no_content",
+            Self::Refused => "refused",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    /// The outcome a stored text names, or `None` for text no outcome has.
+    pub fn from_stored(text: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|outcome| outcome.as_str() == text)
+    }
+}
+
+/// What is known about one model call before its request is sent, written by
+/// [`crate::AuditDb::begin_model_call`].
+///
+/// The caller mints `call_id` (a UUIDv7) before the send and passes the exact
+/// request bytes it is about to post. This crate stores the body verbatim and
+/// never parses it; it computes `request_bytes` from the body itself, and takes
+/// the digest from the caller (this crate carries no hash).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelCallStart {
+    /// Primary key, minted by the caller. Non-blank.
+    pub call_id: String,
+    /// Who made the call (`api` for Hylla's own calls). Non-blank.
+    pub label: String,
+    /// The attempt's `runs` row, or `None` for a call made outside a run.
+    pub run_id: Option<String>,
+    /// The workflow run the call served, or `None` outside one. Stored as text
+    /// and never parsed: a resumed run's id is not a bare UUID.
+    pub workflow_run_id: Option<String>,
+    /// The workflow step key, or `None` outside a step.
+    pub step_key: Option<String>,
+    /// The item (node) the call worked on, or `None`.
+    pub item_id: Option<String>,
+    /// The 1-based attempt of that item, or `None`.
+    pub attempt: Option<i64>,
+    /// The 1-based turn within the attempt, or `None`.
+    pub round: Option<i64>,
+    /// The declared provider name, never its URL. Non-blank.
+    pub provider: String,
+    /// The model id sent. Non-blank.
+    pub model: String,
+    /// The endpoint path called (e.g. `chat/completions`). Non-blank.
+    pub endpoint: String,
+    /// When the call began, epoch millis (caller-supplied).
+    pub started_ms: i64,
+    /// The exact request body posted, stored verbatim.
+    pub request_body: String,
+    /// The caller's xxHash64 (hex) of `request_body`. Non-blank.
+    pub request_xxh64: String,
+}
+
+/// What is known about one model call after it ended, written by
+/// [`crate::AuditDb::finish_model_call`]. `response_body` and
+/// `response_xxh64` are both present or both absent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelCallEnd {
+    /// When the call ended, epoch millis (caller-supplied); not before its start.
+    pub ended_ms: i64,
+    /// How long the call took by the caller's own measure, in millis; non-negative.
+    pub elapsed_ms: i64,
+    /// How the call ended. Never [`ModelCallOutcome::Pending`].
+    pub outcome: ModelCallOutcome,
+    /// The HTTP status the provider answered, or `None` when none arrived.
+    pub http_status: Option<u16>,
+    /// Why the call failed, bounded by the writer, which states any cut.
+    pub error_detail: Option<String>,
+    /// Prompt tokens as reported, or `None` when not reported.
+    pub prompt_tokens: Option<i64>,
+    /// Completion tokens as reported, or `None` when not reported.
+    pub completion_tokens: Option<i64>,
+    /// Total tokens as reported, or `None` when not reported.
+    pub total_tokens: Option<i64>,
+    /// Reasoning tokens as reported, or `None` when not reported.
+    pub reasoning_tokens: Option<i64>,
+    /// The call's cost as reported, or `None` when unknown. Unknown is never
+    /// stored as zero; a reported zero stays zero.
+    pub cost: Option<f64>,
+    /// The provider's raw usage object, stored verbatim, or `None`.
+    pub usage_json: Option<String>,
+    /// The exact response body received, stored verbatim, or `None` when no
+    /// body arrived.
+    pub response_body: Option<String>,
+    /// The caller's xxHash64 (hex) of `response_body`.
+    pub response_xxh64: Option<String>,
+}
+
+/// One `model_calls` row: the metadata of one model call, without its bodies.
+/// What survives once the bodies are removed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelCallRecord {
+    /// See [`ModelCallStart::call_id`].
+    pub call_id: String,
+    /// See [`ModelCallStart::label`].
+    pub label: String,
+    /// See [`ModelCallStart::run_id`].
+    pub run_id: Option<String>,
+    /// See [`ModelCallStart::workflow_run_id`].
+    pub workflow_run_id: Option<String>,
+    /// See [`ModelCallStart::step_key`].
+    pub step_key: Option<String>,
+    /// See [`ModelCallStart::item_id`].
+    pub item_id: Option<String>,
+    /// See [`ModelCallStart::attempt`].
+    pub attempt: Option<i64>,
+    /// See [`ModelCallStart::round`].
+    pub round: Option<i64>,
+    /// See [`ModelCallStart::provider`].
+    pub provider: String,
+    /// See [`ModelCallStart::model`].
+    pub model: String,
+    /// See [`ModelCallStart::endpoint`].
+    pub endpoint: String,
+    /// See [`ModelCallStart::started_ms`].
+    pub started_ms: i64,
+    /// See [`ModelCallEnd::ended_ms`]; `None` while pending.
+    pub ended_ms: Option<i64>,
+    /// See [`ModelCallEnd::elapsed_ms`]; `None` while pending.
+    pub elapsed_ms: Option<i64>,
+    /// See [`ModelCallEnd::outcome`].
+    pub outcome: ModelCallOutcome,
+    /// See [`ModelCallEnd::http_status`].
+    pub http_status: Option<u16>,
+    /// See [`ModelCallEnd::error_detail`].
+    pub error_detail: Option<String>,
+    /// See [`ModelCallEnd::prompt_tokens`].
+    pub prompt_tokens: Option<i64>,
+    /// See [`ModelCallEnd::completion_tokens`].
+    pub completion_tokens: Option<i64>,
+    /// See [`ModelCallEnd::total_tokens`].
+    pub total_tokens: Option<i64>,
+    /// See [`ModelCallEnd::reasoning_tokens`].
+    pub reasoning_tokens: Option<i64>,
+    /// See [`ModelCallEnd::cost`].
+    pub cost: Option<f64>,
+    /// See [`ModelCallEnd::usage_json`].
+    pub usage_json: Option<String>,
+    /// Byte length of the request body.
+    pub request_bytes: i64,
+    /// Byte length of the response body, or `None` when none arrived.
+    pub response_bytes: Option<i64>,
+    /// See [`ModelCallStart::request_xxh64`].
+    pub request_xxh64: String,
+    /// See [`ModelCallEnd::response_xxh64`].
+    pub response_xxh64: Option<String>,
+    /// When the bodies were removed, epoch millis, or `None` while they are kept.
+    pub compacted_ms: Option<i64>,
+}
+
+/// One `model_call_bodies` row: the exact bytes a model call sent and received.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelCallBodies {
+    /// The call the bodies belong to.
+    pub call_id: String,
+    /// The exact request body posted.
+    pub request_body: String,
+    /// The exact response body received, or `None` while pending or when no
+    /// body arrived.
+    pub response_body: Option<String>,
+}
+
+/// Whether a model-call write stored new data or met the same data already
+/// stored. A replay with the same id and the same content joins; a replay with
+/// changed content is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelCallWrite {
+    /// The write stored the data.
+    Written,
+    /// The same data was already stored; nothing changed.
+    Joined,
+}
+
 /// Outcome of a lineage lookup keyed by `capability_hash`
 /// ([`AuditDb::admission_by_capability_hash`]). Three arms because the column
 /// carries no `UNIQUE` constraint and no index, so MANY is representable on
@@ -368,7 +591,7 @@ pub struct PromoteReport {
 /// The result of a list read: the rows plus whether an explicit `limit`
 /// truncated the full set.
 ///
-/// SPEC INV-003 (NO SILENT CAPS): a limit-less list drains the cursor fully and
+/// NO SILENT CAPS: a limit-less list drains the cursor fully and
 /// reports `truncated = false`; the `LIMIT` clause `list_drained` appends is the
 /// one truncation source, and it sets `truncated = true` off the `limit + 1`
 /// probe row so the caller learns more rows exist.
