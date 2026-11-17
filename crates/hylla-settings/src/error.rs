@@ -794,6 +794,55 @@ pub enum SettingsError {
         id: String,
     },
 
+    /// A new agent's record has a field it cannot store: an empty name or
+    /// terminal, a type id no stored type has, or a folder that is not an
+    /// absolute path. The value is left out: the field and the reason say
+    /// what to give. Nothing was written.
+    #[error("agent record {field} is not usable: {reason}")]
+    InvalidAgentRecord {
+        /// The field at fault.
+        field: &'static str,
+        /// What is wrong with it.
+        reason: &'static str,
+    },
+
+    /// A new agent's short id was given before, or an agent that is starting
+    /// or living holds its name or its terminal. Nothing was written.
+    #[error("agent record {field} {value:?} is already taken")]
+    AgentRecordTaken {
+        /// The field at fault: `short_id`, `name` or `terminal`.
+        field: &'static str,
+        /// The value the save asked for.
+        value: String,
+    },
+
+    /// No agent record has this short id.
+    #[error("no agent has short id {short_id:?}")]
+    AgentRecordNotFound {
+        /// The short id the write named.
+        short_id: String,
+    },
+
+    /// A write that expects an agent in one state found it in another, so
+    /// nothing changed.
+    #[error("agent {short_id:?} cannot be {action}: it is {}", found.as_str())]
+    AgentStateRefused {
+        /// The short id the write named.
+        short_id: String,
+        /// What the write would have done.
+        action: &'static str,
+        /// The state the agent is in.
+        found: crate::AgentState,
+    },
+
+    /// A stored agent record holds a state word this build does not know.
+    /// The word is left out; the record is never read as ended.
+    #[error("agent_records.state holds an unknown value for agent {short_id:?}")]
+    UnknownAgentState {
+        /// The record's short id.
+        short_id: String,
+    },
+
     /// A reset targeted a ceiling or deny set with no shipped default that
     /// routes or agent types still name; removing it would strand them.
     #[error("{kind} {name:?} is still named by agent routes {agent_types:?}")]
@@ -988,11 +1037,14 @@ impl SettingsError {
             | Self::InvalidDeclaredRunName { .. }
             | Self::InvalidDeclaredRunArgv { .. }
             | Self::DeclaredRunNameTaken { .. }
+            | Self::InvalidAgentRecord { .. }
+            | Self::AgentRecordTaken { .. }
             | Self::InvalidBoardSearch { .. }
             | Self::InvalidBoardDeclaration { .. } => true,
             // A miss, as `PromptNotFound` is.
             Self::AgentTypeNotFound { .. }
             | Self::DeclaredRunNotFound { .. }
+            | Self::AgentRecordNotFound { .. }
             | Self::LagomAssetInUse { .. }
             | Self::UnknownBoardDeclaration { .. }
             | Self::BoardDeclarationInUse { .. }
@@ -1005,6 +1057,7 @@ impl SettingsError {
             | Self::ChangeSetRefused(_)
             // A STORED row, refused on read: no write of the caller's caused it.
             | Self::UnreadableBoardSearch { .. }
+            | Self::UnknownAgentState { .. }
             | Self::Undeclared { .. }
             | Self::TrustReserveLost { .. }
             | Self::TrustReleaseNotHeld { .. }
@@ -1018,6 +1071,8 @@ impl SettingsError {
             | Self::ProfileInUse { .. }
             // A CONFLICT with another writer, not a value the caller got wrong.
             | Self::ConceptAnalogyPolicyChanged { .. }
+            // The agent's state, not a value the caller declared.
+            | Self::AgentStateRefused { .. }
             | Self::DeleteRaceExhausted { .. }
             | Self::LockRetryExhausted { .. }
             | Self::OpenLockContended { .. }

@@ -109,7 +109,9 @@
 //! [`AGENT_TYPES_STEP`] `agent_types`, the types of agent a user defines, then
 //! [`DECLARED_RUNS_STEP`] `declared_runs`, the runs a user or a workflow declares
 //! by name, then [`AGENT_FRESH_OR_KEPT_STEP`] `agent_types.fresh_or_kept`,
-//! whether a type's agents end once their work is done. Each future change
+//! whether a type's agents end once their work is done, then
+//! [`AGENT_RECORDS_STEP`] `agent_records` and `agent_short_ids_given`, one row
+//! per started agent and every short id ever given. Each future change
 //! appends a `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released — later reshapes
 //! are new steps, never edits to an old block.
@@ -126,7 +128,49 @@ use crate::{SealDriverError, SettingsError, retry, util};
 mod race_tests;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = AGENT_FRESH_OR_KEPT_STEP;
+pub const SCHEMA_VERSION: i64 = AGENT_RECORDS_STEP;
+
+/// Each agent Hylla starts needs a stored record, and every short id ever
+/// given must stay given.
+pub(crate) const AGENT_RECORDS_STEP: i64 = AGENT_FRESH_OR_KEPT_STEP + 1;
+
+/// The [`crate::migrate::AGENT_RECORDS_STEP`] tables. `agent_records` holds one row per
+/// started agent, keyed by its short id; `state` has no `CHECK` list, so a
+/// later state is a new value, not a table rebuild, and the reader refuses a
+/// word it does not know. `type_id` has no foreign key: what a type delete
+/// does to a record is decided elsewhere. `holds_name` is its own column, and
+/// the two partial unique indexes over it keep a name and a terminal to one
+/// holding agent. `agent_short_ids_given` is never deleted from. `uuid` is
+/// the row id every table carries. Additive `IF NOT EXISTS`, so it is
+/// self-idempotent. FROZEN once shipped.
+fn agent_records_ddl() -> String {
+    let uuid = command_uuid_sql();
+    format!(
+        "CREATE TABLE IF NOT EXISTS agent_records (
+    short_id                TEXT PRIMARY KEY NOT NULL,
+    name                    TEXT NOT NULL,
+    type_id                 TEXT NOT NULL,
+    terminal                TEXT,
+    start_folder            TEXT NOT NULL,
+    hylla_made_start_folder INTEGER NOT NULL CHECK (hylla_made_start_folder IN (0, 1)),
+    working_folder          TEXT,
+    started_at              TEXT NOT NULL,
+    state                   TEXT NOT NULL,
+    ended_at                TEXT,
+    holds_name              INTEGER NOT NULL CHECK (holds_name IN (0, 1)),
+    uuid                    TEXT NOT NULL UNIQUE DEFAULT {uuid}
+);
+CREATE UNIQUE INDEX IF NOT EXISTS agent_records_held_name
+    ON agent_records(name) WHERE holds_name = 1;
+CREATE UNIQUE INDEX IF NOT EXISTS agent_records_held_terminal
+    ON agent_records(terminal) WHERE holds_name = 1 AND terminal IS NOT NULL;
+CREATE TABLE IF NOT EXISTS agent_short_ids_given (
+    short_id TEXT PRIMARY KEY NOT NULL,
+    uuid     TEXT NOT NULL UNIQUE DEFAULT {uuid}
+);
+"
+    )
+}
 
 /// Each agent type holds whether its agents end once their work is done, or
 /// follow the board's switch.
@@ -3131,6 +3175,10 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
                 tx.execute_batch(DDL_AGENT_FRESH_OR_KEPT).seal()?;
             }
         }
+        from if from == AGENT_RECORDS_STEP - 1 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            tx.execute_batch(&agent_records_ddl()).seal()?;
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -3709,6 +3757,165 @@ mod tests {
             crate::AgentTypeFreshOrKept::FollowBoard
         );
         assert_eq!(row.declaration.when_cut_off, crate::WhenCutOff::Offer);
+    }
+
+    /// A file the previous build left has neither agent-record table; opening
+    /// it adds both and keeps what was stored, including an agent type.
+    #[tokio::test]
+    async fn agent_record_step_adds_both_tables_and_keeps_rows() {
+        let conn = Connection::open_in_memory().await.expect("open");
+        for from in 0..AGENT_RECORDS_STEP - 1 {
+            advance(&conn, from).await.expect("earlier step");
+        }
+        assert_eq!(
+            user_version(&conn).await.expect("version"),
+            AGENT_FRESH_OR_KEPT_STEP
+        );
+        assert!(
+            !table_present(&conn, "agent_records").await
+                && !table_present(&conn, "agent_short_ids_given").await,
+            "the previous build's file must lack the tables, or this test proves nothing"
+        );
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES ('legacy', 'true', 'then')",
+            (),
+        )
+        .await
+        .expect("legacy row");
+        conn.execute(
+            "INSERT INTO agent_types (name, constitutions, lagom_limit, profile, prompt_parts,
+                 skills, naming_rule, start_folder_rule, working_folder_rule, when_cut_off,
+                 fresh_or_kept, created_at, updated_at)
+             VALUES ('kept-type', '[]', 'builder', 'p', '[]', '[]', 'n', 's', 'w', 'offer',
+                 'kept', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            (),
+        )
+        .await
+        .expect("agent type row");
+        migrate(&conn).await.expect("upgrade");
+        assert!(table_present(&conn, "agent_records").await);
+        assert!(table_present(&conn, "agent_short_ids_given").await);
+        assert_eq!(user_version(&conn).await.expect("version"), SCHEMA_VERSION);
+        let mut rows = conn
+            .query("SELECT value FROM settings WHERE key = 'legacy'", ())
+            .await
+            .expect("query");
+        assert_eq!(
+            rows.next().expect("row").get::<String>(0).expect("value"),
+            "true"
+        );
+        let mut rows = conn
+            .query(
+                "SELECT when_cut_off, fresh_or_kept FROM agent_types WHERE name = 'kept-type'",
+                (),
+            )
+            .await
+            .expect("query");
+        let row = rows.next().expect("the stored type stays");
+        assert_eq!(row.get::<String>(0).expect("when_cut_off"), "offer");
+        assert_eq!(row.get::<String>(1).expect("fresh_or_kept"), "kept");
+    }
+
+    /// A replay of the agent-record step changes nothing: a stored record and
+    /// a given id stay, and no table or index is made twice.
+    #[tokio::test]
+    async fn agent_record_step_replay_changes_nothing() {
+        let conn = Connection::open_in_memory().await.expect("open");
+        migrate(&conn).await.expect("fresh");
+        conn.execute_batch(
+            "INSERT INTO agent_short_ids_given (short_id) VALUES ('abcdef');
+             INSERT INTO agent_records (short_id, name, type_id, terminal, start_folder,
+                 hylla_made_start_folder, working_folder, started_at, state, ended_at,
+                 holds_name)
+             VALUES ('abcdef', 'builder-1', 'type-id', 'term-1', '/start', 1, '/work',
+                 '2026-01-01T00:00:00Z', 'living', NULL, 1);",
+        )
+        .await
+        .expect("stored rows");
+        run_step(&conn, AGENT_RECORDS_STEP - 1)
+            .await
+            .expect("a replayed step is a no-op");
+        migrate(&conn).await.expect("reopen");
+        assert_eq!(user_version(&conn).await.expect("version"), SCHEMA_VERSION);
+        let mut rows = conn
+            .query("SELECT short_id, name, state FROM agent_records", ())
+            .await
+            .expect("query");
+        let row = rows.next().expect("the stored record stays");
+        assert_eq!(row.get::<String>(0).expect("short_id"), "abcdef");
+        assert_eq!(row.get::<String>(1).expect("name"), "builder-1");
+        assert_eq!(row.get::<String>(2).expect("state"), "living");
+        assert!(rows.next().is_none(), "the replay wrote a record");
+        let rows = conn
+            .query("SELECT short_id FROM agent_short_ids_given", ())
+            .await
+            .expect("query");
+        let given: Vec<String> = rows
+            .map(|row| row.get::<String>(0).expect("short_id"))
+            .collect();
+        assert_eq!(given, ["abcdef"], "the replay changed the given ids");
+    }
+
+    /// The partial unique indexes hold a name and a terminal to one row with
+    /// `holds_name = 1`, under a write that goes around the store. A row that
+    /// holds nothing may share both: that is the control.
+    #[tokio::test]
+    async fn agent_record_indexes_refuse_a_second_holder_only() {
+        let conn = Connection::open_in_memory().await.expect("open");
+        migrate(&conn).await.expect("fresh");
+        let conn = &conn;
+        let insert = move |short_id: &'static str, terminal: Option<&'static str>, holds: i64| {
+            conn.execute(
+                "INSERT INTO agent_records (short_id, name, type_id, terminal, start_folder,
+                     hylla_made_start_folder, working_folder, started_at, state, ended_at,
+                     holds_name)
+                 VALUES (?1, 'builder-1', 't', ?2, '/start', 0, NULL,
+                     '2026-01-01T00:00:00Z', 'living', NULL, ?3)",
+                (short_id, terminal, holds),
+            )
+        };
+        insert("aaaaaa", Some("term-1"), 1)
+            .await
+            .expect("first holder");
+        insert("bbbbbb", Some("term-1"), 0)
+            .await
+            .expect("control: a row that holds nothing shares the name and terminal");
+        insert("cccccc", Some("term-2"), 1)
+            .await
+            .expect_err("a second holder of the name must refuse");
+        insert("dddddd", None, 1)
+            .await
+            .expect_err("a second holder of the name with no terminal must refuse");
+        conn.execute(
+            "INSERT INTO agent_records (short_id, name, type_id, terminal, start_folder,
+                 hylla_made_start_folder, working_folder, started_at, state, ended_at,
+                 holds_name)
+             VALUES ('eeeeee', 'builder-2', 't', 'term-1', '/start', 0, NULL,
+                 '2026-01-01T00:00:00Z', 'living', NULL, 1)",
+            (),
+        )
+        .await
+        .expect_err("a second holder of the terminal must refuse");
+        conn.execute(
+            "INSERT INTO agent_records (short_id, name, type_id, terminal, start_folder,
+                 hylla_made_start_folder, working_folder, started_at, state, ended_at,
+                 holds_name)
+             VALUES ('gggggg', 'builder-4', 't', NULL, '/start', 0, NULL,
+                 '2026-01-01T00:00:00Z', 'living', NULL, 1)",
+            (),
+        )
+        .await
+        .expect("a first holder with no terminal");
+        conn.execute(
+            "INSERT INTO agent_records (short_id, name, type_id, terminal, start_folder,
+                 hylla_made_start_folder, working_folder, started_at, state, ended_at,
+                 holds_name)
+             VALUES ('ffffff', 'builder-3', 't', NULL, '/start', 0, NULL,
+                 '2026-01-01T00:00:00Z', 'living', NULL, 1)",
+            (),
+        )
+        .await
+        .expect("control: two holders with no terminal do not clash on it");
     }
 
     /// The table refuses an argv that is not a non-empty JSON array, so a
@@ -5851,7 +6058,7 @@ mod tests {
             .await
             .expect_err(
                 "an omitted prompt_group must fail — a DEFAULT here is the silent \
-                 default-group behaviour DL-297 obligation 2 rules out",
+                 default-group behaviour, which is ruled out",
             );
         assert!(
             err.to_string().contains("prompt_group"),
@@ -7369,10 +7576,11 @@ mod tests {
                 AGENT_TYPES_STEP,
                 DECLARED_RUNS_STEP,
                 AGENT_FRESH_OR_KEPT_STEP,
+                AGENT_RECORDS_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68
+                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -7616,7 +7824,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, AGENT_FRESH_OR_KEPT_STEP);
+        assert_eq!(SCHEMA_VERSION, AGENT_RECORDS_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await

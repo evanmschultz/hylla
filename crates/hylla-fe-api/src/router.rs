@@ -2198,6 +2198,9 @@ impl IntoResponse for SettingsHttpError {
                     // with nothing to run: the caller's to fix.
                     | SettingsError::InvalidDeclaredRunName { .. }
                     | SettingsError::InvalidDeclaredRunArgv { .. }
+                    // An agent record field that is empty, relative, or names
+                    // no stored type: the caller's to fix. It names the field.
+                    | SettingsError::InvalidAgentRecord { .. }
                     // A board search setting no search could honour, such as
                     // embeddings on with no model named: the caller's to fix.
                     | SettingsError::InvalidBoardSearch { .. }
@@ -2213,6 +2216,7 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::LspNotRegistered { .. }
                     | SettingsError::AgentTypeNotFound { .. }
                     | SettingsError::DeclaredRunNotFound { .. }
+                    | SettingsError::AgentRecordNotFound { .. }
                     | SettingsError::NotShipped { .. } => StatusCode::NOT_FOUND,
                     // This group's criterion: a well-formed request the CURRENT
                     // resource state refuses — distinct from a malformed 400 or
@@ -2251,6 +2255,12 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::AgentTypeNameTaken { .. }
                     // Another declared run holds the name: the same remedy.
                     | SettingsError::DeclaredRunNameTaken { .. }
+                    // A short id given before, or a name or terminal another
+                    // agent holds: cleared by choosing another.
+                    | SettingsError::AgentRecordTaken { .. }
+                    // An agent in another state than the write expects: the
+                    // state refuses it.
+                    | SettingsError::AgentStateRefused { .. }
                     // A write built on a read of a row another writer has
                     // since changed: cleared by reading it again.
                     | SettingsError::ConceptAnalogyPolicyChanged { .. }
@@ -2266,6 +2276,9 @@ impl IntoResponse for SettingsHttpError {
                     // A stored row no request wrote: the operator declares it
                     // again; the request reading it cannot correct it.
                     | SettingsError::UnreadableBoardSearch { .. }
+                    // A stored agent record whose state word this build does
+                    // not know: no request wrote it.
+                    | SettingsError::UnknownAgentState { .. }
                     // A row this host needs is absent: the operator restores
                     // it; no request supplied or can supply it.
                     | SettingsError::Undeclared { .. }
