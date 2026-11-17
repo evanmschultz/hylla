@@ -68,6 +68,9 @@ impl From<hylla_settings::SettingsError> for AdminRouteToolError {
             hylla_settings::SettingsError::InvalidRouteEffort { reason } => {
                 Self::InvalidEffort { reason }
             }
+            hylla_settings::SettingsError::UnknownRouteProfile { profile_name } => {
+                Self::UnknownProfile { profile_name }
+            }
             other => Self::Settings(other.into()),
         }
     }
@@ -261,14 +264,8 @@ pub struct AdminRoutesListOutput {
 }
 
 impl HyllaServer {
-    /// Sets the route, naming an undeclared referent rather than letting the
-    /// foreign key surface as an untyped driver fault.
-    ///
-    /// The probe does not REPLACE the constraint and is not claimed to: a
-    /// profile retired between the probe and the write still fails the key, in
-    /// the transaction, where integrity belongs. It converts the ordinary case —
-    /// a caller naming a profile that was never declared — from a server fault
-    /// into a refusal that says which name missed.
+    /// Sets the route. The store refuses an undeclared profile by name, and
+    /// that refusal reaches the wire as [`AdminRouteToolError::UnknownProfile`].
     async fn run_admin_routes_set(
         &self,
         params: AdminRoutesSetParams,
@@ -276,11 +273,6 @@ impl HyllaServer {
         let route = params.route.lower();
         let agent_type = route.agent_type.clone();
         let db = self.settings_db()?;
-        if db.harness_get(&route.profile_name).await?.is_none() {
-            return Err(AdminRouteToolError::UnknownProfile {
-                profile_name: route.profile_name,
-            });
-        }
         db.routes_set(&route).await?;
         Ok(AdminRoutesSetOutput { agent_type })
     }

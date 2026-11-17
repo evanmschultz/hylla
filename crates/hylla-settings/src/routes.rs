@@ -115,11 +115,15 @@ impl SettingsDb {
     /// Upserts a route, stamping `updated_at = now()`.
     ///
     /// # Errors
+    /// [`SettingsError::UnknownRouteProfile`] when no harness profile has the
+    /// route's `profile_name`, checked first;
     /// [`SettingsError::InvalidRouteKey`] when `agent_type` is not a usable
     /// lookup key; [`SettingsError::InvalidRouteEnvName`] when an
-    /// `upstream_env_names` element is not a variable NAME; JSON serialization,
-    /// timestamp formatting, or driver failures.
+    /// `upstream_env_names` element is not a variable NAME;
+    /// [`SettingsError::UnknownLagomAsset`] when its ceiling or deny set is not
+    /// declared; JSON serialization, timestamp formatting, or driver failures.
     pub async fn routes_set(&self, route: &AgentRouteRow) -> Result<(), SettingsError> {
+        self.check_route_profile(&route.profile_name).await?;
         check_route_key(&route.agent_type)?;
         reject_non_name_env_names(&route.upstream_env_names)?;
         check_route_effort(route.effort.as_deref())?;
@@ -134,6 +138,22 @@ impl SettingsDb {
             |_| std::future::ready(()),
         )
         .await?;
+        Ok(())
+    }
+
+    /// Refuses a route whose harness profile is not declared, naming the
+    /// profile instead of letting the foreign key reach the caller as a driver
+    /// fault. It runs before every other check, so a request that fails several
+    /// checks is refused for its profile first.
+    ///
+    /// The probe does not replace the foreign key: a profile deleted between
+    /// the probe and the upsert still fails the key in the write.
+    async fn check_route_profile(&self, profile_name: &str) -> Result<(), SettingsError> {
+        if self.harness_get(profile_name).await?.is_none() {
+            return Err(SettingsError::UnknownRouteProfile {
+                profile_name: profile_name.to_owned(),
+            });
+        }
         Ok(())
     }
 
@@ -1085,6 +1105,32 @@ mod tests {
             1,
             "a real referent persists"
         );
+    }
+
+    /// An undeclared profile is refused by the write door itself, typed and as
+    /// caller input naming the profile, before the foreign key fires, and
+    /// nothing is written. Every client gets this one refusal from here.
+    #[tokio::test]
+    async fn routes_set_names_an_undeclared_profile_and_writes_nothing() {
+        let db = open_seeded().await;
+        let mut route = sample("enricher");
+        route.profile_name = "no-such-profile".to_owned();
+        let err = db.routes_set(&route).await.expect_err("must refuse");
+        assert!(
+            matches!(
+                &err,
+                SettingsError::UnknownRouteProfile { profile_name } if profile_name == "no-such-profile"
+            ),
+            "{err:?}"
+        );
+        assert!(err.is_declaration_refusal(), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            "route names harness profile \"no-such-profile\", which is not declared"
+        );
+        assert_eq!(db.routes_get("enricher").await.expect("get"), None);
+
+        db.routes_set(&sample("enricher")).await.expect("control");
     }
 
     /// A fresh database gets the shipped enrichment route, over a shipped profile whose argv

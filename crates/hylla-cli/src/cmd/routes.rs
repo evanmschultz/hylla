@@ -6,8 +6,8 @@
 //! CLI carries no way to answer it.
 //!
 //! ONE store, not a second path to the data: this surface calls the same
-//! `settings.db` repo `hylla_admin_routes_set` calls, including the
-//! undeclared-profile probe, so a route declared here and a route declared over
+//! `settings.db` repo `hylla_admin_routes_set` calls, whose write door refuses
+//! an undeclared profile, so a route declared here and a route declared over
 //! MCP are the same row under the same refusals.
 //!
 //! SECRETS: `--env-name` takes variable NAMES. The repo refuses an element that
@@ -15,7 +15,7 @@
 //! column and the position only — the rejected element may BE a pasted value.
 
 use anyhow::Context;
-use hylla_settings::{AgentRouteRow, SettingsDb};
+use hylla_settings::{AgentRouteRow, SettingsDb, SettingsError};
 use serde::Serialize;
 use time::OffsetDateTime;
 
@@ -132,8 +132,8 @@ pub enum RoutesReport {
 pub async fn run(env: &common::HostEnv, args: RoutesArgs) -> anyhow::Result<RoutesReport> {
     let db = common::open_settings_db(env).await?;
     // A route names a `harness_profiles` row, which is a live foreign key: a
-    // fresh data root has none, so the referent must exist before the probe
-    // below can distinguish "never declared" from "not seeded yet".
+    // fresh data root has none, so the referent must exist before the write
+    // can distinguish "never declared" from "not seeded yet".
     let seeded = db
         .seed_default_harness_profiles()
         .await
@@ -190,25 +190,14 @@ async fn dispatch(db: &SettingsDb, action: RoutesAction) -> anyhow::Result<Route
                 deny_set_ref,
                 effort,
             };
-            // The probe does not REPLACE the foreign key and is not claimed to:
-            // a profile retired between the probe and the write still fails the
-            // key, in the transaction. It converts the ordinary case — a name
-            // never declared — from a driver fault into a line that says which
-            // name missed.
-            if db
-                .harness_get(&route.profile_name)
-                .await
-                .with_context(|| format!("harness_get {}", route.profile_name))?
-                .is_none()
-            {
-                anyhow::bail!(
-                    "route names harness profile {:?}, which is not declared",
-                    route.profile_name
-                );
-            }
-            db.routes_set(&route)
-                .await
-                .with_context(|| format!("routes_set {}", route.agent_type))?;
+            // The store's undeclared-profile refusal is already the whole line
+            // the operator needs, so it goes out without the call's context.
+            db.routes_set(&route).await.map_err(|err| match err {
+                refusal @ SettingsError::UnknownRouteProfile { .. } => anyhow::Error::new(refusal),
+                other => {
+                    anyhow::Error::new(other).context(format!("routes_set {}", route.agent_type))
+                }
+            })?;
             let stored = db
                 .routes_get(&route.agent_type)
                 .await
