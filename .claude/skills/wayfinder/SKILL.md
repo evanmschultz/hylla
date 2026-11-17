@@ -28,8 +28,8 @@ Title: `MAP: <the destination in a few words>`. Its text has five sections and n
 - **Destination:** what reaching the end looks like: a spec, a locked decision, or a change made
   in place. One or two lines. Every session reads it before choosing a ticket.
 - **Notes:** the domain, the skills each session should use, standing preferences for this effort.
-- **Decisions so far:** one line per finished ticket: its title as a link, then the gist of the
-  answer. The detail lives only on the ticket.
+- **Decisions so far:** one line per finished ticket: its title as a link, and for a decision of
+  the developer a link to his answer with a quote of it. Never the gist in an agent's words.
 - **Not yet specified:** what we can tell is coming but cannot yet state as a precise question.
   Written loosely. It is in scope.
 - **Out of scope:** work ruled beyond the destination, one line each with the reason. It never
@@ -45,8 +45,10 @@ when it is done.
 
 - **research** (the agent alone): find a fact a decision waits on, from documents, outside sources
   or the code. Use the research-and-debate skill. Findings go on the card.
-- **grilling** (with the developer): the default. Until our grilling skill exists: one `Q:` card
-  under the ticket, each question complete by our rule. The agent never answers for him.
+- **grilling** (with the developer): the default. Run the grilling skill; it rules how a question
+  is asked and where its answer lives. The map is the grilling's parent card. A grilling ticket is
+  one group of connected questions: they are board questions on the ticket's own card, and no
+  other card is made for them. The agent never answers for him.
 - **prototype** (with the developer): a cheap, rough thing to react to, when "how should it look or
   behave" is the question. Attach it to the card. Until our prototype skill exists, say on the card
   what will be made and get his word first.
@@ -91,7 +93,8 @@ or hands off between tickets when its context is no longer fresh.
 2. Take the ticket named, or the first the queue offers; claim it.
 3. Resolve it as its kind says, reading related tickets as needed.
 4. Record the answer as the card's outcome, move the card to Done, add its line to Decisions so
-   far.
+   far. For a grilling ticket the outcome is links to his answers with quotes, never a
+   restatement.
 5. Write the tickets the answer made sharp; rule out of scope what the answer put beyond the
    destination; change or archive tickets the answer made wrong.
 

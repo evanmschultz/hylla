@@ -17,7 +17,7 @@ use crate::traits::Embedder;
 /// `Arc<dyn Embedder>` has no path in — regardless of who may read one out.
 ///
 /// Field private + [`new`](Self::new) crate-private ⇒ only in-crate ctors that
-/// actually set `timeout` + `connect_timeout` (HYLLA §8), or the test hatch's
+/// actually set `timeout` + `connect_timeout`, or the test hatch's
 /// required deadline, can mint one. No route mints an untimed one.
 #[derive(Clone)]
 pub struct BoundedEmbedder(Arc<dyn Embedder>);

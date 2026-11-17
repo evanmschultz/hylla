@@ -1,17 +1,17 @@
-//! The text routes a DECLARED file rule chooses, never a parser (DL-386): the
+//! The text routes a DECLARED file rule chooses, never a parser: the
 //! opt-in plain-text split, `.jsonl` as one record per line, and an env
 //! template (`.env.example`) as one entry per variable.
 //!
 //! All are byte-addressable, so every node carries a real locator and its own
 //! bytes, and the nodes under one file PARTITION it: their concatenation is the
-//! file byte for byte and each byte is stored once (DL-348 item 7). A file that
+//! file byte for byte and each byte is stored once. A file that
 //! is not UTF-8, a `.jsonl` line that is not one JSON value, an env template
 //! line that is not an assignment, and a character longer than the declared
 //! size are each refused by name — never skipped, never read as something
 //! weaker.
 //!
 //! Every plain-text node carries the `plain-text` label as a field — the
-//! label, the splitter version and the size it cut at (DL-386 item 2) — so a
+//! label, the splitter version and the size it cut at — so a
 //! reader can always tell a size-cut node from a structural one.
 
 use bage::hashing::{XxHasher, norm_hash, raw_hash};
@@ -28,7 +28,7 @@ use crate::builder::ids;
 use crate::plan::MintedKinds;
 use crate::split::{ClusterOverSize, SPLITTER_VERSION, SplitSize, split_text};
 
-/// The label every plain-text node carries (DL-386 item 2).
+/// The label every plain-text node carries.
 pub const PLAIN_TEXT_LABEL: &str = hylla_model::PLAIN_TEXT_LABEL;
 
 /// The label a plain-text split at `size` puts on every node it makes.
@@ -48,7 +48,7 @@ pub const PLAIN_TEXT_CHUNK_KIND: &str = "plain-text.Chunk";
 pub const JSONL_FILE_KIND: &str = "jsonl.File";
 /// One line of a `.jsonl` file: one complete JSON value.
 pub const JSONL_RECORD_KIND: &str = "jsonl.Record";
-/// An env template, `.env.example` (DL-386 item 4).
+/// An env template, `.env.example`.
 pub const DOTENV_FILE_KIND: &str = "dotenv.File";
 /// One variable of an env template, with the comment and blank lines above
 /// it: the comment is what documents the variable.
@@ -127,7 +127,7 @@ pub fn plain_text_pieces(
     if text.is_empty() {
         return Ok(Vec::new());
     }
-    // The plain-text route's own rule (DL-386 item 1), under any type: the
+    // The plain-text route's own rule, under any type: the
     // opt-in is this call's declaration for these files.
     split_text(text, size.chars(), hylla_model::Splitter::Paragraphs).map_err(|source| {
         TextRouteError::ClusterOverSize {

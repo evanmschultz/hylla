@@ -1,5 +1,5 @@
-//! The whole-ingest refusals raised on what a walk FOUND, before any write
-//! (DL-383 item 3, SPEC INV-218): a file Hylla cannot parse, code in a
+//! The whole-ingest refusals raised on what a walk FOUND, before any write:
+//! a file Hylla cannot parse, code in a
 //! language the settings do not declare, and a kind the declared artifact type
 //! does not cover.
 //!
@@ -47,7 +47,7 @@ pub struct Unparseable {
     /// What the walk left out before routing, so the refusal hides nothing.
     pub not_read: crate::not_read::NotRead,
     /// The declaration that splits unsupported text files as plain text
-    /// instead of refusing (DL-386 item 1); `None` when every file here needs
+    /// instead of refusing; `None` when every file here needs
     /// a reader, which no text split can stand in for.
     pub plain_text_opt_in: Option<&'static str>,
 }
@@ -647,7 +647,7 @@ impl UnsupportedLanguage {
 }
 
 /// The artifact type an ingest declared: the kinds it covers and the break
-/// points it declares (DL-395 item 3).
+/// points it declares.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactTypeCover {
     /// The type's name.

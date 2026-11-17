@@ -29,7 +29,7 @@ use crate::cmd::workflow::WorkflowRunReport;
 #[serde(tag = "kind")]
 pub enum Report {
     /// `hylla ingest`'s result — the real, non-zero counts an ingest run
-    /// produced, plus any reported-not-fatal `--doi` bind failure (DL-46).
+    /// produced, plus any reported-not-fatal `--doi` bind failure.
     /// Boxed: it outweighs every other variant several times over.
     Ingest(Box<IngestRunReport>),
     /// `hylla skill`'s result.
@@ -79,7 +79,7 @@ impl Report {
 
     /// The process exit status this report implies. `FAILURE` when the run
     /// carried a reported-not-fatal error — today only a committed ingest whose
-    /// post-commit `--doi` bind failed (DL-46): the report still PRINTS (the
+    /// post-commit `--doi` bind failed: the report still PRINTS (the
     /// committed counts stay visible), but the operator's exit code is non-zero
     /// so a scripting harness detects the bind failure — and a workflow run
     /// whose disposition is `failed`, whose printed report carries the reason.
@@ -120,7 +120,7 @@ impl Report {
                         ));
                     }
                     // W11-5c ruling 4: the reopen guard's REFUSED-to-reopen
-                    // anomalies (DL-73 ruling 3 — conflicting later committed truth)
+                    // anomalies (conflicting later committed truth)
                     // must be visible on the human line too, not only in --json — a
                     // silently-not-reopened committed node is a fail-loud signal the
                     // operator must see (NO SILENT CAPS). Same
@@ -133,7 +133,7 @@ impl Report {
                     }
                 }
                 // Surface a reported-not-fatal `--doi` bind failure on the human
-                // line too (DL-46 / NO SILENT CAPS): the ingest committed, but
+                // line too (NO SILENT CAPS): the ingest committed, but
                 // the operator must see the DOI was NOT bound.
                 if let Some(err) = &r.doi_bind_error {
                     line.push_str(&format!("; WARNING: --doi bind failed: {err}"));
@@ -307,7 +307,7 @@ impl Report {
                     }
                 }
                 // Last, on its own line: the one thing a reader must not miss
-                // before searching this graph (DL-320 item 4).
+                // before searching this graph.
                 if let Some(structural) = &r.ingest.structural_only {
                     line.push_str("\nWARNING: ");
                     line.push_str(&structural.warning);
@@ -415,7 +415,7 @@ impl Report {
                         out.push_str(&format!(
                             "\n  {} -> profile={} model={} kind={} cmd={} args={:?}",
                             e.agent_type,
-                            e.profile_name,
+                            e.profile_name.as_deref().unwrap_or("none"),
                             e.model,
                             e.kind,
                             e.upstream_command,
@@ -427,7 +427,7 @@ impl Report {
                 RoutesReport::Declared(e) => format!(
                     "declared route {} -> profile={} model={} kind={} cmd={} args={:?}",
                     e.agent_type,
-                    e.profile_name,
+                    e.profile_name.as_deref().unwrap_or("none"),
                     e.model,
                     e.kind,
                     e.upstream_command,
@@ -913,7 +913,7 @@ mod tests {
         );
     }
 
-    /// F2 (DL-46): `Report::Retraction.human()` surfaces the conflict DOIs and
+    /// F2: `Report::Retraction.human()` surfaces the conflict DOIs and
     /// the unmatched DOIs VERBATIM (NO SILENT CAPS) — a human-line
     /// operator sees WHICH DOIs disagreed / had no binding, not just counts.
     #[test]
@@ -1142,7 +1142,7 @@ mod tests {
     }
 
     /// A structural-only ingest ends its human output with the warning that
-    /// the graph has no embeddings and no summaries (DL-320 item 4); an
+    /// the graph has no embeddings and no summaries; an
     /// embedding ingest's output carries no such line.
     #[test]
     fn a_structural_only_ingest_warns_on_the_human_line() {

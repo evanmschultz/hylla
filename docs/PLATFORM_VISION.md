@@ -1,5 +1,5 @@
 # PLATFORM VISION — what Hylla is, where going
-Summary, unprotected: decisions log wins, highest DL number (DL-449). Intent only: nothing here = shipped. Point here by `## heading`, never line number. `unrecorded-intent` = recorded nowhere else, needs ruling.
+Summary, unprotected: the developer's latest answer on the board wins (DL-449). Intent only: nothing here = shipped. Point here by `## heading`, never line number. `unrecorded-intent` = recorded nowhere else, needs ruling.
 
 ## what-hylla-is
 - local-first knowledge-graph workbench: code/docs/papers → versioned graph → grounded context to agents over MCP; tenets: always a graph · traceable content · auditable actions (DL-348; → `docs/constitution/architecture.md`)

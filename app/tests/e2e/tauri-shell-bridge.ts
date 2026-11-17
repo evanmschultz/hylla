@@ -406,8 +406,8 @@ export async function installTauriShellBridge(
         if (fromStore !== undefined) return fromStore;
         const fromRecovery = recovery(cmd, args ?? {});
         if (fromRecovery !== undefined) return fromRecovery;
-        // The desktop serves none of the in-app AI chat's commands, so the
-        // bridge refuses them in the desktop's own words.
+        // The desktop has none of the removed in-app AI chat's commands, so
+        // the bridge refuses them in the desktop's own words.
         if (
           cmd.startsWith("secrets_") ||
           cmd.startsWith("ai_http_") ||

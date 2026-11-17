@@ -263,32 +263,6 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
             shell::shell_session_close(state, input.get("id")?).and_then(reply)
         })
     });
-    arm(table, app, "shell_bg_spawn", |app, input| {
-        blocking(move || {
-            let (state, registry) = (managed(&app)?, managed(&app)?);
-            let command = input.get("command")?;
-            let cwd = input.get("cwd")?;
-            let env = input.get("workspace")?;
-            shell::shell_bg_spawn(state, registry, command, cwd, env).and_then(reply)
-        })
-    });
-    arm(table, app, "shell_bg_logs", |app, input| {
-        blocking(move || {
-            let state = managed(&app)?;
-            let handle = input.get("handle")?;
-            let since_offset = input.get("sinceOffset")?;
-            shell::shell_bg_logs(state, handle, since_offset).and_then(reply)
-        })
-    });
-    arm(table, app, "shell_bg_kill", |app, input| {
-        blocking(move || {
-            let state = managed(&app)?;
-            shell::shell_bg_kill(state, input.get("handle")?).and_then(reply)
-        })
-    });
-    arm(table, app, "shell_bg_list", |app, _| {
-        blocking(move || shell::shell_bg_list(managed(&app)?).and_then(reply))
-    });
 
     arm(table, app, "wsl_list_distros", |_, _| async move {
         workspace::wsl_list_distros().await.and_then(reply)
@@ -373,7 +347,7 @@ mod tests {
 
     /// This group as the plan assigns it; the guard reads this list, never the
     /// arms, so a missing arm cannot hide by also being missing here.
-    const GROUP: [&str; 39] = [
+    const GROUP: [&str; 35] = [
         "workspace_authorize",
         "workspace_current_dir",
         "get_launch_dir",
@@ -389,10 +363,6 @@ mod tests {
         "shell_session_open",
         "shell_session_run",
         "shell_session_close",
-        "shell_bg_spawn",
-        "shell_bg_logs",
-        "shell_bg_kill",
-        "shell_bg_list",
         "wsl_list_distros",
         "wsl_default_distro",
         "wsl_home",
@@ -433,7 +403,7 @@ mod tests {
             .collect();
         assert_eq!(
             (admitted.len(), armless),
-            (31, Vec::<&str>::new()),
+            (27, Vec::<&str>::new()),
             "admitted: {admitted:?}"
         );
     }
@@ -475,7 +445,6 @@ mod tests {
             "pty_open",
             "shell_run_command",
             "shell_session_open",
-            "shell_bg_spawn",
             "lsp_spawn",
             "fs_write_file",
             "git_commit",
@@ -503,7 +472,6 @@ mod tests {
                 refused("pty_open"),
                 refused("shell_run_command"),
                 refused("shell_session_open"),
-                refused("shell_bg_spawn"),
                 refused("lsp_spawn"),
                 refused("fs_write_file"),
                 refused("git_commit"),
@@ -670,10 +638,6 @@ mod tests {
                 shell::shell_session_open,
                 shell::shell_session_run,
                 shell::shell_session_close,
-                shell::shell_bg_spawn,
-                shell::shell_bg_logs,
-                shell::shell_bg_kill,
-                shell::shell_bg_list,
                 workspace::wsl_list_distros,
                 workspace::wsl_default_distro,
                 workspace::wsl_home,
@@ -877,40 +841,6 @@ mod tests {
         ));
         same(&mut phone, "shell_session_run", in_session(&remote_session));
 
-        let spawn = json!({"command": "printf bg-out", "cwd": work_s, "workspace": null});
-        let remote_bg = phone.call("shell_bg_spawn", spawn.clone());
-        let local_bg = direct("shell_bg_spawn", spawn);
-        let bg_ids = (remote_bg.clone(), local_bg.clone());
-        let handle = |id: &Outcome| id.clone().unwrap_or(Value::Null);
-        for _ in 0..200 {
-            let done = |h: &Outcome| {
-                direct("shell_bg_logs", json!({"handle": handle(h)}))
-                    .map(|l| l["exited"] == json!(true))
-                    .unwrap_or(true)
-            };
-            if done(&remote_bg) && done(&local_bg) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        same(
-            &mut phone,
-            "shell_bg_logs",
-            json!({"handle": handle(&remote_bg), "sinceOffset": 0}),
-        );
-        same(
-            &mut phone,
-            "shell_bg_logs",
-            json!({"handle": handle(&local_bg), "sinceOffset": 3}),
-        );
-        same(&mut phone, "shell_bg_list", json!({}));
-        same(
-            &mut phone,
-            "shell_bg_kill",
-            json!({"handle": handle(&remote_bg)}),
-        );
-        same(&mut phone, "shell_bg_logs", json!({"handle": 9999}));
-
         same(&mut phone, "wsl_list_distros", json!({}));
         same(&mut phone, "wsl_default_distro", json!({}));
         same(&mut phone, "wsl_home", json!({"distro": "Ubuntu"}));
@@ -1007,15 +937,9 @@ mod tests {
         assert_eq!(
             (
                 unequal.len(),
-                answered >= 35,
+                answered >= 31,
                 path_ok,
                 session_ids
-                    .0
-                    .as_ref()
-                    .ok()
-                    .and_then(Value::as_u64)
-                    .map(|a| a + 1),
-                bg_ids
                     .0
                     .as_ref()
                     .ok()
@@ -1034,7 +958,6 @@ mod tests {
                 true,
                 9,
                 session_ids.1.as_ref().ok().and_then(Value::as_u64),
-                bg_ids.1.as_ref().ok().and_then(Value::as_u64),
                 true,
                 (Ok(json!(work_s)), Ok(Value::Null)),
             ),

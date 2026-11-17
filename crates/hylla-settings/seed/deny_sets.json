@@ -84,7 +84,10 @@
       ],
       "settings": {
         "autoMemoryEnabled": false,
-        "crossSessionInbound": "refuse"
+        "crossSessionInbound": "refuse",
+        "env": {
+          "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+        }
       },
       "argv_allow": [
         "claude",

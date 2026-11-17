@@ -3,24 +3,20 @@
 //! as the board search reads them, the true hits on the cards offered, and
 //! the hit rows.
 //!
-//! The keyword index names its hits a slice at a time in its rank order, each
-//! with its card; a hit on a card not offered is dropped unread. The Legacy
-//! index also holds each row's stored metadata, so there every hit on an
-//! offered card is read and kept only when its own text holds the words.
+//! The store walks the keyword index's hits in rank order and keeps those on
+//! the cards offered; a hit on a card not offered is dropped unread. The
+//! Legacy index also holds each row's stored metadata, so there every hit
+//! kept is read and stays only when its own text holds the words.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use futures::TryStreamExt;
 use hylla_model::{Node, NodeId, Snapshot};
-use hylla_storage::{BoardFormat, WorkEntryHit};
+use hylla_storage::{BoardFormat, WorkEntryWalk};
 
 use super::{Asked, words};
 use crate::{WorkError, WorkGraph, WorkNode};
-
-/// The fewest index hits the first read names. The first read names at least
-/// what was asked for, and each next read eight times the last. A slice is a
-/// step of the read, not a bound on what it finds.
-const SLICE: u32 = 128;
 
 /// The entries a search across the board found on the cards offered.
 #[derive(Debug, Default)]
@@ -96,7 +92,7 @@ impl EntryWords {
 
 impl WorkGraph {
     /// The thread entries at `at` whose own text holds `asked`, on the cards
-    /// `offered` keeps, best match first, until `want` are found or the index
+    /// in `offered`, best match first, until `want` are found or the index
     /// has no more; with the rows read on the way. A hit on a card not offered
     /// is dropped unread.
     ///
@@ -107,24 +103,35 @@ impl WorkGraph {
         &self,
         asked: &EntryWords,
         at: Snapshot,
-        offered: impl Fn(&NodeId) -> bool,
+        offered: &Arc<HashSet<NodeId>>,
         want: u64,
     ) -> Result<EntriesFound, WorkError> {
         let mut found = EntriesFound::default();
-        let mut offset = 0;
-        // Each slice ranks every hit again before it skips the ones read. A
-        // first slice of what was asked for finds a page of mostly visible
-        // hits in one ranking. A slice eight times the last keeps the
-        // rankings few when most hits are on cards not offered.
-        let mut slice = u32::try_from(want).unwrap_or(u32::MAX).max(SLICE);
-        while (found.hits.len() as u64) < want {
-            let hits = self.entry_hits_at(asked, at, offset, slice).await?;
-            offset += hits.len() as u64;
-            let ended = hits.len() < slice as usize;
-            slice = slice.saturating_mul(8);
-            let on_offered: Vec<(NodeId, NodeId)> = hits
+        let mut walked = 0;
+        // One walk finds the page on a Compact board, however few of the hits
+        // are on the cards offered: the store ranks once and walks as deep as
+        // it must. On a Legacy board the text check below may drop hits the
+        // walk kept, and each further walk ranks every hit anew. So a further
+        // walk asks for eight times the last one's hits, at least: the walks
+        // stay few when most hits kept are dropped, as when a word is held
+        // only by a stored key and the text is beyond ASCII.
+        let mut ask: u32 = 0;
+        loop {
+            let lacking = want.saturating_sub(found.hits.len() as u64);
+            if lacking == 0 {
+                break;
+            }
+            ask = u32::try_from(lacking)
+                .unwrap_or(u32::MAX)
+                .max(ask.saturating_mul(8));
+            let walk = self.entry_walk_at(asked, at, offered, ask, walked).await?;
+            // Every hit of a walk that leaves `found` short was read below,
+            // so the next walk may pass them all.
+            walked += walk.walked;
+            let on_offered: Vec<(NodeId, NodeId)> = walk
+                .hits
                 .into_iter()
-                .filter_map(|hit| Some((hit.id, hit.card.filter(|c| offered(c))?)))
+                .map(|hit| (hit.id, hit.card))
                 .collect();
             match self.format() {
                 BoardFormat::Legacy => {
@@ -133,7 +140,7 @@ impl WorkGraph {
                 }
                 BoardFormat::Compact => found.hits.extend(on_offered),
             }
-            if ended {
+            if walk.ended {
                 break;
             }
         }
@@ -144,8 +151,7 @@ impl WorkGraph {
     /// metadata and its board-change lines, so each hit's row is read and kept
     /// only when its own text holds the words and it is no board-change line.
     /// The hits are read best first, as many at a time as `found` still lacks
-    /// of `want`, and no more once it holds `want`: a slice names many more
-    /// hits than a page shows.
+    /// of `want`, and no more once it holds `want`.
     async fn keep_legacy_hits_on_own_text(
         &self,
         asked: &EntryWords,
@@ -189,20 +195,21 @@ impl WorkGraph {
         Ok(())
     }
 
-    /// The thread entries at `at` whose indexed text holds `asked`, best
-    /// match first, each with its card: the `rows` index hits after the first
-    /// `offset`. Fewer than `rows` means none follow. On a Legacy board a hit
-    /// may hold a word only in its stored metadata.
+    /// One walk of the thread entries at `at` whose indexed text holds
+    /// `asked`, best match first: it passes the first `skip` index hits and
+    /// keeps `want` on the cards in `offered`, each with its card. On a Legacy
+    /// board a hit may hold a word only in its stored metadata.
     ///
     /// # Errors
     /// Storage failure, or a pin the index can no longer answer.
-    async fn entry_hits_at(
+    async fn entry_walk_at(
         &self,
         asked: &EntryWords,
         at: Snapshot,
-        offset: u64,
-        rows: u32,
-    ) -> Result<Vec<WorkEntryHit>, WorkError> {
+        offered: &Arc<HashSet<NodeId>>,
+        want: u32,
+        skip: u64,
+    ) -> Result<WorkEntryWalk, WorkError> {
         let whole: Vec<String> = asked.0.whole.iter().cloned().collect();
         Ok(self
             .storage
@@ -211,8 +218,9 @@ impl WorkGraph {
                 &whole,
                 asked.0.prefix.as_deref(),
                 at,
-                offset,
-                rows,
+                Arc::clone(offered),
+                want,
+                skip,
             )
             .await?)
     }

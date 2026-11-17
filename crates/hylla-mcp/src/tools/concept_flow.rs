@@ -15,8 +15,9 @@
 //! (verdict), so a duplicate costs one agent run and never a second write.
 
 use hylla_concept::handlers::{
-    AnalogyPairId, PairCard, VerdictDecision, extract_containers, land_recorded_verdicts,
-    pair_context, pending_pairs, record_verdict, refine_concepts,
+    JudgeRouteField, PairCard, ScopedPairError, SubmittedVerdict, VerdictDecision,
+    VerdictSubmission, VerdictSubmitError, extract_containers, land_recorded_verdicts,
+    pending_pairs, refine_concepts, submit_judge_verdict,
 };
 use hylla_concept::{ConceptSenseId, RefineOp};
 use hylla_model::Scope;
@@ -25,7 +26,7 @@ use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::concepts::ConceptToolError;
+use super::concepts::{ConceptToolError, ServerConceptHost};
 use crate::HyllaServer;
 
 /// The coordinates of the declared body an extract prompt renders.
@@ -616,16 +617,13 @@ impl HyllaServer {
         raw: &str,
         artifact: &hylla_model::ArtifactRef,
     ) -> Result<hylla_concept::handlers::PairContext, ConceptToolError> {
-        let pair = AnalogyPairId::parse(raw).map_err(ConceptToolError::InvalidPair)?;
-        let ctx = pair_context(self.storage(), &pair).await?;
-        let in_scope = ctx.a.artifacts.contains(artifact) || ctx.b.artifacts.contains(artifact);
-        if self.scope().authority.is_some() && !in_scope {
-            return Err(ConceptToolError::PairOutOfScope {
-                pair: pair.to_string(),
-                artifact: artifact.clone(),
-            });
-        }
-        Ok(ctx)
+        Ok(hylla_concept::handlers::scoped_pair(
+            self.storage(),
+            raw,
+            artifact,
+            self.scope().authority.is_some(),
+        )
+        .await?)
     }
 
     pub(crate) async fn run_concept_verdict_context(
@@ -688,48 +686,22 @@ impl HyllaServer {
         self.scope()
             .check_write(CONCEPT_KIND)
             .map_err(|e| ConceptToolError::Authority(e.into()))?;
-        let ctx = self
-            .scoped_pair(&params.node_id, &bounded.artifact_ref)
-            .await?;
-
-        // The route a judge ran is pinned by its own mint, so the threshold
-        // and the provenance name the model that judged, whatever any other
-        // declaration says.
-        for (field, value) in [
-            ("spawn_agent_type", &params.spawn_agent_type),
-            ("spawn_model", &params.spawn_model),
-        ] {
-            if value.trim().is_empty() {
-                return Err(ConceptToolError::BlankJudgeRoute { field });
-            }
-        }
-        let policy = self.concept_analogy_policy().await?;
-        let judge_threshold =
-            hylla_concept::analogy::thresholds_for(&policy.thresholds, &params.spawn_model)
-                .map_err(hylla_concept::handlers::AnalogyQueueError::from)?
-                .judge;
-        // Refused before narrowing to the stored width, so no out-of-range
-        // value is rounded into range.
-        if !(0.0..=1.0).contains(&params.confidence) {
-            return Err(
-                hylla_concept::handlers::AnalogyQueueError::InvalidConfidence {
-                    value: params.confidence as f32,
-                }
-                .into(),
-            );
-        }
-        let verdict = hylla_llm::Verdict {
-            analogous: params.analogous,
-            confidence: params.confidence as f32,
-            rationale: params.rationale,
-        };
-        let provenance = format!("{}@{}", params.spawn_agent_type, params.spawn_model);
-        let recorded = record_verdict(
-            self.storage(),
-            &ctx.pair,
-            &verdict,
+        let SubmittedVerdict {
+            recorded,
             judge_threshold,
-            &provenance,
+        } = submit_judge_verdict(
+            self.storage(),
+            &ServerConceptHost(self),
+            &bounded.artifact_ref,
+            self.scope().authority.is_some(),
+            VerdictSubmission {
+                pair: params.node_id,
+                agent_type: params.spawn_agent_type,
+                model: params.spawn_model,
+                analogous: params.analogous,
+                confidence: params.confidence,
+                rationale: params.rationale,
+            },
         )
         .await?;
         let (decision, reason) = match recorded.decision {
@@ -797,6 +769,34 @@ impl HyllaServer {
             aliases_opened: outcome.aliases_opened as u64,
             artifact_scopes: outcome.artifact_scopes as u64,
         })
+    }
+}
+
+impl From<ScopedPairError> for ConceptToolError {
+    fn from(err: ScopedPairError) -> Self {
+        match err {
+            ScopedPairError::InvalidPair(err) => Self::InvalidPair(err),
+            ScopedPairError::Queue(err) => Self::Queue(err),
+            ScopedPairError::PairOutOfScope { pair, artifact } => {
+                Self::PairOutOfScope { pair, artifact }
+            }
+        }
+    }
+}
+
+impl From<VerdictSubmitError<ConceptToolError>> for ConceptToolError {
+    fn from(err: VerdictSubmitError<ConceptToolError>) -> Self {
+        match err {
+            VerdictSubmitError::Pair(err) => err.into(),
+            VerdictSubmitError::BlankJudgeRoute { field } => Self::BlankJudgeRoute {
+                field: match field {
+                    JudgeRouteField::AgentType => "spawn_agent_type",
+                    JudgeRouteField::Model => "spawn_model",
+                },
+            },
+            VerdictSubmitError::Queue(err) => Self::Queue(err),
+            VerdictSubmitError::Policy(err) => err.into(),
+        }
     }
 }
 

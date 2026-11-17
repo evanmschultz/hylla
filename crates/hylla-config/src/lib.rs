@@ -115,8 +115,8 @@ pub use provenance::{Provenance, Resolved};
 pub use providers::{
     EMBED_CONTENT_ALGO, EnvVarName, EnvVarNameRefusal, ProviderAuthMode, ProviderBaseUrl,
     ProviderConfig, ProviderModelRoute, ProviderRef, ProviderSetting, RESERVED_ENV_NAMES,
-    ResolvedProviderModel, WireModel, resolve_provider, resolve_provider_model,
-    resolve_secret_from_env, split_provider_model,
+    RequestExtraCredential, ResolvedProviderModel, WireModel, resolve_provider,
+    resolve_provider_model, resolve_secret_from_env, screen_request_extra, split_provider_model,
 };
 pub use retired::{
     IMPORTED_SUFFIX, PHONE_LINK_ROW, PhoneLinkMove, RETIRED_SETTINGS_FILE, RetiredDeclarations,
@@ -583,6 +583,20 @@ pub enum ConfigError {
         provider: String,
         /// What is wrong with it — never the declaration itself.
         reason: String,
+    },
+
+    /// A `providers.<p>.request_extra` declaration carries a credential. Hylla
+    /// stores no key, so it is refused where it is written and where it is
+    /// resolved. The reason holds no value from the declaration.
+    #[error(
+        "provider `{provider}` request_extra {reason}; Hylla stores no key, so \
+         name the key's environment variable in key_env_var instead"
+    )]
+    CredentialInRequestExtra {
+        /// Which provider table the declaration sits in.
+        provider: String,
+        /// Which rule fired, never the declared value.
+        reason: providers::RequestExtraCredential,
     },
 
     /// Authless providers must not name an unused secret source.

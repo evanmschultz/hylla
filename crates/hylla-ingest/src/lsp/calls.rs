@@ -554,7 +554,7 @@ pub async fn build(
                 // unit the call is ATTRIBUTED to. A later piece calling its own
                 // head is a real dependency: without the edge that piece computes
                 // dependency level 0 and is never re-summarised when the head
-                // changes (DL-348 items 2, 3).
+                // changes.
                 if target.id != from {
                     pairs.insert((from, target.id.clone()));
                 }
@@ -887,7 +887,7 @@ fn outgoing(
 /// `location` is the server's own statement of where the symbol it resolved is
 /// declared, so an item outside the queried span answers a question this pass
 /// did not ask. Dropped rather than kept: a wrong edge mis-levels a node and
-/// re-summarises the wrong thing (DL-348 items 2, 3).
+/// re-summarises the wrong thing.
 ///
 /// # Errors
 /// The server named a position the file it was given does not have. Raised,
@@ -911,7 +911,7 @@ fn declares(
 /// A split unit is queried only at its head — the pieces below it carry no
 /// declaration name for a server to prepare at — so attributing by query would
 /// leave every piece but the first depending on nothing, computing dependency
-/// level 0 and never re-summarising when its callee changes (DL-348 items 2, 3).
+/// level 0 and never re-summarising when its callee changes.
 ///
 /// Falls back to the queried unit when the server named no site in that unit's
 /// own file: there is then nothing to place the call by, and the unit asked is

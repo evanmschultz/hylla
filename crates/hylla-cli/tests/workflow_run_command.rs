@@ -165,7 +165,7 @@ async fn declare_route_over(
         .routes_set(&hylla_settings::AgentRouteRow {
             agent_type: "enrichment".to_owned(),
             kind: "claude".to_owned(),
-            profile_name: profile.name.clone(),
+            profile_name: Some(profile.name.clone()),
             model: "declared-model".to_owned(),
             base_policy_ref: ceiling.to_owned(),
             upstream_command: upstream_command.to_owned(),
@@ -174,6 +174,7 @@ async fn declare_route_over(
             updated_at: profile.updated_at,
             deny_set_ref: Some(floor.to_owned()),
             effort: None,
+            max_turns: None,
         })
         .await
         .expect("declare the route");
@@ -899,7 +900,12 @@ async fn a_fresh_install_runs_enrich_through_the_seeded_route_with_its_model_in_
         .expect("read")
         .expect("the enrichment route ships");
     let mut profile = settings
-        .harness_get(&shipped.profile_name)
+        .harness_get(
+            shipped
+                .profile_name
+                .as_deref()
+                .expect("the shipped route names a profile"),
+        )
         .await
         .expect("read")
         .expect("the route's profile ships");
