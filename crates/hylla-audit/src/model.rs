@@ -575,6 +575,54 @@ pub struct GcReport {
     pub pruned_workflow_audits: u64,
 }
 
+/// The retention policy handed to [`AuditDb::gc_model_calls`]. Each window is
+/// measured back from the caller's `now_ms` to a call's start, at millisecond
+/// precision: a call started exactly one window ago is kept.
+///
+/// Compaction always has a window. Deletion may have none, which keeps every
+/// call's metadata for ever. A window under one millisecond, or a delete window
+/// not longer than the compact window, is refused.
+///
+/// [`AuditDb::gc_model_calls`]: crate::AuditDb::gc_model_calls
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelCallRetention {
+    /// Remove a call's bodies once it started longer ago than this. The
+    /// metadata row stays and is marked compacted.
+    pub compact_after: Duration,
+    /// Remove a call whole, metadata and bodies, once it started longer ago
+    /// than this; `None` never removes a call.
+    pub delete_after: Option<Duration>,
+}
+
+/// What a [`AuditDb::gc_model_calls`] pass removed. The same counts are
+/// journaled to `gc_log` in the same transaction.
+///
+/// [`AuditDb::gc_model_calls`]: crate::AuditDb::gc_model_calls
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelCallGcReport {
+    /// Calls whose bodies this pass removed; their metadata rows stay.
+    pub compacted_model_calls: u64,
+    /// Calls this pass removed whole, metadata and any bodies.
+    pub pruned_model_calls: u64,
+}
+
+/// What [`AuditDb::model_call_bodies`] found for one call.
+///
+/// [`AuditDb::model_call_bodies`]: crate::AuditDb::model_call_bodies
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelCallBodiesRead {
+    /// The bodies are stored.
+    Stored(ModelCallBodies),
+    /// A retention pass removed the bodies; the call's metadata row remains.
+    Compacted {
+        /// When the bodies were removed, epoch millis.
+        compacted_ms: i64,
+    },
+    /// No call with this id is stored: it was never begun, or a retention
+    /// pass removed it whole.
+    NotFound,
+}
+
 /// What a [`AuditDb::promote`] wrote — every count equals the input length by
 /// construction (each record is one INSERT in the same transaction), so a
 /// caller can assert verbatim ingest without a follow-up query.

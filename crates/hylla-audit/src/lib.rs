@@ -23,6 +23,9 @@
 //! - [`AuditDb::begin_model_call`] records one model call and its request body
 //!   before the send; [`AuditDb::finish_model_call`] adds the outcome and the
 //!   response body after it.
+//! - [`AuditDb::gc_model_calls`] removes old model calls whole, then the
+//!   bodies of the remaining old calls, by [`ModelCallRetention`], journaling
+//!   each pass to `gc_log` like [`AuditDb::gc`].
 //! - This crate reads no clock: all timestamps (`*_ms`, `now_ms`) are
 //!   caller-supplied, keeping tests deterministic and time policy external.
 
@@ -39,12 +42,14 @@ pub use migrate::SCHEMA_VERSION;
 pub use model::{
     AdmissionLineage, AdmissionRecord, Contribution, DEFAULT_RETENTION_DAYS, GcReport,
     LifecycleRun, LifecycleToolCall, Listing, LiveRunFinish, LiveRunStart, LiveToolCallFinish,
-    LiveToolCallStart, ModelCallBodies, ModelCallEnd, ModelCallOutcome, ModelCallRecord,
-    ModelCallStart, ModelCallWrite, PromoteReport, Retention, RunLifecycle, RunMeta,
-    ToolCallLifecycle, ToolCallRecord, WorkflowAudit,
+    LiveToolCallStart, ModelCallBodies, ModelCallBodiesRead, ModelCallEnd, ModelCallGcReport,
+    ModelCallOutcome, ModelCallRecord, ModelCallRetention, ModelCallStart, ModelCallWrite,
+    PromoteReport, Retention, RunLifecycle, RunMeta, ToolCallLifecycle, ToolCallRecord,
+    WorkflowAudit,
 };
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use camino::Utf8Path;
 pub use hylla_sqlite::LockPolicy;
@@ -1314,10 +1319,16 @@ impl AuditDb {
     /// A replay on a finished call with the same content joins; one with
     /// changed content is refused and the stored rows are left untouched.
     ///
+    /// A pending call whose bodies [`AuditDb::gc_model_calls`] already removed
+    /// takes the end metadata, stores no response body, and stays compacted.
+    ///
     /// # Errors
     /// [`AuditError::BlankModelCallField`], [`AuditError::InvalidModelCall`] or
     /// [`AuditError::Time`] before any write; [`AuditError::ModelCallNotFound`]
-    /// for a call never begun; [`AuditError::InvalidModelCall`] for an end
+    /// for a call never begun or already removed by retention;
+    /// [`AuditError::CorruptRow`] for a pending call that is not compacted,
+    /// has no body row, and gets a response body;
+    /// [`AuditError::InvalidModelCall`] for an end
     /// before the stored start or a `usage_json` that is not valid JSON;
     /// [`AuditError::ModelCallDivergence`] on a changed
     /// replay; backend failures otherwise.
@@ -1396,6 +1407,12 @@ impl AuditDb {
                     "pending model call {call_id} changed {changed} rows on finish"
                 )));
             }
+            // A pending call compacted by retention is an abandoned request
+            // whose bodies are gone: its end metadata is still recorded, its
+            // response body is not, and it stays marked compacted.
+            if stored.compacted_ms.is_some() {
+                return Ok(ModelCallWrite::Written);
+            }
             if let Some(body) = &end.response_body {
                 let changed = returned_rows(
                     tx,
@@ -1445,18 +1462,147 @@ impl AuditDb {
             .await
     }
 
-    /// The exact bodies one model call sent and received; miss = `Ok(None)`,
-    /// which is also what a call whose bodies were removed reads as.
+    /// The exact bodies one model call sent and received, or why there are
+    /// none: removed by retention, or no such call.
+    ///
+    /// The call row and its bodies are read in one transaction, so a
+    /// retention pass cannot fall between the two reads.
     ///
     /// # Errors
-    /// Backend failures.
+    /// [`AuditError::CorruptRow`] for a stored call that is not compacted
+    /// but has no body row; reconstruction or backend failures otherwise.
     pub async fn model_call_bodies(
         &self,
         call_id: &str,
-    ) -> Result<Option<ModelCallBodies>, AuditError> {
+    ) -> Result<ModelCallBodiesRead, AuditError> {
         let call_id = call_id.to_owned();
-        self.with_conn(move |conn| read_model_call_bodies(conn, &call_id))
-            .await
+        self.with_conn(move |conn| {
+            let tx = conn.transaction().seal()?;
+            let Some(record) = read_model_call(&tx, &call_id)? else {
+                return Ok(ModelCallBodiesRead::NotFound);
+            };
+            if let Some(compacted_ms) = record.compacted_ms {
+                return Ok(ModelCallBodiesRead::Compacted { compacted_ms });
+            }
+            match read_model_call_bodies(&tx, &call_id)? {
+                Some(bodies) => Ok(ModelCallBodiesRead::Stored(bodies)),
+                None => Err(AuditError::corrupt(format!(
+                    "model call {call_id} is not compacted but has no body row"
+                ))),
+            }
+        })
+        .await
+    }
+
+    /// Applies `retention` to model calls, measured against the caller's
+    /// `now_ms`: calls that started before the delete cutoff are removed
+    /// whole, then calls that started before the compact cutoff lose their
+    /// bodies and are marked compacted at `now_ms`. A call started exactly
+    /// at a cutoff is kept. A pending call ages by its start like any other.
+    ///
+    /// One `IMMEDIATE` transaction holds both steps and one `gc_log` row with
+    /// their exact counts, written also when nothing went. Runs, tool calls,
+    /// workflow audits and admissions are not touched.
+    ///
+    /// # Errors
+    /// [`AuditError::InvalidModelCallRetention`] or [`AuditError::Time`] before
+    /// any write. The windows are compared in whole milliseconds, each held
+    /// at `i64::MAX`, so two windows that both reach that bound are refused
+    /// as equal. [`AuditError::CorruptRow`] when the body rows removed do not
+    /// match the calls compacted; backend failures otherwise. Every failure
+    /// rolls back the whole pass.
+    pub async fn gc_model_calls(
+        &self,
+        retention: ModelCallRetention,
+        now_ms: i64,
+    ) -> Result<ModelCallGcReport, AuditError> {
+        let compact_ms = window_ms(retention.compact_after);
+        let delete_ms = retention.delete_after.map(window_ms);
+        if compact_ms < 1 {
+            return Err(AuditError::InvalidModelCallRetention {
+                reason: "the compact window must be at least one millisecond".to_owned(),
+            });
+        }
+        if let Some(delete_ms) = delete_ms
+            && delete_ms <= compact_ms
+        {
+            return Err(AuditError::InvalidModelCallRetention {
+                reason: format!(
+                    "the delete window ({delete_ms} ms) must be longer than the compact \
+                     window ({compact_ms} ms)"
+                ),
+            });
+        }
+        let now_at = stored_at(now_ms)?;
+        let compact_cutoff = cutoff_at(now_ms, compact_ms)?;
+        let delete_cutoff = delete_ms
+            .map(|delete_ms| cutoff_at(now_ms, delete_ms))
+            .transpose()?;
+        let delete_label = match delete_ms {
+            Some(delete_ms) => format!("delete_ms:{delete_ms}"),
+            None => "delete:never".to_owned(),
+        };
+        let label = format!("model_calls compact_ms:{compact_ms} {delete_label}");
+
+        self.write(move |tx| {
+            let pruned_model_calls = match &delete_cutoff {
+                None => 0,
+                Some(cutoff) => {
+                    tx.execute(
+                        "DELETE FROM model_call_bodies WHERE call_id IN \
+                         (SELECT call_id FROM model_calls WHERE started_at < ?1)",
+                        [cutoff],
+                    )
+                    .seal()?;
+                    tx.execute("DELETE FROM model_calls WHERE started_at < ?1", [cutoff])
+                        .seal()? as u64
+                }
+            };
+
+            // Only a call that still holds a body row is compacted, so a call
+            // missing its bodies by fault stays visible as a fault.
+            let compacted_model_calls = tx
+                .execute(
+                    "UPDATE model_calls SET compacted_at = ?2 \
+                     WHERE started_at < ?1 AND compacted_at IS NULL \
+                     AND call_id IN (SELECT call_id FROM model_call_bodies)",
+                    params![compact_cutoff, now_at],
+                )
+                .seal()? as u64;
+            let removed_bodies = tx
+                .execute(
+                    "DELETE FROM model_call_bodies WHERE call_id IN \
+                     (SELECT call_id FROM model_calls \
+                      WHERE started_at < ?1 AND compacted_at IS NOT NULL)",
+                    [&compact_cutoff],
+                )
+                .seal()? as u64;
+            if removed_bodies != compacted_model_calls {
+                return Err(AuditError::corrupt(format!(
+                    "model call retention marked {compacted_model_calls} calls compacted \
+                     but removed {removed_bodies} body rows"
+                )));
+            }
+
+            tx.execute(
+                "INSERT INTO gc_log \
+                 (at, retention, pruned_runs, pruned_calls, pruned_workflow_audits, \
+                  compacted_model_calls, pruned_model_calls) \
+                 VALUES (?1, ?2, 0, 0, 0, ?3, ?4)",
+                params![
+                    now_at,
+                    label,
+                    compacted_model_calls as i64,
+                    pruned_model_calls as i64,
+                ],
+            )
+            .seal()?;
+            Ok(ModelCallGcReport {
+                compacted_model_calls,
+                pruned_model_calls,
+            })
+        })
+        .await
     }
 
     /// One list read keyed on a single text value, on its own turn.
@@ -2158,6 +2304,23 @@ fn insert_run_atomic(
 /// crate epoch millis; only the stored form reaches the file.
 fn stored_at(ms: i64) -> Result<String, AuditError> {
     Ok(hylla_sqlite::utc::format_ms(ms)?)
+}
+
+/// A retention window in whole milliseconds, saturated at `i64::MAX` so an
+/// implausibly long window stays bounded instead of failing.
+fn window_ms(window: Duration) -> i64 {
+    i64::try_from(window.as_millis()).unwrap_or(i64::MAX)
+}
+
+/// The stored time `window_ms` before `now_ms`. No stored time is older than
+/// the earliest storable one, so a cutoff before it is held there and matches
+/// nothing, exactly as the true cutoff would.
+fn cutoff_at(now_ms: i64, window_ms: i64) -> Result<String, AuditError> {
+    stored_at(
+        now_ms
+            .saturating_sub(window_ms)
+            .max(hylla_sqlite::utc::MIN_MS),
+    )
 }
 
 /// As [`stored_at`], for a time that may be absent.

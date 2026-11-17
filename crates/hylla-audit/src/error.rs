@@ -258,6 +258,15 @@ pub enum AuditError {
         fields: Box<[String]>,
     },
 
+    /// A model-call retention policy that cannot be applied: a window under
+    /// one millisecond, or a delete window not longer than the compact window.
+    /// Refused before any write; no `gc_log` row is written.
+    #[error("invalid model call retention: {reason}")]
+    InvalidModelCallRetention {
+        /// Stable, actionable contract violation.
+        reason: String,
+    },
+
     /// An underlying storage-driver failure (SQL, IO, or a constraint violation
     /// — e.g. a duplicate `run_id` PK on a re-`promote`, or a `pct` CHECK
     /// violation surfaced by the storage-layer defense-in-depth). Callers cannot
