@@ -212,8 +212,8 @@ impl SettingsDb {
         }
     }
 
-    /// Lists declared events ordered by name (drain / reported truncation per
-    /// SPEC §1.1.22).
+    /// Lists declared events ordered by name. Drains by default; an explicit
+    /// limit truncates and reports it (no silent caps).
     ///
     /// # Errors
     /// Reconstruction or driver failures.
@@ -230,8 +230,8 @@ impl SettingsDb {
         .await
     }
 
-    /// Lists declared columns in display order (drain / reported truncation
-    /// per SPEC §1.1.22).
+    /// Lists declared columns in display order. Drains by default; an explicit
+    /// limit truncates and reports it (no silent caps).
     ///
     /// # Errors
     /// Reconstruction or driver failures.

@@ -1,5 +1,4 @@
-//! Structural-only incremental re-ingest from a bage `EditResult` (SPEC
-//! §6.7.6.4).
+//! Structural-only incremental re-ingest from a bage `EditResult`.
 //!
 //! A GDD edit that lands through [`crate::coordinator::Coordinator`] returns
 //! a `bage::region::EditResult` describing exactly what changed (byte range,
@@ -9,12 +8,12 @@
 //!
 //! Two fold shapes: [`reingest_changeset`] rebuilds the ONE edited node;
 //! [`reingest_intersection_changeset`] rebuilds EVERY open node of the file
-//! (§6.7.5:1621-1623) from the LIVE post-edit bytes — the edited node fully
+//! from the LIVE post-edit bytes — the edited node fully
 //! from the `EditResult`, disjoint siblings by verified offset-shift, an
 //! enclosing ancestor by end-shift + region_hash recompute (its bytes DID
 //! change: they contain the edit), a contained child by re-parse of the
-//! post-edit file (SPEC §6.7.5:1623 "intersecting nodes are re-ingested",
-//! never rejected) — so every node's next edit resolves `Exact`, not
+//! post-edit file (intersecting nodes are re-ingested, never rejected) — so
+//! every node's next edit resolves `Exact`, not
 //! `Shifted`/`Conflict`, off a stale hash. The coordinator uses the
 //! intersection form; the single form stays a valid primitive. In particular
 //! `enrichment` is carried across UNCHANGED: an edit's structural re-ingest
@@ -40,7 +39,7 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum ReingestError {
     /// `existing` has no [`hylla_model::Locator`] — it is not
-    /// byte-addressable (e.g. a PDF page, SPEC §6.6), so there is no region
+    /// byte-addressable (e.g. a PDF page), so there is no region
     /// to update from a file-leg edit.
     #[error("node {0} has no locator to structurally reingest (not byte-addressable)")]
     NotByteAddressable(hylla_model::NodeId),
@@ -72,8 +71,8 @@ pub enum ReingestError {
     /// A same-file node's span partially overlaps the changed range without
     /// enclosing it or being contained by it — CST-derived spans nest or are
     /// disjoint, so a genuine straddler means the stored span never came from
-    /// a parse. Fail loud rather than guess (SPEC §6.7.6:1626 "full re-derive
-    /// is always the ultimate safety net").
+    /// a parse. Fail loud rather than guess: a full re-derive is always the
+    /// ultimate safety net.
     #[error(
         "node {id} span [{s}, {e}) partially overlaps changed range [{cs}, {ce}) — cannot \
          structurally fold from a single-region EditResult"
@@ -107,9 +106,9 @@ pub enum ReingestError {
     /// from the edited node's stored span, so the graph's coordinates predate
     /// an un-re-ingested external change and the shift math below would stamp
     /// fresh `file_raw_hash` over corrupt sibling ranges (breaking the
-    /// §6.7.5:1608 "file_raw_hash matches ⟺ every stored byte range valid"
-    /// gate). Hard loud reject — a full re-derive is the safety net
-    /// (§6.7.6:1626); the landed file edit itself is intact.
+    /// "file_raw_hash matches ⟺ every stored byte range valid" gate). Hard
+    /// loud reject — a full re-derive is the safety net; the landed file edit
+    /// itself is intact.
     #[error(
         "edit on node {id} resolved Shifted (stored start {stored_start}, live start \
          {resolved_start}) — graph coordinates are stale; full re-derive required"
@@ -125,8 +124,8 @@ pub enum ReingestError {
     /// A disjoint sibling's stored `region_hash` does not match the live
     /// post-edit bytes at its (shift-adjusted) span — the graph is stale in a
     /// way one edit's delta cannot repair. Refusing to stamp a fresh
-    /// `file_raw_hash` over an unverified range is what keeps §6.7.5:1608
-    /// honest.
+    /// `file_raw_hash` over an unverified range is what keeps "file_raw_hash
+    /// matches ⟺ every stored byte range valid" honest.
     #[error(
         "sibling {id} span [{s}, {e}) does not hash to its stored region_hash against live \
          post-edit bytes — stale graph; full re-derive required"
@@ -153,7 +152,7 @@ pub enum ReingestError {
         len: u64,
     },
     /// Re-parsing the live post-edit file (needed to re-ingest a contained
-    /// child, §6.7.5:1623) failed — bage already parse-gated the commit, so
+    /// child) failed — bage already parse-gated the commit, so
     /// this indicates an external mutation between commit and fold.
     #[error("re-parsing post-edit {path:?}: {source}")]
     Parse {
@@ -186,7 +185,7 @@ pub enum ReingestError {
     /// owner. Letting more than one identity refresh onto (or contest) the
     /// same span is exactly the duplicate-span-open-rows corruption the
     /// scope-aware key exists to prevent — fail loud, full re-derive is the
-    /// safety net (§6.7.6:1626).
+    /// safety net.
     #[error(
         "post-edit declaration [{s}, {e}) is claimed by {count} contained nodes without a \
          unique content-hash owner — refusing to guess"
@@ -231,7 +230,7 @@ pub enum ReingestError {
 /// window change.
 ///
 /// Start/end COLUMN fields are NOT updated: `EditResult` carries only the
-/// new LINE range (SPEC §8.2's shape), and byte range is authoritative per
+/// new LINE range, and byte range is authoritative per
 /// `hylla_model::Locator`'s own doc — the stale columns are a derived
 /// convenience only, never relied on for correctness.
 ///
@@ -304,7 +303,7 @@ pub fn reingest_changeset(
     })
 }
 
-/// Builds the graph-leg compare-and-set expectation (SPEC §6.7.6.2) for the
+/// Builds the graph-leg compare-and-set expectation for the
 /// edited node, derived from the SAME pre-edit `existing` node the re-ingest
 /// folds the edit into: its identity, its currently-open `version_start`, and
 /// its pre-edit `region_hash`. The graph write ([`hylla_storage::Storage::
@@ -327,7 +326,7 @@ pub fn cas_expectation(existing: &Node) -> Result<CasExpectation, ReingestError>
         node_id: existing.core.id.clone(),
         expected_version_start: existing.version.version_start,
         // GDD structural re-ingest — the region+version anchored CAS; the region
-        // anchor now lives INSIDE the intent (DL-46.2).
+        // anchor lives INSIDE the intent.
         intent: CasIntent::Structural {
             expected_region_hash: locator.region_hash.clone(),
         },
@@ -336,7 +335,7 @@ pub fn cas_expectation(existing: &Node) -> Result<CasExpectation, ReingestError>
 
 /// Folds one file-leg `edit` into EVERY open node of the edited file, not just
 /// the node bage rewrote — the intersection re-ingest the GDD coordinator owes
-/// after every edit (SPEC §6.7.5:1621-1623, §6.7.6.4). `post_bytes` = the
+/// after every edit. `post_bytes` = the
 /// verified live post-edit file bytes (the coordinator returns them with the
 /// `EditResult`); every fold below is grounded in them, never in stale stored
 /// hashes.
@@ -356,18 +355,17 @@ pub fn cas_expectation(existing: &Node) -> Result<CasExpectation, ReingestError>
 ///   the edit's length delta, then VERIFIED: the shifted span of `post_bytes`
 ///   must still hash to the stored `region_hash` (content moved, did not
 ///   change) or the fold rejects [`ReingestError::StaleSiblingRange`] rather
-///   than stamp a fresh `file_raw_hash` over an unverified range
-///   (§6.7.5:1608).
+///   than stamp a fresh `file_raw_hash` over an unverified range.
 /// - a node fully **before** → offsets unchanged, same live-bytes hash
 ///   verification; both file hashes refreshed.
 /// - a node **enclosing** the changed range (a parent block) → its end shifts
 ///   by the delta, its start does not, and its `region_hash` is RECOMPUTED
 ///   from `post_bytes` — the edit landed INSIDE its span, so its content
-///   changed (§6.7.5:1611: region_hash = current per-node fingerprint; a
+///   changed (region_hash = current per-node fingerprint; a
 ///   carried-over pre-edit hash would hard-conflict the ancestor's own next
 ///   edit).
 /// - a node **contained** in the changed range (a child of the edited decl) →
-///   RE-INGESTED from a re-parse of `post_bytes` (§6.7.5:1623), resolved as a
+///   RE-INGESTED from a re-parse of `post_bytes`, resolved as a
 ///   GROUP under the fully-qualified (scope-chain, name, kind) identity key
 ///   (see [`reingest_contained_group`]): the uniquely matching declaration
 ///   refreshes its locator; a child the edit deleted gets its version window
@@ -381,7 +379,7 @@ pub fn cas_expectation(existing: &Node) -> Result<CasExpectation, ReingestError>
 /// it `Shifted` — the graph was already stale), the whole fold rejects
 /// [`ReingestError::StaleGraphShift`] up front: shift math against stale
 /// coordinates would silently corrupt every sibling range; a full re-derive
-/// is the ultimate safety net (§6.7.6:1626).
+/// is the ultimate safety net.
 ///
 /// `next_version` MUST exceed every node's current `version_start` (the caller
 /// passes one past the max of the artifact HEAD and every node's own
@@ -521,21 +519,21 @@ pub fn reingest_intersection_changeset(
 }
 
 /// Folds one file-leg `edit` into EVERY open node of the edited file as a GDD
-/// WORKING-BAND op set (DL-5/DL-9/DL-11) — the working-band twin of
+/// WORKING-BAND op set — the working-band twin of
 /// [`reingest_intersection_changeset`], and the fold `edit_region` now drives
 /// instead of a committed `apply_cas` mint. Where the changeset form mints fresh
 /// rows through [`hylla_storage::Storage::apply`], this form emits
 /// [`WorkingSetOp`]s for [`hylla_storage::Storage::advance_working_set`]: each
 /// SURVIVING node becomes a [`WorkingSetOp::Advance`] carrying the refreshed
 /// locator, each DELETED contained child becomes a [`WorkingSetOp::Close`]
-/// (window closed at `working(N, next seq)`, no successor row, DL-11). So a
+/// (window closed at `working(N, next seq)`, no successor row). So a
 /// mid-session edit advances the whole file's open rows IN PLACE — no per-edit
-/// committed mint, no per-edit history row (the sibling band-wide invariant,
-/// DL-5(c)) — and a contained-child deletion rides the SAME atomic fold.
+/// committed mint, no per-edit history row (the sibling band-wide invariant)
+/// — and a contained-child deletion rides the SAME atomic fold.
 ///
 /// Each op's CAS expectation is derived from the node's PRE-EDIT open row: its
 /// current `version_start` (the working/committed snapshot the adapter's CAS
-/// must still find — first-edit-vs-in-place is INFERRED from its band, DL-5(a),
+/// must still find — first-edit-vs-in-place is INFERRED from its band,
 /// so this fold never carries a session flag) and its pre-edit `region_hash`
 /// (the per-node content OCC anchor).
 ///
@@ -565,7 +563,7 @@ pub fn reingest_intersection_working_set(
     // Discarded (see the doc): it only satisfies the classification's internal
     // forward-only close guard; no committed value here reaches storage.
     //
-    // BC1 EXEMPT (DL-25, inventory-verified): this is the ONE `Snapshot::new`
+    // BC1 EXEMPT (inventory-verified): this is the ONE `Snapshot::new`
     // prod site NOT converted to `Snapshot::committed`. The value is a bare
     // `max(version_start) + 1` guard input, never a band; encoding it as a
     // committed band (`* SCALE`) would change the close-guard comparison, and
@@ -608,7 +606,7 @@ pub fn reingest_intersection_working_set(
             .region_hash
             .clone();
         // OPEN folded window ⇒ a surviving node refreshed its locator ⇒ ADVANCE;
-        // CLOSED ⇒ the edit deleted it ⇒ CLOSE (DL-11 mid-session delete).
+        // CLOSED ⇒ the edit deleted it ⇒ CLOSE (a mid-session delete).
         if node.version.is_open() {
             ops.push(WorkingSetOp::Advance(WorkingAdvance {
                 node,
@@ -690,15 +688,15 @@ fn fold_sibling(
     } else if s <= old_start && e >= old_end {
         // Enclosing (a parent block) — start fixed, end slides by the delta.
         // Its bytes CONTAIN the changed range, so its content changed: the
-        // region_hash MUST be recomputed from the live post-edit bytes
-        // (§6.7.5:1611), never carried over stale.
+        // region_hash MUST be recomputed from the live post-edit bytes,
+        // never carried over stale.
         locator.end_byte = shift(&id, e, byte_delta)?;
         locator.end_line = shift_line(&id, locator.end_line, line_delta)?;
         locator.region_hash = span_hash(&id, post_bytes, locator.start_byte, locator.end_byte)?;
     } else if s >= old_start && e <= old_end {
         // Contained (a child of the edited decl) — its bytes were rewritten
-        // wholesale; re-ingest it from a re-parse of the post-edit file
-        // (§6.7.5:1623), resolved in the group pass. A child the edit
+        // wholesale; re-ingest it from a re-parse of the post-edit file,
+        // resolved in the group pass. A child the edit
         // deleted closes its window instead.
         return Ok(SiblingFold::Contained);
     } else {
@@ -712,7 +710,7 @@ fn fold_sibling(
     }
 
     // Denormalized file hashes are stale for EVERY node in the file once its
-    // bytes change (§6.7.5:1610) — refresh unconditionally, now that the
+    // bytes change — refresh unconditionally, now that the
     // node's own range is verified/recomputed against the same live bytes.
     locator.file_raw_hash = HashHex::parse(edit.new_file_raw_hash.as_str())?;
     locator.file_norm_hash = HashHex::parse(edit.new_file_norm_hash.as_str())?;
@@ -740,8 +738,8 @@ enum ContainerResolution {
 
 /// Re-ingests EVERY node whose span lies strictly inside the changed range:
 /// the edit rewrote their bytes, so each new locator can only come from
-/// re-parsing the live post-edit file (SPEC §6.7.5:1623 — intersecting nodes
-/// are RE-INGESTED, never rejected). Returns one output node per `contained`
+/// re-parsing the live post-edit file (intersecting nodes are RE-INGESTED,
+/// never rejected). Returns one output node per `contained`
 /// entry, in original order.
 ///
 /// ## Identity rule — the fully-qualified path key (G3-R2 final fix)
@@ -1887,7 +1885,7 @@ mod tests {
 
     /// The WORKING-BAND fold: every SURVIVING file node projects to a
     /// [`WorkingSetOp::Advance`] whose CAS is anchored on that node's OWN
-    /// pre-edit open snapshot + `region_hash` (DL-5(a) — first-edit-vs-in-place
+    /// pre-edit open snapshot + `region_hash` (first-edit-vs-in-place
     /// is the adapter's inference, so the fold only carries the expectation).
     /// The edited node's advance carries the fully-refreshed locator; NO op
     /// carries a committed mint — the throwaway `next_version` never escapes.
@@ -1946,7 +1944,7 @@ mod tests {
     }
 
     /// Delete + survive in ONE fold: an edit emptying `impl S {}` deletes the
-    /// contained method `m`, so `m` projects to a [`WorkingSetOp::Close`] (DL-11
+    /// contained method `m`, so `m` projects to a [`WorkingSetOp::Close`] (a
     /// mid-session delete — window closed, no successor row) while the enclosing
     /// `impl` projects to a [`WorkingSetOp::Advance`]. Both CAS-anchored on their
     /// pre-edit open snapshot + `region_hash`; the mixed fold is expressed by
@@ -2021,7 +2019,7 @@ mod tests {
             .unwrap();
         assert!(
             matches!(m_op, WorkingSetOp::Close(_)),
-            "deleted child ⇒ close (DL-11)"
+            "deleted child ⇒ close"
         );
         assert_eq!(m_op.expected_snapshot(), Snapshot::new(1));
         assert_eq!(m_op.expected_region_hash(), &m_region);

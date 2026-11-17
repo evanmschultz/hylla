@@ -127,14 +127,13 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   DL/finding references as narrative** · apology or hedging.
   **WHY THIS IS A HARD RULE, not style:** Hylla INGESTS this repo and agents generate summaries from
   those bytes. A history-laden comment poisons the summary it feeds — the graph learns our changelog
-  instead of our system. Provenance belongs in `docs/MVP_DECISIONS_LOG.md` (ratified intent) and git
+  instead of our system. Provenance belongs in the developer's answers on the board (ratified intent) and git
   history; state is derived from git, the code graph and the board (DL-447). Never in the source. *Broken if: any comment
   naming a date, a round, a DL number as narrative, or describing a prior version of the code.*
   **THE SAME RULE GOVERNS PROSE — every `.md`, not just code.** A doc states what is true NOW.
   Correction narrative ("corrected 2026-08-09", "the former wording said", "was X now Y", "round 2
   found") is changelog, and `git log` already holds it losslessly.
-  **TWO carve-outs, both narrow:** `docs/MVP_DECISIONS_LOG.md` is append-only BY DESIGN and
-  deliberately retains superseded claims — that IS its function; and a single line may name a past
+  **ONE carve-out, narrow:** a single line may name a past
   error where it is genuinely load-bearing to stop an agent re-introducing it. Everything else goes.
   Sweep of the existing tree, code AND prose = roadmap RM24; new and touched material conforms NOW.
 - Docstrings where warranted are dense (rustdoc; TSDoc in app/): telegraphic, why > what.

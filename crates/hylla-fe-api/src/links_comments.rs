@@ -5,7 +5,8 @@
 //! mode reads it. The work graph then finds one page of the entries on those
 //! cards whose own text holds the words; this file shapes it for the picker.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use hylla_model::NodeId;
 use hylla_settings::SettingsDb;
@@ -52,14 +53,11 @@ pub(crate) async fn comments_everywhere(
         .filter(|place| offered_column(place, sight, filter).is_some())
         .map(|place| (place.id, (place.title, place.archived)))
         .collect();
+    // The store walks the hits against the cards offered, so it is handed
+    // their ids: at most the board's cards.
+    let offered_ids: Arc<HashSet<NodeId>> = Arc::new(offered.keys().cloned().collect());
     let found = work
-        .entry_page(
-            &asked,
-            at,
-            |card| offered.contains_key(card),
-            request.cursor,
-            request.limit,
-        )
+        .entry_page(&asked, at, &offered_ids, request.cursor, request.limit)
         .await
         .map_err(|refused| match refused {
             EntryPageError::PastTheEnd { cursor, total } => LinksError::BadCursor { cursor, total },

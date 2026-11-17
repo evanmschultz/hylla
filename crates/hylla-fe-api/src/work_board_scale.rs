@@ -381,6 +381,17 @@ impl Storage for CallCount {
         }
         self.inner.nodes(q)
     }
+    /// One id range, never a scan: passed on so the adapter's own range read
+    /// runs, not the trait's whole-scope filter.
+    fn open_nodes_with_id_prefix(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.call();
+        self.streams.fetch_add(1, Ordering::SeqCst);
+        self.inner.open_nodes_with_id_prefix(scope, prefix)
+    }
     async fn nodes_page(
         &self,
         q: NodeQuery,
@@ -450,12 +461,13 @@ impl Storage for CallCount {
         whole: &[String],
         prefix: Option<&str>,
         at: Snapshot,
-        offset: u64,
-        rows: u32,
-    ) -> Result<Vec<hylla_storage::WorkEntryHit>, StorageError> {
+        offered: std::sync::Arc<std::collections::HashSet<hylla_model::NodeId>>,
+        want: u32,
+        skip: u64,
+    ) -> Result<hylla_storage::WorkEntryWalk, StorageError> {
         self.call();
         self.inner
-            .work_entry_hits(scope, whole, prefix, at, offset, rows)
+            .work_entry_hits(scope, whole, prefix, at, offered, want, skip)
             .await
     }
     fn vector(&self) -> Option<&dyn VectorIndex> {

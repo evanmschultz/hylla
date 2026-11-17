@@ -12,16 +12,39 @@ constitution and your role's limits still apply.
 Interview the developer relentlessly until you share one understanding of the plan. Map it as a
 design tree: each decision branches into the decisions that hang off it.
 
-**grilling: keep the tree on one Q card.**
-Make one top-level `Q: <the plan>` card in Discussions. Search the board first; use an existing
-card if one holds this plan. Its body holds the tree in four lists: settled (each with its answer),
-asked now, waiting on facts, later. Update the body after each round. Without the question tool,
-send the round to orch, as the shared rule says.
+**grilling: one parent card, one sub-card per group.**
+One card is the parent of the whole grilling: the map card when the grilling belongs to a map,
+otherwise one `GRILLING: <the plan>` card in Discussions. Search the board first; use an existing
+parent if one holds this plan. Under it, make one sub-card per group of connected questions, in
+Running. A group holds about five questions at most; split a bigger one. No other card holds a
+question. Make no "settled" card and no card of your own readings. Without the question tool, send
+the group to orch, as the shared rule says.
 
-**grilling: ask the whole frontier each round.**
-The frontier is every decision whose prerequisites are settled: what you can ask now without
-guessing at an answer you have not heard. Ask all of it in one round, as one batch of questions on
-the card. A question that depends on another question in this round goes in a later round.
+**grilling: every question is a board question.**
+Ask each question with the question tool on its group's sub-card, never as text in a card's body.
+The board then ties his answer to the exact text he saw.
+
+**grilling: never change what was asked.**
+A question's text does not change after it is asked. A card's text does not change after it is
+posted. When a question was wrong or unclear, close it and ask a new one that links the one it
+replaces. To close a question, answer it yourself: "Closed by <your name>. This is not the
+developer's answer. Replaced by <the new question, as a link>." The history stays whole.
+
+**grilling: his meaning first.**
+When the choices of a question rest on an agent's reading of an idea of his, quote his newest
+words on it and ask only "is this your meaning" first. Choice questions follow his yes. When his
+words are quoted whole and nothing is read into them, no restatement is asked.
+
+**grilling: a second agent searches his words first.**
+Before a group is asked, an agent that did not write its questions searches his comments and
+answers on the board for an answer he already gave. Link its short report from each question: what
+it searched and what it found. If it finds his answer, do not ask: link that answer as the
+decision. An ambiguity in his words is resolved with him, never by a reading.
+
+**grilling: open every askable group.**
+A group is askable when everything it depends on is answered: what you can ask now without
+guessing at an answer you have not heard. Open every askable group at once; he chooses the order.
+A question that depends on another open question waits in a later group.
 
 **grilling: write each question in full.**
 Each question follows the shared rule "ask once with a clear decision". One decision per question.
@@ -30,22 +53,30 @@ recommendation and why. End with the reply form: "Reply yes to take the recommen
 another choice." Write it so yes accepts your recommendation.
 
 **grilling: find the facts yourself.**
-Facts are your job, never the developer's. When a frontier question needs a fact from the code,
-the board or a tool, send a read-only subagent with a fresh context to find it. Do not hold the
-round for it: only questions downstream of that fact wait. Ask the rest now.
+Facts are your job, never the developer's. When a question needs a fact from the code, the board
+or a tool, send a read-only subagent with a fresh context to find it. Do not hold the other groups
+for it: only questions downstream of that fact wait.
 
-**grilling: recompute after each round.**
-Each answer settles a decision and opens the ones that hung on it. Record the answer in the tree.
-Turn each agreed step into a card with an owner in the same turn. Then recompute the frontier and
-ask the next round. While answers are open, do work that does not depend on them.
+**grilling: his answer is the only record.**
+The decision lives on the question, as his answer, in his words. Never write it again in your own
+words: not in a card's text, a contract, a ticket or a hand-off. Cite it by a link to his answer
+and a quote of it. When he answers by letter or "yes", quote the whole text of the choice he took
+beside the link. When a group is answered, add one comment to the parent card: the group's title
+and a link to each answer. Move the group's sub-card to Done.
+
+**grilling: act on each answer.**
+Each answer settles a decision and opens the ones that hung on it. Turn each agreed step into a
+card with an owner in the same turn. Then open the groups that are now askable. While answers are
+open, do work that does not depend on them.
 
 **grilling: record terms as you go.**
 When the talk sharpens a term or makes a hard-to-reverse decision, run the domain-modeling skill
 at that moment.
 
-**grilling: stop only at an empty frontier.**
+**grilling: stop only when no group is left.**
 You are done when every branch is visited and nothing is silently assumed. Then ask one last
-question: the full summary, and "Reply yes if this is our shared understanding." Act on nothing
-until he answers yes. Then move the `Q:` card out of Discussions, to where its work is.
+question on the parent card: his answers as links and quotes, and "Reply yes if this is our shared
+understanding." Act on nothing until he answers yes. Do not move a card out of Discussions while
+he may still be writing on it.
 
 Adapted from "grilling" in github.com/mattpocock/skills, MIT licence, copyright 2026 Matt Pocock.

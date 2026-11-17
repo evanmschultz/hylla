@@ -1,16 +1,15 @@
 //! Board control on the real stores: a real `work.db` and a real
 //! `settings.db`, through the public surface every caller uses.
 //!
-//! "Your order" and pins (DL-452 item 1, DL-574 item 2), moves within and
-//! between columns (DL-531 item 2), the thread line every change writes and
-//! who it reaches (DL-574 items 3-4), edits kept in history, declared kinds
-//! and colours (DL-452 items 2-3), entry labels and notify flags (DL-582),
-//! and removing a column only once it is empty (DL-568 item 2).
+//! "Your order" and pins, moves within and between columns, the thread line
+//! every change writes and who it reaches, edits kept in history, declared
+//! kinds and colours, entry labels and notify flags, and removing a column
+//! only once it is empty.
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_model::NodeId;
-use hylla_settings::{BoardRecipients, SettingsDb, SettingsError};
+use hylla_settings::{BoardAliases, BoardRecipients, SettingsDb, SettingsError};
 use hylla_work::{
     Author, Board, BoardChange, BoardControlError, CardChange, ChangeLine, EntryMeta, NewCard,
     NewWorkNode, OrderWrite, WorkEdgeKind, WorkError, WorkGraph, WorkLimits, WorkNode,
@@ -324,11 +323,11 @@ async fn the_order_around_a_page_is_the_whole_graphs_order() {
     }
 }
 
-/// The board follows activity (DL-616 item 1, DL-619 items 2-3): a card the
-/// person dragged keeps its place only until its next comment, question,
-/// answer, outcome or change, which brings it back to the top; the cards
-/// around it keep theirs; pinned cards sit above the rest, the latest
-/// activity first among them, whatever order they were pinned in.
+/// The board follows activity: a card the person dragged keeps its place
+/// only until its next comment, question, answer, outcome or change, which
+/// brings it back to the top; the cards around it keep theirs; pinned cards
+/// sit above the rest, the latest activity first among them, whatever order
+/// they were pinned in.
 #[tokio::test]
 async fn activity_brings_a_dragged_card_back_to_the_top_and_orders_the_pins() {
     let s = stores().await;
@@ -818,7 +817,7 @@ async fn archived_placement_noop_keeps_actor_and_writes_nothing() {
 
 /// Drafts are the person's: moving into Drafts sends one line, moving among
 /// private cards sends nothing, and moving out reveals the card to the people
-/// it names and no one else (DL-720 item 1): no board default rides along.
+/// it names and no one else: no board default rides along.
 #[tokio::test]
 async fn drafts_send_one_line_in_nothing_inside_and_the_card_on_the_way_out() {
     let s = stores().await;
@@ -875,9 +874,9 @@ async fn drafts_send_one_line_in_nothing_inside_and_the_card_on_the_way_out() {
     assert_eq!(now(&s, &a).await.to, ["planner"]);
 }
 
-/// A draft that names no one stays a draft (DL-720 item 2): the move out is
-/// refused naming why, writes nothing, and the same card leaves once someone
-/// is picked. A move among the person's own columns still needs no one.
+/// A draft that names no one stays a draft: the move out is refused naming
+/// why, writes nothing, and the same card leaves once someone is picked. A
+/// move among the person's own columns still needs no one.
 #[tokio::test]
 async fn a_draft_that_names_no_one_cannot_leave_drafts() {
     let s = stores().await;
@@ -920,7 +919,7 @@ async fn a_draft_that_names_no_one_cannot_leave_drafts() {
 
 /// A draft an agent moves out, as the command line lets one, still goes
 /// only to whom it names: the card itself reaches them, and the agent's
-/// line reaches no one (DL-574 item 4).
+/// line reaches no one.
 #[tokio::test]
 async fn an_agent_sending_a_draft_adds_no_line_for_anyone() {
     let s = stores().await;
@@ -1490,8 +1489,8 @@ async fn a_list_made_from_an_order_since_changed_is_refused() {
     assert_eq!(order_of(&s, "backlog").await[0], b.id, "b keeps the top");
 }
 
-/// An entry carries its own label and notify flag (DL-582); a label on a
-/// kind that is no entry is refused.
+/// An entry carries its own label and notify flag; a label on a kind that
+/// is no entry is refused.
 #[tokio::test]
 async fn an_entry_carries_its_label_and_notify_flag() {
     let s = stores().await;
@@ -1760,10 +1759,9 @@ async fn a_column_removal_racing_new_cards_never_strands_one() {
 }
 
 /// An agent changes the person's columns only with the person's yes to
-/// exactly that change (DL-574 item 6): no answer, an answer that is not the
-/// person's, a no, or a question naming another change is refused with
-/// nothing changed; one answer approves one change, recorded in its card's
-/// thread.
+/// exactly that change: no answer, an answer that is not the person's, a
+/// no, or a question naming another change is refused with nothing changed;
+/// one answer approves one change, recorded in its card's thread.
 #[tokio::test]
 async fn an_agents_column_change_needs_the_persons_yes_to_exactly_it() {
     use hylla_work::{ColumnChange, NewQuestion};
@@ -2351,11 +2349,11 @@ async fn an_agent_adding_the_person_names_them_developer_in_the_change() {
     );
 }
 
-/// A card's own recipients change after it is made (DL-681 item 6), each
-/// add and remove with a thread line naming who did it (DL-688 item 3). The
-/// line never goes to whom it adds or removes: the card itself is an added
-/// recipient's one notice, and a removed one hears nothing more. One who
-/// already received the card and is added back is told by the line, once.
+/// A card's own recipients change after it is made, each add and remove
+/// with a thread line naming who did it. The line never goes to whom it
+/// adds or removes: the card itself is an added recipient's one notice, and
+/// a removed one hears nothing more. One who already received the card and
+/// is added back is told by the line, once.
 /// The list it already has writes nothing; a card changed since it was read
 /// is refused.
 #[tokio::test]
@@ -2449,10 +2447,84 @@ async fn a_cards_recipients_change_with_a_line_naming_who() {
     assert_eq!(back.to, ["planner", "builder"]);
 }
 
+/// A change of who a card goes to says the names it added, by current name:
+/// none when the list is the same, none when it only removes, none for an
+/// older name of one the card already goes to, and only the new name when it
+/// removes one and adds another.
+#[tokio::test]
+async fn names_held_a_change_names_only_the_names_it_adds() {
+    let s = stores().await;
+    s.settings
+        .board_aliases_set(&BoardAliases {
+            aliases: [("planner-old".to_owned(), "planner".to_owned())]
+                .into_iter()
+                .collect(),
+        })
+        .await
+        .expect("aliases");
+    let board = Board::new(&s.work, &s.settings);
+    let c = card(&s, "added", "backlog").await;
+    let names = |n: &[&str]| n.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+
+    let first = board
+        .set_recipients_outcome(&now(&s, &c).await, &developer(), names(&["planner"]))
+        .await
+        .expect("to planner");
+    assert_eq!(first.added, ["planner"], "control: a first name is added");
+    let both = board
+        .set_recipients_outcome(&first.card, &developer(), names(&["planner", "reviewer"]))
+        .await
+        .expect("both");
+    assert_eq!(both.added, ["reviewer"]);
+    assert_eq!(both.card.to, ["planner", "reviewer"]);
+
+    let same = board
+        .set_recipients_outcome(&both.card, &developer(), names(&["planner", "reviewer"]))
+        .await
+        .expect("no change");
+    assert!(same.added.is_empty(), "{:?}", same.added);
+    assert_eq!(same.card.to, ["planner", "reviewer"]);
+    let old_name = board
+        .set_recipients_outcome(
+            &same.card,
+            &developer(),
+            names(&["planner-old", "reviewer"]),
+        )
+        .await
+        .expect("an older name");
+    assert!(old_name.added.is_empty(), "{:?}", old_name.added);
+    assert_eq!(old_name.card.to, ["planner", "reviewer"]);
+    assert_eq!(lines(&s, &c).await.len(), 2, "neither wrote anything");
+
+    let fewer = board
+        .set_recipients_outcome(&old_name.card, &developer(), names(&["reviewer"]))
+        .await
+        .expect("planner off");
+    assert!(fewer.added.is_empty(), "{:?}", fewer.added);
+    assert_eq!(fewer.card.to, ["reviewer"]);
+
+    let back = board
+        .set_recipients_outcome(
+            &fewer.card,
+            &developer(),
+            names(&["reviewer", "planner-old"]),
+        )
+        .await
+        .expect("planner back");
+    assert_eq!(back.added, ["planner"], "control: added, by current name");
+    assert_eq!(back.card.to, ["reviewer", "planner"]);
+
+    let swap = board
+        .set_recipients_outcome(&back.card, &developer(), names(&["planner", "builder"]))
+        .await
+        .expect("reviewer off, builder on");
+    assert_eq!(swap.added, ["builder"]);
+    assert_eq!(swap.card.to, ["planner", "builder"]);
+}
+
 /// A declared default recipient taken off a card hears nothing more, even
-/// though every line on the board goes to the defaults (DL-688 item 2). The
-/// one removing them is someone else, so only the removal keeps them off the
-/// line.
+/// though every line on the board goes to the defaults. The one removing
+/// them is someone else, so only the removal keeps them off the line.
 #[tokio::test]
 async fn a_default_recipient_removed_from_a_card_is_not_sent_the_line() {
     let s = stores().await;
@@ -2482,7 +2554,7 @@ async fn a_default_recipient_removed_from_a_card_is_not_sent_the_line() {
     );
 
     // Nor any later line the person's change sends to the defaults: the
-    // card's own list wins for it (DL-694 item 1).
+    // card's own list wins for it.
     board
         .pin(&without, &developer(), true)
         .await
@@ -2494,7 +2566,7 @@ async fn a_default_recipient_removed_from_a_card_is_not_sent_the_line() {
         "a later line skips the removed default: {:?}",
         said[2].to
     );
-    // Another card's line still goes to it (DL-694 item 2).
+    // Another card's line still goes to it.
     let other = card(&s, "d2", "backlog").await;
     board
         .pin(&now(&s, &other).await, &developer(), true)
@@ -2927,9 +2999,9 @@ async fn an_editor_cannot_name_further_editors() {
     );
 }
 
-/// A draft sent to the people picked goes to them and no one else (DL-720
-/// item 1), after the send too: the person's next move of that card reaches
-/// no board default the person never picked for it.
+/// A draft sent to the people picked goes to them and no one else, after
+/// the send too: the person's next move of that card reaches no board
+/// default the person never picked for it.
 #[tokio::test]
 async fn a_sent_draft_never_reaches_a_default_the_person_did_not_pick() {
     let s = stores().await;

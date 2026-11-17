@@ -25,12 +25,15 @@ loaded at the end, holds each rule in full.
 - Code location: use graphify, then read the current bytes.
 - HYLLA.md and SPEC.md are deleted. Whenever you touch a file, in any crate or the front end,
   clean every citation of them in that file (`SPEC INV-…`, `SPEC §…`, `HYLLA §…`, a bare `§…`, the
-  file names): name where the rule lives now (a constitution rule, a skill, a decisions-log
-  number), or drop a bare pointer and keep the sentence true. No behaviour changes. The first
-  piece to touch a crate also cleans the whole crate, as its own small change landed beside it.
-  Find them with
+  file names): name where the rule lives now (a constitution rule or a skill), or drop a bare
+  pointer and keep the sentence true. No behaviour changes. The first piece to touch a crate also
+  cleans the whole crate, as its own small change landed beside it. Find them with
   `git grep -nE 'SPEC\.md|HYLLA\.md|SPEC (INV|DES|REQ)|INV-[0-9]+|§' -- <path>`. The list
   by area is on card docs-second-pass-bare-spec-citations-2026-11-12.
+- `docs/MVP_DECISIONS_LOG.md` is deleted. Never make it again and never write a `DL-` number as
+  the home of a decision. Whenever you touch a file, clean its `DL-` citations the same way: name
+  the rule or the board answer that holds it now, or drop the bare pointer and keep the sentence
+  true.
 
 ## Architecture: no new debt, and moves apart from improvements
 
@@ -122,6 +125,9 @@ Developer's order, 2026-11-15. No bad code stays, even if old.
 ## Board state
 
 - Every agreed step, finding or promise becomes a card with a named owner in the same turn.
+- A decision of the developer is held only when a contract, a ticket or a rule carries it in his
+  words, with a link to his answer. A "settled" list holds nothing. Orch runs the audit of his
+  words once a day and after every long answer of his: each answer traced to where it lives now.
 - Every card sits in its true column. Whoever changes a card's state moves it in the same turn.
 - Discussions holds ONLY what the developer must address. Move a card out the moment it no longer
   needs him. If it needs him, ask.
@@ -148,7 +154,12 @@ Developer's order, 2026-11-15. No bad code stays, even if old.
   developer's ruling; when it is on, its run of that commit must also end green.
 - Never rename a user-facing name without the developer's yes. No new external dependency without
   his approval.
+- We do not build telemetry into Hylla.
 - Never signal the stable Hylla app or its session daemon. Never go around a refused action.
+- One case is not going around. When the safety checker refuses a shell command that only read or
+  edited a file inside the work's folders, do the same thing with the Read or Edit tool and report
+  the refusal on your card. Anything else refused (a delete, a search outside the work's folders,
+  a network call) stops and goes to the developer.
 
 ## What no hook checks: these rules hold by your own hand
 

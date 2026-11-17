@@ -10,7 +10,7 @@ constitution and your role's limits still apply.
 
 **to-tickets: gather context.** Work from the conversation. If given a contract card, read its whole text and thread.
 
-**to-tickets: know the code.** If you have not explored, do it: graphify, then current bytes. Use the glossary cards' terms. Respect decisions-log entries and ruling cards for the area. Look for a prefactor that makes the work easy: make the change easy, then make the easy change.
+**to-tickets: know the code.** If you have not explored, do it: graphify, then current bytes. Use the glossary cards' terms. Respect the developer's answers on the board for the area. Look for a prefactor that makes the work easy: make the change easy, then make the easy change.
 
 **to-tickets: cut vertical slices.** Each child is a tracer bullet: a narrow but complete path through every layer it needs (schema, core, API, UI, tests), not one layer. Each child lands alone through the gate, green, and shows its behaviour. Each fits one fresh context window. A prefactor comes first, as its own child, with no behaviour change. A move of code is its own child, never joined with an improvement; a move between crates is agreed with orch first.
 

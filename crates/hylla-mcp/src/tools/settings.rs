@@ -1,11 +1,13 @@
 //! `hylla_settings_model_{set,get,list}` — the ORCH-ONLY settings-admin family
-//! for per-algo model tiering (EM4B, DL-89) — and
+//! for per-algo model tiering (EM4B) — and
 //! `hylla_settings_enrichment_claim_policy_{set,get}`, the declared lease and
 //! foreign-submit rule every enrichment claim runs under — and
 //! `hylla_settings_attachment_limits_{set,get}`, the largest file a board card
 //! may attach — and `hylla_settings_board_sync_{set,get}`, how an open board
 //! view keeps up with the board — and `hylla_settings_board_sessions_{set,get}`,
 //! how long a session stays in the board's recipient picker — and
+//! `hylla_settings_board_fresh_or_kept_{set,get}`, whether an agent whose work
+//! is done ends or is kept — and
 //! `hylla_settings_notice_read_sync_{set,get}`, whether opening an item clears
 //! its unread state across devices — and
 //! `hylla_settings_board_queue_{set,get}`, how the board queues work — and
@@ -121,6 +123,15 @@ impl From<SettingsModelToolError> for rmcp::ErrorData {
             SettingsModelToolError::HolderNotBound { .. } => rmcp::ErrorData::invalid_params(
                 err.to_string(),
                 Some(serde_json::json!({ "hylla_error": crate::tools::card::HOLDER_NOT_BOUND })),
+            ),
+            SettingsModelToolError::Settings(
+                hylla_settings::SettingsError::InvalidFreshOrKept { field, .. },
+            ) => rmcp::ErrorData::invalid_params(
+                err.to_string(),
+                Some(serde_json::json!({
+                    "hylla_error": "invalid-board-fresh-or-kept",
+                    "field": field,
+                })),
             ),
             // A value the CALLER declared, refused before anything was written:
             // theirs to fix, and an internal error would send them to file a bug
@@ -475,6 +486,81 @@ pub struct BoardSessionsSetOutput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BoardSessionsGetParams {}
+
+/// What Hylla does with an agent whose work is done, as an answer spells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FreshOrKeptDto {
+    /// Hylla may end the agent, and new work gets a new agent.
+    Fresh,
+    /// The agent stays for more work when its work is done.
+    Kept,
+}
+
+impl From<hylla_settings::FreshOrKept> for FreshOrKeptDto {
+    fn from(value: hylla_settings::FreshOrKept) -> Self {
+        match value {
+            hylla_settings::FreshOrKept::Fresh => Self::Fresh,
+            hylla_settings::FreshOrKept::Kept => Self::Kept,
+        }
+    }
+}
+
+/// The board's fresh-or-kept switch as an answer carries it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct BoardFreshOrKeptDto {
+    /// What Hylla does with an agent whose work is done, unless its type says
+    /// otherwise: `fresh` or `kept`.
+    pub agents: FreshOrKeptDto,
+}
+
+/// Wire params for `hylla_settings_board_fresh_or_kept_set`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardFreshOrKeptSetParams {
+    /// What Hylla does with an agent whose work is done, unless its type says
+    /// otherwise: `fresh` or `kept`.
+    #[schemars(schema_with = "fresh_or_kept_schema")]
+    pub agents: String,
+}
+
+/// The wire schema of the switch's value: a string naming `fresh` or `kept`,
+/// spelled by the core so the schema and what the core accepts cannot drift
+/// apart. The field stays a string on the wire so a wrong spelling reaches
+/// [`hylla_settings::FreshOrKept::declared`] and is refused naming the field
+/// and its values, never echoing the spelling.
+fn fresh_or_kept_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let names = [
+        hylla_settings::FreshOrKept::Fresh.as_str(),
+        hylla_settings::FreshOrKept::Kept.as_str(),
+    ];
+    schemars::json_schema!({
+        "type": "string",
+        "enum": names,
+    })
+}
+
+/// `hylla_settings_board_fresh_or_kept_get` output: the declared switch, or a
+/// typed absent. Absent means Hylla refuses to tell fresh from kept.
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct BoardFreshOrKeptGetOutput {
+    /// `true` iff the switch is declared.
+    pub found: bool,
+    /// The declared switch when `found`.
+    pub switch: Option<BoardFreshOrKeptDto>,
+}
+
+/// `hylla_settings_board_fresh_or_kept_set` output.
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct BoardFreshOrKeptSetOutput {
+    /// The switch now declared, read back from settings.db.
+    pub switch: BoardFreshOrKeptDto,
+}
+
+/// Wire params for `hylla_settings_board_fresh_or_kept_get`; it takes none.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardFreshOrKeptGetParams {}
 
 /// The declared meaning of an assignment state, independent of its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -875,6 +961,40 @@ impl HyllaServer {
             .map_err(rmcp::ErrorData::from)
     }
 
+    /// Declares whether an agent whose work is done ends or is kept (orch-only).
+    #[tool(
+        name = "hylla_settings_board_fresh_or_kept_set",
+        description = "Orch-only: declares the board's switch for an agent whose work is done: agents fresh lets Hylla end it so new work gets a new agent; kept keeps it. An agent type's own value wins over the switch."
+    )]
+    async fn hylla_settings_board_fresh_or_kept_set_tool(
+        &self,
+        Parameters(params): Parameters<BoardFreshOrKeptSetParams>,
+    ) -> Result<Json<BoardFreshOrKeptSetOutput>, rmcp::ErrorData> {
+        self.scope()
+            .check_tool("hylla_settings_board_fresh_or_kept_set")?;
+        self.run_board_fresh_or_kept_set(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Reads whether an agent whose work is done ends or is kept (orch-only).
+    #[tool(
+        name = "hylla_settings_board_fresh_or_kept_get",
+        description = "Orch-only: reads the board's switch for an agent whose work is done, fresh or kept; absent means Hylla refuses to tell which."
+    )]
+    async fn hylla_settings_board_fresh_or_kept_get_tool(
+        &self,
+        Parameters(_params): Parameters<BoardFreshOrKeptGetParams>,
+    ) -> Result<Json<BoardFreshOrKeptGetOutput>, rmcp::ErrorData> {
+        self.scope()
+            .check_tool("hylla_settings_board_fresh_or_kept_get")?;
+        self.run_board_fresh_or_kept_get()
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
     /// Replaces the whole board queue declaration (orch-only).
     #[tool(
         name = "hylla_settings_board_queue_set",
@@ -1153,6 +1273,46 @@ impl HyllaServer {
         Ok(BoardSessionsGetOutput {
             found: sessions.is_some(),
             sessions,
+        })
+    }
+
+    /// Writes the switch, then reads it back so the answer is what an end
+    /// decision will read. A spelling the core does not declare writes
+    /// nothing.
+    async fn run_board_fresh_or_kept_set(
+        &self,
+        params: BoardFreshOrKeptSetParams,
+    ) -> Result<BoardFreshOrKeptSetOutput, SettingsModelToolError> {
+        let agents = hylla_settings::FreshOrKept::declared(&params.agents)?;
+        let db = self.settings_db()?;
+        db.board_fresh_or_kept_set(&hylla_settings::BoardFreshOrKept { agents })
+            .await?;
+        let stored = db.board_fresh_or_kept().await?.ok_or_else(|| {
+            hylla_settings::SettingsError::CorruptRow(format!(
+                "settings `{}` absent after a successful write",
+                hylla_settings::BOARD_FRESH_OR_KEPT_KEY
+            ))
+        })?;
+        Ok(BoardFreshOrKeptSetOutput {
+            switch: BoardFreshOrKeptDto {
+                agents: stored.agents.into(),
+            },
+        })
+    }
+
+    async fn run_board_fresh_or_kept_get(
+        &self,
+    ) -> Result<BoardFreshOrKeptGetOutput, SettingsModelToolError> {
+        let db = self.settings_db()?;
+        let switch = db
+            .board_fresh_or_kept()
+            .await?
+            .map(|declared| BoardFreshOrKeptDto {
+                agents: declared.agents.into(),
+            });
+        Ok(BoardFreshOrKeptGetOutput {
+            found: switch.is_some(),
+            switch,
         })
     }
 
@@ -2001,6 +2161,106 @@ mod tests {
                 "{wire} is served"
             );
         }
+    }
+
+    /// The fresh-or-kept switch round-trips through a real settings.db into
+    /// the row the resolve reads; a spelling that is neither value is refused
+    /// naming the field and its values, never echoing the spelling, and
+    /// writes nothing; both tools are served and the set lists both values.
+    #[tokio::test]
+    async fn board_fresh_or_kept_set_get_round_trips_into_the_resolved_value() {
+        let server = orch_server().await;
+        assert_eq!(
+            server.run_board_fresh_or_kept_get().await.expect("get"),
+            BoardFreshOrKeptGetOutput {
+                found: false,
+                switch: None
+            }
+        );
+        let declared = BoardFreshOrKeptDto {
+            agents: FreshOrKeptDto::Kept,
+        };
+        assert_eq!(
+            server
+                .run_board_fresh_or_kept_set(BoardFreshOrKeptSetParams {
+                    agents: "kept".to_owned(),
+                })
+                .await
+                .expect("set")
+                .switch,
+            declared
+        );
+        assert_eq!(
+            server
+                .settings
+                .as_ref()
+                .unwrap()
+                .agent_fresh_or_kept(None)
+                .await
+                .expect("resolve"),
+            hylla_settings::FreshOrKept::Kept,
+            "the value an end decision reads must be the one the tool wrote"
+        );
+        assert_eq!(
+            server.run_board_fresh_or_kept_get().await.expect("get"),
+            BoardFreshOrKeptGetOutput {
+                found: true,
+                switch: Some(declared)
+            }
+        );
+        let err: rmcp::ErrorData = server
+            .run_board_fresh_or_kept_set(BoardFreshOrKeptSetParams {
+                agents: "warm".to_owned(),
+            })
+            .await
+            .expect_err("a spelling that is neither value must refuse")
+            .into();
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        let data = err.data.as_ref().expect("data");
+        assert_eq!(
+            data["hylla_error"], "invalid-board-fresh-or-kept",
+            "{err:?}"
+        );
+        assert_eq!(data["field"], "agents", "{err:?}");
+        assert!(
+            err.message.contains("agents must be fresh or kept"),
+            "{err:?}"
+        );
+        assert!(!err.message.contains("warm"), "{err:?}");
+        assert_eq!(
+            server.run_board_fresh_or_kept_get().await.expect("get"),
+            BoardFreshOrKeptGetOutput {
+                found: true,
+                switch: Some(declared)
+            },
+            "a refused set wrote"
+        );
+        for malformed in [
+            serde_json::json!({}),
+            serde_json::json!({"agents": "kept", "extra": 1}),
+        ] {
+            assert!(serde_json::from_value::<BoardFreshOrKeptSetParams>(malformed).is_err());
+        }
+        let tools = HyllaServer::combined_tool_router().list_all();
+        for wire in [
+            "hylla_settings_board_fresh_or_kept_set",
+            "hylla_settings_board_fresh_or_kept_get",
+        ] {
+            assert!(
+                tools.iter().any(|t| t.name.as_ref() == wire),
+                "{wire} is served"
+            );
+        }
+        let set = tools
+            .iter()
+            .find(|t| t.name.as_ref() == "hylla_settings_board_fresh_or_kept_set")
+            .expect("set is served");
+        let schema = serde_json::Value::Object((*set.input_schema).clone());
+        assert_eq!(
+            schema["properties"]["agents"]["enum"],
+            serde_json::json!(["fresh", "kept"]),
+            "{schema}"
+        );
     }
 
     /// The thresholds get answers a typed absent, then exactly the row the

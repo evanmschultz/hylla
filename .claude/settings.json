@@ -1,8 +1,10 @@
 {
   "autoMemoryEnabled": false,
+  "skipWebFetchPreflight": true,
   "env": {
     "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "40",
-    "CLAUDE_CODE_THRIFTY_SONIC": "0"
+    "CLAUDE_CODE_THRIFTY_SONIC": "0",
+    "GH_NO_UPDATE_NOTIFIER": "1"
   },
   "permissions": {
     "allow": [

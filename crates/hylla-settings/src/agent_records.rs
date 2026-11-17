@@ -1,0 +1,1311 @@
+//! The `agent_records` repo: one stored row per agent Hylla starts.
+//!
+//! Storage only. Nothing here starts, opens, addresses or ends an agent, a
+//! process or a terminal.
+//!
+//! - A row is keyed by the agent's short id ([`crate::ShortId`]). Every id
+//!   ever given is also kept in `agent_short_ids_given`, which is never
+//!   deleted from, so a removed failed start does not free its id.
+//! - Commit before publication: the caller uses a short id outside the
+//!   database only after [`crate::SettingsDb::agent_record_save`] has
+//!   committed. No process is started, addressed or audited under an id whose
+//!   save has not committed. This is the caller's contract; this module
+//!   cannot enforce it.
+//! - The short id selects one attempt because it is never given twice. It
+//!   does not authenticate the caller.
+//! - `holds_name` guards the name index and the terminal index together: two
+//!   rows with `holds_name = 1` never share a name, and never share a
+//!   terminal. A row holds its name while it is starting or living.
+//! - Every write is one statement that carries the state it expects in its
+//!   `WHERE` clause, inside one immediate transaction. A write that finds
+//!   another state is refused with the state it found, and changes nothing.
+//! - Two processes on one machine that open the same database file are
+//!   covered by the write lock and the unique indexes. Two machines are out
+//!   of scope.
+//! - A row left in `starting` after a crash is not cleaned here.
+
+use std::collections::BTreeSet;
+
+use camino::Utf8PathBuf;
+use time::{OffsetDateTime, UtcOffset};
+
+use crate::db::{Query, Row, Transaction, TransactionBehavior, Value};
+use crate::retry::{begin_with_lock_retry, commit_with_lock_retry};
+use crate::util::{self, Listing, list_drained};
+use crate::{SealDriverError, SettingsDb, SettingsError, ShortId};
+
+/// SQLite's primary result code for a constraint a row broke.
+const SQLITE_CONSTRAINT: i32 = 19;
+
+/// Where a started agent stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentState {
+    /// Saved, and its start has not finished. It holds its name and terminal.
+    Starting,
+    /// Started. It holds its name and terminal.
+    Living,
+    /// Ended. Its name and terminal are free; its short id stays given.
+    Ended,
+}
+
+impl AgentState {
+    /// On-disk word.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentState::Starting => "starting",
+            AgentState::Living => "living",
+            AgentState::Ended => "ended",
+        }
+    }
+
+    /// Parses the stored word, failing with its own error on any other. The
+    /// word is left out of the error, and is never read as ended.
+    fn parse(raw: &str, short_id: &str) -> Result<Self, SettingsError> {
+        match raw {
+            "starting" => Ok(AgentState::Starting),
+            "living" => Ok(AgentState::Living),
+            "ended" => Ok(AgentState::Ended),
+            _ => Err(SettingsError::UnknownAgentState {
+                short_id: short_id.to_owned(),
+            }),
+        }
+    }
+}
+
+/// What a save records for a new agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewAgentRecord {
+    /// The agent's short id. It must never have been given before.
+    pub short_id: ShortId,
+    /// The agent's readable name. Not empty, and held by no starting or
+    /// living agent.
+    pub name: String,
+    /// The id of a stored agent type.
+    pub type_id: String,
+    /// The core's session string for the agent's terminal; `None` for an
+    /// agent with no terminal. When given: not empty, and held by no starting
+    /// or living agent.
+    pub terminal: Option<String>,
+    /// The folder the agent starts in: an absolute path.
+    pub start_folder: Utf8PathBuf,
+    /// Whether Hylla made the start folder.
+    pub hylla_made_start_folder: bool,
+    /// The folder the agent works in, when it has one: an absolute path.
+    pub working_folder: Option<Utf8PathBuf>,
+    /// When the agent was started. Stored in UTC.
+    pub started_at: OffsetDateTime,
+}
+
+/// One stored agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentRecord {
+    /// What the save recorded.
+    pub agent: NewAgentRecord,
+    /// Where the agent stands.
+    pub state: AgentState,
+    /// When the agent ended, once it has.
+    pub ended_at: Option<OffsetDateTime>,
+    /// Whether the agent holds its name and its terminal.
+    pub holds_name: bool,
+}
+
+/// The `SELECT` column list, in the order
+/// [`crate::agent_records::row_to_agent_record`] reads.
+const COLUMNS: &str = "short_id, name, type_id, terminal, start_folder, \
+     hylla_made_start_folder, working_folder, started_at, state, ended_at, holds_name";
+
+/// Binds the short id as `?1`.
+const GIVE_ID_SQL: &str = "INSERT INTO agent_short_ids_given (short_id) VALUES (?1)";
+
+/// Binds [`crate::NewAgentRecord`] as `?1..?8` and the starting state as
+/// `?9`. The caller appends `RETURNING` [`crate::agent_records::COLUMNS`].
+const INSERT_SQL: &str = "INSERT INTO agent_records (
+        short_id, name, type_id, terminal, start_folder, hylla_made_start_folder,
+        working_folder, started_at, state, ended_at, holds_name
+     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, 1)";
+
+impl SettingsDb {
+    /// Records a new agent in the state [`crate::AgentState::Starting`], holding its
+    /// name and terminal, and marks its short id as given.
+    ///
+    /// Every check runs before any write, in one immediate transaction.
+    ///
+    /// # Errors
+    /// [`crate::SettingsError::InvalidAgentRecord`] for an empty name or terminal, a
+    /// start or working folder that is not an absolute path, or a type id no
+    /// stored type has; [`crate::SettingsError::AgentRecordTaken`] for a short id
+    /// given before, or a name or terminal a starting or living agent holds;
+    /// timestamp, contention or driver failures. A refusal writes nothing:
+    /// neither the row nor the id.
+    pub async fn agent_record_save(
+        &self,
+        agent: &NewAgentRecord,
+    ) -> Result<AgentRecord, SettingsError> {
+        check_new(agent)?;
+        let started_at = utc_rfc3339(agent.started_at)?;
+        let agent = agent.clone();
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                if let Some(refusal) = first_clash(&tx, &agent)? {
+                    return Err(refusal);
+                }
+                if !agent_type_stored(&tx, &agent.type_id)? {
+                    return Err(SettingsError::InvalidAgentRecord {
+                        field: "type_id",
+                        reason: "names no stored agent type",
+                    });
+                }
+                let mut rows = insert_or_refuse(&tx, &agent, started_at)?;
+                let Some(row) = rows.next() else {
+                    return Err(SettingsError::CorruptRow(
+                        "agent_records insert returned no row".to_owned(),
+                    ));
+                };
+                let written = row_to_agent_record(&row)?;
+                commit_with_lock_retry(tx)?;
+                Ok(written)
+            })
+            .await
+    }
+
+    /// Marks a starting agent living.
+    ///
+    /// # Errors
+    /// [`crate::SettingsError::AgentRecordNotFound`] when no agent has `short_id`;
+    /// [`crate::SettingsError::AgentStateRefused`] with the state found when the
+    /// agent is not starting; [`crate::SettingsError::UnknownAgentState`] when the
+    /// stored state is an unknown word; contention or driver failures.
+    pub async fn agent_record_mark_living(
+        &self,
+        short_id: &ShortId,
+    ) -> Result<AgentRecord, SettingsError> {
+        let sql = format!(
+            "UPDATE agent_records SET state = ?2 WHERE short_id = ?1 AND state = ?3 \
+             RETURNING {COLUMNS}"
+        );
+        let params = vec![
+            Value::Text(short_id.as_str().to_owned()),
+            Value::Text(AgentState::Living.as_str().to_owned()),
+            Value::Text(AgentState::Starting.as_str().to_owned()),
+        ];
+        self.agent_record_guarded(short_id, sql, params, "marked living", row_to_agent_record)
+            .await
+    }
+
+    /// Marks a living agent ended at `at`, and frees its name and terminal.
+    /// Only the state, `ended_at` and `holds_name` change.
+    ///
+    /// # Errors
+    /// [`crate::SettingsError::AgentRecordNotFound`] when no agent has `short_id`;
+    /// [`crate::SettingsError::AgentStateRefused`] with the state found when the
+    /// agent is not living (a starting agent is removed, not ended);
+    /// [`crate::SettingsError::UnknownAgentState`] when the stored state is an
+    /// unknown word; timestamp, contention or driver failures.
+    pub async fn agent_record_mark_ended(
+        &self,
+        short_id: &ShortId,
+        at: OffsetDateTime,
+    ) -> Result<AgentRecord, SettingsError> {
+        let sql = format!(
+            "UPDATE agent_records SET state = ?2, ended_at = ?3, holds_name = 0 \
+             WHERE short_id = ?1 AND state = ?4 RETURNING {COLUMNS}"
+        );
+        let params = vec![
+            Value::Text(short_id.as_str().to_owned()),
+            Value::Text(AgentState::Ended.as_str().to_owned()),
+            Value::Text(utc_rfc3339(at)?),
+            Value::Text(AgentState::Living.as_str().to_owned()),
+        ];
+        self.agent_record_guarded(short_id, sql, params, "marked ended", row_to_agent_record)
+            .await
+    }
+
+    /// Removes the record of a start that did not finish. Its short id stays
+    /// given.
+    ///
+    /// # Errors
+    /// [`crate::SettingsError::AgentRecordNotFound`] when no agent has `short_id`;
+    /// [`crate::SettingsError::AgentStateRefused`] with the state found when the
+    /// agent is not starting, and the row is unchanged;
+    /// [`crate::SettingsError::UnknownAgentState`] when the stored state is an
+    /// unknown word; contention or driver failures.
+    pub async fn agent_record_remove_failed_start(
+        &self,
+        short_id: &ShortId,
+    ) -> Result<(), SettingsError> {
+        let sql = "DELETE FROM agent_records WHERE short_id = ?1 AND state = ?2 RETURNING short_id"
+            .to_owned();
+        let params = vec![
+            Value::Text(short_id.as_str().to_owned()),
+            Value::Text(AgentState::Starting.as_str().to_owned()),
+        ];
+        self.agent_record_guarded(short_id, sql, params, "removed as a failed start", |_| {
+            Ok(())
+        })
+        .await
+    }
+
+    /// The agent with `short_id`; a miss is `Ok(None)`.
+    ///
+    /// # Errors
+    /// [`crate::SettingsError::UnknownAgentState`] for an unknown state word;
+    /// reconstruction or driver failures.
+    pub async fn agent_record_get(
+        &self,
+        short_id: &ShortId,
+    ) -> Result<Option<AgentRecord>, SettingsError> {
+        self.agent_record_where("short_id = ?1", short_id.as_str())
+            .await
+    }
+
+    /// The starting or living agent that holds `name`; `Ok(None)` when none
+    /// does. The record's state says which.
+    ///
+    /// # Errors
+    /// As [`crate::SettingsDb::agent_record_get`].
+    pub async fn agent_record_holding_name(
+        &self,
+        name: &str,
+    ) -> Result<Option<AgentRecord>, SettingsError> {
+        self.agent_record_where("name = ?1 AND holds_name = 1", name)
+            .await
+    }
+
+    /// The starting or living agent that holds `terminal`; `Ok(None)` when
+    /// none does.
+    ///
+    /// # Errors
+    /// As [`crate::SettingsDb::agent_record_get`].
+    pub async fn agent_record_holding_terminal(
+        &self,
+        terminal: &str,
+    ) -> Result<Option<AgentRecord>, SettingsError> {
+        self.agent_record_where("terminal = ?1 AND holds_name = 1", terminal)
+            .await
+    }
+
+    /// Lists every agent: those that hold their name first, then by start
+    /// time and short id. Drained, or truncated and reported.
+    ///
+    /// # Errors
+    /// Contention past the budget, [`crate::SettingsError::UnknownAgentState`],
+    /// reconstruction, or driver failures.
+    pub async fn agent_record_list(
+        &self,
+        limit: Option<usize>,
+    ) -> Result<Listing<AgentRecord>, SettingsError> {
+        list_drained(
+            self.conn(),
+            &format!(
+                "SELECT {COLUMNS} FROM agent_records \
+                 ORDER BY holds_name DESC, started_at, short_id"
+            ),
+            limit,
+            row_to_agent_record,
+        )
+        .await
+    }
+
+    /// The names starting and living agents hold, in the form
+    /// [`crate::readable_name`] takes.
+    ///
+    /// # Errors
+    /// [`crate::SettingsError::UnknownAgentState`] when a holder's stored state
+    /// is an unknown word; contention past the budget or driver failures.
+    pub async fn agent_held_names(&self) -> Result<BTreeSet<String>, SettingsError> {
+        let listing = list_drained(
+            self.conn(),
+            "SELECT name, state, short_id FROM agent_records WHERE holds_name = 1 ORDER BY name",
+            None,
+            |row| {
+                let name: String = row.get(0).seal()?;
+                let state: String = row.get(1).seal()?;
+                let short_id: String = row.get(2).seal()?;
+                AgentState::parse(&state, &short_id)?;
+                Ok(name)
+            },
+        )
+        .await?;
+        Ok(listing.items.into_iter().collect())
+    }
+
+    /// Every short id ever given, also those of ended agents and removed
+    /// failed starts, in the form [`crate::short_id`] takes.
+    ///
+    /// # Errors
+    /// [`crate::SettingsError::CorruptRow`] for a stored id that does not parse;
+    /// contention past the budget or driver failures.
+    pub async fn agent_short_ids_given(&self) -> Result<BTreeSet<ShortId>, SettingsError> {
+        let listing = list_drained(
+            self.conn(),
+            "SELECT short_id FROM agent_short_ids_given ORDER BY short_id",
+            None,
+            |row| parse_short_id(&row.get::<String>(0).seal()?, "agent_short_ids_given"),
+        )
+        .await?;
+        Ok(listing.items.into_iter().collect())
+    }
+
+    /// The first agent whose row matches `predicate` on `?1`.
+    async fn agent_record_where(
+        &self,
+        predicate: &'static str,
+        value: &str,
+    ) -> Result<Option<AgentRecord>, SettingsError> {
+        let mut rows = self
+            .conn()
+            .query(
+                &format!("SELECT {COLUMNS} FROM agent_records WHERE {predicate}"),
+                [Value::Text(value.to_owned())],
+            )
+            .await
+            .seal()?;
+        rows.next().map(|row| row_to_agent_record(&row)).transpose()
+    }
+
+    /// Runs one write that names the state it expects in its `WHERE` clause
+    /// and returns a row when it changed one. When it changed none, the
+    /// state found in the same transaction is the refusal.
+    async fn agent_record_guarded<T, F>(
+        &self,
+        short_id: &ShortId,
+        sql: String,
+        params: Vec<Value>,
+        action: &'static str,
+        read: F,
+    ) -> Result<T, SettingsError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Row) -> Result<T, SettingsError> + Send + 'static,
+    {
+        let short_id = short_id.as_str().to_owned();
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                let mut rows = tx.query(&sql, params).seal()?;
+                let Some(row) = rows.next() else {
+                    let refusal = match state_of(&tx, &short_id)? {
+                        None => SettingsError::AgentRecordNotFound { short_id },
+                        Some(found) => SettingsError::AgentStateRefused {
+                            short_id,
+                            action,
+                            found,
+                        },
+                    };
+                    return Err(refusal);
+                };
+                let written = read(&row)?;
+                commit_with_lock_retry(tx)?;
+                Ok(written)
+            })
+            .await
+    }
+}
+
+/// Refuses an empty name or terminal and a folder that is not absolute,
+/// before any transaction opens.
+fn check_new(agent: &NewAgentRecord) -> Result<(), SettingsError> {
+    let invalid = |field: &'static str, reason: &'static str| -> Result<(), SettingsError> {
+        Err(SettingsError::InvalidAgentRecord { field, reason })
+    };
+    if agent.name.trim().is_empty() {
+        return invalid("name", "empty");
+    }
+    if agent
+        .terminal
+        .as_deref()
+        .is_some_and(|terminal| terminal.trim().is_empty())
+    {
+        return invalid("terminal", "empty");
+    }
+    if !agent.start_folder.is_absolute() {
+        return invalid("start_folder", "not an absolute path");
+    }
+    if agent
+        .working_folder
+        .as_ref()
+        .is_some_and(|folder| !folder.is_absolute())
+    {
+        return invalid("working_folder", "not an absolute path");
+    }
+    Ok(())
+}
+
+/// The first of the short id, the name and the terminal that is already
+/// taken, read in the writer's transaction.
+fn first_clash(
+    tx: &Transaction,
+    agent: &NewAgentRecord,
+) -> Result<Option<SettingsError>, SettingsError> {
+    let taken = |field: &'static str, value: &str| {
+        Some(SettingsError::AgentRecordTaken {
+            field,
+            value: value.to_owned(),
+        })
+    };
+    let short_id = agent.short_id.as_str();
+    if any_row(
+        tx,
+        "SELECT 1 FROM agent_short_ids_given WHERE short_id = ?1 \
+         UNION ALL SELECT 1 FROM agent_records WHERE short_id = ?1",
+        short_id,
+    )? {
+        return Ok(taken("short_id", short_id));
+    }
+    if any_row(
+        tx,
+        "SELECT 1 FROM agent_records WHERE name = ?1 AND holds_name = 1",
+        &agent.name,
+    )? {
+        return Ok(taken("name", &agent.name));
+    }
+    if let Some(terminal) = &agent.terminal
+        && any_row(
+            tx,
+            "SELECT 1 FROM agent_records WHERE terminal = ?1 AND holds_name = 1",
+            terminal,
+        )?
+    {
+        return Ok(taken("terminal", terminal));
+    }
+    Ok(None)
+}
+
+/// Whether a stored agent type has the id `type_id`.
+fn agent_type_stored(tx: &Transaction, type_id: &str) -> Result<bool, SettingsError> {
+    any_row(tx, "SELECT 1 FROM agent_types WHERE uuid = ?1", type_id)
+}
+
+/// Whether `sql`, with `value` bound as `?1`, returns a row.
+fn any_row(tx: &Transaction, sql: &str, value: &str) -> Result<bool, SettingsError> {
+    Ok(tx
+        .query(sql, [Value::Text(value.to_owned())])
+        .seal()?
+        .next()
+        .is_some())
+}
+
+/// Inserts the row and gives its short id, returning the row as written.
+///
+/// The unique indexes are the last guard if these checks and the indexes
+/// ever disagree, for example under a writer that skips the checks. A
+/// constraint refusal that [`crate::agent_records::first_clash`] explains
+/// becomes the same typed refusal the checks give; any other passes through.
+fn insert_or_refuse(
+    tx: &Transaction,
+    agent: &NewAgentRecord,
+    started_at: String,
+) -> Result<crate::db::Rows, SettingsError> {
+    match insert_new(tx, agent, started_at) {
+        Err(error) if is_constraint(&error) => Err(first_clash(tx, agent)?.unwrap_or(error)),
+        written => written,
+    }
+}
+
+/// Inserts the row, then gives its short id. The row goes first, so a
+/// constraint the row breaks leaves no given id for the clash check to find.
+fn insert_new(
+    tx: &Transaction,
+    agent: &NewAgentRecord,
+    started_at: String,
+) -> Result<crate::db::Rows, SettingsError> {
+    let params = vec![
+        Value::Text(agent.short_id.as_str().to_owned()),
+        Value::Text(agent.name.clone()),
+        Value::Text(agent.type_id.clone()),
+        agent.terminal.clone().map_or(Value::Null, Value::Text),
+        Value::Text(agent.start_folder.as_str().to_owned()),
+        Value::Integer(i64::from(agent.hylla_made_start_folder)),
+        agent.working_folder.as_ref().map_or(Value::Null, |folder| {
+            Value::Text(folder.as_str().to_owned())
+        }),
+        Value::Text(started_at),
+        Value::Text(AgentState::Starting.as_str().to_owned()),
+    ];
+    let rows = tx
+        .query(&format!("{INSERT_SQL} RETURNING {COLUMNS}"), params)
+        .seal()?;
+    tx.run(
+        GIVE_ID_SQL,
+        [Value::Text(agent.short_id.as_str().to_owned())],
+    )
+    .seal()?;
+    Ok(rows)
+}
+
+/// Whether `error` is SQLite refusing a row for a constraint it broke.
+fn is_constraint(error: &SettingsError) -> bool {
+    matches!(error, SettingsError::Backend(backend)
+        if backend.code().map(|code| code.primary) == Some(SQLITE_CONSTRAINT))
+}
+
+/// The stored state of the agent with `short_id`, read in the writer's
+/// transaction; `None` when no agent has it.
+fn state_of(tx: &Transaction, short_id: &str) -> Result<Option<AgentState>, SettingsError> {
+    let mut rows = tx
+        .query(
+            "SELECT state FROM agent_records WHERE short_id = ?1",
+            [Value::Text(short_id.to_owned())],
+        )
+        .seal()?;
+    match rows.next() {
+        Some(row) => Ok(Some(AgentState::parse(
+            &row.get::<String>(0).seal()?,
+            short_id,
+        )?)),
+        None => Ok(None),
+    }
+}
+
+/// `at` in UTC, in the RFC 3339 form every time column holds, so stored
+/// times order as text.
+fn utc_rfc3339(at: OffsetDateTime) -> Result<String, SettingsError> {
+    util::format_rfc3339(at.to_offset(UtcOffset::UTC))
+}
+
+/// Reads a stored short id back. The text is left out of the error.
+fn parse_short_id(raw: &str, table: &str) -> Result<ShortId, SettingsError> {
+    ShortId::parse(raw).map_err(|_| {
+        SettingsError::CorruptRow(format!("{table}.short_id holds a malformed short id"))
+    })
+}
+
+/// Reads a stored 0 or 1, naming only the column and the short id otherwise.
+fn flag(raw: i64, column: &str, short_id: &str) -> Result<bool, SettingsError> {
+    match raw {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(SettingsError::CorruptRow(format!(
+            "agent_records.{column} is not 0 or 1 for agent {short_id:?}"
+        ))),
+    }
+}
+
+/// Reconstructs an [`crate::AgentRecord`] from a
+/// [`crate::agent_records::COLUMNS`]-shaped row.
+fn row_to_agent_record(row: &Row) -> Result<AgentRecord, SettingsError> {
+    let short_id = parse_short_id(&row.get::<String>(0).seal()?, "agent_records")?;
+    let name: String = row.get(1).seal()?;
+    let type_id: String = row.get(2).seal()?;
+    let terminal: Option<String> = row.get(3).seal()?;
+    let start_folder: String = row.get(4).seal()?;
+    let made: i64 = row.get(5).seal()?;
+    let working_folder: Option<String> = row.get(6).seal()?;
+    let started_at: String = row.get(7).seal()?;
+    let state: String = row.get(8).seal()?;
+    let ended_at: Option<String> = row.get(9).seal()?;
+    let holds_name: i64 = row.get(10).seal()?;
+    let id = short_id.as_str().to_owned();
+    Ok(AgentRecord {
+        state: AgentState::parse(&state, &id)?,
+        ended_at: ended_at.as_deref().map(util::parse_rfc3339).transpose()?,
+        holds_name: flag(holds_name, "holds_name", &id)?,
+        agent: NewAgentRecord {
+            hylla_made_start_folder: flag(made, "hylla_made_start_folder", &id)?,
+            started_at: util::parse_rfc3339(&started_at)?,
+            start_folder: Utf8PathBuf::from(start_folder),
+            working_folder: working_folder.map(Utf8PathBuf::from),
+            short_id,
+            name,
+            type_id,
+            terminal,
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        AgentTypeDeclaration, AgentTypeFreshOrKept, NamingRule, WhenCutOff, readable_name,
+        short_id as draw_short_id,
+    };
+
+    /// A database with one stored agent type, and that type's id.
+    async fn db_with_type() -> (SettingsDb, String) {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let declared = AgentTypeDeclaration {
+            name: "builder".to_owned(),
+            constitutions: Vec::new(),
+            lagom_limit: "builder".to_owned(),
+            profile: "start-builder".to_owned(),
+            prompt_parts: Vec::new(),
+            skills: Vec::new(),
+            naming_rule: "{type}-{n}".to_owned(),
+            start_folder_rule: "a fresh folder".to_owned(),
+            working_folder_rule: "a lent checkout".to_owned(),
+            when_cut_off: WhenCutOff::Offer,
+            fresh_or_kept: AgentTypeFreshOrKept::FollowBoard,
+        };
+        let created = db
+            .agent_type_upsert(None, &declared.stated())
+            .await
+            .expect("a stored type");
+        (db, created.id)
+    }
+
+    fn id(raw: &str) -> ShortId {
+        ShortId::parse(raw).expect("a short id")
+    }
+
+    fn at(seconds: i64) -> OffsetDateTime {
+        OffsetDateTime::from_unix_timestamp(seconds).expect("a time")
+    }
+
+    /// A new agent whose every field holds a distinct value.
+    fn new_agent(short_id: &str, name: &str, type_id: &str, terminal: &str) -> NewAgentRecord {
+        NewAgentRecord {
+            short_id: id(short_id),
+            name: name.to_owned(),
+            type_id: type_id.to_owned(),
+            terminal: Some(terminal.to_owned()),
+            start_folder: Utf8PathBuf::from(format!("/agents/{short_id}")),
+            hylla_made_start_folder: true,
+            working_folder: Some(Utf8PathBuf::from(format!("/lanes/{short_id}"))),
+            started_at: at(1_800_000_000),
+        }
+    }
+
+    /// Every row of `sql`, every column as stored.
+    async fn rows_of(db: &SettingsDb, sql: &str) -> Vec<Vec<Value>> {
+        db.conn()
+            .query(sql, ())
+            .await
+            .expect("read")
+            .map(|row| {
+                (0..row.column_count())
+                    .map(|index| row.get::<Value>(index).expect("cell"))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Both tables, every row and column, to show a refusal wrote nothing.
+    async fn both_tables(db: &SettingsDb) -> (Vec<Vec<Value>>, Vec<Vec<Value>>) {
+        (
+            rows_of(db, "SELECT * FROM agent_records ORDER BY short_id").await,
+            rows_of(db, "SELECT * FROM agent_short_ids_given ORDER BY short_id").await,
+        )
+    }
+
+    fn assert_taken(err: &SettingsError, want: &str) {
+        assert!(
+            matches!(err, SettingsError::AgentRecordTaken { field, .. } if *field == want),
+            "{err:?}"
+        );
+        assert!(err.is_declaration_refusal(), "{err:?}");
+    }
+
+    fn assert_state_refused(err: &SettingsError, want: AgentState) {
+        assert!(
+            matches!(err, SettingsError::AgentStateRefused { found, .. } if *found == want),
+            "{err:?}"
+        );
+        assert!(!err.is_declaration_refusal(), "{err:?}");
+    }
+
+    /// A saved agent reads back with every field, starting and holding its
+    /// name, by each read; one with no terminal and no working folder too.
+    #[tokio::test]
+    async fn agent_record_a_saved_agent_reads_back_with_every_field() {
+        let (db, type_id) = db_with_type().await;
+        let full = new_agent("abcdef", "builder-1", &type_id, "term-1");
+        let saved = db.agent_record_save(&full).await.expect("save");
+        assert_eq!(
+            saved,
+            AgentRecord {
+                agent: full.clone(),
+                state: AgentState::Starting,
+                ended_at: None,
+                holds_name: true,
+            }
+        );
+        assert_eq!(
+            db.agent_record_get(&full.short_id).await.expect("get"),
+            Some(saved.clone())
+        );
+        assert_eq!(
+            db.agent_record_holding_name("builder-1")
+                .await
+                .expect("by name"),
+            Some(saved.clone())
+        );
+        assert_eq!(
+            db.agent_record_holding_terminal("term-1")
+                .await
+                .expect("by terminal"),
+            Some(saved.clone())
+        );
+
+        let mut bare = new_agent("bcdefg", "builder-2", &type_id, "unused");
+        bare.terminal = None;
+        bare.working_folder = None;
+        bare.hylla_made_start_folder = false;
+        let saved_bare = db.agent_record_save(&bare).await.expect("save bare");
+        assert_eq!(saved_bare.agent, bare);
+        assert_eq!(
+            db.agent_record_get(&bare.short_id).await.expect("get"),
+            Some(saved_bare.clone())
+        );
+        let listed = db.agent_record_list(None).await.expect("list");
+        assert_eq!(listed.items, vec![saved, saved_bare]);
+        assert!(!listed.truncated);
+        assert_eq!(
+            db.agent_record_get(&id("zzzzzz")).await.expect("miss"),
+            None
+        );
+    }
+
+    /// A name a starting or living agent holds is refused and both tables are
+    /// unchanged. Once that agent ended, the name saves again with a new
+    /// short id, and the holder lists first.
+    #[tokio::test]
+    async fn agent_record_a_held_name_is_refused_and_writes_nothing() {
+        let (db, type_id) = db_with_type().await;
+        let first = new_agent("aaaaaa", "builder-1", &type_id, "term-1");
+        db.agent_record_save(&first).await.expect("first");
+        let second = new_agent("bbbbbb", "builder-1", &type_id, "term-2");
+
+        let before = both_tables(&db).await;
+        let err = db
+            .agent_record_save(&second)
+            .await
+            .expect_err("a held name must refuse while starting");
+        assert_taken(&err, "name");
+        assert!(err.to_string().contains("builder-1"), "{err}");
+        assert_eq!(both_tables(&db).await, before, "a refused save wrote");
+
+        db.agent_record_mark_living(&first.short_id)
+            .await
+            .expect("living");
+        let before = both_tables(&db).await;
+        let err = db
+            .agent_record_save(&second)
+            .await
+            .expect_err("a held name must refuse while living");
+        assert_taken(&err, "name");
+        assert_eq!(both_tables(&db).await, before, "a refused save wrote");
+
+        let ended = db
+            .agent_record_mark_ended(&first.short_id, at(1_800_000_100))
+            .await
+            .expect("ended");
+        let again = db
+            .agent_record_save(&second)
+            .await
+            .expect("the name saves again once its holder ended");
+        assert_eq!(
+            db.agent_record_holding_name("builder-1")
+                .await
+                .expect("by name"),
+            Some(again.clone())
+        );
+        assert_eq!(
+            db.agent_record_list(None).await.expect("list").items,
+            vec![again, ended],
+            "holders list first"
+        );
+    }
+
+    /// A terminal a starting or living agent holds is refused and both tables
+    /// are unchanged; once that agent ended, the terminal saves again.
+    #[tokio::test]
+    async fn agent_record_a_held_terminal_is_refused_and_writes_nothing() {
+        let (db, type_id) = db_with_type().await;
+        let first = new_agent("aaaaaa", "builder-1", &type_id, "term-1");
+        db.agent_record_save(&first).await.expect("first");
+        let second = new_agent("bbbbbb", "builder-2", &type_id, "term-1");
+
+        let before = both_tables(&db).await;
+        let err = db
+            .agent_record_save(&second)
+            .await
+            .expect_err("a held terminal must refuse");
+        assert_taken(&err, "terminal");
+        assert_eq!(both_tables(&db).await, before, "a refused save wrote");
+
+        db.agent_record_mark_living(&first.short_id)
+            .await
+            .expect("living");
+        db.agent_record_mark_ended(&first.short_id, at(1_800_000_100))
+            .await
+            .expect("ended");
+        db.agent_record_save(&second)
+            .await
+            .expect("the terminal saves again once its holder ended");
+    }
+
+    /// A short id given before is refused, after its agent ended and after a
+    /// failed start's removal, and both tables are unchanged.
+    #[tokio::test]
+    async fn agent_record_a_short_id_given_before_is_refused() {
+        let (db, type_id) = db_with_type().await;
+        let ended = new_agent("aaaaaa", "builder-1", &type_id, "term-1");
+        db.agent_record_save(&ended).await.expect("save");
+        db.agent_record_mark_living(&ended.short_id)
+            .await
+            .expect("living");
+        db.agent_record_mark_ended(&ended.short_id, at(1_800_000_100))
+            .await
+            .expect("ended");
+        let removed = new_agent("bbbbbb", "builder-2", &type_id, "term-2");
+        db.agent_record_save(&removed).await.expect("save");
+        db.agent_record_remove_failed_start(&removed.short_id)
+            .await
+            .expect("removed");
+
+        for reused in ["aaaaaa", "bbbbbb"] {
+            let before = both_tables(&db).await;
+            let err = db
+                .agent_record_save(&new_agent(reused, "builder-9", &type_id, "term-9"))
+                .await
+                .expect_err("a given id must refuse");
+            assert_taken(&err, "short_id");
+            assert_eq!(
+                both_tables(&db).await,
+                before,
+                "{reused}: a refused save wrote"
+            );
+        }
+        db.agent_record_save(&new_agent("cccccc", "builder-9", &type_id, "term-9"))
+            .await
+            .expect("control: a new id saves");
+    }
+
+    /// An unknown type id, an empty name, an empty terminal and a folder that
+    /// is not absolute are each refused naming their field, and both tables
+    /// are unchanged after each.
+    #[tokio::test]
+    async fn agent_record_bad_fields_are_refused_with_their_field() {
+        let (db, type_id) = db_with_type().await;
+        db.agent_record_save(&new_agent("aaaaaa", "builder-1", &type_id, "term-1"))
+            .await
+            .expect("a stored agent, so unchanged is not vacuous");
+        let good = || new_agent("bbbbbb", "builder-2", &type_id, "term-2");
+        let mut cases: Vec<(&str, NewAgentRecord)> = Vec::new();
+        let mut unknown_type = good();
+        unknown_type.type_id = "00000000-0000-4000-8000-000000000000".to_owned();
+        cases.push(("type_id", unknown_type));
+        for blank in ["", "  "] {
+            let mut empty_name = good();
+            empty_name.name = blank.to_owned();
+            cases.push(("name", empty_name));
+            let mut empty_terminal = good();
+            empty_terminal.terminal = Some(blank.to_owned());
+            cases.push(("terminal", empty_terminal));
+        }
+        let mut relative_start = good();
+        relative_start.start_folder = Utf8PathBuf::from("agents/bbbbbb");
+        cases.push(("start_folder", relative_start));
+        let mut relative_working = good();
+        relative_working.working_folder = Some(Utf8PathBuf::from("lanes/bbbbbb"));
+        cases.push(("working_folder", relative_working));
+
+        for (want, agent) in cases {
+            let before = both_tables(&db).await;
+            let err = db
+                .agent_record_save(&agent)
+                .await
+                .expect_err("a bad field must refuse");
+            assert!(
+                matches!(&err, SettingsError::InvalidAgentRecord { field, .. } if *field == want),
+                "{want}: {err:?}"
+            );
+            assert!(err.is_declaration_refusal(), "{err:?}");
+            assert!(err.to_string().contains(want), "{err}");
+            assert_eq!(
+                both_tables(&db).await,
+                before,
+                "{want}: a refused save wrote"
+            );
+        }
+        db.agent_record_save(&good())
+            .await
+            .expect("control: the same agent with good fields saves");
+    }
+
+    /// A failed start's removal deletes the row and frees its name and
+    /// terminal; its short id stays given.
+    #[tokio::test]
+    async fn agent_record_remove_failed_start_frees_the_name_and_terminal_not_the_id() {
+        let (db, type_id) = db_with_type().await;
+        let failed = new_agent("aaaaaa", "builder-1", &type_id, "term-1");
+        db.agent_record_save(&failed).await.expect("save");
+        db.agent_record_remove_failed_start(&failed.short_id)
+            .await
+            .expect("removed");
+        assert_eq!(
+            db.agent_record_get(&failed.short_id).await.expect("get"),
+            None
+        );
+        assert!(
+            db.agent_short_ids_given()
+                .await
+                .expect("ids")
+                .contains(&failed.short_id),
+            "the id must stay given"
+        );
+        db.agent_record_save(&new_agent("bbbbbb", "builder-1", &type_id, "term-1"))
+            .await
+            .expect("the name and terminal save again");
+        let err = db
+            .agent_record_save(&new_agent("aaaaaa", "builder-2", &type_id, "term-2"))
+            .await
+            .expect_err("the removed start's id stays given");
+        assert_taken(&err, "short_id");
+    }
+
+    /// A removal of a living agent, an ended agent or an unknown id is
+    /// refused, and the row is unchanged.
+    #[tokio::test]
+    async fn agent_record_remove_failed_start_refuses_a_living_an_ended_and_an_unknown_agent() {
+        let (db, type_id) = db_with_type().await;
+        let living = new_agent("aaaaaa", "builder-1", &type_id, "term-1");
+        db.agent_record_save(&living).await.expect("save");
+        db.agent_record_mark_living(&living.short_id)
+            .await
+            .expect("living");
+        let ended = new_agent("bbbbbb", "builder-2", &type_id, "term-2");
+        db.agent_record_save(&ended).await.expect("save");
+        db.agent_record_mark_living(&ended.short_id)
+            .await
+            .expect("living");
+        db.agent_record_mark_ended(&ended.short_id, at(1_800_000_100))
+            .await
+            .expect("ended");
+
+        for (short_id, found) in [
+            (&living.short_id, AgentState::Living),
+            (&ended.short_id, AgentState::Ended),
+        ] {
+            let before = both_tables(&db).await;
+            let err = db
+                .agent_record_remove_failed_start(short_id)
+                .await
+                .expect_err("only a starting agent is removed");
+            assert_state_refused(&err, found);
+            assert_eq!(both_tables(&db).await, before, "a refused removal wrote");
+        }
+        let before = both_tables(&db).await;
+        let err = db
+            .agent_record_remove_failed_start(&id("zzzzzz"))
+            .await
+            .expect_err("an unknown id must refuse");
+        assert!(
+            matches!(&err, SettingsError::AgentRecordNotFound { short_id } if short_id == "zzzzzz"),
+            "{err:?}"
+        );
+        assert_eq!(both_tables(&db).await, before, "a refused removal wrote");
+    }
+
+    /// A removal that comes after the agent was marked living is refused, and
+    /// the living row stays as it was.
+    #[tokio::test]
+    async fn agent_record_a_late_removal_after_mark_living_is_refused() {
+        let (db, type_id) = db_with_type().await;
+        let agent = new_agent("aaaaaa", "builder-1", &type_id, "term-1");
+        db.agent_record_save(&agent).await.expect("save");
+        let living = db
+            .agent_record_mark_living(&agent.short_id)
+            .await
+            .expect("living");
+        let err = db
+            .agent_record_remove_failed_start(&agent.short_id)
+            .await
+            .expect_err("a late removal must refuse");
+        assert_state_refused(&err, AgentState::Living);
+        assert_eq!(
+            db.agent_record_get(&agent.short_id).await.expect("get"),
+            Some(living)
+        );
+    }
+
+    /// Each state write refuses an agent in another state than it expects,
+    /// with the state found, and changes nothing.
+    #[tokio::test]
+    async fn agent_record_state_writes_refuse_the_wrong_state() {
+        let (db, type_id) = db_with_type().await;
+        let agent = new_agent("aaaaaa", "builder-1", &type_id, "term-1");
+        db.agent_record_save(&agent).await.expect("save");
+
+        let before = both_tables(&db).await;
+        let err = db
+            .agent_record_mark_ended(&agent.short_id, at(1_800_000_100))
+            .await
+            .expect_err("a starting agent cannot be ended");
+        assert_state_refused(&err, AgentState::Starting);
+        assert_eq!(both_tables(&db).await, before, "a refused end wrote");
+
+        db.agent_record_mark_living(&agent.short_id)
+            .await
+            .expect("living");
+        let before = both_tables(&db).await;
+        let err = db
+            .agent_record_mark_living(&agent.short_id)
+            .await
+            .expect_err("a second mark living must refuse");
+        assert_state_refused(&err, AgentState::Living);
+        assert_eq!(both_tables(&db).await, before, "a refused mark wrote");
+
+        db.agent_record_mark_ended(&agent.short_id, at(1_800_000_100))
+            .await
+            .expect("ended");
+        let before = both_tables(&db).await;
+        let err = db
+            .agent_record_mark_ended(&agent.short_id, at(1_800_000_200))
+            .await
+            .expect_err("a second end must refuse");
+        assert_state_refused(&err, AgentState::Ended);
+        let err = db
+            .agent_record_mark_living(&agent.short_id)
+            .await
+            .expect_err("an ended agent cannot be marked living");
+        assert_state_refused(&err, AgentState::Ended);
+        assert_eq!(both_tables(&db).await, before, "a refused write wrote");
+
+        for err in [
+            db.agent_record_mark_living(&id("zzzzzz")).await,
+            db.agent_record_mark_ended(&id("zzzzzz"), at(1_800_000_300))
+                .await,
+        ]
+        .map(|result| result.expect_err("an unknown id must refuse"))
+        {
+            assert!(
+                matches!(&err, SettingsError::AgentRecordNotFound { .. }),
+                "{err:?}"
+            );
+            assert!(!err.is_declaration_refusal(), "{err:?}");
+        }
+    }
+
+    /// Marking an agent ended changes its state, `ended_at` and `holds_name`
+    /// and nothing else, the row's own id included.
+    #[tokio::test]
+    async fn agent_record_mark_ended_changes_state_ended_at_and_holds_name_only() {
+        let (db, type_id) = db_with_type().await;
+        let agent = new_agent("aaaaaa", "builder-1", &type_id, "term-1");
+        db.agent_record_save(&agent).await.expect("save");
+        let living = db
+            .agent_record_mark_living(&agent.short_id)
+            .await
+            .expect("living");
+        let uuid = "SELECT uuid FROM agent_records WHERE short_id = 'aaaaaa'";
+        let uuid_before = rows_of(&db, uuid).await;
+        let ended_at = at(1_800_000_100);
+        let ended = db
+            .agent_record_mark_ended(&agent.short_id, ended_at)
+            .await
+            .expect("ended");
+        assert_eq!(
+            ended,
+            AgentRecord {
+                state: AgentState::Ended,
+                ended_at: Some(ended_at),
+                holds_name: false,
+                ..living
+            }
+        );
+        assert_eq!(
+            db.agent_record_get(&agent.short_id).await.expect("get"),
+            Some(ended)
+        );
+        assert_eq!(rows_of(&db, uuid).await, uuid_before);
+        assert_eq!(
+            db.agent_record_holding_name("builder-1")
+                .await
+                .expect("by name"),
+            None
+        );
+        assert_eq!(
+            db.agent_record_holding_terminal("term-1")
+                .await
+                .expect("by terminal"),
+            None
+        );
+    }
+
+    /// A row whose state is a word this build does not know fails every read
+    /// with its own error, which leaves the word out; it is never read as
+    /// ended, and no state write passes it.
+    #[tokio::test]
+    async fn agent_record_an_unknown_state_word_fails_the_read() {
+        let (db, type_id) = db_with_type().await;
+        let agent = new_agent("aaaaaa", "builder-1", &type_id, "term-1");
+        db.agent_record_save(&agent).await.expect("save");
+        db.conn()
+            .execute(
+                "UPDATE agent_records SET state = 'paused' WHERE short_id = 'aaaaaa'",
+                (),
+            )
+            .await
+            .expect("a word written around the store");
+        let before = both_tables(&db).await;
+
+        let unknown = |err: &SettingsError| {
+            matches!(err, SettingsError::UnknownAgentState { short_id } if short_id == "aaaaaa")
+                && !err.to_string().contains("paused")
+        };
+        let err = db
+            .agent_record_get(&agent.short_id)
+            .await
+            .expect_err("get must fail");
+        assert!(unknown(&err), "{err:?}");
+        let err = db
+            .agent_record_holding_name("builder-1")
+            .await
+            .expect_err("by name must fail");
+        assert!(unknown(&err), "{err:?}");
+        let err = db
+            .agent_record_holding_terminal("term-1")
+            .await
+            .expect_err("by terminal must fail");
+        assert!(unknown(&err), "{err:?}");
+        let err = db
+            .agent_record_list(None)
+            .await
+            .expect_err("list must fail");
+        assert!(unknown(&err), "{err:?}");
+        let err = db
+            .agent_held_names()
+            .await
+            .expect_err("held names must fail");
+        assert!(unknown(&err), "{err:?}");
+        assert_eq!(
+            db.agent_short_ids_given().await.expect("ids given"),
+            BTreeSet::from([agent.short_id.clone()]),
+            "the ids ever given hold no state and stay readable"
+        );
+        let err = db
+            .agent_record_mark_living(&agent.short_id)
+            .await
+            .expect_err("mark living must fail");
+        assert!(unknown(&err), "{err:?}");
+        let err = db
+            .agent_record_mark_ended(&agent.short_id, at(1_800_000_100))
+            .await
+            .expect_err("mark ended must fail");
+        assert!(unknown(&err), "{err:?}");
+        let err = db
+            .agent_record_remove_failed_start(&agent.short_id)
+            .await
+            .expect_err("removal must fail");
+        assert!(unknown(&err), "{err:?}");
+        assert_eq!(both_tables(&db).await, before, "a failed write wrote");
+    }
+
+    /// Runs `setup` as plain SQL, then [`crate::agent_records::insert_or_refuse`]
+    /// for `agent`, in one transaction that is rolled back, and returns the
+    /// insert's refusal. The setup goes around the checks, so only the unique
+    /// indexes and the mapping meet it.
+    async fn refusal_after(db: &SettingsDb, setup: String, agent: NewAgentRecord) -> SettingsError {
+        let started_at = utc_rfc3339(agent.started_at).expect("a time");
+        db.conn()
+            .with_conn(move |conn| -> Result<SettingsError, SettingsError> {
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                tx.execute_batch(&setup).seal()?;
+                let refusal =
+                    insert_or_refuse(&tx, &agent, started_at).expect_err("the insert must refuse");
+                tx.rollback().seal()?;
+                Ok(refusal)
+            })
+            .await
+            .expect("the turn")
+    }
+
+    /// A unique-index refusal maps to the same typed refusal the checks give,
+    /// for the name, the terminal and the short id; a constraint refusal no
+    /// clash explains passes through as a backend error.
+    #[tokio::test]
+    async fn agent_record_a_unique_index_violation_maps_to_taken() {
+        let (db, type_id) = db_with_type().await;
+        let agent = || new_agent("aaaaaa", "builder-1", &type_id, "term-1");
+        let holder = |name: &str, terminal: &str| {
+            format!(
+                "INSERT INTO agent_records (short_id, name, type_id, terminal, start_folder,
+                     hylla_made_start_folder, working_folder, started_at, state, ended_at,
+                     holds_name)
+                 VALUES ('zzzzzz', '{name}', 't', '{terminal}', '/start', 0, NULL,
+                     '2026-01-01T00:00:00Z', 'living', NULL, 1);"
+            )
+        };
+        let cases = [
+            ("name", holder("builder-1", "term-9")),
+            ("terminal", holder("builder-9", "term-1")),
+            (
+                "short_id",
+                "INSERT INTO agent_short_ids_given (short_id) VALUES ('aaaaaa');".to_owned(),
+            ),
+        ];
+        let before = both_tables(&db).await;
+        for (want, setup) in cases {
+            let err = refusal_after(&db, setup, agent()).await;
+            assert_taken(&err, want);
+        }
+
+        let err = refusal_after(
+            &db,
+            "CREATE TEMP TRIGGER agent_record_refuse_every_insert
+                 BEFORE INSERT ON agent_records
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+                .to_owned(),
+            agent(),
+        )
+        .await;
+        assert!(
+            matches!(&err, SettingsError::Backend(_)) && is_constraint(&err),
+            "{err:?}"
+        );
+        assert!(!err.is_declaration_refusal(), "{err:?}");
+        assert_eq!(both_tables(&db).await, before, "a rolled-back setup stayed");
+        db.agent_record_save(&agent())
+            .await
+            .expect("control: the same agent saves once nothing clashes");
+    }
+
+    /// The held names and the ids ever given read back in the forms B3's
+    /// functions take: an ended agent's name is given again, its id is not.
+    #[tokio::test]
+    async fn agent_record_held_names_and_given_ids_feed_the_naming_functions() {
+        let (db, type_id) = db_with_type().await;
+        let rule = NamingRule::parse("{type}-{n}").expect("rule");
+        // The second id draws `aaaaaa` again first, so it must be redrawn.
+        let mut script = [0_u32; 6].into_iter().chain([0; 6]).chain([1; 6]);
+        let mut draw = || script.next().expect("a scripted draw");
+
+        let held = db.agent_held_names().await.expect("held");
+        let given = db.agent_short_ids_given().await.expect("given");
+        assert!(held.is_empty() && given.is_empty());
+        let mut first = new_agent("zzzzzz", "unused", &type_id, "term-1");
+        first.name = readable_name(&rule, "builder", &held).expect("a name");
+        first.short_id = draw_short_id(&given, &mut draw).expect("an id");
+        db.agent_record_save(&first).await.expect("save");
+        assert_eq!(
+            db.agent_held_names().await.expect("held"),
+            BTreeSet::from(["builder-1".to_owned()])
+        );
+        db.agent_record_mark_living(&first.short_id)
+            .await
+            .expect("living");
+        db.agent_record_mark_ended(&first.short_id, at(1_800_000_100))
+            .await
+            .expect("ended");
+
+        let held = db.agent_held_names().await.expect("held");
+        let given = db.agent_short_ids_given().await.expect("given");
+        assert_eq!(given, BTreeSet::from([id("aaaaaa")]));
+        let mut second = new_agent("zzzzzz", "unused", &type_id, "term-2");
+        second.name = readable_name(&rule, "builder", &held).expect("a name");
+        second.short_id = draw_short_id(&given, &mut draw).expect("an id");
+        assert_eq!(
+            (second.name.as_str(), second.short_id.as_str()),
+            ("builder-1", "bbbbbb")
+        );
+        db.agent_record_save(&second).await.expect("save");
+        assert_eq!(
+            db.agent_short_ids_given().await.expect("given"),
+            BTreeSet::from([id("aaaaaa"), id("bbbbbb")])
+        );
+    }
+}

@@ -1,5 +1,4 @@
-//! Spawn lineage — the chain a workflow admission would carry
-//! (`docs/MVP_DECISIONS_LOG.md` DL-171).
+//! Spawn lineage — the chain a workflow admission would carry.
 //!
 //! WHY this type exists: a Hylla-spawned agent that shells `hylla workflow run`
 //! gets a FRESH PROCESS with a fresh `RunSpec`, which carries no depth from the

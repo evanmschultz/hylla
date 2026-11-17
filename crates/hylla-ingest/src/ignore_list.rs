@@ -1,5 +1,4 @@
-//! The ignore list ONE ingest call declares, beyond `.gitignore` (DL-383
-//! item 3).
+//! The ignore list ONE ingest call declares, beyond `.gitignore`.
 //!
 //! Gitignore syntax, because it is the syntax every user already writes. It is
 //! per call and never stored: an ingest that needs it must say so every time,

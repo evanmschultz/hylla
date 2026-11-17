@@ -4,9 +4,9 @@
 //! The picker's answer is drained by cursor: every page says where it starts,
 //! how many candidates match in all, and where the next page starts, so a
 //! page that holds fewer than match is never mistaken for all of them.
-//! Comments searched across the board say no total: they are found a slice at
-//! a time ([`crate::links_comments`]), and `next` alone says
-//! more follow.
+//! Comments searched across the board say no total: the search stops when
+//! the page is full ([`crate::links_comments`]), and `next` alone says more
+//! follow.
 
 use hylla_settings::{FileTrust, SettingsDb, SettingsError};
 use hylla_work::{Changed, Place, Sight, SightHead, Subject, WorkError, WorkGraph};
@@ -207,7 +207,7 @@ pub struct LinkCandidates {
     /// Where this page starts among all that match.
     pub start: u64,
     /// How many match in all; absent for comments searched across the
-    /// board, which are found a slice at a time and never all counted.
+    /// board, whose search stops at a full page and never counts them all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<u64>,
     /// Where the next page starts; absent on the last page.
