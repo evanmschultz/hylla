@@ -148,7 +148,7 @@ pub(crate) enum Followed {
 
 /// Whether file `name` matches `pattern`, where each `*` stands for any run
 /// of characters and everything else is literal.
-fn name_matches(pattern: &str, name: &str) -> bool {
+pub(crate) fn name_matches(pattern: &str, name: &str) -> bool {
     let mut parts = pattern.split('*');
     let Some(first) = parts.next() else {
         return pattern == name;
