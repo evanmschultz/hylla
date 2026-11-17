@@ -2605,6 +2605,7 @@ pub(crate) fn changed(card: &WorkNode) -> CardChangeOutcome {
         kind: card.card_kind.clone(),
         colour: card.colour.clone(),
         queue_push_failed: None,
+        not_held: None,
     }
 }
 

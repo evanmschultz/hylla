@@ -2861,6 +2861,11 @@ pub struct CardStateOutput {
     /// its next event.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue_push_failed: Option<String>,
+    /// Present when an edit of who the card goes to added a name nobody holds
+    /// now, or when who holds its names could not be checked. The write is
+    /// stored either way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_held: Option<NotHeldOutput>,
 }
 
 /// A move's operation result, separate from the card version's authorship.
@@ -3397,6 +3402,10 @@ pub struct ReplyOutput {
     /// answer stands, and each of them is handed its work by its next event.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue_push_failed: Option<String>,
+    /// Present when the reply reached a name nobody holds now, or when who
+    /// holds its names could not be checked. The write is stored either way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_held: Option<NotHeldOutput>,
 }
 
 /// A node written by a card tool.
@@ -7724,10 +7733,15 @@ impl HyllaServer {
                 .map_err(|source| CardToolError::work(TOOL, source))?;
             let to = self.addressed(TOOL, &maker, to, Some(&card.id)).await?;
             let changed = board
-                .set_recipients(&card, &author, to)
+                .set_recipients_outcome(&card, &author, to)
                 .await
                 .map_err(|source| CardToolError::board(TOOL, source))?;
-            return Ok(card_state(key, changed, None));
+            // Only a name this change adds is newly reached.
+            let not_held = self.not_held(TOOL, &changed.added).await;
+            return Ok(CardStateOutput {
+                not_held,
+                ..card_state(key, changed.card, None)
+            });
         }
         let links = match params.links {
             Some(wire) => Some(
@@ -9204,13 +9218,15 @@ impl HyllaServer {
             self.reached(TOOL, Some(&card_key))?;
         }
         let limits = self.limits_for(TOOL)?;
+        // An answer and a follow-up alike go to whoever asked.
+        let asker = vec![question.author.as_str().to_owned()];
+        let not_held = self.not_held(TOOL, &asker).await;
         let (reply, pushed, queue_push_failed) = match params.follow_up {
             None => {
                 limits.check_body("answer", &params.body).map_err(refuse)?;
                 let links = self
                     .question_links(TOOL, work, &card_key, params.links)
                     .await?;
-                let asker = vec![question.author.as_str().to_owned()];
                 let answer = work
                     .answer_with_links(&question, author.clone(), params.body, asker, links.links)
                     .await
@@ -9247,8 +9263,7 @@ impl HyllaServer {
                             title: follow_up.title,
                             body: params.body,
                             refs,
-                            // A follow-up is a reply, so it goes to whoever asked.
-                            to: vec![question.author.as_str().to_owned()],
+                            to: asker,
                             terminal: self.terminal_identity().map(str::to_owned),
                         },
                         limits,
@@ -9271,6 +9286,7 @@ impl HyllaServer {
             author: reply.author.as_str().to_owned(),
             notify: pushed,
             queue_push_failed,
+            not_held,
         })
     }
 }
@@ -9294,6 +9310,7 @@ fn card_state(
         author: card.author.as_str().to_owned(),
         needs_you,
         queue_push_failed: None,
+        not_held: None,
     }
 }
 
@@ -14418,6 +14435,228 @@ mod tests {
             NotHeldOutput::told(&hylla_work::Unheld::Names(Vec::new())),
             None
         );
+    }
+
+    /// An answer and a follow-up go to whoever asked, so each answers with
+    /// the asker when nobody holds that name now. An asker a living agent's
+    /// record holds, and the developer, are never named. The lock read
+    /// answers only on macOS.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn names_held_an_answer_names_an_asker_nobody_holds() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sessions = tempfile::tempdir().expect("lock folder");
+        for name in ["planner", "reviewer", "developer"] {
+            std::fs::write(sessions.path().join(format!("{name}.lock")), b"").expect("a free lock");
+        }
+        let orch = board_server(&dir)
+            .await
+            .with_board_sessions_dir(sessions.path().to_owned());
+        let settings = orch.settings_db().expect("settings");
+        for name in ["planner", "reviewer"] {
+            settings
+                .board_identity_bind(name, &format!("u-{name}"))
+                .await
+                .expect("bound");
+        }
+        a_living_agent(settings, "reviewer").await;
+        orch.run_card_create(CardCreateParams {
+            card_id: Some("plan".into()),
+            author: "orchestrator".into(),
+            column: "backlog".into(),
+            title: "plan".into(),
+            body: "b".into(),
+            ..CardCreateParams::default()
+        })
+        .await
+        .expect("card");
+        let ask = |by: &str, title: &str| QuestionAskParams {
+            card_id: "plan".into(),
+            author: by.into(),
+            title: title.into(),
+            body: "a or b".into(),
+            to: named(&["developer"]),
+            ..QuestionAskParams::default()
+        };
+        let reply = |question: &str, follow_up: Option<FollowUpParams>| QuestionAnswerParams {
+            question_id: question.to_owned(),
+            author: "orchestrator".into(),
+            body: "a".into(),
+            follow_up,
+            links: Vec::new(),
+        };
+        let by_planner = orch
+            .run_question_ask(ask("planner", "Which first?"))
+            .await
+            .expect("ask");
+        let followed = orch
+            .run_question_answer(reply(
+                &by_planner.node_id,
+                Some(FollowUpParams {
+                    title: "Why a?".into(),
+                    refs: Vec::new(),
+                    work_refs: Vec::new(),
+                }),
+            ))
+            .await
+            .expect("follow-up");
+        let answered = orch
+            .run_question_answer(reply(&by_planner.node_id, None))
+            .await
+            .expect("answer");
+        for out in [&followed, &answered] {
+            assert_eq!(
+                serde_json::to_value(out).expect("json")["not_held"],
+                serde_json::json!({"names": ["planner"], "note": hylla_work::NOT_HELD_NOTE}),
+                "{out:?}"
+            );
+        }
+        let work = work_graph_reopen(&dir).await;
+        let stored = work
+            .node(&super::super::search::parse_node_id(
+                answered.node_id.clone(),
+            ))
+            .await
+            .expect("stored");
+        assert_eq!(stored.to, named(&["planner"]), "stored by name as before");
+
+        let by_reviewer = orch
+            .run_question_ask(ask("reviewer", "Which second?"))
+            .await
+            .expect("ask");
+        let held = orch
+            .run_question_answer(reply(&by_reviewer.node_id, None))
+            .await
+            .expect("answer");
+        let limits = *orch.limits_for("test").expect("limits");
+        let served = orch.work_graph().expect("work graph");
+        let card = served.id_for(WorkNodeKind::Card, "plan").expect("card id");
+        let by_developer = served
+            .ask(
+                &card,
+                NewQuestion {
+                    key: "by-developer".into(),
+                    author: Author::new(hylla_work::DEVELOPER).expect("author"),
+                    title: "Which third?".into(),
+                    body: "a or b".into(),
+                    refs: Vec::new(),
+                    to: named(&["orchestrator"]),
+                    terminal: None,
+                },
+                &limits,
+                &[],
+            )
+            .await
+            .expect("the developer asks");
+        let to_developer = orch
+            .run_question_answer(reply(&by_developer.id.to_string(), None))
+            .await
+            .expect("answer");
+        for out in [&held, &to_developer] {
+            assert!(
+                serde_json::to_value(out)
+                    .expect("json")
+                    .get("not_held")
+                    .is_none(),
+                "{out:?}"
+            );
+        }
+    }
+
+    /// An edit of who a card goes to answers with only the names it adds
+    /// that nobody holds now; a name already on the card is not named again,
+    /// and an added name that is held adds nothing. A move and a pin of the
+    /// same card carry no such field. The lock read answers only on macOS.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn names_held_a_recipients_change_names_only_added_names() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sessions = tempfile::tempdir().expect("lock folder");
+        for name in ["planner", "builder-1", "reviewer"] {
+            std::fs::write(sessions.path().join(format!("{name}.lock")), b"").expect("a free lock");
+        }
+        let orch = board_server(&dir)
+            .await
+            .with_board_sessions_dir(sessions.path().to_owned());
+        let settings = orch.settings_db().expect("settings");
+        for name in ["planner", "builder-1", "reviewer"] {
+            settings
+                .board_identity_bind(name, &format!("u-{name}"))
+                .await
+                .expect("bound");
+        }
+        a_living_agent(settings, "reviewer").await;
+        let made = orch
+            .run_card_create(CardCreateParams {
+                card_id: Some("plan".into()),
+                author: "orchestrator".into(),
+                column: "backlog".into(),
+                title: "plan".into(),
+                body: "b".into(),
+                to: named(&["planner"]),
+                ..CardCreateParams::default()
+            })
+            .await
+            .expect("card");
+        assert_eq!(
+            made.not_held.as_ref().map(|n| n.names.clone()),
+            Some(named(&["planner"])),
+            "control: nobody holds planner"
+        );
+        let edit = |to: &[&str]| CardEditParams {
+            card_key: "plan".into(),
+            author: "orchestrator".into(),
+            version: None,
+            title: None,
+            body: None,
+            links: None,
+            to: Some(named(to)),
+            editors: None,
+        };
+        let added = orch
+            .run_card_edit(edit(&["planner", "builder-1"]))
+            .await
+            .expect("edit");
+        assert_eq!(
+            serde_json::to_value(&added).expect("json")["not_held"],
+            serde_json::json!({"names": ["builder-1"], "note": hylla_work::NOT_HELD_NOTE}),
+            "{added:?}"
+        );
+        let held = orch
+            .run_card_edit(edit(&["planner", "builder-1", "reviewer"]))
+            .await
+            .expect("edit");
+        let moved = orch
+            .run_card_move(CardMoveParams {
+                card_key: "plan".into(),
+                author: "orchestrator".into(),
+                column: "backlog".into(),
+                position: Some(0),
+                ask: None,
+            })
+            .await
+            .expect("move");
+        let pinned = orch
+            .run_card_pin(CardPinParams {
+                card_key: "plan".into(),
+                author: "orchestrator".into(),
+                pinned: true,
+            })
+            .await
+            .expect("pin");
+        for json in [
+            serde_json::to_value(&held).expect("json"),
+            serde_json::to_value(&moved).expect("json"),
+            serde_json::to_value(&pinned).expect("json"),
+        ] {
+            assert!(json.get("not_held").is_none(), "{json}");
+        }
+        let work = work_graph_reopen(&dir).await;
+        let card = work
+            .node(&super::super::search::parse_node_id(held.node_id.clone()))
+            .await
+            .expect("stored");
+        assert_eq!(card.to, named(&["planner", "builder-1", "reviewer"]));
     }
 
     /// What a serve bound to `session` would hand its session now, as item ids.

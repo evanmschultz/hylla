@@ -409,6 +409,16 @@ pub struct MoveOutcome {
     pub queue_push_failed: Option<String>,
 }
 
+/// What a change of who a card goes to did.
+#[derive(Debug)]
+pub struct RecipientsSet {
+    /// The card as changed.
+    pub card: WorkNode,
+    /// The names this change added, by current name, in the order given;
+    /// empty when nothing changed.
+    pub added: Vec<String>,
+}
+
 /// The board in one work graph and one `settings.db`.
 pub struct Board<'a> {
     work: &'a WorkGraph,
@@ -1262,6 +1272,21 @@ impl<'a> Board<'a> {
         by: &Author,
         to: Vec<String>,
     ) -> Result<WorkNode, BoardControlError> {
+        self.set_recipients_outcome(card, by, to)
+            .await
+            .map(|outcome| outcome.card)
+    }
+
+    /// [`Self::set_recipients`], which also says the names the change added.
+    ///
+    /// # Errors
+    /// As [`Self::set_recipients`].
+    pub async fn set_recipients_outcome(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        to: Vec<String>,
+    ) -> Result<RecipientsSet, BoardControlError> {
         let column = Self::column_of(card)?.to_owned();
         let names = self.settings.board_names().await?;
         let current = |name: &String| names.current(name).to_owned();
@@ -1275,7 +1300,10 @@ impl<'a> Board<'a> {
         let added: Vec<String> = next.iter().filter(|n| !was.contains(n)).cloned().collect();
         let removed: Vec<String> = was.iter().filter(|n| !next.contains(n)).cloned().collect();
         if added.is_empty() && removed.is_empty() {
-            return Ok(self.work.node(&card.id).await?);
+            return Ok(RecipientsSet {
+                card: self.work.node(&card.id).await?,
+                added,
+            });
         }
         let columns = board_columns(self.settings).await?;
         let private = columns.is_private(&column);
@@ -1323,14 +1351,18 @@ impl<'a> Board<'a> {
         let line = ChangeLine {
             author: by.clone(),
             body,
-            change: BoardChange::Recipients { added, removed },
+            change: BoardChange::Recipients {
+                added: added.clone(),
+                removed,
+            },
             to: line_to,
         };
         let change = CardChange {
             to: Some(next),
             ..CardChange::default()
         };
-        self.write(card, change, Vec::new(), line, &columns).await
+        let card = self.write(card, change, Vec::new(), line, &columns).await?;
+        Ok(RecipientsSet { card, added })
     }
 
     /// Changes who besides its author may edit `card`'s title and text, to

@@ -31,6 +31,11 @@ struct Scene {
     runner: CardAnswerRunner,
     work: WorkGraph,
     settings: SettingsDb,
+    /// The folder where each live session holds its board name, as the
+    /// runner reads it; nothing makes it until a test does. Only macOS
+    /// reads a lock.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    sessions: PathBuf,
 }
 
 /// The runner as a host opens it, over a fresh data root, beside a project
@@ -99,6 +104,7 @@ async fn scene() -> Scene {
     .await
     .expect("audit.db");
     let work = WorkGraph::open(&dirs, &cascade).await.expect("work.db");
+    let sessions = dirs.board_sessions().path.into_std_path_buf();
     let runner = CardAnswerRunner::open(
         settings.clone(),
         audit,
@@ -116,6 +122,7 @@ async fn scene() -> Scene {
         runner,
         work,
         settings,
+        sessions,
     }
 }
 
@@ -1044,5 +1051,91 @@ async fn the_persons_delete_reaches_the_queue_and_says_when_it_could_not() {
         .expect("write the row");
     let outcome = delete(&doomed.record.card).await;
     assert!(outcome.queue_push_failed.is_some(), "{outcome:?}");
+    s.runner.caught_up().await;
+}
+
+/// An answer and a decision left unpicked go to whoever asked, so each
+/// answers with an asker nobody holds now. A picked name whose lock cannot be
+/// read counts as held and adds nothing to the answer. Each is stored by name
+/// as before. The lock read
+/// answers only on macOS.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn names_held_an_answer_names_an_asker_nobody_holds() {
+    let s = scene().await;
+    std::fs::create_dir_all(&s.sessions).expect("lock folder");
+    std::fs::write(s.sessions.join("planner.lock"), b"").expect("a free lock");
+    s.settings
+        .board_recipients_set(&hylla_settings::BoardRecipients {
+            default: vec!["planner".to_owned(), "builder".to_owned()],
+        })
+        .await
+        .expect("recipients");
+    let told = serde_json::json!({"names": ["planner"], "note": hylla_work::NOT_HELD_NOTE});
+
+    let (card, question) = s.board_question("asked").await;
+    let answered = s
+        .runner
+        .answer_with_files(&card, &question, "Yes.", Vec::new(), None)
+        .await
+        .expect("an unpicked answer");
+    assert_eq!(
+        serde_json::to_value(&answered).expect("json")["not_held"],
+        told,
+        "{answered:?}"
+    );
+    let answers = s.answers(&card).await;
+    let stored = answers
+        .iter()
+        .find(|a| a.id == answered.answer_id)
+        .expect("the answer");
+    assert_eq!(
+        stored.to,
+        ["planner", "builder"],
+        "stored by name as before"
+    );
+
+    let (settings_card, request) = s.settings_question("decide").await;
+    let decided = s
+        .runner
+        .answer_request(CardAnswerRequest {
+            card_id: settings_card,
+            question_id: request,
+            text: "No.".to_owned(),
+            to: None,
+            attachments: Vec::new(),
+            decision: Some(CardDecision::Deny),
+            links: Vec::new(),
+        })
+        .await
+        .expect("an unpicked decision");
+    assert_eq!(
+        serde_json::to_value(&decided).expect("json")["not_held"],
+        told,
+        "{decided:?}"
+    );
+
+    let (card, question) = s.board_question("held").await;
+    let held = s
+        .runner
+        .answer_request(CardAnswerRequest {
+            card_id: card,
+            question_id: question,
+            text: "Yes.".to_owned(),
+            to: Some(vec!["builder".to_owned()]),
+            attachments: Vec::new(),
+            decision: None,
+            links: Vec::new(),
+        })
+        .await
+        .expect("a picked answer");
+    assert_eq!(held.not_held, None);
+    assert!(
+        serde_json::to_value(&held)
+            .expect("json")
+            .get("not_held")
+            .is_none(),
+        "{held:?}"
+    );
     s.runner.caught_up().await;
 }

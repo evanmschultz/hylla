@@ -1377,6 +1377,94 @@ mod tests {
         }
     }
 
+    /// A change of who a card goes to answers with only the names it adds
+    /// that nobody holds now: a name already on the card is not named again,
+    /// and an added name whose lock cannot be read counts as held and adds
+    /// nothing. With no lock folder
+    /// nothing is named. Each change is stored as before. The lock read
+    /// answers only on macOS.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn names_held_a_recipients_change_names_only_added_names() {
+        let (work, settings) = (work().await, settings().await);
+        let sessions = tempfile::tempdir().expect("lock folder");
+        for name in ["valv", "lagom"] {
+            settings
+                .board_identity_bind(name, &format!("u-{name}"))
+                .await
+                .expect("bound");
+            std::fs::write(sessions.path().join(format!("{name}.lock")), b"").expect("a free lock");
+        }
+        let column = a_column(&settings).await;
+        let mut request = create("k-edit", "For valv", &column, vec![]);
+        request.to = Some(to(&["valv"]));
+        let card_id = card_create(&work, &settings, &person(), request)
+            .await
+            .expect("card")
+            .card_id;
+        let id = crate::parse_node_id(&card_id).expect("id");
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
+                .expect("limits definition"),
+        );
+        let limits = hylla_work::WorkLimits::resolve(&cascade).expect("limits");
+        let edit = async |names: Vec<String>| crate::dto::CardEditRequest {
+            card_id: card_id.clone(),
+            card_version: work.node(&id).await.expect("card").uuid.to_string(),
+            title: None,
+            body: None,
+            links: None,
+            to: Some(names),
+            editors: None,
+        };
+        let send_to = async |names: Vec<String>| {
+            crate::board_control::kanban_card_edit_with_locks(
+                &work,
+                &settings,
+                Some(sessions.path()),
+                &limits,
+                edit(names).await,
+                person(),
+            )
+            .await
+            .expect("recipients change")
+        };
+        let added = send_to(to(&["valv", "lagom"])).await;
+        assert_eq!(
+            serde_json::to_value(&added).expect("json")["not_held"],
+            serde_json::json!({"names": ["lagom"], "note": hylla_work::NOT_HELD_NOTE}),
+            "{added:?}"
+        );
+        let held = send_to(to(&["valv", "lagom", DEFAULT])).await;
+        let removed = send_to(to(&[DEFAULT])).await;
+        let no_folder = crate::board_control::kanban_card_edit(
+            &work,
+            &settings,
+            &limits,
+            edit(to(&[DEFAULT, "valv"])).await,
+            person(),
+        )
+        .await
+        .expect("recipients change");
+        for outcome in [&held, &removed, &no_folder] {
+            assert_eq!(outcome.not_held, None, "{outcome:?}");
+            assert!(
+                serde_json::to_value(outcome)
+                    .expect("json")
+                    .get("not_held")
+                    .is_none(),
+                "{outcome:?}"
+            );
+        }
+        let card = kanban_card(&work, &card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card");
+        assert_eq!(card.to, to(&[DEFAULT, "valv"]), "stored as before");
+    }
+
     /// An old name is an alias: a comment addressed to it is stored, and so
     /// delivered, under the one current name it means.
     #[tokio::test]

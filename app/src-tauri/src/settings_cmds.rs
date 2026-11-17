@@ -747,9 +747,10 @@ pub(crate) async fn card_edit_impl(
 ) -> Result<CardChangeOutcome, String> {
     crate::attachments::files_authorized(registry, &request.sent_paths()).map_err(|r| r.error)?;
     let limits = hylla_fe_api::WorkLimits::resolve(state.cascade()).map_err(|e| e.to_string())?;
-    board_control::kanban_card_edit(
+    board_control::kanban_card_edit_with_locks(
         state.work(),
         state.settings(),
+        Some(state.board_sessions()),
         &limits,
         request,
         board_person()?,

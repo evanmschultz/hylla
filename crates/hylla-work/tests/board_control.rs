@@ -10,7 +10,7 @@
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_model::NodeId;
-use hylla_settings::{BoardRecipients, SettingsDb, SettingsError};
+use hylla_settings::{BoardAliases, BoardRecipients, SettingsDb, SettingsError};
 use hylla_work::{
     Author, Board, BoardChange, BoardControlError, CardChange, ChangeLine, EntryMeta, NewCard,
     NewWorkNode, OrderWrite, WorkEdgeKind, WorkError, WorkGraph, WorkLimits, WorkNode,
@@ -2447,6 +2447,81 @@ async fn a_cards_recipients_change_with_a_line_naming_who() {
     assert_eq!(said[2].body, "Added builder. Removed orchestrator.");
     assert_eq!(said[2].to, ["builder"], "told once, by the line");
     assert_eq!(back.to, ["planner", "builder"]);
+}
+
+/// A change of who a card goes to says the names it added, by current name:
+/// none when the list is the same, none when it only removes, none for an
+/// older name of one the card already goes to, and only the new name when it
+/// removes one and adds another.
+#[tokio::test]
+async fn names_held_a_change_names_only_the_names_it_adds() {
+    let s = stores().await;
+    s.settings
+        .board_aliases_set(&BoardAliases {
+            aliases: [("planner-old".to_owned(), "planner".to_owned())]
+                .into_iter()
+                .collect(),
+        })
+        .await
+        .expect("aliases");
+    let board = Board::new(&s.work, &s.settings);
+    let c = card(&s, "added", "backlog").await;
+    let names = |n: &[&str]| n.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+
+    let first = board
+        .set_recipients_outcome(&now(&s, &c).await, &developer(), names(&["planner"]))
+        .await
+        .expect("to planner");
+    assert_eq!(first.added, ["planner"], "control: a first name is added");
+    let both = board
+        .set_recipients_outcome(&first.card, &developer(), names(&["planner", "reviewer"]))
+        .await
+        .expect("both");
+    assert_eq!(both.added, ["reviewer"]);
+    assert_eq!(both.card.to, ["planner", "reviewer"]);
+
+    let same = board
+        .set_recipients_outcome(&both.card, &developer(), names(&["planner", "reviewer"]))
+        .await
+        .expect("no change");
+    assert!(same.added.is_empty(), "{:?}", same.added);
+    assert_eq!(same.card.to, ["planner", "reviewer"]);
+    let old_name = board
+        .set_recipients_outcome(
+            &same.card,
+            &developer(),
+            names(&["planner-old", "reviewer"]),
+        )
+        .await
+        .expect("an older name");
+    assert!(old_name.added.is_empty(), "{:?}", old_name.added);
+    assert_eq!(old_name.card.to, ["planner", "reviewer"]);
+    assert_eq!(lines(&s, &c).await.len(), 2, "neither wrote anything");
+
+    let fewer = board
+        .set_recipients_outcome(&old_name.card, &developer(), names(&["reviewer"]))
+        .await
+        .expect("planner off");
+    assert!(fewer.added.is_empty(), "{:?}", fewer.added);
+    assert_eq!(fewer.card.to, ["reviewer"]);
+
+    let back = board
+        .set_recipients_outcome(
+            &fewer.card,
+            &developer(),
+            names(&["reviewer", "planner-old"]),
+        )
+        .await
+        .expect("planner back");
+    assert_eq!(back.added, ["planner"], "control: added, by current name");
+    assert_eq!(back.card.to, ["reviewer", "planner"]);
+
+    let swap = board
+        .set_recipients_outcome(&back.card, &developer(), names(&["planner", "builder"]))
+        .await
+        .expect("reviewer off, builder on");
+    assert_eq!(swap.added, ["builder"]);
+    assert_eq!(swap.card.to, ["planner", "builder"]);
 }
 
 /// A declared default recipient taken off a card hears nothing more, even

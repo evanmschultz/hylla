@@ -67,6 +67,24 @@ pub async fn kanban_card_edit(
     request: CardEditRequest,
     by: Author,
 ) -> Result<CardChangeOutcome, CardChangeError> {
+    kanban_card_edit_with_locks(work, settings, None, limits, request, by).await
+}
+
+/// [`crate::board_control::kanban_card_edit`], whose answer to a change of
+/// who the card goes to names each name it adds that nobody holds now, read
+/// by the board-name locks in `sessions`. With no folder every name counts
+/// as held.
+///
+/// # Errors
+/// As [`crate::board_control::kanban_card_edit`].
+pub async fn kanban_card_edit_with_locks(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    sessions: Option<&std::path::Path>,
+    limits: &WorkLimits,
+    request: CardEditRequest,
+    by: Author,
+) -> Result<CardChangeOutcome, CardChangeError> {
     let limits = &writers_limits(limits, &by);
     let card = shown_card(work, &request.card_id, &request.card_version).await?;
     if let Some(editors) = request.editors {
@@ -106,11 +124,16 @@ pub async fn kanban_card_edit(
             }
             other => Err(other),
         })?;
-        let changed = Board::new(work, settings)
-            .set_recipients(&card, &by, to)
+        let set = Board::new(work, settings)
+            .set_recipients_outcome(&card, &by, to)
             .await
             .map_err(|e| CardChangeError::of(&request.card_id, e))?;
-        return Ok(crate::work_board::changed(&changed));
+        // Only a name this change adds is newly reached.
+        let not_held = crate::card_write::nobody_holds(settings, sessions, &set.added).await;
+        return Ok(CardChangeOutcome {
+            not_held,
+            ..changed(&set.card)
+        });
     }
     let Some(links) = request.links else {
         let edited = Board::new(work, settings)
