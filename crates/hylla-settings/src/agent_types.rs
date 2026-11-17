@@ -5,7 +5,8 @@
 //! the id, so a rename breaks nothing.
 //!
 //! The lagom limit is checked in the same transaction as the write, so a type
-//! never names a ceiling that does not exist. A refusal writes nothing.
+//! never names a ceiling that does not exist. A naming rule must parse, so
+//! every stored type can name an agent. A refusal writes nothing.
 
 use serde_json::Value as Json;
 use time::OffsetDateTime;
@@ -14,7 +15,7 @@ use crate::db::{Query, Row, Transaction, TransactionBehavior, Value};
 use crate::lagom_assets::lagom_asset_declared_on;
 use crate::retry::{begin_with_lock_retry, commit_with_lock_retry, count_returned_with_lock_retry};
 use crate::util::{self, Listing, list_drained};
-use crate::{LagomAsset, SealDriverError, SettingsDb, SettingsError};
+use crate::{LagomAsset, NamingRule, SealDriverError, SettingsDb, SettingsError};
 
 /// The table, named once for the refusal that cites it.
 const TABLE: &str = "agent_types";
@@ -126,7 +127,8 @@ pub struct AgentTypeDeclaration {
     pub prompt_parts: Vec<String>,
     /// Skill names.
     pub skills: Vec<String>,
-    /// How an agent of this type is named, stored as written.
+    /// How an agent of this type is named: a rule [`crate::NamingRule::parse`]
+    /// accepts, stored as written.
     pub naming_rule: String,
     /// The rule for the start folder and what is copied into it, stored as written.
     pub start_folder_rule: String,
@@ -272,6 +274,7 @@ impl SettingsDb {
     ///
     /// # Errors
     /// [`SettingsError::InvalidAgentTypeName`] for a blank or padded name;
+    /// [`SettingsError::InvalidNamingRule`] when `naming_rule` does not parse;
     /// [`SettingsError::AgentTypeFieldRequired`] for an update that leaves out
     /// `when_cut_off` or `fresh_or_kept`, since an update replaces every field;
     /// [`SettingsError::UnknownLagomAsset`] when `lagom_limit` names no declared
@@ -284,6 +287,7 @@ impl SettingsDb {
         declaration: &AgentTypeWrite,
     ) -> Result<AgentTypeRow, SettingsError> {
         check_name(&declaration.name)?;
+        check_naming_rule(&declaration.naming_rule)?;
         let declaration = declaration.declaration(id.is_some())?;
         let now = util::now_rfc3339()?;
         let id = id.map(str::to_owned);
@@ -302,7 +306,6 @@ impl SettingsDb {
                 // The prompt parts are stored, not checked: ticket B8 adds the check.
                 // The constitutions are stored, not checked: the constitutions sync adds the check.
                 // The skills are stored, not checked: the folders contract adds the check.
-                // The naming rule is stored as written: ticket B3 interprets it.
                 // The two folder rules are stored as written: the folders contract interprets them.
                 let holder = holder_of(&tx, &declaration.name)?;
                 if holder.is_some() && holder.as_deref() != id.as_deref() {
@@ -426,6 +429,16 @@ fn check_name(name: &str) -> Result<(), SettingsError> {
     Ok(())
 }
 
+/// Refuses a naming rule that does not parse, so every stored rule can name
+/// an agent.
+fn check_naming_rule(raw: &str) -> Result<(), SettingsError> {
+    NamingRule::parse(raw).map_err(|reason| SettingsError::InvalidNamingRule {
+        field: "naming_rule",
+        reason,
+    })?;
+    Ok(())
+}
+
 /// The id of the type that has `name`, read in the writer's transaction.
 fn holder_of(tx: &Transaction, name: &str) -> Result<Option<String>, SettingsError> {
     let mut rows = tx
@@ -529,7 +542,10 @@ fn names(raw: &str, column: &str, id: &str) -> Result<Vec<String>, SettingsError
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
+    use crate::{NamingRuleError, readable_name_from_stored};
 
     /// A declaration whose every field holds a distinct value, so a read that
     /// crossed two fields shows.
@@ -870,6 +886,97 @@ mod tests {
             names,
             ["builder-type", "other-type"],
             "a refusal wrote a row"
+        );
+    }
+
+    /// A rule with an unknown slot is refused as the caller's own declaration,
+    /// naming the field and the slot, and nothing is written.
+    #[tokio::test]
+    async fn agent_name_save_a_type_with_an_unknown_slot_is_refused_and_writes_nothing() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let mut declared = every_field("slot-type");
+        declared.naming_rule = "{type}-{count}".to_owned();
+        let err = db
+            .agent_type_upsert(None, &declared.stated())
+            .await
+            .expect_err("an unknown slot must refuse");
+        assert!(
+            matches!(
+                &err,
+                SettingsError::InvalidNamingRule {
+                    field: "naming_rule",
+                    reason: NamingRuleError::UnknownSlot { slot },
+                } if slot == "count"
+            ),
+            "{err:?}"
+        );
+        assert!(err.is_declaration_refusal(), "{err:?}");
+        assert!(err.to_string().contains("naming_rule"), "{err}");
+        assert!(
+            db.agent_type_list(None)
+                .await
+                .expect("list")
+                .items
+                .is_empty(),
+            "a refused entry wrote a row"
+        );
+    }
+
+    /// A good rule is saved as written, and the stored rule names an agent.
+    #[tokio::test]
+    async fn agent_name_save_a_type_with_a_good_rule_is_saved() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let mut declared = every_field("good-type");
+        declared.naming_rule = "{type}-{n}".to_owned();
+        let created = db
+            .agent_type_upsert(None, &declared.stated())
+            .await
+            .expect("a good rule is saved");
+        let read = db
+            .agent_type_get(&created.id)
+            .await
+            .expect("get")
+            .expect("row");
+        assert_eq!(read.declaration, declared);
+        assert_eq!(
+            readable_name_from_stored(
+                &read.declaration.naming_rule,
+                &read.declaration.name,
+                &BTreeSet::new(),
+            ),
+            Ok("good-type-1".to_owned())
+        );
+    }
+
+    /// An update to a rule that does not parse is refused and the stored row
+    /// stays as it was.
+    #[tokio::test]
+    async fn agent_name_save_an_update_to_a_bad_rule_is_refused_and_the_row_stays() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let created = db
+            .agent_type_upsert(None, &every_field("kept-rule-type").stated())
+            .await
+            .expect("create");
+        let mut bad = every_field("kept-rule-type");
+        bad.naming_rule = "{type}-{n".to_owned();
+        let err = db
+            .agent_type_upsert(Some(&created.id), &bad.stated())
+            .await
+            .expect_err("a bad rule must refuse");
+        assert!(
+            matches!(
+                &err,
+                SettingsError::InvalidNamingRule {
+                    field: "naming_rule",
+                    reason: NamingRuleError::UnclosedBrace { at: 7 },
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(
+            db.agent_type_get(&created.id).await.expect("get"),
+            Some(created),
+            "a refused update wrote"
         );
     }
 

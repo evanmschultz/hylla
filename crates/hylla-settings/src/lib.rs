@@ -27,6 +27,7 @@
 //!   at all: it is stored exactly as declared, so a literal typed there is
 //!   persisted in plaintext.
 
+mod agent_name;
 mod agent_types;
 mod apns_devices;
 mod archive_purge;
@@ -100,6 +101,11 @@ mod vocab;
 mod workbench;
 mod workflow;
 
+pub use agent_name::{
+    NameError, NamingRule, NamingRuleError, SHORT_ID_ALPHABET, SHORT_ID_LEN, SHORT_ID_MAX_DRAWS,
+    ShortId, ShortIdError, StoredNameError, readable_name, readable_name_from_stored, short_id,
+    shown_name,
+};
 pub use agent_types::{
     AgentTypeDeclaration, AgentTypeFreshOrKept, AgentTypeRow, AgentTypeWrite, WhenCutOff,
 };

@@ -325,13 +325,13 @@ pub async fn probe_route_inputs(
     Ok(inputs)
 }
 
-/// The agent-protocol skill THIS spawn gets, as a RunDir-relative seed file (DL-41: the skill is
+/// The agent-protocol skill THIS spawn gets, as a RunDir-relative seed file (the skill is
 /// seeded into every spawned RunDir).
 ///
 /// Rendered from `pin_tools` — the same live `tools/list` inventory the authority compiler pins —
 /// rather than from any list written here, so the skill names exactly the tools the spawn can
 /// call and no name in it can rot when the registry changes. That is also why this
-/// crate needs no `hylla-mcp` edge to render it (DL-286): the inventory arrives as an argument,
+/// crate needs no `hylla-mcp` edge to render it: the inventory arrives as an argument,
 /// and the body lives in `hylla-agent-skill`, below both.
 ///
 /// A tool advertising no description contributes an empty summary rather than a synthesized one:
