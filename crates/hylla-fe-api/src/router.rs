@@ -27,9 +27,9 @@ use hylla_model::{ArtifactRef, Page, Scope, SearchHit};
 use hylla_search::analytics::GraphStats;
 use hylla_settings::{
     AgentRouteRow, ApiAuthMode, EventRow, GranularityError, HarnessProfile, NodeTypeGranularity,
-    OutputMode, ProfileName, PromptTemplate, SettingsDb, SettingsError, TrustDecision, TrustKind,
-    WorkbenchError, WorkbenchLayout, model_setting_key, provider_setting_key,
-    strip_model_setting_prefix, strip_provider_setting_prefix,
+    OutputMode, ProfileName, PromptTemplate, ProviderSettingError, SettingsDb, SettingsError,
+    TrustDecision, TrustKind, WorkbenchError, WorkbenchLayout, model_setting_key,
+    strip_model_setting_prefix,
 };
 use hylla_storage::GraphHead;
 use hylla_work::{WorkError, WorkGraph};
@@ -3214,10 +3214,9 @@ async fn model_settings_delete(
 
 // ---------------------------------------------------------------------------
 // Provider endpoints, mirroring the Tauri `hylla_provider_settings_*` commands.
-// They live in the flat `settings` KV under the shared canonical
-// `providers.<provider_id>` key ([`hylla_settings::provider_setting_key`]), the
-// same pair of words the config cascade reads, and
-// `ProviderSetting::validate` gates every upsert BEFORE the write.
+// The rows and their rules live in `hylla_settings` (`SettingsDb::provider_*`);
+// these handlers hold only the wire shape and its statuses. The core runs
+// `ProviderSetting::validate` BEFORE every write.
 //
 // SECRETS: the wire carries `key_env_var`, a variable NAME. `validate` runs it
 // through `EnvVarName::parse`, so a pasted VALUE is a 400 with nothing
@@ -3236,56 +3235,53 @@ struct ProviderSettingWire {
     updated_at: i64,
 }
 
-/// Core of `GET /provider_settings`. A row that fails to deserialize is a LOUD
-/// corrupt-row 500 naming the key — never silently skipped.
+/// This door's status and words for a core provider-setting failure: a bad
+/// setting is a 400, a create-only clash a 409, a corrupt row a 500 naming
+/// the key.
+fn provider_setting_http_error(e: ProviderSettingError) -> SettingsHttpError {
+    match e {
+        ProviderSettingError::Invalid(e) => SettingsHttpError::Bad(e.to_string()),
+        ProviderSettingError::Serialize(e) => {
+            SettingsHttpError::Bad(format!("serialize provider setting: {e}"))
+        }
+        ProviderSettingError::AlreadyExists { provider_id } => SettingsHttpError::Conflict(
+            format!("provider setting for provider_id {provider_id:?} already exists"),
+        ),
+        ProviderSettingError::CorruptRow { key, source } => SettingsHttpError::Settings(
+            SettingsError::CorruptRow(format!("provider setting {key:?}: {source}")),
+        ),
+        ProviderSettingError::Settings(e) => SettingsHttpError::Settings(e),
+    }
+}
+
+/// `GET /provider_settings` on the wire. A corrupt row is a loud 500.
 async fn fetch_provider_settings(
     settings: &SettingsDb,
 ) -> Result<Vec<ProviderSettingWire>, SettingsHttpError> {
-    let listing = settings.setting_list(None).await?;
-    let mut out = Vec::new();
-    for entry in listing.items {
-        let Some(provider_id) = strip_provider_setting_prefix(&entry.key) else {
-            continue;
-        };
-        let setting: ProviderSetting = serde_json::from_value(entry.value).map_err(|e| {
-            SettingsHttpError::Settings(SettingsError::CorruptRow(format!(
-                "provider setting {:?}: {e}",
-                entry.key
-            )))
-        })?;
-        out.push(ProviderSettingWire {
-            provider_id: provider_id.to_owned(),
-            setting,
+    let entries = settings
+        .provider_list()
+        .await
+        .map_err(provider_setting_http_error)?;
+    Ok(entries
+        .into_iter()
+        .map(|entry| ProviderSettingWire {
+            provider_id: entry.provider_id,
+            setting: entry.setting,
             updated_at: entry.updated_at.unix_timestamp(),
-        });
-    }
-    Ok(out)
+        })
+        .collect())
 }
 
-/// Core of `POST /provider_settings`: validates BEFORE any write, then creates
-/// atomically when `create_only` or upserts otherwise.
+/// `POST /provider_settings` on the wire: the core validates before any write.
 async fn store_provider_setting(
     settings: &SettingsDb,
     wire: &ProviderSettingWire,
     create_only: bool,
 ) -> Result<(), SettingsHttpError> {
-    wire.setting
-        .validate(&wire.provider_id)
-        .map_err(|e| SettingsHttpError::Bad(e.to_string()))?;
-    let value = serde_json::to_value(&wire.setting)
-        .map_err(|e| SettingsHttpError::Bad(format!("serialize provider setting: {e}")))?;
-    let key = provider_setting_key(&wire.provider_id);
-    if create_only {
-        if !settings.setting_create(&key, &value).await? {
-            return Err(SettingsHttpError::Conflict(format!(
-                "provider setting for provider_id {:?} already exists",
-                wire.provider_id
-            )));
-        }
-    } else {
-        settings.setting_set(&key, &value).await?;
-    }
-    Ok(())
+    settings
+        .provider_set(&wire.provider_id, &wire.setting, create_only)
+        .await
+        .map_err(provider_setting_http_error)
 }
 
 /// `GET /provider_settings`: every declared endpoint, fully drained.
@@ -3324,11 +3320,7 @@ async fn provider_settings_delete(
     Query(q): Query<ProviderIdParam>,
 ) -> Result<StatusCode, SettingsHttpError> {
     let _write = state.settings_write.lock().await;
-    if state
-        .settings
-        .setting_delete(&provider_setting_key(&q.provider_id))
-        .await?
-    {
+    if state.settings.provider_delete(&q.provider_id).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(SettingsHttpError::NotFound(format!(

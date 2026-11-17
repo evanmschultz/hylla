@@ -48,9 +48,9 @@ use hylla_fe_api::{
     KanbanCardRead, KanbanCardVersion, KanbanColumn, WorkflowEvent, WorkflowEventPage,
 };
 use hylla_settings::{
-    model_setting_key, provider_setting_key, strip_model_setting_prefix,
-    strip_provider_setting_prefix, AgentRouteRow, ApiAuthMode, EnrichmentClaimPolicy, EventRow,
-    HarnessProfile, OutputMode, SettingsDb, WorkbenchLayout,
+    model_setting_key, strip_model_setting_prefix, AgentRouteRow, ApiAuthMode,
+    EnrichmentClaimPolicy, EventRow, HarnessProfile, OutputMode, ProviderSettingError, SettingsDb,
+    WorkbenchLayout,
 };
 use hylla_workflow::{WorkflowDefinition, WorkflowPersistError};
 use tauri::State;
@@ -1075,10 +1075,9 @@ pub async fn hylla_concept_analogy_policy_set(
 // --- provider endpoints -----------------------------------------------------
 
 /// One provider endpoint on the wire: routing `provider_id` + its validated
-/// [`hylla_config::ProviderSetting`]. Keying goes through the SHARED
-/// [`hylla_settings::provider_setting_key`] so the Tauri and devserver surfaces
-/// name ONE canonical `providers.<provider_id>` row — the same pair of words the
-/// config cascade reads.
+/// [`hylla_config::ProviderSetting`]. The row and its rules live in
+/// `hylla_settings` (`SettingsDb::provider_*`), so the Tauri and devserver
+/// surfaces read and write ONE canonical `providers.<provider_id>` row.
 ///
 /// SECRETS: `setting.key_env_var` is a variable NAME. `validate` screens it with
 /// `EnvVarName::parse` before serialization, so a pasted VALUE is refused with
@@ -1096,29 +1095,38 @@ pub struct ProviderSettingWire {
     pub updated_at: i64,
 }
 
-/// Off-Tauri core of [`hylla_provider_settings_list`]. A row that fails to
-/// deserialize is a LOUD corrupt-row error naming the key, never skipped.
+/// This command surface's words for a core provider-setting failure.
+fn provider_setting_message(e: ProviderSettingError) -> String {
+    match e {
+        ProviderSettingError::Invalid(e) => e.to_string(),
+        ProviderSettingError::Serialize(e) => e.to_string(),
+        ProviderSettingError::AlreadyExists { provider_id } => {
+            format!("provider setting for provider_id {provider_id:?} already exists")
+        }
+        ProviderSettingError::CorruptRow { key, source } => {
+            format!("corrupt provider setting {key:?}: {source}")
+        }
+        ProviderSettingError::Settings(e) => e.to_string(),
+    }
+}
+
+/// Off-Tauri core of [`hylla_provider_settings_list`]. A corrupt row is a loud
+/// error naming the key, never skipped.
 async fn provider_settings_list_impl(
     settings: &SettingsDb,
 ) -> Result<Vec<ProviderSettingWire>, String> {
-    let listing = settings
-        .setting_list(None)
+    let entries = settings
+        .provider_list()
         .await
-        .map_err(|e| e.to_string())?;
-    let mut out = Vec::new();
-    for entry in listing.items {
-        let Some(provider_id) = strip_provider_setting_prefix(&entry.key) else {
-            continue;
-        };
-        let setting: ProviderSetting = serde_json::from_value(entry.value)
-            .map_err(|e| format!("corrupt provider setting {:?}: {e}", entry.key))?;
-        out.push(ProviderSettingWire {
-            provider_id: provider_id.to_owned(),
-            setting,
+        .map_err(provider_setting_message)?;
+    Ok(entries
+        .into_iter()
+        .map(|entry| ProviderSettingWire {
+            provider_id: entry.provider_id,
+            setting: entry.setting,
             updated_at: entry.updated_at.unix_timestamp(),
-        });
-    }
-    Ok(out)
+        })
+        .collect())
 }
 
 /// Lists every declared provider endpoint (fully drained).
@@ -1137,30 +1145,10 @@ async fn provider_settings_upsert_impl(
     wire: ProviderSettingWire,
     create_only: bool,
 ) -> Result<(), String> {
-    wire.setting
-        .validate(&wire.provider_id)
-        .map_err(|e| e.to_string())?;
-    let value = serde_json::to_value(&wire.setting).map_err(|e| e.to_string())?;
-    let key = provider_setting_key(&wire.provider_id);
-    if create_only {
-        if settings
-            .setting_create(&key, &value)
-            .await
-            .map_err(|e| e.to_string())?
-        {
-            Ok(())
-        } else {
-            Err(format!(
-                "provider setting for provider_id {:?} already exists",
-                wire.provider_id
-            ))
-        }
-    } else {
-        settings
-            .setting_set(&key, &value)
-            .await
-            .map_err(|e| e.to_string())
-    }
+    settings
+        .provider_set(&wire.provider_id, &wire.setting, create_only)
+        .await
+        .map_err(provider_setting_message)
 }
 
 /// Declares a provider endpoint (upsert on `provider_id`).
@@ -1183,7 +1171,7 @@ async fn provider_settings_delete_impl(
     provider_id: &str,
 ) -> Result<bool, String> {
     settings
-        .setting_delete(&provider_setting_key(provider_id))
+        .provider_delete(provider_id)
         .await
         .map_err(|e| e.to_string())
 }
