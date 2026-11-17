@@ -1,5 +1,5 @@
 //! `re-exports` edges from each language server's go-to-definition at the
-//! names a re-exporting statement forwards (DL-398 item 1).
+//! names a re-exporting statement forwards.
 //!
 //! Which statements re-export, and which names inside them are asked about, is
 //! the language's DECLARED rule ([`hylla_model::ReExportRule`]), read off the
@@ -361,7 +361,7 @@ fn definitions(
     }
     // Never a re-exported name as the fallback: it sits in a `use`, and a
     // server answers nothing there for a package it cannot find, however
-    // loaded it is (DL-567). A scope declaring anything has a planned gate.
+    // loaded it is. A scope declaring anything has a planned gate.
     ready.wait(scope, client, root, None)?;
     let mut per_site = Vec::with_capacity(plan.sites.len());
     let mut progress = symbols::QueryProgress::new("re-exports", scope.label(), plan.sites.len());

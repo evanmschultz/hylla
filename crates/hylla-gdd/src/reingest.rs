@@ -2019,7 +2019,7 @@ mod tests {
             .unwrap();
         assert!(
             matches!(m_op, WorkingSetOp::Close(_)),
-            "deleted child ⇒ close (DL-11)"
+            "deleted child ⇒ close"
         );
         assert_eq!(m_op.expected_snapshot(), Snapshot::new(1));
         assert_eq!(m_op.expected_region_hash(), &m_region);

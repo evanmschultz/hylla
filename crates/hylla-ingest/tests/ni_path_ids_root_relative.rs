@@ -1,5 +1,5 @@
-//! Path ids, names and locators are relative to the artifact root (DL-345 item
-//! 3, DL-348 item 4): one commit ingested from any checkout directory, under any
+//! Path ids, names and locators are relative to the artifact root:
+//! one commit ingested from any checkout directory, under any
 //! spelling of that directory, yields one graph.
 //!
 //! The fixture is a real, clean git checkout, so the dirty-tree guard runs its
@@ -24,7 +24,7 @@ fn artifact() -> ArtifactRef {
 }
 
 /// A function calling another plus a cross-file import (edges), a directory
-/// of Markdown files (DL-258), and one file per build surface.
+/// of Markdown files, and one file per build surface.
 fn fixture() -> Files {
     BTreeMap::from([
         (
@@ -260,7 +260,7 @@ async fn root_relative_ids_and_locators_equal_one_literal_set_across_three_spell
 
 const PAIRS: &[(&str, Option<&str>)] = &[
     // The artifact node: no path segment, so its id is the bare `id@branch`
-    // and it carries no locator (DL-348 item 2).
+    // and it carries no locator.
     ("github.com/me/rootrel@main", None),
     (
         "github.com/me/rootrel@main/#content:src/lib.rs/function_item:458b4b0c87d095a9:0",

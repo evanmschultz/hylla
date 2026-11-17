@@ -1,5 +1,5 @@
 //! The containers ABOVE the file, built as each language declares them, and
-//! the artifact node above those (DL-348 item 2).
+//! the artifact node above those.
 //!
 //! A container's members are the FILE HOLDERS it groups, never the units inside
 //! them: the holder already owns each unit through the spanned piece edges that

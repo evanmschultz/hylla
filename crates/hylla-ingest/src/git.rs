@@ -1,18 +1,18 @@
-//! Git provenance for the snapshot↔commit mapping (SPEC §3.1.2.1 amended).
+//! Git provenance for the snapshot↔commit mapping.
 //!
 //! Resolves a commit into a **first-parent ordinal** — a monotonic `i64` that
 //! counts the linear main-line history (second-parent merge sides excluded) —
 //! plus the raw commit hash carried alongside as durable provenance.
 //!
-//! Encoding note (DL-24): an auto-git ingest (no explicit `--release-version`)
+//! Encoding note: an auto-git ingest (no explicit `--release-version`)
 //! records `{snapshot, version=ordinal, scheme=GitOrdinal, git_hash}` — the
 //! first-parent [`ordinal`](CommitProvenance::ordinal) IS persisted into the
 //! `snapshot_versions.version` column as a scheme-tagged `GitOrdinal` release
-//! value (VD3, reversing the DL-22 `version=NULL` interim). The per-row `scheme`
+//! value. The per-row `scheme`
 //! discriminator keeps it from ever cross-comparing against a `SemverBitpack`
 //! value, so it is range-queryable AS a version within its own scheme, while the
 //! raw `git_hash` is kept alongside as provenance (V4 also resolves hash-ranges
-//! through it). An explicit `--release-version` takes DL-3 precedence: it records
+//! through it). An explicit `--release-version` takes precedence: it records
 //! a `SemverBitpack` value and the ordinal is dropped, the hash still kept. V7
 //! consumes [`is_dirty`] for its dirty-tree guard.
 //!
@@ -40,7 +40,7 @@
 //! `GIT_DIR`/`GIT_CONFIG_*` env can neither retarget the repo nor inject config,
 //! and `core.fsmonitor` is never honored by `gix` at all.
 //!
-//! # Fail-loud, never a wrong ordinal (SPEC §3.1.2.1)
+//! # Fail-loud, never a wrong ordinal
 //! A shallow clone has a truncated history, so its first-parent count is a
 //! *lie*; a non-git dir has none. Both are typed errors
 //! ([`GitError::ShallowClone`] / [`GitError::NotAGitRepo`]) checked BEFORE the
@@ -51,18 +51,18 @@ use camino::{Utf8Path, Utf8PathBuf};
 use thiserror::Error;
 
 /// A resolved commit's identity: its first-parent [`ordinal`](Self::ordinal)
-/// paired with the raw `hash`, both persisted at an auto-git ingest (DL-24). The
+/// paired with the raw `hash`, both persisted at an auto-git ingest. The
 /// ordinal becomes the `snapshot_versions.version` value under a `GitOrdinal`
 /// scheme tag (range-queryable as a release identity), and the `hash` is kept as
 /// immutable provenance (`snapshot_versions.git_hash`) for V4 hash-range
-/// resolution. An explicit `--release-version` overrides the ordinal (DL-3
-/// precedence): then only the hash is kept.
+/// resolution. An explicit `--release-version` overrides the ordinal: then
+/// only the hash is kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitProvenance {
     /// First-parent commit count of the resolved commit (`≥ 1`). Persisted as the
     /// `GitOrdinal`-scheme `snapshot_versions.version` value on an auto-git ingest
-    /// (DL-24), so it is range-queryable as a release identity; dropped only when
-    /// an explicit `--release-version` takes DL-3 precedence.
+    /// so it is range-queryable as a release identity; dropped only when
+    /// an explicit `--release-version` takes precedence.
     pub ordinal: i64,
     /// Full 40-hex commit hash the ordinal was computed for.
     pub hash: String,
@@ -121,8 +121,8 @@ pub enum GitError {
         root: Utf8PathBuf,
     },
     /// `repo_root` is a shallow clone: its truncated history would yield a wrong
-    /// first-parent count, so any ordinal request is rejected outright (SPEC
-    /// §3.1.2.1 fail-loud).
+    /// first-parent count, so any ordinal request is rejected outright
+    /// (fail-loud).
     #[error("shallow clone has a truncated history, ordinal would be wrong: {root}")]
     ShallowClone {
         /// The shallow repo path.
@@ -259,7 +259,7 @@ fn open_hardened(repo_root: &Utf8Path) -> Result<gix::Repository, GitError> {
 /// rev-list <rev>` argument path) — a hostile `rev` can at worst fail to parse.
 ///
 /// Order is load-bearing: the worktree open and shallow check run FIRST, so a
-/// non-git or shallow root is a typed error, never a wrong number (SPEC §3.1.2.1).
+/// non-git or shallow root is a typed error, never a wrong number.
 ///
 /// # Errors
 /// [`GitError::NotAGitRepo`] / [`GitError::ShallowClone`] on a bad root;
@@ -308,10 +308,10 @@ pub fn head_hash(repo_root: &Utf8Path) -> Result<String, GitError> {
 }
 
 /// `HEAD`'s [`CommitProvenance`] — hash plus first-parent ordinal — resolved at
-/// a git-repo ingest. Both are load-bearing now (DL-24): with no explicit
+/// a git-repo ingest. Both are load-bearing now: with no explicit
 /// `--release-version`, `build_release_mapping` records the `ordinal` as the
 /// `GitOrdinal`-scheme `snapshot_versions.version` value and the `hash` as
-/// `git_hash`. An explicit `--release-version` takes DL-3 precedence, recording a
+/// `git_hash`. An explicit `--release-version` takes precedence, recording a
 /// `SemverBitpack` value and dropping the ordinal (the hash still kept). Shares
 /// the fail-loud path of [`first_parent_ordinal`], so a shallow/absent history is
 /// a typed error, never a wrong ordinal.

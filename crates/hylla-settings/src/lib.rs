@@ -28,6 +28,7 @@
 //!   persisted in plaintext.
 
 mod agent_name;
+mod agent_records;
 mod agent_types;
 mod apns_devices;
 mod archive_purge;
@@ -106,6 +107,7 @@ pub use agent_name::{
     ShortId, ShortIdError, StoredNameError, readable_name, readable_name_from_stored, short_id,
     shown_name,
 };
+pub use agent_records::{AgentRecord, AgentState, NewAgentRecord};
 pub use agent_types::{
     AgentTypeDeclaration, AgentTypeFreshOrKept, AgentTypeRow, AgentTypeWrite, WhenCutOff,
 };
@@ -909,7 +911,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 68);
+        assert_eq!(v, 69);
 
         for table in [
             "settings",
@@ -946,6 +948,8 @@ mod tests {
             "settings_decisions",
             "agent_types",
             "declared_runs",
+            "agent_records",
+            "agent_short_ids_given",
         ] {
             let mut rows = db
                 .conn()
