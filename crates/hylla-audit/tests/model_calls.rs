@@ -4,8 +4,8 @@
 
 use camino::Utf8PathBuf;
 use hylla_audit::{
-    AuditDb, AuditError, ModelCallBodies, ModelCallEnd, ModelCallOutcome, ModelCallStart,
-    ModelCallWrite,
+    AuditDb, AuditError, ModelCallBodies, ModelCallBodiesRead, ModelCallEnd, ModelCallOutcome,
+    ModelCallStart, ModelCallWrite,
 };
 
 /// A request body with escapes, multi-byte text and a newline, so a body that
@@ -33,6 +33,14 @@ fn scalar(dir: &tempfile::TempDir, sql: &str) -> i64 {
     raw(dir)
         .query_row(sql, (), |row| row.get(0))
         .unwrap_or_else(|e| panic!("{sql}: {e}"))
+}
+
+/// The stored bodies of `call_id`, which must be stored.
+async fn stored_bodies(db: &AuditDb, call_id: &str) -> ModelCallBodies {
+    match db.model_call_bodies(call_id).await.expect("bodies") {
+        ModelCallBodiesRead::Stored(bodies) => bodies,
+        other => panic!("{call_id}: bodies not stored: {other:?}"),
+    }
 }
 
 fn start(call_id: &str, run_id: &str, started_ms: i64) -> ModelCallStart {
@@ -129,7 +137,7 @@ async fn begin_then_finish_survives_a_reopen_with_both_bodies_byte_equal() {
     assert_eq!(record.compacted_ms, None);
     assert_eq!(
         db.model_call_bodies("c1").await.expect("bodies"),
-        Some(ModelCallBodies {
+        ModelCallBodiesRead::Stored(ModelCallBodies {
             call_id: "c1".to_owned(),
             request_body: REQUEST.to_owned(),
             response_body: Some(RESPONSE.to_owned()),
@@ -181,14 +189,7 @@ async fn a_replayed_begin_joins_and_a_changed_one_is_refused() {
         "{err:?}"
     );
     assert_eq!(scalar(&dir, "SELECT count(*) FROM model_calls"), 1);
-    assert_eq!(
-        db.model_call_bodies("c1")
-            .await
-            .expect("bodies")
-            .expect("stored")
-            .request_body,
-        REQUEST
-    );
+    assert_eq!(stored_bodies(&db, "c1").await.request_body, REQUEST);
     assert_eq!(
         db.model_calls_by_run("r1", None).await.expect("list").items[0].model,
         "m"
@@ -265,12 +266,7 @@ async fn finish_without_begin_and_a_changed_double_finish_are_refused() {
         (ModelCallOutcome::Ok, Some(200), Some(0.5))
     );
     assert_eq!(
-        db.model_call_bodies("c1")
-            .await
-            .expect("bodies")
-            .expect("stored")
-            .response_body
-            .as_deref(),
+        stored_bodies(&db, "c1").await.response_body.as_deref(),
         Some(RESPONSE)
     );
 

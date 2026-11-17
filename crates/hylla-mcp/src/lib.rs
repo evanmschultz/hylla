@@ -1942,7 +1942,8 @@ fn close_failure(cause: &hylla_audit::AuditError) -> String {
         | A::BlankModelCallField { .. }
         | A::InvalidModelCall { .. }
         | A::ModelCallNotFound { .. }
-        | A::ModelCallDivergence { .. } => nothing_written(board_channel::one_line(cause)),
+        | A::ModelCallDivergence { .. }
+        | A::InvalidModelCallRetention { .. } => nothing_written(board_channel::one_line(cause)),
     }
 }
 
