@@ -381,7 +381,8 @@ impl From<ConceptToolError> for rmcp::ErrorData {
                 | hylla_llm::LlmError::NonObjectResponseFormat { .. }
                 | hylla_llm::LlmError::UnparseableRequestExtra { .. }
                 | hylla_llm::LlmError::NonObjectRequestExtra { .. }
-                | hylla_llm::LlmError::RequestExtraCollision { .. },
+                | hylla_llm::LlmError::RequestExtraCollision { .. }
+                | hylla_llm::LlmError::RequestExtraHoldsApiKey,
             ) => internal_tagged(other.to_string(), "invalid-declaration"),
             // Conversation state belongs to the server, not the MCP request.
             // Free-form reasons can quote argument content, so expose correlation
@@ -524,7 +525,8 @@ impl From<ConceptToolError> for rmcp::ErrorData {
                 | hylla_llm::LlmError::EmptyResult(_)
                 | hylla_llm::LlmError::NoContent { .. }
                 | hylla_llm::LlmError::WidthMismatch { .. }
-                | hylla_llm::LlmError::Prompt(_),
+                | hylla_llm::LlmError::Prompt(_)
+                | hylla_llm::LlmError::Recorder { .. },
             )
             | ConceptToolError::ExtractReady(_)
             | ConceptToolError::EligibilityNotConfigured(_)
