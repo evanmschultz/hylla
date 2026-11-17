@@ -381,6 +381,17 @@ impl Storage for CallCount {
         }
         self.inner.nodes(q)
     }
+    /// One id range, never a scan: passed on so the adapter's own range read
+    /// runs, not the trait's whole-scope filter.
+    fn open_nodes_with_id_prefix(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.call();
+        self.streams.fetch_add(1, Ordering::SeqCst);
+        self.inner.open_nodes_with_id_prefix(scope, prefix)
+    }
     async fn nodes_page(
         &self,
         q: NodeQuery,

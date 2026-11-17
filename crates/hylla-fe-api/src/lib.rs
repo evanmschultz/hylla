@@ -36,7 +36,7 @@ pub mod card_answer;
 #[cfg(feature = "work-board")]
 pub mod card_write;
 /// The person's comment and answer drafts, kept on the board so every device
-/// opens them (DL-738).
+/// opens them.
 #[cfg(feature = "work-board")]
 pub mod drafts;
 pub mod dto;
@@ -47,7 +47,7 @@ pub mod links;
 #[cfg(feature = "work-board")]
 mod links_comments;
 /// A copy of a card's file for another app to mark up, where the desktop has
-/// no markup tools of its own (DL-585 item 3).
+/// no markup tools of its own.
 #[cfg(feature = "work-board")]
 pub mod markup;
 /// The HTTP route table over [`FeApi`], feature-gated so the default contract
@@ -105,23 +105,23 @@ pub use dto::{
     GraphNode, GraphView, GraphViewQuery, IngestChoices, IngestRequest, IngestSummary,
     IngestTypeDefaultRequest, KanbanArchivedPage, KanbanArchivedRequest, KanbanAttachment,
     KanbanAttachmentPin, KanbanBoard, KanbanBoardChanges, KanbanBoardHeld, KanbanBoardLooks,
-    KanbanBoardMark, KanbanBoardPeople, KanbanBoardSinceRequest, KanbanCard, KanbanCardRead,
-    KanbanCardVersion, KanbanColumn, KanbanCopyOf, KanbanEntry, KanbanFreeCard, KanbanLink,
-    KanbanLinkTarget, KanbanQuestion, KanbanReceipt, KanbanRun, KanbanSettingChange,
-    KanbanSettingWords, KanbanSettingsDecision, KanbanSettingsRequest, KanbanTag, LinkLines,
-    LinkProbeRequest, LinkRequest, LinkRequestTarget, MarkupCopy, MarkupOriginal, NodeDetail,
-    PromptSetChoice, SearchRequest, ServerWithoutReadySignal, SubCardsRequest, UnservedLanguage,
-    VectorMode, VectorRefusal, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome,
-    WorkflowStartRequest, parse_node_id, passes_decl_level_filter,
+    KanbanBoardMark, KanbanBoardPeople, KanbanBoardSinceRequest, KanbanCard, KanbanCardDuty,
+    KanbanCardRead, KanbanCardVersion, KanbanColumn, KanbanCopyOf, KanbanEntry, KanbanFreeCard,
+    KanbanHolderEnded, KanbanLink, KanbanLinkTarget, KanbanQuestion, KanbanReceipt, KanbanRun,
+    KanbanSettingChange, KanbanSettingWords, KanbanSettingsDecision, KanbanSettingsRequest,
+    KanbanTag, LinkLines, LinkProbeRequest, LinkRequest, LinkRequestTarget, MarkupCopy,
+    MarkupOriginal, NodeDetail, PromptSetChoice, SearchRequest, ServerWithoutReadySignal,
+    SubCardsRequest, UnservedLanguage, VectorMode, VectorRefusal, WorkflowEvent, WorkflowEventPage,
+    WorkflowStartOutcome, WorkflowStartRequest, parse_node_id, passes_decl_level_filter,
 };
-/// DL-163: the ONE path by which `app/src-tauri` reaches the shared
-/// content-embedding resolver.
+/// The ONE path by which `app/src-tauri` reaches the shared content-embedding
+/// resolver.
 ///
 /// WHY A RE-EXPORT, NEVER A SECOND DEP EDGE: Tauri must NOT gain a `hylla-ingest`
 /// dependency (falsifier: `rg -n "hylla-ingest" app/src-tauri/Cargo.toml` stays
 /// ZERO). This crate is already the single seam both front ends hold, so the
 /// resolver arrives with it; a private dep would let Tauri resolve embeddings on
-/// its own path and drift from DL-161's identical-resolution-everywhere rule —
+/// its own path and drift from the identical-resolution-everywhere rule —
 /// exactly the copy-paste divergence `EMBED_CONTENT_ALGO` was centralized to kill.
 pub use hylla_ingest::{
     ContentRuntimeError, EMBED_CONTENT_ALGO, embedding::ContentEmbeddingRuntime,
