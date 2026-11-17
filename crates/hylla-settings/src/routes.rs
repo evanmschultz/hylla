@@ -1,6 +1,6 @@
 //! The `agent_routes` repo: the user-DECLARED binding from an `agent_type` to
 //! the harness profile, model, sealed base policy and upstream command a spawn
-//! uses (DL-188).
+//! uses.
 //!
 //! Storage only. LOWERING a row into `hylla_harness::AgentRoute` is a
 //! consumer's job in a wiring crate; keeping it out of here preserves the
@@ -210,7 +210,7 @@ impl SettingsDb {
 
     /// Fetches one route by `agent_type`; miss = `Ok(None)`.
     ///
-    /// A miss is NOT a fallback: DL-188 rules the declaration fail-loud, so the
+    /// A miss is NOT a fallback: the declaration is fail-loud, so the
     /// caller decides, and no default route is substituted here.
     ///
     /// # Errors
@@ -1404,7 +1404,7 @@ mod tests {
         assert_eq!(db.routes_get("enrichment").await.expect("get"), None);
     }
 
-    /// A miss is `None`, never a substituted default route (DL-188 fail-loud).
+    /// A miss is `None`, never a substituted default route (fail-loud).
     #[tokio::test]
     async fn routes_get_miss_is_none() {
         let db = open_seeded().await;

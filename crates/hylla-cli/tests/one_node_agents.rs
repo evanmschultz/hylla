@@ -1,4 +1,4 @@
-//! A summary agent sees only its prompt and writes only its node (DL-387 item 1), proved against
+//! A summary agent sees only its prompt and writes only its node, proved against
 //! the REAL stack: a real ingest, the real `hylla workflow run`, the real lagom mint and the refire
 //! built into `hylla` (no `lagom` on PATH), the real `hylla serve` behind it, and the SHIPPED
 //! ceilings and floors.
@@ -475,7 +475,7 @@ fn assert_floor_reached(record: &Value, flags: &[&str]) {
     );
 }
 
-/// THE ORACLE (DL-387 item 1), on the SHIPPED `enrich` definition, route, ceiling and floor.
+/// THE ORACLE, on the SHIPPED `enrich` definition, route, ceiling and floor.
 ///
 /// Each spawn is handed ONE node, with that node's grounding in its prompt; is offered exactly
 /// `hylla_submit_summary` with the node, holder and scope hidden; is refused the ready feed and
@@ -1120,7 +1120,7 @@ const OTHER_ARTIFACT: &str = "github.com/hylla-io/one-node-agents-other";
 /// The model the shipped judge route runs, which every verdict must be held to and name.
 const SHIPPED_JUDGE_MODEL: &str = "sonnet";
 
-/// THE ORACLE for the SHIPPED `concepts` process (DL-383 item 5, DL-393 items 3-4), on its
+/// THE ORACLE for the SHIPPED `concepts` process, on its
 /// shipped definition, routes, ceilings and floor.
 ///
 /// Two artifacts are summarised, then each runs the process. Each extract agent is handed ONE

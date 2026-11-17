@@ -240,7 +240,7 @@ async fn workflow_run_projects_one_run_node_and_its_cards_into_work_db() {
         assert_eq!(columns, ["ready", "running", "done"], "card {}", card.id);
     }
     // Every row the run projected stores its writer's id, the one that name
-    // keeps in settings.db (DL-438 item 5); this handle looks no id up.
+    // keeps in settings.db; this handle looks no id up.
     let settings = hylla_settings::SettingsDb::open(&dirs.settings_db.path)
         .await
         .expect("settings.db");

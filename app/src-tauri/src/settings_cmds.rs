@@ -691,7 +691,7 @@ pub async fn hylla_card_pin(
 }
 
 /// The Tauri leg of the devserver's `POST /draft_get`: the person's draft of
-/// a comment or an answer, which every device opens (DL-738).
+/// a comment or an answer, which every device opens.
 #[tauri::command]
 pub async fn hylla_draft_get(
     state: State<'_, HyllaState>,
@@ -1367,7 +1367,7 @@ pub async fn hylla_workflow_get(
 
 // --- agent routes -----------------------------------------------------------
 
-/// One `agent_routes` row on the wire (DL-188's declared `agent_type` binding).
+/// One `agent_routes` row on the wire (the declared `agent_type` binding).
 ///
 /// `upstream_env_names` carries variable NAMES only. There is deliberately NO
 /// env-VALUE field: values live in the environment and are read at spawn time
