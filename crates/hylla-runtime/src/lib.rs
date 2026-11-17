@@ -1385,7 +1385,7 @@ pub mod run {
                 .await
                 .expect("re-read omp row")
                 .expect("omp row persists");
-            assert!(stored.env.is_empty(), "DL-164: settings.db stores no value");
+            assert!(stored.env.is_empty(), "settings.db stores no value");
             crate::routes::to_harness_profile(&stored).expect("row lowers")
         }
 

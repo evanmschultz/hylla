@@ -202,8 +202,8 @@ pub async fn kanban_card_style(
 }
 
 /// Puts the card the request names under the card `parent_id`, or takes it
-/// out from under its parent when `parent_id` is absent (DL-665 item 3). Only
-/// the parent link changes, and the card's history records it.
+/// out from under its parent when `parent_id` is absent. Only the parent link
+/// changes, and the card's history records it.
 ///
 /// # Errors
 /// [`CardChangeError::ParentRefused`] for a card under itself, a loop, or a
@@ -330,8 +330,7 @@ pub async fn board_archived_lane_set(
     Ok(ArchivedLaneRequest { shown: lane.shown })
 }
 
-/// Shows sub-cards as their own cards, or inside their parent (DL-665
-/// item 2).
+/// Shows sub-cards as their own cards, or inside their parent.
 ///
 /// # Errors
 /// A store failure.

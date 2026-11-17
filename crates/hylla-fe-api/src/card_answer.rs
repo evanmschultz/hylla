@@ -1040,7 +1040,7 @@ impl CardAnswerRunner {
     }
 
     /// Attaches every checked file to `answer`, as the developer, and records
-    /// each as trusted: the person sending the answer chose it (DL-534 item 1).
+    /// each as trusted: the person sending the answer chose it.
     async fn attach_all(
         &self,
         answer: &WorkNode,

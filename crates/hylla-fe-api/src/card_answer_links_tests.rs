@@ -276,7 +276,7 @@ impl Scene {
 }
 
 /// A reply that names no one goes to whoever asked and the defaults, less a
-/// default taken off its card (DL-694 item 1), as the composer starts.
+/// default taken off its card, as the composer starts.
 #[tokio::test]
 async fn an_unpicked_reply_leaves_out_a_default_taken_off_its_card() {
     let s = scene().await;
@@ -483,8 +483,8 @@ async fn assert_unpicked_replies_leave_builder_out(sent: bool) {
 }
 
 /// A default unticked in a column that is the person's alone stays off a reply
-/// that names no one once the card is sent (DL-694 item 1), though the line's
-/// words name no one. The control sends the same way with no default taken off.
+/// that names no one once the card is sent, though the line's words name no
+/// one. The control sends the same way with no default taken off.
 #[tokio::test]
 async fn an_unpicked_reply_leaves_out_a_default_unticked_in_a_private_column() {
     assert_unpicked_replies_leave_builder_out(true).await;
