@@ -1519,6 +1519,10 @@ pub struct CardAnswerOutcome {
     /// earlier decision's push did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_push_failed: Option<String>,
+    /// Present when it reached a name nobody holds now, or when who holds
+    /// its names could not be checked. The write is stored either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_held: Option<NotHeld>,
 }
 
 /// The developer deletes one board card with its thread.
@@ -2063,6 +2067,11 @@ pub struct CardChangeOutcome {
     /// its next event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_push_failed: Option<String>,
+    /// Present when an edit of who the card goes to added a name nobody holds
+    /// now, or when who holds its names could not be checked. The write is
+    /// stored either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_held: Option<NotHeld>,
 }
 
 /// A move keeps the card state separate from the person who requested it,

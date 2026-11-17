@@ -691,7 +691,7 @@ pub async fn hylla_card_pin(
 }
 
 /// The Tauri leg of the devserver's `POST /draft_get`: the person's draft of
-/// a comment or an answer, which every device opens (DL-738).
+/// a comment or an answer, which every device opens.
 #[tauri::command]
 pub async fn hylla_draft_get(
     state: State<'_, HyllaState>,
@@ -747,9 +747,10 @@ pub(crate) async fn card_edit_impl(
 ) -> Result<CardChangeOutcome, String> {
     crate::attachments::files_authorized(registry, &request.sent_paths()).map_err(|r| r.error)?;
     let limits = hylla_fe_api::WorkLimits::resolve(state.cascade()).map_err(|e| e.to_string())?;
-    board_control::kanban_card_edit(
+    board_control::kanban_card_edit_with_locks(
         state.work(),
         state.settings(),
+        Some(state.board_sessions()),
         &limits,
         request,
         board_person()?,
@@ -1367,7 +1368,7 @@ pub async fn hylla_workflow_get(
 
 // --- agent routes -----------------------------------------------------------
 
-/// One `agent_routes` row on the wire (DL-188's declared `agent_type` binding).
+/// One `agent_routes` row on the wire: the declared `agent_type` binding.
 ///
 /// `upstream_env_names` carries variable NAMES only. There is deliberately NO
 /// env-VALUE field: values live in the environment and are read at spawn time

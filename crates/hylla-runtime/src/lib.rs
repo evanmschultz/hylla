@@ -24,6 +24,9 @@
 
 pub mod admission;
 
+/// Agent end: an ended agent's record is ended, then its unfinished duties are marked.
+pub mod agent_end;
+
 /// Core host: the functions the core calls at its start and on each tick, and a host for tests.
 pub mod core_host;
 
@@ -1382,7 +1385,7 @@ pub mod run {
                 .await
                 .expect("re-read omp row")
                 .expect("omp row persists");
-            assert!(stored.env.is_empty(), "DL-164: settings.db stores no value");
+            assert!(stored.env.is_empty(), "settings.db stores no value");
             crate::routes::to_harness_profile(&stored).expect("row lowers")
         }
 

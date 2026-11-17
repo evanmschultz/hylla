@@ -97,7 +97,8 @@ pub struct RouterState {
     board_cascade: Option<Arc<hylla_config::Cascade>>,
     /// Where each live session holds its name, or `None` when the host
     /// declares no data root: taking a session off the board then refuses,
-    /// and a card or comment names no recipient as held by nobody.
+    /// and a card, a comment or a change of who a card goes to names no
+    /// recipient as held by nobody.
     board_sessions: Option<Arc<std::path::PathBuf>>,
     /// The recovery store the page keeps unsent words in, or `None` when the
     /// host declares no data root: its routes then refuse.
@@ -1312,8 +1313,18 @@ async fn card_edit_route(
     let limits = hylla_work::WorkLimits::resolve(cascade)
         .map_err(|e| SettingsHttpError::Internal(e.to_string()))?;
     Ok(Json(
-        crate::board_control::kanban_card_edit(&state.work, &state.settings, &limits, req, person)
-            .await?,
+        crate::board_control::kanban_card_edit_with_locks(
+            &state.work,
+            &state.settings,
+            state
+                .board_sessions
+                .as_deref()
+                .map(std::path::PathBuf::as_path),
+            &limits,
+            req,
+            person,
+        )
+        .await?,
     )
     .into_response())
 }
