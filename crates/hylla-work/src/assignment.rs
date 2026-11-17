@@ -369,13 +369,21 @@ impl WorkGraph {
     /// starts with its card's, so a caller with no business in the rows does not
     /// depend on being able to read them.
     pub(crate) async fn assignment_ids_on(&self, card: &NodeId) -> Result<Vec<NodeId>, WorkError> {
+        let rows = self.assignment_nodes_on(card).await?;
+        Ok(rows.into_iter().map(|row| row.core.id).collect())
+    }
+
+    /// The rows of the duties on `card` open now, by the card's own id range: a
+    /// duty's id starts with its card's, so the read costs this card's duties and
+    /// none of the board's others.
+    pub(crate) async fn assignment_nodes_on(&self, card: &NodeId) -> Result<Vec<Node>, WorkError> {
         let first = self.assignment_id(card, None)?;
         let rows: Vec<Node> = self
             .storage
             .open_nodes_with_id_prefix(&self.scope, first.as_str())
             .try_collect()
             .await?;
-        Ok(rows.into_iter().map(|row| row.core.id).collect())
+        Ok(rows)
     }
 
     /// Writes an assignment over the version `base` the writer read, `None`
