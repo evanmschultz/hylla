@@ -23,17 +23,27 @@ pub const SHORT_ID_LEN: usize = 6;
 /// How many ids [`short_id`] builds before it gives up because every one was already given.
 pub const SHORT_ID_MAX_DRAWS: u32 = 100;
 
+/// The longest slot name a refusal names; a longer one is refused by its place.
+const SLOT_ECHO_MAX: usize = 32;
+
 /// Why a naming rule was refused.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum NamingRuleError {
     /// The rule is empty.
     #[error("the naming rule is empty")]
     Empty,
-    /// A slot is not `{type}` or `{n}`.
+    /// A slot is not `{type}` or `{n}`. Only a slot of at most 32 ASCII letters, digits and
+    /// underscores is named here; any other is refused by its place.
     #[error("unknown slot `{{{slot}}}` in the naming rule; the slots are `{{type}}`, `{{n}}`")]
     UnknownSlot {
         /// The slot's name, without its braces.
         slot: String,
+    },
+    /// A slot's name is longer than 32 characters. The name is left out.
+    #[error("the naming rule has a slot over {max} characters at byte {at}", max = SLOT_ECHO_MAX)]
+    LongSlot {
+        /// The byte offset of the slot's opening brace.
+        at: usize,
     },
     /// An opening brace has no closing brace.
     #[error("the naming rule has an unclosed brace at byte {at}")]
@@ -47,8 +57,10 @@ pub enum NamingRuleError {
         /// The byte offset of the closing brace.
         at: usize,
     },
-    /// The text holds a blank or a control character, which a name may not hold.
-    #[error("the naming rule has a blank or control character at byte {at}")]
+    /// The text holds a blank or a control character, which a name may not hold, or a slot
+    /// holds a character other than an ASCII letter, digit or underscore. The character is
+    /// left out.
+    #[error("the naming rule has a character it may not hold there at byte {at}")]
     BadCharacter {
         /// The byte offset of the character.
         at: usize,
@@ -112,8 +124,9 @@ impl NamingRule {
     /// Parses a rule such as `{type}-{n}` or `builder-{n}`.
     ///
     /// # Errors
-    /// [`NamingRuleError`] for an empty rule, an unknown slot, an unmatched brace, or a blank or
-    /// control character in the text or inside a slot.
+    /// [`NamingRuleError`] for an empty rule, an unknown or over-long slot, an unmatched brace,
+    /// a blank or control character in the text, or a character other than an ASCII letter,
+    /// digit or underscore inside a slot.
     pub fn parse(raw: &str) -> Result<Self, NamingRuleError> {
         if raw.is_empty() {
             return Err(NamingRuleError::Empty);
@@ -135,11 +148,11 @@ impl NamingRule {
                     if slot.contains('{') {
                         return Err(NamingRuleError::UnclosedBrace { at });
                     }
-                    // Refused before the match so an unknown slot never echoes blanks or
-                    // control characters into the error.
+                    // Refused before the match so an unknown slot echoes only a short name
+                    // of plain characters into the error.
                     if let Some((offset, _)) = slot
                         .char_indices()
-                        .find(|(_, c)| c.is_whitespace() || c.is_control())
+                        .find(|(_, c)| !c.is_ascii_alphanumeric() && *c != '_')
                     {
                         return Err(NamingRuleError::BadCharacter {
                             at: at + 1 + offset,
@@ -148,6 +161,9 @@ impl NamingRule {
                     let part = match slot {
                         "type" => NamePart::Type,
                         "n" => NamePart::Number,
+                        slot if slot.len() > SLOT_ECHO_MAX => {
+                            return Err(NamingRuleError::LongSlot { at });
+                        }
                         slot => {
                             return Err(NamingRuleError::UnknownSlot {
                                 slot: slot.to_owned(),
@@ -430,6 +446,42 @@ mod tests {
             Err(NamingRuleError::UnknownSlot {
                 slot: "count".to_owned()
             })
+        );
+    }
+
+    #[test]
+    fn agent_name_an_unknown_slot_of_32_characters_is_refused_with_its_name() {
+        let slot = "a".repeat(32);
+        assert_eq!(
+            NamingRule::parse(&format!("{{{slot}}}-{{n}}")),
+            Err(NamingRuleError::UnknownSlot { slot })
+        );
+    }
+
+    #[test]
+    fn agent_name_an_unknown_slot_of_33_characters_is_refused_by_place_without_echo() {
+        let slot = "a".repeat(33);
+        let err = NamingRule::parse(&format!("{{type}}-{{{slot}}}"))
+            .expect_err("a long slot must refuse");
+        let echoed = err.to_string().contains(&slot);
+        assert_eq!((err, echoed), (NamingRuleError::LongSlot { at: 7 }, false));
+    }
+
+    #[test]
+    fn agent_name_a_dash_or_non_ascii_letter_in_a_slot_is_refused_by_place_without_echo() {
+        let dash = NamingRule::parse("{my-slot}").expect_err("a dash must refuse");
+        let accent = NamingRule::parse("{né}").expect_err("a non-ASCII letter must refuse");
+        let echoed = (
+            dash.to_string().contains("my-slot"),
+            accent.to_string().contains('é'),
+        );
+        assert_eq!(
+            (dash, accent, echoed),
+            (
+                NamingRuleError::BadCharacter { at: 3 },
+                NamingRuleError::BadCharacter { at: 2 },
+                (false, false),
+            )
         );
     }
 

@@ -58,6 +58,15 @@ pub(crate) enum AdminAgentTypeToolError {
     /// value is left out: it is caller content.
     #[error("agent type fresh_or_kept must be fresh, kept or follow_board")]
     InvalidFreshOrKept,
+    /// The naming rule does not parse. The rule is left out: the reason names
+    /// at most a short slot of plain characters.
+    #[error("agent type {field} is not usable: {reason}")]
+    InvalidNamingRule {
+        /// The field the rule was given for.
+        field: &'static str,
+        /// Why the rule does not parse.
+        reason: hylla_settings::NamingRuleError,
+    },
     /// No `settings.db` is wired, or it refused the operation.
     #[error(transparent)]
     Settings(#[from] crate::tools::settings::SettingsModelToolError),
@@ -78,6 +87,9 @@ impl From<hylla_settings::SettingsError> for AdminAgentTypeToolError {
             hylla_settings::SettingsError::AgentTypeNotFound { id } => Self::UnknownId { id },
             hylla_settings::SettingsError::AgentTypeFieldRequired { field } => {
                 Self::FieldRequired { field }
+            }
+            hylla_settings::SettingsError::InvalidNamingRule { field, reason } => {
+                Self::InvalidNamingRule { field, reason }
             }
             other => Self::Settings(other.into()),
         }
@@ -141,6 +153,15 @@ impl From<AdminAgentTypeToolError> for rmcp::ErrorData {
                     "field": "fresh_or_kept",
                 })),
             ),
+            AdminAgentTypeToolError::InvalidNamingRule { field, .. } => {
+                rmcp::ErrorData::invalid_params(
+                    message,
+                    Some(serde_json::json!({
+                        "hylla_error": "invalid-agent-type-naming-rule",
+                        "field": field,
+                    })),
+                )
+            }
             AdminAgentTypeToolError::Settings(inner) => inner.into(),
         }
     }
@@ -701,6 +722,45 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(data["field"], "when_cut_off", "{err:?}");
+        assert!(
+            db.agent_type_list(None)
+                .await
+                .expect("list")
+                .items
+                .is_empty(),
+            "a refused entry wrote a row"
+        );
+    }
+
+    /// A naming rule that does not parse is refused with its own tag, naming
+    /// the field and echoing none of the rule's text, and writes nothing.
+    #[tokio::test]
+    async fn a_naming_rule_that_does_not_parse_is_refused() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let server = orch_server(db.clone()).await;
+        let mut declared = wire("odd-type", "builder");
+        declared.naming_rule = format!("{{type}}-{{{}}}", "x".repeat(40));
+        let err: rmcp::ErrorData = server
+            .run_admin_agent_type_upsert(AdminAgentTypeUpsertParams {
+                id: None,
+                agent_type: declared,
+            })
+            .await
+            .expect_err("a rule that does not parse must refuse")
+            .into();
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        let data = err.data.as_ref().expect("data");
+        assert_eq!(
+            data["hylla_error"], "invalid-agent-type-naming-rule",
+            "{err:?}"
+        );
+        assert_eq!(data["field"], "naming_rule", "{err:?}");
+        assert_eq!(
+            data.as_object().map(serde_json::Map::len),
+            Some(2),
+            "{err:?}"
+        );
+        assert!(!err.message.contains("xxxx"), "{err:?}");
         assert!(
             db.agent_type_list(None)
                 .await
