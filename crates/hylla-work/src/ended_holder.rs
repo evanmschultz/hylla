@@ -369,6 +369,10 @@ impl WorkGraph {
     /// Marks `rows` on `card`, with the comment `fate` asks for, in one write.
     /// A rival write to the card's duties has them read again and the write
     /// built again. `None` when none is left to mark.
+    ///
+    /// No test stages the two retries below (a rival write, a card deleted
+    /// after its fate was read): a rare edge, card
+    /// edge-the-ended-agent-step-has-two-retry-paths-no-test-stages-2026-11-17.
     async fn mark_ended_card(
         &self,
         card: NodeId,
