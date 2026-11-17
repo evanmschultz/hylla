@@ -1408,12 +1408,15 @@ pub struct AgentRouteWire {
     pub updated_at: i64,
 }
 
-/// Projects a stored [`AgentRouteRow`] to its wire form.
-fn to_wire_route(r: AgentRouteRow) -> AgentRouteWire {
-    AgentRouteWire {
+/// Projects a stored [`AgentRouteRow`] to its wire form. The wire names a
+/// profile on every route, so a stored route with none is refused rather
+/// than given a name nobody declared; no write stores such a route today.
+fn to_wire_route(r: AgentRouteRow) -> Result<AgentRouteWire, hylla_settings::SettingsError> {
+    let profile_name = r.profile()?.to_owned();
+    Ok(AgentRouteWire {
         agent_type: r.agent_type,
         kind: r.kind,
-        profile_name: r.profile_name,
+        profile_name,
         model: r.model,
         base_policy_ref: r.base_policy_ref,
         upstream_command: r.upstream_command,
@@ -1422,7 +1425,7 @@ fn to_wire_route(r: AgentRouteRow) -> AgentRouteWire {
         deny_set_ref: r.deny_set_ref,
         effort: r.effort,
         updated_at: r.updated_at.unix_timestamp(),
-    }
+    })
 }
 
 /// Wire → [`AgentRouteRow`]. `updated_at` is copied from `donor` (the
@@ -1432,7 +1435,7 @@ fn from_wire_route(wire: AgentRouteWire, donor: &HarnessProfile) -> AgentRouteRo
     AgentRouteRow {
         agent_type: wire.agent_type,
         kind: wire.kind,
-        profile_name: wire.profile_name,
+        profile_name: Some(wire.profile_name),
         model: wire.model,
         base_policy_ref: wire.base_policy_ref,
         upstream_command: wire.upstream_command,
@@ -1441,6 +1444,7 @@ fn from_wire_route(wire: AgentRouteWire, donor: &HarnessProfile) -> AgentRouteRo
         updated_at: donor.updated_at,
         deny_set_ref: wire.deny_set_ref,
         effort: wire.effort,
+        max_turns: None,
     }
 }
 
@@ -1478,7 +1482,11 @@ async fn routes_list_impl(settings: &SettingsDb) -> Result<Vec<AgentRouteWire>, 
         .routes_list(None)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(listing.items.into_iter().map(to_wire_route).collect())
+    listing
+        .items
+        .into_iter()
+        .map(|r| to_wire_route(r).map_err(|e| e.to_string()))
+        .collect()
 }
 
 /// Lists every declared agent route ordered by `agent_type` (fully drained).

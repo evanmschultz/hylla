@@ -513,7 +513,7 @@ mod tests {
         let row = AgentRouteRow {
             agent_type: "enrichment".into(),
             kind: "claude".into(),
-            profile_name: "claude".into(),
+            profile_name: Some("claude".into()),
             model: "m".into(),
             base_policy_ref: "summary".into(),
             upstream_command: hylla_settings::HYLLA_PLACEHOLDER.into(),
@@ -522,6 +522,7 @@ mod tests {
             updated_at: time::OffsetDateTime::UNIX_EPOCH,
             deny_set_ref: None,
             effort: None,
+            max_turns: None,
         };
         let serve = RunServe::new(
             "/scratch/root",

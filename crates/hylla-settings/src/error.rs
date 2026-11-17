@@ -720,6 +720,22 @@ pub enum SettingsError {
         profile_name: String,
     },
 
+    /// A route names no harness profile. Every route a write accepts runs
+    /// through a harness, so a route without one could not start.
+    #[error("route {agent_type:?} names no harness profile; a route needs one")]
+    RouteNeedsProfile {
+        /// The key of the refused route.
+        agent_type: String,
+    },
+
+    /// A route declares its own turn limit. Only a route without a harness
+    /// profile takes one, and no write accepts such a route yet.
+    #[error("route {agent_type:?} declares max_turns, which no route accepts yet")]
+    RouteMaxTurnsNotAccepted {
+        /// The key of the refused route.
+        agent_type: String,
+    },
+
     /// An agent type's name is empty, or is not identical to its trimmed form.
     /// The name is how a person finds the type, so a padded name would be a
     /// second entry nobody finds by the name they wrote.
@@ -1040,6 +1056,8 @@ impl SettingsError {
             | Self::InvalidLagomAsset { .. }
             | Self::UnknownLagomAsset { .. }
             | Self::UnknownRouteProfile { .. }
+            | Self::RouteNeedsProfile { .. }
+            | Self::RouteMaxTurnsNotAccepted { .. }
             | Self::InvalidAgentTypeName { .. }
             | Self::AgentTypeNameTaken { .. }
             | Self::AgentTypeFieldRequired { .. }

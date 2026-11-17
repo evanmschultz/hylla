@@ -2187,6 +2187,10 @@ impl IntoResponse for SettingsHttpError {
                     // A route the caller declared names a harness profile that
                     // does not exist: the same class. It names only the profile.
                     | SettingsError::UnknownRouteProfile { .. }
+                    // A route that names no profile, or declares a turn limit
+                    // no route accepts yet: the caller's to fix.
+                    | SettingsError::RouteNeedsProfile { .. }
+                    | SettingsError::RouteMaxTurnsNotAccepted { .. }
                     // An agent type name that is blank or padded, or an
                     // update that left out a field: the caller's to fix.
                     | SettingsError::InvalidAgentTypeName { .. }
@@ -3693,12 +3697,15 @@ struct AgentRouteWire {
 }
 
 impl AgentRouteWire {
-    /// [`AgentRouteRow`] → wire.
-    fn from_row(r: AgentRouteRow) -> Self {
-        AgentRouteWire {
+    /// [`AgentRouteRow`] → wire. The wire names a profile on every route, so
+    /// a stored route with none is refused rather than given a name nobody
+    /// declared; no write stores such a route today.
+    fn from_row(r: AgentRouteRow) -> Result<Self, SettingsError> {
+        let profile_name = r.profile()?.to_owned();
+        Ok(AgentRouteWire {
             agent_type: r.agent_type,
             kind: r.kind,
-            profile_name: r.profile_name,
+            profile_name,
             model: r.model,
             base_policy_ref: r.base_policy_ref,
             upstream_command: r.upstream_command,
@@ -3707,7 +3714,7 @@ impl AgentRouteWire {
             deny_set_ref: r.deny_set_ref,
             effort: r.effort,
             updated_at: r.updated_at.unix_timestamp(),
-        }
+        })
     }
 
     /// Wire → [`AgentRouteRow`]. `updated_at` is copied from the captured
@@ -3717,7 +3724,7 @@ impl AgentRouteWire {
         AgentRouteRow {
             agent_type: self.agent_type,
             kind: self.kind,
-            profile_name: self.profile_name,
+            profile_name: Some(self.profile_name),
             model: self.model,
             base_policy_ref: self.base_policy_ref,
             upstream_command: self.upstream_command,
@@ -3726,6 +3733,7 @@ impl AgentRouteWire {
             updated_at: donor.updated_at,
             deny_set_ref: self.deny_set_ref,
             effort: self.effort,
+            max_turns: None,
         }
     }
 }
@@ -3740,7 +3748,7 @@ async fn routes_list(
             .items
             .into_iter()
             .map(AgentRouteWire::from_row)
-            .collect(),
+            .collect::<Result<_, _>>()?,
     ))
 }
 
@@ -7521,7 +7529,7 @@ mod tests {
         let route = |profile: &str| AgentRouteRow {
             agent_type: "enricher".to_owned(),
             kind: "claude-code".to_owned(),
-            profile_name: profile.to_owned(),
+            profile_name: Some(profile.to_owned()),
             model: "opus".to_owned(),
             base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
@@ -7530,6 +7538,7 @@ mod tests {
             updated_at: stamp,
             deny_set_ref: None,
             effort: None,
+            max_turns: None,
         };
         db.routes_set(&route("claude")).await.expect("route");
 
@@ -7612,7 +7621,7 @@ mod tests {
         db.routes_set(&AgentRouteRow {
             agent_type: "enricher".to_owned(),
             kind: "claude-code".to_owned(),
-            profile_name: "claude".to_owned(),
+            profile_name: Some("claude".to_owned()),
             model: "opus".to_owned(),
             base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
@@ -7621,6 +7630,7 @@ mod tests {
             updated_at: donor.updated_at,
             deny_set_ref: None,
             effort: None,
+            max_turns: None,
         })
         .await
         .expect("route");
@@ -7723,7 +7733,7 @@ mod tests {
         let route = AgentRouteRow {
             agent_type: "enricher".to_owned(),
             kind: "claude-code".to_owned(),
-            profile_name: donor.name.clone(),
+            profile_name: Some(donor.name.clone()),
             model: "opus".to_owned(),
             base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
@@ -7732,6 +7742,7 @@ mod tests {
             updated_at: donor.updated_at,
             deny_set_ref: None,
             effort: None,
+            max_turns: None,
         };
 
         let err = db.routes_set(&route).await.expect_err("must refuse");
@@ -7766,8 +7777,10 @@ mod tests {
         for bad in ["", "lo w"] {
             let (app, db) = harness_app().await;
             let stored = seeded_route(&db).await;
-            let mut body =
-                serde_json::to_value(AgentRouteWire::from_row(stored.clone())).expect("json");
+            let mut body = serde_json::to_value(
+                AgentRouteWire::from_row(stored.clone()).expect("a stored route names a profile"),
+            )
+            .expect("json");
             body["effort"] = serde_json::Value::from(bad);
             let response = oneshot(app, route_post(&body)).await.expect("infallible");
             assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{bad:?}");
@@ -7885,7 +7898,7 @@ mod tests {
         let stored = AgentRouteRow {
             agent_type: "enricher".to_owned(),
             kind: "claude-code".to_owned(),
-            profile_name: donor.name.clone(),
+            profile_name: Some(donor.name.clone()),
             model: "opus".to_owned(),
             base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
@@ -7894,6 +7907,7 @@ mod tests {
             updated_at: donor.updated_at,
             deny_set_ref: Some("claude-default".to_owned()),
             effort: Some("low".to_owned()),
+            max_turns: None,
         };
         db.routes_set(&stored).await.expect("seed route");
         db.routes_get("enricher").await.expect("get").expect("row")
@@ -7913,7 +7927,10 @@ mod tests {
     async fn route_post_of_the_listed_row_keeps_every_declared_column() {
         let (app, db) = harness_app().await;
         let stored = seeded_route(&db).await;
-        let body = serde_json::to_value(AgentRouteWire::from_row(stored.clone())).expect("wire");
+        let body = serde_json::to_value(
+            AgentRouteWire::from_row(stored.clone()).expect("a stored route names a profile"),
+        )
+        .expect("wire");
 
         let response = oneshot(app, route_post(&body)).await.expect("infallible");
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
@@ -7937,8 +7954,10 @@ mod tests {
         ] {
             let (app, db) = harness_app().await;
             let stored = seeded_route(&db).await;
-            let mut body =
-                serde_json::to_value(AgentRouteWire::from_row(stored.clone())).expect("wire");
+            let mut body = serde_json::to_value(
+                AgentRouteWire::from_row(stored.clone()).expect("a stored route names a profile"),
+            )
+            .expect("wire");
             body.as_object_mut()
                 .expect("object")
                 .remove(field)
@@ -7966,7 +7985,10 @@ mod tests {
 
         let (app, db) = harness_app().await;
         let stored = seeded_route(&db).await;
-        let mut body = serde_json::to_value(AgentRouteWire::from_row(stored)).expect("wire");
+        let mut body = serde_json::to_value(
+            AgentRouteWire::from_row(stored).expect("a stored route names a profile"),
+        )
+        .expect("wire");
         body["deny_set_ref"] = serde_json::Value::Null;
         let response = oneshot(app, route_post(&body)).await.expect("infallible");
         assert_eq!(

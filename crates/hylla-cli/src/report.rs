@@ -415,7 +415,7 @@ impl Report {
                         out.push_str(&format!(
                             "\n  {} -> profile={} model={} kind={} cmd={} args={:?}",
                             e.agent_type,
-                            e.profile_name,
+                            e.profile_name.as_deref().unwrap_or("none"),
                             e.model,
                             e.kind,
                             e.upstream_command,
@@ -427,7 +427,7 @@ impl Report {
                 RoutesReport::Declared(e) => format!(
                     "declared route {} -> profile={} model={} kind={} cmd={} args={:?}",
                     e.agent_type,
-                    e.profile_name,
+                    e.profile_name.as_deref().unwrap_or("none"),
                     e.model,
                     e.kind,
                     e.upstream_command,

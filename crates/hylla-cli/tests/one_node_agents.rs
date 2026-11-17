@@ -383,7 +383,11 @@ fn header(role: &str, dir: &Path, others: &str) -> String {
 /// Points the named route's profile at the agent and its upstream at the real `hylla serve`.
 async fn declare_route(s: &Sandbox, db: &SettingsDb, row: AgentRouteRow) {
     let mut profile = db
-        .harness_get(&row.profile_name)
+        .harness_get(
+            row.profile_name
+                .as_deref()
+                .expect("the route names a profile"),
+        )
         .await
         .expect("read")
         .expect("the claude profile ships");
@@ -955,7 +959,7 @@ async fn the_concept_and_gdd_roles_spawn_under_their_own_ceiling_and_floor() {
             AgentRouteRow {
                 agent_type: role.to_owned(),
                 kind: "claude".to_owned(),
-                profile_name: "claude".to_owned(),
+                profile_name: Some("claude".to_owned()),
                 model: "sonnet".to_owned(),
                 base_policy_ref: ceiling.to_owned(),
                 deny_set_ref: Some(floor.to_owned()),
@@ -966,6 +970,7 @@ async fn the_concept_and_gdd_roles_spawn_under_their_own_ceiling_and_floor() {
                 upstream_args: Vec::new(),
                 upstream_env_names: vec!["PATH".to_owned(), "HOME".to_owned()],
                 updated_at: time::OffsetDateTime::UNIX_EPOCH,
+                max_turns: None,
             },
         )
         .await;
