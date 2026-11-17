@@ -1,5 +1,5 @@
-//! Typed domain values for the `audit.db` tables (SPEC section M, INV-213 — the
-//! durable audit store).
+//! Typed domain values for the `audit.db` tables, the durable audit
+//! store.
 //!
 //! Every field maps 1:1 to a column in [`crate::migrate`]'s DDL. Timestamps are
 //! caller-supplied epoch-millis `i64` (this crate never reads the clock — no
@@ -245,7 +245,7 @@ pub struct AdmissionRecord {
     pub parent_agent_run_id: Option<String>,
     /// Lineage depth as STORED DATA. The `i64` representation carries no bound
     /// or default, and the DDL declares neither a CHECK nor a DEFAULT for the
-    /// column (HYLLA §1 hardcodes-nothing): a ceiling belongs to the
+    /// column (nothing is hardcoded): a ceiling belongs to the
     /// per-definition DECLARATION, and `WorkflowDefinition` has no field for
     /// one. UNENFORCED AT HEAD — `hylla-runtime`'s `mint_root_admission` is the
     /// record-minting site and sets depth 0, and admit reads this field on
@@ -270,7 +270,7 @@ pub struct AdmissionRecord {
     /// `admit`'s docstring.
     pub artifact_id: String,
     /// Branch within the artifact. Mirrors `ArtifactRef`'s mandatory-non-empty
-    /// contract (HYLLA §1); emptiness is refused at the write boundary.
+    /// contract; emptiness is refused at the write boundary.
     pub branch: String,
     /// Snapshot the grant is pinned to. `i64` rather than text so "empty" is
     /// not representable at all.
@@ -337,7 +337,7 @@ impl Default for Retention {
 }
 
 /// What a [`AuditDb::gc`] pass pruned — NEVER a silent cap. The same counts are
-/// also journaled to the `gc_log` table (SPEC INV-003 NO SILENT CAPS: retention
+/// also journaled to the `gc_log` table (NO SILENT CAPS: retention
 /// reports what it removed).
 ///
 /// [`AuditDb::gc`]: crate::AuditDb::gc

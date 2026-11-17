@@ -201,7 +201,7 @@ pub enum AuditError {
     /// An [`crate::AdmissionRecord`] scope column arrived blank. The schema's
     /// `NOT NULL` cannot see an empty string, and a capability scoped to `""`
     /// pins nothing. Refused before any write, never stored and never defaulted
-    /// (HYLLA §1 forbids inventing a `'main'` nobody granted). What admit
+    /// (a `'main'` default would invent a scope nobody granted). What admit
     /// compares and on which arm: crates/hylla-runtime/src/admission.rs,
     /// `admit`'s docstring.
     #[error("admission scope column {column} must be non-empty (an empty scope pins nothing)")]
