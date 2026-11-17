@@ -166,7 +166,8 @@ pub struct AgentTypeDeclarationWire {
     pub prompt_parts: Vec<String>,
     /// Skill names.
     pub skills: Vec<String>,
-    /// How an agent of this type is named, stored as written.
+    /// How an agent of this type is named: a template with the slots `{type}`
+    /// and `{n}`, such as `builder-{n}`. A rule that does not parse is refused.
     pub naming_rule: String,
     /// The rule for the start folder and what is copied into it, stored as written.
     pub start_folder_rule: String,

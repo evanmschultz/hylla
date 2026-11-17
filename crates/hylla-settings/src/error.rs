@@ -752,6 +752,17 @@ pub enum SettingsError {
         allowed: &'static str,
     },
 
+    /// An agent type's naming rule does not parse, so no agent of the type
+    /// could be named. The rule is left out: the reason names at most the
+    /// slot it used.
+    #[error("{field} is not usable: {reason}")]
+    InvalidNamingRule {
+        /// The field the rule was given for.
+        field: &'static str,
+        /// Why the rule does not parse.
+        reason: crate::NamingRuleError,
+    },
+
     /// A declared run's name is empty, or is not identical to its trimmed
     /// form. A padded name would be an entry nobody finds by the name they
     /// wrote.
@@ -973,6 +984,7 @@ impl SettingsError {
             | Self::AgentTypeNameTaken { .. }
             | Self::AgentTypeFieldRequired { .. }
             | Self::InvalidFreshOrKept { .. }
+            | Self::InvalidNamingRule { .. }
             | Self::InvalidDeclaredRunName { .. }
             | Self::InvalidDeclaredRunArgv { .. }
             | Self::DeclaredRunNameTaken { .. }

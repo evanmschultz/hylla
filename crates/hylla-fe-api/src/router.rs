@@ -2191,6 +2191,9 @@ impl IntoResponse for SettingsHttpError {
                     // A fresh-or-kept spelling that is none of its field's
                     // values: the caller's to fix. It names only the field.
                     | SettingsError::InvalidFreshOrKept { .. }
+                    // A naming rule that does not parse: the caller's to fix.
+                    // It names the field and at most the slot it used.
+                    | SettingsError::InvalidNamingRule { .. }
                     // A declared run name that is blank or padded, or an argv
                     // with nothing to run: the caller's to fix.
                     | SettingsError::InvalidDeclaredRunName { .. }

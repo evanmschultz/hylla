@@ -18,7 +18,7 @@ use uuid::Uuid;
 /// Mint and admit both read THIS. A second definition desynchronises producer from verifier —
 /// a token that mints fine and never admits.
 ///
-/// Unforgeability rests on the TOOL ALLOWLIST (DL-186), not on this digest. The hash names a
+/// Unforgeability rests on the TOOL ALLOWLIST, not on this digest. The hash names a
 /// capability; it does not gate one. A reader who assumes the boundary lives here will build
 /// an authority check that a caller supplying its own preimage walks straight through.
 pub fn capability_hash(input: &[u8]) -> String {
