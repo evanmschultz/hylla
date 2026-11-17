@@ -9,8 +9,7 @@
 //!
 //! A failing body is refused before any string reaches a model, and never
 //! repaired: production does not synthesise a fence a stored body does not
-//! carry, because a fence the editor cannot see is one they will contradict
-//! (DL-272).
+//! carry, because a fence the editor cannot see is one they will contradict.
 //!
 //! Reduces the injection surface; it does not close it.
 

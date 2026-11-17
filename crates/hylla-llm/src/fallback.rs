@@ -225,7 +225,7 @@ mod tests {
 
     #[test]
     fn summary_resummarize_is_bounded_then_falls_to_terminal_reject() {
-        // §6.3.2.3: attempts 1..=MAX resummarize; the first attempt PAST the
+        // Attempts 1..=MAX resummarize; the first attempt PAST the
         // bound is terminal reject (never an unbounded retry loop).
         assert_eq!(
             resolve_fallback(FallbackField::Summary, "resummarize", 1),

@@ -1645,6 +1645,8 @@ mod tests {
                 | LlmError::UnparseableRequestExtra { .. }
                 | LlmError::NonObjectRequestExtra { .. }
                 | LlmError::RequestExtraCollision { .. }
+                | LlmError::RequestExtraHoldsApiKey
+                | LlmError::Recorder { .. }
                 | LlmError::EmbeddingAdmission(_)
                 | LlmError::EmbeddingObserver { .. }
                 | LlmError::NoContent { .. }
@@ -1664,7 +1666,7 @@ mod tests {
 
     #[tokio::test]
     async fn over_budget_input_set_becomes_several_in_budget_requests_reported_first() {
-        // DL-227: the aggregate budget is enforced PRE-FLIGHT, so an input set
+        // The aggregate budget is enforced PRE-FLIGHT, so an input set
         // over it must leave as several in-budget requests — not one unbounded
         // request the provider rejects — and the split must be reported before
         // the first of them leaves the machine.

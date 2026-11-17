@@ -115,6 +115,28 @@ pub enum LlmError {
         key: String,
     },
 
+    /// A DECLARED `request_extra` contains this client's API key value. It
+    /// would ride every request body, where a recorder stores bodies, so it is
+    /// refused when the client is built. The message never echoes the value.
+    #[error(
+        "declared request_extra contains the API key's value; the key travels only in its own setting"
+    )]
+    RequestExtraHoldsApiKey,
+
+    /// A caller's model-call recorder failed. At `Begin` nothing was sent; at
+    /// `Finish` the request was spent and `source` holds the call's own error
+    /// when it failed too.
+    #[error("model call recorder failed at {stage}: {error}")]
+    Recorder {
+        /// Which recorder step failed.
+        stage: crate::call_record::RecordStage,
+        /// The recorder's own failure.
+        error: crate::call_record::RecordError,
+        /// The call's own failure, if the call failed as well.
+        #[source]
+        source: Option<Box<LlmError>>,
+    },
+
     /// The first choice carried no text: `content` null or empty. A reasoning
     /// model that spends its whole budget thinking answers this way, and
     /// `finish_reason` is what tells the operator why.
@@ -279,7 +301,7 @@ pub trait AnalogyJudge: Send + Sync {
     fn model_id(&self) -> &str;
 
     /// The prompt template version this judge uses (e.g. `"v0.1.0"`) — bundled
-    /// with `model_id()` into `algo_provenance` per SPEC 4.1, since changing the
+    /// with `model_id()` into `algo_provenance`, since changing the
     /// prompt changes the effective algorithm even if the model is unchanged.
     fn prompt_version(&self) -> &str;
 }

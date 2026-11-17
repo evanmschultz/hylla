@@ -16,8 +16,8 @@
 use std::num::NonZeroUsize;
 use std::ops::Range;
 
-/// Declared per-model aggregate bounds on ONE embedding request (SPEC §1.1.25 —
-/// thresholds are per-model, never a universal constant). Carries no default:
+/// Declared per-model aggregate bounds on ONE embedding request (thresholds
+/// are per-model, never a universal constant). Carries no default:
 /// every value arrives from the caller's declaration.
 ///
 /// `NonZeroUsize` is the zero-budget refusal: a zero aggregate budget is

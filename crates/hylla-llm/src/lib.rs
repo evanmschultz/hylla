@@ -11,6 +11,7 @@
 
 pub mod batch;
 pub mod bounded;
+pub mod call_record;
 pub mod conversation;
 pub mod embedding_report;
 pub mod fallback;
@@ -23,6 +24,10 @@ pub mod traits;
 
 pub use batch::{BatchLimits, ItemCost, plan_batches};
 pub use bounded::BoundedEmbedder;
+pub use call_record::{
+    ModelCallEnd, ModelCallOutcome, ModelCallRecorder, ModelCallStart, REDACTED_API_KEY,
+    RecordError, RecordStage,
+};
 pub use conversation::{
     AssistantMessage, ConversationCompletion, ConversationMessage, ConversationRequest, ToolCall,
     ToolDefinition,
