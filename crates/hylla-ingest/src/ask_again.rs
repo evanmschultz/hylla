@@ -500,6 +500,24 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_path_matching_only_through_the_wildcard_is_a_project_file() {
+        let ((nodes, edges, gaps), current) = (world(), tree());
+        let declared = ["requirements*.txt".to_owned()];
+        let matching = [Utf8PathBuf::from("py/requirements-dev.txt")];
+        let missing = [
+            Utf8PathBuf::from("py/requirements.md"),
+            Utf8PathBuf::from("py/notes.txt"),
+        ];
+        let mut asked = inputs(&nodes, &edges, &current, &gaps);
+        asked.project_files = &declared;
+        asked.changed_paths = &matching;
+        let why = WhyEveryFile::ProjectFileChanged("py/requirements-dev.txt".into());
+        assert_eq!(files_to_ask(&asked), FilesToAsk::Every(why));
+        asked.changed_paths = &missing;
+        assert_eq!(files_to_ask(&asked), only(&[]));
+    }
+
+    #[test]
     fn declarations_that_differ_from_the_base_ask_about_every_file() {
         let ((nodes, edges, gaps), current) = (world(), tree());
         let mut asked = inputs(&nodes, &edges, &current, &gaps);
@@ -565,6 +583,22 @@ mod tests {
         let mut asked = inputs(&nodes, &edges, &current, &gaps);
         asked.used_names = Some(&used);
         assert_eq!(files_to_ask(&asked), only(&["a.rs", "b.rs", "c.rs"]));
+    }
+
+    /// `o.rs` drops `old` and keeps `kept`. No prior edge or gap ties `c.rs`
+    /// to `o.rs`; only the name `old`, which the prior graph alone declares.
+    #[test]
+    fn an_unchanged_file_using_a_name_the_changed_file_no_longer_declares_is_asked() {
+        let ((mut nodes, edges, gaps), mut current) = (world(), tree());
+        let kept = node("o.rs", "kept", "fn kept() {}");
+        let old = node("o.rs", "old", "fn old() {}");
+        nodes.insert(kept.core.id.clone(), kept.clone());
+        nodes.insert(old.core.id.clone(), old);
+        current.push(kept);
+        let used = uses(&[("c.rs", "old")]);
+        let mut asked = inputs(&nodes, &edges, &current, &gaps);
+        asked.used_names = Some(&used);
+        assert_eq!(files_to_ask(&asked), only(&["c.rs", "o.rs"]));
     }
 
     /// `g` itself keeps its content; only another node of its file changed.
@@ -837,5 +871,24 @@ mod tests {
             picked(FilteredPass::DeclaredBodies, &mixed),
             [("lsp.definition@0.1.0", "references")]
         );
+    }
+
+    /// Both edges carry the calls pass's provenance and kind; only the
+    /// family tells them apart.
+    #[test]
+    fn the_picker_leaves_out_an_edge_of_another_family() {
+        let mut other_family = edge(
+            id("a.rs", "f"),
+            id("c.rs", "h"),
+            "lsp.call_hierarchy@0.1.0",
+            "calls",
+        );
+        other_family.edge_family = EdgeFamily::Contains;
+        let edges = vec![other_family, f_to_g("lsp.call_hierarchy@0.1.0", "calls")];
+        let targets: Vec<&NodeId> = prior_edges_of(FilteredPass::Calls, &edges)
+            .map(|edge| &edge.to)
+            .collect();
+        let g = id("b.rs", "g");
+        assert_eq!(targets, [&g]);
     }
 }
