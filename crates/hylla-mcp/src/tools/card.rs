@@ -4099,6 +4099,37 @@ pub struct CardDutyDto {
     pub blocked_by: Vec<String>,
     /// How many others it waits on that you cannot see.
     pub blocked_out_of_sight: usize,
+    /// That an agent it named as owner or assignee has ended, and who was
+    /// told. Absent when none has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holder_ended: Option<HolderEndedDto>,
+}
+
+/// That an agent a duty named has ended, as stored on the duty.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct HolderEndedDto {
+    /// The ended agent's board name, as current when the duty was marked.
+    pub name: String,
+    /// The token of that one ending, such as the agent's short id.
+    pub ending: String,
+    /// Who was told; empty when no notice could be written.
+    pub told: Vec<String>,
+    /// Whether nobody held the queue, so the work has no one to answer for it.
+    pub orphaned: bool,
+    /// When it was marked, RFC 3339.
+    pub at: String,
+}
+
+impl From<hylla_work::HolderEnded> for HolderEndedDto {
+    fn from(mark: hylla_work::HolderEnded) -> Self {
+        Self {
+            name: mark.name,
+            ending: mark.ending,
+            told: mark.told,
+            orphaned: mark.orphaned,
+            at: mark.at,
+        }
+    }
 }
 
 impl From<hylla_work::CardDuty> for CardDutyDto {
@@ -4110,6 +4141,7 @@ impl From<hylla_work::CardDuty> for CardDutyDto {
             state: duty.state,
             blocked_by: duty.blocked_by.iter().map(ToString::to_string).collect(),
             blocked_out_of_sight: duty.blocked_out_of_sight,
+            holder_ended: duty.holder_ended.map(HolderEndedDto::from),
         }
     }
 }

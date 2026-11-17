@@ -1584,6 +1584,25 @@ pub struct KanbanCardDuty {
     pub blocked_by: Vec<String>,
     /// How many more it waits on that the person may not be told of.
     pub blocked_out_of_sight: usize,
+    /// That an agent it named as owner or assignee has ended, and who was
+    /// told. Absent when none has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder_ended: Option<KanbanHolderEnded>,
+}
+
+/// That an agent a duty named has ended, as stored on the duty.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanHolderEnded {
+    /// The ended agent's board name, as current when the duty was marked.
+    pub name: String,
+    /// The token of that one ending, such as the agent's short id.
+    pub ending: String,
+    /// Who was told; empty when no notice could be written.
+    pub told: Vec<String>,
+    /// Whether nobody held the queue, so the work has no one to answer for it.
+    pub orphaned: bool,
+    /// When it was marked, RFC 3339.
+    pub at: String,
 }
 
 /// The fingerprints of the board's declarations a reader holds. Each one that

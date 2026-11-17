@@ -20,7 +20,8 @@ use hylla_work::{
 use crate::dto::{
     CardChangeOutcome, CardDeleteOutcome, CardMoveOutcome, KanbanAttachment, KanbanAttachmentPin,
     KanbanBoard, KanbanBoardMark, KanbanCard, KanbanCardDuty, KanbanCardRead, KanbanColumn,
-    KanbanCopyOf, KanbanEntry, KanbanFreeCard, KanbanQuestion, KanbanReceipt, KanbanRun, KanbanTag,
+    KanbanCopyOf, KanbanEntry, KanbanFreeCard, KanbanHolderEnded, KanbanQuestion, KanbanReceipt,
+    KanbanRun, KanbanTag,
 };
 use hylla_work::BoardOrder;
 use hylla_work::settings_request::{DecidedAhead, DecisionsAhead};
@@ -616,6 +617,13 @@ fn card_duty(duty: hylla_work::CardDuty) -> KanbanCardDuty {
         state: duty.state,
         blocked_by: duty.blocked_by.iter().map(ToString::to_string).collect(),
         blocked_out_of_sight: duty.blocked_out_of_sight,
+        holder_ended: duty.holder_ended.map(|mark| KanbanHolderEnded {
+            name: mark.name,
+            ending: mark.ending,
+            told: mark.told,
+            orphaned: mark.orphaned,
+            at: mark.at,
+        }),
     }
 }
 

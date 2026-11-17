@@ -1,6 +1,6 @@
 //! A card's duties as a card read returns them: for each, who answers for it,
-//! who holds it, its state and what it waits on, read from the assignment rows
-//! as they are stored today. Nothing new is stored.
+//! who holds it, its state, what it waits on, and whether an agent it named
+//! has ended, read from the assignment rows as they are stored.
 //!
 //! Sight bounds this read as it bounds the queue's. A reader who may not see
 //! the card gets no duty and no count. A blocker the reader may not be told of
@@ -9,7 +9,7 @@
 use hylla_model::{Node, NodeId, Snapshot};
 use hylla_settings::BoardNames;
 
-use crate::assignment::{assignment_of, card_and_duty_of};
+use crate::assignment::{HolderEnded, assignment_of, card_and_duty_of};
 use crate::queue::sees_blocker;
 use crate::sight::Subject;
 use crate::{Sight, WorkError, WorkGraph, decode};
@@ -33,6 +33,9 @@ pub struct CardDuty {
     /// What it waits on that the reader may not be told of: private, or no
     /// longer on the board. The queue's row counts the same.
     pub blocked_out_of_sight: usize,
+    /// That an agent it named as owner or assignee has ended, and who was
+    /// told, as stored; `None` when none has.
+    pub holder_ended: Option<HolderEnded>,
 }
 
 /// A card's duties as one read returns them.
@@ -127,6 +130,7 @@ impl WorkGraph {
                 state: record.state,
                 blocked_by,
                 blocked_out_of_sight,
+                holder_ended: record.holder_ended,
             });
         }
         Ok(CardDuties {

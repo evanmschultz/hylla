@@ -14,6 +14,7 @@ mod card_duties;
 mod declared;
 mod draft;
 mod embed;
+mod ended_holder;
 mod head;
 mod link;
 /// A new file saved into a project's own folder for attaching.
@@ -44,7 +45,7 @@ pub use archive_purge::{
     ArchivePurgeKept, ArchivePurgePlan, ArchivePurgePolicy, ArchivePurgePolicyError,
     ArchivePurgeResult, AttachmentCleanup, AttachmentCleanupError, AttachmentCleanupResult,
 };
-pub use assignment::{Assignment, AssignmentError, AssignmentRecord, AssignmentSet};
+pub use assignment::{Assignment, AssignmentError, AssignmentRecord, AssignmentSet, HolderEnded};
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
 pub use board::{
     Board, BoardColumns, BoardControlError, CardPatch, ColumnChange, MoveOutcome, OpenLink,
@@ -62,6 +63,9 @@ pub use draft::{
     DraftVersion, draft_version,
 };
 pub use embed::{BoardEmbedder, BoardVectors};
+pub use ended_holder::{
+    EndedCard, EndedHolder, EndedMarks, EndedReceivers, NoNotice, ended_notice, ended_receivers,
+};
 pub use head::{
     BoardHead, BoardOrder, CardAt, CursorAdvance, CursorWake, FullReadReason, RecipientCursor,
     SavedOrders, WorkHead, added_order,
@@ -617,7 +621,7 @@ impl WorkError {
                         | hylla_storage_sqlite::SqliteError::Json(_)
                 )
             ),
-            Self::SettingsDecision(source) => {
+            Self::SettingsDecision(source) | Self::SettingsRead(source) => {
                 matches!(**source, hylla_settings::SettingsError::CorruptRow(_))
             }
             Self::AuthorId { source, .. } => {
@@ -1684,6 +1688,10 @@ pub enum WorkError {
         #[source]
         source: Box<hylla_settings::SettingsError>,
     },
+    /// `settings.db` could not say who holds a board name or what names mean,
+    /// so nothing was written.
+    #[error("could not read the board's names in settings.db; nothing was written: {0}")]
+    SettingsRead(#[source] Box<hylla_settings::SettingsError>),
     /// A key was blank, `.` or `..`, or held `/` or a control character, any
     /// of which would forge or hide another id's path.
     #[error(

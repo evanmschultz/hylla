@@ -148,6 +148,7 @@ async fn card_duties_a_card_read_returns_its_duties() {
                 state: state(QueueStateMeans::Waiting),
                 blocked_by: vec![blocker.id.clone()],
                 blocked_out_of_sight: 0,
+                holder_ended: None,
             },
             CardDuty {
                 duty: Some("check".to_owned()),
@@ -156,6 +157,7 @@ async fn card_duties_a_card_read_returns_its_duties() {
                 state: state(QueueStateMeans::Waiting),
                 blocked_by: Vec::new(),
                 blocked_out_of_sight: 0,
+                holder_ended: None,
             },
         ]
     );

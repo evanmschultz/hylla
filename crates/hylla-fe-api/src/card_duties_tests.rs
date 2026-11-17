@@ -119,6 +119,7 @@ async fn card_duties_the_persons_card_read_returns_them() {
             state: state(QueueStateMeans::Waiting),
             blocked_by: vec![blocker.id.as_str().to_owned()],
             blocked_out_of_sight: 0,
+            holder_ended: None,
         }])
     );
     let other = kanban_card_now(&work, &settings, blocker.id.as_str())
