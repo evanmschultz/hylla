@@ -60,5 +60,12 @@ id = "RUSTSEC-2024-0429"
 ignoreUntil = 2026-11-21
 reason = "glib 0.18.5 unsound VariantStrIter; the fix is 0.20.0, which needs Tauri and tauri-plugin-wdio-webdriver off gtk/cairo-rs 0.18 (Linux webview only)"
 
+# chrono 0.4.45: declared unmaintained, no fixed release. Reached only through lopdf 0.44, the
+# PDF reader under hylla-doc. Leaving it means replacing or forking lopdf, which is its own piece.
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+ignoreUntil = 2026-12-01
+reason = "chrono: unmaintained, no fix; held by lopdf 0.44 under hylla-doc (PDF reading)"
+
 # minimatch is fixed by an override in app/pnpm-workspace.yaml, so it is not ignored here: an
 # ignore the lock no longer needs would hide a regression of the same id.
