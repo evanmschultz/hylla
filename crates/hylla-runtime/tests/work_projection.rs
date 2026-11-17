@@ -136,7 +136,7 @@ async fn declared_settings(base: &str) -> SettingsDb {
         .routes_set(&AgentRouteRow {
             agent_type: AGENT_TYPE.to_string(),
             kind: "claude".to_string(),
-            profile_name: PROFILE.to_string(),
+            profile_name: Some(PROFILE.to_string()),
             model: "projection-model".to_string(),
             base_policy_ref: "enrichment".to_string(),
             upstream_command: "hylla".to_string(),
@@ -145,6 +145,7 @@ async fn declared_settings(base: &str) -> SettingsDb {
             updated_at: OffsetDateTime::UNIX_EPOCH,
             deny_set_ref: Some(stub_floor(&settings).await),
             effort: None,
+            max_turns: None,
         })
         .await
         .expect("route row");

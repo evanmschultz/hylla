@@ -1,5 +1,5 @@
 //! Per-file ingest routing: dispatches one [`WalkedFile`] to its builder
-//! (bage decl-tree, markdown §6.9 section-chain, or the non-byte-addressable
+//! (bage decl-tree, markdown section-chain, or the non-byte-addressable
 //! doc-load spine) and folds the result into one uniform [`FileOutcome`]
 //! shape, so [`crate::pipeline::IngestPipeline::ingest`] only has to
 //! accumulate per-file output instead of re-deriving the
@@ -82,7 +82,7 @@ where
 }
 
 /// Errors building one `Route::Bage` file (code decl-tree or markdown
-/// §6.9 section-chain) — the `DocLoader`-free subset of [`RunFileError`] that
+/// section-chain) — the `DocLoader`-free subset of [`RunFileError`] that
 /// [`run_bage_file`] can produce. Split out so the parallel ingest workers
 /// (which never touch the non-`Send` `DocLoader`) carry a concrete,
 /// `Send`-safe error across the task boundary; folds back into
@@ -141,7 +141,7 @@ pub struct FileBuildOutput {
 }
 
 /// One walked file's outcome. A file that cannot be built is an error, never
-/// a skip (SPEC INV-218).
+/// a skip.
 #[derive(Debug)]
 pub enum FileOutcome {
     /// The file was built into graph content.
@@ -151,7 +151,7 @@ pub enum FileOutcome {
 /// Routes and builds one walked file.
 ///
 /// Markdown (`Route::Bage` with [`Lang::Markdown`]) uses [`DocBuilder`]'s
-/// §6.9 section-chain builder rather than [`CodeBuilder`]'s decl-tree
+/// section-chain builder rather than [`CodeBuilder`]'s decl-tree
 /// builder — see `crate::builder::doc`'s module doc for why (bage's outline
 /// is empty for markdown). Every other `Route::Bage` language goes through
 /// [`FileParser`] + [`CodeBuilder`]. `Route::Doc` goes through
@@ -320,7 +320,7 @@ where
     }
 }
 
-/// Builds one `Route::Bage` file — markdown via [`DocBuilder`]'s §6.9
+/// Builds one `Route::Bage` file — markdown via [`DocBuilder`]'s
 /// section-chain, every other bage language via [`FileParser`] +
 /// [`CodeBuilder`] — the `DocLoader`-free core [`run_file`]'s bage arm
 /// delegates to. Kept separate (no `DocLoader` type param, concrete
@@ -458,7 +458,7 @@ where
     }
 }
 
-/// Builds one parsed `Route::Bage` file — markdown via [`DocBuilder`]'s §6.9
+/// Builds one parsed `Route::Bage` file — markdown via [`DocBuilder`]'s
 /// section-chain, every other bage language via [`CodeBuilder`].
 ///
 /// # Errors

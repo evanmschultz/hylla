@@ -329,16 +329,18 @@ pub async fn lower_route(
     row: &AgentRouteRow,
 ) -> Result<DeclaredRoute, RuntimeError> {
     let kind = harness_kind(row)?;
+    // A route with no profile names nothing to resolve; it gets its own refusal.
+    let profile_name = row.profile()?;
     let declared =
-        db.harness_get(&row.profile_name)
+        db.harness_get(profile_name)
             .await?
             .ok_or_else(|| RuntimeError::UnknownProfile {
                 agent_type: row.agent_type.clone(),
-                profile_name: row.profile_name.clone(),
+                profile_name: profile_name.to_owned(),
             })?;
     let mut profile = to_harness_profile(&declared)?;
-    output_mode_agrees(kind, &declared, row)?;
-    place_model(&mut profile, row)?;
+    output_mode_agrees(kind, &declared, row, profile_name)?;
+    place_model(&mut profile, row, profile_name)?;
     let base_policy = resolve_base_policy(db, &row.agent_type, &row.base_policy_ref).await?;
     // ABSENCE is refused, never filled in: a compiled fallback breaks the hardcode-nothing
     // rule, and an empty fallback is a full shell.
@@ -393,6 +395,7 @@ fn output_mode_agrees(
     kind: HarnessKind,
     declared: &DeclaredProfile,
     row: &AgentRouteRow,
+    profile_name: &str,
 ) -> Result<(), RuntimeError> {
     if kind != HarnessKind::Claude {
         return Ok(());
@@ -418,7 +421,7 @@ fn output_mode_agrees(
         None => Ok(()),
         Some(problem) => Err(RuntimeError::OutputModeDisagreesWithArgv {
             agent_type: row.agent_type.clone(),
-            profile_name: row.profile_name.clone(),
+            profile_name: profile_name.to_owned(),
             output_mode: declared.output_mode.as_str(),
             kind: row.kind.clone(),
             problem,
@@ -437,7 +440,11 @@ pub use hylla_settings::MODEL_PLACEHOLDER;
 /// # Errors
 /// [`RuntimeError::BlankModel`] for a blank model; [`RuntimeError::ModelHasNoPlace`] when no argv
 /// element carries the placeholder.
-fn place_model(profile: &mut HarnessProfile, row: &AgentRouteRow) -> Result<(), RuntimeError> {
+fn place_model(
+    profile: &mut HarnessProfile,
+    row: &AgentRouteRow,
+    profile_name: &str,
+) -> Result<(), RuntimeError> {
     if row.model.trim().is_empty() {
         return Err(RuntimeError::BlankModel {
             agent_type: row.agent_type.clone(),
@@ -461,7 +468,7 @@ fn place_model(profile: &mut HarnessProfile, row: &AgentRouteRow) -> Result<(), 
     } else {
         Err(RuntimeError::ModelHasNoPlace {
             agent_type: row.agent_type.clone(),
-            profile_name: row.profile_name.clone(),
+            profile_name: profile_name.to_owned(),
             placeholder: MODEL_PLACEHOLDER,
         })
     }
@@ -964,7 +971,7 @@ mod tests {
         AgentRouteRow {
             agent_type: agent_type.to_owned(),
             kind: "codex".to_owned(),
-            profile_name: PROFILE.to_owned(),
+            profile_name: Some(PROFILE.to_owned()),
             model: "declared-lowering-model".to_owned(),
             base_policy_ref: "researcher".to_owned(),
             upstream_command: "declared-upstream".to_owned(),
@@ -973,6 +980,7 @@ mod tests {
             updated_at: OffsetDateTime::UNIX_EPOCH,
             deny_set_ref: Some("codex-default".to_owned()),
             effort: None,
+            max_turns: None,
         }
     }
 
@@ -1302,7 +1310,7 @@ mod tests {
             .await
             .expect("persist the first route");
         let mut second = route_row("mapper");
-        second.profile_name = SECOND_PROFILE.to_owned();
+        second.profile_name = Some(SECOND_PROFILE.to_owned());
         second.model = "mapper-declared-model".to_owned();
         db.routes_set(&second)
             .await

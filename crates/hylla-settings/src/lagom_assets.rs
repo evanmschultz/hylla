@@ -915,7 +915,8 @@ pub(crate) fn rename_route_refs(tx: &Transaction) -> Result<(), SettingsError> {
         }
     }
     for (agent_type, base, deny) in renames {
-        let before = crate::routes::current_route_hash(tx, &agent_type)?;
+        // This step runs before the table has `max_turns`.
+        let before = crate::routes::route_hash_before_max_turns(tx, &agent_type)?;
         let recorded = crate::seed::seed_record(tx, crate::routes::ROUTE_SEED_SET, &agent_type)?;
         tx.execute(
             "UPDATE agent_routes SET base_policy_ref = ?2, deny_set_ref = ?3 WHERE agent_type = ?1",
@@ -927,7 +928,9 @@ pub(crate) fn rename_route_refs(tx: &Transaction) -> Result<(), SettingsError> {
         )
         .seal()?;
         let unedited = matches!((&recorded, &before), (Some(Some(r)), Some(b)) if r == b);
-        if unedited && let Some(after) = crate::routes::current_route_hash(tx, &agent_type)? {
+        if unedited
+            && let Some(after) = crate::routes::route_hash_before_max_turns(tx, &agent_type)?
+        {
             tx.execute(
                 "UPDATE shipped_seed_rows SET seeded_hash = ?3 WHERE seed_set = ?1 AND seed_key = ?2",
                 [
@@ -993,6 +996,37 @@ mod tests {
                 "omp-default"
             ]
         );
+    }
+
+    /// Hylla sends no telemetry, so every shipped Claude floor turns off Claude Code's
+    /// non-essential traffic (usage metrics, error reports, surveys). A Claude set is one whose
+    /// vouch list starts with `claude`, so a new set cannot escape by its name.
+    #[test]
+    fn every_shipped_claude_deny_set_turns_off_nonessential_traffic() {
+        let claude: Vec<ShippedDenySet> = shipped_deny_sets()
+            .expect("shipped deny sets")
+            .into_iter()
+            .filter(|s| s.deny_set.argv_allow.first().map(String::as_str) == Some("claude"))
+            .collect();
+        assert!(
+            claude.len() >= 4,
+            "the shipped Claude deny sets read short, so the check below could pass vacuously: {:?}",
+            claude.iter().map(|s| &s.name).collect::<Vec<_>>()
+        );
+        for set in &claude {
+            let switch = set
+                .deny_set
+                .settings
+                .get("env")
+                .and_then(|env| env.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"))
+                .and_then(Json::as_str);
+            assert_eq!(
+                switch,
+                Some(FLOOR_ENV_SWITCH_ON),
+                "{}: Claude Code's non-essential traffic is not turned off",
+                set.name
+            );
+        }
     }
 
     /// The shipped routes name only shipped assets, so a fresh install resolves.

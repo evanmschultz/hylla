@@ -1938,7 +1938,12 @@ fn close_failure(cause: &hylla_audit::AuditError) -> String {
         | A::EmptyAdmissionScope { .. }
         | A::EmptyWorkflowId
         | A::Backend(_)
-        | A::LockContended { .. } => nothing_written(board_channel::one_line(cause)),
+        | A::LockContended { .. }
+        | A::BlankModelCallField { .. }
+        | A::InvalidModelCall { .. }
+        | A::ModelCallNotFound { .. }
+        | A::ModelCallDivergence { .. }
+        | A::InvalidModelCallRetention { .. } => nothing_written(board_channel::one_line(cause)),
     }
 }
 

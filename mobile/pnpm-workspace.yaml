@@ -1,3 +1,5 @@
+# No telemetry: a tool's own update check is off, so pnpm shows no newer-pnpm notice.
+updateNotifier: false
 minimumReleaseAge: 4320
 minimumReleaseAgeStrict: true
 overrides:

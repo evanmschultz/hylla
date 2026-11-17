@@ -8,7 +8,7 @@
 //! that empty summary. The server's go-to-definition at the declaration's own
 //! name names the body; that answer is the edge, and it is a DEPENDENCY edge, so
 //! the declaration is offered only once its body carries a summary, and that
-//! summary is the declaration's grounding (DL-348 items 2, 3).
+//! summary is the declaration's grounding.
 //!
 //! Which nodes are asked is read from the declared rules, never a kind list here:
 //! a node the language classes a `container` that holds no containment child.
