@@ -49,8 +49,8 @@ use hylla_fe_api::{
 };
 use hylla_settings::{
     model_setting_key, strip_model_setting_prefix, AgentRouteRow, ApiAuthMode,
-    EnrichmentClaimPolicy, EventRow, HarnessProfile, OutputMode, ProviderSettingError, SettingsDb,
-    WorkbenchLayout,
+    EnrichmentClaimPolicy, EventRow, HarnessProfile, OutputMode, ProviderRowFault,
+    ProviderSettingError, SettingsDb, WorkbenchLayout,
 };
 use hylla_workflow::{WorkflowDefinition, WorkflowPersistError};
 use tauri::State;
@@ -1094,6 +1094,9 @@ pub struct ProviderSettingWire {
     /// Last-write time (Unix seconds), OUTPUT-only.
     #[serde(default)]
     pub updated_at: i64,
+    /// The core's screen of a stored row, OUTPUT-only and passed through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fault: Option<ProviderRowFault>,
 }
 
 /// This command surface's words for a core provider-setting failure.
@@ -1126,6 +1129,7 @@ async fn provider_settings_list_impl(
             provider_id: entry.provider_id,
             setting: entry.setting,
             updated_at: entry.updated_at.unix_timestamp(),
+            fault: entry.fault,
         })
         .collect())
 }
