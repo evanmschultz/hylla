@@ -1,6 +1,6 @@
 //! The LLM seam: `Embedder`, `ChatModel`, and `AnalogyJudge` ports.
 //!
-//! Hylla is a deterministic provider, not an agent harness (SPEC 1.1.20) — but two
+//! Hylla is a deterministic provider, not an agent harness — but two
 //! subsystems need a model call: embedding concept summaries for the analogy
 //! prefilter, and judging whether two cross-domain concepts are analogous. Both
 //! are expressed as traits here so `hylla-concept` (the consumer) depends on an
@@ -39,8 +39,8 @@ pub enum LlmError {
     #[error("llm transport error: {0}")]
     Transport(String),
 
-    /// The call exceeded its DECLARED timeout (§8 requires both `timeout` and
-    /// `connect_timeout` on every outbound client). Separate from `Transport`
+    /// The call exceeded its DECLARED timeout (every outbound client sets both
+    /// `timeout` and `connect_timeout`). Separate from `Transport`
     /// because a stringized message is not branchable: without this variant a
     /// timeout and an `ECONNREFUSED` are the same value, so nothing can assert
     /// that the bound — rather than the network — is what fired.
@@ -115,6 +115,28 @@ pub enum LlmError {
         key: String,
     },
 
+    /// A DECLARED `request_extra` contains this client's API key value. It
+    /// would ride every request body, where a recorder stores bodies, so it is
+    /// refused when the client is built. The message never echoes the value.
+    #[error(
+        "declared request_extra contains the API key's value; the key travels only in its own setting"
+    )]
+    RequestExtraHoldsApiKey,
+
+    /// A caller's model-call recorder failed. At `Begin` nothing was sent; at
+    /// `Finish` the request was spent and `source` holds the call's own error
+    /// when it failed too.
+    #[error("model call recorder failed at {stage}: {error}")]
+    Recorder {
+        /// Which recorder step failed.
+        stage: crate::call_record::RecordStage,
+        /// The recorder's own failure.
+        error: crate::call_record::RecordError,
+        /// The call's own failure, if the call failed as well.
+        #[source]
+        source: Option<Box<LlmError>>,
+    },
+
     /// The first choice carried no text: `content` null or empty. A reasoning
     /// model that spends its whole budget thinking answers this way, and
     /// `finish_reason` is what tells the operator why.
@@ -186,7 +208,7 @@ pub enum LlmError {
     /// wired counter. `cl100k_base` is the ONLY supported encoding today
     /// (`o200k_base` deferred — naming it links a second vocab asset and no
     /// consumer requests it).
-    /// Fail-loud (§1.1.22): a wrong/guessed tokenizer yields wrong pre-flight
+    /// Fail-loud: a wrong/guessed tokenizer yields wrong pre-flight
     /// token counts (the silent-cap class), so an unknown name errors at guard
     /// setup rather than counting with the wrong BPE.
     #[error(
@@ -199,7 +221,7 @@ pub enum LlmError {
 }
 
 /// Turns text into dense vectors for the concept-analogy embeddings prefilter
-/// (SPEC 4.3.2: embeddings PREFILTER + LLM pairwise VERDICT, both required).
+/// (embeddings PREFILTER + LLM pairwise VERDICT, both required).
 ///
 /// Batched (`inputs: &[&str]`) rather than one-at-a-time because the prefilter
 /// embeds whole batches of concept summaries per corpus pass — a per-call
@@ -212,14 +234,14 @@ pub trait Embedder: Send + Sync {
     async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError>;
 
     /// The concrete model identifier (e.g. `"qwen3-embedding:8b"`) — thresholds
-    /// are per-model (SPEC 1.1.25, never a universal constant), so callers need
+    /// are per-model (never a universal constant), so callers need
     /// this to look up the right threshold.
     fn model_id(&self) -> &str;
 }
 
 /// Generates free-text completions. This is the minimal general-purpose chat
 /// seam; deliberately NOT a chat-capability class Hylla exposes to consumers
-/// (SPEC-delta DROP: `hylla.chat.completion` cuts against provider-not-harness
+/// (a `hylla.chat.completion` capability would cut against provider-not-harness
 /// identity) — it exists only as plumbing other traits/adapters build on.
 #[async_trait]
 pub trait ChatModel: Send + Sync {
@@ -231,7 +253,7 @@ pub trait ChatModel: Send + Sync {
 }
 
 /// One side of a pairwise analogy judgment: a concept's identity plus its
-/// grounded summary (never a bare label — SPEC-delta CHANGE: label-only
+/// grounded summary (never a bare label — label-only
 /// embeddings-as-verdict is the exact degenerate baseline the concept-analogy
 /// ruling forbids).
 #[derive(Debug, Clone, Copy)]
@@ -255,14 +277,14 @@ pub struct Verdict {
     /// Whether the judge considers the two concepts analogous.
     pub analogous: bool,
     /// Confidence in `[0.0, 1.0]`; `1.0` is reserved as the human-curated
-    /// ceiling per SPEC 4.1 — an LLM judge should never emit exactly `1.0`.
+    /// ceiling — an LLM judge should never emit exactly `1.0`.
     pub confidence: f32,
     /// The judge's stated rationale, persisted for provenance/debuggability.
     pub rationale: String,
 }
 
 /// Judges whether two cross-domain concepts are analogous — the LLM pairwise
-/// VERDICT half of the required prefilter+verdict pipeline (SPEC 4.3.2).
+/// VERDICT half of the required prefilter+verdict pipeline.
 ///
 /// Distinct from `Embedder`: the prefilter narrows candidates cheaply via
 /// vector distance, then THIS trait issues the actual analogy verdict per
@@ -279,7 +301,7 @@ pub trait AnalogyJudge: Send + Sync {
     fn model_id(&self) -> &str;
 
     /// The prompt template version this judge uses (e.g. `"v0.1.0"`) — bundled
-    /// with `model_id()` into `algo_provenance` per SPEC 4.1, since changing the
+    /// with `model_id()` into `algo_provenance`, since changing the
     /// prompt changes the effective algorithm even if the model is unchanged.
     fn prompt_version(&self) -> &str;
 }

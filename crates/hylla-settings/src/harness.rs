@@ -1176,7 +1176,7 @@ mod tests {
         let route = |agent_type: &str, profile: &str| AgentRouteRow {
             agent_type: agent_type.to_owned(),
             kind: "claude-code".to_owned(),
-            profile_name: profile.to_owned(),
+            profile_name: Some(profile.to_owned()),
             model: "opus".to_owned(),
             base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
@@ -1185,6 +1185,7 @@ mod tests {
             updated_at: OffsetDateTime::UNIX_EPOCH,
             deny_set_ref: None,
             effort: None,
+            max_turns: None,
         };
         db.routes_set(&route("enricher", "claude"))
             .await
