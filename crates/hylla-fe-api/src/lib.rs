@@ -105,9 +105,9 @@ pub use dto::{
     GraphNode, GraphView, GraphViewQuery, IngestChoices, IngestRequest, IngestSummary,
     IngestTypeDefaultRequest, KanbanArchivedPage, KanbanArchivedRequest, KanbanAttachment,
     KanbanAttachmentPin, KanbanBoard, KanbanBoardChanges, KanbanBoardHeld, KanbanBoardLooks,
-    KanbanBoardMark, KanbanBoardPeople, KanbanBoardSinceRequest, KanbanCard, KanbanCardRead,
-    KanbanCardVersion, KanbanColumn, KanbanCopyOf, KanbanEntry, KanbanFreeCard, KanbanLink,
-    KanbanLinkTarget, KanbanQuestion, KanbanReceipt, KanbanRun, KanbanSettingChange,
+    KanbanBoardMark, KanbanBoardPeople, KanbanBoardSinceRequest, KanbanCard, KanbanCardDuty,
+    KanbanCardRead, KanbanCardVersion, KanbanColumn, KanbanCopyOf, KanbanEntry, KanbanFreeCard,
+    KanbanLink, KanbanLinkTarget, KanbanQuestion, KanbanReceipt, KanbanRun, KanbanSettingChange,
     KanbanSettingWords, KanbanSettingsDecision, KanbanSettingsRequest, KanbanTag, LinkLines,
     LinkProbeRequest, LinkRequest, LinkRequestTarget, MarkupCopy, MarkupOriginal, NodeDetail,
     PromptSetChoice, SearchRequest, ServerWithoutReadySignal, SubCardsRequest, UnservedLanguage,
@@ -121,7 +121,7 @@ pub use dto::{
 /// dependency (falsifier: `rg -n "hylla-ingest" app/src-tauri/Cargo.toml` stays
 /// ZERO). This crate is already the single seam both front ends hold, so the
 /// resolver arrives with it; a private dep would let Tauri resolve embeddings on
-/// its own path and drift from DL-161's identical-resolution-everywhere rule —
+/// its own path and drift from the identical-resolution-everywhere rule —
 /// exactly the copy-paste divergence `EMBED_CONTENT_ALGO` was centralized to kill.
 pub use hylla_ingest::{
     ContentRuntimeError, EMBED_CONTENT_ALGO, embedding::ContentEmbeddingRuntime,

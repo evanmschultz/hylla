@@ -1554,6 +1554,36 @@ pub struct KanbanCardRead {
     pub card: Option<KanbanCard>,
     /// The card, when it is tied to no run.
     pub free_card: Option<KanbanFreeCard>,
+    /// The card's duties, as the person may see them; empty when it has none.
+    /// Absent when no duty was read: a card that is not there, or a read that
+    /// does not read them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duties: Option<Vec<KanbanCardDuty>>,
+    /// How many of the card's duty rows could not be read and are left out of
+    /// `duties`. Absent when every one was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duties_unreadable: Option<usize>,
+}
+
+/// One duty on a card, as the app reads it. Its blockers and their count are
+/// the ones the queue's row for the same duty shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanCardDuty {
+    /// Which duty, where one card holds several; absent for the card's one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duty: Option<String>,
+    /// Who answers for it, by current name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// Who holds it and does the work, by current name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+    /// Its state, one the board's queue declares.
+    pub state: String,
+    /// What it waits on, by node id, that the person may be told of.
+    pub blocked_by: Vec<String>,
+    /// How many more it waits on that the person may not be told of.
+    pub blocked_out_of_sight: usize,
 }
 
 /// The fingerprints of the board's declarations a reader holds. Each one that
@@ -2526,7 +2556,7 @@ mod tests {
             "the error must NAME the unknown field, got: {err}"
         );
 
-        // DL-169: the diagnostic names the FIELD; it must never echo the
+        // The diagnostic names the FIELD; it must never echo the
         // submitted VALUE back out of the parse boundary.
         let sentinel = "hylla-cg3b-value-sentinel";
         let mut leaky = serde_json::Map::new();

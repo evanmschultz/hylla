@@ -19,8 +19,8 @@ use hylla_work::{
 
 use crate::dto::{
     CardChangeOutcome, CardDeleteOutcome, CardMoveOutcome, KanbanAttachment, KanbanAttachmentPin,
-    KanbanBoard, KanbanBoardMark, KanbanCard, KanbanCardRead, KanbanColumn, KanbanCopyOf,
-    KanbanEntry, KanbanFreeCard, KanbanQuestion, KanbanReceipt, KanbanRun, KanbanTag,
+    KanbanBoard, KanbanBoardMark, KanbanCard, KanbanCardDuty, KanbanCardRead, KanbanColumn,
+    KanbanCopyOf, KanbanEntry, KanbanFreeCard, KanbanQuestion, KanbanReceipt, KanbanRun, KanbanTag,
 };
 use hylla_work::BoardOrder;
 use hylla_work::settings_request::{DecidedAhead, DecisionsAhead};
@@ -571,10 +571,13 @@ pub(crate) async fn settings_requests_now(
 /// [`kanban_card`] as the person reads it now: a request `settings.db` has
 /// decided reads decided ([`BoardView::read_now`]), and an open settings
 /// request on the card says what each setting holds at this moment
-/// ([`settings_requests_now`]). Every screen that shows a card reads it so.
+/// ([`settings_requests_now`]). It also carries the card's duties as the
+/// person sees them, read at the view's write. Every screen that shows a card
+/// reads it so.
 ///
 /// # Errors
-/// As [`kanban_card`], or a settings read failure.
+/// As [`kanban_card`], or a settings read failure. A duty row that cannot be
+/// read is counted, never a failure.
 pub async fn kanban_card_now(
     work: &WorkGraph,
     settings: &SettingsDb,
@@ -591,7 +594,29 @@ pub async fn kanban_card_now(
         settings_requests_now(work, settings, &mut card.questions).await?;
         name_tagged_free(card, &names);
     }
+    if read.card.is_some() || read.free_card.is_some() {
+        let id = crate::parse_node_id(card_id).map_err(|_| KanbanBoardError::NotACard {
+            id: card_id.to_owned(),
+        })?;
+        let duties = work
+            .card_duties_at(&id, view.head.at(), &Sight::person(), &names)
+            .await?;
+        read.duties_unreadable = (duties.unreadable > 0).then_some(duties.unreadable);
+        read.duties = Some(duties.duties.into_iter().map(card_duty).collect());
+    }
     Ok(read)
+}
+
+/// One duty as the app reads it.
+fn card_duty(duty: hylla_work::CardDuty) -> KanbanCardDuty {
+    KanbanCardDuty {
+        duty: duty.duty,
+        owner: duty.owner,
+        assignee: duty.assignee,
+        state: duty.state,
+        blocked_by: duty.blocked_by.iter().map(ToString::to_string).collect(),
+        blocked_out_of_sight: duty.blocked_out_of_sight,
+    }
 }
 
 /// How far `item` has got with each of its recipients, in the order recorded.
@@ -2089,6 +2114,8 @@ async fn card_in(view: &BoardView, card_id: &str) -> Result<KanbanCardRead, Kanb
     let mut read = KanbanCardRead {
         card: None,
         free_card: None,
+        duties: None,
+        duties_unreadable: None,
     };
     match view.head.node(&id) {
         Ok(node) if node.kind == WorkNodeKind::Card => {}
@@ -2722,6 +2749,10 @@ pub(crate) mod scale;
 #[cfg(test)]
 #[path = "board_history_tests.rs"]
 mod history_tests;
+
+#[cfg(test)]
+#[path = "card_duties_tests.rs"]
+mod duties_tests;
 
 #[cfg(test)]
 mod tests {
@@ -4534,7 +4565,7 @@ mod tests {
 
         // New content at the same path: the old link says the file changed on
         // disk, and a link to the new content opens, being in a trusted
-        // folder (DL-677 item 3: no per-file prompt there).
+        // folder (no per-file prompt there).
         std::fs::write(&pdf, b"%PDF-1.7\nsecond").unwrap();
         assert!(matches!(
             attachment_read(&work, &settings, id).await,

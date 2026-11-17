@@ -200,7 +200,7 @@ fn assignment_key(card: &NodeId, duty: Option<&str>) -> String {
 
 /// The card and duty the id of an assignment was made from. A row that cannot be read
 /// cannot say them, and a new version of it has to. `None` for an id no such key made.
-fn card_and_duty_of(id: &NodeId) -> Option<(NodeId, Option<String>)> {
+pub(crate) fn card_and_duty_of(id: &NodeId) -> Option<(NodeId, Option<String>)> {
     let key = id.as_str().rsplit('/').next()?;
     let (card, duty) = key.split_once('.')?;
     let part = |raw: &str| {
@@ -384,6 +384,23 @@ impl WorkGraph {
             .try_collect()
             .await?;
         Ok(rows)
+    }
+
+    /// The rows of the duties on `card` open at `at`. An id range reads only
+    /// what is open now, so this scans every duty on the board at `at` and keeps
+    /// the ones in the card's id range.
+    pub(crate) async fn assignment_nodes_on_at(
+        &self,
+        card: &NodeId,
+        at: Snapshot,
+    ) -> Result<Vec<Node>, WorkError> {
+        let first = self.assignment_id(card, None)?;
+        Ok(self
+            .assignment_nodes_at(at)
+            .await?
+            .into_iter()
+            .filter(|row| row.core.id.as_str().starts_with(first.as_str()))
+            .collect())
     }
 
     /// Writes an assignment over the version `base` the writer read, `None`

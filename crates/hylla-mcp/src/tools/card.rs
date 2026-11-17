@@ -4069,9 +4069,62 @@ pub struct CardDto {
     /// the thread; `counts` still does.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub threads_omitted: bool,
+    /// The card's duties, as `hylla_card_get` reads them: who answers for each,
+    /// who holds it, its state and what it waits on. `[]` for a card with none.
+    /// Absent on a board read, which reads no duties.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duties: Option<Vec<CardDutyDto>>,
+    /// How many of the card's duty rows could not be read and are left out of
+    /// `duties`. Absent when every one was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duties_unreadable: Option<usize>,
+}
+
+/// One duty on a card, as `hylla_card_get` shows it. Its blockers and their
+/// count are the ones the queue's row for the same duty shows.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CardDutyDto {
+    /// Which duty, where one card holds several; absent for the card's one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duty: Option<String>,
+    /// Who answers for it, by current name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// Who holds it and does the work, by current name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+    /// Its declared state, as stored.
+    pub state: String,
+    /// What must finish first, by node id: those you can see, finished or not.
+    pub blocked_by: Vec<String>,
+    /// How many others it waits on that you cannot see.
+    pub blocked_out_of_sight: usize,
+}
+
+impl From<hylla_work::CardDuty> for CardDutyDto {
+    fn from(duty: hylla_work::CardDuty) -> Self {
+        Self {
+            duty: duty.duty,
+            owner: duty.owner,
+            assignee: duty.assignee,
+            state: duty.state,
+            blocked_by: duty.blocked_by.iter().map(ToString::to_string).collect(),
+            blocked_out_of_sight: duty.blocked_out_of_sight,
+        }
+    }
 }
 
 impl CardDto {
+    /// Carries what the core read of the card's duties.
+    ///
+    /// A card-pinned agent whose own card sits in a private column reads no
+    /// duty here: its sight does not see that column. A rare edge, card
+    /// edge-a-card-pinned-agent-on-a-private-card-reads-no-duties-2026-11-17.
+    fn carry_duties(&mut self, read: hylla_work::CardDuties) {
+        self.duties = Some(read.duties.into_iter().map(CardDutyDto::from).collect());
+        self.duties_unreadable = (read.unreadable > 0).then_some(read.unreadable);
+    }
+
     /// Drops the thread's bodies and says so; `counts` keeps what hangs on it.
     fn omit_threads(&mut self) {
         self.comments.clear();
@@ -4628,6 +4681,8 @@ async fn card_view(
         questions,
         outcomes,
         threads_omitted: false,
+        duties: None,
+        duties_unreadable: None,
     })
 }
 
@@ -4867,6 +4922,17 @@ impl HyllaServer {
         .await
         .map_err(work_err)?;
         lay_decisions(&mut view, &card.id, &ahead, &placed);
+        let no_names = hylla_settings::BoardNames::default();
+        let duties = work
+            .card_duties_at(
+                &card.id,
+                head.at(),
+                &sight,
+                names.as_ref().unwrap_or(&no_names),
+            )
+            .await
+            .map_err(work_err)?;
+        view.carry_duties(duties);
         Ok(view)
     }
 
@@ -4966,6 +5032,12 @@ impl HyllaServer {
         if !include_threads {
             view.omit_threads();
         }
+        let no_names = hylla_settings::BoardNames::default();
+        let duties = work
+            .card_duties_at(&card.id, at, &sight, names.as_ref().unwrap_or(&no_names))
+            .await
+            .map_err(work_err)?;
+        view.carry_duties(duties);
         #[cfg(test)]
         if measured {
             let after = work.reader_timing();
@@ -10188,7 +10260,7 @@ impl HyllaServer {
     /// Reads one card with its comments, questions and outcomes.
     #[tool(
         name = "hylla_card_get",
-        description = "Reads one kanban card with its comments, questions (and answers) and outcomes. The lines recording a move, pin, style, archive, edit, re-parent or recipients change are its history, not its thread: the orchestrator reads them with hylla_card_history. A card-pinned agent reads only its pinned card: the reply's card_id is your own card's key, the one a link to your card names. The orchestrator reads any card, by its whole key or the start of exactly one key; a start several keys share is refused naming them. include_threads false leaves the comments, questions and outcomes out, keeping their counts, the card's own text and parent_card_id, and threads_omitted says so. include_position true also gives the card's position, its place in its column counted from 0; counting it reads every card in that column. Without it, pinned, saved_order_index and updated_seq still order the column, as saved_order_index says."
+        description = "Reads one kanban card with its comments, questions (and answers) and outcomes. The lines recording a move, pin, style, archive, edit, re-parent or recipients change are its history, not its thread: the orchestrator reads them with hylla_card_history. A card-pinned agent reads only its pinned card: the reply's card_id is your own card's key, the one a link to your card names. The orchestrator reads any card, by its whole key or the start of exactly one key; a start several keys share is refused naming them. include_threads false leaves the comments, questions and outcomes out, keeping their counts, the card's own text and parent_card_id, and threads_omitted says so. include_position true also gives the card's position, its place in its column counted from 0; counting it reads every card in that column. Without it, pinned, saved_order_index and updated_seq still order the column, as saved_order_index says. duties lists the card's duties: who answers for each, who holds it, its state and what it waits on; a blocker you cannot see is only counted, and duties_unreadable counts duty rows that could not be read."
     )]
     async fn hylla_card_get_tool(
         &self,

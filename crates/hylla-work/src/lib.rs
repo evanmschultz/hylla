@@ -10,6 +10,7 @@ mod archive_purge;
 mod assignment;
 mod attachment;
 mod board;
+mod card_duties;
 mod declared;
 mod draft;
 mod embed;
@@ -49,6 +50,7 @@ pub use board::{
     Board, BoardColumns, BoardControlError, CardPatch, ColumnChange, MoveOutcome, OpenLink,
     board_columns, board_order, check_entry_label, taken_off,
 };
+pub use card_duties::{CardDuties, CardDuty};
 pub use declared::{
     BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause,
     board_search_setting, check_board_search, declare_board_search, declare_board_search_unready,
@@ -745,15 +747,14 @@ pub struct WorkNode {
     pub pinned: bool,
     /// A board card's declared kind; `None` for none and on every other kind.
     pub card_kind: Option<String>,
-    /// A board card's colour, one the board offers (DL-452 item 2); `None` for
-    /// none and on every other kind.
-    pub colour: Option<String>,
-    /// A thread entry's declared label (DL-582 item 2); `None` for none and on
+    /// A board card's colour, one the board offers; `None` for none and on
     /// every other kind.
-    pub label: Option<String>,
-    /// Whether a thread entry notifies whoever `to` names (DL-582 item 1);
-    /// `None` on an entry written before entries said so, and on every other
+    pub colour: Option<String>,
+    /// A thread entry's declared label; `None` for none and on every other
     /// kind.
+    pub label: Option<String>,
+    /// Whether a thread entry notifies whoever `to` names; `None` on an entry
+    /// written before entries said so, and on every other kind.
     pub notify: Option<bool>,
     /// The board change a thread line records; `None` on every other entry
     /// and kind.
@@ -7398,8 +7399,8 @@ impl WorkGraph {
             Some(card) if reads_thread => self.card_thread(card).await?,
             _ => Vec::new(),
         };
-        // Whom the item itself is sent to are on the card with it (DL-681
-        // item 5), so a mention picked with "@" can name them.
+        // Whom the item itself is sent to are on the card with it, so a
+        // mention picked with "@" can name them.
         let mut people = people_on(&thread, &given.names);
         people.extend(
             own_to
