@@ -1534,9 +1534,11 @@ export interface CardDeleteOutcome {
   card_id: string;
   /** The card and every node of its thread. */
   nodes_closed: number;
-  /** Each duty left naming the card, which a delete does not close. */
+  /** Each duty of the card still open: unreadable rows, or all when the queue's step did not run. */
   assignments_left?: string[];
-  /** Why what the delete stopped could not be settled on the queue. */
+  /** Each duty of the card the delete ended: kept, in the queue's finished state. */
+  duties_ended?: string[];
+  /** Why the queue's step after the delete failed, or a row it could not read; the delete stands. */
   queue_push_failed?: string;
 }
 
