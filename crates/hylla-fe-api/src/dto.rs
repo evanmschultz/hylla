@@ -55,7 +55,7 @@ pub enum FeError {
     ReleaseVersion(#[from] hylla_model::release::SemverParseError),
     /// The ingest SNAPSHOT is not COMMITTED — not a NON-NEGATIVE integer
     /// multiple of [`hylla_model::Snapshot::SCALE`]. Covers BOTH non-committed
-    /// shapes, parity with `hylla_ingest::pipeline`'s gate (DL-66 / M-D1b):
+    /// shapes, parity with `hylla_ingest::pipeline`'s gate:
     /// a WORKING sub-sequence (`value % SCALE != 0` — a GDD edit session's
     /// shape) AND a NEGATIVE multiple of SCALE
     /// (e.g. `Snapshot::new(-SCALE)` — `is_working()` is FALSE for it, yet it is
@@ -301,7 +301,7 @@ pub enum FeError {
     ///
     /// Answering anyway would serve a question the caller did not ask, under a
     /// 200 that reads as agreement. The refused PARAM is named so the fix is the
-    /// request, never a guess; the value is never echoed (DL-169).
+    /// request, never a guess; the value is never echoed.
     #[error("vector mode cannot honour `{}` — {}", .refusal.param(), .refusal.why())]
     VectorModeUnsupported {
         /// Which inventoried input vector retrieval had to refuse.
@@ -324,8 +324,8 @@ pub enum FeError {
     )]
     VectorModeUndeclaredEmbedding,
     /// Vector retrieval over an artifact whose latest ingest was
-    /// structural-only (DL-320 item 4). It holds no embeddings, so an empty
-    /// answer would read as "nothing matches" when nothing COULD match.
+    /// structural-only. It holds no embeddings, so an empty answer would read as
+    /// "nothing matches" when nothing COULD match.
     #[error(
         "`{artifact}` was ingested structural-only: it has no embeddings, so vector search cannot answer. Use keyword search, or ingest it again with embeddings."
     )]
@@ -334,8 +334,8 @@ pub enum FeError {
         artifact: String,
     },
     /// Vector retrieval over the whole corpus while it holds structural-only
-    /// artifacts (DL-320 item 4). Answering from the embedded ones alone would
-    /// leave these out with no sign; the caller scopes the search instead.
+    /// artifacts. Answering from the embedded ones alone would leave these out
+    /// with no sign; the caller scopes the search instead.
     #[error(
         "vector search over the whole corpus cannot reach {}: ingested structural-only, so no embeddings. Scope the search to one artifact, use keyword search, or ingest them again with embeddings.",
         artifacts.join(", ")
@@ -450,8 +450,7 @@ pub fn passes_decl_level_filter(kind: &str, allow: &[String]) -> bool {
 /// successful, incorrect answer is worse than an error. The hardcode-nothing rule forbids
 /// exactly this (no silent default-coercion; enforce the declaration and
 /// hard-fail surfacing the real error), so an unknown key is now a typed
-/// deserialization rejection naming the offending FIELD (never its value —
-/// DL-169).
+/// deserialization rejection naming the offending FIELD (never its value).
 ///
 /// Same fail-open CLASS as lagom's `Policy` and `lagom-config`'s tool map
 /// KEYS; note that `deny_unknown_fields` reaches struct fields only, never
@@ -732,7 +731,7 @@ pub struct IngestRequest {
     /// UX), bit-packed via the shared [`hylla_model::release::Version::parse_semver`]
     /// and recorded write-once in the snapshot↔version mapping (NOT the snapshot
     /// axis). The snapshot itself is auto-derived by ingest-count (next committed
-    /// band), so this value never determines where graph rows land (DL-18).
+    /// band), so this value never determines where graph rows land.
     /// Taking the semver STRING — rather than a raw `i64` — keeps the recorded
     /// encoding IDENTICAL to a CLI / MCP ingest (one encoding per
     /// `snapshot_versions.version` column; else the V4 range resolver mis-orders).
@@ -811,7 +810,7 @@ pub struct IngestSummary {
     pub edges_written: u64,
     /// Snapshot windows closed by the batch `apply` (re-ingest churn).
     pub windows_closed: u64,
-    /// Vector-less receipt (DL-161): atomic content-embedding writes for this
+    /// Vector-less receipt: atomic content-embedding writes for this
     /// run, taken verbatim from `IngestReport::embedding.embedded()`.
     ///
     /// THREE-state, and the `None` collapse is DELIBERATE — `embedded()` maps
@@ -944,7 +943,7 @@ pub struct WorkflowEvent {
 }
 
 /// The kanban board: a projection of the work graph, with columns taken from
-/// the declared vocabulary in declared order (DL-312, DL-336).
+/// the declared vocabulary in declared order.
 ///
 /// A card whose column is not in `columns` is still listed, never dropped: the
 /// viewer must surface the mismatch loudly.
@@ -1123,8 +1122,8 @@ pub struct KanbanFreeCard {
     /// What the card's own text links to, as [`KanbanEntry::links`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<KanbanLink>,
-    /// The node id of the card this one is under (DL-665 item 1); `None` for
-    /// a card under no other.
+    /// The node id of the card this one is under; `None` for a card under no
+    /// other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
 }
@@ -1329,7 +1328,7 @@ pub struct KanbanEntry {
     pub links: Vec<KanbanLink>,
 }
 
-/// A settings change an agent asks the person to approve (DL-631 item 2).
+/// A settings change an agent asks the person to approve.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanSettingsRequest {
     /// Why, in the agent's words; `None` when it gave none.
@@ -1767,9 +1766,9 @@ pub struct CardEditRequest {
     /// leaves the links as they are. See [`LinkRequest`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub links: Option<Vec<LinkRequest>>,
-    /// Who the card itself goes to now, replacing who it went to (DL-681
-    /// item 6); absent leaves them. Given on its own, never with a title,
-    /// text or links, so each change has its own line in the thread.
+    /// Who the card itself goes to now, replacing who it went to; absent
+    /// leaves them. Given on its own, never with a title, text or links, so
+    /// each change has its own line in the thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<Vec<String>>,
     /// Who besides the card's author may change its title and text,
@@ -1804,7 +1803,7 @@ pub struct CardStyleRequest {
 }
 
 /// The person puts a board card under another card, or takes it out from
-/// under its parent (DL-665 item 3).
+/// under its parent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CardReparentRequest {
@@ -1846,7 +1845,7 @@ pub struct KanbanCardVersion {
 }
 
 /// One change the person makes to the board's columns. Column changes are the
-/// person's alone (DL-574 item 6).
+/// person's alone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BoardColumnRequest {
@@ -2112,7 +2111,7 @@ pub enum LinkRequestTarget {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         branch: Option<String>,
     },
-    /// A person or an agent picked with "@" (DL-681): on the card, or among
+    /// A person or an agent picked with "@": on the card, or among
     /// whom the item is sent to. The link names them; only `to` sends.
     Person {
         /// The name they were picked under.
@@ -2202,8 +2201,8 @@ pub enum KanbanLinkTarget {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
-    /// Something the reader may not see (DL-691 item 2): the link exists,
-    /// and nothing of what it points at is said.
+    /// Something the reader may not see: the link exists, and nothing of what
+    /// it points at is said.
     Unseen,
 }
 
@@ -2283,7 +2282,7 @@ impl CardCommentRequest {
     }
 }
 
-/// One marked copy the person sends with a comment (DL-577, DL-585).
+/// One marked copy the person sends with a comment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MarkupCopy {
@@ -2303,7 +2302,7 @@ pub enum MarkupOriginal {
         attachment_id: String,
     },
     /// A file on the desktop that is not on the card yet: it is attached to
-    /// the comment beside its copy (DL-585 item 6).
+    /// the comment beside its copy.
     File {
         /// Absolute path of the original on the desktop.
         path: String,

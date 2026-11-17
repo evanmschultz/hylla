@@ -36,7 +36,7 @@ pub mod card_answer;
 #[cfg(feature = "work-board")]
 pub mod card_write;
 /// The person's comment and answer drafts, kept on the board so every device
-/// opens them (DL-738).
+/// opens them.
 #[cfg(feature = "work-board")]
 pub mod drafts;
 pub mod dto;
@@ -47,7 +47,7 @@ pub mod links;
 #[cfg(feature = "work-board")]
 mod links_comments;
 /// A copy of a card's file for another app to mark up, where the desktop has
-/// no markup tools of its own (DL-585 item 3).
+/// no markup tools of its own.
 #[cfg(feature = "work-board")]
 pub mod markup;
 /// The HTTP route table over [`FeApi`], feature-gated so the default contract
@@ -114,8 +114,8 @@ pub use dto::{
     VectorMode, VectorRefusal, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome,
     WorkflowStartRequest, parse_node_id, passes_decl_level_filter,
 };
-/// DL-163: the ONE path by which `app/src-tauri` reaches the shared
-/// content-embedding resolver.
+/// The ONE path by which `app/src-tauri` reaches the shared content-embedding
+/// resolver.
 ///
 /// WHY A RE-EXPORT, NEVER A SECOND DEP EDGE: Tauri must NOT gain a `hylla-ingest`
 /// dependency (falsifier: `rg -n "hylla-ingest" app/src-tauri/Cargo.toml` stays

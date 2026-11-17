@@ -1,5 +1,5 @@
-//! The kanban board as a read of the work graph (DL-336) with columns from the
-//! declared vocabulary (DL-312).
+//! The kanban board as a read of the work graph with columns from the declared
+//! vocabulary.
 //!
 //! Nothing here names a column: the declaration supplies them in order, and a
 //! card whose column the declaration lacks is returned as-is so the viewer can
@@ -298,8 +298,8 @@ pub(crate) fn card_title_now(head: &WorkHead, id: &NodeId) -> Result<Option<Stri
 
 /// An item's links as the board shows them to the reader `seen` answers for:
 /// each target passes it before anything of the target is said, and one the
-/// reader may not see shows only that a link is there (DL-691 items 2-3). A
-/// card link carries what `title` says the card is called now.
+/// reader may not see shows only that a link is there. A card link carries
+/// what `title` says the card is called now.
 ///
 /// # Errors
 /// What `seen` or `title` fails with.
@@ -418,7 +418,7 @@ pub(crate) fn name_tagged_run(card: &mut KanbanCard, names: &hylla_settings::Boa
     );
 }
 
-/// What a thread entry is, as the board names it (DL-582 item 1).
+/// What a thread entry is, as the board names it.
 pub(crate) fn entry_kind(node: &WorkNode) -> &'static str {
     match node.kind {
         WorkNodeKind::Comment if node.is_board_change() => "board_change",
@@ -439,7 +439,7 @@ fn entry(head: &WorkHead, node: WorkNode) -> Result<KanbanEntry, KanbanBoardErro
         .transpose()
         .map_err(|e| corrupt(&node.id, format!("board change: {e}")))?;
     // The person sees every card, so a re-parent line names each parent by
-    // its title now (DL-684 item 3).
+    // its title now.
     let body = node.words(|id| head.line_name(id, true))?;
     Ok(KanbanEntry {
         attachments: attachments(head, &node.id)?,
@@ -656,8 +656,7 @@ pub async fn attachment_meta(
 }
 
 /// Whether the owner trusts `file` to be opened: the folder rule every
-/// surface shares (DL-428, DL-459, DL-677 item 3), through
-/// [`SettingsDb::file_open_trust`].
+/// surface shares, through [`SettingsDb::file_open_trust`].
 async fn file_trust(
     settings: &SettingsDb,
     file: &hylla_work::AttachmentFile,
@@ -665,10 +664,9 @@ async fn file_trust(
     settings.file_open_trust(file.path(), file.sha256()).await
 }
 
-/// Records that the person trusts a file they attached themselves (DL-534
-/// item 1): they chose it, so opening it asks nothing. Only a surface the
-/// person attaches on calls this; a file an agent attaches is still asked
-/// about.
+/// Records that the person trusts a file they attached themselves: they chose
+/// it, so opening it asks nothing. Only a surface the person attaches on calls
+/// this; a file an agent attaches is still asked about.
 ///
 /// # Errors
 /// A storage failure.
@@ -727,13 +725,12 @@ pub struct AttachmentTrust {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
     /// The folder a "trust" answer covers: the one the file lives in, so
-    /// every file in it opens after one answer (DL-428 item 1). Absent only
-    /// for a file whose folder is the filesystem root, which no answer may
-    /// trust whole.
+    /// every file in it opens after one answer. Absent only for a file whose
+    /// folder is the filesystem root, which no answer may trust whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
     /// The trusted folder the file sits inside, when it is in one: then only
-    /// a "Don't open" kept for this file holds it back (DL-428 item 4).
+    /// a "Don't open" kept for this file holds it back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted_folder: Option<String>,
 }
@@ -861,8 +858,8 @@ pub(crate) fn file_of(node: &WorkNode) -> Result<&hylla_work::AttachmentFile, Ka
 /// only, so a decision can be made only about a file a card already links.
 ///
 /// "Trusted" trusts the FOLDER the file lives in, so every file in it opens
-/// from now on (DL-428 item 1); "Denied" is remembered for this one file
-/// (DL-428 item 2), never for its folder.
+/// from now on; "Denied" is remembered for this one file, never for its
+/// folder.
 ///
 /// THIS IS THE OWNER'S ANSWER. Only a surface a person answers on may call
 /// it; no agent tool does.
@@ -1078,9 +1075,9 @@ pub async fn link_read(
 ) -> Result<LinkRead, KanbanBoardError> {
     let id = attachment_node_id(attachment_id)?;
     // A link opens only what its reader may see, asked of the one access
-    // check before the file is read (DL-691 item 3); one it may not is
-    // said as no attachment at all. Only the rows that place this file on
-    // its card are read for it, so a read costs the same on any board.
+    // check before the file is read; one it may not is said as no
+    // attachment at all. Only the rows that place this file on its card are
+    // read for it, so a read costs the same on any board.
     let view = work
         .sight_head_at(&[Subject::Attachment(&id)], work.high_water().await?)
         .await?;
@@ -2618,7 +2615,7 @@ pub async fn kanban_card_move(
 }
 
 /// Takes the board card `card_id` off the board into the Archived lane, as
-/// `by`, or with `archived` false restores it to its column (DL-574 item 1).
+/// `by`, or with `archived` false restores it to its column.
 /// Nothing on it is deleted, and every version stays readable.
 /// `card_version` is the version the person was shown; a card changed since
 /// is refused as [`CardChangeError::Drift`].
@@ -3165,10 +3162,10 @@ mod tests {
     }
 
     /// The person reads their own card as it was when the question was
-    /// answered, text written while the card sat in their own column included
-    /// (DL-574 item 3): the withholding of such words is an agent read's, never
-    /// the person's. The version the answer found was written by a pin that
-    /// changed no text, so the write that last changed the text decides.
+    /// answered, text written while the card sat in their own column included:
+    /// the withholding of such words is an agent read's, never the person's.
+    /// The version the answer found was written by a pin that changed no text,
+    /// so the write that last changed the text decides.
     #[tokio::test]
     async fn the_person_reads_the_words_written_while_the_card_was_private() {
         let work = work().await;
@@ -3569,7 +3566,7 @@ mod tests {
     }
 
     /// The picker offers only sessions connected within the declared window
-    /// (DL-619 follow-up, card 28e9f4e5 item 1), and each one offered may be
+    /// (card 28e9f4e5 item 1), and each one offered may be
     /// removed: it leaves the read and the mark moves. An older session is
     /// still a default when declared one, and still reachable by `@name`;
     /// removing a name nobody has is refused and changes nothing.
@@ -4325,8 +4322,8 @@ mod tests {
         assert_eq!(a.media_type, "image/png");
         assert_eq!(a.size, 12);
         assert_eq!(free.comments[0].attachments.len(), 1);
-        // Where each file was saved is shown with it (DL-532 item 3), as its
-        // folder, under that one key and no other.
+        // Where each file was saved is shown with it, as its folder, under
+        // that one key and no other.
         let folder = std::fs::canonicalize(dir.path()).expect("canonical");
         let folder = folder.to_str().expect("utf-8 temp dir");
         assert_eq!(a.folder, folder);
@@ -4491,8 +4488,8 @@ mod tests {
             let (_, bytes) = attachment_read(&work, &settings, id).await.unwrap();
             assert_eq!(bytes, b"%PDF-1.7\nfirst");
         }
-        // DL-428 item 1: another file an agent links from that folder opens
-        // with no question of its own.
+        // Another file an agent links from that folder opens with no question
+        // of its own.
         let sibling = dir.path().join("figure.png");
         std::fs::write(&sibling, b"\x89PNG\r\n\x1a\nfig").unwrap();
         let other = work
