@@ -12,7 +12,7 @@
 //! a [`hylla_config::ThresholdTable`]. The caller names which declared
 //! `models.<algo>` and `providers.<id>` rows to use, by id; the models, the
 //! providers and the per-model thresholds themselves are read from the
-//! user's `settings.db` rows on every call (DL-631 item 5), so what the user
+//! user's `settings.db` rows on every call, so what the user
 //! set in Settings is what runs and an agent cannot substitute its own. A row
 //! the call needs and the user never set is refused by name, never defaulted.
 use std::num::NonZeroUsize;
@@ -86,8 +86,8 @@ pub(crate) enum ConceptToolError {
         algo_id: String,
     },
     /// A declared prompt body was asked for on a server with no `settings.db`
-    /// wired. Fail loud: Hylla ships no compiled body to fall back to (DL-157,
-    /// Hylla hardcodes nothing), so there is nothing to render.
+    /// wired. Fail loud: Hylla ships no compiled body to fall back to
+    /// (Hylla hardcodes nothing), so there is nothing to render.
     #[error(
         "no settings.db is wired, so the declared prompt \
          ({group:?}, {node_type:?}, {action:?}) cannot be resolved"
@@ -197,7 +197,7 @@ pub(crate) enum ConceptToolError {
     /// A declared aggregate batch bound resolved to a value this platform cannot
     /// use as a request-shape bound. Names the KEYPATH, because the operator must
     /// edit the declaration in force — Hylla compiles no batch number to fall back
-    /// to (DL-227, DL-157 HARDCODES-NOTHING).
+    /// to (HARDCODES-NOTHING).
     #[error("`{key}` value {value} is not a usable per-request batch bound on this platform")]
     UnusableBatchBound {
         /// Keypath that supplied the unusable value.
@@ -977,7 +977,7 @@ fn parse_link_sense(
 
 /// The full `prompt_templates` primary key, as declared on the wire.
 ///
-/// All three halves, because the registry is keyed on all three (DL-253): a
+/// All three halves, because the registry is keyed on all three: a
 /// group alone selects a SET of bodies, and picking one out of that set would be
 /// Hylla choosing a prompt the caller did not name.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1019,8 +1019,8 @@ pub struct LinkCorpusParams {
     pub judge_algo_id: String,
     /// The DECLARED `prompt_templates` key whose body the pairwise judge
     /// renders. Required, with no compiled default: the body is the user's to
-    /// own, and a key this tool chose for them would be exactly the compiled
-    /// policy DL-157 forbids (Hylla hardcodes nothing).
+    /// own, and a key this tool chose for them would be exactly the forbidden
+    /// compiled policy (Hylla hardcodes nothing).
     ///
     /// The version travels WITH the resolved row, so it cannot diverge from the
     /// body actually rendered — which is why there is no `judge_prompt_version`
@@ -1275,12 +1275,12 @@ impl HyllaServer {
         // BC1: `edge_version` is a committed ingest-count BAND `N`, encoded as
         // `N*SCALE` — NOT a raw snapshot value. A raw band-0 `Snapshot::new`
         // would sit at a working-looking sub-`SCALE` value a later GDD edit /
-        // reconcile sweep would destroy as residue (DL-18/DL-25). Fail-loud on
+        // reconcile sweep would destroy as residue. Fail-loud on
         // a negative or overflowing band, never a coerced snapshot.
         let edge_snapshot = hylla_model::Snapshot::committed(params.edge_version)
             .map_err(ConceptToolError::SnapshotDerive)?;
 
-        // DL-92 (lagom bounds gate WRITES too): `edge_version` is a
+        // Lagom bounds gate WRITES too: `edge_version` is a
         // CALLER-CHOSEN band independent of the authority pin, so a spawn bound at
         // `Snapshot(N)` could otherwise mint `expresses` edges at `M > N` —
         // committed graph state PAST its ceiling. Route the SHARED write-band
@@ -1702,7 +1702,7 @@ fn batch_bound(value: u64, key: &str) -> Result<NonZeroUsize, ConceptToolError> 
 /// input with another algo's request shape. Absent from both the model leaf and
 /// an `embeddings.batch` layer, resolution is a loud keyed
 /// [`hylla_config::ConfigError`] — an unlimited batch is never the answer, and
-/// there is no compiled number to substitute (DL-227).
+/// there is no compiled number to substitute.
 fn build_embed_guard(
     cascade: &hylla_config::Cascade,
     embed_algo_id: &str,
@@ -3517,7 +3517,7 @@ mod tests {
         // BC1 acceptance: `edge_version = 1` derives `committed(1)` (= SCALE),
         // so every stored `expresses` edge sits on a committed band boundary
         // (`value() % SCALE == 0`), NOT a raw band-0 value a GDD edit /
-        // reconcile sweep would destroy as working residue (DL-18/DL-25).
+        // reconcile sweep would destroy as working residue.
         use futures::StreamExt;
         use hylla_model::{EdgeQuery, Scope, Snapshot};
 
@@ -3614,7 +3614,7 @@ mod tests {
     #[tokio::test]
     async fn submit_concepts_bound_spawn_gates_the_edge_version_against_its_ceiling() {
         use crate::authority::{AuthorityBinding, VersionPin};
-        // DL-92 (lagom bounds gate WRITES too): `edge_version` is a
+        // Lagom bounds gate WRITES too: `edge_version` is a
         // caller-chosen band independent of the pin. A spawn bound at `Snapshot(N)`
         // may mint at band N but NOT N+1 — the shared write-band ceiling gate refuses
         // a band past the pin, so it cannot stamp committed graph state above its
@@ -3708,7 +3708,7 @@ mod tests {
 
     #[tokio::test]
     async fn submit_concepts_unbound_serve_allows_any_edge_version_band() {
-        // DL-92 unbound = unchanged: with no binding, an orch call chooses its own
+        // Unbound = unchanged: with no binding, an orch call chooses its own
         // band — a high `edge_version` far above HEAD still mints (the write-band
         // ceiling gate only bites a lagom-bound spawn).
         let artifact = artifact();
@@ -5033,7 +5033,7 @@ mod tests {
         serde_json::from_value::<LinkCorpusParams>(accepted.clone())
             .expect("the declared field set still decodes");
 
-        // DL-631 item 5: the caller can no longer hand in its own models,
+        // The caller can no longer hand in its own models,
         // providers or thresholds. Either retired argument is refused, even
         // empty, so an agent still sending one learns it is ignored.
         // The prefilter budget lives in the thresholds row too, so a caller's

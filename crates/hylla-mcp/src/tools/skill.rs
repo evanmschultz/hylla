@@ -612,7 +612,7 @@ const CI_SURFACE: &str = "ci";
 /// to their producers (FORK-A: the port trait is provider-pure in
 /// `hylla-skill`; the impls — which alone link `hylla-checks`/`hylla-deps`/
 /// `hylla-findings` — live here in the MCP wiring): the three S3a
-/// [`hylla_checks::GraphCheck`] pairing checks (DL-56) PLUS the S4
+/// [`hylla_checks::GraphCheck`] pairing checks PLUS the S4
 /// [`CI_WORKFLOW_EXPOSURE_CHECK`] cross-surface JOIN.
 ///
 /// Borrows `&dyn Storage` because a check run is a scoped read within a single
@@ -823,8 +823,8 @@ pub struct SkillListEntry {
     pub name: String,
     /// One-line purpose.
     pub summary: String,
-    /// The graph-checks this skill runs alongside its bounded pull (DL-56
-    /// check-pack composition), by name — empty for a pure pull. Surfaced here
+    /// The graph-checks this skill runs alongside its bounded pull
+    /// (check-pack composition), by name — empty for a pure pull. Surfaced here
     /// (schemars schema) so a caller sees WHICH checks a skill will evaluate
     /// before running it; the check names resolve against the spawn's
     /// [`Tier2CheckRegistry`] at run time.
@@ -931,7 +931,7 @@ pub struct SkillRunOutput {
     /// The bounded graph pull this skill performed.
     pub group: GraphGroupDto,
     /// Findings from the skill's composed check-pack (empty for a pure pull —
-    /// then byte-identical `[]` to a pre-DL-56 run).
+    /// then byte-identical `[]` to a run that predates check-packs).
     pub findings: Vec<FindingDto>,
     /// Deterministic follow-up candidates.
     pub suggested_next: Vec<SuggestedNextDto>,
@@ -4538,7 +4538,8 @@ mod tests {
     }
 
     /// Back-compat lock: a pure-pull skill (no checks) yields empty findings and
-    /// none of the check-only unknowns — byte-identical to a pre-DL-56 run.
+    /// none of the check-only unknowns — byte-identical to a run that predates
+    /// check-packs.
     #[tokio::test]
     async fn hylla_skill_run_without_checks_is_back_compat() {
         let artifact = artifact();

@@ -8,7 +8,7 @@
 //!
 //! Runs against a REAL on-disk `SqliteStorage`. Raw verification reads go
 //! through a SECOND real SQLite connection and use `count(node_id)`, never
-//! `count(*)` (DL-192 misplan hazard).
+//! `count(*)` (misplan hazard).
 
 use std::num::NonZeroU32;
 

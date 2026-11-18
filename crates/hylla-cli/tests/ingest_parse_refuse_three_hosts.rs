@@ -1,5 +1,5 @@
-//! Parse-or-refuse, the declared artifact type (DL-383 item 3)
-//! and the open-edit-session refusal (DL-234), put to all three ingest hosts:
+//! Parse-or-refuse, the declared artifact type
+//! and the open-edit-session refusal, put to all three ingest hosts:
 //! the CLI binary, `hylla_ingest` over the real `hylla serve` stdio binary, and
 //! the FE contract crate's `ingest_start`, over one on-disk corpus and one
 //! settings.db.
@@ -1543,7 +1543,7 @@ async fn declare_code_split(w: &World, splitter: hylla_model::Splitter, chars: u
     .expect("declare the split");
 }
 
-/// The type and the ingest are checked together (DL-395 item 3): every host
+/// The type and the ingest are checked together: every host
 /// resolves the shipped 4000-char split, the `code` type declares 1200, and
 /// each refuses naming both sizes before any write. Declared at 4000, the
 /// same call publishes.
@@ -1745,7 +1745,7 @@ fn assert_edit_survives(w: &World, host: &str, id: &hylla_model::NodeId) {
 
 /// An open GDD edit session refuses a re-ingest on every host with ONE typed
 /// object, the pipeline's own: the same fields from the CLI's `--json` error,
-/// the MCP error data and the FE wire body, and the edit stays open (DL-234).
+/// the MCP error data and the FE wire body, and the edit stays open.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_open_edit_session_refuses_with_one_typed_object_on_every_host() {
     let w = world(&[("README.md", "# Notes\n\nIntro.\n\n## Detail\n\nMore.\n")]).await;

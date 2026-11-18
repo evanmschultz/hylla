@@ -14,8 +14,8 @@
 //! snapshot↔version mapping, except for `--allow-dirty` ingests (F11), which
 //! claim none. A git ingest records the raw commit `git_hash` AND — when no
 //! explicit `--release-version` is given — the HEAD first-parent `ordinal` as a
-//! scheme-tagged `GitOrdinal` release value (DL-24, reversing the DL-22
-//! `version=NULL` interim). An explicit `--release-version` takes DL-3
+//! scheme-tagged `GitOrdinal` release value (reversing the
+//! `version=NULL` interim). An explicit `--release-version` takes
 //! precedence: it records a `SemverBitpack` value and the ordinal is dropped (the
 //! `git_hash` still rides along). The per-row `scheme` discriminator keeps the
 //! two encodings from ever cross-comparing, so V4's release-range resolver stays
@@ -161,8 +161,8 @@ pub enum IngestMode {
     Full,
     /// Structural + embeddings, no summaries.
     Embeddings,
-    /// Structural only: nodes and edges, NO embeddings and NO summaries (DL-320
-    /// item 4). Vector search cannot find the result by meaning, so every node
+    /// Structural only: nodes and edges, NO embeddings and NO summaries.
+    /// Vector search cannot find the result by meaning, so every node
     /// and the artifact metadata carry `structural_only: true` and the report
     /// warns. Refused over a graph that already holds embeddings or summaries.
     Structural,
@@ -228,9 +228,9 @@ pub struct IngestArgs {
     pub branch: String,
     /// Semantic release version (`major.minor.patch`) to record for this
     /// ingest's auto snapshot in the snapshot↔version mapping (F9). Optional;
-    /// when given it takes DL-3 precedence and records a `SemverBitpack` release
+    /// when given it takes precedence and records a `SemverBitpack` release
     /// stamp. When OMITTED, a git ingest instead records the HEAD first-parent
-    /// ordinal as a `GitOrdinal` stamp (DL-24), and a non-git ingest with no
+    /// ordinal as a `GitOrdinal` stamp, and a non-git ingest with no
     /// release flags records no mapping row at all. Bit-packed via the SHARED
     /// [`Version::parse_semver`] (the exact encoding MCP/fe-api use; fail-loud
     /// when a component is ≥ 2^21). Any prerelease/build tail goes in
@@ -254,14 +254,14 @@ pub struct IngestArgs {
     /// ([`normalize_doi`]) before binding so it keys identically to the
     /// normalized DOI the retraction match side re-derives.
     ///
-    /// FAIL-LOUD single-root (DL-42): the bind targets the SINGLE `doc.Doc`
+    /// FAIL-LOUD single-root: the bind targets the SINGLE `doc.Doc`
     /// root the ingest produced. Zero roots (e.g. a `--doi` on a code repo) or
     /// MORE THAN ONE (a multi-paper walk) is a typed [`DoiBindError`], never a
     /// silent partial binding to an arbitrary root.
     #[arg(long)]
     pub doi: Option<String>,
     /// Content-split size in characters for THIS ingest, overriding whatever
-    /// `ingest.split.max_chars` the cascade declares globally (DL-319: settable
+    /// `ingest.split.max_chars` the cascade declares globally (settable
     /// globally AND per ingest).
     ///
     /// Checked against the declared embedding model's cap on the SAME
@@ -279,7 +279,7 @@ pub struct IngestArgs {
     /// declared. Required: every kind the walk finds must be one it covers.
     #[arg(long = "type")]
     pub artifact_type: String,
-    /// The prompt set this corpus is summarized under (DL-253) — a user-named
+    /// The prompt set this corpus is summarized under — a user-named
     /// set such as `math-books` or `rust-project`, declared to serve `--type`.
     /// Required, every call: nothing is filled in for you. Checked BEFORE any
     /// write: a set that is undeclared, serves another type, or holds no body
@@ -349,7 +349,7 @@ impl std::error::Error for SplitSizeUnusable {}
 /// exist at HEAD), so a bind failure must NOT erase the truthful record of the
 /// nodes/edges already written. It is REPORTED here — surfaced in both `--json`
 /// (an additive `doi_bind_error` field) and the human line — while the process
-/// still exits non-zero (fail-loud, DL-46 / NO SILENT CAPS; see
+/// still exits non-zero (fail-loud, NO SILENT CAPS; see
 /// [`crate::report::Report::exit_code`]). `#[serde(flatten)]` keeps the
 /// committed counts at the top level so a harness reading `nodes_written` etc.
 /// is unbroken; `doi_bind_error` is omitted entirely on a clean run.
@@ -399,8 +399,8 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
 
     // Validate + bit-pack `--release-version` FIRST, before ANY write: a bad
     // flag must leave the band uncommitted. The packed value, when present,
-    // takes DL-3 precedence as a `SemverBitpack` release stamp; with no
-    // `--release-version` a git ingest records a `GitOrdinal` stamp (DL-24),
+    // takes precedence as a `SemverBitpack` release stamp; with no
+    // `--release-version` a git ingest records a `GitOrdinal` stamp,
     // resolved in `build_release_mapping`.
     let release_version = args
         .release_version
@@ -507,7 +507,7 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
         Some(corpus_dim) => {
             let runtime = hylla_ingest::resolve_content_embedding_runtime(&cascade, corpus_dim)
                 .context("resolve the content-embedding runtime this ingest writes through")?;
-            // The per-ingest half of DL-319, rebound on the SAME cap-checking
+            // The per-ingest half of the split size, rebound on the SAME cap-checking
             // constructor the global declaration goes through, so one route
             // decides every split size and none of them can skip the check.
             let runtime = match args.split_max_chars {
@@ -583,7 +583,7 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
         })
         .with_context(|| format!("ingest {}", args.repo))?;
 
-    // The checkout these path ids are relative to (DL-348 item 4). Recorded
+    // The checkout these path ids are relative to. Recorded
     // AFTER a successful ingest, so a refused one leaves no root behind, and
     // CANONICAL so it is the same string the GDD trust gate resolves a target
     // to. Nothing else on the machine can supply it: the corpus deliberately
@@ -617,7 +617,7 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
 
     // OQ5 DOI binding: recorded AFTER a successful ingest so the `doc.Doc`
     // root it targets actually exists at HEAD. A binding failure (no root /
-    // multi-root, DL-42) is REPORTED-NOT-FATAL (DL-46): the ingest itself
+    // multi-root) is REPORTED-NOT-FATAL: the ingest itself
     // stands (the graph is already committed — tearing it down would be the
     // real data loss), so the committed [`IngestReport`] stays visible in
     // `--json`, and the typed bind error rides on `doi_bind_error`. The process
@@ -666,7 +666,7 @@ async fn resolve_ingest_declaration(
     .context("resolve the type and prompt set this ingest declared")
 }
 
-/// A `--doi` bind could not resolve to exactly ONE `doc.Doc` root (DL-42) —
+/// A `--doi` bind could not resolve to exactly ONE `doc.Doc` root —
 /// typed so a caller branches the two fail-loud shapes rather than string-
 /// matching, and the exact `Display` line is what a scripting operator sees.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -768,19 +768,15 @@ pub(crate) async fn next_committed_snapshot(
     storage: &SqliteStorage,
     artifact: &ArtifactRef,
 ) -> anyhow::Result<Snapshot> {
-    let next_band = match Storage::get_artifact(storage, artifact).await {
-        Ok(meta) => meta
-            .latest_version
-            .band()
-            .checked_add(1)
-            .context("committed snapshot band overflow computing next ingest snapshot")?,
-        Err(StorageError::ArtifactNotFound(_)) => 1,
+    let next = match Storage::get_artifact(storage, artifact).await {
+        Ok(meta) => meta.latest_version.next_committed(),
+        Err(StorageError::ArtifactNotFound(_)) => Snapshot::committed(1),
         Err(other) => {
             return Err(anyhow::Error::new(other)
                 .context("read artifact latest_version for default ingest snapshot"));
         }
     };
-    Snapshot::committed(next_band).context("construct next committed ingest snapshot")
+    next.context("construct next committed ingest snapshot")
 }
 
 /// Parses `--release-version` into the bit-packed release identity ([`Version`])
@@ -830,18 +826,19 @@ fn release_mapping(
 /// `None` when there is no release identity to claim (a non-git ingest with no
 /// `--release-version`/`--release-label`).
 ///
-/// SCHEME-TAGGED `version` (DL-24/DL-25 [`ReleaseStamp`]). The recorded release
-/// value is one of two scheme-tagged encodings, chosen by DL-3 precedence:
+/// SCHEME-TAGGED `version` ([`ReleaseStamp`]). The recorded release
+/// value is one of two scheme-tagged encodings, chosen by precedence:
 /// - EXPLICIT `--release-version` ⇒ a `SemverBitpack` stamp (the pre-bit-packed
 ///   value). An explicit release WINS even on a git repo, so the git ordinal is
 ///   NOT recorded — only `git_hash` rides along as raw provenance.
 /// - AUTO-GIT (git provenance present, no explicit release) ⇒ a `GitOrdinal`
-///   stamp of the HEAD first-parent `ordinal` (VD3 — reversing the DL-22
+///   stamp of the HEAD first-parent `ordinal` (VD3 — reversing the
 ///   `version=NULL` interim). The ordinal is now a first-class range-queryable
 ///   version WITHIN the `GitOrdinal` scheme; the persisted per-row `scheme`
 ///   discriminator keeps it from ever cross-comparing against a `SemverBitpack`
-///   value, so V4's resolver stays within one scheme (the DL-22 mis-order is now
-///   structurally impossible, not avoided by dropping the ordinal).
+///   value: V4's resolver folds only the rows of the scheme it was asked for, so
+///   an ordinal and a semver are never ordered against each other, and the
+///   ordinal need not be dropped to avoid that.
 /// - NO provenance + no explicit release ⇒ `version: None` (a label-only row, or
 ///   nothing to claim), unchanged.
 fn build_release_mapping(
@@ -851,7 +848,7 @@ fn build_release_mapping(
     provenance: Option<&CommitProvenance>,
 ) -> Option<SnapshotVersion> {
     let git_hash = provenance.map(|p| p.hash.clone());
-    // DL-3 precedence + DL-24 recording. An explicit `--release-version` WINS as
+    // Precedence and recording. An explicit `--release-version` WINS as
     // a `SemverBitpack` stamp (the git ordinal, if any, is dropped — only its
     // `git_hash` is kept below). With no explicit release, an auto-git ingest
     // stamps the HEAD first-parent `ordinal` as a `GitOrdinal` release value; its
@@ -1721,7 +1718,7 @@ mod tests {
     /// covers the whole `parse_release_version` fail surface, not one variant.
     ///
     /// GAP (honest): the git-repo mapping path — where no `--release-version` is
-    /// given and the recorded row is a `GitOrdinal` stamp + `git_hash` (DL-24) —
+    /// given and the recorded row is a `GitOrdinal` stamp + `git_hash` —
     /// has its version-SELECTION logic locked by
     /// `auto_git_ingest_records_git_ordinal_stamp_keeping_git_hash` and its
     /// record→read-back→resolve composition locked by
@@ -1830,9 +1827,9 @@ mod tests {
         }
     }
 
-    /// DL-24 (VD3): an AUTO-GIT ingest (git provenance present, NO explicit
+    /// VD3: an AUTO-GIT ingest (git provenance present, NO explicit
     /// `--release-version`) records the first-parent `ordinal` as a `GitOrdinal`
-    /// [`ReleaseStamp`] AND keeps `git_hash` — reversing the DL-22 `version=NULL`
+    /// [`ReleaseStamp`] AND keeps `git_hash` — reversing the `version=NULL`
     /// interim. Locks the reversal at the exact composition point (a synthetic
     /// [`CommitProvenance`] stands in for `head_provenance`, so no git fixture /
     /// forbidden subprocess is needed to exercise the version-selection logic).
@@ -1867,7 +1864,7 @@ mod tests {
         assert_eq!(mapping.label, None);
     }
 
-    /// DL-24 label-only ON a git repo: no `--release-version` but a
+    /// Label-only ON a git repo: no `--release-version` but a
     /// `--release-label` present with git provenance still records the
     /// `GitOrdinal` ordinal stamp (the commit IS a real release position),
     /// carrying the order-neutral label. Distinguishes the git label-only path
@@ -1894,7 +1891,7 @@ mod tests {
         );
     }
 
-    /// DL-3 precedence: an EXPLICIT `--release-version` (already bit-packed) WINS
+    /// Precedence: an EXPLICIT `--release-version` (already bit-packed) WINS
     /// even with git provenance present — a `SemverBitpack` stamp is recorded, the
     /// git ordinal is DROPPED (never leaks into the value under either scheme),
     /// the hash still kept. Records byte-identically to the model bit-pack.
@@ -2025,7 +2022,7 @@ mod tests {
         let v123 = Version::from_semver(1, 2, 3).unwrap();
 
         // snap 1: auto-git ordinal 1 (GitOrdinal). snap 2: explicit 1.2.3
-        // (SemverBitpack) — still a git repo, so DL-3 precedence drops its ordinal
+        // (SemverBitpack) — still a git repo, so precedence drops its ordinal
         // but keeps the hash.
         let auto = build_release_mapping(
             Snapshot::committed(1).unwrap(),
@@ -2094,7 +2091,7 @@ mod tests {
         assert_eq!(sem.upper, Some(Snapshot::committed(2).unwrap()));
     }
 
-    // --- `--doi` single-root binding (DL-42), tested against REAL SQLite ---
+    // --- `--doi` single-root binding, tested against REAL SQLite ---
 
     fn doi_artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/hylla-io/doi-bind", "main").unwrap()
@@ -2162,7 +2159,7 @@ mod tests {
     }
 
     /// Two `doc.Doc` roots + `--doi` = typed [`DoiBindError::MultipleDocRoots`]
-    /// with the EXACT message, and NO partial binding (DL-42).
+    /// with the EXACT message, and NO partial binding.
     #[tokio::test]
     async fn doi_multi_root_is_typed_fail_loud_with_no_partial_binding() {
         let storage = seed_doc_roots(2).await;
@@ -2221,7 +2218,7 @@ mod tests {
         );
     }
 
-    /// F4 (DL-46) reported-not-fatal: `--doi` on a CODE repo (zero `doc.Doc`
+    /// F4 reported-not-fatal: `--doi` on a CODE repo (zero `doc.Doc`
     /// roots) commits the structural ingest and then fails the bind. `run` must
     /// return `Ok` (the graph committed — not torn down), the committed counts
     /// stay real + visible in `--json`, `doi_bind_error` carries the typed
@@ -2645,7 +2642,7 @@ mod tests {
             .expect("structural over content with nothing embeddable must complete");
     }
 
-    /// DL-320 item 4 through the CLI entry: `--mode structural` over a real
+    /// Structural-only ingest through the CLI entry: `--mode structural` over a real
     /// Rust crate WITH eligible content completes, and what it published says
     /// so on every node and on the artifact. Read back from the corpus, never
     /// the report. The embedding declaration stays present, so the ingest
@@ -2742,8 +2739,8 @@ mod tests {
         }
     }
 
-    /// The flag is DECLARED on this command line, not only on `serve` — DL-253
-    /// puts the choice AT INGEST, so an artifact ingested through the CLI has to
+    /// The flag is DECLARED on this command line, not only on `serve` — the
+    /// choice is made AT INGEST, so an artifact ingested through the CLI has to
     /// be able to record one. Parsed from the tokens rather than matched against
     /// rendered help, which a neighbouring token would satisfy.
     #[test]
@@ -2971,7 +2968,7 @@ mod tests {
         );
     }
 
-    /// THE HARDCODES-NOTHING ROUTE ON THIS SURFACE (DL-157): an operator's stored node-type row
+    /// THE HARDCODES-NOTHING ROUTE ON THIS SURFACE: an operator's stored node-type row
     /// reaches the taxonomy the CLI ingest enforces coverage against. The
     /// declaration files a kind under a key the shipped taxonomy never names,
     /// so a profile covering only the shipped coordinates is REFUSED naming

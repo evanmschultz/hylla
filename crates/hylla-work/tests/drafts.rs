@@ -1,4 +1,4 @@
-//! The person's comment and answer drafts on the board (DL-738), on a real
+//! The person's comment and answer drafts on the board, on a real
 //! `work.db` opened through two handles, as the desktop opens it for each
 //! device the person uses.
 //!

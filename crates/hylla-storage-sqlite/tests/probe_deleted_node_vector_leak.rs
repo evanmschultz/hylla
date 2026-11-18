@@ -4,7 +4,7 @@
 //! Runs against a REAL on-disk `SqliteStorage` (never in-memory, never the
 //! external `sqlite3` binary). Raw verification reads go through a SECOND real
 //! SQLite connection to the same file and use `count(node_id)`, never
-//! `count(*)` (DL-192 misplan hazard).
+//! `count(*)` (misplan hazard).
 
 use std::num::NonZeroU32;
 
@@ -79,7 +79,7 @@ fn embedded_write(node: &Node) -> EmbeddingWrite {
 
 /// `(total embedding rows, OPEN embedding rows)` read through a SECOND real
 /// connection on the same file. `count(node_id)` deliberately, never
-/// `count(*)` (DL-192).
+/// `count(*)`.
 async fn raw_embedding_counts(path: &std::path::Path) -> (i64, i64) {
     rusqlite::Connection::open(path)
         .expect("second connection")

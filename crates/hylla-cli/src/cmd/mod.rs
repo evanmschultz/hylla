@@ -125,7 +125,7 @@ pub enum PolicyAction {
 
 /// `hylla capability` actions.
 ///
-/// CLI-ONLY BY RULING (DL-186): minting stays off MCP and off workflow nodes,
+/// CLI-ONLY BY RULING: minting stays off MCP and off workflow nodes,
 /// so this tree is the whole surface.
 #[derive(Debug, Subcommand)]
 pub enum CapabilityAction {

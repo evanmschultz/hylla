@@ -20,7 +20,7 @@ use hylla_model::{Snapshot, SnapshotPredicate, Version, VersionScheme};
 use hylla_storage::SnapshotVersion;
 use thiserror::Error;
 
-/// A caller-facing release-range endpoint PAIRED with its encoding (DL-25 AC5).
+/// A caller-facing release-range endpoint PAIRED with its encoding (AC5).
 ///
 /// The `snapshot_versions.version` column holds two INCOMPARABLE i64 encodings
 /// (bit-packed semver vs git first-parent ordinal, [`VersionScheme`]). A bare
@@ -52,7 +52,7 @@ impl ReleaseBound {
     /// The raw `i64` target IFF this bound's scheme matches the resolved query
     /// `scheme`; otherwise a fail-loud [`ResolveError::SchemeMismatch`]. Gates a
     /// semver bound from ever ordering against a git-ordinal query axis (or vice
-    /// versa) — the DL-25 AC5 no-silent-reinterpretation guard.
+    /// versa) — the AC5 no-silent-reinterpretation guard.
     ///
     /// # Errors
     /// [`ResolveError::SchemeMismatch`] when `self.scheme() != scheme`.
@@ -123,7 +123,7 @@ pub enum ResolveError {
     /// Fail-loud rather than returning an unbounded side that would silently
     /// widen the read. Carries `scheme` because the raw `requested` i64 is
     /// AMBIGUOUS across schemes (ordinal `3` vs packed semver) — an
-    /// operator-facing Display/log needs the axis to read the value (DL-25 NIT).
+    /// operator-facing Display/log needs the axis to read the value.
     #[error("release bound {requested} (scheme {scheme}) is out of the recorded version range")]
     ReleaseOutOfRange {
         /// The offending release value (`ReleaseStamp::value`) in `scheme`.
@@ -143,7 +143,7 @@ pub enum ResolveError {
     /// `scheme: None` (auto-infer) was requested but the version-bearing rows
     /// carry MORE THAN ONE [`VersionScheme`] — a range cannot span the two
     /// incomparable encodings, and picking one silently would mis-order the
-    /// other. Caller must name the scheme explicitly (DL-25 AC2). Lists the
+    /// other. Caller must name the scheme explicitly (AC2). Lists the
     /// present schemes so the operator sees the choices.
     #[error("ambiguous version scheme: version-bearing rows carry multiple schemes {schemes:?}")]
     AmbiguousScheme {
@@ -156,7 +156,7 @@ pub enum ResolveError {
     /// version-bearing rows carry it — distinct from [`NoMappings`](Self::NoMappings)
     /// (which is zero version-bearing rows of ANY scheme): here other schemes
     /// may exist, just not the one asked for. Fail-loud rather than an empty
-    /// read (DL-25 AC3).
+    /// read (AC3).
     #[error("no version-bearing mappings recorded for scheme {scheme}")]
     NoMappingsForScheme {
         /// The requested scheme that had no version-bearing rows.
@@ -166,7 +166,7 @@ pub enum ResolveError {
     /// A [`ReleaseBound`]'s own scheme does not match the query scheme — a
     /// semver bound on a git-ordinal query (or vice versa). Rejected loud rather
     /// than silently reinterpreting the bound's `i64` against the wrong axis
-    /// (DL-25 AC5).
+    /// (AC5).
     #[error("release bound scheme {bound_scheme} does not match query scheme {query_scheme}")]
     SchemeMismatch {
         /// The scheme the supplied bound was expressed in.
@@ -194,12 +194,12 @@ pub enum ResolveError {
 
 /// Resolves a release range `[min, max]` (inclusive, either side `None` =
 /// unbounded) WITHIN ONE [`VersionScheme`] to [`SnapshotBounds`] by walking
-/// `mappings` (DL-25 VD2 — per-scheme resolution).
+/// `mappings` (VD2 — per-scheme resolution).
 ///
 /// `scheme` picks the ONE encoding the range resolves against: only rows whose
 /// `version.scheme` matches are folded, so a git-ordinal row can never affect a
 /// semver query and vice versa (cross-scheme comparison is structurally
-/// impossible — DL-22 F1 mis-order gone). `scheme: None` AUTO-INFERS iff exactly
+/// impossible — F1 mis-order gone). `scheme: None` AUTO-INFERS iff exactly
 /// one scheme is present among version-bearing rows; more than one is
 /// [`ResolveError::AmbiguousScheme`] (a range cannot span incomparable axes).
 ///
@@ -217,7 +217,7 @@ pub enum ResolveError {
 /// `scheme: None` it returns unbounded without inspecting `mappings` (no
 /// inference needed); with an EXPLICIT `scheme` it STILL validates that scheme
 /// is present ([`ResolveError::NoMappingsForScheme`]) so an inert scheme arg is
-/// never accepted silently (DL-25 AC3 strict reading — NIT).
+/// never accepted silently (AC3 strict reading — NIT).
 ///
 /// # Errors
 /// - [`ResolveError::NoMappings`] — `scheme: None` and NO version-bearing row
@@ -372,7 +372,7 @@ fn resolve_scheme(
 ///
 /// Rows whose `version.scheme` differs from `scheme` are SKIPPED entirely: a
 /// git-ordinal row cannot order against a semver query, so cross-scheme rows are
-/// invisible here — the structural guarantee that DL-22 F1 cross-scheme
+/// invisible here — the structural guarantee that F1 cross-scheme
 /// mis-ordering cannot recur.
 ///
 /// # Errors
@@ -399,7 +399,7 @@ fn resolve_release_bound(
         // Per-scheme filter (VD2): `SnapshotVersion.version` is a scheme-bearing
         // `ReleaseStamp`; only rows in the RESOLVED scheme participate. A raw
         // `value` fold across schemes would order a git ordinal against a packed
-        // semver — the DL-22 F1 mis-order. Skipping out-of-scheme rows makes
+        // semver — the F1 mis-order. Skipping out-of-scheme rows makes
         // that structurally impossible.
         let Some(stamp) = m.version else {
             continue;
@@ -460,7 +460,7 @@ fn scheme_present(mappings: &[SnapshotVersion], scheme: VersionScheme) -> bool {
 /// The recorded snapshot of the mapping whose `git_hash` equals `git_hash`.
 ///
 /// First-match is UNIQUE-match by construction: the hash->ordinal mapping is
-/// INJECTIVE (write-once per hash, DL-82(3)), enforced at every write door
+/// INJECTIVE (write-once per hash), enforced at every write door
 /// ([`hylla_storage::StorageError::DuplicateGitHash`] +
 /// [`GddToolError::NoOpSession`](crate::tools::gdd::GddToolError::NoOpSession) on the GDD-commit path), so no two rows can
 /// share a hash. A `debug_assert` locks that invariant here — a second match
@@ -764,9 +764,9 @@ mod tests {
         );
     }
 
-    /// LEGACY-ROW compat (DL-22 → DL-24): a corpus MIXES explicit-semver rows
-    /// with PRE-DL-24 auto-git rows that carry `version: None` + a `git_hash` —
-    /// the retired DL-22 F1 `version=NULL` interim. VD3 REVERSED that (new auto-
+    /// LEGACY-ROW compat: a corpus MIXES explicit-semver rows
+    /// with older auto-git rows that carry `version: None` + a `git_hash` —
+    /// the retired F1 `version=NULL` interim. VD3 REVERSED that (new auto-
     /// git ingests now stamp a `GitOrdinal` version, git.rs `build_release_mapping`),
     /// but rows written under the interim persist as null, so the resolver must
     /// still tolerate them: a version-range resolves over ONLY the semver rows;
@@ -873,7 +873,7 @@ mod tests {
     #[test]
     fn mixed_scheme_semver_query_ignores_ordinal_rows_and_vice_versa() {
         // AC1: over a fixture MIXING ordinal 3 + bitpack v1.2.3, a per-scheme
-        // query touches ONLY its own rows — the DL-22 F1 cross-scheme mis-order
+        // query touches ONLY its own rows — the F1 cross-scheme mis-order
         // is structurally impossible.
         // SemverBitpack query: resolves to the semver row (snap 1); the ordinal
         // row cannot mis-order it nor manufacture a false EmptyWindow.

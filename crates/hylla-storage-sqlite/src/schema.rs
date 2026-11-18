@@ -1812,6 +1812,8 @@ fn ensure_enrichment_columns(conn: &Connection) -> Result<(), SqliteError> {
 
 #[cfg(test)]
 mod tests {
+    use hylla_test_support::rows::{NodeRow, ScopeKey, Window};
+
     use super::*;
 
     /// Each full index's columns in order. Unnamed expression keys stay `None`,
@@ -1930,11 +1932,23 @@ mod tests {
             .conn
             .execute_batch(
                 "DROP INDEX idx_nodes_high_water;
-                 DROP INDEX idx_edges_high_water;
-                 INSERT INTO nodes
-                     (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
-                 VALUES ('artifact', 'history', 'main', 'n', 'code.Function', 'n', 1, 7);",
+                 DROP INDEX idx_edges_high_water;",
             )
+            .await
+            .expect("database without high-water indexes");
+        storage
+            .conn
+            .with_conn_once(|conn| {
+                NodeRow::new(
+                    ScopeKey::artifact("history", "main"),
+                    "n",
+                    Window::closed(1, 7),
+                )
+                .kind("code.Function")
+                .name("n")
+                .insert(conn)?;
+                Ok(())
+            })
             .await
             .expect("database without high-water indexes");
         drop(storage);
@@ -2016,24 +2030,27 @@ mod tests {
         let path = dir.path().join("hylla.db");
         let storage = SqliteStorage::open_local(&path).await.expect("open");
         storage.ensure_schema().await.expect("schema");
-        let mut seed = String::from("DROP INDEX idx_nodes_open;\n");
-        for start in 1..=CLOSED {
-            seed.push_str(&format!(
-                "INSERT INTO nodes
-                     (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
-                 VALUES ('artifact', 'history', 'main', 'n', 'work.column', 'n', {start}, {});\n",
-                start + 1
-            ));
-        }
-        seed.push_str(&format!(
-            "INSERT INTO nodes
-                 (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
-             VALUES ('artifact', 'history', 'main', 'n', 'work.column', 'n', {}, NULL);",
-            CLOSED + 1
-        ));
         storage
             .conn
-            .execute_batch(&seed)
+            .execute_batch("DROP INDEX idx_nodes_open;")
+            .await
+            .expect("a database without the open-window index");
+        storage
+            .conn
+            .with_conn_once(|conn| {
+                let history = ScopeKey::artifact("history", "main");
+                for start in 1..=CLOSED {
+                    NodeRow::new(history, "n", Window::closed(start, start + 1))
+                        .kind("work.column")
+                        .name("n")
+                        .insert(conn)?;
+                }
+                NodeRow::new(history, "n", Window::open(CLOSED + 1))
+                    .kind("work.column")
+                    .name("n")
+                    .insert(conn)?;
+                Ok(())
+            })
             .await
             .expect("a database without the open-window index");
         drop(storage);

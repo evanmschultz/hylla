@@ -11,7 +11,7 @@
 //! This module supplies the pure, storage-independent shape + the
 //! forward-only comparator the storage adapter and layer share.
 //!
-//! # Scaled encoding (three-tier temporal model, SPEC §3.1.2.x / §6.7.6.x)
+//! # Scaled encoding (three-tier temporal model)
 //! One `i64` encodes both a COMMITTED band and a WORKING sub-sequence via a
 //! fixed [`Snapshot::SCALE`] (`1_000_000`): a committed snapshot `N` encodes as
 //! `N * SCALE` (working sub-sequence `0`); a working snapshot `(N, seq)` with
@@ -32,9 +32,9 @@ use crate::ModelError;
 /// A monotonic, caller-supplied snapshot number (the ingest/edit clock).
 ///
 /// Forward-only per `(artifact_id, branch)`: re-ingesting an earlier commit
-/// for the same key must be rejected at the ingest entry point (SPEC
-/// §3.1.13/§3.7). This type only carries the comparator + the scaled encoding;
-/// the storage layer enforces rejection against persisted state.
+/// for the same key must be rejected at the ingest entry point. This type
+/// only carries the comparator + the scaled encoding; the storage layer
+/// enforces rejection against persisted state.
 ///
 /// Wire format = bare `i64` newtype (serde-transparent) — the rename from the
 /// old snapshot type MUST NOT change persisted/serialized bytes.
@@ -140,6 +140,23 @@ impl Snapshot {
         Self::committed(next)
     }
 
+    /// The COMMITTED snapshot of the band after this one's: `committed(band() +
+    /// 1)`. It is what a writer takes after a head it read, and unlike
+    /// [`Snapshot::promote`] it takes a committed head as well as a working one;
+    /// a working head's sub-sequence is dropped.
+    ///
+    /// `band()` is at most `i64::MAX / SCALE` in size, so the `+ 1` cannot
+    /// overflow; only the scale multiply inside [`Snapshot::committed`] can.
+    ///
+    /// # Errors
+    /// [`ModelError::SnapshotBandOverflow`] naming the NEXT band if its scale
+    /// multiply overflows `i64`; [`ModelError::SnapshotBandNegative`] naming the
+    /// next band if it is below zero, which only a raw negative value at or
+    /// below `-2 * SCALE` reaches.
+    pub fn next_committed(self) -> Result<Self, ModelError> {
+        Self::committed(self.band() + 1)
+    }
+
     /// The WORKING sub-sequence packed into this snapshot: `value % SCALE`. `0`
     /// for a committed band boundary, `1..SCALE` for a scaled working edit. The
     /// ONE modulo site [`Snapshot::is_committed`]/[`Snapshot::is_working`] derive
@@ -156,7 +173,7 @@ impl Snapshot {
     /// GDD/reconcile/read paths branch on instead of re-inlining `value % SCALE
     /// == 0`.
     ///
-    /// DL-71 caveat: a RAW LEGACY band-0 committed value built via
+    /// Caveat: a RAW LEGACY band-0 committed value built via
     /// [`Snapshot::new`] (e.g. `Snapshot::new(7)`, off any SCALE boundary)
     /// reports `is_committed() == false` even though it is committed content —
     /// it carries a non-zero `seq()` by the modulo. Scaled
@@ -254,7 +271,7 @@ impl SnapshotWindow {
     ///
     /// READS deliberately do NOT call this: read-path hydration
     /// (`hylla-storage-sqlite` `reads.rs`) reconstructs windows from persisted
-    /// rows and must tolerate legacy raw/band-0 shapes (DL-71) — fail-loud
+    /// rows and must tolerate legacy raw/band-0 shapes — fail-loud
     /// belongs at the write boundary, read tolerance of history is ratified.
     ///
     /// `end > start >= 0` transitively bans a negative `version_end`, so no
@@ -287,6 +304,54 @@ impl SnapshotWindow {
     /// historically-correct row.
     pub fn contains(&self, v: Snapshot) -> bool {
         v >= self.version_start && self.version_end.is_none_or(|end| v < end)
+    }
+
+    /// True when this window has a `version_end`: the exact opposite of
+    /// [`SnapshotWindow::is_open`]. It reads the end only, so it says nothing
+    /// about where the end stands against the start.
+    pub fn is_closed(&self) -> bool {
+        self.version_end.is_some()
+    }
+
+    /// The last snapshot this window was stamped at: its end when it is
+    /// closed, its start while it is open.
+    ///
+    /// It is the end, not the later of the two bounds: a stored window whose
+    /// end stands below its start still gives its end.
+    pub fn last_stamp(&self) -> Snapshot {
+        self.version_end.unwrap_or(self.version_start)
+    }
+
+    /// True when this window is open and started exactly at `at`. A closed
+    /// window gives `false` whatever its start.
+    pub fn opened_at(&self, at: Snapshot) -> bool {
+        self.version_start == at && self.version_end.is_none()
+    }
+
+    /// True when this window is closed and its end is exactly `at`. It reads
+    /// the end only.
+    pub fn ends_at(&self, at: Snapshot) -> bool {
+        self.version_end == Some(at)
+    }
+
+    /// True when this window started at or before `at`: the start half of
+    /// [`SnapshotWindow::contains`], with no test of the end.
+    pub fn started_by(&self, at: Snapshot) -> bool {
+        self.version_start <= at
+    }
+
+    /// True when this window started strictly before `at`.
+    pub fn started_before(&self, at: Snapshot) -> bool {
+        self.version_start < at
+    }
+
+    /// The end of this window when it closed at or before `at`, else `None`.
+    ///
+    /// The end counts at `at` itself, where [`SnapshotWindow::contains`] is
+    /// already `false`: a window that ends at `at` is closed by `at` and does
+    /// not contain it. It reads the end only, with no test of the start.
+    pub fn closed_by(&self, at: Snapshot) -> Option<Snapshot> {
+        self.version_end.filter(|end| *end <= at)
     }
 }
 
@@ -347,6 +412,152 @@ mod tests {
         assert!(w.contains(Snapshot::new(3)));
         assert!(w.contains(Snapshot::new(5)));
         assert!(!w.contains(Snapshot::new(6)));
+    }
+
+    #[test]
+    fn next_committed_is_the_band_after_the_head_for_every_kind_of_head() {
+        let next = |value: i64| Snapshot::new(value).next_committed();
+        let scale = Snapshot::SCALE;
+
+        assert_eq!(next(0), Ok(Snapshot::new(scale)));
+        assert_eq!(next(5 * scale), Ok(Snapshot::new(6 * scale)));
+        // A working head: its sub-sequence is dropped, the band is not skipped.
+        assert_eq!(next(5 * scale + 3), Ok(Snapshot::new(6 * scale)));
+        // A raw value below one band.
+        assert_eq!(next(7), Ok(Snapshot::new(scale)));
+
+        // Raw negatives: `band()` truncates toward zero.
+        assert_eq!(next(-1), Ok(Snapshot::new(scale)));
+        assert_eq!(next(-(scale - 1)), Ok(Snapshot::new(scale)));
+        assert_eq!(next(-scale), Ok(Snapshot::new(0)));
+        assert_eq!(next(-(2 * scale - 1)), Ok(Snapshot::new(0)));
+        assert_eq!(
+            next(-2 * scale),
+            Err(ModelError::SnapshotBandNegative { band: -1 })
+        );
+
+        // The top band: the error names the band that could not be built.
+        let top = i64::MAX / scale;
+        assert_eq!(next((top - 1) * scale), Ok(Snapshot::new(top * scale)));
+        assert_eq!(
+            next(top * scale),
+            Err(ModelError::SnapshotBandOverflow { band: top + 1 })
+        );
+        assert_eq!(
+            next(i64::MAX),
+            Err(ModelError::SnapshotBandOverflow { band: top + 1 })
+        );
+
+        // One below and one above a band boundary.
+        assert_eq!(next(scale - 1), Ok(Snapshot::new(scale)));
+        assert_eq!(next(scale), Ok(Snapshot::new(2 * scale)));
+        assert_eq!(next(scale + 1), Ok(Snapshot::new(2 * scale)));
+        assert_eq!(next(top * scale - 1), Ok(Snapshot::new(top * scale)));
+
+        // The `+ 1` on a band cannot overflow: a division by SCALE leaves the
+        // band of either integer extreme far inside `i64`.
+        assert_eq!(Snapshot::new(i64::MAX).band(), top);
+        assert_eq!(Snapshot::new(i64::MIN).band(), -top);
+        assert!(top.checked_add(1).is_some() && (-top).checked_add(1).is_some());
+        assert_eq!(
+            next(i64::MIN),
+            Err(ModelError::SnapshotBandNegative { band: -top + 1 })
+        );
+    }
+
+    /// A window `[start, end)` built with no validation, so a test can hold
+    /// one whose end stands at or below its start, as a stored row may.
+    fn raw_window(start: i64, end: Option<i64>) -> SnapshotWindow {
+        SnapshotWindow {
+            version_start: Snapshot::new(start),
+            version_end: end.map(Snapshot::new),
+        }
+    }
+
+    #[test]
+    fn is_closed_is_the_opposite_of_is_open_and_reads_the_end_only() {
+        let open = raw_window(3, None);
+        let closed = raw_window(3, Some(6));
+        let reversed = raw_window(6, Some(3));
+        assert!(!open.is_closed());
+        assert!(closed.is_closed());
+        assert!(reversed.is_closed());
+        for window in [open, closed, reversed] {
+            assert_eq!(window.is_closed(), !window.is_open());
+        }
+    }
+
+    #[test]
+    fn last_stamp_is_the_end_when_closed_and_the_start_when_open() {
+        assert_eq!(raw_window(3, None).last_stamp(), Snapshot::new(3));
+        assert_eq!(raw_window(3, Some(6)).last_stamp(), Snapshot::new(6));
+        // The end, not the later bound.
+        assert_eq!(raw_window(6, Some(3)).last_stamp(), Snapshot::new(3));
+    }
+
+    #[test]
+    fn opened_at_needs_the_exact_start_and_no_end() {
+        let open = raw_window(3, None);
+        assert!(open.opened_at(Snapshot::new(3)));
+        assert!(!open.opened_at(Snapshot::new(2)));
+        assert!(!open.opened_at(Snapshot::new(4)));
+
+        let closed = raw_window(3, Some(6));
+        assert!(!closed.opened_at(Snapshot::new(3)));
+        assert!(!closed.opened_at(Snapshot::new(6)));
+    }
+
+    #[test]
+    fn ends_at_needs_the_exact_end() {
+        let closed = raw_window(3, Some(6));
+        assert!(closed.ends_at(Snapshot::new(6)));
+        assert!(!closed.ends_at(Snapshot::new(5)));
+        assert!(!closed.ends_at(Snapshot::new(7)));
+        assert!(!closed.ends_at(Snapshot::new(3)));
+
+        assert!(!raw_window(3, None).ends_at(Snapshot::new(3)));
+        // The end only: the start is not asked.
+        assert!(raw_window(6, Some(3)).ends_at(Snapshot::new(3)));
+    }
+
+    #[test]
+    fn started_by_counts_the_start_itself_and_started_before_does_not() {
+        for window in [raw_window(3, None), raw_window(3, Some(6))] {
+            assert!(!window.started_by(Snapshot::new(2)));
+            assert!(window.started_by(Snapshot::new(3)));
+            assert!(window.started_by(Snapshot::new(4)));
+            // No test of the end: true at the end and past it.
+            assert!(window.started_by(Snapshot::new(6)));
+            assert!(window.started_by(Snapshot::new(7)));
+
+            assert!(!window.started_before(Snapshot::new(2)));
+            assert!(!window.started_before(Snapshot::new(3)));
+            assert!(window.started_before(Snapshot::new(4)));
+        }
+    }
+
+    #[test]
+    fn closed_by_counts_the_end_itself_where_contains_is_already_false() {
+        let closed = raw_window(3, Some(6));
+        assert_eq!(closed.closed_by(Snapshot::new(2)), None);
+        assert_eq!(closed.closed_by(Snapshot::new(3)), None);
+        assert_eq!(closed.closed_by(Snapshot::new(5)), None);
+        assert_eq!(closed.closed_by(Snapshot::new(6)), Some(Snapshot::new(6)));
+        assert_eq!(closed.closed_by(Snapshot::new(7)), Some(Snapshot::new(6)));
+
+        // At the exact end the window is closed by the pin and does not
+        // contain it; one pin earlier it contains it and is not closed by it.
+        assert!(!closed.contains(Snapshot::new(6)));
+        assert!(closed.contains(Snapshot::new(5)));
+        // Below the start neither holds, so the two are not opposites.
+        assert!(!closed.contains(Snapshot::new(2)));
+
+        assert_eq!(raw_window(3, None).closed_by(Snapshot::new(100)), None);
+        // The end only: the start is not asked.
+        assert_eq!(
+            raw_window(6, Some(3)).closed_by(Snapshot::new(4)),
+            Some(Snapshot::new(3))
+        );
     }
 
     // --- scaled three-tier encoding (F1) -----------------------------------
@@ -535,7 +746,7 @@ mod tests {
 
     #[test]
     fn is_committed_raw_legacy_band0_caveat_locked() {
-        // DL-71: a RAW legacy band-0 committed value (off any SCALE boundary)
+        // A RAW legacy band-0 committed value (off any SCALE boundary)
         // reports NOT committed by the modulo — the documented caveat, locked so a
         // refactor cannot silently "fix" it and change advance.rs first-edit routing.
         let raw = Snapshot::new(7);

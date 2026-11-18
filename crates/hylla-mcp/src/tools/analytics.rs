@@ -659,8 +659,8 @@ mod tests {
         let leaf = node(&artifact, "leaf.rs", "code.function_item", "leaf");
         // One `blob -> leaf` edge — the prior triple was the SAME identity
         // (family/relation/version), which collapsed to one row under the old
-        // silent last-wins upsert; DL-63 ruling 1 now rejects a duplicate-identity
-        // batch LOUD, so the redundant copies are dropped (degree is unchanged —
+        // silent last-wins upsert; a duplicate-identity batch is now rejected
+        // LOUD, so the redundant copies are dropped (degree is unchanged —
         // they never counted as distinct edges).
         let edges = vec![
             edge(scope.clone(), &decl, &leaf),
@@ -1384,7 +1384,7 @@ mod tests {
         );
     }
 
-    /// DL-257, all four analytics tools: no pin reads the latest band. The
+    /// All four analytics tools: no pin reads the latest band. The
     /// fixture's HEAD is band 2, and each tool's band-2-only fact — the node
     /// `c`, the edge `a -> c`, the member `m2` — is present unpinned.
     #[tokio::test]

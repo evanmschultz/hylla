@@ -1,5 +1,5 @@
-//! Every item stores its writer's id beside the name (DL-438 item 5, DL-619
-//! item 1), so a name can later move to a new id and history stays true.
+//! Every item stores its writer's id beside the name, so a name can
+//! later move to a new id and history stays true.
 //! Real `work.db` and `settings.db` files, through the public surface; every
 //! check reads the row back through a second handle that looks up nothing.
 

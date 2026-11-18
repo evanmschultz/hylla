@@ -1,5 +1,5 @@
 //! A fresh install ingests under the shipped `default` prompt profile with no
-//! seeding step (DL-390 item 2): no `hylla serve`, no `hylla workflow run`, no
+//! seeding step: no `hylla serve`, no `hylla workflow run`, no
 //! config file. The shipped definitions resolve beneath the rows, and resolving
 //! them writes none.
 
