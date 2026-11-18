@@ -3549,7 +3549,7 @@ fn close_version(version: Snapshot) -> Snapshot {
     Snapshot::committed(version.band() + 1).expect("next committed snapshot")
 }
 
-/// Weighted-graph port invariant (DL-33 OQ1): a node's `veracity` — a durable
+/// Weighted-graph port invariant (OQ1): a node's `veracity` — a durable
 /// external-fact weight distinct from `confidence`/`activation` — must survive
 /// `apply` → `get_node` unchanged for BOTH the present-fact cases (`Some(0.0)`,
 /// `Some(0.5)`) AND the no-fact-asserted case (`None`, the truthful legacy
@@ -3629,7 +3629,7 @@ where
         .await
         .expect("concurrent forward write to v2");
 
-    // The gate is per-node `version_start` + `content_hash` (DL-46.1/DL-44); a
+    // The gate is per-node `version_start` + `content_hash`; a
     // locator-less paper root has no region anchor. The fingerprint is
     // version-independent for this fixture (constant kind/name, no
     // content/locator), so a single value matches the open row at both v1 and v2.
@@ -3688,7 +3688,7 @@ where
     );
 }
 
-/// Weighted-graph port invariant (external-fact path, DL-43 MAJOR-3/4):
+/// Weighted-graph port invariant (external-fact path):
 /// a multi-paper `VeracityWrite` batch must preserve the caller's `veracity` for
 /// EVERY id in its per-node `anchors` map (the gated root AND every authoritative
 /// sibling) — none silently grafted away — while an UNNAMED node grafts the open
@@ -3739,7 +3739,7 @@ where
     let mut c2 = make_node(&artifact, "paper-c", 2);
     c2.core.veracity = Some(0.5);
     // Anchor BOTH A (gated) and B (authoritative sibling) on their OWN
-    // fingerprints; C is unnamed. Batch rows advance v1→v2 (DL-46.3).
+    // fingerprints; C is unnamed. Batch rows advance v1→v2.
     let mut anchors = std::collections::BTreeMap::new();
     anchors.insert(
         a_id.clone(),
@@ -3788,7 +3788,7 @@ where
     );
 }
 
-/// Weighted-graph port invariant (DL-46.5, axis 1 — working-band reject): a
+/// Weighted-graph port invariant (axis 1 — working-band reject): a
 /// `VeracityWrite` targets a COMMITTED paper root, so a batch minted at a GDD
 /// working-band snapshot is a caller bug `reconcile` would destroy — every
 /// adapter must REJECT it with ZERO writes.
@@ -4022,7 +4022,7 @@ where
     assert_eq!(head.core.veracity, None, "the rejected CAS set no veracity");
 }
 
-/// Weighted-graph port invariant (DL-46.5, axis 2 — batch-must-contain-gated-node):
+/// Weighted-graph port invariant (axis 2 — batch-must-contain-gated-node):
 /// a `VeracityWrite` whose batch OMITS the gated (anchored) node is a caller bug
 /// surfaced LOUD, never a CAS of one node while writing an unrelated batch. FAILS
 /// against a pre-fix double that never checked batch membership.
@@ -4287,10 +4287,10 @@ where
     );
 }
 
-/// Weighted-graph port invariant (G3d/DL-44 — content drift): a same-`version_start`
+/// Weighted-graph port invariant (G3d — content drift): a same-`version_start`
 /// in-place content re-apply (now permitted on BOTH backends) mutates the paper
 /// root's content WITHOUT advancing its snapshot; a stale-content veracity CAS
-/// must then fail LOUD on the `content_hash` anchor. Locks the DL-44 content axis
+/// must then fail LOUD on the `content_hash` anchor. Locks the content axis
 /// at the PORT level (not just the adapter), the alignment G3d exists to enable.
 async fn veracity_write_content_drift_rejects_through_the_port<S, F, Fut>(mk: &F)
 where
@@ -4325,7 +4325,7 @@ where
 
     // Veracity CAS from the stale read: version_start still matches (open row is
     // v1) but content drifted → LOUD CasDrift on the content anchor. Batch row
-    // advances to v2 (DL-46.3), so the reject is the content anchor.
+    // advances to v2, so the reject is the content anchor.
     let mut write = make_node(&artifact, "drift-root", 2);
     write.core.veracity = Some(1.0);
     let mut anchors = std::collections::BTreeMap::new();
@@ -4484,7 +4484,7 @@ where
         "a fold naming one identity twice must reject with DuplicateNode"
     );
 
-    // CLOSE op (DL-11) through the port: seed a fresh committed located row,
+    // CLOSE op through the port: seed a fresh committed located row,
     // close it in a fold, and prove the typed report + HEAD invisibility. Only
     // reached on a CAPABLE adapter (the incapable path returned early above).
     let close_seed = make_located_node(&artifact, "close-target", committed.value(), REGION_HEX);
@@ -5139,8 +5139,8 @@ where
     let artifact = test_artifact();
     let scope = Scope::Artifact(artifact.clone());
 
-    // Land a CLOSED row at v2 WITHOUT a dup-in-batch collapse (DL-63 ruling 1 now
-    // rejects `[open@v2, closed@[2,3)]` in ONE batch): seed the located identity
+    // Land a CLOSED row at v2 WITHOUT a dup-in-batch collapse (`[open@v2, closed@[2,3)]`
+    // in ONE batch is now rejected): seed the located identity
     // open at v2, then EVICT its path with a fresh higher node so the eviction
     // closes it at v3 → a single closed `[2,3)` row, no open row at HEAD.
     let seed = make_located_node(&artifact, "reopen", 2, REGION_HEX);
@@ -5204,7 +5204,7 @@ where
     );
 }
 
-/// Port invariant (DL-79 head-band unify, fork A): a clean `promote(N)` advances
+/// Port invariant (head-band unify, fork A): a clean `promote(N)` advances
 /// the artifact's `latest_version` bookkeeping (via `get_artifact`) to
 /// `committed(N+1)` — the caller-side band-PREDICTION source — in the SAME atomic
 /// step it moves the derived committed head (the ENFORCEMENT source), so the two
@@ -5323,7 +5323,7 @@ where
     );
 }
 
-/// Port invariant (DL-79 head-band unify, fork A; S4 honesty fix): the leapfrog
+/// Port invariant (head-band unify, fork A; S4 honesty fix): the leapfrog
 /// guard fires UPSTREAM of the `latest_version` column write, so a rejected
 /// promote never touches the column.
 ///
@@ -6749,7 +6749,7 @@ where
         vec!["committed-v1"],
         "At(committed) sees the closed committed row"
     );
-    // P1 no-vanish (DL-70 item d + D6), port-locked: a committed `At` BEYOND the
+    // P1 no-vanish (D6), port-locked: a committed `At` BEYOND the
     // working end-stamp (committed(2) = 2·SCALE > working(1,1) = SCALE+1) still
     // resolves the committed original — the working end-stamp is a
     // not-yet-promoted first-edit close and must NOT hide committed truth from
@@ -6974,7 +6974,7 @@ where
         .expect("record SemverBitpack mapping row");
 
     // A GitOrdinal row at band 3 — proves the scheme discriminator round-trips
-    // distinctly (DL-25): a small ordinal value carries its own scheme, never
+    // distinctly: a small ordinal value carries its own scheme, never
     // silently read back as SemverBitpack.
     let ordinal = SnapshotVersion {
         snapshot: Snapshot::committed(3).expect("committed(3)"),
@@ -7081,7 +7081,7 @@ where
         "keyword search must recall a real, previously-applied node by name"
     );
 
-    // Dim is a PARAMETER (dim-as-parameter ruling DL-88/89): the probe vector
+    // Dim is a PARAMETER (dim-as-parameter ruling): the probe vector
     // is built at the adapter's CONFIGURED width (`vector.dim()`), never a
     // hardcoded `8`. An adapter that backs no vector index (or one left
     // unconfigured) probes `None` — a legitimate vector-less answer (Nebula
@@ -7102,7 +7102,7 @@ where
             // WRITE THROUGH THE EXACT PORT: persist a distinctive first-axis
             // vector against the exact eligible node version/content observed
             // above. The raw band-zero snapshot is legitimate committed legacy
-            // content under Snapshot's DL-71 compatibility ruling.
+            // content under Snapshot's compatibility ruling.
             let mut embedding = vec![0.0_f32; dim];
             embedding[0] = 1.0;
             vector
@@ -8234,7 +8234,7 @@ where
     );
 }
 
-/// Port invariant (DL-63 ruling 1 — plain `apply` rejects a duplicate NODE
+/// Port invariant (plain `apply` rejects a duplicate NODE
 /// identity): a batch carrying TWO rows for one node identity is a deterministic
 /// caller bug (the ordered in-place upsert clobbers, and its `[open, closed]`
 /// shape slips the eviction re-add filter → dangling open incident edge, PROBE-D).
@@ -8277,7 +8277,7 @@ where
     );
 }
 
-/// Port invariant (DL-63 ruling 1 — plain `apply` rejects a duplicate EDGE
+/// Port invariant (plain `apply` rejects a duplicate EDGE
 /// identity): a batch carrying TWO rows for one edge identity (`[E@c2 open,
 /// E[c2,c3) closed]`) is a deterministic caller bug the ordered in-place edge
 /// upsert would clobber (landing the edge with NO open row). BOTH backends reject
@@ -8335,7 +8335,7 @@ where
     );
 }
 
-/// Port invariant (DL-63 ruling 2 — restated NODE closes ADJACENT, never
+/// Port invariant (restated NODE closes ADJACENT, never
 /// overlapping): a batch that EVICTS a path AND re-states the evicted identity
 /// with a PRE-CLOSED window `[c2,c3)` alongside a HIGHER sibling@c5 must close the
 /// victim's prior open `[c1, ...)` window at the RESTATEMENT's `version_start` (c2),
@@ -8410,7 +8410,7 @@ where
     );
 }
 
-/// Port invariant (DL-63 ruling 2 — restated incident EDGE closes ADJACENT): the
+/// Port invariant (restated incident EDGE closes ADJACENT): the
 /// edge analog of the node overlap guard. A batch that evicts an endpoint node AND
 /// re-states the incident edge with a PRE-CLOSED window `[c2,c3)` alongside a
 /// higher sibling@c5 must close the edge's prior open `[c1, ...)` window at the
@@ -8632,7 +8632,7 @@ where
     );
 }
 
-/// Port invariant (DL-63 ruling 3 — error-precedence parity): a `Structural`
+/// Port invariant (error-precedence parity): a `Structural`
 /// `apply_cas` whose batch has `evict_file_paths` non-empty but ZERO nodes/edges
 /// (no content to establish the eviction version) must yield the SAME typed
 /// variant on BOTH backends. The SQLite adapter runs `validate_batch` FIRST
@@ -9166,7 +9166,7 @@ where
     );
 }
 
-/// AF7(h) plain-apply NODE clobber (DL-70 item b): a plain committed `apply`
+/// AF7(h) plain-apply NODE clobber: a plain committed `apply`
 /// over an identity whose open row is a LIVE GDD working band must typed-REJECT
 /// (`CasDrift`), never close the in-flight working row into the committed band.
 /// The working row is planted through the port via `advance_working` (capability
@@ -9233,7 +9233,7 @@ where
     );
 }
 
-/// AF7(h) plain-apply EDGE clobber (DL-70 item b): a plain committed `apply` of
+/// AF7(h) plain-apply EDGE clobber: a plain committed `apply` of
 /// an edge whose open row is a LIVE GDD working band must typed-REJECT
 /// (`CasDrift`), never close the in-flight working edge into the committed band.
 /// The working edge is planted via `advance_working_set`'s `EdgeOpen` (capability
@@ -9315,7 +9315,7 @@ where
     );
 }
 
-/// AF7(h) EVICT clobber (DL-70 item b): an eviction (a committed write) whose
+/// AF7(h) EVICT clobber: an eviction (a committed write) whose
 /// evicted path covers a LIVE GDD working open row must typed-REJECT
 /// (`CasDrift`), never close the in-flight working row into the committed band.
 /// Discriminates the re-landed `evict_paths` clobber guard.
@@ -9388,7 +9388,7 @@ where
     );
 }
 
-/// AF7(h) STRUCTURAL-CAS clobber (DL-70 item b): a structural `apply_cas` whose
+/// AF7(h) STRUCTURAL-CAS clobber: a structural `apply_cas` whose
 /// `expected_version_start` EQUALS a LIVE working open row's snapshot (the TOCTOU
 /// where the caller already read the working value) must typed-REJECT
 /// (`CasDrift`) on the working-band guard BEFORE the version-equality check —
@@ -9462,7 +9462,7 @@ where
     );
 }
 
-/// Port invariant (W11-5e / DL-77/78 — the PRE-CLOSED WORKING-END door): a
+/// Port invariant (W11-5e — the PRE-CLOSED WORKING-END door): a
 /// `Structural` `apply_cas` carrying a caller-supplied NODE whose `version_end`
 /// lands in a GDD working band typed-REJECTS (`CasDrift`) with ZERO writes on
 /// BOTH backends. The Structural arm EXEMPTS working-band node OPENs (the legit
@@ -9553,7 +9553,7 @@ where
     );
 }
 
-/// Port invariant (W11-5e NIT, DL-78 — guard ORDER lock): a `Structural`
+/// Port invariant (W11-5e NIT — guard ORDER lock): a `Structural`
 /// `apply_cas` carrying BOTH a working-END node AND a working-band EDGE yields
 /// `CasDrift` (the node arm), NEVER `WorkingBandApply` (the edge arm) — the node
 /// pre-closed-working-end guard runs FIRST (the adapter's guard order in
