@@ -56,8 +56,8 @@ pub(crate) enum ToolError {
         /// Which inventoried input was refused.
         refusal: VectorRefusal,
     },
-    /// A vector search over an artifact whose latest ingest was structural-only
-    /// (DL-320 item 4). It has no embeddings, so an empty answer would read as
+    /// A vector search over an artifact whose latest ingest was structural-only.
+    /// It has no embeddings, so an empty answer would read as
     /// "nothing matches" when nothing COULD match.
     #[error(
         "`{artifact}` was ingested structural-only: it has no embeddings, so vector search cannot \
@@ -198,7 +198,7 @@ impl From<ToolError> for rmcp::ErrorData {
 /// on every request struct; `resolve_bounded_read` then enforces empty-id /
 /// unresolvable-pin / range-over-pin / binding-mismatch (AC1–AC5).
 ///
-/// An ABSENT pin is the latest snapshot this caller may read (DL-257): a query
+/// An ABSENT pin is the latest snapshot this caller may read: a query
 /// carrying no temporal information asks for the open windows, and needs no
 /// field to say so. Unbound, that is `@LATEST`. A bound spawn gets its
 /// binding's own pin — the ceiling it could never read past anyway — so an
@@ -1546,7 +1546,7 @@ mod tests {
         assert!(!keyword.approximate);
     }
 
-    /// DL-320 item 4: vector mode over an artifact ingested structural-only
+    /// Vector mode over an artifact ingested structural-only
     /// refuses, naming it, instead of answering empty as if nothing matched.
     /// Keyword search still serves it. The control is an embedded artifact in
     /// the SAME corpus, which vector mode answers.
@@ -1842,7 +1842,7 @@ mod tests {
         );
     }
 
-    /// DL-257: no pin reads the latest. The band-1 row the band-2 ingest
+    /// No pin reads the latest. The band-1 row the band-2 ingest
     /// closed is absent, exactly as under an explicit `@LATEST`, while an
     /// explicit historical pin still answers from its band.
     #[tokio::test]
@@ -2402,7 +2402,7 @@ mod tests {
         );
     }
 
-    /// DL-374 item 2 at the WIRE: an exploration pick reaches the caller
+    /// At the WIRE: an exploration pick reaches the caller
     /// saying it is one. A field the pipeline sets and the DTO drops would let
     /// an agent read an explored hit as a scored one, which is the silent cap
     /// the rule names.

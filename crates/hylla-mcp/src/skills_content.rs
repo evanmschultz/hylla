@@ -8,7 +8,7 @@
 //!   `agent_skill_generated_block_is_byte_parity_with_visible_registry`, so hand-editing the
 //!   tool table (a GENERATED-TOOL-DOCS violation) drifts the build.
 //!   The body lives BELOW this crate because `hylla-runtime` renders the same skill from a
-//!   spawn's PROBED `tools/list` when it seeds a RunDir, and DL-286 bars it an `hylla-mcp` edge.
+//!   spawn's PROBED `tools/list` when it seeds a RunDir, and it is barred an `hylla-mcp` edge.
 //! - [`render_onboarding_skill`] — Hs2: the human onboarding skill (workflow +
 //!   customization surfaces); registry-independent, static default content.
 //!
@@ -29,7 +29,7 @@ pub use hylla_agent_skill::{GEN_CLOSE, GEN_OPEN, SkillHarness};
 /// `scope` (fail-closed — the section drops whole rather than mention a tool a
 /// lagom-gated spawn cannot call). So the skill never references a denied tool
 /// in either half. Codex spawns additionally get the `tool_search` directive
-/// (DL-83 gate 2) since codex 0.144.6 lazy-loads MCP tools rather than
+/// since codex 0.144.6 lazy-loads MCP tools rather than
 /// auto-injecting them.
 pub fn render_agent_protocol_skill(scope: &ScopeBinding, harness: SkillHarness) -> String {
     let visible = visible_tools(scope);
@@ -156,7 +156,7 @@ mod tests {
         }
     }
 
-    /// DL-83 gate 2: codex gets the `tool_search` directive; claude/omp do not
+    /// Codex gets the `tool_search` directive; claude/omp do not
     /// (their tools are auto-injected).
     #[test]
     fn codex_render_instructs_tool_search_others_do_not() {

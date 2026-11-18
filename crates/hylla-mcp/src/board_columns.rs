@@ -1,6 +1,6 @@
 //! The person's board columns, said in the tool list.
 //!
-//! A change to the columns is not sent as a message (DL-574 item 5): agents
+//! A change to the columns is not sent as a message: agents
 //! learn the columns from their tool list, refreshed when the columns change,
 //! and from every refusal. So each tool that takes a column says the columns
 //! as they are when the list is read, and a serve with a board channel tells

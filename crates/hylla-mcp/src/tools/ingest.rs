@@ -1239,7 +1239,7 @@ pub struct IngestParams {
     /// UX), bit-packed via the shared [`Version::parse_semver`] and recorded
     /// write-once in the snapshot↔version mapping (NOT the snapshot axis). The
     /// snapshot itself is auto-derived by ingest-count (next committed band), so
-    /// this value never determines where the graph rows land (DL-18 fix). Taking
+    /// this value never determines where the graph rows land. Taking
     /// the semver STRING here — rather than a raw `i64` — keeps the recorded
     /// encoding IDENTICAL to a CLI ingest (one encoding per
     /// `snapshot_versions.version` column). A re-ingest lands a fresh committed
@@ -1270,7 +1270,7 @@ pub struct IngestParams {
     #[serde(default)]
     pub ignore: Vec<String>,
     /// Content-split size in characters for THIS ingest, overriding the size
-    /// this server's content-embedding declaration carries (DL-319: settable
+    /// this server's content-embedding declaration carries (settable
     /// globally AND per ingest).
     ///
     /// Checked against the declared model's cap on the SAME constructor the
@@ -1433,7 +1433,7 @@ pub struct ReconcileDto {
     /// Working BANDS found strictly ahead of the artifact head — the
     /// non-atomicity fail-loud signal, reported distinctly.
     pub bands_ahead: Vec<i64>,
-    /// Node identities the reopen guard (DL-73 ruling 3) REFUSED to reopen
+    /// Node identities the reopen guard REFUSED to reopen
     /// because a conflicting later committed truth exists — a blind reopen would
     /// resurrect a superseded / committed-deleted node. Fail-loud, never silently
     /// repaired; surfaced here so the anomaly can never be invisible to the MCP
@@ -1747,7 +1747,7 @@ impl From<SkipListReport> for SkipListDto {
 /// One unit the declared content split divided into `_N` pieces, wire-shaped.
 ///
 /// Reported because the original id is GONE: an agent holding it finds nothing,
-/// and must be told the pieces that replaced it (DL-319, DL-320).
+/// and must be told the pieces that replaced it.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ContentSplitDto {
     /// The path id the pieces enumerate. No node carries it any more.
@@ -2048,7 +2048,7 @@ impl HyllaServer {
             IngestMode::Embeddings => Some(self.content_embedding()?.clone()),
             IngestMode::Structural => None,
         };
-        // The per-ingest half of DL-319, rebound on the SAME cap-checking
+        // The per-ingest split size, rebound on the SAME cap-checking
         // constructor the server's own declaration went through, so one route
         // decides every split size and none of them can skip the check.
         let content_embedding = match (content_embedding, params.split_max_chars) {
@@ -2107,7 +2107,7 @@ impl HyllaServer {
         // `hylla-cli`'s `cmd::ingest::next_committed_snapshot` (V6 reference).
         // This KILLS the raw sub-SCALE band-0 `Snapshot::new(params.version)` a
         // later GDD edit / reconcile sweep would treat as working-band residue
-        // and destroy — the DL-18 reachable data-loss path. The caller's
+        // and destroy — a reachable data-loss path. The caller's
         // `version` is a release identity, recorded in the mapping below.
         let snapshot = next_committed_snapshot(storage.as_ref(), &artifact).await?;
 
@@ -2163,7 +2163,7 @@ impl HyllaServer {
         }
         // The caller's release identity publishes in the SAME transaction as
         // the graph head, so a refused mapping leaves no graph behind. Explicit
-        // semver only (DL-25 Q1: this surface has no auto-git path).
+        // semver only (this surface has no auto-git path).
         let mapping = SnapshotVersion {
             snapshot,
             version: Some(ReleaseStamp::semver(version)),
@@ -2189,7 +2189,7 @@ impl HyllaServer {
                 other => IngestToolError::from(other),
             })?;
 
-        // The checkout these path ids are relative to (DL-348 item 4). CANONICAL,
+        // The checkout these path ids are relative to. CANONICAL,
         // so it is the same string the GDD trust gate resolves a target to.
         // Nothing else on the machine can supply it: the corpus deliberately
         // holds no absolute path. A server built WITHOUT settings.db has nowhere
@@ -2240,8 +2240,8 @@ impl HyllaServer {
 /// current max committed band, or `committed(1)` for a first ingest. MIRRORS
 /// `hylla-cli`'s `cmd::ingest::next_committed_snapshot` (V6 reference): ingest-
 /// count semantics so no MCP ingest ever writes the raw sub-`SCALE` band-0
-/// snapshot a GDD edit / reconcile sweep would treat as working-band residue
-/// (DL-18). Fail-loud on any storage read error or band overflow — never a
+/// snapshot a GDD edit / reconcile sweep would treat as working-band residue.
+/// Fail-loud on any storage read error or band overflow — never a
 /// coerced snapshot.
 async fn next_committed_snapshot(
     storage: &dyn Storage,
@@ -2880,7 +2880,7 @@ mod tests {
             .collect()
     }
 
-    /// Declares `chars` as the `code` type's split size (DL-395 item 3), so a
+    /// Declares `chars` as the `code` type's split size, so a
     /// per-ingest size of `chars` is the type's own.
     async fn declare_code_split(server: &HyllaServer, chars: usize) {
         let db = server.settings_db().expect("settings");
@@ -2933,7 +2933,7 @@ mod tests {
             .expect("the type's own size publishes");
     }
 
-    /// DL-319's "per ingest" half on the MCP surface: the field reaches the
+    /// The "per ingest" split size on the MCP surface: the field reaches the
     /// walk and the oversized unit lands as `_N` pieces, read from the rows.
     #[tokio::test]
     async fn mcp_ingest_split_max_chars_splits_the_oversized_unit_into_pieces() {
@@ -3888,7 +3888,7 @@ mod tests {
         );
     }
 
-    /// The DL-161 exemption leg: a zero-eligible ingest is a legitimate PASS,
+    /// The exemption leg: a zero-eligible ingest is a legitimate PASS,
     /// and the caller still gets a receipt. The server always carries a runtime,
     /// so the run takes the configured arm and reports `Some(0)` — `None` would
     /// mean no vector capability at all and must not be produced here.
@@ -4289,7 +4289,7 @@ mod tests {
         );
     }
 
-    /// DL-18: the snapshot is auto-derived by ingest-count at the COMMITTED band
+    /// The snapshot is auto-derived by ingest-count at the COMMITTED band
     /// (never the caller's raw `version`), so graph rows land at
     /// `committed(1) = 1_000_000` (`version_start % SCALE == 0`) on a first
     /// ingest and advance to `committed(2)` on a repeat — matching the CLI. The
@@ -4370,7 +4370,7 @@ mod tests {
         );
     }
 
-    /// DL-18 end-to-end: an MCP ingest lands at committed(1), and a subsequent
+    /// End-to-end: an MCP ingest lands at committed(1), and a subsequent
     /// GDD edit (`advance_working`) off that committed row is a clean FIRST EDIT
     /// (never a `SubScaleExpected` reject), with the pre-edit committed content
     /// still resolvable at `as_of committed(1)` — the reachable
@@ -5123,7 +5123,7 @@ mod tests {
     /// Both narrow tiers are driven, because each fails differently under a
     /// refusal widened to every mode. `embeddings` COMPLETES and lands rows
     /// over real content. `structural` withholds the embedder and declares the
-    /// ingest structural-only (DL-320 item 4), so over the same eligible content
+    /// ingest structural-only, so over the same eligible content
     /// it also completes: every node it published and the artifact carry the
     /// label, and the output carries the warning.
     #[tokio::test]

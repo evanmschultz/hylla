@@ -362,7 +362,7 @@ pub async fn notify_push_via(
     let mut delivered = Vec::new();
     let mut failures = Vec::new();
     if let Some(ntfy) = &sink.ntfy {
-        // WHY allow: ntfy keeps sending beside Apple push until its gates pass (DL-549).
+        // WHY allow: ntfy keeps sending beside Apple push until its gates pass.
         #[allow(deprecated)]
         let sent = send_ntfy(ntfy, timeouts, heading, push).await;
         match sent {
