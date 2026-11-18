@@ -1,5 +1,5 @@
 //! Real-SQLite proof that a declared split size lands `_N` pieces with their
-//! edges attached — the ruled behaviour DL-319/DL-320 requires of ingest.
+//! edges attached — the ruled behaviour ingest owes.
 
 use std::{
     num::{NonZeroU32, NonZeroUsize},
@@ -320,7 +320,7 @@ fn re_splitting_already_split_pieces_changes_nothing() {
 /// cuts. An `impl` is a container and never splits, so the function pieces
 /// lying wholly inside it start no child of their own: a piece like that keeps
 /// whatever content it was handed, while the method below the `impl` already
-/// carries the same bytes. DL-348 item 7 — content is stored ONCE and the raw
+/// carries the same bytes. Content is stored ONCE and the raw
 /// file is reproducible from the graph alone — read off rows.
 fn nested_repo() -> TempDir {
     let dir = TempDir::new().expect("repo tempdir");

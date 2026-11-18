@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { desktop } from "@/features/kanban/desktop.test-support";
+import { TOO_SLOW } from "@/lib/boardReadWords";
 import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
 import { HTTP_TIMEOUT_MS } from "@/lib/hylla/transport";
 import { endPairing } from "@/lib/remote/linkStatus";
@@ -532,7 +533,7 @@ describe("BoardReader's two places for a held card's whole reads", () => {
       expect(b.away()).toBeLessThanOrEqual(2);
     }
     expect([b.reads(), b.away(), b.peak()]).toEqual([2, 2, 2]);
-    expect(w.last().threadFailures.get(K)).toContain("timed out");
+    expect(w.last().threadFailures.get(K)).toBe(TOO_SLOW);
     expect(w.last().threadWaits.has(K)).toBe(true);
     expect(w.current()).toEqual([true, false]);
 

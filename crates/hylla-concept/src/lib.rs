@@ -44,6 +44,7 @@ pub mod handlers {
     pub mod refine;
     pub mod resolve;
     pub mod submit;
+    pub mod submit_sequence;
     pub mod verdict;
 
     pub use extract_ready::{
@@ -58,6 +59,12 @@ pub mod handlers {
     pub use submit::{
         SelectedSubmitConceptRequest, SubmitConceptOutcome, SubmitConceptRequest,
         SubmitConceptsError, corpus_concept_namespace, submit_concepts, submit_selected_concepts,
+    };
+    pub use submit_sequence::{
+        ConceptBatch, ConceptBatchOutcome, ConceptHost, ConceptSubmission, ConceptSubmitError,
+        JudgeRouteField, PrefilterEmbedding, ScopedPairError, SubmittedVerdict, VerdictSubmission,
+        VerdictSubmitError, queue_analogy_candidates, scoped_pair, source_id_is_within_artifact,
+        submit_concept_batch, submit_judge_verdict,
     };
     pub use verdict::{
         ANALOGOUS_TO, ANALOGOUS_TO_CANDIDATE, ANALOGY_CANDIDATE, ANALOGY_REJECTED,

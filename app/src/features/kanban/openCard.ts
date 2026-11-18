@@ -1,5 +1,7 @@
 import type { KanbanBoard } from "@/lib/hylla";
 import { useState } from "react";
+import { isBoardCard } from "./board";
+import type { CardGoneAs } from "./cardGoneWords";
 import { type DetailCard, lostThread } from "./KanbanCardDetail";
 
 const NO_READS: ReadonlyMap<string, DetailCard | null> = new Map();
@@ -22,8 +24,9 @@ export function openThreadNotice(
 }
 
 /**
- * The card open as `openCardId`, whether it has left the board, and whether
- * the read of it off the board (`offBoard`, by id) found it deleted.
+ * The card open as `openCardId`, whether it has left the board, and what the
+ * read of it off the board (`offBoard`, by id) found: archived, deleted, or
+ * not known yet.
  */
 export function useOpenCard(
   openCardId: string | null,
@@ -32,7 +35,7 @@ export function useOpenCard(
 ): {
   openCard: DetailCard | null;
   openCardGone: boolean;
-  openCardDeleted: boolean;
+  openCardGoneAs: CardGoneAs;
 } {
   const read: DetailCard | null =
     openCardId === null || board === null
@@ -68,9 +71,14 @@ export function useOpenCard(
   const kept = lastOpen?.id === openCardId ? lastOpen : null;
   const openCard = latest ?? kept;
   const openCardGone = board !== null && onBoard === null && kept !== null;
-  return {
-    openCard,
-    openCardGone,
-    openCardDeleted: openCardGone && off === null,
-  };
+  // A read with less of its thread may be the card being deleted, so only
+  // one shown says archived.
+  const openCardGoneAs: CardGoneAs = !openCardGone
+    ? "unknown"
+    : off === null
+      ? "deleted"
+      : offShown !== null && isBoardCard(offShown) && offShown.archived === true
+        ? "archived"
+        : "unknown";
+  return { openCard, openCardGone, openCardGoneAs };
 }

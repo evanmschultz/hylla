@@ -1,4 +1,4 @@
-//! The prompt TEMPLATE TYPE and its fence contract (SPEC `INV-101`, `INV-102`).
+//! The prompt TEMPLATE TYPE and its fence contract.
 //!
 //! This module holds no bodies and no registry. Every template body is a
 //! DECLARED row in `settings.db`, seeded from `hylla-workflow`'s shipped

@@ -4,7 +4,7 @@
 //! identity-triple foundation key), `nodes`, `edges`, and `snapshot_versions`
 //! (the write-once snapshot↔release-identity mapping, F4 ruling — keyed by
 //! `(artifact_id, branch, snapshot)`, nullable
-//! `version`/`scheme`/`label`/`git_hash` (`scheme` = the DL-25 release-encoding
+//! `version`/`scheme`/`label`/`git_hash` (`scheme` = the release-encoding
 //! discriminator, NULL-paired with `version`); served by [`crate::mapping`]).
 //! Both graph
 //! tables are keyed by `(scope_kind, artifact_id,
@@ -117,7 +117,7 @@ macro_rules! edges_columns {
 /// The `nodes` column list and key, shared by the fresh CREATE and the legacy
 /// rebuild so the two can never describe different tables.
 ///
-/// `uuid` names one version row (DL-217): a new window is a new row and so a
+/// `uuid` names one version row: a new window is a new row and so a
 /// new uuid, while an in-place rewrite of the same window keeps its own.
 macro_rules! nodes_columns {
     () => {
@@ -378,7 +378,7 @@ macro_rules! ingest_checkpoints_columns {
 ///
 /// 1: every node and edge version row carries a uuid, every snapshot a
 /// creation time, and every stored time the one form in [`hylla_sqlite::utc`].
-/// 2: every row of every other table carries a uuid too (DL-321); the
+/// 2: every row of every other table carries a uuid too; the
 /// keyword index, an index over `nodes` rather than rows of its own, is the
 /// one table without. A file stamped higher was written by a newer build and
 /// is refused at open, because this build would read it through column
@@ -1107,11 +1107,10 @@ fn ensure_work_receipt_projection(conn: &mut Connection) -> Result<(), SqliteErr
 }
 
 /// The board objects a Compact file holds beside the graph tables. The board read indexes serve
-/// both shapes; the board-change lines' index, the bell's notices table and, once they land, the
-/// routes filled by trigger are a Compact file's alone, and no Legacy projection is made here.
+/// both shapes; the bell's notices table and, once they land, the routes filled by trigger are a
+/// Compact file's alone, and no Legacy projection is made here.
 fn ensure_compact_work_schema(conn: &mut Connection) -> Result<(), SqliteError> {
     ensure_work_board_read_indexes(conn)?;
-    crate::reads::change_lines::ensure_index(conn)?;
     conn.execute_batch(&compact_receipt_schema_sql())?;
     crate::work_notices::ensure_schema(conn)
 }
@@ -1129,7 +1128,7 @@ fn ensure_compact_work_schema(conn: &mut Connection) -> Result<(), SqliteError> 
 /// mark, each in one seek. The (recipient, seq) index serves a reader's
 /// changes since its cursor, one seek per name it goes by, so another
 /// recipient's rows cost it nothing. A Compact file is one board, so there is no scope
-/// column. `uuid` follows DL-321, with no UNIQUE index, as on
+/// column. Each row carries a `uuid`, with no UNIQUE index, as on
 /// `work_receipt_routes`.
 ///
 /// `work_receipts_first_wins` keeps a recorded stage time, the key and a
@@ -1250,11 +1249,16 @@ fn read_schema_version(conn: &Connection, role: StoreRole) -> Result<i64, Sqlite
 /// 2. every table in [`UUID_TABLES`] still without a `uuid` column is rebuilt
 ///    to its full shape, minting one per existing row and keeping each rowid.
 ///
-/// The version read happens under the write lock, so two handles opening one
-/// legacy file cannot both run them.
+/// A file already at its version takes no lock. Otherwise the version is read
+/// again under the write lock, so two handles opening one legacy file cannot
+/// both run them.
 ///
 /// A file another handle stamped Compact meanwhile keeps that stamp.
 fn stamp_schema_version(conn: &mut Connection, role: StoreRole) -> Result<(), SqliteError> {
+    let found = read_schema_version(conn, role)?;
+    if found == CORPUS_SCHEMA_VERSION || found == WORK_FORMAT_COMPACT {
+        return Ok(());
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let found = read_schema_version(&tx, role)?;
     if found == CORPUS_SCHEMA_VERSION || found == WORK_FORMAT_COMPACT {
@@ -1312,7 +1316,7 @@ fn backfill_snapshot_times(tx: &Connection, upgraded_at: &str) -> Result<(), Sql
 }
 
 /// The time given a snapshot made before times were recorded: one second
-/// before the upgrade that found it (DL-601 item 2), so it sorts before every
+/// before the upgrade that found it, so it sorts before every
 /// snapshot the upgraded file goes on to make, never level with one.
 ///
 /// # Errors
@@ -1333,6 +1337,11 @@ fn backfilled_time(upgraded_at: &str) -> Result<String, SqliteError> {
 /// # Errors
 /// As [`rebuild_table`]; the table is left unchanged on any failure.
 fn ensure_nodes_uuid(conn: &mut Connection) -> Result<(), SqliteError> {
+    // A table that has the column takes no lock; one without it is checked
+    // again under the lock, so two handles cannot both rebuild it.
+    if has_column(conn, "nodes", "uuid")? {
+        return Ok(());
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if !has_column(&tx, "nodes", "uuid")? {
         rebuild_table(&tx, "nodes", NODE_REBUILD_TABLE, nodes_columns!(), &[])?;
@@ -1350,6 +1359,10 @@ fn ensure_nodes_uuid(conn: &mut Connection) -> Result<(), SqliteError> {
 /// [`SqliteError::CorruptRow`] naming the first unstorable value, with the
 /// table unchanged; otherwise as [`rebuild_table`].
 fn ensure_external_facts_time(conn: &mut Connection) -> Result<(), SqliteError> {
+    // As `ensure_nodes_uuid`: no lock once the column is there.
+    if has_column(conn, "external_facts", "uuid")? {
+        return Ok(());
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if !has_column(&tx, "external_facts", "uuid")? {
         let unstorable: Option<(i64, String)> = {
@@ -1455,7 +1468,7 @@ pub(crate) fn rebuild_table(
 }
 
 /// Additively grows a pre-existing `snapshot_versions` table with the
-/// `scheme` discriminator column (DL-25). Fresh databases already carry it
+/// `scheme` discriminator column. Fresh databases already carry it
 /// from `CREATE TABLE snapshot_versions`; this only fires for a database
 /// shaped before the column existed (the `CREATE TABLE IF NOT EXISTS` in
 /// `SCHEMA_SQL` cannot add a column to an already-present table).
@@ -1507,7 +1520,7 @@ fn ensure_ingest_checkpoint_publication_columns(conn: &Connection) -> Result<(),
 }
 
 /// Additively grows a pre-existing `nodes` AND `edges` table with the
-/// nullable `veracity REAL` column (weighted-graph ruling; DL-33 OQ1/OQ2).
+/// nullable `veracity REAL` column (weighted-graph ruling).
 /// Fresh databases already carry it from `CREATE TABLE`; this only fires on
 /// a database shaped before the column existed.
 ///
@@ -1573,17 +1586,13 @@ fn ensure_edge_span_columns(conn: &Connection) -> Result<(), SqliteError> {
 /// unchanged, never copied lossily. [`SqliteError::Backend`] on any SQL
 /// failure.
 fn ensure_edge_span_check(conn: &mut Connection) -> Result<(), SqliteError> {
+    // A checked table takes no lock; any other is checked again under it, so
+    // two handles cannot both rebuild it.
+    if edges_checked(conn)? {
+        return Ok(());
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let table_sql: String = {
-        let mut stmt =
-            tx.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'edges'")?;
-        let mut rows = stmt.query(())?;
-        match rows.next()? {
-            Some(row) => row.get(0)?,
-            None => return Err(SqliteError::CorruptRow("edges table is missing".into())),
-        }
-    };
-    if table_sql.contains(EDGE_SPAN_CHECK_SQL) && has_column(&tx, "edges", "uuid")? {
+    if edges_checked(&tx)? {
         return Ok(());
     }
 
@@ -1620,6 +1629,23 @@ fn ensure_edge_span_check(conn: &mut Connection) -> Result<(), SqliteError> {
     rebuild_table(&tx, "edges", EDGE_REBUILD_TABLE, edges_columns!(), &[])?;
     tx.commit()?;
     Ok(())
+}
+
+/// Whether `edges` already carries the span CHECK and the `uuid` column.
+///
+/// # Errors
+/// [`SqliteError::CorruptRow`] when the table is missing.
+fn edges_checked(conn: &Connection) -> Result<bool, SqliteError> {
+    let table_sql: String = {
+        let mut stmt =
+            conn.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'edges'")?;
+        let mut rows = stmt.query(())?;
+        match rows.next()? {
+            Some(row) => row.get(0)?,
+            None => return Err(SqliteError::CorruptRow("edges table is missing".into())),
+        }
+    };
+    Ok(table_sql.contains(EDGE_SPAN_CHECK_SQL) && has_column(conn, "edges", "uuid")?)
 }
 
 /// Additively grows a pre-existing `nodes` table with the
@@ -1672,7 +1698,7 @@ fn ensure_external_calls_column(conn: &Connection) -> Result<(), SqliteError> {
 }
 
 /// Additively grows pre-existing `nodes` and `artifacts` tables with the
-/// nullable `split_label_json` column (DL-386 item 2). Touches no row:
+/// nullable `split_label_json` column. Touches no row:
 /// NULL reads back as no label, which is what every row written before
 /// the column recorded, since no route cut by size before it existed.
 ///
@@ -1692,7 +1718,7 @@ fn ensure_split_label_columns(conn: &Connection) -> Result<(), SqliteError> {
 }
 
 /// Additively grows pre-existing `nodes` and `artifacts` tables with the
-/// `structural_only` flag (DL-320 item 4). Every row written before the
+/// `structural_only` flag. Every row written before the
 /// column came from an ingest that embedded eligible content or refused, so
 /// `0` is the truth for all of them.
 ///
@@ -2405,7 +2431,7 @@ mod tests {
         storage.ensure_schema().await.expect("schema");
         storage.conn.with_read(|conn| {
             let present: bool = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name LIKE 'work_receipt_%' OR name LIKE 'work_addressed_%' OR name IN ('idx_work_receipt_recipient','idx_work_addressed_recipient','idx_work_card_open_place','idx_work_card_live','idx_work_on_into','idx_work_answers_into','idx_work_requests','idx_work_change_lines'))",
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name LIKE 'work_receipt_%' OR name LIKE 'work_addressed_%' OR name IN ('idx_work_receipt_recipient','idx_work_addressed_recipient','idx_work_card_open_place','idx_work_card_live','idx_work_on_into','idx_work_answers_into','idx_work_requests'))",
                 [], |row| row.get(0),
             )?;
             assert!(!present, "corpus schema must not acquire Work projection objects");
@@ -3083,7 +3109,7 @@ mod tests {
         );
     }
 
-    /// A database from before the structural-only label (DL-320 item 4): both
+    /// A database from before the structural-only label: both
     /// tables gain the column, every legacy row reads unlabelled (each came
     /// from an ingest that embedded or refused), and the added column refuses
     /// a value no writer makes exactly as a fresh table's does.

@@ -5,11 +5,9 @@
 //! it. So past the scan, which reads every vector in the board's scope, a search
 //! costs the board's cards and thread edges, and the rows of what it embeds.
 //!
-//! With `embed_comments` on, which comments are board-change lines, never
-//! embedded nor scored, is read from the new format's index of those lines,
-//! so on a board file of that format no comment's row is read to know it. An
-//! old-format file and storage handed in whole keep no such index, and there
-//! every comment's row is read instead.
+//! With `embed_comments` on, every comment's row is read as well, since only
+//! the row says whether a comment is a board-change line, which is never
+//! embedded nor scored.
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
@@ -92,25 +90,12 @@ impl WorkGraph {
         let is_comment = |id: &NodeId| WorkNodeKind::of_id(id) == Some(WorkNodeKind::Comment);
         // The board's own record is never embedded, nor scored through a vector
         // stored for it. With comments off no comment is a piece to ask about.
-        let lines_known = if comments {
-            let asked: Vec<NodeId> = meant.keys().filter(|id| is_comment(id)).cloned().collect();
-            match self.change_lines_among(&asked, narrow.at).await? {
-                Some(lines) => {
-                    narrow.rows_read += lines.len();
-                    for line in &lines {
-                        meant.remove(line);
-                    }
-                    true
-                }
-                None => false,
-            }
-        } else {
-            true
-        };
+        // With comments on, every comment's row is read to learn whether it is a
+        // board-change line.
         let have: HashSet<NodeId> = hits.iter().map(|h| h.id.clone()).collect();
         let mut wanted: Vec<NodeId> = meant
             .keys()
-            .filter(|id| !have.contains(*id) || (!lines_known && is_comment(id)))
+            .filter(|id| !have.contains(*id) || (comments && is_comment(id)))
             .cloned()
             .collect();
         wanted.sort_by(|a, b| a.as_str().cmp(b.as_str()));
@@ -125,8 +110,7 @@ impl WorkGraph {
                 })
             })?;
             let node = crate::decode(row)?;
-            // An old-format file and storage handed in whole keep no index of
-            // the lines, so here the row says.
+            // A board-change line is never embedded nor scored.
             if node.is_board_change() {
                 meant.remove(id);
                 continue;
@@ -314,25 +298,6 @@ impl WorkGraph {
             }
         }
         Ok(Pieces { meant, known })
-    }
-
-    /// Which of the comments `ids` are board-change lines at `at`, from the
-    /// new format's index of them, so no comment's row is read. `None` from an
-    /// old-format file and from storage handed in whole, which keep no such
-    /// index: the caller reads every comment's row.
-    async fn change_lines_among(
-        &self,
-        ids: &[NodeId],
-        at: Snapshot,
-    ) -> Result<Option<Vec<NodeId>>, WorkError> {
-        let Some(file) = &self.file else {
-            return Ok(None);
-        };
-        let lines = file
-            .work_change_lines_among_at(&self.scope, ids, at)
-            .await
-            .map_err(StorageError::from)?;
-        Ok(lines)
     }
 
     /// The `(to, from)` ends of the `kind` edges into `ids` open at `at`,

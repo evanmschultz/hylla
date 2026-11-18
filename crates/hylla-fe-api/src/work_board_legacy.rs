@@ -250,6 +250,7 @@ async fn card_thread(
                     label: node.label,
                     notify: node.notify,
                     caused_by,
+                    raised_by_card: automatic,
                     answers,
                     to: node.to,
                     sent_at: node.sent_at,

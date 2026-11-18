@@ -100,9 +100,17 @@ fn exit_code(child: &mut Child, within: Duration) -> i32 {
     }
 }
 
+/// The checked operand for any test signal; a pid with no valid target is
+/// never signalled.
+fn target(pid: u32) -> libc::pid_t {
+    xtask::mutant_watch::signal_target(pid)
+        .unwrap_or_else(|| panic!("pid {pid} is not a valid signal target; nothing signalled"))
+        .get()
+}
+
 fn alive(pid: u32) -> bool {
-    // SAFETY: `kill` with signal 0 is a plain liveness probe.
-    unsafe { libc::kill(libc::c_int::try_from(pid).unwrap_or(-1), 0) == 0 }
+    // SAFETY: `kill` with signal 0 is a plain liveness probe of one process.
+    unsafe { libc::kill(target(pid), 0) == 0 }
 }
 
 /// Whether `pid` is gone within `within`. `alive` counts a zombie as alive
@@ -122,8 +130,8 @@ fn gone_within(pid: u32, within: Duration) -> bool {
 }
 
 fn kill_quietly(pid: u32) {
-    // SAFETY: a plain kill to a pid the test itself recorded.
-    unsafe { libc::kill(libc::c_int::try_from(pid).unwrap_or(-1), libc::SIGKILL) };
+    // SAFETY: a plain kill to one pid the test itself recorded.
+    unsafe { libc::kill(target(pid), libc::SIGKILL) };
 }
 
 /// The whole token after `marker` in `line`.
@@ -186,7 +194,9 @@ fn a_runaway_tree_is_killed_and_named_memory_cap() {
         gone_within(child, Duration::from_secs(10)),
         "setsid burn child {child} survived the cap kill"
     );
-    kill_quietly(watch.child.id());
+    // The watchdog is reaped, so its pid is no longer the test's to signal.
+    // The held child's own kill signals nothing once the exit was read.
+    let _ = watch.child.kill();
     assert_eq!(
         code, 90,
         "a cap kill exits the cap code, with line: {cap_line}"

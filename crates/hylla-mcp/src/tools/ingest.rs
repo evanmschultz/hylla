@@ -1037,6 +1037,21 @@ impl Storage for StorageAdapter {
         self.0.keyword_terms_at(scope, words, prefix, at).await
     }
 
+    async fn work_entry_hits(
+        &self,
+        scope: &Scope,
+        whole: &[String],
+        prefix: Option<&str>,
+        at: hylla_model::Snapshot,
+        offered: std::sync::Arc<std::collections::HashSet<hylla_model::NodeId>>,
+        want: u32,
+        skip: u64,
+    ) -> Result<hylla_storage::WorkEntryWalk, StorageError> {
+        self.0
+            .work_entry_hits(scope, whole, prefix, at, offered, want, skip)
+            .await
+    }
+
     async fn graph_head(
         &self,
         scope: Option<Scope>,

@@ -146,7 +146,7 @@ fn declared_route() -> AgentRouteRow {
     AgentRouteRow {
         agent_type: AGENT_TYPE.to_string(),
         kind: HARNESS.to_string(),
-        profile_name: PROFILE.to_string(),
+        profile_name: Some(PROFILE.to_string()),
         model: MODEL.to_string(),
         base_policy_ref: "enrichment".to_string(),
         upstream_command: "hylla".to_string(),
@@ -155,6 +155,7 @@ fn declared_route() -> AgentRouteRow {
         updated_at: OffsetDateTime::UNIX_EPOCH,
         deny_set_ref: Some(STUB_FLOOR.to_string()),
         effort: None,
+        max_turns: None,
     }
 }
 

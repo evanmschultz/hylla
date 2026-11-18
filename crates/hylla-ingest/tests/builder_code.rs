@@ -1,4 +1,4 @@
-//! Fast integration tier (SPEC "fast" = in-process SQLite, real bage parse,
+//! Fast integration tier ("fast" =in-process SQLite, real bage parse,
 //! and real-data fixtures, no Docker): [`hylla_ingest::builder::code`]
 //! against a REAL [`SqliteStorage`] backing the store-backed slot registry.
 //!
@@ -733,7 +733,7 @@ async fn builder_code_real_multi_decl_file_mints_unique_ids_for_every_declaratio
         .expect("apply must accept the whole real-file build output");
 }
 
-/// Content is stored ONCE at the builder seam (DL-348 item 7): a node with
+/// Content is stored ONCE at the builder seam: a node with
 /// pieces below it carries no bytes of its own, a leaf carries the EXACT
 /// source slice of its locator range, and concatenating the leaves in offset
 /// order rebuilds the file byte-for-byte. The build still applies
@@ -838,7 +838,7 @@ fn fn_decl_id(nodes: &[Node], name: &str) -> NodeId {
 /// mints `code.ResourceAcquisition` + `code.ResourceRelease` tier-2 nodes,
 /// each with an EXTRACTED `annotates` edge to its enclosing FUNCTION node,
 /// each holding NO bytes of its own — its locator range lies inside the
-/// function's, which is where those bytes are stored (DL-348 item 7) — and NO
+/// function's, which is where those bytes are stored — and NO
 /// INFERRED/`imports`/`renamed-to` edge ever touches a tier-2 node.
 #[tokio::test]
 async fn builder_code_tier2_sites_emit_nodes_with_extracted_containment_and_no_inferred_edges() {

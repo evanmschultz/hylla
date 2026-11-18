@@ -1205,15 +1205,17 @@ describe("a card open while somebody else changes the board", () => {
 
   /**
    * The desktop saves an answer to an archived card's question and refuses
-   * one to a deleted card's, and the board tells the two apart for nobody.
+   * one to a deleted card's. Here the card's read finds it archived.
    */
-  it("explains archived and deleted replies without promising Send before deletion is known", async () => {
+  it("says an archived card can still save a reply, and Send stays on", async () => {
     const { panel } = await keptOpen();
     const notice = screen.getByTestId("kanban-card-gone");
     expect(notice.getAttribute("data-slot")).toBe("alert");
     expect(notice.getAttribute("role")).toBe("status");
-    expect(notice.textContent).toBe(
-      "This card is no longer on the board.Someone archived or deleted it.An archived card can still save a reply.A deleted card cannot. Your text stays here.",
+    await waitFor(() =>
+      expect(notice.textContent).toBe(
+        "This card is no longer on the board.Someone archived it.It can still save a reply.",
+      ),
     );
     expect(
       (
@@ -1259,7 +1261,7 @@ describe("a card open while somebody else changes the board", () => {
     expect(keptTexts()).toBe(0);
     // Nothing is left to send, so nothing is said about sending.
     expect(screen.getByTestId("kanban-card-gone").textContent).toBe(
-      "This card is no longer on the board.Someone archived or deleted it.",
+      "This card is no longer on the board.Someone archived it.",
     );
     // Later reads of a board without the card change none of it.
     await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS * 1.5));
