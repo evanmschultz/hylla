@@ -406,6 +406,108 @@ async fn a_reopened_window_of_a_board_vector_is_refused() {
     }
 }
 
+/// A publish of the queued card `key` under a fresh claim at `now_ms`.
+async fn publish_under_a_new_claim(store: &SqliteStorage, key: &str, write: i64, now_ms: i64) {
+    let fence = claim(store, "w", now_ms).await;
+    let published = done(
+        store
+            .board_embed_publish(
+                &scope(),
+                &fence,
+                &fixed(now_ms),
+                MODEL,
+                vec![embedded(key, "work.card", write, CARD, 0)],
+            )
+            .await
+            .expect("publish"),
+    )
+    .embedded;
+    assert_eq!(published, 1, "{key}: the worker's publish still works");
+    assert!(
+        store
+            .board_embed_release(&scope(), &fence)
+            .await
+            .expect("release"),
+        "{key}"
+    );
+}
+
+/// A scope the worker manages stays guarded once its state row exists,
+/// whether its lease is released, has run out, or no worker runs at all.
+#[tokio::test]
+async fn a_claimed_scope_stays_guarded_after_release_expiry_and_reopen() {
+    for format in BOARD_FORMATS {
+        let dir = tempfile::tempdir().expect("dir");
+        let (store, path) = board(&dir, format).await;
+        let conn = raw(&path);
+        for (key, write) in [("a", 1), ("b", 2), ("c", 3), ("d", 4)] {
+            insert(&conn, key, "work.card", write, CARD);
+        }
+        let fence = ready(&store, "w").await;
+        let published = publish_one(
+            &store,
+            &fence,
+            MODEL,
+            vec![embedded("a", "work.card", 1, CARD, 0)],
+        )
+        .await;
+        assert_eq!(published, 1, "control: {format:?}");
+
+        // (a) The lease is given up.
+        assert!(
+            store
+                .board_embed_release(&scope(), &fence)
+                .await
+                .expect("release"),
+            "control: {format:?}"
+        );
+        let state = store.board_embed_state(&scope(), NOW).await.expect("state");
+        assert!(!state.lease_live, "control: {format:?}: released");
+        let refused = plain(&store, vec![embedded("b", "work.card", 2, CARD, 1)])
+            .await
+            .expect_err("a plain write after a release");
+        assert_refused(&refused, &format!("{format:?} released"));
+        publish_under_a_new_claim(&store, "b", 2, NOW).await;
+
+        // (b) A lease runs out by the clock, with no release.
+        let later = NOW + 10 * LEASE;
+        let lapsed = claim(&store, "w", later).await;
+        let after = later + LEASE + 1;
+        assert!(lapsed.lease_until_ms < after, "control: {format:?}");
+        let state = store
+            .board_embed_state(&scope(), after)
+            .await
+            .expect("state");
+        assert!(!state.lease_live, "control: {format:?}: run out");
+        let refused = plain(&store, vec![embedded("c", "work.card", 3, CARD, 2)])
+            .await
+            .expect_err("a plain write after the lease ran out");
+        assert_refused(&refused, &format!("{format:?} run out"));
+        publish_under_a_new_claim(&store, "c", 3, after).await;
+
+        // (c) The file opened again, with no worker at all.
+        drop(store);
+        let reopened = open(&path).await;
+        let refused = plain(&reopened, vec![embedded("d", "work.card", 4, CARD, 0)])
+            .await
+            .expect_err("a plain write with no worker");
+        assert_refused(&refused, &format!("{format:?} reopened"));
+        let refused = raw_vector(&conn, "d", 4).expect_err("a raw write with no worker");
+        assert_refused(&refused, &format!("{format:?} reopened, raw"));
+        publish_under_a_new_claim(&reopened, "d", 4, after + 10 * LEASE).await;
+        assert_eq!(
+            open_vectors(&conn),
+            [
+                ("a".into(), 1),
+                ("b".into(), 2),
+                ("c".into(), 3),
+                ("d".into(), 4)
+            ],
+            "{format:?}: only the worker's vectors"
+        );
+    }
+}
+
 /// The plan of each trigger's condition, its row read by rowid in place of
 /// `NEW` and `OLD`. No statistics are stored, as on a person's file.
 fn condition_plan(conn: &Connection, trigger: &str) -> Vec<String> {
