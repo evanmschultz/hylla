@@ -5,7 +5,8 @@
 //! The queue's holder hears of it when someone holds that name now. Else the
 //! developer does, and the work is orphaned. A card agents may not see is told
 //! to the developer alone. A card that is gone or archived is marked and told
-//! to no one, and the result says why.
+//! to no one, and the result says why. A duty or a card whose row cannot be
+//! read is left alone and counted, and the rest go on.
 
 use std::collections::BTreeMap;
 
@@ -81,8 +82,10 @@ pub struct EndedMarks {
     pub held_again: bool,
     /// Each card whose duties were marked, in card id order.
     pub cards: Vec<EndedCard>,
-    /// How many duty rows the first read could not read. They are left
-    /// unmarked.
+    /// How many duties were left unmarked because a row could not be read: a
+    /// duty row that does not decode or fails its own check, or a duty whose
+    /// card row does not decode. Nothing is written for such a duty, and it is
+    /// not reported as on a gone card.
     pub unreadable: usize,
 }
 
@@ -143,6 +146,8 @@ pub fn ended_notice(name: &str, duties: &[Option<String>], orphaned: bool) -> St
 enum Fate {
     Told(Vec<String>),
     Untold(NoNotice),
+    /// The card's row cannot be read: its duties are left out and counted.
+    Unread,
 }
 
 /// What every card of one call goes by.
@@ -211,9 +216,13 @@ impl WorkGraph {
     /// assignee means the ended name now, its state does not finish it, and
     /// it does not already carry a mark with `ended.ending`. A second call with
     /// the same token therefore writes nothing; a mark with another token is
-    /// replaced. A row that cannot be read is left unmarked and counted once,
-    /// by the first read; a card's duties read again after a rival write do not
-    /// count it again.
+    /// replaced. A duty row that cannot be read, or that fails its own check
+    /// (decoding checks it), is left unmarked and counted once, by the first
+    /// read; a card's duties read again after a rival write do not count it
+    /// again. A card row that cannot be read leaves each of its duties
+    /// unmarked and counted, with no comment, and the other cards go on. Each
+    /// is in [`EndedMarks::unreadable`], so one bad row does not stop the
+    /// others.
     ///
     /// Who is told is [`ended_receivers`]. A card agents may not see is told
     /// to the developer alone. A card gone or archived is marked with no
@@ -313,7 +322,10 @@ impl WorkGraph {
         }
         let mut cards = Vec::with_capacity(planned.len());
         for (card, rows, fate) in planned {
-            if let Some(done) = self.mark_ended_card(card, rows, fate, &ctx).await? {
+            if let Some(done) = self
+                .mark_ended_card(card, rows, fate, &ctx, &mut unreadable)
+                .await?
+            {
                 cards.push(done);
             }
         }
@@ -341,6 +353,8 @@ impl WorkGraph {
             Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => {
                 Ok(Fate::Untold(NoNotice::CardGone))
             }
+            // One card row that does not decode stops only its own duties.
+            Err(other) if other.is_row_failure() => Ok(Fate::Unread),
             Err(other) => Err(other),
         }
     }
@@ -368,7 +382,9 @@ impl WorkGraph {
 
     /// Marks `rows` on `card`, with the comment `fate` asks for, in one write.
     /// A rival write to the card's duties has them read again and the write
-    /// built again. `None` when none is left to mark.
+    /// built again. `None` when none is left to mark, or when the card row
+    /// cannot be read: then its duties are added to `unreadable` and nothing
+    /// is written.
     ///
     /// No test stages the two retries below (a rival write, a card deleted
     /// after its fate was read): a rare edge, card
@@ -379,15 +395,20 @@ impl WorkGraph {
         mut rows: Vec<WorkNode>,
         mut fate: Fate,
         ctx: &Ending<'_>,
+        unreadable: &mut usize,
     ) -> Result<Option<EndedCard>, WorkError> {
         let retry = WriteRetry::new(self.lock);
         loop {
             if rows.is_empty() {
                 return Ok(None);
             }
-            let told = match &fate {
-                Fate::Told(to) => to.clone(),
-                Fate::Untold(_) => Vec::new(),
+            let (told, no_notice) = match &fate {
+                Fate::Told(to) => (to.clone(), None),
+                Fate::Untold(why) => (Vec::new(), Some(*why)),
+                Fate::Unread => {
+                    *unreadable += rows.len();
+                    return Ok(None);
+                }
             };
             let mark = ctx.mark(told.clone());
             let mut revisions = Vec::with_capacity(rows.len());
@@ -411,10 +432,6 @@ impl WorkGraph {
             }
             match self.land_revisions(revisions, riders, None, None).await {
                 Ok(()) => {
-                    let no_notice = match fate {
-                        Fate::Told(_) => None,
-                        Fate::Untold(why) => Some(why),
-                    };
                     return Ok(Some(EndedCard {
                         duties: rows.into_iter().map(|row| row.id).collect(),
                         card,
