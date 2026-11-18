@@ -142,7 +142,7 @@ pub fn file_roots_in<'a>(
 ) -> FileRootInventory {
     let mut by_kind: BTreeMap<SmolStr, BTreeSet<Utf8PathBuf>> = BTreeMap::new();
     for row in rows {
-        if row.version.version_end.is_some() {
+        if row.version.is_closed() {
             continue;
         }
         let name = row.core.name.as_str();
@@ -169,7 +169,7 @@ pub fn file_roots_in<'a>(
 #[must_use]
 pub fn located_paths_in<'a>(rows: impl IntoIterator<Item = &'a Node>) -> Vec<Utf8PathBuf> {
     rows.into_iter()
-        .filter(|row| row.version.version_end.is_none())
+        .filter(|row| row.version.is_open())
         .filter_map(|row| row.core.locator.as_ref())
         .map(|locator| locator.file_path.clone())
         .collect::<BTreeSet<_>>()

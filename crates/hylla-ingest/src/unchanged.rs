@@ -90,7 +90,7 @@ pub fn keep_unchanged(
     };
     let open_edges: Vec<Edge> = previous_edges
         .iter()
-        .filter(|edge| edge.version.version_end.is_none())
+        .filter(|edge| edge.version.is_open())
         .cloned()
         .collect();
     let before = outbound(&open_edges);
@@ -118,7 +118,7 @@ pub fn keep_unchanged(
         .map(|node| {
             !restated.contains(&node.core.id)
                 && previous.get(&node.core.id).is_some_and(|prior| {
-                    prior.version.version_end.is_none()
+                    prior.version.is_open()
                         && prior.core == node.core
                         && prior.enrichment == node.enrichment
                 })
@@ -141,7 +141,7 @@ pub fn keep_unchanged(
         node_owners.push(at);
     }
     for prior in previous.values() {
-        if prior.version.version_end.is_some() || candidate_ids.contains(&prior.core.id) {
+        if prior.version.is_closed() || candidate_ids.contains(&prior.core.id) {
             continue;
         }
         for index in owners(prior) {

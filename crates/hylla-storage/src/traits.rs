@@ -3541,9 +3541,7 @@ pub trait Storage: Send + Sync {
     async fn high_water(&self, scope: &Scope) -> Result<Snapshot, StorageError> {
         use futures::TryStreamExt;
         let every_row = Some(hylla_model::SnapshotPredicate::AtOrAfter(Snapshot::new(0)));
-        let reached = |window: hylla_model::SnapshotWindow| {
-            window.version_end.unwrap_or(window.version_start).value()
-        };
+        let reached = |window: hylla_model::SnapshotWindow| window.last_stamp().value();
         let mut high = 0_i64;
         let mut nodes = self.nodes(NodeQuery {
             scope: Some(scope.clone()),

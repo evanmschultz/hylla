@@ -693,7 +693,7 @@ impl SqliteStorage {
                     detail: "InitializeContent target content must be non-blank".to_string(),
                 });
             }
-            if cs.nodes[0].version.version_end.is_some() {
+            if cs.nodes[0].version.is_closed() {
                 return Err(SqliteError::CasDrift {
                     id: expect.node_id.clone(),
                     cause: CasDriftCause::MalformedIntent,
@@ -709,11 +709,11 @@ impl SqliteStorage {
                 });
             }
             let created_at = cs.nodes[0].version.version_start;
-            if let Some(edge) = cs.edges.iter().find(|edge| {
-                edge.from != expect.node_id
-                    || edge.version.version_end.is_some()
-                    || edge.version.version_start != created_at
-            }) {
+            if let Some(edge) = cs
+                .edges
+                .iter()
+                .find(|edge| edge.from != expect.node_id || !edge.version.opened_at(created_at))
+            {
                 return Err(SqliteError::CasDrift {
                     id: expect.node_id.clone(),
                     cause: CasDriftCause::MalformedIntent,
@@ -913,7 +913,7 @@ impl SqliteStorage {
                 && cs.edges.len() == cs.nodes.len()
                 && cs.nodes.iter().all(|node| {
                     node.core.kind == "work.receipt"
-                        && node.version.version_end.is_none()
+                        && node.version.is_open()
                         && routes
                             .iter()
                             .filter(|route| {
@@ -1722,7 +1722,7 @@ fn reject_non_advancing_veracity(
         // anchor yet leave the identity with NO open row — a silent-eviction the
         // CAS otherwise succeeds through, so the very veracity we claim to write
         // lands on a dead row. Reject LOUD before any transaction opens.
-        if node.version.version_end.is_some() {
+        if node.version.is_closed() {
             return Err(SqliteError::CasDrift {
                 id: id.clone(),
                 cause: CasDriftCause::MalformedIntent,
@@ -1806,7 +1806,7 @@ fn validate_enrichment_submit_batch(
             ClobberRemedy::EnrichmentSubmit,
         )?;
     }
-    if target.version.version_end.is_some() {
+    if target.version.is_closed() {
         return Err(malformed(
             "EnrichmentSubmit target payload must be an open window",
         ));
@@ -1910,7 +1910,7 @@ fn validate_concept_mint(
             "ConceptMutation mint must carry concept.Concept",
         ));
     }
-    if node.version.version_end.is_some() {
+    if node.version.is_closed() {
         return Err(malformed(
             node.core.id.clone(),
             "ConceptMutation mint payload must be open",
@@ -2071,7 +2071,7 @@ fn validate_concept_mutation_batch(
                 let retired = retirements.contains(&node.core.id);
                 let expected_alias = expected_aliases.contains(&node.core.id);
                 if node.core.kind.as_str() == "concept.ConceptAlias"
-                    && node.version.version_end.is_none()
+                    && node.version.is_open()
                     && retirements
                         .iter()
                         .any(|target| node.core.content.as_deref() == Some(target.as_str()))
@@ -2088,10 +2088,10 @@ fn validate_concept_mutation_batch(
                     ));
                 }
                 if retired {
-                    let closes_concept = node.core.kind.as_str() == "concept.Concept"
-                        && node.version.version_end.is_some();
-                    let replaces_with_alias = node.core.kind.as_str() == "concept.ConceptAlias"
-                        && node.version.version_end.is_none();
+                    let closes_concept =
+                        node.core.kind.as_str() == "concept.Concept" && node.version.is_closed();
+                    let replaces_with_alias =
+                        node.core.kind.as_str() == "concept.ConceptAlias" && node.version.is_open();
                     if !closes_concept && !replaces_with_alias {
                         return Err(malformed(
                             node.core.id.clone(),
@@ -2167,7 +2167,7 @@ fn validate_concept_mutation_batch(
                         "alias-of edge endpoints are outside the anchored concept/alias inventory or lack a paired alias node",
                     ));
                 }
-                if edge.version.version_end.is_none() && retirements.contains(&edge.to) {
+                if edge.version.is_open() && retirements.contains(&edge.to) {
                     return Err(malformed(
                         edge.from.clone(),
                         "open alias-of edge cannot target a concept retiring in the same mutation",
@@ -2372,10 +2372,7 @@ fn write_batch(
         // endpoint is this row's own `version_end` when it states one, else the
         // `version_start` that closed the prior window.
         if closed > 0 {
-            let close_at = node
-                .version
-                .version_end
-                .unwrap_or(node.version.version_start);
+            let close_at = node.version.last_stamp();
             if !is_gdd_working_band(close_at) {
                 outcome.committed_node_closes.push(node.core.id.clone());
             }
@@ -2501,7 +2498,7 @@ fn evict_paths(
     let readded_open: BTreeSet<&str> = cs
         .nodes
         .iter()
-        .filter(|n| n.version.version_end.is_none())
+        .filter(|n| n.version.is_open())
         .map(|n| n.core.id.as_str())
         .collect();
     // Identities the batch RE-STATES with a pre-closed window → id → that row's
@@ -2510,7 +2507,7 @@ fn evict_paths(
     // up-front, so first-wins insert is unambiguous.
     let mut restated_close: BTreeMap<&str, Snapshot> = BTreeMap::new();
     for n in &cs.nodes {
-        if n.version.version_end.is_some() {
+        if n.version.is_closed() {
             restated_close
                 .entry(n.core.id.as_str())
                 .or_insert(n.version.version_start);
@@ -2888,11 +2885,11 @@ fn close_incident_edges(tx: &Connection, ctx: IncidentCloseCtx<'_>) -> Result<u6
     let reopened: HashSet<(String, String, String, String)> = cs
         .edges
         .iter()
-        .filter(|e| e.version.version_end.is_none())
+        .filter(|e| e.version.is_open())
         .map(identity)
         .collect();
     let mut restated_at: HashMap<(String, String, String, String), Snapshot> = HashMap::new();
-    for e in cs.edges.iter().filter(|e| e.version.version_end.is_some()) {
+    for e in cs.edges.iter().filter(|e| e.version.is_closed()) {
         restated_at
             .entry(identity(e))
             .or_insert(e.version.version_start);
@@ -3256,7 +3253,7 @@ fn validate_create_group_batch(
         return malformed("CreateGroup nodes must use a committed version_start".to_string());
     }
     for node in &cs.nodes {
-        if node.version.version_start != created_at || node.version.version_end.is_some() {
+        if !node.version.opened_at(created_at) {
             return malformed(format!(
                 "CreateGroup node {} must be open at the group's version_start",
                 node.core.id.as_str()
@@ -3284,9 +3281,7 @@ fn validate_create_group_batch(
         if anchors.contains_key(&edge.from) {
             !is_move(edge, moves, created_at)
         } else {
-            edge.version.version_end.is_some()
-                || edge.version.version_start != created_at
-                || !cs.nodes.iter().any(|n| n.core.id == edge.from)
+            !edge.version.opened_at(created_at) || !cs.nodes.iter().any(|n| n.core.id == edge.from)
         }
     }) {
         return malformed(format!(
@@ -3306,8 +3301,8 @@ fn is_move(edge: &Edge, moves: &BTreeMap<NodeId, String>, created_at: Snapshot) 
         .get(&edge.from)
         .is_some_and(|kind| edge.relation_kind.as_deref() == Some(kind.as_str()));
     let window = &edge.version;
-    let opened = window.version_start == created_at && window.version_end.is_none();
-    let closed = window.version_start < created_at && window.version_end == Some(created_at);
+    let opened = window.opened_at(created_at);
+    let closed = window.started_before(created_at) && window.ends_at(created_at);
     named && (opened || closed)
 }
 
@@ -3364,7 +3359,7 @@ fn gate_create_group(
         // must name the row still open, or a rival moved it first.
         if anchors.contains_key(&edge.from) {
             let open = open_edge_start(tx, scope_kind, artifact_id, branch, edge)?;
-            let closing = edge.version.version_end.is_some();
+            let closing = edge.version.is_closed();
             let expected = closing.then_some(edge.version.version_start.value());
             if open != expected {
                 return Err(SqliteError::CasDrift {
@@ -4140,7 +4135,7 @@ fn reject_stale_landing(
     cs: &ChangeSet,
 ) -> Result<(), SqliteError> {
     let high = crate::reads::scope_high_water(tx, scope_kind, artifact_id, branch, format, None)?;
-    let landing = |window: SnapshotWindow| window.version_end.unwrap_or(window.version_start);
+    let landing = |window: SnapshotWindow| window.last_stamp();
     let lowest = cs
         .nodes
         .iter()
@@ -4221,18 +4216,14 @@ fn validate_retire_batch(
         let id = &node.core.id;
         let window = node.version;
         if let Some(anchor) = anchors.get(id) {
-            if window.version_end.is_none() || window.version_start != anchor.expected_version_start
-            {
+            if window.is_open() || window.version_start != anchor.expected_version_start {
                 return Err(malformed(
                     id,
                     "Retire node row must close the anchored window".to_string(),
                 ));
             }
         } else if creates.contains(id) {
-            if close.is_none()
-                || window.version_end.is_some()
-                || Some(window.version_start) != close
-            {
+            if !close.is_some_and(|at| window.opened_at(at)) {
                 return Err(malformed(
                     id,
                     "Retire create row must open where the gated node closes".to_string(),
@@ -4260,7 +4251,7 @@ fn validate_retire_batch(
     }
     if let Some(edge) = cs.edges.iter().find(|edge| {
         let born = |id: &NodeId| absent.contains(id) || creates.contains(id);
-        edge.version.version_end.is_none()
+        edge.version.is_open()
             || !(anchors.contains_key(&edge.from) || anchors.contains_key(&edge.to))
             || born(&edge.from)
             || born(&edge.to)
@@ -4461,7 +4452,7 @@ fn validate_alias_transitions(
                 "concept.ConceptAlias cannot target itself".to_string(),
             ));
         }
-        if node.version.version_end.is_none() && retirements.contains(target) {
+        if node.version.is_open() && retirements.contains(target) {
             return Err(malformed(
                 source.clone(),
                 "open concept alias cannot target a concept retiring in the same mutation"
@@ -4470,11 +4461,11 @@ fn validate_alias_transitions(
         }
         let open_batch = batch_edges
             .iter()
-            .filter(|edge| edge.from == *source && edge.version.version_end.is_none())
+            .filter(|edge| edge.from == *source && edge.version.is_open())
             .collect::<Vec<_>>();
         let closed_batch = batch_edges
             .iter()
-            .filter(|edge| edge.from == *source && edge.version.version_end.is_some())
+            .filter(|edge| edge.from == *source && edge.version.is_closed())
             .collect::<Vec<_>>();
         let live = live_alias_projections(tx, source)?;
 
@@ -4558,7 +4549,7 @@ fn validate_alias_transitions(
                 || !open_batch.is_empty()
                 || closed_batch
                     .iter()
-                    .any(|edge| edge.version.version_end != Some(node_end))
+                    .any(|edge| !edge.version.ends_at(node_end))
             {
                 return Err(malformed(source.clone(), CLOSE_ONLY.to_string()));
             }
@@ -4573,7 +4564,7 @@ fn validate_alias_transitions(
                 || open_batch[0].version.version_start != node.version.version_start
                 || closed_batch
                     .iter()
-                    .any(|edge| edge.version.version_end != Some(node.version.version_start))
+                    .any(|edge| !edge.version.ends_at(node.version.version_start))
             {
                 return Err(malformed(source.clone(), RETARGET.to_string()));
             }

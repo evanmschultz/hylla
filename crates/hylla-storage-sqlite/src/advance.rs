@@ -525,7 +525,7 @@ fn validate_and_plan_open(tx: &Connection, o: &WorkingOpen) -> Result<AdvancePla
     // An open mints a fresh HEAD row (`version_end` is written NULL): a caller
     // that supplied a CLOSED window would have it silently coerced open, so a
     // `Some(_)` end is a LOUD reject (F-D3s-1a-2 ruling 3).
-    if o.node.version.version_end.is_some() {
+    if o.node.version.is_closed() {
         return Err(advance_conflict(
             id,
             WorkingAdvanceConflict::ClosedOpenWindow,
@@ -924,7 +924,7 @@ fn validate_and_plan_edge_open(
     // Closed-window reject (silent open-coercion, ruling 3) then working-band-only
     // reject (mint-only, ruling 1 — kills probe P2's executed committed(3) edge
     // mint), mirroring the node open leg.
-    if edge.version.version_end.is_some() {
+    if edge.version.is_closed() {
         return Err(mk_conflict(WorkingEdgeConflict::ClosedOpenWindow));
     }
     // Working-band-only via the shared `is_gdd_working_band` single-source:
