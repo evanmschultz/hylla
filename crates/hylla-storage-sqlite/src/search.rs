@@ -17,7 +17,7 @@
 //!
 //! `nodes_fts` indexes `name` and `content` (bm25-ranked across both,
 //! unqualified `MATCH` searches every indexed column) as an EXTERNAL-content
-//! index over `nodes`, so the text itself is stored once (DL-348 item 7).
+//! index over `nodes`, so the text itself is stored once.
 //! A search hit is reconstructed by joining back to `nodes`
 //! on `rowid` so `search()` can apply the temporal predicate (HEAD =
 //! `version_end IS NULL`, or a typed [`hylla_model::SnapshotPredicate`] pin —
@@ -84,8 +84,8 @@ use crate::{SqliteError, SqliteStorage, scope_columns};
 /// so callers must run that first — [`crate::SqliteStorage`]'s `impl Storage` wires
 /// the order.
 ///
-/// External content (`content='nodes'`): content is stored once, in `nodes`
-/// (DL-348 item 7). FTS5 then keeps only terms, so a row leaves the index
+/// External content (`content='nodes'`): content is stored once, in `nodes`.
+/// FTS5 then keeps only terms, so a row leaves the index
 /// through the `'delete'` command carrying the OLD values — a plain `DELETE`
 /// cannot, because the index no longer holds the text it would need to
 /// un-tokenize. `node_id UNINDEXED` stays so bm25's column layout, and with it
@@ -1340,8 +1340,8 @@ mod tests {
         );
     }
 
-    /// Unit G14-B1 temporal-correctness lock (MIGRATED off the AF7(h) fixture,
-    /// DL-70 item b): a `target` identity across THREE committed snapshots plus a
+    /// Unit G14-B1 temporal-correctness lock (MIGRATED off the AF7(h) fixture):
+    /// a `target` identity across THREE committed snapshots plus a
     /// SEPARATE in-flight GDD working-band `wip` identity, all sharing the FTS
     /// token `snaptok`. The OLD fixture seeded the working row on the SAME
     /// identity then superseded it with a committed apply — the AF7(h) clobber
@@ -1353,7 +1353,7 @@ mod tests {
     /// snapshot predicate is honored INSIDE the FTS join (never a post-fetch
     /// prune):
     ///   - `None` (HEAD) sees the latest COMMITTED window AND the live working
-    ///     overlay (the working band IS the HEAD overlay — DL-69 r3).
+    ///     overlay (the working band IS the HEAD overlay).
     ///   - `At(committed(N))` sees window `N`'s content, NOT `N+1`'s, and
     ///     EXCLUDES the working overlay even when `wip.version_start <= N·SCALE`
     ///     ([`push_exclude_working_band`], the RETRO ghost — the discriminating

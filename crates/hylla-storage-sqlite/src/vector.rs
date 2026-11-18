@@ -49,7 +49,7 @@ use crate::{
 ///
 /// The table holds exactly one width, fixed at creation — that width is a
 /// PARAMETER supplied via [`SqliteStorage::configure_embedding_dim`]
-/// (dim-as-parameter ruling DL-88/89), never a hardcoded constant. `dim` is a
+/// (the dim-as-parameter ruling), never a hardcoded constant. `dim` is a
 /// `NonZeroU32` (`> 0` by type) rendered directly into the DDL, so no
 /// SQL-injection surface exists (an integer literal, not caller text).
 ///
@@ -112,7 +112,7 @@ fn embedding_table_columns(conn: &Connection) -> Result<Vec<(String, i64)>, Sqli
 /// Column list + key of the faceted table, shared by the fresh create and the
 /// facet and uuid migrations so the shapes cannot drift.
 ///
-/// `uuid` names one version row (DL-217), as on `nodes`: a new window is a new
+/// `uuid` names one version row, as on `nodes`: a new window is a new
 /// row and so a new uuid, while an in-place re-embed of the same window keeps
 /// its own.
 fn faceted_columns_sql(dim: NonZeroU32) -> String {
@@ -2447,7 +2447,7 @@ impl SqliteStorage {
     ///   minting a spurious backward window; the equal-snapshot case is an
     ///   idempotent re-embed, not a history event.
     /// - Re-embed at a STRICTLY-EARLIER `snapshot` than the open row ⇒ a
-    ///   forward-only REJECT ([`SqliteError::EmbeddingSnapshotNotForward`], DL-92):
+    ///   forward-only REJECT ([`SqliteError::EmbeddingSnapshotNotForward`]):
     ///   the open row is NEWER, so an in-place overwrite would let a stale /
     ///   out-of-order writer CLOBBER the newer HEAD vector. Zero writes (the txn is
     ///   rolled back) — never a silent backward clobber.
@@ -2462,7 +2462,7 @@ impl SqliteStorage {
     /// [`SqliteError::EmbeddingDimensionMismatch`] if `embedding.len() !=` the
     /// configured width, [`SqliteError::EmbeddingSnapshotNotForward`] if
     /// `snapshot` is strictly earlier than the identity's open embedding row
-    /// (stale-writer clobber, DL-92), or [`SqliteError::Backend`] on a driver
+    /// (stale-writer clobber), or [`SqliteError::Backend`] on a driver
     /// failure.
     #[cfg(test)]
     pub(crate) async fn upsert_node_embedding(
@@ -2608,7 +2608,7 @@ impl SqliteStorage {
                             ),
                         )?;
                     }
-                    // Stale / out-of-order writer (DL-92): the open row is at a STRICTLY
+                    // Stale / out-of-order writer: the open row is at a STRICTLY
                     // LATER snapshot than this write, so overwriting it in place would
                     // clobber the newer HEAD vector. Forward-only reject — roll the txn
                     // back (zero writes) and surface both bands typed, never a silent
@@ -2655,7 +2655,7 @@ impl SqliteStorage {
 /// Whether a node/vector head is committed for embedding-outcome purposes.
 ///
 /// Legacy raw band-zero values `0..SCALE` remain committed content under
-/// Snapshot's DL-71 compatibility ruling even though their non-zero remainder
+/// Snapshot's compatibility ruling even though their non-zero remainder
 /// makes `Snapshot::is_committed` unsuitable here. Negative raw values are
 /// corruption, and positive GDD working-band values are uncommitted.
 fn is_embedding_committed_snapshot(snapshot: Snapshot) -> bool {
@@ -4492,7 +4492,7 @@ mod tests {
         );
     }
 
-    /// RIDER acceptance (i) / DL-92: a re-embed at a STRICTLY-EARLIER snapshot
+    /// RIDER acceptance (i): a re-embed at a STRICTLY-EARLIER snapshot
     /// than the identity's currently-open (HEAD) row is a TYPED forward-only
     /// REJECT — never an in-place clobber of the newer HEAD vector. The stale
     /// write leaves the open [v2,HEAD) row byte-untouched (zero writes; the txn

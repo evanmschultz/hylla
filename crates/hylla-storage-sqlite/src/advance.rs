@@ -1,5 +1,5 @@
 //! `SqliteStorage::advance_working` — the GDD working-band in-place advance
-//! primitive (F5 substrate, DL-5 ruling).
+//! primitive (F5 substrate).
 //!
 //! This is the write path a GDD edit session drives BETWEEN commits: it keeps
 //! an in-progress edit from minting a new committed snapshot — or any history
@@ -10,10 +10,10 @@
 //!   false`) ⇒ the session's FIRST edit: the committed row is closed at
 //!   `working(N,1)` and ONE new working row is inserted at `working(N,1)`,
 //!   carrying the committed row's enrichment forward. This is the ONLY history
-//!   row a session ever creates (DL-5(a)/(b)).
+//!   row a session ever creates.
 //! - open row WORKING ⇒ an IN-PLACE advance: the open row is `UPDATE`d to
 //!   `working(N, seq+1)` with the new fields; NO new row, enrichment untouched
-//!   (the band-wide "no per-edit history rows" invariant, DL-5(c)).
+//!   (the band-wide "no per-edit history rows" invariant).
 //!
 //! The compare-and-set (BOTH working snapshot AND `region_hash`, read inside
 //! one `IMMEDIATE` transaction so the check-then-write is race-free) mirrors
@@ -22,7 +22,7 @@
 //! `apply` (which would create the history row this primitive exists to avoid).
 //!
 //! [`advance_working_set`](SqliteStorage::advance_working_set) also folds in a
-//! CLOSE op (DL-11 — a mid-session deletion): the target's single open row is
+//! CLOSE op (a mid-session deletion): the target's single open row is
 //! window-closed at `working(N, next seq)` with NO successor row, so the node
 //! goes INVISIBLE at HEAD yet stays resolvable at a prior committed `as_of`
 //! (its committed history is untouched — the delete lives in the working band
@@ -32,7 +32,7 @@
 //! closes mix freely in ONE all-or-nothing fold.
 //!
 //! [`advance_working_set`](SqliteStorage::advance_working_set) also folds in an
-//! OPEN op (DL-9 — a mid-session file CREATE / `move` DESTINATION): it INSERTs
+//! OPEN op (a mid-session file CREATE / `move` DESTINATION): it INSERTs
 //! the FIRST working row for an identity that has NO open row yet, at the
 //! caller-derived `working(N, seq)`. It is the create/move-dest write path that
 //! keeps a whole-file leg off `apply`'s committed-only guard (which typed-rejects
@@ -115,7 +115,7 @@ fn edge_conflict(
 }
 
 /// Rejects a working-band MINT (`Open`/`EdgeOpen`) whose scope is not
-/// [`hylla_model::Scope::Artifact`] (DL-70 ruling 5). The GDD working band is
+/// [`hylla_model::Scope::Artifact`]. The GDD working band is
 /// keyed per-(artifact,branch) — `promote_working`/`reconcile_working_band`
 /// resolve it against an artifact head band — so a `Scope::Corpus` open row is
 /// structurally un-promotable, a typed zero-write reject. Corpus-scope mode-2
@@ -195,8 +195,8 @@ fn validate_edge_identity(
 /// seq)` its window is closed AT. Seq exhaustion (`seq == SCALE-1`) fails LOUD
 /// via `Snapshot::working`'s range guard, never a silent wrap into band N+1.
 ///
-/// The branch is the DL-69 SINGLE-SOURCE [`is_gdd_working_band`] predicate, NOT
-/// `Snapshot::is_working()` (DL-71 M1 fix): `is_working` reports `true` for a
+/// The branch is the SINGLE-SOURCE [`is_gdd_working_band`] predicate, NOT
+/// `Snapshot::is_working()` (M1 fix): `is_working` reports `true` for a
 /// legacy band-0 COMMITTED value (`1..SCALE-1`, e.g. `Snapshot::new(7)` — raw
 /// `7 % SCALE != 0`), so branching on it would treat a committed row as a live
 /// working row and take the IN-PLACE UPDATE leg, DESTROYING committed content
@@ -205,7 +205,7 @@ fn validate_edge_identity(
 /// band-0/committed/negative expectation takes the FIRST-EDIT leg.
 ///
 /// First-edit mints `working(max(head_band, 1), 1)` where `head_band` is the
-/// ARTIFACT SESSION BAND (DL-72 ruling 2) — the artifact's committed HEAD band
+/// ARTIFACT SESSION BAND — the artifact's committed HEAD band
 /// read IN-TXN by the caller ([`artifact_head_committed_band`]), NOT the edited
 /// row's OWN band (`expected.band()`, which is ONLY the CAS anchor). This is
 /// load-bearing across sessions: after promote #1 advances HEAD to `N+1`, a
@@ -213,8 +213,8 @@ fn validate_edge_identity(
 /// its working row at the CURRENT band `N+1`, never re-mint the retired band `N`
 /// whose `committed(N+1)` mapping already exists — a re-mint makes the edit
 /// un-promotable (promote's `committed(N+1)` mapping conflicts) and reconcile
-/// then deletes it (the executed B2 dead-end). The `max(_, 1)` clamp (DL-71
-/// deviation a) guarantees a REAL working row (`band >= 1`), so a
+/// then deletes it (the executed B2 dead-end). The `max(_, 1)` clamp
+/// guarantees a REAL working row (`band >= 1`), so a
 /// `committed(0)`/band-0 head can never mint a value-1 FAKE-committed row
 /// (`working(0,1) == 1`, itself off the working band). A working expectation
 /// bumps the seq by one in the SAME band (in-place) — `head_band` is ignored
@@ -235,7 +235,7 @@ fn derive_new_snapshot(
 }
 
 /// Reads the artifact's committed HEAD band IN-TXN — THE ONE AUTHORITATIVE
-/// head-band source (DL-73 ruling 1, W11-5 structural close). Returns `0` when
+/// head-band source (W11-5 structural close). Returns `0` when
 /// the artifact has no committed content yet.
 ///
 /// The band is the `MAX` over FIVE committed signals, unioned so NO commit path
@@ -255,7 +255,7 @@ fn derive_new_snapshot(
 ///   advances committed truth ONLY through the write-once mapping (no row moves
 ///   at all), so the mapping band is the sole head signal there (P6).
 ///
-/// THE GDD SESSION-BAND source (DL-72 ruling 2): [`derive_new_snapshot`] mints a
+/// THE GDD SESSION-BAND source: [`derive_new_snapshot`] mints a
 /// first edit at `max(head, 1)` so a second session (after promote #1 advanced
 /// HEAD to `N+1`) edits at the CURRENT band, never re-mints a retired band.
 /// Legacy band-0 RAW committed values (`< SCALE`, off a boundary — e.g.
@@ -349,7 +349,7 @@ struct AdvancePlan {
 /// failure here (before any `execute_plan`) guarantees zero writes across the
 /// fold.
 fn validate_and_plan(tx: &Connection, op: &WorkingSetOp) -> Result<AdvancePlan, SqliteError> {
-    // OPEN (DL-9 create / move-dest): no prior-row CAS — assert open-row ABSENCE
+    // OPEN (create / move-dest): no prior-row CAS — assert open-row ABSENCE
     // and plan a fresh INSERT at the caller-derived working snapshot. Handled
     // first so the CAS read below never runs on an op with no row to anchor.
     if let WorkingSetOp::Open(o) = op {
@@ -376,7 +376,7 @@ fn validate_and_plan(tx: &Connection, op: &WorkingSetOp) -> Result<AdvancePlan, 
     // neither (its row was minted — and scope-checked — on its first edit).
     let will_first_edit = !is_gdd_working_band(expected);
 
-    // Working-STATE scope guard (DL-72 ruling 3, extends DL-71 M2): a FIRST-EDIT
+    // Working-STATE scope guard (extends M2): a FIRST-EDIT
     // advance mints a NEW working row AND a FIRST-EDIT Close of a committed row
     // closes it INTO the working band — BOTH create working state resolved
     // per-(artifact,branch) by `promote`/`reconcile`/`abandon`, so a corpus-scoped
@@ -388,7 +388,7 @@ fn validate_and_plan(tx: &Connection, op: &WorkingSetOp) -> Result<AdvancePlan, 
         require_artifact_scope(op.scope(), id)?;
     }
 
-    // SESSION BAND (DL-72 ruling 2): a first edit mints at the artifact's
+    // SESSION BAND: a first edit mints at the artifact's
     // committed HEAD band read IN-TXN, NOT the edited row's own band. Read only
     // when needed (an in-place advance/close reuses the row's own working band).
     let head_band = if will_first_edit {
@@ -400,7 +400,7 @@ fn validate_and_plan(tx: &Connection, op: &WorkingSetOp) -> Result<AdvancePlan, 
 
     // CAS gate: read the single open row under the transaction's write lock so
     // the compare-then-write is race-free. `kind`/`name`/`content` are read for
-    // the LOCATOR-LESS content-hash anchor (DL-66 1b) — a node with no locator has
+    // the LOCATOR-LESS content-hash anchor — a node with no locator has
     // no `region_hash`, so its drift guard is `content_fingerprint` instead.
     let mut stmt = tx.prepare(
         // Every raw-text column the locator-less content-hash anchor covers
@@ -457,11 +457,11 @@ fn validate_and_plan(tx: &Connection, op: &WorkingSetOp) -> Result<AdvancePlan, 
         ));
     }
 
-    // Content-drift CAS, split by locator presence (DL-66 1b): a LOCATED row keeps
+    // Content-drift CAS, split by locator presence: a LOCATED row keeps
     // the `region_hash` OCC unchanged; a LOCATOR-LESS row (a paper root / metadata
     // node with no byte span) has no `region_hash`, so it CAS-es on its
     // `content_fingerprint` instead — the same locator-less anchor idiom the
-    // VeracityWrite path uses (DL-44). The caller supplies the expected anchor in
+    // VeracityWrite path uses. The caller supplies the expected anchor in
     // `expected_region_hash` for BOTH cases (region hash when located, content
     // fingerprint when not); the NoLocator hard-reject is retired.
     match &locator_json {
@@ -506,7 +506,7 @@ fn validate_and_plan(tx: &Connection, op: &WorkingSetOp) -> Result<AdvancePlan, 
     })
 }
 
-/// CAS-less read leg for ONE [`WorkingSetOp::Open`] (DL-9 create / move-dest):
+/// CAS-less read leg for ONE [`WorkingSetOp::Open`] (create / move-dest):
 /// asserts the identity has NO open row under `tx`'s write lock — the
 /// anti-clobber gate an open runs INSTEAD of a prior-row compare-and-set (there
 /// is no prior row to anchor a snapshot/`region_hash` against). An existing open
@@ -532,7 +532,7 @@ fn validate_and_plan_open(tx: &Connection, o: &WorkingOpen) -> Result<AdvancePla
     // Working-band-only: an open mints WORKING-band content — a committed
     // (`SCALE`-boundary), a legacy band-0 (`1..SCALE-1`), or a negative snapshot
     // minted here would bypass `apply`'s committed-write guards (F-D3s-1a-2
-    // ruling 1 + DL-69 ruling 1: `Snapshot::working(0,seq)`-shaped band-0 values
+    // ruling 1: `Snapshot::working(0,seq)`-shaped band-0 values
     // are committed content, NEVER working — the shared `is_gdd_working_band`
     // single-source is the sole arbiter, kills the probe-P2 node-leg mint bypass).
     if !is_gdd_working_band(open_at) {
@@ -546,10 +546,10 @@ fn validate_and_plan_open(tx: &Connection, o: &WorkingOpen) -> Result<AdvancePla
 
     let (scope_kind, artifact_id, branch) = scope_columns(&o.node.core.scope);
 
-    // SESSION-BAND AUTHORITY (DL-73 ruling 2, W11-5b): a working-band mint MUST
+    // SESSION-BAND AUTHORITY (W11-5b): a working-band mint MUST
     // open at the artifact's CURRENT session band `max(head_committed_band, 1)`,
-    // read IN-TXN from the ONE authoritative head source ([`artifact_head_committed_band`],
-    // DL-73 ruling 1). A RETIRED band (below head — probe P3: a post-promote open
+    // read IN-TXN from the ONE authoritative head source ([`artifact_head_committed_band`]).
+    // A RETIRED band (below head — probe P3: a post-promote open
     // at `working(1,1)` over head 2, an un-promotable edit reconcile then deletes)
     // OR a FUTURE/leapfrog band (above head — probe P7: `working(100,1)` over head
     // 1) is a LOUD zero-write reject BEFORE the anti-clobber/forward read below, so
@@ -570,7 +570,7 @@ fn validate_and_plan_open(tx: &Connection, o: &WorkingOpen) -> Result<AdvancePla
     // under the write lock (race-free check-then-insert): the identity must have
     // NO open row, and the fresh open must land STRICTLY forward of every prior
     // window boundary (max open `version_start` or max closed `version_end`) — a
-    // backward re-open would put TWO rows in scope at one `as_of` (the DL-63-dead
+    // backward re-open would put TWO rows in scope at one `as_of` (the ruled-out
     // overlap; runtime-proven probe S1). An all-rows aggregate always returns one
     // row (counts 0 / MAX NULL for a fresh identity).
     let mut stmt = tx.prepare(concat!(
@@ -607,7 +607,7 @@ fn validate_and_plan_open(tx: &Connection, o: &WorkingOpen) -> Result<AdvancePla
     }
 
     // A fresh row has no predecessor to inherit a label from, but it lands in an
-    // artifact whose metadata may say it holds no embeddings (DL-320 item 4).
+    // artifact whose metadata may say it holds no embeddings.
     // An open embeds nothing, so it takes that label: otherwise a create or
     // move-dest would leave an unlabelled node inside a labelled artifact.
     let artifact_structural_only = if scope_kind == "artifact" {
@@ -754,7 +754,7 @@ fn execute_plan(
     let new_snapshot = plan.new_snapshot;
 
     match op {
-        // OPEN (DL-9 create / move-dest): INSERT the FIRST working row for the
+        // OPEN (create / move-dest): INSERT the FIRST working row for the
         // identity at its caller-derived snapshot. No window closed (there was
         // no prior open row — the anti-clobber gate proved it), so this cannot
         // collide with an existing row.
@@ -763,7 +763,7 @@ fn execute_plan(
             Ok(0)
         }
 
-        // CLOSE (DL-11 mid-session delete): close the open row's window at
+        // CLOSE (mid-session delete): close the open row's window at
         // `working(N, next seq)` with NO successor row — the node is invisible
         // at HEAD (`version_end IS NOT NULL`) yet still resolvable at a prior
         // committed `as_of`. The forward guard runs through the domain model
@@ -951,8 +951,8 @@ fn validate_and_plan_edge_open(
     if edge.version.version_end.is_some() {
         return Err(mk_conflict(WorkingEdgeConflict::ClosedOpenWindow));
     }
-    // Working-band-only via the shared `is_gdd_working_band` single-source (DL-69
-    // ruling 1): committed/negative AND legacy band-0 (`1..SCALE-1`) edge mints
+    // Working-band-only via the shared `is_gdd_working_band` single-source:
+    // committed/negative AND legacy band-0 (`1..SCALE-1`) edge mints
     // are rejected — the edge working-band leg is mint-only.
     if !is_gdd_working_band(open_at) {
         return Err(mk_conflict(WorkingEdgeConflict::NonWorkingOpenSnapshot {
@@ -963,7 +963,7 @@ fn validate_and_plan_edge_open(
     let (scope_kind, artifact_id, branch) = scope_columns(&edge.scope);
     let relation_kind = edge.relation_kind.as_deref().unwrap_or("");
 
-    // SESSION-BAND AUTHORITY (DL-73 ruling 2, W11-5b) — the edge counterpart of
+    // SESSION-BAND AUTHORITY (W11-5b) — the edge counterpart of
     // the node open gate: an edge mint MUST open at `max(head_committed_band, 1)`,
     // read IN-TXN from the ONE authoritative head source. A retired band (P3) or a
     // future/leapfrog band (P7) is a LOUD zero-write reject BEFORE the anti-clobber
@@ -1084,7 +1084,7 @@ fn validate_and_plan_edge_close(
         ));
     }
 
-    // Mint-only (F-D3s-1a-2 ruling 1 + DL-69 ruling 1): an edge close targets a
+    // Mint-only (F-D3s-1a-2 ruling 1): an edge close targets a
     // WORKING open row only. A committed matched row — INCLUDING a legacy band-0
     // (`1..SCALE-1`) value, which the shared `is_gdd_working_band` single-source
     // treats as committed, NEVER working — is `apply`/`promote`'s job; closing it
@@ -1296,7 +1296,7 @@ impl SqliteStorage {
     }
 
     /// Advances/closes a WHOLE SET of GDD working-band ops — one intersection
-    /// fold (DL-9/DL-11 + D3s-1a edges) — in ONE `IMMEDIATE` transaction,
+    /// fold (node ops + D3s-1a edges) — in ONE `IMMEDIATE` transaction,
     /// all-or-nothing. Each [`WorkingSetOp`] is a node ADVANCE/CLOSE/OPEN or an
     /// edge EDGEOPEN/EDGECLOSE; node and edge legs mix freely. See
     /// [`hylla_storage::Storage::advance_working_set`] for the port contract.
@@ -1330,7 +1330,7 @@ impl SqliteStorage {
             return Err(SqliteError::WorkingAdvanceEmptySet);
         }
 
-        // Validate every NEW node/edge BEFORE the dedup pass (DL-69 NIT: validation
+        // Validate every NEW node/edge BEFORE the dedup pass (validation
         // precedes dedup so the validated identity is the one deduped). Without this
         // order a `Contains/None` + `Contains/Some("")` fold would collide on the
         // `relation_kind.unwrap_or("")` dedup key and mint a `DuplicateEdge` for what
@@ -1349,8 +1349,8 @@ impl SqliteStorage {
                     .map_err(ChangeSetError::from)
                     .map_err(SqliteError::Validation)?,
                 WorkingSetOp::Open(o) => {
-                    // A working-band MINT requires an artifact-keyed scope (DL-70
-                    // ruling 5): the working band is per-(artifact,branch), so a
+                    // A working-band MINT requires an artifact-keyed scope:
+                    // the working band is per-(artifact,branch), so a
                     // corpus-scoped open row would be un-promotable/un-reconcilable
                     // (no artifact head band to advance). Corpus-scope mode-2
                     // metadata rides the corpus-SENTINEL ArtifactRef at the MCP
@@ -1364,7 +1364,7 @@ impl SqliteStorage {
                 }
                 WorkingSetOp::EdgeOpen(o) => {
                     // Edge working-band mint: same artifact-keyed-scope requirement
-                    // as the node open (DL-70 ruling 5); `from` names the reject.
+                    // as the node open; `from` names the reject.
                     require_artifact_scope(&o.edge.scope, &o.edge.from)?;
                     o.edge
                         .validate()
@@ -1385,7 +1385,7 @@ impl SqliteStorage {
                     // FULL symmetry with Open/EdgeOpen: a close targets a working
                     // band that is keyed per-(artifact,branch), so a `Scope::Corpus`
                     // close names no artifact head band to advance — a typed
-                    // zero-write reject, exactly as the mint legs (DL-70 ruling 5).
+                    // zero-write reject, exactly as the mint legs.
                     // Route the SAME `require_artifact_scope` gate FIRST, then the
                     // ArtifactRef field check: an empty-field ref is inert TODAY
                     // (empty-key SQL matches zero rows → `NoOpenRow`), but that lets
@@ -1613,7 +1613,7 @@ mod tests {
     }
 
     /// Builds a [`WorkingSetOp::Close`] fold entry for `segment` expecting the
-    /// open row at `expected`, anchoring `region_hex` (DL-11 mid-session
+    /// open row at `expected`, anchoring `region_hex` (mid-session
     /// delete).
     fn close_op(
         a: &ArtifactRef,
@@ -1630,7 +1630,7 @@ mod tests {
     }
 
     /// Builds a [`WorkingSetOp::Open`] fold entry for `segment` opening a fresh
-    /// row at `open_at` (DL-9 create / move-dest). The node's `version_start` is
+    /// row at `open_at` (create / move-dest). The node's `version_start` is
     /// the snapshot it opens at, honored verbatim by the adapter.
     fn open_op(
         a: &ArtifactRef,
@@ -1680,7 +1680,7 @@ mod tests {
     }
 
     /// Seeds a COMMITTED anchor node at `committed(band)` so the artifact's
-    /// in-txn session head lands at `band` (DL-73/DL-74) — the minimal committed
+    /// in-txn session head lands at `band` — the minimal committed
     /// content a working-band `Open`/`EdgeOpen` at `band` now requires (mint band
     /// == `max(head, 1)`, W11-5b). A DISTINCT identity ("anchor") so it never
     /// collides with the node/edge the test drives, nor appears in `edge_rows` /
@@ -1849,7 +1849,7 @@ mod tests {
             .build()
     }
 
-    /// B0-ADV (DL-71 M1): a LEGACY band-0 COMMITTED open row (`Snapshot::new(7)`,
+    /// B0-ADV (M1): a LEGACY band-0 COMMITTED open row (`Snapshot::new(7)`,
     /// raw `7 % SCALE != 0` so `is_working()` lies `true`) must take the
     /// FIRST-EDIT leg, NOT the in-place UPDATE that would DESTROY committed
     /// content. The committed row closes, a working successor is minted at
@@ -1917,7 +1917,7 @@ mod tests {
         assert_eq!(orig.version.version_start, Snapshot::new(7));
     }
 
-    /// C0-FE (DL-71 M1 clamp): a `committed(0)` open row (value 0, head band 0)
+    /// C0-FE (M1 clamp): a `committed(0)` open row (value 0, head band 0)
     /// first-edits to a REAL working row (`working(1,1)`, `is_gdd_working_band`),
     /// NEVER a value-1 FAKE-committed row (`working(0,1) == 1`, itself off the
     /// working band, which reconcile/promote would mis-classify).
@@ -1956,7 +1956,7 @@ mod tests {
     }
 
     /// A working row a GDD edit mints keeps the `plain-text` label its node
-    /// carries (DL-386 item 2), on the first-edit successor and on a fresh
+    /// carries, on the first-edit successor and on a fresh
     /// open alike: without it a size-cut node would read as structural until
     /// the next ingest.
     #[tokio::test]
@@ -2005,7 +2005,7 @@ mod tests {
         }
     }
 
-    /// CORPUS-ADV (DL-71 M2): a FIRST-EDIT advance MINTS a working row, so a
+    /// CORPUS-ADV (M2): a FIRST-EDIT advance MINTS a working row, so a
     /// corpus-scoped committed row is a typed [`SqliteError::CasDrift`] reject
     /// (structurally un-promotable) BEFORE any close/mint — zero mutation. Closes
     /// the gap where `require_artifact_scope` covered only `Open`/`EdgeOpen`.
@@ -2047,7 +2047,7 @@ mod tests {
         );
     }
 
-    /// CORPUS-CLOSE (DL-72 ruling 3 / M1): a FIRST-EDIT Close of a corpus-scoped
+    /// CORPUS-CLOSE (M1): a FIRST-EDIT Close of a corpus-scoped
     /// COMMITTED row is a typed [`SqliteError::CasDrift`] reject with ZERO writes.
     /// The working-STATE scope guard now covers first-edit CLOSES (closing a
     /// committed row INTO the working band), not just mints — pre-fix the guard
@@ -2425,7 +2425,7 @@ mod tests {
         );
     }
 
-    /// DL-320 item 4: an edit embeds nothing, so a node a structural-only
+    /// An edit embeds nothing, so a node a structural-only
     /// ingest wrote stays labelled through the first edit and an in-place
     /// advance, although the edit node itself carries no label. The control is
     /// an unlabelled sibling edited the same way, which stays unlabelled.
@@ -2677,7 +2677,7 @@ mod tests {
     }
 
     /// Reads the `version_end` of the (single) row for `id`, or `None` when the
-    /// row is still open — the close-point assertion for a DL-11 delete.
+    /// row is still open — the close-point assertion for a mid-session delete.
     async fn row_version_end(store: &SqliteStorage, id: &str) -> Option<i64> {
         let mut rows = store
             .conn
@@ -2688,7 +2688,7 @@ mod tests {
         row.get(0).expect("version_end")
     }
 
-    /// A mixed fold — 2 in-place advances + 1 CLOSE (DL-11) — commits in ONE
+    /// A mixed fold — 2 in-place advances + 1 CLOSE — commits in ONE
     /// txn: the advances bump their seq, the close window-closes its target at
     /// `working(N, next seq)` with NO successor row, and reports align 1:1.
     #[tokio::test]
@@ -2798,7 +2798,7 @@ mod tests {
         }
     }
 
-    /// Close-of-COMMITTED-row (DL-11): the committed row is closed at
+    /// Close-of-COMMITTED-row: the committed row is closed at
     /// `working(N,1)` with NO successor — invisible at HEAD, yet still resolved
     /// by `as_of committed(N)` (its committed history is intact).
     #[tokio::test]
@@ -2865,7 +2865,7 @@ mod tests {
         assert_eq!(node.version.version_start, Snapshot::committed(2).unwrap());
     }
 
-    /// Close-of-WORKING-row (DL-11): an already-working row is closed at
+    /// Close-of-WORKING-row: an already-working row is closed at
     /// `working(N, seq+1)` with no successor — invisible at HEAD.
     #[tokio::test]
     async fn close_of_working_row_invisible_at_head() {
@@ -2940,7 +2940,7 @@ mod tests {
         );
     }
 
-    /// OPEN (DL-9 create / move-dest): inserts the FIRST working row for a fresh
+    /// OPEN (create / move-dest): inserts the FIRST working row for a fresh
     /// identity at the caller-derived snapshot, honored verbatim — one open row,
     /// no window closed, `first_edit`/`closed` false.
     #[tokio::test]
@@ -2976,7 +2976,7 @@ mod tests {
         );
     }
 
-    /// DL-320 item 4, DL-328: a GDD create or move-dest inside an artifact
+    /// A GDD create or move-dest inside an artifact
     /// labelled structural-only embeds nothing either, so the fresh row takes
     /// the artifact's label even though the caller's node carries none. The
     /// control is an unlabelled artifact, whose fresh row stays unlabelled.
@@ -3055,7 +3055,7 @@ mod tests {
         );
     }
 
-    /// DL-70 ruling 5: a working-band MINT (`Open` / `EdgeOpen`) REQUIRES an
+    /// A working-band MINT (`Open` / `EdgeOpen`) REQUIRES an
     /// artifact-keyed scope. A `Scope::Corpus` open is a typed zero-write reject
     /// (the working band is per-(artifact,branch); a corpus-scoped working row is
     /// structurally un-promotable/un-reconcilable). Corpus-scope metadata rides
@@ -3330,7 +3330,7 @@ mod tests {
     async fn edge_close_removes_open_window() {
         let (store, a) = fresh().await;
         // Seed committed head band 2 so the working(2,x) edge open is session-band
-        // legal (DL-73 r2); the test still discriminates that an EdgeClose retires
+        // legal; the test still discriminates that an EdgeClose retires
         // the OPEN working window at working(2,2) with no successor row.
         seed_committed_head(&store, &a, 2).await;
         let working = Snapshot::working(2, 1).unwrap();
@@ -3439,8 +3439,8 @@ mod tests {
     #[tokio::test]
     async fn edge_close_hash_mismatch_is_content_hash_conflict() {
         let (store, a) = fresh().await;
-        // Committed head band 2 ⇒ working(2,1) edge open is session-band legal
-        // (DL-73 r2); the test still discriminates the ContentHash drift reject.
+        // Committed head band 2 ⇒ working(2,1) edge open is session-band legal;
+        // the test still discriminates the ContentHash drift reject.
         seed_committed_head(&store, &a, 2).await;
         let working = Snapshot::working(2, 1).unwrap();
         store
@@ -3475,8 +3475,8 @@ mod tests {
     #[tokio::test]
     async fn edge_close_stale_seq_is_typed_reject() {
         let (store, a) = fresh().await;
-        // Committed head band 2 ⇒ the working(2,2) edge open is session-band legal
-        // (DL-73 r2); the test still discriminates the StaleSeq reject.
+        // Committed head band 2 ⇒ the working(2,2) edge open is session-band legal;
+        // the test still discriminates the StaleSeq reject.
         seed_committed_head(&store, &a, 2).await;
         // Open at working(2,2) so an expectation of (2,1) is stale.
         let open_at = Snapshot::working(2, 2).unwrap();
@@ -3657,8 +3657,8 @@ mod tests {
     #[tokio::test]
     async fn node_backward_reopen_after_close_is_rejected() {
         let (store, a) = fresh().await;
-        // Committed head band 2 ⇒ the working(2,x) opens are session-band legal
-        // (DL-73 r2); the test still discriminates the BackwardOpen forward-guard
+        // Committed head band 2 ⇒ the working(2,x) opens are session-band legal;
+        // the test still discriminates the BackwardOpen forward-guard
         // reject (a re-open at/behind the closed history boundary).
         seed_committed_head(&store, &a, 2).await;
         let id = NodeIdBuilder::new(&a).segment("n").build();
@@ -3750,7 +3750,7 @@ mod tests {
     async fn edge_backward_reopen_after_close_is_rejected() {
         let (store, a) = fresh().await;
         // Committed head band 2 ⇒ the working(2,x) edge opens are session-band
-        // legal (DL-73 r2); the test still discriminates the edge BackwardOpen.
+        // legal; the test still discriminates the edge BackwardOpen.
         seed_committed_head(&store, &a, 2).await;
         store
             .advance_working_set(vec![edge_open_op(
@@ -3864,8 +3864,8 @@ mod tests {
     #[tokio::test]
     async fn edge_negative_zero_confidence_closes_without_content_drift() {
         let (store, a) = fresh().await;
-        // Committed head band 2 ⇒ working(2,1) edge open is session-band legal
-        // (DL-73 r2); the test still discriminates the -0.0/+0.0 no-phantom-drift.
+        // Committed head band 2 ⇒ working(2,1) edge open is session-band legal;
+        // the test still discriminates the -0.0/+0.0 no-phantom-drift.
         seed_committed_head(&store, &a, 2).await;
         let working = Snapshot::working(2, 1).unwrap();
         let mut edge = dep_edge(&a, "f", "t", working.value());
@@ -3936,7 +3936,7 @@ mod tests {
     async fn mixed_fold_failing_node_leaves_edge_leg_zero_write() {
         let (store, a) = fresh().await;
         // Committed head band 2 ⇒ the VALID edge open at working(2,1) is
-        // session-band legal (DL-73 r2), so the discriminated fault stays the NODE
+        // session-band legal, so the discriminated fault stays the NODE
         // leg's StaleSeq — the whole-fold zero-write is what this test locks.
         seed_committed_head(&store, &a, 2).await;
         let seed = Snapshot::working(2, 2).unwrap().value();
@@ -3987,10 +3987,10 @@ mod tests {
         ));
     }
 
-    // ---- DL-69 ruling 1: single-source band-0 predicate ----
+    // ---- single-source band-0 predicate ----
 
     /// A locator-less node with `doc.Paper` kind/content, opened at `snapshot` —
-    /// the metadata-node shape whose content-hash CAS DL-66 1b enables.
+    /// the metadata-node shape that takes the content-hash CAS.
     fn unlocated_node(a: &ArtifactRef, segment: &str, snapshot: i64, name: &str) -> Node {
         Node {
             core: NodeCore {
@@ -4092,7 +4092,7 @@ mod tests {
         );
     }
 
-    // ---- DL-69 NIT: validation precedes dedup ----
+    // ---- validation precedes dedup ----
 
     /// A `Contains` `EdgeClose` leg carrying `relation_kind`, keyed on the
     /// physical `relation_kind.unwrap_or("")` dedup column.
@@ -4108,7 +4108,7 @@ mod tests {
         })
     }
 
-    /// DL-69 NIT: a `Contains/None` + `Contains/Some("")` fold collides on the
+    /// A `Contains/None` + `Contains/Some("")` fold collides on the
     /// `relation_kind.unwrap_or("")` dedup key, but `Some("")` on a family that
     /// carries no relation is a VALIDATION fault (`RelationKindForbidden`). With
     /// validation running BEFORE dedup, the fold yields `Validation`, NOT the
@@ -4130,10 +4130,10 @@ mod tests {
         );
     }
 
-    // ---- DL-66 1b: locator-less node content-hash CAS ----
+    // ---- locator-less node content-hash CAS ----
 
-    /// A locator-less committed node advances via a `content_fingerprint` CAS
-    /// (DL-66 1b): the open row has no `region_hash`, so the advance gates on the
+    /// A locator-less committed node advances via a `content_fingerprint` CAS:
+    /// the open row has no `region_hash`, so the advance gates on the
     /// content hash instead — first-edit close+insert succeeds when the caller's
     /// `expected_region_hash` carries the open row's content fingerprint.
     #[tokio::test]
@@ -4213,7 +4213,7 @@ mod tests {
         );
     }
 
-    // ---- DL-73 ruling 2 / DL-74: session-band authority on Open / EdgeOpen ----
+    // ---- session-band authority on Open / EdgeOpen ----
 
     /// P3 (node, RETIRED band): with committed head band 2, a node OPEN at
     /// `working(1,1)` (a real working band, but the RETIRED band 1) is a typed
