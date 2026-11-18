@@ -455,7 +455,7 @@ describe("a pairing's end leaves no unsent text on the phone", () => {
       throw new Error("the epoch cannot be saved");
     };
     odd.unreadable.push({ file: "a1b2.json", key: "comment/c7", why: "x" });
-    const drafts = startDeviceDrafts(odd);
+    const drafts = startDeviceDrafts(odd, undefined, null);
     await drafts.load();
     const left = await drafts.forgetAll();
     expect(odd.calls).toEqual(["purge"]);

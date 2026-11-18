@@ -1,5 +1,5 @@
 //! Weighted-graph tuning parameters, resolved through the ONE config
-//! cascade (INV-117 rerank blend; INV-118 weight separation; OQ7).
+//! cascade (the rerank blend and its weight separation; OQ7).
 //!
 //! These are the knobs of the rerank blend
 //! `final = score · g(veracity) · h(trust) · r(activation) + UCB_bonus`:
@@ -11,16 +11,16 @@
 //!
 //! [`crate::ThresholdTable`] is per-model BECAUSE embed/judge similarity
 //! *score distributions* differ per model — a 0.8 cosine from model A is
-//! not a 0.8 from model B (§1.1.25). These weights are a DIFFERENT thing:
+//! not a 0.8 from model B. These weights are a DIFFERENT thing:
 //! they parameterise how the three already-normalised graph signals
 //! (veracity ∈ \[0,1\], activation, UCB visit counts) are BLENDED into a
 //! rank. That blend is a property of the corpus/ranking policy, not of any
 //! embedding or judge model, so a single global value is correct and a
 //! per-model table here would be speculative structure with no second
-//! distribution to justify it. GLOBAL is therefore NOT a §1.1.25 violation
+//! distribution to justify it. GLOBAL therefore breaks no per-model rule
 //! — the per-model invariant is scoped to score-distribution thresholds.
 //!
-//! # Fail-loud domains (§1.1.22 NO SILENT CAPS / fail-loud)
+//! # Fail-loud domains (no silent caps)
 //!
 //! Every value is domain-checked on resolve: blend weights + `decay_floor` +
 //! `explore_tail_fraction` ∈ `[0.0, 1.0]`, `ucb_c` ≥ 0,
@@ -52,7 +52,7 @@ use crate::provenance::Resolved;
 /// overridable through the cascade.
 ///
 /// `veracity_weight = 1.0` (a retracted paper, veracity→0, fully suppresses via
-/// `g` so it drops in rank per INV-117's `g(veracity)` factor);
+/// `g` so it drops in rank by the blend's `g(veracity)` factor);
 /// `activation_weight = 0.5` (moderate usage pull); `ucb_c = sqrt(2)` (classic
 /// UCB1 exploration coefficient); `decay_half_life_snapshots = 30`;
 /// `decay_floor = 0.1` (anti rich-get-richer — activation never decays below
@@ -122,7 +122,7 @@ pub struct WeightsConfig {
     pub decay_half_life_snapshots: Resolved<PositiveWeight>,
     /// Floor the activation decay never falls below (anti rich-get-richer — a
     /// long-idle node keeps a residual weight so it stays
-    /// reachable/explorable, INV-117's mandatory decay floor).
+    /// reachable/explorable; the floor is mandatory).
     pub decay_floor: Resolved<UnitWeight>,
     /// Top of the shared range every retrieval leg is normalised into, so one
     /// set of blend parameters means the same thing on each leg.

@@ -34,7 +34,7 @@ import {
 } from "./Composer";
 import { HELD_SEND } from "./heldSend";
 import { useKeptLinks } from "./keptLinks";
-import { keepRecipients, readKeptRecipients } from "./keptRecipients";
+import { useKeptTo } from "./keptRecipients";
 import { linksInText } from "./LinkPicker";
 import {
   type Aliases,
@@ -107,17 +107,14 @@ export function NewCardPanel({
   // Anyone the board knows may be picked; only the defaults start picked.
   const choices = recipientChoices(names, [], person);
   // Kept with the title and details, so a kept card goes to whom was picked,
-  // each by the name it goes by now.
-  const [to, setToShown] = useState<string[]>(() => {
-    const kept = readKeptRecipients(NEW_CARD_TO);
-    return kept === null
+  // each by the name it goes by now. Unknown while the drafts are shut: the
+  // defaults show, and none is kept.
+  const [kept, keepTo, toSent] = useKeptTo(NEW_CARD_TO);
+  const to =
+    kept === null || kept === undefined
       ? defaultRecipients(names, person)
-      : [...new Set(kept.map((n) => currentName(n, names)))];
-  });
-  const setTo = (names: string[]): void => {
-    keepRecipients(NEW_CARD_TO, names);
-    setToShown(names);
-  };
+      : [...new Set(kept.names.map((n) => currentName(n, names)))];
+  const setTo = (names: string[]): void => keepTo({ names, seen: null });
   const keys = useSendKeys();
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<SendFailure | null>(null);
@@ -176,7 +173,7 @@ export function NewCardPanel({
       titleSent();
       detailsSent();
       setLinks([]);
-      keepRecipients(NEW_CARD_TO, null);
+      toSent();
       onCreated(sentTitle, cardId);
     } catch (err) {
       setFailure(sendFailure(err));

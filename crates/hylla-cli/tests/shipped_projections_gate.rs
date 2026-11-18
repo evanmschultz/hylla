@@ -400,7 +400,6 @@ fn fixture_arg(arg: &str, skills: &[String]) -> Option<Value> {
         "max_hops" => json!(1),
         "card_id" | "card_key" => json!(CARD),
         "entry_id" => json!(entry_id()),
-        "shadow_branch" => json!(format!("shadow/{BRANCH}")),
         "skill_name" => json!(skills.first()?),
         _ => return None,
     })

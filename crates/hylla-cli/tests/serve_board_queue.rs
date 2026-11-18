@@ -1916,8 +1916,9 @@ fn delete_card(data_dir: &Path, key: &str) {
 }
 
 /// Deletes `key` by the work graph alone, which ends none of its duties: an open
-/// duty on a gone card, as a delete whose queue step failed leaves one. No tool
-/// leaves one on purpose.
+/// duty on a gone card, as a delete whose queue step failed leaves one. It reaches
+/// the work graph directly because no tool can leave an open duty on a deleted
+/// card.
 fn delete_leaving_duties(data_dir: &Path, key: &str) {
     on_work(data_dir, async |work| {
         let id = work.id_for(WorkNodeKind::Card, key).expect("an id");

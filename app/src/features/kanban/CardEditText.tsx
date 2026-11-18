@@ -150,13 +150,9 @@ export function CardEditText({
       warnOnce(e);
     }
   };
-  const forget = (): void => {
-    try {
-      keepCardEdit(card.id, null);
-    } catch {
-      // A box that cannot be reached keeps what it had; it says so itself.
-    }
-  };
+  // A paused box keeps what it had: an edit this dialog could not show is
+  // never thrown away unseen (`keepCardEdit`).
+  const forget = (): void => keepCardEdit(card.id, null);
   const fromCard = (): void => {
     const now = latest.current.card;
     setBegun({ version: now.version, title: now.title, body: now.body });
@@ -189,14 +185,19 @@ export function CardEditText({
     setTold(kept.begun.version === now.version ? null : now.version);
   };
   // A store that answers after the dialog opened: words typed meanwhile go
-  // in by themselves (`cardEditDraft.ts`), which also says a write it
-  // refuses; untouched, the dialog shows what the store keeps.
+  // in by themselves (`cardEditDraft.ts`), which sets aside what the box
+  // kept first and says a write it refuses. Untouched, or typed back to the
+  // card's, the dialog shows what the store keeps: nothing of the person's
+  // is lost by that, and no kept edit stays unseen under the dialog.
   useBoxChanges(key, () => {
     if (stale.current !== null) {
       setRefusedLine(staleLine(card.id, stale.current));
     }
-    if (latest.current.begun === null || fieldPaused(key)) return;
-    if (pausedAtOpen.current && !typed.current) {
+    const shown = latest.current;
+    if (shown.begun === null || fieldPaused(key)) return;
+    const asCard =
+      shown.title === shown.card.title && shown.body === shown.card.body;
+    if (pausedAtOpen.current && (!typed.current || asCard)) {
       pausedAtOpen.current = false;
       begin();
     }

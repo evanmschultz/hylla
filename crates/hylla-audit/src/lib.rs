@@ -16,8 +16,8 @@
 //!   [`SCHEMA_VERSION`] (future-version = fail-loud).
 //! - [`AuditDb::promote`] verbatim-ingests one finished run + its tool-call
 //!   stream + contributions in ONE transaction (row count == input length).
-//! - Query reads are cursor-drained ([`Listing`], NO SILENT
-//!   CAPS): limit-less reads drain fully, an explicit `limit` reports truncation.
+//! - Query reads are cursor-drained ([`Listing`], no silent caps):
+//!   limit-less reads drain fully, an explicit `limit` reports truncation.
 //! - [`AuditDb::gc`] prunes by retention window and REPORTS what it removed
 //!   ([`GcReport`]), journaling every pass to `gc_log` — never a silent cap.
 //! - [`AuditDb::begin_model_call`] records one model call and its request body
@@ -123,6 +123,9 @@ impl AuditDb {
             database,
             policy: Some(policy),
         };
+        // The journal mode is written into the file, so a file a newer build
+        // wrote is refused first, by a read, and left untouched.
+        db.with_conn(|conn| migrate::refuse_newer(conn)).await?;
         // Written ahead, synced only at a checkpoint: a tool call's two rows
         // wait on no disk sync, which on a busy disk can take seconds, and a
         // committed row survives the app or serve ending however it ends. Only

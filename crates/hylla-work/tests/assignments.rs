@@ -6,10 +6,12 @@ use std::collections::BTreeSet;
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
+use hylla_model::NodeId;
 use hylla_settings::{BoardNames, BoardQueue, QueueStateMeans, shipped_board_queue};
 use hylla_work::{
     Assignment, AssignmentError, AssignmentSet, Author, DeclaredColumns, NewCard, QueueRules,
-    Reader, Sight, WorkError, WorkGraph, WorkLimits, WorkNode, WorkNodeKind, board_order,
+    Reader, Sight, WorkEdge, WorkEdgeKind, WorkError, WorkGraph, WorkLimits, WorkNode,
+    WorkNodeKind, board_order,
 };
 use uuid::Uuid;
 
@@ -178,7 +180,7 @@ async fn assignment_keeps_board_order_and_card_version() {
     );
 }
 
-/// A handover's line is thread activity, as every comment is (DL-616 item 1):
+/// A handover's line is thread activity, as every comment is:
 /// the card it lands on rises to the top of its column. Nothing else moves: the
 /// other cards keep their order, the card keeps its version, and a write on a
 /// card nothing is handed out from stays silent however the queue is declared.
@@ -527,4 +529,149 @@ async fn a_duty_on_a_deleted_card_can_still_be_closed() {
         .expect("there");
     assert_eq!(then.id, held.id);
     assert!(then.record.offer.is_some(), "what waited on it is released");
+}
+
+/// Every open edge row stored from or to `id`, as (from, to, kind), read from
+/// the file itself: a graph read leaves out an edge whose other end is closed.
+fn open_edge_rows(dir: &tempfile::TempDir, id: &NodeId) -> Vec<(String, String, String)> {
+    let plain = rusqlite::Connection::open(dir.path().join("work.db")).expect("plain connection");
+    let mut read = plain
+        .prepare(
+            "SELECT from_id, to_id, relation_kind FROM edges
+             WHERE version_end IS NULL AND (from_id = ?1 OR to_id = ?1)
+             ORDER BY from_id, to_id, relation_kind",
+        )
+        .expect("query");
+    read.query_map([id.as_str()], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })
+    .expect("rows")
+    .collect::<Result<_, _>>()
+    .expect("rows")
+}
+
+/// The one edge row a duty's first write opens.
+fn duty_edge(duty: &NodeId, card: &NodeId) -> (String, String, String) {
+    (duty.to_string(), card.to_string(), "duty_of".to_owned())
+}
+
+/// A duty's first write links it to its card in the graph, and the card stays as
+/// it was: no thread line, the same place in its column, the same last change
+/// and the same version, read whole or by the held board moved forward.
+#[tokio::test]
+async fn a_duty_set_on_a_card_is_linked_to_it_and_leaves_the_card_as_it_was() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let first = card(&work, "first").await;
+    card(&work, "second").await;
+    let order = board_order(&work).await.expect("order");
+    let held = work.board_head().await.expect("board");
+    let head = work.head().await.expect("head");
+    let latest = head.thread_latest(&first.id).expect("latest");
+    let touched = head.card_touched(&first.id).expect("touched");
+
+    let written = write(&work, set(&first, None, "b-an1", 1), None).await;
+
+    assert_eq!(
+        board_order(&work).await.expect("order"),
+        order,
+        "no card moved"
+    );
+    let head = work.head().await.expect("head");
+    assert_eq!(head.thread_latest(&first.id).expect("latest"), latest);
+    assert_eq!(head.card_touched(&first.id).expect("touched"), touched);
+    assert_eq!(
+        head.node(&first.id).expect("card").uuid,
+        first.uuid,
+        "no new card version"
+    );
+    assert!(
+        head.sources_into(&first.id, WorkEdgeKind::On).is_empty(),
+        "no thread line"
+    );
+    assert_eq!(
+        head.sources_into(&first.id, WorkEdgeKind::DutyOf),
+        std::slice::from_ref(&written.id)
+    );
+    assert_eq!(
+        work.edges_from(&written.id).await.expect("edges"),
+        [WorkEdge {
+            from: written.id.clone(),
+            kind: WorkEdgeKind::DutyOf,
+            to: first.id.clone(),
+        }],
+        "one edge, from the duty to its card"
+    );
+    assert_eq!(
+        open_edge_rows(&dir, &written.id),
+        [duty_edge(&written.id, &first.id)]
+    );
+    let moved = work.board_head().await.expect("board");
+    assert_eq!(
+        moved.touched(),
+        held.touched(),
+        "the held board, moved forward, restates the card unchanged"
+    );
+    assert_eq!(moved.order(), held.order());
+}
+
+/// A plain delete closes the duty's edge to the card in its one write and counts
+/// it. The duty stays open as it was, naming the card, with no open edge left.
+#[tokio::test]
+async fn a_plain_delete_closes_the_duty_edge_and_leaves_the_duty_open() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "on").await;
+    let written = write(&work, set(&on, None, "b-an1", 1), None).await;
+    assert_eq!(
+        open_edge_rows(&dir, &on.id),
+        [duty_edge(&written.id, &on.id)],
+        "control"
+    );
+
+    let deleted = work.delete_card(&on).await.expect("delete");
+
+    assert_eq!(deleted.nodes, std::slice::from_ref(&on.id));
+    assert_eq!(deleted.edges_closed, 1, "the duty's edge");
+    assert_eq!(deleted.assignments_left, std::slice::from_ref(&written.id));
+    assert_eq!(
+        work.assignment(&on.id, None).await.expect("read"),
+        Some(written.clone()),
+        "the duty stays open as it was"
+    );
+    assert!(
+        open_edge_rows(&dir, &on.id).is_empty(),
+        "no open edge names the card"
+    );
+    assert!(
+        open_edge_rows(&dir, &written.id).is_empty(),
+        "none leaves the duty"
+    );
+}
+
+/// Only a duty's edge to its own card belongs to the card. A `duty_of` edge into
+/// a card from another card's duty still refuses the card's delete.
+#[tokio::test]
+async fn a_duty_edge_from_another_cards_duty_still_refuses_the_delete() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let target = card(&work, "target").await;
+    let other = card(&work, "other").await;
+    let written = write(&work, set(&other, None, "b-an1", 1), None).await;
+    let plain = rusqlite::Connection::open(dir.path().join("work.db")).expect("plain connection");
+    let moved = plain
+        .execute(
+            "UPDATE edges SET to_id = ?1 WHERE from_id = ?2 AND relation_kind = 'duty_of'",
+            [target.id.as_str(), written.id.as_str()],
+        )
+        .expect("point the edge at the other card");
+    assert_eq!(moved, 1, "control: the duty had its edge");
+
+    let refused = work.delete_card(&target).await;
+
+    assert!(
+        matches!(&refused, Err(WorkError::StillReferenced { node, by })
+            if *node == target.id && by.contains(&written.id)),
+        "{refused:?}"
+    );
 }

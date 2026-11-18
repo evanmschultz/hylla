@@ -65,6 +65,7 @@ import {
   clearFieldDraft,
   type FieldSet,
   fieldDraftKey,
+  heldOrKept,
   readFieldDraft,
   useFieldDraft,
 } from "@/lib/fieldDraft";
@@ -213,7 +214,7 @@ import {
   answerToKey,
   type KeptRecipients,
   keepRecipients,
-  readKept,
+  useKeptTo,
 } from "./keptRecipients";
 import {
   answerDraftKey,
@@ -282,6 +283,7 @@ import { SubCardRow } from "./SubCardRow";
 import { othersCommentsOn } from "./seen";
 import { type SendContent, sameSendContent, useSendKeys } from "./sendKeys";
 import { moveSubCard } from "./subCardMove";
+import { useStagedThread } from "./threadStaging";
 import { UnsentComment } from "./UnsentComment";
 import { leavesTooLittleRoom, useCardHeader } from "./useCardHeader";
 import { WritesOffNote } from "./WritesOff";
@@ -962,12 +964,10 @@ function AnswerForm({
   const toKey = answerToKey(cardId, question.id);
   // Read against the card each time: a change on it since the pick takes the
   // names it removed off the kept list too (DL-694 item 1).
-  const [kept, setKept] = useState(() => readKept(toKey));
-  const to = kept === null ? [...defaultTo] : keptTo(kept);
-  const setTo = (names: string[]): void => {
-    keepRecipients(toKey, names, seen);
-    setKept({ names, seen });
-  };
+  const [kept, setKept, toSent] = useKeptTo(toKey);
+  const to = kept == null ? [...defaultTo] : keptTo(kept);
+  const setTo = (names: string[], how?: FieldSet): void =>
+    setKept({ names, seen }, how);
   // Kept on the board too, so every device the person uses opens it (DL-738).
   const target = useMemo(
     () => ({ card_id: cardId, question_id: question.id }),
@@ -982,9 +982,9 @@ function AnswerForm({
     text,
     setText,
     to,
-    setTo,
+    setTo: (names) => setTo(names, { typed: false }),
     links,
-    setLinks,
+    setLinks: (taken) => setLinks(taken, { typed: false }),
   });
 
   // The board keeps polling through a slow send, so the counts that matter are
@@ -1065,7 +1065,7 @@ function AnswerForm({
       // the answered question never reads as still holding text to send.
       draftSent();
       void board.sent();
-      keepRecipients(toKey, null);
+      toSent();
       setText("");
       setFiles([]);
       setLinks([]);
@@ -1106,7 +1106,7 @@ function AnswerForm({
         }
         draftSent();
         void board.sent();
-        keepRecipients(toKey, null);
+        toSent();
         setText("");
         setState({ kind: "answered" });
         const shown = question.settings_request?.changes.length ?? 0;
@@ -2041,7 +2041,7 @@ function CommentForm({
     // Over a hand pick made while drafts open, card edge-a-recipient-picked-over-a-board-draft-while-the-draft-store-is-closed-is-lost-when-it-opens-2026-11-15
     setTo: (names) => setTo(names, { typed: false }),
     links,
-    setLinks,
+    setLinks: (taken) => setLinks(taken, { typed: false }),
   });
   const keys = useSendKeys();
   const [uncertain, setUncertain] = useState<
@@ -3337,14 +3337,14 @@ function CardGone({
   // Words set aside from the card's boxes are its text too.
   const asides = useAsidesOf(open ? card.id : null);
   const kept = typed === null ? null : [...typed, ...asides];
-  // A comment typed stays in its own box, which stays open under this.
-  const commented =
-    open && readFieldDraft(commentDraftKey(card.id)).trim() !== "";
-  // A store that could not be asked has not said anything was typed either.
-  // An empty one says what is kept, not what was typed: an answer that was
-  // sent and saved leaves nothing kept.
+  // A comment typed stays in its own box, which stays open under this; words
+  // held while its box is shut count, and a box not read is not known.
+  const comment = open ? heldOrKept(commentDraftKey(card.id)) : "";
+  const commented = comment !== null && comment.trim() !== "";
+  // A store not asked has not said anything was typed either. An empty one
+  // says what is kept, not what was typed: a sent, saved answer leaves none.
   const said =
-    kept === null
+    kept === null || (comment === null && kept.length === 0)
       ? "Hylla could not check for text you typed."
       : kept.length === 0 && !commented
         ? "Nothing you typed is kept here."
@@ -3402,13 +3402,14 @@ interface BoxOn {
 }
 
 /**
- * The question the pinned box replies to, or `null` for a comment. What the
- * reader picked holds while it still takes a reply. Else the box stays on what
- * it showed, so a board read never moves it from under what is being typed:
- * a question while it takes a reply, a comment while it holds text. Else the
- * question a push named; else the only open question (`startsOn`). A question
- * this reader has sent a reply to takes no other, and one that closed while
- * text was kept for it still shows it in the box.
+ * The question the pinned box replies to, or `null` for a comment.
+ *
+ * What the reader picked holds while it still takes a reply. Else the box
+ * stays on what it shows while it holds words typed or kept, or its shut
+ * store may keep some (`stays`), so a board read never moves it from under
+ * them. Else the question a push named; else the only open one (`startsOn`).
+ * One replied to from here takes no other; one closed while text was kept
+ * still shows it.
  */
 function replyTarget(
   card: DetailCard,
@@ -3418,10 +3419,11 @@ function replyTarget(
   sent: Readonly<Record<string, KanbanEntry>>,
 ): KanbanQuestion | null {
   const open = (q: KanbanQuestion) => openToReply(q, sent);
-  const takes = (q: KanbanQuestion | undefined): q is KanbanQuestion =>
-    q !== undefined &&
-    !q.error &&
-    (open(q) || strandedOn(q, readFieldDraft(answerDraftKey(card.id, q.id))));
+  const takes = (q?: KanbanQuestion, stays = false): q is KanbanQuestion => {
+    if (q === undefined || q.error) return false;
+    const words = heldOrKept(answerDraftKey(card.id, q.id));
+    return open(q) || (words === null ? stays : strandedOn(q, words));
+  };
   const find = (id: string) => card.questions.find((q) => q.id === id);
   const here = (on: BoxOn | null): on is BoxOn =>
     on !== null && on.cardId === card.id && on.linkedTo === linked;
@@ -3432,10 +3434,14 @@ function replyTarget(
   }
   if (here(shown)) {
     if (shown.questionId === null) {
-      if (readFieldDraft(commentDraftKey(card.id)).trim() !== "") return null;
+      // A shut store may keep comment words, so the box stays a comment. It
+      // also stays one that only the start left, after one of two open
+      // questions is answered, until the store opens: card
+      // edge-comment-box-stays-while-drafts-shut-after-one-of-two-questions-is-answered-2026-11-17.
+      if (heldOrKept(commentDraftKey(card.id))?.trim() !== "") return null;
     } else {
       const q = find(shown.questionId);
-      if (takes(q)) return q;
+      if (takes(q, true)) return q;
     }
   }
   const named = linked === null ? undefined : find(linked);
@@ -4023,6 +4029,8 @@ export function KanbanCardDetail({
         cardBody.removeEventListener(event, intend, { capture: true });
     };
   }, [cardBody, cardId]);
+  // Before the arrivals: they judge where the reader is once the rest is in.
+  const thread = useStagedThread(card, focusQuestionId, cardBody, scrollInCard);
   // Said on the card's status line, as its other news is.
   const arriving = useArrivingComments(
     card,
@@ -4912,10 +4920,11 @@ export function KanbanCardDetail({
                     startsFolded={startsFolded(openOn, "comment")}
                   >
                     <ul
+                      ref={thread.list}
                       data-testid="kanban-thread"
                       className="flex flex-col gap-3"
                     >
-                      {card.comments.map((e) => (
+                      {thread.drawn.map((e) => (
                         <Entry
                           key={e.id}
                           entry={e}
@@ -5089,7 +5098,9 @@ export function KanbanCardDetail({
                   onSaved={(nodeId, sentTo, intent, keepEditor) => {
                     // A late confirmation must not change the newer editor's recipients.
                     if (!keepEditor)
-                      setCommentTo(card, nextAfterSend(startTo, sentTo));
+                      setCommentTo(card, nextAfterSend(startTo, sentTo), {
+                        typed: false,
+                      });
                     setSaved({ cardId: card.id, text: "Comment saved." });
                     // Said in the header, which a short window folded for the
                     // writing.

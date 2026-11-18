@@ -76,7 +76,7 @@ fn category_heading(category: ToolCategory) -> &'static str {
         ToolCategory::Skill => "Skills",
         ToolCategory::Settings => "Settings",
         ToolCategory::Work => "Kanban work graph",
-        ToolCategory::Gdd => "GDD graph-edit + shadow",
+        ToolCategory::Gdd => "GDD graph-edit",
         ToolCategory::Ingest => "Ingest",
     }
 }
