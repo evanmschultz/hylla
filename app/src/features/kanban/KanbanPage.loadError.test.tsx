@@ -363,6 +363,109 @@ describe("KanbanPage with a card open when the board cannot be read", () => {
 });
 
 /**
+ * A board whose reads fail may change unseen, as with the link lost. With the
+ * link up, the line says the board could not be read, never "not connected".
+ */
+describe("KanbanPage when the board cannot be read with the link up", () => {
+  const COULD_NOT_READ =
+    /^Saved .+\. The board could not be read from your computer, so this may be out of date\.$/;
+
+  it("says the board shown may be out of date because it could not be read", async () => {
+    const d = goingDown();
+    render(<KanbanPage client={d.client} />);
+    await screen.findByTestId("kanban-new-card-open");
+    expect(screen.queryByTestId("kanban-stale")).toBeNull();
+
+    d.down();
+    const stale = await screen.findByTestId(
+      "kanban-stale",
+      {},
+      { timeout: POLL_INTERVAL_MS * 4 },
+    );
+    expect(stale.getAttribute("role")).toBe("status");
+    expect(stale.textContent).toMatch(COULD_NOT_READ);
+    expect(stale.textContent).not.toMatch(/not connected/i);
+    // The board read before stays shown.
+    expect(
+      screen.getByRole("button", { name: /^Open Release name/ }),
+    ).toBeTruthy();
+  });
+
+  it("with a card open, the card still says why the board cannot be read", async () => {
+    const d = goingDown();
+    render(<KanbanPage client={d.client} />);
+    const body = await openCard();
+    d.down();
+
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("kanban-stale").textContent).toMatch(
+          COULD_NOT_READ,
+        );
+        expect(
+          within(body).getByTestId("kanban-card-load-error").textContent,
+        ).toContain(BOARD_DOWN);
+      },
+      { timeout: POLL_INTERVAL_MS * 4 },
+    );
+    expect(screen.queryByTestId("kanban-error")).toBeNull();
+  });
+
+  // The board matched in this run, and the link is up: a change still
+  // reaches the desktop, so changes stay on.
+  it("keeps changes on when the board matched before", async () => {
+    const d = goingDown();
+    render(<KanbanPage client={d.client} />);
+    const newCard = await screen.findByTestId("kanban-new-card-open");
+
+    d.down();
+    const stale = await screen.findByTestId(
+      "kanban-stale",
+      {},
+      { timeout: POLL_INTERVAL_MS * 4 },
+    );
+    expect(stale.textContent).toMatch(COULD_NOT_READ);
+    expect(screen.queryByTestId("kanban-writes-off")).toBeNull();
+    expect((newCard as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  // A saved board never matched in this run may be far behind the desktop:
+  // changes stay off until a read matches it.
+  it("keeps changes off on a saved board that has not matched yet", async () => {
+    desktop({
+      hylla_kanban_board: () => {
+        throw BOARD_DOWN;
+      },
+      hylla_kanban_board_mark: () => {
+        throw BOARD_DOWN;
+      },
+    });
+    keepBoardCopiesIn({
+      load: async () => ({
+        copy: applyChanges(null, wholeChanges(BOARD)),
+        savedAt: "2026-10-12T08:00:00Z",
+      }),
+      save: async () => {},
+    });
+    try {
+      render(<KanbanPage />);
+      await waitFor(() =>
+        expect(screen.getByTestId("kanban-stale").textContent).toMatch(
+          COULD_NOT_READ,
+        ),
+      );
+      expect(screen.getByTestId("kanban-writes-off")).toBeTruthy();
+      expect(
+        (screen.getByTestId("kanban-new-card-open") as HTMLButtonElement)
+          .disabled,
+      ).toBe(true);
+    } finally {
+      keepBoardCopiesIn(null);
+    }
+  });
+});
+
+/**
  * Nothing is queued while the computer cannot be reached (the desktop is the
  * only truth): every change is switched off and says why, rather than taking
  * a press and failing after it. What was typed stays in the box.
