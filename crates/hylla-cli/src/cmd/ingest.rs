@@ -768,19 +768,15 @@ pub(crate) async fn next_committed_snapshot(
     storage: &SqliteStorage,
     artifact: &ArtifactRef,
 ) -> anyhow::Result<Snapshot> {
-    let next_band = match Storage::get_artifact(storage, artifact).await {
-        Ok(meta) => meta
-            .latest_version
-            .band()
-            .checked_add(1)
-            .context("committed snapshot band overflow computing next ingest snapshot")?,
-        Err(StorageError::ArtifactNotFound(_)) => 1,
+    let next = match Storage::get_artifact(storage, artifact).await {
+        Ok(meta) => meta.latest_version.next_committed(),
+        Err(StorageError::ArtifactNotFound(_)) => Snapshot::committed(1),
         Err(other) => {
             return Err(anyhow::Error::new(other)
                 .context("read artifact latest_version for default ingest snapshot"));
         }
     };
-    Snapshot::committed(next_band).context("construct next committed ingest snapshot")
+    next.context("construct next committed ingest snapshot")
 }
 
 /// Parses `--release-version` into the bit-packed release identity ([`Version`])

@@ -1,4 +1,4 @@
-use hylla_model::{NodeId, Scope, Snapshot};
+use hylla_model::{NodeId, Scope};
 use hylla_storage::{
     BoardFormat, WorkReceiptProjectionState, WorkReceiptRoute, WorkReceiptStage, WorkReceiptStamp,
     WorkReceiptStamped,
@@ -127,7 +127,7 @@ impl SqliteStorage {
                     BoardFormat::Compact,
                     None,
                 )?;
-                let seq = Snapshot::committed(high.value() / Snapshot::SCALE + 1)?;
+                let seq = high.next_committed()?;
                 let mut written = Vec::with_capacity(stamps.len());
                 {
                     let mut upsert = tx.prepare_cached(STAMP_WORK_RECEIPT_SQL)?;

@@ -2247,17 +2247,12 @@ async fn next_committed_snapshot(
     storage: &dyn Storage,
     artifact: &ArtifactRef,
 ) -> Result<Snapshot, IngestToolError> {
-    let next_band = match storage.get_artifact(artifact).await {
-        Ok(meta) => {
-            let band = meta.latest_version.band();
-            band.checked_add(1).ok_or(IngestToolError::SnapshotDerive(
-                hylla_model::ModelError::SnapshotBandOverflow { band },
-            ))?
-        }
-        Err(StorageError::ArtifactNotFound(_)) => 1,
+    let next = match storage.get_artifact(artifact).await {
+        Ok(meta) => meta.latest_version.next_committed(),
+        Err(StorageError::ArtifactNotFound(_)) => Snapshot::committed(1),
         Err(other) => return Err(IngestToolError::Storage(other)),
     };
-    Snapshot::committed(next_band).map_err(IngestToolError::SnapshotDerive)
+    next.map_err(IngestToolError::SnapshotDerive)
 }
 
 /// The cascade the PDF loader is built from: shipped definition < the `rows`
