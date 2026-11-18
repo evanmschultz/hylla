@@ -43,7 +43,7 @@ impl HyllaServer {
         }
         let mut filtered = BoardFilterReport {
             on_board: Some(visible.len()),
-            threads_omitted: params.include_threads == Some(false),
+            threads_omitted: !params.includes_threads(),
             ..BoardFilterReport::default()
         };
         let mut archived = 0;

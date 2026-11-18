@@ -13,7 +13,8 @@
 //! The caller is resumed by the decision, never held waiting for it: the
 //! request and every row it would write live in `work.db`, so an approval
 //! applies whether or not the asking session is still running, and an answer
-//! reaches it over its board channel or `hylla_card_get` after a restart.
+//! reaches it over its board channel or `hylla_card_get` with
+//! `include_threads` true after a restart.
 //!
 //! Several calls asked together are ONE request: one decision, one write.
 //!
@@ -441,7 +442,7 @@ impl HyllaServer {
                     .map(|r| r.structured_content.unwrap_or(serde_json::Value::Null))
                     .collect::<Vec<_>>(),
                 "notify": pushed,
-                "next": "Nothing is changed yet. The person approves or denies this in the Hylla app, on the desktop or the phone. Their answer comes to you on the board, with their words when they deny it; read it with hylla_card_get on card_id. Calling again makes a second request.",
+                "next": "Nothing is changed yet. The person approves or denies this in the Hylla app, on the desktop or the phone. Their answer comes to you on the board, with their words when they deny it; read it with hylla_card_get on card_id and include_threads true. Calling again makes a second request.",
             })
             .to_string(),
         )]))

@@ -103,7 +103,7 @@ impl Sandbox {
 
     /// The whole board, as a fresh orchestrator serve reads it.
     fn board(&self) -> Value {
-        let read = self.orchestrator(&[("hylla_board_get", json!({}))]);
+        let read = self.orchestrator(&[("hylla_board_get", json!({"include_threads": true}))]);
         ok(&read[0]).clone()
     }
 
