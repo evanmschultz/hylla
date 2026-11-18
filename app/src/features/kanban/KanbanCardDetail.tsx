@@ -263,9 +263,8 @@ import { type CardWords, questionShown } from "./questionShown";
 import { ReplyBoxLabel } from "./ReplyBoxLabel";
 import {
   type Aliases,
-  cardRecipients,
+  commentStartRecipients,
   currentName,
-  defaultRecipients,
   keptOnCard,
   lastRecipientsChange,
   nextAfterSend,
@@ -959,8 +958,8 @@ function AnswerForm({
   // Files saved on the desktop for this reply, sent with it.
   const [files, setFiles] = useState<SavedAttachment[]>([]);
   const [links, setLinks] = useKeptLinks(answerDraftKey(cardId, question.id));
-  // Whoever asked and the default recipients, until the person picks others;
-  // what they pick is kept with the text.
+  // Whoever asked and no one else, until the person picks others; what they
+  // pick is kept with the text.
   const toKey = answerToKey(cardId, question.id);
   // Read against the card each time: a change on it since the pick takes the
   // names it removed off the kept list too (DL-694 item 1).
@@ -3741,14 +3740,13 @@ export function KanbanCardDetail({
     [recipientsDefault, participants, aliases],
   );
   const choices = recipientChoices(names, writers, person);
-  // A reply on a board card starts with the card's own recipients (card
-  // 98ade94c item 4); a run's step card names no one, so its replies start
-  // from the board's defaults. Until the card's history is here, who is off
-  // it is not known: the box names no one, and Send waits for the thread.
+  // A comment on a board card starts with whoever is involved in it and no
+  // default beside them; on the reader's own card that names no one, with no
+  // one. A run's step card names no one, so its comments start from the
+  // board's defaults. Until that card's history is here, who is off it is not
+  // known: the box names no one, and Send waits for the thread.
   const startTo: readonly string[] =
-    card !== null && isBoardCard(card)
-      ? cardRecipients(card, person, aliases)
-      : (defaultRecipients(names, person, card) ?? NO_NAMES);
+    commentStartRecipients(card, names, person) ?? NO_NAMES;
   const commentRecipients: readonly string[] =
     kept === null ? startTo : (keptOnCard(kept, names, card) ?? kept.names);
   // The box takes room from the thread: the entry answered stays in sight.

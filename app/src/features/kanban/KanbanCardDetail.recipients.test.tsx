@@ -45,8 +45,9 @@ await vi.hoisted(async () => {
 });
 
 /**
- * Who what the reader writes on a card goes to (DL-554): the default
- * recipients unless they pick otherwise, and Respond and Respond all, which
+ * Who what the reader writes on a card goes to: whoever is involved, the
+ * default recipients only on a run's step card or a reply to the reader's
+ * own question, and Respond and Respond all, which
  * address exactly whom they say (DL-555 item 3). Then how far each item has
  * got with each recipient (DL-439 item 7).
  */
@@ -304,6 +305,50 @@ describe("the comment box's recipients", () => {
     expect(chips()).toEqual([]);
     await sendComment("Who gets this?");
     expect(c.comment).not.toHaveBeenCalled();
+  });
+
+  it("start as the one session that wrote the card to the reader, with no default beside it", async () => {
+    const c = panel(
+      boardCard({ author: "builder", to: [ME], writers: ["builder"] }),
+      client(),
+      { defaults: ["orchestrator"] },
+    );
+    expect(chips()).toEqual(["builder"]);
+    await sendComment("Only you.");
+    expect(c.comment).toHaveBeenLastCalledWith(
+      CARD,
+      expect.any(String),
+      "Only you.",
+      ["builder"],
+      [],
+    );
+  });
+
+  it("keep the involved session and whom the reader adds from the list", async () => {
+    const c = panel(
+      boardCard({ author: "builder", to: [ME], writers: ["builder"] }),
+      client(),
+      { defaults: ["orchestrator"] },
+    );
+    fireEvent.keyDown(screen.getByRole("button", { name: "Add recipient" }), {
+      key: "Enter",
+    });
+    fireEvent.click(
+      within(await screen.findByRole("menu")).getByRole("menuitemcheckbox", {
+        name: "orchestrator",
+      }),
+    );
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(chips()).toEqual(["builder", "orchestrator"]);
+    await sendComment("Both of you.");
+    expect(c.comment).toHaveBeenLastCalledWith(
+      CARD,
+      expect.any(String),
+      "Both of you.",
+      ["builder", "orchestrator"],
+      [],
+    );
   });
 
   it("offer the default recipients and the card's writers, never the reader", async () => {
@@ -1080,9 +1125,18 @@ describe("who it goes to is kept with the text", () => {
     });
     panel(asked);
     const form = () => screen.getByTestId("kanban-answer-form");
-    fireEvent.click(
-      within(form()).getByRole("button", { name: "Remove lead" }),
+    // The asker alone until the reader adds someone from the list.
+    fireEvent.keyDown(
+      within(form()).getByRole("button", { name: "Add recipient" }),
+      { key: "Enter" },
     );
+    fireEvent.click(
+      within(await screen.findByRole("menu")).getByRole("menuitemcheckbox", {
+        name: "planner",
+      }),
+    );
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     cleanup();
     const c = panel(asked);
     fireEvent.change(within(form()).getByRole("textbox"), {
@@ -1093,7 +1147,10 @@ describe("who it goes to is kept with the text", () => {
         within(form()).getByRole("button", { name: "Send reply" }),
       );
     });
-    expect(c.answer).toHaveBeenCalledWith(CARD, "q-open", "Yes.", ["builder"]);
+    expect(c.answer).toHaveBeenCalledWith(CARD, "q-open", "Yes.", [
+      "builder",
+      "planner",
+    ]);
   });
 });
 
@@ -2495,7 +2552,7 @@ describe("the pinned box's To row on a narrow screen", () => {
 });
 
 describe("a reply's recipients", () => {
-  it("start as whoever asked and the default recipients, and the send says so", async () => {
+  it("start as whoever asked and no default beside them, and the send says so", async () => {
     const c = panel(
       boardCard({
         comments: [],
@@ -2518,17 +2575,41 @@ describe("a reply's recipients", () => {
           .getByRole("group", { name: "To" })
           .querySelectorAll("[data-recipient]"),
       ].map((x) => x.getAttribute("data-recipient")),
-    ).toEqual(["builder", ...DEFAULT_TO]);
+    ).toEqual(["builder"]);
     fireEvent.change(within(form).getByRole("textbox"), {
       target: { value: "Yes." },
     });
     await act(async () => {
       fireEvent.click(within(form).getByRole("button", { name: "Send reply" }));
     });
-    expect(c.answer).toHaveBeenCalledWith(CARD, "q-open", "Yes.", [
-      "builder",
-      ...DEFAULT_TO,
-    ]);
+    expect(c.answer).toHaveBeenCalledWith(CARD, "q-open", "Yes.", ["builder"]);
+  });
+
+  it("start as the default recipients where the reader asked the question themselves", () => {
+    panel(
+      boardCard({
+        comments: [],
+        questions: [
+          {
+            id: "q-open",
+            author: ME,
+            title: "Ready?",
+            body: "",
+            caused_by: null,
+            answers: [],
+          },
+        ],
+      }),
+      client(),
+      { defaults: ["orchestrator"] },
+    );
+    expect(
+      [
+        ...within(screen.getByTestId("kanban-answer-form"))
+          .getByRole("group", { name: "To" })
+          .querySelectorAll("[data-recipient]"),
+      ].map((x) => x.getAttribute("data-recipient")),
+    ).toEqual(["orchestrator"]);
   });
 
   // A reply's To row kept on the device before the card took a default off.

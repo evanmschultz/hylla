@@ -68,8 +68,10 @@ afterEach(() => {
 });
 
 const QUESTION = "q-open";
-/** Whom the reply goes to unless picked otherwise: the asker, then the defaults. */
-const REPLY_DEFAULT = ["builder", ...DEFAULT_TO];
+/** Whom the reply goes to unless picked otherwise: the asker alone. */
+const REPLY_DEFAULT = ["builder"];
+/** The reply's To once the person adds the default beside the asker. */
+const REPLY_PICKED = ["builder", ...DEFAULT_TO];
 const KEPT_TO = ["planner"];
 
 function asked(): KanbanFreeCard {
@@ -153,6 +155,21 @@ async function press(form: HTMLElement, name: string): Promise<void> {
   });
 }
 
+/** Ticks `name` in a box's list of who gets it, and shuts the list. */
+async function add(form: HTMLElement, name: string): Promise<void> {
+  fireEvent.keyDown(
+    within(form).getByRole("button", { name: "Add recipient" }),
+    { key: "Enter" },
+  );
+  fireEvent.click(
+    within(await screen.findByRole("menu")).getByRole("menuitemcheckbox", {
+      name,
+    }),
+  );
+  fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+}
+
 for (const [state, shut] of SHUT) {
   describe(`a reply's To, the drafts ${state} as it shows`, () => {
     const key = answerToKey(CARD, QUESTION);
@@ -173,11 +190,11 @@ for (const [state, shut] of SHUT) {
     it("keeps a pick made meanwhile over the one from before once the drafts open", async () => {
       const open = await shut(await keeping());
       shown(asked());
-      await press(replyForm(), "Remove lead");
-      expect(chips(replyForm())).toEqual(["builder"]);
+      await add(replyForm(), DEFAULT_TO[0]);
+      expect(chips(replyForm())).toEqual(REPLY_PICKED);
       await open();
-      expect(chips(replyForm())).toEqual(["builder"]);
-      expect(readKept(key)?.names).toEqual(["builder"]);
+      expect(chips(replyForm())).toEqual(REPLY_PICKED);
+      expect(readKept(key)?.names).toEqual(REPLY_PICKED);
     });
 
     it("sends to whom it shows while shut, and leaves the To from before kept", async () => {
@@ -194,11 +211,11 @@ for (const [state, shut] of SHUT) {
     it("sends a pick made meanwhile, and keeps neither it nor anything new once the drafts open", async () => {
       const open = await shut(await keeping());
       const desk = shown(asked());
-      await press(replyForm(), "Remove lead");
+      await add(replyForm(), DEFAULT_TO[0]);
       type(replyForm(), "Yes.");
       await press(replyForm(), "Send reply");
       await waitFor(() => expect(desk.replies()).toHaveLength(1));
-      expect(desk.replies()[0].to).toEqual(["builder"]);
+      expect(desk.replies()[0].to).toEqual(REPLY_PICKED);
       await open();
       expect(readKept(key)?.names).toEqual(KEPT_TO);
     });

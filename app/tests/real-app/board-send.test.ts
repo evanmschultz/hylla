@@ -2260,7 +2260,7 @@ describe.skipIf(!declared)(
       timings.card = cardEvent.at - made;
       expect(cardEvent.meta.item_id).toBeTruthy();
 
-      // A question the builder asked: the reply goes to the builder, then the default.
+      // A question the builder asked: the reply goes to the builder alone.
       const key = `realapp-send-ask-${stamp}`;
       // One serve session: the card is first opened once it holds its question.
       const [asked] = workWrites([
@@ -2287,21 +2287,33 @@ describe.skipIf(!declared)(
       await openCard(asked.node_id, "kanban-answer-form");
       await wd.until("the reply's To", async () =>
         JSON.stringify(await chips("kanban-answer-form")) ===
-        JSON.stringify([BUILDER, ORCH])
+        JSON.stringify([BUILDER])
           ? true
           : null,
       );
       await shot("send-8-reply-to");
-      const REPLY = `Yes, ship it ${stamp}.`;
-      const replied = await send("kanban-answer-form", REPLY);
-      const answerEvent = await until(
-        "the reply's channel event",
-        () => channel.about(key).find((e) => e.content.includes(REPLY)) ?? null,
-      );
-      timings.answer = answerEvent.at - replied;
-      expect(answerEvent.meta.kind).toBe("answer");
-      expect(answerEvent.meta.item_id).toBeTruthy();
-      await shot("send-9-reply-sent");
+      // The reply is the builder's alone, so the builder's session hears it.
+      const asker = await Channel.start(BUILDER);
+      try {
+        const REPLY = `Yes, ship it ${stamp}.`;
+        const replied = await send("kanban-answer-form", REPLY);
+        const answerEvent = await until(
+          "the reply's channel event",
+          () => asker.about(key).find((e) => e.content.includes(REPLY)) ?? null,
+        );
+        timings.answer = answerEvent.at - replied;
+        expect(answerEvent.meta.kind).toBe("answer");
+        expect(answerEvent.meta.item_id).toBeTruthy();
+        await shot("send-9-reply-sent");
+        // Not addressed to the default's session, so it is not told. An
+        // absence, which no event shows: the channel is given several checks.
+        await new Promise((r) => setTimeout(r, 4 * POLL_MS));
+        expect(
+          channel.about(key).filter((e) => e.content.includes(REPLY)),
+        ).toEqual([]);
+      } finally {
+        await asker.ended();
+      }
     }, 180_000);
 
     it("a session that connects is in the picker once, stays while connected, and comes off once it ends (card 28e9f4e5 item 1)", async () => {
