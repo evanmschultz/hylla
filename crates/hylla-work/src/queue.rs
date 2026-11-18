@@ -301,6 +301,25 @@ pub fn sees_blocker(sight: &Sight, head: &WorkHead, blocker: &NodeId) -> Result<
     }
 }
 
+/// As [`sees_blocker`], for a read that must answer past a bad row: a blocker
+/// whose own row, or whose card's row, cannot be read is out of sight. Such a
+/// row cannot say which card its id would reveal, and its error names that
+/// card, so neither is shown.
+///
+/// # Errors
+/// Any failure that is not a row that cannot be read
+/// ([`WorkError::is_row_failure`]).
+pub(crate) fn sees_blocker_past_unreadable(
+    sight: &Sight,
+    head: &WorkHead,
+    blocker: &NodeId,
+) -> Result<bool, WorkError> {
+    match sees_blocker(sight, head, blocker) {
+        Err(error) if error.is_row_failure() => Ok(false),
+        seen => seen,
+    }
+}
+
 /// What in `record`'s blockers has not finished, as [`QueueWait::Blocked`]
 /// says it; `None` when all of it has.
 fn open_blockers(
@@ -386,6 +405,31 @@ fn wait_of(view: &View<'_>, assignment: &Assignment) -> Result<Option<QueueWait>
     place_wait(view, record)
 }
 
+/// What a row does to the call judging it when a card it stands on or waits on
+/// cannot be read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BadCard {
+    /// The call fails: a read of the queue says what is wrong.
+    Fails,
+    /// The row is passed over as it stands: it is neither free nor stopped,
+    /// so nothing is handed over or spent for it, and a write goes on for
+    /// every other row. Its error names the card, which may be private, so it
+    /// is not said. Only a row that cannot be read is passed over
+    /// ([`WorkError::is_row_failure`]); any other error fails the call.
+    PassedOver,
+}
+
+impl BadCard {
+    /// `judged`, or `None` when this row is passed over.
+    fn judge<T>(self, judged: Result<T, WorkError>) -> Result<Option<T>, WorkError> {
+        match judged {
+            Ok(judged) => Ok(Some(judged)),
+            Err(error) if self == Self::PassedOver && error.is_row_failure() => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
 /// Lowest rank first, an unranked one last, each tie by id so the order is
 /// the same on every read.
 fn queue_order(assignment: &Assignment) -> (bool, u32, String) {
@@ -401,7 +445,14 @@ fn queue_order(assignment: &Assignment) -> (bool, u32, String) {
 /// holds nothing back. A row on a card gone from out of sight is not told apart here,
 /// since that takes the card's history: it can only wait, so what is owed goes the same
 /// way, and [`WorkGraph::without_rows_gone_from_sight`] takes it out of what is read.
-fn next_among(view: &View<'_>, who: &str) -> Result<NextWork, WorkError> {
+/// A row judged past a card that cannot be read goes as `bad` says. A row so
+/// passed over that was told or begun may still be in its agent's hands, so
+/// nothing more is handed to that agent while it stands.
+fn next_among(view: &View<'_>, who: &str, bad: BadCard) -> Result<NextWork, WorkError> {
+    let in_hand = |assignment: &Assignment| {
+        assignment.record.offer.is_some() || assignment.record.started_by.is_some()
+    };
+    let mut held = false;
     let mut own = Vec::new();
     for assignment in view.rows.values() {
         if !assignment
@@ -412,7 +463,16 @@ fn next_among(view: &View<'_>, who: &str) -> Result<NextWork, WorkError> {
         {
             continue;
         }
-        if sees_card(view.rules.sight, view.head, &assignment.record.card)? == Some(false) {
+        let Some(seen) = bad.judge(sees_card(
+            view.rules.sight,
+            view.head,
+            &assignment.record.card,
+        ))?
+        else {
+            held |= in_hand(assignment);
+            continue;
+        };
+        if seen == Some(false) {
             continue;
         }
         own.push(assignment.clone());
@@ -421,7 +481,11 @@ fn next_among(view: &View<'_>, who: &str) -> Result<NextWork, WorkError> {
     let mut next = None;
     let mut waiting = Vec::new();
     for assignment in own {
-        match wait_of(view, &assignment)? {
+        let Some(wait) = bad.judge(wait_of(view, &assignment))? else {
+            held |= in_hand(&assignment);
+            continue;
+        };
+        match wait {
             None => {
                 if view
                     .rules
@@ -439,8 +503,8 @@ fn next_among(view: &View<'_>, who: &str) -> Result<NextWork, WorkError> {
         }
     }
     Ok(match next {
-        Some(assignment) => NextWork::Next(assignment),
-        None => NextWork::Waiting(waiting),
+        Some(assignment) if !held => NextWork::Next(assignment),
+        _ => NextWork::Waiting(waiting),
     })
 }
 
@@ -691,7 +755,8 @@ impl<'a> QueueWrite<'a> {
     /// [`Self::hand_over_stopped`], and is told to stop by it when the row was
     /// running: a row only waiting has not begun, and a late start is refused to its
     /// face. A card it may not see, or gone, cannot carry the line. Run before
-    /// anything is handed over.
+    /// anything is handed over. A row whose card, or a card it waits on, cannot
+    /// be read is left as it stands, as [`BadCard::PassedOver`] says.
     pub(crate) fn settle(&mut self) -> Result<(), WorkError> {
         let rows = self.assignments()?;
         let view = View {
@@ -708,10 +773,17 @@ impl<'a> QueueWrite<'a> {
                     QueueStateMeans::Waiting | QueueStateMeans::Active
                 )
             });
-            if runs
-                && (record.offer.is_some() || record.started_by.is_some())
-                && let Some(wait) = place_wait(&view, record)?
-            {
+            if !runs || (record.offer.is_none() && record.started_by.is_none()) {
+                continue;
+            }
+            let judged = place_wait(&view, record).and_then(|wait| {
+                wait.map(|wait| {
+                    let seen = sees_card(self.rules.sight, self.head, &record.card)?;
+                    Ok((wait, seen == Some(true)))
+                })
+                .transpose()
+            });
+            if let Some(Some((wait, seen))) = BadCard::PassedOver.judge(judged)? {
                 stopped.push(row.id.clone());
                 if let Some(assignee) = &record.assignee {
                     // An agent that began work knows it from then on, and a line
@@ -725,9 +797,7 @@ impl<'a> QueueWrite<'a> {
                         .rules
                         .state_of(record)
                         .is_some_and(|state| state.means == QueueStateMeans::Active);
-                    if running
-                        && sees_card(self.rules.sight, self.head, &record.card)? == Some(true)
-                    {
+                    if running && seen {
                         self.note_halted(&row.id, &record.card, assignee, wait.said());
                     }
                     let session = self.rules.names.current(assignee).to_owned();
@@ -830,6 +900,7 @@ impl<'a> QueueWrite<'a> {
                 rows: &rows,
             },
             who,
+            BadCard::PassedOver,
         )
     }
 
@@ -843,7 +914,7 @@ impl<'a> QueueWrite<'a> {
             rules: self.rules,
             rows: &rows,
         };
-        Ok(match next_among(&view, who)? {
+        Ok(match next_among(&view, who, BadCard::PassedOver)? {
             NextWork::Next(row) => {
                 let told = self.told_at(&row);
                 let passed_over = told.is_some_and(|told| {
@@ -1104,7 +1175,10 @@ impl<'a> QueueWrite<'a> {
             rules: self.rules,
             rows: &rows,
         };
-        let finished = released(&view, node)?;
+        // A card that cannot be read cannot say it finished.
+        let finished = BadCard::PassedOver
+            .judge(released(&view, node))?
+            .unwrap_or(false);
         let mut held: Vec<String> = Vec::new();
         for row in rows.values() {
             let record = &row.record;
@@ -1172,6 +1246,7 @@ impl WorkGraph {
                 rows: &rows,
             },
             who,
+            BadCard::Fails,
         )?;
         self.without_rows_gone_from_sight(next, &head, rules).await
     }
@@ -1258,13 +1333,15 @@ impl WorkGraph {
 
     /// `who` says it is free: it is told what it does next, and that work is
     /// handed over unless the queue declares this event hands out nothing, or
-    /// it was handed over already.
+    /// it was handed over already. A row of `who`'s on a card that cannot be
+    /// read, or waiting on one, is left out of the answer; [`Self::queue_next`]
+    /// fails on it.
     ///
     /// # Errors
     /// [`WorkError::Drift`] when a rival write changed the assignment, for the
     /// caller to ask again; [`WorkError::BadAssignment`] when `who` means the queue's
     /// own name and is owed work, as it can never read that line, or for a person's
-    /// sight; a malformed row or storage failure.
+    /// sight; a malformed row other than such a card's, or a storage failure.
     pub async fn queue_available(
         &self,
         who: &str,
@@ -2405,7 +2482,7 @@ mod look_tests {
         );
         assert!(
             matches!(
-                next_among(&over_view, "old-r10").expect("view"),
+                next_among(&over_view, "old-r10", BadCard::Fails).expect("view"),
                 NextWork::Next(row) if row.id == aliased_row.id
             ),
             "an older name means its session"
@@ -2428,7 +2505,7 @@ mod look_tests {
                 BTreeSet::from([gone_from_vault.id.clone()]),
                 "only the card gone from out of sight, and control: not one gone in it"
             );
-            let raw = next_among(&on_it, "r12").expect("next");
+            let raw = next_among(&on_it, "r12", BadCard::Fails).expect("next");
             assert!(
                 matches!(&raw, NextWork::Waiting(rows) if rows.len() == 1),
                 "control: the rule alone holds it: {raw:?}"
@@ -2448,8 +2525,8 @@ mod look_tests {
             "r12", "no-one",
         ] {
             assert_eq!(
-                next_among(&over_view, who).expect("view"),
-                next_among(&over_head, who).expect("head"),
+                next_among(&over_view, who, BadCard::Fails).expect("view"),
+                next_among(&over_head, who, BadCard::Fails).expect("head"),
                 "{who}"
             );
             let owed = |over: &WorkHead| {
@@ -2986,5 +3063,36 @@ mod look_tests {
             other => panic!("exactly one lands: {other:?}"),
         }
         assert_eq!(l.now(&on).await.version, won.version);
+    }
+
+    /// Only a row that cannot be read is passed over. Any other error still
+    /// fails the call, and [`BadCard::Fails`] fails on both.
+    #[test]
+    fn only_a_row_that_cannot_be_read_is_passed_over() {
+        let unreadable = || {
+            Err::<(), _>(WorkError::Corrupt {
+                id: hylla_model::NodeIdBuilder::new(
+                    &hylla_model::ArtifactRef::new("hylla.work", "main").expect("artifact"),
+                )
+                .segment(WorkNodeKind::Card.segment())
+                .segment("unreadable")
+                .build(),
+                reason: "not a work row".to_owned(),
+            })
+        };
+        let refused = || {
+            Err::<(), _>(WorkError::Storage(
+                hylla_storage::StorageError::NodeIdentityReadUnsupported,
+            ))
+        };
+        assert!(matches!(BadCard::PassedOver.judge(unreadable()), Ok(None)));
+        assert!(matches!(
+            BadCard::PassedOver.judge(refused()),
+            Err(WorkError::Storage(
+                hylla_storage::StorageError::NodeIdentityReadUnsupported
+            ))
+        ));
+        assert!(BadCard::Fails.judge(unreadable()).is_err());
+        assert!(BadCard::Fails.judge(refused()).is_err());
     }
 }

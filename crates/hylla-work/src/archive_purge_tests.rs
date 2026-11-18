@@ -349,3 +349,161 @@ async fn exercise_move(interrupt: bool, parallel: bool) {
     assert!(report.quarantined.is_empty());
     assert_eq!(report.retained.len(), 1);
 }
+
+/// A duty's edge to an archived card neither keeps the card nor stands as a
+/// linked conflict. The purge closes the edge with the card and leaves the duty
+/// open as it was.
+#[tokio::test]
+async fn a_duty_edge_does_not_hold_a_purged_card_and_closes_with_it() {
+    let (data, config, work) = duty_board().await;
+    let author = Author::new("orch").expect("author");
+    let card = duty_card(&work, "archived").await;
+    let duty = duty_on(&work, &config, &card).await;
+    work.archive_card(&card, author).await.expect("archive");
+    let plan = plan_shipped(&work).await;
+    assert!(
+        hylla_settings::shipped_archive_purge()
+            .expect("declaration")
+            .keep_rules
+            .contains(&hylla_settings::ArchiveKeepRule::Linked),
+        "control: the linked rule is on"
+    );
+    assert_eq!(plan.delete_keys, ["archived"], "the card is not kept");
+    assert!(plan.kept.is_empty(), "{:?}", plan.kept);
+    assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+    assert!(
+        plan.edges
+            .iter()
+            .any(|edge| edge.from == duty.id && edge.to == card.id),
+        "the purge closes the duty's edge"
+    );
+
+    work.execute_archive_purge(&plan).await.expect("purge");
+
+    let plain = rusqlite::Connection::open(data.path().join("work.db")).expect("plain");
+    let open: i64 = plain
+        .query_row(
+            "SELECT COUNT(*) FROM edges WHERE version_end IS NULL AND (from_id = ?1 OR to_id = ?1)",
+            [card.id.as_str()],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(open, 0, "no open edge names the purged card");
+    assert_eq!(
+        work.assignment(&card.id, None).await.expect("read"),
+        Some(duty),
+        "the duty is left open as it was"
+    );
+}
+
+/// Only a duty's edge to its own card is the card's. A `duty_of` edge into an
+/// archived card from another card's duty still keeps it.
+#[tokio::test]
+async fn a_duty_edge_from_another_cards_duty_still_keeps_the_card() {
+    let (data, config, work) = duty_board().await;
+    let author = Author::new("orch").expect("author");
+    let archived = duty_card(&work, "archived").await;
+    let other = duty_card(&work, "other").await;
+    let duty = duty_on(&work, &config, &other).await;
+    let plain = rusqlite::Connection::open(data.path().join("work.db")).expect("plain");
+    let moved = plain
+        .execute(
+            "UPDATE edges SET to_id = ?1 WHERE from_id = ?2 AND relation_kind = 'duty_of'",
+            [archived.id.as_str(), duty.id.as_str()],
+        )
+        .expect("point the edge at the archived card");
+    assert_eq!(moved, 1, "control: the duty had its edge");
+    work.archive_card(&archived, author).await.expect("archive");
+
+    let plan = plan_shipped(&work).await;
+
+    assert!(
+        !plan.delete_keys.iter().any(|key| key == "archived"),
+        "{:?}",
+        plan.delete_keys
+    );
+    assert!(
+        plan.kept.iter().any(|kept| kept.key == "archived"),
+        "{:?}",
+        plan.kept
+    );
+}
+
+/// An empty board with the shipped storage and limits defaults.
+async fn duty_board() -> (tempfile::TempDir, Cascade, WorkGraph) {
+    let data = tempfile::tempdir().expect("data");
+    let mut config = Cascade::new();
+    config.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage"));
+    config.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits"));
+    let db = camino::Utf8PathBuf::from_path_buf(data.path().join("work.db")).expect("path");
+    let work = WorkGraph::open_at(&db, &config).await.expect("work");
+    (data, config, work)
+}
+
+/// A card named `key` in the one column `ready`.
+async fn duty_card(work: &WorkGraph, key: &str) -> WorkNode {
+    let columns = DeclaredColumns::new(["ready"]).expect("columns");
+    work.create_card(
+        NewCard {
+            key: key.into(),
+            author: Author::new("orch").expect("author"),
+            title: key.into(),
+            column: "ready".into(),
+            body: "fixture".into(),
+            to: Vec::new(),
+        },
+        &columns,
+    )
+    .await
+    .expect("card")
+}
+
+/// The shipped purge plan, with the developer protected.
+async fn plan_shipped(work: &WorkGraph) -> ArchivePurgePlan {
+    work.plan_archive_purge(
+        &ArchivePurgePolicy::new(vec!["developer".into()], Vec::new())
+            .expect("policy")
+            .with_declaration(hylla_settings::shipped_archive_purge().expect("declaration")),
+    )
+    .await
+    .expect("plan")
+}
+
+/// A waiting duty on `card`, written by a queue with no triggers.
+async fn duty_on(work: &WorkGraph, config: &Cascade, card: &WorkNode) -> crate::Assignment {
+    let author = Author::new("orch").expect("author");
+    let mut queue = hylla_settings::shipped_board_queue().expect("queue");
+    queue.triggers.clear();
+    let waiting = queue
+        .states
+        .iter()
+        .find(|state| state.means == hylla_settings::QueueStateMeans::Waiting)
+        .expect("declared")
+        .name
+        .clone();
+    let sight = crate::Sight::new(crate::Reader::Agent, BTreeSet::new());
+    let names = hylla_settings::BoardNames::default();
+    work.assignment_set(
+        crate::AssignmentSet {
+            card: card.id.clone(),
+            duty: None,
+            owner: Some("orch".into()),
+            assignee: None,
+            rank: Some(1),
+            state: waiting,
+            blocked_by: Vec::new(),
+            scope: "scope".into(),
+            author,
+        },
+        None,
+        crate::QueueRules {
+            queue: &queue,
+            sight: &sight,
+            names: &names,
+        },
+        &[],
+        &crate::WorkLimits::resolve(config).expect("limits"),
+    )
+    .await
+    .expect("duty")
+}
