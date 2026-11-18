@@ -5408,6 +5408,7 @@ mod tests {
         ArtifactRef, EdgeFamily, Enrichment, EnrichmentStatus, HashHex, NodeCore, NodeIdBuilder,
         Scope, SnapshotWindow, corpus_concept_namespace,
     };
+    use hylla_test_support::rows::{EmbeddingRow, ScopeKey, Window};
     use pretty_assertions::assert_eq;
     use tokio::sync::Barrier;
 
@@ -5456,10 +5457,21 @@ mod tests {
             .await
             .expect("closed corpus node");
         let stored_id = orphan_id.clone();
-        storage.conn.with_conn(move |conn| {
-            conn.execute("INSERT INTO node_embeddings (scope_kind,artifact_id,branch,node_id,facet,embedding,version_start) VALUES ('corpus','','',?,'content',zeroblob(32),?)", (stored_id.as_str(), first.value()))?;
-            Ok(())
-        }).await.expect("legacy open vector");
+        storage
+            .conn
+            .with_conn(move |conn| {
+                EmbeddingRow::new(
+                    ScopeKey::corpus(),
+                    stored_id.as_str(),
+                    "content",
+                    vec![0u8; 32],
+                    Window::open(first.value()),
+                )
+                .insert(conn)?;
+                Ok(())
+            })
+            .await
+            .expect("legacy open vector");
         let source = node_at(first.value());
         let source_id = source.core.id.clone();
         storage
@@ -5551,10 +5563,14 @@ mod tests {
         storage
             .conn
             .with_conn(move |conn| {
-                conn.execute(
-                    "INSERT INTO node_embeddings (scope_kind,artifact_id,branch,node_id,facet,embedding,version_start) VALUES ('corpus','','',?,'content',zeroblob(32),?)",
-                    (stored_id.as_str(), live.value()),
-                )?;
+                EmbeddingRow::new(
+                    ScopeKey::corpus(),
+                    stored_id.as_str(),
+                    "content",
+                    vec![0u8; 32],
+                    Window::open(live.value()),
+                )
+                .insert(conn)?;
                 Ok(())
             })
             .await

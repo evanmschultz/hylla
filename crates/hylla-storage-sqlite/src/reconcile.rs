@@ -524,6 +524,7 @@ mod tests {
         NodeId, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
     };
     use hylla_storage::WorkingAdvance;
+    use hylla_test_support::rows::{NodeRow, ScopeKey, Window};
     use pretty_assertions::assert_eq;
 
     use crate::SqliteStorage;
@@ -1088,15 +1089,16 @@ mod tests {
                 Snapshot::committed(3).unwrap().value(),
             ),
         ] {
+            let (aid, br, id) = (aid.to_owned(), br.to_owned(), id.as_str().to_owned());
             store
                 .conn
-                .execute(
-                    "INSERT INTO nodes
-                        (scope_kind, artifact_id, branch, node_id, kind, name,
-                         version_start, version_end)
-                     VALUES (?1, ?2, ?3, ?4, 'code.Function', 'del', ?5, ?6)",
-                    (sk, aid, br, id.as_str(), vs, ve),
-                )
+                .with_conn_once(move |conn| {
+                    NodeRow::new(ScopeKey::raw(sk, &aid, &br), &id, Window::closed(vs, ve))
+                        .kind("code.Function")
+                        .name("del")
+                        .insert(conn)?;
+                    Ok(())
+                })
                 .await
                 .expect("seed residue row");
         }
@@ -1211,15 +1213,16 @@ mod tests {
         //    fixture, never a behavioral mock.
         let scope = Scope::Artifact(a.clone());
         let (sk, aid, br) = crate::scope_columns(&scope);
+        let (aid, br, node_id) = (aid.to_owned(), br.to_owned(), id.as_str().to_owned());
         store
             .conn
-            .execute(
-                "INSERT INTO nodes
-                    (scope_kind, artifact_id, branch, node_id, kind, name,
-                     version_start, version_end)
-                 VALUES (?1, ?2, ?3, ?4, 'code.Function', 'del', 5, 7)",
-                (sk, aid, br, id.as_str()),
-            )
+            .with_conn_once(move |conn| {
+                NodeRow::new(ScopeKey::raw(sk, &aid, &br), &node_id, Window::closed(5, 7))
+                    .kind("code.Function")
+                    .name("del")
+                    .insert(conn)?;
+                Ok(())
+            })
             .await
             .expect("seed later raw deletion window");
 

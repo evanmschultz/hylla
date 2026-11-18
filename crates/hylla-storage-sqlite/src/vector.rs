@@ -2446,6 +2446,8 @@ impl SqliteStorage {
         snapshot: Snapshot,
         embedding: &[f32],
     ) -> Result<(), SqliteError> {
+        use hylla_test_support::rows::{EmbeddingRow, ScopeKey, Window};
+
         let this = self.clone();
         let (scope, node_id, embedding) = (scope.clone(), node_id.clone(), embedding.to_vec());
         self.conn
@@ -2528,21 +2530,14 @@ impl SqliteStorage {
                                 snapshot.value(),
                             ),
                         )?;
-                        tx.execute(
-                            "INSERT INTO node_embeddings
-                        (scope_kind, artifact_id, branch, node_id, facet, embedding,
-                         version_start, version_end)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
-                            (
-                                scope_kind,
-                                artifact_id,
-                                branch,
-                                node_id.as_str(),
-                                facet,
-                                stored.as_slice(),
-                                snapshot.value(),
-                            ),
-                        )?;
+                        EmbeddingRow::new(
+                            ScopeKey::raw(scope_kind, artifact_id, branch),
+                            node_id.as_str(),
+                            facet,
+                            stored.as_slice(),
+                            Window::open(snapshot.value()),
+                        )
+                        .insert(&tx)?;
                     }
                     // Idempotent re-embed at the SAME snapshot as the open row: overwrite
                     // its vector in place, keeping its window. The latest vector wins at
@@ -2578,21 +2573,14 @@ impl SqliteStorage {
                     }
                     // First embedding for this identity: open a fresh row at `snapshot`.
                     None => {
-                        tx.execute(
-                            "INSERT INTO node_embeddings
-                        (scope_kind, artifact_id, branch, node_id, facet, embedding,
-                         version_start, version_end)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
-                            (
-                                scope_kind,
-                                artifact_id,
-                                branch,
-                                node_id.as_str(),
-                                facet,
-                                stored.as_slice(),
-                                snapshot.value(),
-                            ),
-                        )?;
+                        EmbeddingRow::new(
+                            ScopeKey::raw(scope_kind, artifact_id, branch),
+                            node_id.as_str(),
+                            facet,
+                            stored.as_slice(),
+                            Window::open(snapshot.value()),
+                        )
+                        .insert(&tx)?;
                     }
                 }
 
@@ -2689,6 +2677,7 @@ fn embedding_row_to_hit(row: &Row<'_>) -> Result<SearchHit, SqliteError> {
 #[cfg(test)]
 mod tests {
     use hylla_model::{ArtifactRef, NodeIdBuilder};
+    use hylla_test_support::rows::{EmbeddingRow, NodeRow, ScopeKey, Window};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -5055,15 +5044,16 @@ mod tests {
         version_start: i64,
     ) {
         let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        let row = EmbeddingRow::new(
+            ScopeKey::raw(scope_kind, artifact_id, branch),
+            id.as_str(),
+            "content",
+            blob_literal_bytes(AXIS_0_BLOB),
+            Window::open(version_start),
+        );
         storage
             .conn
-            .execute(
-                "INSERT INTO node_embeddings
-                    (scope_kind, artifact_id, branch, node_id, facet, embedding,
-                     version_start, version_end)
-                 VALUES (?1, ?2, ?3, ?4, 'content', X'0000803F00000000000000000000000000000000000000000000000000000000', ?5, NULL)",
-                (scope_kind, artifact_id, branch, id.as_str(), version_start),
-            )
+            .with_conn_once(move |conn| Ok(row.insert(conn)?))
             .await
             .expect("insert raw vector head");
     }
@@ -6375,13 +6365,11 @@ mod tests {
     /// Inserts an OPEN `nodes` row DIRECTLY in `tx`.
     fn insert_open_node_raw(tx: &Connection, scope: &Scope, id: &NodeId, start: i64) {
         let (sk, aid, br) = scope_columns(scope);
-        tx.execute(
-            "INSERT INTO nodes
-                (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
-             VALUES (?1, ?2, ?3, ?4, 'fn', 'marker', ?5, NULL)",
-            (sk, aid, br, id.as_str(), start),
-        )
-        .expect("open node insert");
+        NodeRow::new(ScopeKey::raw(sk, aid, br), id.as_str(), Window::open(start))
+            .kind("fn")
+            .name("marker")
+            .insert(tx)
+            .expect("open node insert");
     }
 
     /// Inserts an open marker node DIRECTLY in `tx`, so a rolled-back
@@ -7190,25 +7178,28 @@ mod tests {
         let storage = store().await;
         let (sk, aid, br) = scope_columns(&scope);
         let c2 = Snapshot::committed(2).expect("c2");
+        let node = NodeRow::new(
+            ScopeKey::raw(sk, aid, br),
+            "legacy/one",
+            Window::closed(s1().value(), c2.value()),
+        )
+        .kind("fn")
+        .name("legacy");
         storage
             .conn
-            .execute(
-                "INSERT INTO nodes
-                    (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
-                 VALUES (?1, ?2, ?3, 'legacy/one', 'fn', 'legacy', ?4, ?5)",
-                (sk, aid, br, s1().value(), c2.value()),
-            )
+            .with_conn_once(move |conn| Ok(node.insert(conn)?))
             .await
             .expect("a closed legacy node");
+        let vector = EmbeddingRow::new(
+            ScopeKey::raw(sk, aid, br),
+            "legacy/one",
+            "content",
+            blob_literal_bytes(AXIS_0_BLOB),
+            Window::open(s1().value()),
+        );
         storage
             .conn
-            .execute(
-                "INSERT INTO node_embeddings
-                    (scope_kind, artifact_id, branch, node_id, facet, embedding,
-                     version_start, version_end)
-                 VALUES (?1, ?2, ?3, 'legacy/one', 'content', X'0000803F00000000000000000000000000000000000000000000000000000000', ?4, NULL)",
-                (sk, aid, br, s1().value()),
-            )
+            .with_conn_once(move |conn| Ok(vector.insert(conn)?))
             .await
             .expect("its open vector");
 
@@ -7831,19 +7822,16 @@ mod tests {
     #[tokio::test]
     async fn an_open_vector_without_an_open_node_row_fails_loud() {
         let storage = store().await;
+        let orphan = EmbeddingRow::new(
+            ScopeKey::raw("artifact", "github.com/hylla-io/orphan", "main"),
+            "github.com/hylla-io/orphan@main/ghost",
+            "content",
+            blob_literal_bytes(AXIS_0_BLOB),
+            Window::open(1),
+        );
         storage
             .conn
-            .execute(
-                &format!(
-                    "INSERT INTO node_embeddings
-                        (scope_kind, artifact_id, branch, node_id, facet, embedding,
-                         version_start)
-                     VALUES ('artifact', 'github.com/hylla-io/orphan', 'main',
-                             'github.com/hylla-io/orphan@main/ghost', 'content',
-                             {AXIS_0_BLOB}, 1)"
-                ),
-                (),
-            )
+            .with_conn_once(move |conn| Ok(orphan.insert(conn)?))
             .await
             .expect("seed an orphan vector");
         let k = NonZeroU32::new(4).expect("4");

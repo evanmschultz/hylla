@@ -16,6 +16,7 @@ use hylla_storage_sqlite::{
 };
 use hylla_test_support::board_format::{BOARD_FORMATS, BoardFormat, prepare_board_file};
 use hylla_test_support::fixtures::make_node;
+use hylla_test_support::rows::{NodeRow, ScopeKey, Window};
 use rusqlite::Connection;
 
 pub const DIM: usize = 3;
@@ -92,12 +93,13 @@ pub fn raw(path: &Path) -> Connection {
 
 /// Writes the row of `key` open at committed write `write`.
 pub fn insert(conn: &Connection, key: &str, kind: &str, write: i64, content: &str) {
-    conn.execute(
-        "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start, content)
-         VALUES ('artifact', 'hylla.work', 'main', ?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params![id(key), kind, key, at(write).value(), content],
-    )
-    .expect("insert");
+    let scope = ScopeKey::artifact("hylla.work", "main");
+    NodeRow::new(scope, &id(key), Window::open(at(write).value()))
+        .kind(kind)
+        .name(key)
+        .content(content)
+        .insert(conn)
+        .expect("insert");
 }
 
 /// Closes the open row of `key` at `write` and opens a new one with `content`.

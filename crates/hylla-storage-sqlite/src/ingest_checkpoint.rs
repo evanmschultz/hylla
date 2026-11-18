@@ -1384,6 +1384,7 @@ mod tests {
         ArtifactMeta, EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, IngestCandidateApply,
         IngestFinalize, Storage, StorageError,
     };
+    use hylla_test_support::rows::{NodeRow, ScopeKey, Window};
     use rusqlite::types::Value;
 
     use super::*;
@@ -3082,18 +3083,19 @@ mod tests {
         let working = Snapshot::working(1, 3).expect("working");
         storage
             .conn
-            .execute(
-                "INSERT INTO nodes (
-                    scope_kind, artifact_id, branch, node_id, kind, name,
-                    version_start, embedding_rejected
-                 ) VALUES ('artifact', ?1, ?2, 'open-edit', 'code.Function',
-                           'open-edit', ?3, 0)",
-                (
-                    artifact().artifact_id.to_string(),
-                    artifact().branch.to_string(),
-                    working.value(),
-                ),
-            )
+            .with_conn_once(move |conn| {
+                let target = artifact();
+                NodeRow::new(
+                    ScopeKey::artifact(target.artifact_id.as_str(), target.branch.as_str()),
+                    "open-edit",
+                    Window::open(working.value()),
+                )
+                .kind("code.Function")
+                .name("open-edit")
+                .embedding_rejected(false)
+                .insert(conn)?;
+                Ok(())
+            })
             .await
             .expect("open working row");
 
@@ -3140,18 +3142,19 @@ mod tests {
         let candidate = Snapshot::committed(1).expect("c1");
         storage
             .conn
-            .execute(
-                "INSERT INTO nodes (
-                    scope_kind, artifact_id, branch, node_id, kind, name,
-                    version_start, embedding_rejected
-                 ) VALUES ('artifact', ?1, ?2, 'stranded', 'code.Function',
-                           'stranded', ?3, 0)",
-                (
-                    artifact().artifact_id.to_string(),
-                    artifact().branch.to_string(),
-                    candidate.value() + 1,
-                ),
-            )
+            .with_conn_once(move |conn| {
+                let target = artifact();
+                NodeRow::new(
+                    ScopeKey::artifact(target.artifact_id.as_str(), target.branch.as_str()),
+                    "stranded",
+                    Window::open(candidate.value() + 1),
+                )
+                .kind("code.Function")
+                .name("stranded")
+                .embedding_rejected(false)
+                .insert(conn)?;
+                Ok(())
+            })
             .await
             .expect("stranded working row");
 
