@@ -98,8 +98,11 @@
 //! string-literal piece of its `concat!` on its own, never joined. `module::NAME`
 //! takes the const of the file `module.rs` (or `module/mod.rs`) only. A bare
 //! `NAME` takes the const of its own file; when that file defines none it takes
-//! EVERY const of that name in the crate — a DECLARED WIDENING, two-sided like
-//! the one for function names above. THE NAME COUNTS WHEREVER IT STANDS IN THE
+//! the ONE const of that name in the crate. WHEN TWO OR MORE FILES DEFINE THE
+//! NAME, THE BARE USE IS AMBIGUOUS: it takes none of them and the guard FAILS,
+//! naming the function and the candidates, until the use is written
+//! `module::NAME`. Taking every candidate would hand a closer the embedding
+//! statement of another module and excuse it. THE NAME COUNTS WHEREVER IT STANDS IN THE
 //! BODY, run or not, exactly as a literal written there does: a const named in
 //! an unused expression still adds its text to that body.
 //! Excluded by name: a `static`; a const
@@ -610,13 +613,18 @@ fn str_consts(module: &str, src: &str, masked: &Masked) -> Vec<StrConst> {
 /// the predicates below read them as written in that body.
 ///
 /// `module::NAME` takes the const of that module only. A bare `NAME` takes the
-/// const of the function's own module, and every const of that name when its
+/// const of the function's own module, or the one const of that name when its
 /// module defines none.
-fn attribute_consts(funs: &mut [Fun], consts: &[StrConst]) {
+///
+/// Returns the AMBIGUOUS uses, one line each: a bare name its own module does
+/// not define and two or more other modules do. Such a use takes no literal,
+/// so the caller must fail on a non-empty list.
+fn attribute_consts(funs: &mut [Fun], consts: &[StrConst]) -> Vec<String> {
     let mut by_name: BTreeMap<&str, Vec<&StrConst>> = BTreeMap::new();
     for found in consts {
         by_name.entry(found.name.as_str()).or_default().push(found);
     }
+    let mut ambiguous = Vec::new();
     for fun in funs {
         for (qualifier, name) in &fun.names {
             let Some(named) = by_name.get(name.as_str()) else {
@@ -624,18 +632,31 @@ fn attribute_consts(funs: &mut [Fun], consts: &[StrConst]) {
             };
             let home = qualifier.as_deref().unwrap_or(&fun.module);
             let at_home = named.iter().any(|c| c.module == home);
+            let elsewhere = qualifier.is_none() && !at_home;
+            if elsewhere && named.len() > 1 {
+                let modules: Vec<&str> = named.iter().map(|c| c.module.as_str()).collect();
+                ambiguous.push(format!(
+                    "{} {}: bare `{name}` could be the const of {modules:?}",
+                    fun.file, fun.name
+                ));
+                continue;
+            }
             for found in named {
-                if found.module == home || (qualifier.is_none() && !at_home) {
+                if found.module == home || elsewhere {
                     fun.literals.extend(found.literals.iter().cloned());
                 }
             }
         }
     }
+    ambiguous
 }
 
 /// Every function of the given sources, each holding its own literals and those
-/// of the string consts it names.
-fn parse_sources<'a>(files: impl IntoIterator<Item = (&'a Path, &'a str)>) -> Vec<Fun> {
+/// of the string consts it names, and the ambiguous uses [`attribute_consts`]
+/// found.
+fn parse_sources<'a>(
+    files: impl IntoIterator<Item = (&'a Path, &'a str)>,
+) -> (Vec<Fun>, Vec<String>) {
     let mut funs = Vec::new();
     let mut consts = Vec::new();
     for (path, src) in files {
@@ -643,8 +664,8 @@ fn parse_sources<'a>(files: impl IntoIterator<Item = (&'a Path, &'a str)>) -> Ve
         funs.extend(file_funs);
         consts.extend(file_consts);
     }
-    attribute_consts(&mut funs, &consts);
-    funs
+    let ambiguous = attribute_consts(&mut funs, &consts);
+    (funs, ambiguous)
 }
 
 fn parse_source(path: &Path, src: &str) -> (Vec<Fun>, Vec<StrConst>) {
@@ -1035,7 +1056,11 @@ fn names_what_is_not_collected(tx: &Tx) {
     tx.execute(BYTES_SQL, ());
 }
 "#;
-    let funs = parse_sources([(Path::new("rows.rs"), rows)]);
+    let (funs, ambiguous) = parse_sources([(Path::new("rows.rs"), rows)]);
+    assert!(
+        ambiguous.is_empty(),
+        "one file holds no homonym: {ambiguous:?}"
+    );
 
     assert!(is_closer(fun_named(&funs, "closes")));
     let reopens = fun_named(&funs, "reopens");
@@ -1102,15 +1127,32 @@ fn takes_nested(tx: &Tx) {
 fn takes_either(tx: &Tx) {
     tx.execute(X_SQL, ());
 }
+fn takes_the_only_one(tx: &Tx) {
+    tx.execute(Y_SQL, ());
+}
+fn closes_and_names_two_tables(tx: &Tx) {
+    tx.execute(a::X_SQL, ());
+    tx.execute(Z_SQL, ());
+}
 fn takes_none(tx: &Tx) {
     tx.execute(c::X_SQL, ());
     tx.execute(d::X_SQL, ());
 }
 "#;
-    let funs = parse_sources([
+    // One name, two tables: the second would read as accounting for embedding
+    // windows and excuse a closer that names it bare.
+    let node_delete = r#"
+pub(crate) const Z_SQL: &str = "DELETE FROM nodes WHERE node_id = ?1";
+"#;
+    let embedding_delete = r#"
+pub(crate) const Z_SQL: &str = "DELETE FROM node_embeddings WHERE node_id = ?1";
+"#;
+    let (funs, ambiguous) = parse_sources([
         (Path::new("a.rs"), nodes),
         (Path::new("b.rs"), edges),
         (Path::new("d/mod.rs"), nested),
+        (Path::new("e.rs"), node_delete),
+        (Path::new("f.rs"), embedding_delete),
         (Path::new("c.rs"), callers),
     ]);
     let node_close = "update nodes set version_end = ?1 where node_id = ?2";
@@ -1131,10 +1173,26 @@ fn takes_none(tx: &Tx) {
         [edge_close],
         "a bare name takes the const of its own file"
     );
+    assert!(
+        is_closer(fun_named(&funs, "takes_the_only_one")),
+        "a bare name the file does not define takes the one const of that name"
+    );
+    assert!(
+        fun_named(&funs, "takes_either").literals.is_empty(),
+        "a bare name two other files define takes neither"
+    );
+    // The closer keeps the close it names by module and gets nothing from the
+    // ambiguous name, so the embedding statement of `f` cannot excuse it.
+    let two_tables = fun_named(&funs, "closes_and_names_two_tables");
+    assert_eq!(two_tables.literals, [node_close]);
+    assert!(is_closer(two_tables));
     assert_eq!(
-        fun_named(&funs, "takes_either").literals,
-        [node_close, edge_close],
-        "a bare name the file does not define takes every const of that name"
+        ambiguous,
+        [
+            "c.rs takes_either: bare `X_SQL` could be the const of [\"a\", \"b\"]",
+            "c.rs closes_and_names_two_tables: bare `Z_SQL` could be the const of [\"e\", \"f\"]",
+        ],
+        "each ambiguous use is reported, and the main test fails on any"
     );
     assert!(
         is_closer(fun_named(&funs, "takes_nested")),
@@ -1158,7 +1216,12 @@ fn every_committed_node_window_closer_is_swept_before_its_commit() {
         .map(|p| std::fs::read_to_string(p).expect("read source file"))
         .collect();
     let files = paths.iter().map(PathBuf::as_path);
-    let funs = parse_sources(files.zip(sources.iter().map(String::as_str)));
+    let (funs, ambiguous) = parse_sources(files.zip(sources.iter().map(String::as_str)));
+    assert!(
+        ambiguous.is_empty(),
+        "a bare const name two modules define cannot be read; write `module::NAME`:\n{}",
+        ambiguous.join("\n")
+    );
     let mut by_name: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (idx, f) in funs.iter().enumerate() {
         by_name.entry(f.name.clone()).or_default().push(idx);
