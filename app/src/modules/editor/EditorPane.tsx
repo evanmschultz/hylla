@@ -283,8 +283,14 @@ export const EditorPane = memo(
       path,
       onDirtyChange,
     });
+    // Whether the editor is built, so a kept draft can be put into it.
+    const [viewReady, setViewReady] = useState(false);
     const draft = useEditorDraft({
-      enabled: isPhoneBuild(),
+      enabled: true,
+      // The phone asks before it restores; the desktop reopens a file as it
+      // was left, unsaved changes included.
+      auto: !isPhoneBuild(),
+      canApply: viewReady,
       path,
       ready: doc.status === "ready",
       failed: doc.status === "error",
@@ -696,6 +702,7 @@ export const EditorPane = memo(
     const attachEditor = useCallback((r: ReactCodeMirrorRef | null) => {
       cmRef.current = r;
       setZoomHost(r?.editor ?? null);
+      setViewReady(r?.view != null);
     }, []);
     const { level: textZoom, gestures: textGestures } = useViewZoom(
       inCardFile ? zoomHost : null,

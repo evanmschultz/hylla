@@ -1744,22 +1744,6 @@ pub fn quit_sessions() -> usize {
     quit(&LIVE)
 }
 
-/// How many terminals a quit now would end, for the question that asks
-/// before it: every one [`quit_sessions`] does not keep.
-#[tauri::command]
-pub fn pty_quit_ends() -> usize {
-    quit_ends(&LIVE)
-}
-
-fn quit_ends(sessions: &Sessions) -> usize {
-    sessions
-        .read()
-        .unwrap()
-        .values()
-        .filter(|s| !kept_on_quit(s))
-        .count()
-}
-
 /// A terminal the daemon holds lives on into the next launch, wherever it
 /// was started.
 fn kept_on_quit(s: &Session) -> bool {
@@ -2806,7 +2790,6 @@ mod tests {
         let first = spawn_in(map.clone(), 51, cat(), data, exit);
         let (data, exit) = quiet();
         let second = spawn_in(map.clone(), 52, cat(), data, exit);
-        assert_eq!(quit_ends(&map), 2, "both are told as ending");
         assert_eq!(quit(&map), 2);
         wait_for("both shells to end", || !first.alive() && !second.alive());
     }
@@ -3727,11 +3710,6 @@ mod tests {
             assert_eq!((bound.exited, bound.replayed), (None, Replayed::Full));
             assert!(has(&tab, "be2fore"), "the tab shows what it printed before");
 
-            assert_eq!(
-                quit_ends(&map),
-                0,
-                "the question tells no terminal as ending"
-            );
             assert_eq!(quit(&map), 0, "a quit ends no terminal");
             thread::sleep(Duration::from_millis(400));
             assert!(alive(phone_pid), "the phone's shell died with the app");

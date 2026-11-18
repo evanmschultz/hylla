@@ -3,6 +3,7 @@ import {
   type UnsavedDraft,
   unsavedBoardDrafts,
 } from "@/features/kanban/boardDraft";
+import { flushEditorDrafts } from "@/modules/editor/lib/drafts";
 import { deviceDrafts } from "./fieldDraft";
 
 function failure(id: string, what: string, error: unknown): UnsavedDraft {
@@ -38,8 +39,13 @@ export function unsavedDrafts(): UnsavedDraft[] {
   }
 }
 
-/** Board answers can enqueue a box's place, so the device drain must come last. */
+/**
+ * Every open file's unsaved text goes into its device box first, so the
+ * device drain covers it. Board answers can enqueue a box's place, so the
+ * device drain must come last.
+ */
 export async function flushDrafts(): Promise<UnsavedDraft[]> {
+  flushEditorDrafts();
   let board: UnsavedDraft[];
   try {
     board = await flushBoardDrafts();

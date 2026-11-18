@@ -391,7 +391,7 @@ async fn real_app_links_draft_survives_a_relaunch() {
     .await;
 }
 
-/// What the page stored just before an answered Quit is there after a
+/// What the page stored just before a quit is there after a
 /// relaunch: a localStorage key written the moment before the quit
 /// (`app/tests/real-app/quit-flush.ts`).
 #[cfg(target_os = "macos")]
@@ -419,7 +419,7 @@ async fn real_app_quit_after_a_wait_keeps_what_the_page_stored() {
     .await;
 }
 
-/// Words typed into a comment box the moment before an answered Quit reach
+/// Words typed into a comment box the moment before a quit reach
 /// the board's copy of the draft, read after a relaunch before the box opens.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
@@ -441,7 +441,7 @@ async fn real_app_quit_after_a_wait_keeps_the_board_draft() {
     .await;
 }
 
-/// Many localStorage writes in a row, the last just before an answered Quit,
+/// Many localStorage writes in a row, the last just before a quit,
 /// are all there after a relaunch, each as its last write left it.
 ///
 /// This measures WebKit's own localStorage flush, which drafts no longer rely
@@ -476,8 +476,8 @@ async fn real_app_quit_after_a_wait_keeps_a_burst_of_stored_writes() {
     .await;
 }
 
-/// Words typed into a comment box are on this device after an answered Quit
-/// pressed in the same script as the last of them, and the relaunched box
+/// Words typed into a comment box are on this device after a quit
+/// started in the same script as the last of them, and the relaunched box
 /// shows them. Each recovery-store write is held at the page's IPC
 /// (`holdRecoveryWrites` in `app/tests/real-app/quit-flush.ts`), so a quit
 /// that ends the app before the store answers loses the last words.
@@ -493,9 +493,9 @@ async fn real_app_quit_at_once_keeps_a_draft_box_on_this_device() {
     .await;
 }
 
-/// A board the page cannot reach: "Quit Hylla?" says which draft it did not
-/// save and why, the app stays open until "Quit anyway", and the words are
-/// on this device after a relaunch.
+/// A board the page cannot reach: the quit asks nothing and ends the app
+/// with the draft not on the board, and the words are on this device after
+/// a relaunch.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
@@ -508,9 +508,9 @@ async fn real_app_quit_says_a_draft_an_unreachable_board_did_not_take() {
     .await;
 }
 
-/// A save the board took whose answer never came back: the quit says it had
-/// no answer, never that the words are saved, and the relaunched box takes
-/// the landed words for its own, with no clash.
+/// A save the board took whose answer never came back: the quit ends the app
+/// once its bound passes, and the relaunched box takes the landed words for
+/// its own, with no clash.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
@@ -524,7 +524,7 @@ async fn real_app_quit_says_a_draft_whose_save_was_never_answered() {
 }
 
 /// Another device saved newer words first: the quit never writes over them,
-/// says so, and the relaunched box shows both.
+/// and the relaunched box shows both.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
@@ -538,8 +538,7 @@ async fn real_app_quit_never_writes_over_another_devices_draft() {
 }
 
 /// The data folder moved away while the app runs, so settings.db and work.db
-/// refuse every write: Quit says the layout and the draft were not saved,
-/// and "Quit anyway" ends the app.
+/// refuse every write: the quit asks nothing and still ends the app.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]

@@ -7,6 +7,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -14,9 +15,10 @@ import {
 import { toast } from "sonner";
 
 /**
- * iOS can kill a backgrounded app without any unload prompt, so a warning
- * cannot guard a dirty buffer on the phone. The buffer itself is kept on the
- * device until it is saved, reverted or explicitly discarded.
+ * A quit, an update and iOS ending a backgrounded app all end the page
+ * without asking, so no warning guards a dirty buffer. The buffer itself is
+ * kept on the device as a recovery copy until it is saved, reverted or
+ * explicitly discarded; the file on disk is never written from it.
  *
  * Kept in Hylla's recovery store (`lib/deviceDrafts.ts`), one box per file,
  * like every other unsent text on this device: a write there is on disk once
@@ -25,8 +27,20 @@ import { toast } from "sonner";
  * (`olderDrafts` in `lib/fieldDraft.ts`).
  */
 
-/** Coalesces keystrokes; background/pagehide flushes immediately. */
+/** Coalesces keystrokes; a quit, an update, background and pagehide flush at once. */
 export const DRAFT_FLUSH_MS = 400;
+
+/** The flush of every open editor's buffer. */
+const liveFlushers = new Set<() => void>();
+
+/**
+ * Keeps a recovery copy of every open file with unsaved changes now, without
+ * waiting for the keystroke pause. The store's own drain says when the copies
+ * are on disk (`flushDrafts` in `lib/flushDrafts.ts`).
+ */
+export function flushEditorDrafts(): void {
+  for (const flush of [...liveFlushers]) flush();
+}
 
 const NOTICE_ID = "editor-drafts";
 /** The notice overlays the phone footer, where the Save button sits. */
@@ -38,7 +52,28 @@ const NOTICE_MS = 15_000;
  */
 const CLOSED_KEY = "hylla:editor-draft-notice-closed";
 
-export type Draft = { content: string; savedAt: number };
+export type Draft = {
+  content: string;
+  savedAt: number;
+  /**
+   * Names the disk text the edits were made on (`baseOf`). A copy without
+   * one, or whose file has changed on disk since, is never put back unasked.
+   */
+  base?: string;
+};
+
+/**
+ * Names a disk text by its length and FNV-1a 32 over its UTF-16 units:
+ * enough to tell a file changed since a copy was kept, synchronous, and
+ * cheap on a large file.
+ */
+export function baseOf(disk: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < disk.length; i++) {
+    hash = Math.imul(hash ^ disk.charCodeAt(i), 0x01000193);
+  }
+  return `${disk.length}:${(hash >>> 0).toString(16)}`;
+}
 
 function webStorage(): Storage | null {
   try {
@@ -74,12 +109,13 @@ export function readDraft(path: string): Draft | null {
 }
 
 /**
- * Keeps `content` as the edits to `path`. Throws when the store is not
- * installed or the box is paused, so the caller can say the edits are not
- * being kept; a write the store later refuses is said by the box's state.
+ * Keeps `content` as the edits to `path`, made on the disk text `base`
+ * names. Throws when the store is not installed or the box is paused, so the
+ * caller can say the edits are not being kept; a write the store later
+ * refuses is said by the box's state.
  */
-export function writeDraft(path: string, content: string): void {
-  const draft: Draft = { content, savedAt: Date.now() };
+export function writeDraft(path: string, content: string, base?: string): void {
+  const draft: Draft = { content, savedAt: Date.now(), base };
   deviceDrafts().update(boxOf(path), () => ({
     [EDITOR_DRAFT_PART]: JSON.stringify(draft),
   }));
@@ -131,6 +167,15 @@ function useDraftsOpen(enabled: boolean): boolean {
 
 type DraftOptions = {
   enabled: boolean;
+  /**
+   * Puts a kept draft back into a file that reads, as unsaved changes, with
+   * no question, when the file is still the text the draft was made on and
+   * nothing was typed first. A file that changed on disk since, or that
+   * cannot be read, still offers its draft.
+   */
+  auto?: boolean;
+  /** The editor can take `apply` now; an automatic restore waits for it. */
+  canApply?: boolean;
   path: string;
   /** The buffer has loaded from disk; before that there is nothing to guard. */
   ready: boolean;
@@ -156,6 +201,8 @@ export type EditorDraft = {
 
 export function useEditorDraft({
   enabled,
+  auto = false,
+  canApply = true,
   path,
   ready,
   failed,
@@ -167,11 +214,24 @@ export function useEditorDraft({
   const [offer, setOffer] = useState<Draft | null>(null);
   const offerRef = useRef<Draft | null>(null);
   offerRef.current = offer;
+  // The buffer already held this session's typing when the draft was found:
+  // putting the draft back unasked would replace it.
+  const [typedFirst, setTypedFirst] = useState(false);
   const bufferRef = useRef<string | null>(null);
+  // Kept text was put into the buffer and the editor has not yet said the
+  // file is unsaved: a quit in that gap must keep the copy, not drop it.
+  const unreportedRef = useRef(false);
+  if (dirty) unreportedRef.current = false;
   const dirtyRef = useRef(dirty);
-  dirtyRef.current = dirty;
+  dirtyRef.current = dirty || unreportedRef.current;
   const diskRef = useRef(diskContent);
   diskRef.current = diskContent;
+  const diskBase = useMemo(
+    () => (diskContent === null ? undefined : baseOf(diskContent)),
+    [diskContent],
+  );
+  const baseRef = useRef(diskBase);
+  baseRef.current = diskBase;
   const pathRef = useRef(path);
   pathRef.current = path;
   const applyRef = useRef(apply);
@@ -205,11 +265,19 @@ export function useEditorDraft({
       return;
     }
     try {
-      writeDraft(pathRef.current, buffer);
+      writeDraft(pathRef.current, buffer, baseRef.current);
     } catch (e) {
       warnNotKept(e);
     }
   }, [cancelTimer, enabled, warnNotKept]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    liveFlushers.add(flush);
+    return () => {
+      liveFlushers.delete(flush);
+    };
+  }, [enabled, flush]);
 
   // A write the store refused or could not make is said, as a refused one is.
   // A store that never opened is said once for the whole page, with its way
@@ -240,8 +308,29 @@ export function useEditorDraft({
       setOffer(null);
       return;
     }
+    setTypedFirst(bufferRef.current !== null);
     setOffer(draft);
   }, [enabled, open, ready, failed, path]);
+
+  // The kept text goes back as unsaved changes and stays kept: only a save or
+  // a revert drops it. The boot notice stays up for the other files it names.
+  // Unasked only into the text it was made on: a file another program changed
+  // since must not be written over by an auto save nobody chose.
+  const restoring =
+    auto &&
+    ready &&
+    !typedFirst &&
+    offer !== null &&
+    offer.base !== undefined &&
+    offer.base === diskBase;
+  useEffect(() => {
+    if (!restoring || !canApply || offer === null) return;
+    offerRef.current = null;
+    setOffer(null);
+    applyRef.current(offer.content);
+    unreportedRef.current = true;
+    dirtyRef.current = true;
+  }, [restoring, canApply, offer]);
 
   // Only after an edit this session: on load `dirty` is false before the
   // kept draft has been offered, and clearing then would lose it.
@@ -284,6 +373,8 @@ export function useEditorDraft({
     setOffer(null);
     retireNotice();
     applyRef.current(draft.content);
+    unreportedRef.current = true;
+    dirtyRef.current = true;
   }, []);
 
   const discard = useCallback(() => {
@@ -293,7 +384,8 @@ export function useEditorDraft({
     clearDraft(pathRef.current);
   }, []);
 
-  return { offer, note, restore, discard };
+  // A draft on its way back into the file is no question to show.
+  return { offer: restoring ? null : offer, note, restore, discard };
 }
 
 /**

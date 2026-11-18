@@ -94,7 +94,7 @@ export const OLDER_PLACE_PREFIX = "hylla:board-draft:";
 /** Where an older build kept the phone editor's unsaved edits, per file path. */
 export const OLDER_EDITOR_PREFIX = "hylla:editor-draft:";
 /**
- * The box of the phone editor's unsaved edits to one file is this, then the
+ * The box of the editor's unsaved edits to one file is this, then the
  * file's path. Its one part, `draft`, holds the edits as the older build kept
  * them (`modules/editor/lib/drafts.ts`), so a moved copy reads as a new one.
  */

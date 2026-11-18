@@ -1,11 +1,12 @@
-//! Every quit a person starts asks first, in the real app: Cmd-Q, the menu's
-//! Quit, the Dock's Quit, closing the window, and the Mac's own shutdown,
-//! restart and logout. Each is sent the way AppKit
-//! sends it (`src/wdio_native.rs`), and each must raise "Quit Hylla?" with the
-//! app still running. Cancel keeps it running; Quit ends it and leaves the
-//! terminal service and its shell running. A quit sent while the main window
-//! is minimised behind Settings brings that window back to ask. An update's "update now" is the
-//! one quit that does not ask (`real_app_update_keeps_shells.rs`).
+//! No quit asks the person anything, in the real app: Cmd-Q, the menu's Quit,
+//! the Dock's Quit, closing the window, and the Mac's own shutdown, restart
+//! and logout. Each is sent the way AppKit sends it (`src/wdio_native.rs`),
+//! and each must end the app with no dialog shown, leaving the terminal
+//! service and its shell running. The page saves before a person's quit: a
+//! sidebar choice made the moment before is there at the next launch. The
+//! Mac's own quit waits for no page.
+//!
+//! The file keeps the name the gate's filters know it by.
 //!
 //! Opt-in, as every real-app suite is: it opens a window, and it needs a
 //! binary that embeds the front end. `#[ignore]`d, so a default run reports it
@@ -15,18 +16,15 @@
 
 mod real_app;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use real_app::RealApp;
 
 const ASK: Duration = Duration::from_secs(2);
 
-/// What every quit question says first: it is what a quit does now.
-const KEEP_RUNNING: [&str; 2] = [
-    "Your terminals keep running in the background.",
-    "They come back when you open Hylla again.",
-];
+/// Longer than the page may take over its saves before it quits anyway.
+const QUIT_WITHIN: Duration = Duration::from_secs(30);
 
 fn short_dir(prefix: &str) -> tempfile::TempDir {
     tempfile::Builder::new()
@@ -40,22 +38,16 @@ fn alive(pid: u32) -> bool {
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
-/// What the page shows of the quit question now.
-const QUESTION: &str = "const done = arguments[arguments.length - 1];
-  const dialog = [...document.querySelectorAll('[role=\"alertdialog\"]')]
-    .find((d) => d.querySelector('h2')?.textContent === 'Quit Hylla?');
-  if (!dialog) { done({ ok: false }); return; }
-  done({ ok: true,
-    lines: [...(document.getElementById(dialog.getAttribute('aria-describedby'))
-      ?.querySelectorAll('p') ?? [])].map((p) => p.textContent),
-    buttons: [...dialog.querySelectorAll('button')].map((b) => b.textContent)
-      .filter((t) => t) });";
+/// Any dialog the page shows now that asks the person something.
+const DIALOG: &str = "const done = arguments[arguments.length - 1];
+  const dialog = document.querySelector('[role=\"alertdialog\"]');
+  done({ asked: !!dialog, says: dialog?.textContent ?? null });";
 
-/// Waits until the page holds every quit for its question: a quit sent
-/// before then has nobody to ask, and goes through.
+/// Waits until the page holds every quit for its saves: a quit sent before
+/// then goes through with nothing saved, and proves nothing of the page.
 async fn armed(app: &RealApp) {
     app.until_ok(
-        "the quit question to be armed",
+        "the page to hold a quit for its saves",
         Duration::from_secs(60),
         "const done = arguments[arguments.length - 1];
          done({ ok: document.documentElement.dataset.quitGuard === 'armed' });",
@@ -64,8 +56,8 @@ async fn armed(app: &RealApp) {
 }
 
 /// Sends `input` through AppKit and does not wait for its report: a quit
-/// that goes through ends the app inside the call, and its WebDriver with it,
-/// which the caller reads from the pid.
+/// ends the app, and its WebDriver with it, which the caller reads from the
+/// pid.
 async fn send(app: &RealApp, input: serde_json::Value, report: &Path) -> Result<(), String> {
     let asked = app
         .try_run_async_with(
@@ -83,424 +75,78 @@ async fn send(app: &RealApp, input: serde_json::Value, report: &Path) -> Result<
     }
 }
 
-/// The question `input` raised, or why there is none: the app quit without
-/// asking, or neither asked nor quit.
-async fn asked(
+/// Sends `input` and waits for the app to end by itself. An error says why
+/// it did not: the page showed a dialog, or the app still runs.
+async fn quits_unasked(
     app: &RealApp,
     pid: u32,
     what: &str,
     input: serde_json::Value,
     report: &Path,
-) -> Result<serde_json::Value, String> {
+) -> Result<(), String> {
     // A report left from an earlier input would be read as this one's.
     let _ = std::fs::remove_file(report);
     let sent = send(app, input, report).await;
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + QUIT_WITHIN;
     loop {
         // Read from the pid: a WebDriver that stopped answering says nothing
         // on its own about whether the app ended.
         if !alive(pid) {
-            return Err(format!("{what}: the app quit without asking"));
+            return Ok(());
         }
-        let seen = app
-            .try_run_async_with(QUESTION, serde_json::json!([]))
-            .await;
+        // A page on its way out may not answer; only a dialog it shows counts.
+        let seen = app.try_run_async_with(DIALOG, serde_json::json!([])).await;
         if let Ok(seen) = &seen {
-            if seen["ok"] == true {
-                return Ok(seen.clone());
+            if seen["asked"] == true {
+                return Err(format!("{what}: the quit showed a dialog: {seen}"));
             }
         }
         if Instant::now() >= deadline {
             let said = std::fs::read_to_string(report).unwrap_or_else(|e| format!("<{e}>"));
             return Err(format!(
-                "{what}: no question within 20s and the app still runs; sending said {sent:?}, \
-                 the page said {seen:?}, AppKit said {said}"
+                "{what}: the app still runs {QUIT_WITHIN:?} after the quit; sending said \
+                 {sent:?}, the page said {seen:?}, AppKit said {said}"
             ));
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
-/// Waits until the question has finished appearing: a picture taken while it
-/// still fades in shows it half see-through over the page.
-async fn settled(app: &RealApp) {
-    app.until_ok(
-        "the question to finish appearing",
-        Duration::from_secs(10),
-        "const done = arguments[arguments.length - 1];
-         const dialog = document.querySelector('[role=\"alertdialog\"]');
-         const moving = document.getAnimations().filter((a) => a.playState === 'running');
-         done({ ok: !!dialog && moving.length === 0
-                && getComputedStyle(dialog).opacity === '1',
-                moving: moving.length, opacity: dialog && getComputedStyle(dialog).opacity });",
-    )
-    .await;
+/// Keeps the page's own quit (`app_quit`) from ever reaching the app, at the
+/// page's IPC. A quit the app holds for the page then never ends the app, as
+/// this build has no bound on the hold; only a quit that waits for no page
+/// does. The control: a call sent through the same IPC is counted, so a page
+/// whose calls go another way fails here and not by passing.
+const PAGE_NEVER_QUITS: &str = "const done = arguments[arguments.length - 1];
+  const internals = window.__TAURI_INTERNALS__;
+  const original = window.fetch.bind(window);
+  const url = (cmd) => internals.convertFileSrc(cmd, 'ipc');
+  window.__quitHeld = { seen: 0, quits: 0 };
+  window.fetch = (input, options) => {
+    if (input === url('app_quit_guard_ready')) window.__quitHeld.seen++;
+    if (input === url('app_quit')) {
+      window.__quitHeld.quits++;
+      return new Promise(() => {});
+    }
+    return original(input, options);
+  };
+  internals.invoke('app_quit_guard_ready').then(
+    () => done({ ok: window.__quitHeld.seen === 1, seen: window.__quitHeld.seen }),
+    (e) => done({ ok: false, error: String(e) }));";
+
+/// Opens a terminal, quits with `input`, and needs the app gone with no
+/// dialog shown and the terminal service and its shell still running.
+async fn quits_keeping_the_shells(what: &str, input: serde_json::Value) {
+    quits_keeping_the_shells_with(what, input, None).await;
 }
 
-/// Presses the question's button named `name`.
-async fn press(app: &RealApp, name: &str) {
-    let pressed = app
-        .run_async_with(
-            "const done = arguments[arguments.length - 1];
-             const dialog = document.querySelector('[role=\"alertdialog\"]');
-             const button = [...(dialog?.querySelectorAll('button') ?? [])]
-               .find((b) => b.textContent === arguments[0]);
-             if (!button) { done({ ok: false }); return; }
-             button.click();
-             done({ ok: true });",
-            serde_json::json!([name]),
-        )
-        .await;
-    assert_eq!(pressed["ok"], true, "no {name:?} button: {pressed}");
-}
-
-/// Asks with `input`, checks the words, cancels, and checks the app runs on
-/// with the question gone.
-async fn asks_and_cancels(what: &str, input: serde_json::Value) {
-    asks_and_cancels_logging(what, input, None, KEEP_RUNNING[0]).await;
-}
-
-/// [`asks_and_cancels`], also checking the app wrote `logged`: the proof a
-/// system quit's reason reached the app, so the question it raised was not
-/// asked for want of reading it. `first` is the question's first line.
-async fn asks_and_cancels_logging(
-    what: &str,
-    input: serde_json::Value,
-    logged: Option<&str>,
-    first: &str,
-) {
+/// [`quits_keeping_the_shells`], running `before` in the page just before
+/// the quit is sent; it must answer `ok`.
+async fn quits_keeping_the_shells_with(what: &str, input: serde_json::Value, before: Option<&str>) {
     let bin = real_app::wdio_bin(what);
     let data = short_dir("qa");
-    println!("{what}: fresh launch starting");
-    let app = RealApp::launch(&bin, data.path()).await;
-    let pid = app.app.pid.expect("the app's pid");
-    armed(&app).await;
-    let report = data.path().join("native-input.json");
-    let seen = asked(&app, pid, what, input, &report)
-        .await
-        .unwrap_or_else(|why| panic!("{why}"));
-    assert_eq!(seen["lines"][0], first, "{what}: {seen}");
-    assert_eq!(
-        seen["buttons"],
-        serde_json::json!(["Cancel", "Quit"]),
-        "{seen}"
-    );
-    press(&app, "Cancel").await;
-    app.until_ok(
-        "the question to close",
-        Duration::from_secs(10),
-        "const done = arguments[arguments.length - 1];
-         done({ ok: !document.querySelector('[role=\"alertdialog\"]') });",
-    )
-    .await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(alive(pid), "{what}: Cancel quit the app");
-    println!("{what}: asked {seen}, cancelled, still running");
-    let reaped = app.end().await;
-    if let Some(logged) = logged {
-        let out = reaped.output();
-        assert!(
-            out.contains(logged),
-            "{what}: the app never wrote {logged:?}:\n{out}"
-        );
-    }
-    drop(reaped);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
-async fn real_app_the_menus_quit_asks_first() {
-    asks_and_cancels(
-        "real_app_the_menus_quit_asks_first",
-        serde_json::json!({ "kind": "quit_menu_item" }),
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
-async fn real_app_the_docks_quit_asks_first() {
-    asks_and_cancels(
-        "real_app_the_docks_quit_asks_first",
-        serde_json::json!({ "kind": "quit_apple_event" }),
-    )
-    .await;
-}
-
-/// Shutting down, restarting or logging out of the Mac asks, as any terminal
-/// app does (DL-645 item 3): the system's quit, carrying its reason, raises
-/// the question, and Cancel keeps Hylla running. There macOS ends the terminal
-/// service too, so the question says the terminals end (DL-653 item 2). The
-/// quit is sent to this app alone; the Mac is never shut down.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
-async fn real_app_shutting_down_restarting_or_logging_out_asks_first() {
-    for (code, reason, first) in [
-        ("shut", "Shutdown", "Shutting down ends your terminals."),
-        ("rsdn", "Shutdown", "Shutting down ends your terminals."),
-        ("rest", "Restart", "Restarting ends your terminals."),
-        ("rrst", "Restart", "Restarting ends your terminals."),
-        ("logo", "Logout", "Logging out ends your terminals."),
-        ("rlgo", "Logout", "Logging out ends your terminals."),
-    ] {
-        asks_and_cancels_logging(
-            &format!("real_app_shutting_down_restarting_or_logging_out_asks_first ({code})"),
-            serde_json::json!({ "kind": "quit_apple_event", "reason": code }),
-            Some(&format!("the system asks Hylla to quit for a {reason}")),
-            first,
-        )
-        .await;
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
-async fn real_app_closing_the_window_asks_first() {
-    asks_and_cancels(
-        "real_app_closing_the_window_asks_first",
-        serde_json::json!({ "kind": "close_window" }),
-    )
-    .await;
-}
-
-/// What AppKit says of the app's windows now (`wdio_native`'s `window_state`).
-async fn windows(app: &RealApp, report: &Path) -> serde_json::Value {
-    app.native_input(report, serde_json::json!({ "kind": "window_state" }))
-        .await
-}
-
-/// The window `label` in a [`windows`] answer, and its place front to back.
-fn window<'a>(state: &'a serde_json::Value, label: &str) -> (usize, &'a serde_json::Value) {
-    state["windows"]
-        .as_array()
-        .and_then(|all| all.iter().enumerate().find(|(_, w)| w["label"] == label))
-        .unwrap_or_else(|| panic!("no window {label:?}: {state}"))
-}
-
-/// The question shows only in the main window. Minimised, and behind
-/// Settings, it would hold the quit where nobody sees it and Cmd-Q would look
-/// dead, so asking brings it back: out of the Dock, shown, and in front of
-/// Settings. This build runs unseen, so it never makes itself the active app
-/// to do it, and that is checked too. With `HYLLA_REALAPP_SHOT_DIR` set, the
-/// window's pixels are kept there.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
-async fn real_app_a_quit_brings_a_minimised_window_back_to_ask() {
-    let what = "real_app_a_quit_brings_a_minimised_window_back_to_ask";
-    let bin = real_app::wdio_bin(what);
-    let data = short_dir("qm");
-    let app = RealApp::launch(&bin, data.path()).await;
-    let pid = app.app.pid.expect("the app's pid");
-    armed(&app).await;
-    let report = data.path().join("native-input.json");
-    let opened = app
-        .run_async(
-            "const done = arguments[arguments.length - 1];
-             window.__TAURI_INTERNALS__.invoke('open_settings_window', { tab: null })
-               .then(() => done({ ok: true }), (e) => done({ ok: false, error: String(e) }));",
-        )
-        .await;
-    assert_eq!(opened["ok"], true, "{opened}");
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        let state = windows(&app, &report).await;
-        let has = |l: &str| {
-            state["windows"]
-                .as_array()
-                .is_some_and(|all| all.iter().any(|w| w["label"] == l && w["visible"] == true))
-        };
-        if has("settings") {
-            break;
-        }
-        assert!(Instant::now() < deadline, "Settings never showed: {state}");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-    let minimised = app
-        .native_input(&report, serde_json::json!({ "kind": "minimize_window" }))
-        .await;
-    assert_eq!(minimised["miniaturized"], true, "{minimised}");
-    let before = windows(&app, &report).await;
-    let (_, main) = window(&before, "main");
-    assert_eq!(main["miniaturized"], true, "{before}");
-
-    let cmd_q = serde_json::json!({ "kind": "command_key", "chars": "q", "key_code": 12 });
-    let seen = asked(&app, pid, what, cmd_q, &report)
-        .await
-        .unwrap_or_else(|why| panic!("{why}"));
-    assert_eq!(seen["lines"][0], KEEP_RUNNING[0], "{seen}");
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let after = loop {
-        let state = windows(&app, &report).await;
-        let (place, main) = window(&state, "main");
-        if main["miniaturized"] == false && main["visible"] == true && place == 0 {
-            break state;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the question opened but its window did not come back in front: before {before}, \
-             now {state}"
-        );
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    };
-    let (main_at, _) = window(&after, "main");
-    let (settings_at, _) = window(&after, "settings");
-    assert!(
-        main_at < settings_at,
-        "Settings is still over the question: {after}"
-    );
-    assert_eq!(
-        after["app_active"], false,
-        "a build that runs unseen made itself the active app: {after}"
-    );
-    if let Some(dir) = std::env::var_os(real_app::SHOT_DIR_ENV) {
-        settled(&app).await;
-        app.screenshot(&PathBuf::from(dir).join("real-app-quit-question-brought-back.png"))
-            .await;
-    }
-    press(&app, "Cancel").await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(alive(pid), "{what}: Cancel quit the app");
-    println!("{what}: minimised behind Settings {before}; asked {seen}; brought back {after}");
-    drop(app.end().await);
-}
-
-/// The main window's frame, as AppKit keeps it, minimised or not.
-async fn main_frame(app: &RealApp, report: &Path) -> serde_json::Value {
-    let state = windows(app, report).await;
-    window(&state, "main").1["frame"].clone()
-}
-
-/// A quit asked from a minimised window brings it back to ask, and that must
-/// not change the window: the app saves, for its next launch, the size the
-/// person left it at, not whatever size something outside the app gave it
-/// while the question showed.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
-async fn real_app_a_quit_from_a_minimised_window_keeps_its_frame() {
-    let what = "real_app_a_quit_from_a_minimised_window_keeps_its_frame";
-    let bin = real_app::wdio_bin(what);
-    let data = short_dir("qf");
-    let report = data.path().join("native-input.json");
-    let app = RealApp::launch(&bin, data.path()).await;
-    let pid = app.app.pid.expect("the app's pid");
-    armed(&app).await;
-    // The person's own frame, not the one a first launch opens at: a relaunch
-    // that read nothing saved would open at that one, and pass.
-    let opened = main_frame(&app, &report).await;
-    let first = |i: usize| opened[i].as_f64().expect("a frame number");
-    app.native_input(
-        &report,
-        serde_json::json!({
-            "kind": "set_frame",
-            "x": first(0) + 40.0, "y": first(1) + 30.0, "w": first(2) - 60.0, "h": first(3) - 40.0,
-        }),
-    )
-    .await;
-    let before = main_frame(&app, &report).await;
-    assert_ne!(before, opened, "the window kept the frame it opened at");
-    let minimised = app
-        .native_input(&report, serde_json::json!({ "kind": "minimize_window" }))
-        .await;
-    assert_eq!(minimised["miniaturized"], true, "{minimised}");
-    let cmd_q = serde_json::json!({ "kind": "command_key", "chars": "q", "key_code": 12 });
-    asked(&app, pid, what, cmd_q, &report)
-        .await
-        .unwrap_or_else(|why| panic!("{why}"));
-    // What a tiling window manager does to a window back from the Dock: it
-    // gives it a tile's frame while the question shows.
-    let at = |i: usize| before[i].as_f64().expect("a frame number");
-    let tiled = app
-        .native_input(
-            &report,
-            serde_json::json!({
-                "kind": "set_frame",
-                "x": at(0), "y": at(1), "w": at(2) - 120.0, "h": at(3) + 90.0,
-            }),
-        )
-        .await;
-    let asking = main_frame(&app, &report).await;
-    assert_ne!(asking, before, "the window took no tile's frame: {tiled}");
-    let scale = app
-        .try_run_async_with(
-            "const done = arguments[arguments.length - 1]; done(window.devicePixelRatio);",
-            serde_json::json!([]),
-        )
-        .await
-        .ok()
-        .and_then(|s| s.as_f64())
-        .expect("the page's pixel ratio");
-    // The app ends while it answers, so the press may hear nothing back.
-    let pressed = app
-        .try_run_async_with(
-            "const done = arguments[arguments.length - 1];
-             const button = [...document.querySelectorAll('[role=\"alertdialog\"] button')]
-               .find((b) => b.textContent === 'Quit');
-             if (!button) { done({ ok: false }); return; }
-             button.click();
-             done({ ok: true });",
-            serde_json::json!([]),
-        )
-        .await;
-    if let Ok(answer) = &pressed {
-        assert_eq!(answer["ok"], true, "no Quit button: {answer}");
-    }
-    until("the app to quit", Duration::from_secs(30), || {
-        (!alive(pid)).then_some(())
-    });
-    // What the app saved at exit is what the next launch opens at. Read from
-    // the store rather than from a relaunched window: a window manager may
-    // tile a window as it opens, and that frame is the manager's, not the
-    // app's. Under the app's configured identifier, whatever bundle id it ran
-    // as, in the home this launch had.
-    let reaped = app.end().await;
-    let stores: Vec<serde_json::Value> =
-        std::fs::read_dir(reaped.home().join("Library/Application Support"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|d| std::fs::read(d.path().join(".window-state.json")).ok())
-            .filter_map(|bytes| serde_json::from_slice(&bytes).ok())
-            .collect();
-    let [store] = stores.as_slice() else {
-        panic!("not one window-state store in the app's home: {stores:?}");
-    };
-    let saved = (
-        store["main"]["width"].as_f64(),
-        store["main"]["height"].as_f64(),
-    );
-    // What the app said of the frames it kept, for a failure to be read by.
-    let said: Vec<String> = std::fs::read_dir(reaped.home().join("Library/Logs"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|d| std::fs::read_to_string(d.path().join("Hylla.log")).ok())
-        .flat_map(|log| {
-            log.lines()
-                .filter(|l| l.contains("quit:"))
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    println!(
-        "{what}: before {before}; asking {asking}; saved at exit {store}; the app said {said:?}"
-    );
-    assert_eq!(
-        saved,
-        (Some(at(2) * scale), Some(at(3) * scale)),
-        "the size saved at exit is the one the question showed at, not the person's"
-    );
-}
-
-/// Cmd-Q, sent as the key a person presses, asks; Quit then ends the app,
-/// and the terminal service and the shell it holds keep running. With
-/// `HYLLA_REALAPP_SHOT_DIR` set, the question's pixels are kept there.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
-async fn real_app_cmd_q_asks_and_quit_keeps_the_shells() {
-    let what = "real_app_cmd_q_asks_and_quit_keeps_the_shells";
-    let bin = real_app::wdio_bin(what);
-    let data = short_dir("qq");
     let socket = data.path().join(hylla_config::TERMINAL_SESSIONS_SOCKET);
+    println!("{what}: fresh launch starting");
     let app = RealApp::launch(&bin, data.path()).await;
     let pid = app.app.pid.expect("the app's pid");
     open_terminal(&app).await;
@@ -513,52 +159,97 @@ async fn real_app_cmd_q_asks_and_quit_keeps_the_shells() {
     });
     let daemon = hylla_sessions::identify(&socket, ASK).expect("the daemon");
     armed(&app).await;
+    if let Some(before) = before {
+        let ran = app.run_async(before).await;
+        assert_eq!(ran["ok"], true, "{what}: {ran}");
+    }
     let report = data.path().join("native-input.json");
-    let cmd_q = serde_json::json!({ "kind": "command_key", "chars": "q", "key_code": 12 });
-    let seen = asked(&app, pid, what, cmd_q, &report)
+    quits_unasked(&app, pid, what, input, &report)
         .await
         .unwrap_or_else(|why| panic!("{why}"));
-    if let Some(dir) = std::env::var_os(real_app::SHOT_DIR_ENV) {
-        settled(&app).await;
-        app.screenshot(&PathBuf::from(dir).join("real-app-quit-question.png"))
-            .await;
-    }
-    // A desktop terminal, nothing unsaved: only what the quit keeps is said.
-    assert_eq!(seen["lines"], serde_json::json!(KEEP_RUNNING), "{seen}");
-    // The app ends while it answers, so the press may hear nothing back.
-    let pressed = app
-        .try_run_async_with(
-            "const done = arguments[arguments.length - 1];
-             const button = [...document.querySelectorAll('[role=\"alertdialog\"] button')]
-               .find((b) => b.textContent === 'Quit');
-             if (!button) { done({ ok: false }); return; }
-             button.click();
-             done({ ok: true });",
-            serde_json::json!([]),
-        )
-        .await;
-    if let Ok(answer) = &pressed {
-        assert_eq!(answer["ok"], true, "no Quit button: {answer}");
-    }
-    until("the app to quit", Duration::from_secs(30), || {
-        (!alive(pid)).then_some(())
-    });
     let mut reaped = app.end().await;
     // Gone: nothing may signal its pid again, which the system may reuse.
     reaped.pid = None;
-    assert!(alive(daemon.pid), "the quit ended the terminal service");
-    assert!(alive(shell.pid), "the quit ended the shell");
+    assert!(
+        alive(daemon.pid),
+        "{what}: the quit ended the terminal service"
+    );
+    assert!(alive(shell.pid), "{what}: the quit ended the shell");
     let held = hylla_sessions::list(&socket, ASK).expect("the listing");
     assert!(
         held.iter()
             .any(|l| l.session == shell.session && l.pid == shell.pid && l.exited.is_none()),
-        "the shell is not held after the quit: {held:?}"
+        "{what}: the shell is not held after the quit: {held:?}"
     );
     println!(
-        "Cmd-Q asked {seen}; Quit ended pid {pid}; shell {} (pid {}) runs on in daemon pid {}",
+        "{what}: pid {pid} quit unasked; shell {} (pid {}) runs on in daemon pid {}",
         shell.session, shell.pid, daemon.pid
     );
     drop(reaped);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_the_menus_quit_ends_the_app_unasked() {
+    quits_keeping_the_shells(
+        "real_app_the_menus_quit_ends_the_app_unasked",
+        serde_json::json!({ "kind": "quit_menu_item" }),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_the_docks_quit_ends_the_app_unasked() {
+    quits_keeping_the_shells(
+        "real_app_the_docks_quit_ends_the_app_unasked",
+        serde_json::json!({ "kind": "quit_apple_event" }),
+    )
+    .await;
+}
+
+/// Shutting down, restarting or logging out of the Mac: the system's quit,
+/// carrying its reason, ends Hylla at once, with no dialog and without
+/// waiting for the page, since a quit the app holds calls the Mac's shutdown
+/// off. The page here can never quit the app itself ([`PAGE_NEVER_QUITS`]),
+/// so the app ends only if it held nothing. The quit is sent to this app
+/// alone; the Mac is never shut down, so the terminal service is still there
+/// to be checked, and whether the Mac's own shutdown then goes on is not
+/// shown here.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_shutting_down_restarting_or_logging_out_ends_the_app_unheld() {
+    for code in ["shut", "rest", "logo"] {
+        quits_keeping_the_shells_with(
+            &format!(
+                "real_app_shutting_down_restarting_or_logging_out_ends_the_app_unheld ({code})"
+            ),
+            serde_json::json!({ "kind": "quit_apple_event", "reason": code }),
+            Some(PAGE_NEVER_QUITS),
+        )
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_closing_the_window_ends_the_app_unasked() {
+    quits_keeping_the_shells(
+        "real_app_closing_the_window_ends_the_app_unasked",
+        serde_json::json!({ "kind": "close_window" }),
+    )
+    .await;
+}
+
+/// Cmd-Q, sent as the key a person presses.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_cmd_q_ends_the_app_unasked() {
+    quits_keeping_the_shells(
+        "real_app_cmd_q_ends_the_app_unasked",
+        serde_json::json!({ "kind": "command_key", "chars": "q", "key_code": 12 }),
+    )
+    .await;
 }
 
 /// A paused debounce makes the page-exit edge independent of WebDriver speed.
@@ -659,7 +350,7 @@ async fn real_app_quit_keeps_a_sidebar_choice_before_its_debounce() {
     assert_eq!(chose["ok"], true, "{chose}");
     assert_eq!(saved_layout(&app).await["active"]["primary"], "explorer");
     let pid = app.app.pid.expect("app pid");
-    asked(
+    quits_unasked(
         &app,
         pid,
         "quit after a sidebar choice",
@@ -668,22 +359,6 @@ async fn real_app_quit_keeps_a_sidebar_choice_before_its_debounce() {
     )
     .await
     .unwrap_or_else(|why| panic!("{why}"));
-    let pressed = app
-        .try_run_async_with(
-            "const done = arguments[arguments.length - 1];
-             const button = [...document.querySelectorAll('[role=\"alertdialog\"] button')]
-               .find((b) => b.textContent === 'Quit');
-             if (!button) { done({ ok: false }); return; }
-             button.click(); done({ ok: true });",
-            serde_json::json!([]),
-        )
-        .await;
-    if let Ok(answer) = pressed {
-        assert_eq!(answer["ok"], true, "{answer}");
-    }
-    until("the confirmed quit", Duration::from_secs(30), || {
-        (!alive(pid)).then_some(())
-    });
     let mut before = app.end().await;
     before.pid = None;
     let again = RealApp::relaunch(&bin, data.path(), before).await;
@@ -691,7 +366,7 @@ async fn real_app_quit_keeps_a_sidebar_choice_before_its_debounce() {
     assert_eq!(
         saved_layout(&again).await["active"]["primary"],
         "terminals",
-        "Quit discarded the last sidebar choice"
+        "the quit discarded the last sidebar choice"
     );
     again.until_ok(
         "the relaunched sidebar shows Terminals",

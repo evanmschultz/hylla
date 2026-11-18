@@ -3,6 +3,8 @@
 import { createHash } from "node:crypto";
 import { DeviceDrafts } from "@/lib/deviceDrafts";
 import { installDeviceDrafts } from "@/lib/fieldDraft";
+import { flushDrafts } from "@/lib/flushDrafts";
+import { EditorView } from "@codemirror/view";
 import { MemoryRecoveryStore } from "@/lib/fieldDraft.test-support";
 import { ThemeProvider } from "@/modules/theme";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
@@ -26,11 +28,11 @@ import {
   vi,
 } from "vitest";
 import { EditorPane } from "./EditorPane";
-import { readDraft, useDraftNotice, writeDraft } from "./lib/drafts";
+import { baseOf, readDraft, useDraftNotice, writeDraft } from "./lib/drafts";
 
 // The editor, its document, its kept drafts and the theme run for real. Only
 // the desktop answers, through Tauri's own IPC mock, in its reply shapes; the
-// phone's recovery store answers from memory under the real store's rules,
+// device's recovery store answers from memory under the real store's rules,
 // and its web storage, which keeps only the closed notice, is a Map, as jsdom
 // here has none.
 await vi.hoisted(async () => {
@@ -200,6 +202,89 @@ describe("a file that is gone", () => {
       await screen.findByText("Permission denied (os error 13)"),
     ).toBeTruthy();
     expect(screen.queryByText(GONE_WORDS)).toBeNull();
+  });
+});
+
+describe("on the desktop, a file with unsaved changes at a quit", () => {
+  const NOTES = "/w/notes.md";
+  let dirty: boolean[];
+
+  beforeEach(() => {
+    vi.stubEnv("MODE", "test");
+    dirty = [];
+  });
+
+  const open = () =>
+    render(
+      <ThemeProvider>
+        <EditorPane path={NOTES} onDirtyChange={(d) => dirty.push(d)} />
+      </ThemeProvider>,
+    );
+
+  const shown = (container: HTMLElement) =>
+    container.querySelector(".cm-content")?.textContent;
+
+  it("is kept as a recovery copy, and opens again with it as unsaved changes, the file on disk as it was", async () => {
+    files[NOTES] = "on disk\n";
+    const first = open();
+    await waitFor(() => expect(shown(first.container)).toBe("on disk"));
+    const content = first.container.querySelector<HTMLElement>(".cm-content");
+    if (content === null) throw new Error("the editor did not mount");
+    const view = EditorView.findFromDOM(content);
+    act(() =>
+      view?.dispatch({
+        changes: { from: 0, insert: "typed " },
+        userEvent: "input",
+      }),
+    );
+    await waitFor(() => expect(dirty[dirty.length - 1]).toBe(true));
+    // The quit's own save: it does not wait for the keystroke pause.
+    let left: unknown;
+    await act(async () => {
+      left = await flushDrafts();
+    });
+    expect(left).toEqual([]);
+    expect(readDraft(NOTES)?.content).toBe("typed on disk\n");
+
+    // The next launch: the same store, a new page.
+    cleanup();
+    dirty = [];
+    const second = open();
+    await waitFor(() => expect(shown(second.container)).toBe("typed on disk"));
+    await waitFor(() => expect(dirty[dirty.length - 1]).toBe(true));
+    // Nothing asked, nothing written: the text is back as unsaved changes.
+    expect(screen.queryByRole("alert", { name: /Unsaved edits/ })).toBeNull();
+    expect(asked).toEqual([]);
+    expect(files[NOTES]).toBe("on disk\n");
+    expect(readDraft(NOTES)?.content).toBe("typed on disk\n");
+  });
+
+  it("with the file changed on disk since, offers the kept text and puts nothing into the file unasked", async () => {
+    files[NOTES] = "changed by another program\n";
+    writeDraft(NOTES, "typed on disk\n", baseOf("on disk\n"));
+    const { container } = open();
+    await waitFor(() =>
+      expect(shown(container)).toBe("changed by another program"),
+    );
+    expect(await screen.findByRole("button", { name: "Restore" })).toBeTruthy();
+    // The newer file is what the editor holds, saved: no auto save can write
+    // the kept text over it until the person chooses.
+    expect(shown(container)).toBe("changed by another program");
+    expect(dirty).not.toContain(true);
+    expect(asked).toEqual([]);
+    expect(files[NOTES]).toBe("changed by another program\n");
+    expect(readDraft(NOTES)?.content).toBe("typed on disk\n");
+  });
+
+  it("with the file gone at the next launch, offers the kept text and writes nothing unasked", async () => {
+    writeDraft(GONE, "kept edit");
+    mount();
+    await offer();
+    expect(
+      screen.getByRole("button", { name: "Save as new file" }),
+    ).toBeTruthy();
+    expect(asked).toEqual([]);
+    expect(readDraft(GONE)?.content).toBe("kept edit");
   });
 });
 

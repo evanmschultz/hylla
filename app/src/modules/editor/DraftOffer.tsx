@@ -15,9 +15,10 @@ type Props = {
 };
 
 /**
- * Edits the phone kept for a file, offered until the person picks: put them
- * back (or, with no file to put them in, save them as one), or delete them.
- * Phone-only, so its controls are finger size.
+ * Edits kept for a file, offered until the person picks: put them back (or,
+ * with no file to put them in, save them as one), or delete them. The phone
+ * offers every kept copy; the desktop only one it cannot put back unasked,
+ * as when the file changed on disk since. Its controls are finger size.
  */
 export function DraftOffer({
   savedAt,
