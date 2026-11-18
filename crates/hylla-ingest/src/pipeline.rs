@@ -764,6 +764,10 @@ where
     skip_list: SkipList,
     plain_text: bool,
     structural_only: bool,
+    /// Test-only: every language-server pass asks about every file. See
+    /// [`Self::with_every_pass_in_full`].
+    #[cfg(feature = "test-doubles")]
+    every_pass_in_full: bool,
     #[cfg(test)]
     stop_after_candidate_apply_once: AtomicBool,
     #[cfg(test)]
@@ -829,6 +833,8 @@ where
             skip_list: SkipList::shipped(),
             plain_text: false,
             structural_only: false,
+            #[cfg(feature = "test-doubles")]
+            every_pass_in_full: false,
             #[cfg(test)]
             stop_after_candidate_apply_once: AtomicBool::new(false),
             #[cfg(test)]
@@ -849,6 +855,28 @@ where
     pub fn with_structural_only(mut self) -> Self {
         self.structural_only = true;
         self
+    }
+
+    /// Test-only: every language-server pass of an ingest again asks about
+    /// every file, as a first ingest does, and takes no edge from the prior
+    /// graph. The parity test ingests with and without it and compares every
+    /// edge. Every pass runs in full today, so it changes nothing yet.
+    ///
+    /// Behind the `test-doubles` feature, which only dev-dependencies turn on
+    /// (`xtask test-doubles-guard` refuses any other edge): no command,
+    /// setting or tool can reach it.
+    #[cfg(feature = "test-doubles")]
+    #[must_use]
+    pub fn with_every_pass_in_full(mut self) -> Self {
+        self.every_pass_in_full = true;
+        self
+    }
+
+    /// Whether [`Self::with_every_pass_in_full`] was called on this pipeline.
+    #[cfg(feature = "test-doubles")]
+    #[must_use]
+    pub fn runs_every_pass_in_full(&self) -> bool {
+        self.every_pass_in_full
     }
 
     /// This ingest's plain-text declaration. With it, a file
@@ -1800,8 +1828,8 @@ where
         // makes the parallel `ChangeSet`/report byte-identical to a serial run.
         let mut per_file: Vec<Option<FileWork>> = (0..walked.len()).map(|_| None).collect();
 
-        // Per-file cross-file FACTS (bage import/export §8c + scope/occurrence
-        // §8d), keyed by walk index like `per_file`. Filled only for
+        // Per-file cross-file FACTS (bage import/export + scope/occurrence),
+        // keyed by walk index like `per_file`. Filled only for
         // `Route::Bage` code files (markdown/unsupported languages yield `None`);
         // consumed by the single-writer XH2 imports + XH3 references passes below
         // AFTER every worker finishes.

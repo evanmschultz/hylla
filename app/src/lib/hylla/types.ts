@@ -686,6 +686,12 @@ export interface ProviderSettingWire {
   setting: ProviderSetting;
   /** Last-write time as Unix epoch SECONDS — OUTPUT-only (backend stamps). */
   updated_at: number;
+  /**
+   * OUTPUT-only. Set when the backend's screen refused a stored field: the
+   * reason names the provider and the rule, and each `withheld` field is sent
+   * empty (`base_url`, `auth_mode`) or absent (the others).
+   */
+  fault?: { reason: string; withheld: string[] };
 }
 
 /**
