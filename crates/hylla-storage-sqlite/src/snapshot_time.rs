@@ -1,5 +1,5 @@
 //! When each snapshot was made, and through it when each version row's window
-//! opened and closed (DL-595 item 1).
+//! opened and closed.
 //!
 //! The `snapshots` table holds one row per snapshot any window names, written
 //! by the triggers [`crate::schema::snapshot_trigger_sql`] puts on every

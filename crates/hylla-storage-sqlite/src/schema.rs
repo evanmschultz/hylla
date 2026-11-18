@@ -50,6 +50,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 use hylla_storage::{BoardFormat, WORK_FORMAT_COMPACT};
 
+use crate::window::{window_closed, window_open};
 use crate::{SqliteError, SqliteStorage, StoreRole};
 
 /// Column names of `table` in declaration order.
@@ -512,7 +513,9 @@ DROP INDEX IF EXISTS idx_nodes_identity;
 
 CREATE INDEX IF NOT EXISTS idx_nodes_open_by_file
     ON nodes (scope_kind, artifact_id, branch, file_path)
-    WHERE version_end IS NULL;
+    WHERE "#,
+    window_open!(),
+    r#";
 
 CREATE TABLE IF NOT EXISTS edges "#,
     edges_columns!(),
@@ -528,7 +531,9 @@ DROP INDEX IF EXISTS idx_edges_identity;
 -- partial index (open rows only) serves the indexed per-node `to_id` lookup.
 CREATE INDEX IF NOT EXISTS idx_edges_open_by_to
     ON edges (scope_kind, artifact_id, branch, to_id)
-    WHERE version_end IS NULL;
+    WHERE "#,
+    window_open!(),
+    r#";
 
 CREATE TABLE IF NOT EXISTS snapshot_versions "#,
     snapshot_versions_columns!(),
@@ -663,7 +668,8 @@ CREATE INDEX IF NOT EXISTS idx_nodes_review_due
 
 /// The expression matches the high-water aggregates so retained history needs
 /// one endpoint seek per table, not a scan of every window in the scope.
-const HIGH_WATER_INDEX_SQL: &str = r#"
+const HIGH_WATER_INDEX_SQL: &str = concat!(
+    r#"
 CREATE INDEX IF NOT EXISTS idx_nodes_high_water
     ON nodes (scope_kind, artifact_id, branch, COALESCE(version_end, version_start));
 CREATE INDEX IF NOT EXISTS idx_edges_high_water
@@ -675,10 +681,15 @@ CREATE INDEX IF NOT EXISTS idx_edges_opened
 CREATE INDEX IF NOT EXISTS idx_edges_into
     ON edges (scope_kind, artifact_id, branch, to_id, version_start);
 CREATE INDEX IF NOT EXISTS idx_nodes_closed
-    ON nodes (scope_kind, artifact_id, branch, version_end) WHERE version_end IS NOT NULL;
+    ON nodes (scope_kind, artifact_id, branch, version_end) WHERE "#,
+    window_closed!(),
+    r#";
 CREATE INDEX IF NOT EXISTS idx_edges_closed
-    ON edges (scope_kind, artifact_id, branch, version_end) WHERE version_end IS NOT NULL;
-"#;
+    ON edges (scope_kind, artifact_id, branch, version_end) WHERE "#,
+    window_closed!(),
+    r#";
+"#
+);
 
 /// One entry per open node window, so a read of an identity's open row seeks
 /// that row alone. The primary key's index holds every version of the
@@ -686,10 +697,14 @@ CREATE INDEX IF NOT EXISTS idx_edges_closed
 /// history; a board column that has taken thousands of cards holds thousands.
 /// A read is allowed this index only when its own WHERE holds the term
 /// `version_end IS NULL` as written here.
-const OPEN_NODE_INDEX_SQL: &str = r#"
+const OPEN_NODE_INDEX_SQL: &str = concat!(
+    r#"
 CREATE INDEX IF NOT EXISTS idx_nodes_open
-    ON nodes (scope_kind, artifact_id, branch, node_id) WHERE version_end IS NULL;
-"#;
+    ON nodes (scope_kind, artifact_id, branch, node_id) WHERE "#,
+    window_open!(),
+    r#";
+"#
+);
 
 impl SqliteStorage {
     /// Idempotently creates every table/index/trigger this adapter needs —
