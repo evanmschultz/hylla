@@ -100,6 +100,11 @@ impl FakeTimer {
     pub fn step_back(&self, ms: i64) {
         *lock(&self.now) -= ms;
     }
+
+    /// Steps the wall time forward; the elapsed time stays.
+    pub fn step_forward(&self, ms: i64) {
+        *lock(&self.now) += ms;
+    }
 }
 
 #[async_trait]

@@ -105,29 +105,46 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
         Ok(renewed)
     }
 
-    /// Renews a lease that leaves less room than the request timeout, so a
-    /// call whose failure can count against a piece gets its full time. The
-    /// store refuses to renew a lease that has ended.
+    /// Renews a lease that leaves less room than the request timeout. It
+    /// promises no room: time can pass after it, so the caller measures the
+    /// room again with [`Self::timeout_now`] just before a call. The store
+    /// refuses to renew a lease that has ended.
+    ///
+    /// The store renews to `lease_ms` past its own time, so when a renewed
+    /// lease still leaves too little room and `lease_ms` less
+    /// `lease_margin_ms` is below `request_timeout_ms`, no renewal can ever
+    /// make room: the turn ends as a setting fault. With sound settings,
+    /// too little room after a renewal means the clock moved or the
+    /// renewal itself was slow; the caller measures again and, while its
+    /// rounds last, renews again.
     pub(super) async fn make_room(&mut self) -> Step<()> {
         let fence = self.fence_now()?;
-        if self.room(&fence) >= self.settings.request_timeout_ms {
+        let timeout_ms = self.settings.request_timeout_ms;
+        if self.room(&fence) >= timeout_ms {
             return Ok(());
         }
         let fence = self.renew(&fence).await?;
-        if self.room(&fence) <= 0 {
+        let most_ms = self
+            .settings
+            .lease_ms
+            .saturating_sub(self.settings.lease_margin_ms);
+        if self.room(&fence) < timeout_ms && most_ms < timeout_ms {
             return Err(Turn::PortError {
-                message: "the lease leaves no room for a model call: lease_ms must exceed lease_margin_ms".to_owned(),
+                message: "the lease leaves too little room for a model call: lease_ms less lease_margin_ms must be at least request_timeout_ms".to_owned(),
             });
         }
         Ok(())
     }
 
-    /// The timeout for a model call made now: the request timeout, cut to
-    /// the lease's time left now less the margin. `None` when no room is
-    /// left. It awaits nothing, so the caller can call the model at once.
+    /// The timeout for a model call made now: always the full request
+    /// timeout, or `None` when the lease's time left now, less the margin,
+    /// is below it. A request is never sent with less time, since a
+    /// request cut short fails and can count against a piece. It awaits
+    /// nothing, so the caller can call the model at once.
     pub(super) fn timeout_now(&self) -> Step<Option<i64>> {
         let room = self.room(&self.fence_now()?);
-        Ok((room > 0).then(|| room.min(self.settings.request_timeout_ms)))
+        let timeout_ms = self.settings.request_timeout_ms;
+        Ok((room >= timeout_ms).then_some(timeout_ms))
     }
 
     fn room(&self, fence: &Fence) -> i64 {

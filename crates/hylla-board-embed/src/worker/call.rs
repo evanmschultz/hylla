@@ -46,8 +46,8 @@ pub(super) struct Answers {
 
 type Answer = Result<Vec<TextResult>, ModelFailure>;
 
-/// How many times a request's policy check may use up the lease's room
-/// before the turn gives the request up.
+/// How many rounds may find less room than the request timeout just before
+/// a request, after a renewal, before the turn gives the request up.
 const ROUNDS: u32 = 2;
 
 /// Pieces that may fail alone, with no real piece answered, before the turn
@@ -278,34 +278,44 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
     /// does not check it. `Ok` inside means the provider answered the probe,
     /// and nothing more; `Err` inside holds the reason the probe failed,
     /// a provider that says to come back later included.
+    ///
+    /// The probe gets the full request timeout, as [`Self::send`] gives a
+    /// request: when the room left is below it, nothing is sent and the
+    /// next round renews; after `ROUNDS` the turn ends as `NoRoom`.
     async fn provider_works(
         &mut self,
         generation: &str,
         answers: &mut Answers,
     ) -> Step<Result<(), String>> {
-        self.make_room().await?;
-        let timeout_ms = self.timeout_now()?.ok_or(Turn::NoRoom)?;
-        answers.called = true;
-        let probe = vec![PROBE_TEXT.to_owned()];
-        match self.embed_within(generation, probe, timeout_ms).await {
-            Ok(_) => Ok(Ok(())),
-            Err(ModelFailure::OtherModel) => Err(self.model_changed()),
-            Err(
-                ModelFailure::ProviderWide { reason }
-                | ModelFailure::Later { reason }
-                | ModelFailure::Request { reason },
-            ) => Ok(Err(reason)),
+        for _ in 0..ROUNDS {
+            self.make_room().await?;
+            let Some(timeout_ms) = self.timeout_now()? else {
+                continue;
+            };
+            answers.called = true;
+            let probe = vec![PROBE_TEXT.to_owned()];
+            return match self.embed_within(generation, probe, timeout_ms).await {
+                Ok(_) => Ok(Ok(())),
+                Err(ModelFailure::OtherModel) => Err(self.model_changed()),
+                Err(
+                    ModelFailure::ProviderWide { reason }
+                    | ModelFailure::Later { reason }
+                    | ModelFailure::Request { reason },
+                ) => Ok(Err(reason)),
+            };
         }
+        Err(Turn::NoRoom)
     }
 
-    /// One model call. Each round renews a lease with less room left than
-    /// the request timeout, then
+    /// One model call, always with the full request timeout. Each round
+    /// renews a lease with less room left than the request timeout, then
     /// policy clears the request as the last await before the call; `None`
-    /// when it left nothing to send. The timeout is the lease's time left,
-    /// less the margin, measured after that check. When the check used the
-    /// room up, the next round renews and checks policy again; after
-    /// `ROUNDS` the turn ends as `NoRoom` and nothing is sent. No store
-    /// call is open while the model runs.
+    /// when it left nothing to send. The room is measured again after that
+    /// check: when the check or a step of the clock left less room than the
+    /// request timeout, nothing is sent and nothing is charged, and the
+    /// next round renews and checks policy again. After `ROUNDS` such
+    /// rounds the turn ends as `NoRoom`; the answers already in `answers`
+    /// are kept. No store call is open while the model runs.
     async fn send(
         &mut self,
         generation: &str,

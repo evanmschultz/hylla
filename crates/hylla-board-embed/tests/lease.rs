@@ -3,12 +3,33 @@
 
 mod support;
 
-use hylla_board_embed::{Declared, Phase, Prepared, Refused, Turn};
+use hylla_board_embed::{Declared, PROBE_TEXT, Phase, Prepared, Refused, Settings, Turn};
 use pretty_assertions::assert_eq;
 use support::{Rig, assert_calls_end_inside_the_lease, settings};
 
 fn timeouts(rig: &Rig) -> Vec<i64> {
     rig.model.row().calls.iter().map(|(_, t)| *t).collect()
+}
+
+/// Every request the fake model saw carried exactly the request timeout.
+fn assert_full_timeouts(rig: &Rig) {
+    let full = settings().request_timeout_ms;
+    let calls = rig.model.row().calls.clone();
+    for (texts, timeout_ms) in &calls {
+        assert_eq!(*timeout_ms, full, "{texts:?} in {calls:?}");
+    }
+}
+
+/// Steps the wall clock forward by `ms` inside the first renewal only,
+/// after the store has set the lease's new end.
+fn step_forward_in_first_renewal(rig: &Rig, ms: i64) {
+    let timer = rig.timer.clone();
+    let mut done = false;
+    rig.store.row().on_renew = Some(Box::new(move || {
+        if !std::mem::replace(&mut done, true) {
+            timer.step_forward(ms);
+        }
+    }));
 }
 
 fn renews(rig: &Rig) -> usize {
@@ -357,22 +378,191 @@ async fn a_policy_check_that_runs_past_the_lease_end_sends_nothing_on_the_dead_l
 }
 
 #[tokio::test]
-async fn a_slow_policy_check_that_leaves_room_cuts_the_timeout_to_the_room_left_now() {
+async fn room_just_below_the_timeout_sends_nothing_and_the_next_round_renews_and_sends_in_full() {
     let rig = Rig::new();
     rig.piece("a", 1);
-    // Before the check, at 1000, the call could have had the full 30000.
-    // The check ends at 41000: 61000 - 41000 - 5000 = 15000 are left.
-    slow_revision_reads(&rig, 40_000, |read| read == 2);
+    // The check ends at 26001: 61000 - 26001 - 5000 = 29999 are left, one
+    // below the 30000 timeout.
+    slow_revision_reads(&rig, 25_001, |read| read == 2);
 
     let turn = rig.worker("w1").turn().await;
 
-    assert_eq!(timeouts(&rig), vec![15_000]);
+    assert_eq!(timeouts(&rig), vec![30_000]);
+    assert_full_timeouts(&rig);
+    assert_calls_end_inside_the_lease(&rig);
+    let entries = rig.log.entries();
+    let renew = after(&entries, "store.renew(", 0);
+    let revision = after(&entries, "pieces.revision", renew);
+    after(&entries, "model.embed", revision);
+    assert_eq!(renews(&rig), 1, "renews");
+    assert!(
+        matches!(turn, Turn::Published { embedded: 1, .. }),
+        "{turn:?}"
+    );
+}
+
+#[tokio::test]
+async fn room_exactly_the_timeout_sends_with_the_full_timeout() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    // The check ends at 26000: 61000 - 26000 - 5000 = 30000 are left.
+    slow_revision_reads(&rig, 25_000, |read| read == 2);
+
+    let turn = rig.worker("w1").turn().await;
+
+    assert_eq!(timeouts(&rig), vec![30_000]);
+    assert_full_timeouts(&rig);
     assert_calls_end_inside_the_lease(&rig);
     assert_eq!(renews(&rig), 0, "renews");
     assert!(
         matches!(turn, Turn::Published { embedded: 1, .. }),
         "{turn:?}"
     );
+}
+
+#[tokio::test]
+async fn room_above_the_timeout_sends_with_the_full_timeout_and_no_renewal() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    // The check ends at 25000: 61000 - 25000 - 5000 = 31000 are left.
+    slow_revision_reads(&rig, 24_000, |read| read == 2);
+
+    let turn = rig.worker("w1").turn().await;
+
+    assert_eq!(timeouts(&rig), vec![30_000]);
+    assert_full_timeouts(&rig);
+    assert_eq!(renews(&rig), 0, "renews");
+    assert!(
+        matches!(turn, Turn::Published { embedded: 1, .. }),
+        "{turn:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_policy_check_slow_in_both_rounds_sends_nothing_and_charges_no_piece() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    // Each check before the call leaves 29000, below the 30000 timeout:
+    // 61000 - 27000 - 5000, then, after the renewal at 27000,
+    // 87000 - 53000 - 5000.
+    slow_revision_reads(&rig, 26_000, |read| read >= 2);
+
+    let turn = rig.worker("w1").turn().await;
+
+    assert_eq!(turn, Turn::NoRoom);
+    assert_eq!(rig.model.row().calls.len(), 0, "model calls");
+    assert_eq!(renews(&rig), 1, "renews");
+    assert_eq!(rig.tries(), vec![("a".to_owned(), 0)]);
+    assert!(rig.store.row().failures.is_empty(), "no piece charged");
+    assert_eq!(rig.published(), Vec::<Vec<String>>::new());
+}
+
+#[tokio::test]
+async fn a_wall_clock_step_forward_after_the_renewal_sends_nothing_with_a_shortened_timeout() {
+    let rig = Rig::new();
+    let mut worker = rig.worker("w1");
+    assert_eq!(worker.turn().await, Turn::Idle { wait_ms: 10_000 });
+    rig.piece("a", 1);
+    // At 36000 the lease that ends at 61000 leaves 20000, so the call
+    // renews first. The store sets the end to 96000, then the wall clock
+    // steps to 62000: 96000 - 62000 - 5000 = 29000 are left.
+    rig.timer.advance(35_000);
+    step_forward_in_first_renewal(&rig, 26_000);
+
+    let turn = worker.turn().await;
+
+    assert_eq!(timeouts(&rig), vec![30_000]);
+    assert_full_timeouts(&rig);
+    assert_calls_end_inside_the_lease(&rig);
+    assert_eq!(renews(&rig), 2, "renews");
+    assert!(
+        matches!(turn, Turn::Published { embedded: 1, .. }),
+        "{turn:?}"
+    );
+}
+
+#[tokio::test]
+async fn answers_of_the_turn_survive_a_later_send_that_ends_with_no_room() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    rig.piece("b", 2);
+    rig.model.row().bad.insert("b".to_owned());
+    // Reads 4 and 5 are the two policy checks before "b" alone; each
+    // leaves 29000, below the timeout.
+    slow_revision_reads(&rig, 26_000, |read| read == 4 || read == 5);
+
+    let turn = rig.worker("w1").turn().await;
+
+    assert_eq!(turn, Turn::NoRoom);
+    assert_eq!(
+        rig.model.texts(),
+        vec![vec!["a".to_owned(), "b".to_owned()], vec!["a".to_owned()]]
+    );
+    assert_full_timeouts(&rig);
+    assert_eq!(rig.published(), vec![vec!["a".to_owned()]]);
+    assert_eq!(rig.tries(), vec![("b".to_owned(), 0)]);
+    assert!(rig.store.row().failures.is_empty(), "no piece charged");
+}
+
+#[tokio::test]
+async fn a_probe_is_never_sent_with_less_than_the_full_timeout() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    rig.piece("b", 2);
+    rig.model.row().wide.insert("a".to_owned());
+    // The batch takes until 31000 and fails provider-wide, so the probe
+    // comes next. Its lease leaves 25000 and is renewed to 91000; the wall
+    // clock then steps to 57000, which leaves 29000.
+    let timer = rig.timer.clone();
+    let mut first = true;
+    rig.model.on_call(move || {
+        if std::mem::take(&mut first) {
+            timer.advance(30_000);
+        }
+    });
+    step_forward_in_first_renewal(&rig, 26_000);
+
+    let turn = rig.worker("w1").turn().await;
+
+    let probe = PROBE_TEXT.to_owned();
+    assert_eq!(
+        rig.model.texts(),
+        vec![
+            vec!["a".to_owned(), "b".to_owned()],
+            vec![probe],
+            vec!["a".to_owned()],
+            vec!["b".to_owned()],
+        ]
+    );
+    assert_full_timeouts(&rig);
+    assert_calls_end_inside_the_lease(&rig);
+    assert_eq!(renews(&rig), 2, "renews");
+    assert!(
+        matches!(turn, Turn::Published { embedded: 1, .. }),
+        "{turn:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_lease_too_short_for_the_request_timeout_ends_the_turn_as_a_setting_fault() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    let short = Settings {
+        lease_ms: 30_000,
+        ..settings()
+    };
+
+    let turn = rig.worker_with("w1", short).turn().await;
+
+    let Turn::PortError { message } = turn else {
+        panic!("{turn:?}");
+    };
+    for name in ["lease_ms", "lease_margin_ms", "request_timeout_ms"] {
+        assert!(message.contains(name), "{message}");
+    }
+    assert_eq!(rig.model.row().calls.len(), 0, "model calls");
+    assert_eq!(renews(&rig), 1, "renews");
+    assert_eq!(rig.tries(), vec![("a".to_owned(), 0)]);
 }
 
 #[tokio::test]
@@ -424,18 +614,20 @@ async fn a_piece_retried_after_a_timed_out_batch_gets_the_full_request_timeout()
 }
 
 #[tokio::test]
-async fn a_single_retry_after_a_refused_batch_gets_no_more_time_than_the_lease_has_left() {
+async fn a_single_retry_whose_check_used_the_room_up_is_sent_in_full_after_a_renewal() {
     let rig = Rig::new();
     rig.piece("a", 1);
     rig.piece("b", 2);
     rig.model.row().bad.insert("b".to_owned());
     // Read 3 is the policy check before the retry of "a" alone; it ends at
-    // 57000, inside the margin of the lease that ends at 61000.
+    // 57000, inside the margin of the lease that ends at 61000. Nothing is
+    // sent then; the next round renews and sends.
     slow_revision_reads(&rig, 56_000, |read| read == 3);
 
     rig.worker("w1").turn().await;
 
     assert_calls_end_inside_the_lease(&rig);
+    assert_full_timeouts(&rig);
     // "a" was answered alone, so "b" is charged with no probe.
     assert_eq!(
         rig.model.texts(),
