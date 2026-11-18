@@ -205,6 +205,13 @@ an offer and a line on work that cannot be handed over.
   row as `not_started` once `quiet_seconds` have passed.
 - `hylla_board_available` has the same limit.
 
+## Duties on a deleted card
+
+A delete ends each unfinished duty on its card in the queue's first finished state and
+keeps the row; `hylla_card_delete` names them in `duties_ended`. A row it could not read
+stays open, and so does every row when the step after the delete fails: that reply says so
+in `queue_push_failed`. A board with no queue declared ends no duty.
+
 ## Rows on a removed column
 
 A row on a deleted card is shown by the column the card last stood in. A column since

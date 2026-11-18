@@ -106,7 +106,7 @@ export interface NodeCore {
   content: string | null;
   /**
    * `true` when a structure-only ingest wrote this node: it has no summary
-   * and no embedding (DL-320 item 4). Absent on the wire otherwise.
+   * and no embedding. Absent on the wire otherwise.
    */
   structural_only?: boolean;
 }
@@ -310,7 +310,7 @@ export interface ArtifactMeta {
   latest_version: Snapshot;
   /**
    * `true` when the latest ingest was structure-only: no summaries and no
-   * embeddings anywhere in it (DL-320 item 4). Absent on the wire otherwise.
+   * embeddings anywhere in it. Absent on the wire otherwise.
    */
   structural_only?: boolean;
 }
@@ -324,7 +324,7 @@ export interface ArtifactSummary {
 /**
  * Sync ingest request — `hylla_fe_api::IngestRequest`. `version` is a bare
  * `major.minor.patch` semver STRING (matches the CLI's `--release-version`);
- * it records the release identity, never where graph rows land (DL-18).
+ * it records the release identity, never where graph rows land.
  */
 export interface IngestRequest {
   repo: string;
@@ -544,7 +544,7 @@ export interface HarnessProfile {
  * One prompt-registry row on the wire — byte-mirror of devserver `PromptRow` /
  * src-tauri `PromptTemplateWire`, itself `hylla_settings::PromptTemplate`
  * Key = `(prompt_group, node_type, action)`; there is NO generic
- * fallback on read (DL-253) — a missing key fails loud, and one
+ * fallback on read — a missing key fails loud, and one
  * group NEVER borrows another group's body.
  */
 export interface PromptTemplate {
@@ -566,7 +566,7 @@ export interface PromptTemplate {
 /**
  * A per-algo model-routing setting, PRE-normalization — byte-mirror of
  * `hylla_config::AlgoModelSetting`, the FE/orch-MCP WRITE-side
- * DTO (DL-41). `model` is required; every other field is optional. The
+ * DTO. `model` is required; every other field is optional. The
  * backend `validate(algo_id)` gates the closed token domains + `> 0` caps BEFORE
  * any write, so an out-of-domain value fails loud (typed 4xx / IPC Err) with
  * nothing persisted — never coerced. Raw tokens (not narrowed unions) on
@@ -686,6 +686,12 @@ export interface ProviderSettingWire {
   setting: ProviderSetting;
   /** Last-write time as Unix epoch SECONDS — OUTPUT-only (backend stamps). */
   updated_at: number;
+  /**
+   * OUTPUT-only. Set when the backend's screen refused a stored field: the
+   * reason names the provider and the rule, and each `withheld` field is sent
+   * empty (`base_url`, `auth_mode`) or absent (the others).
+   */
+  fault?: { reason: string; withheld: string[] };
 }
 
 /**
@@ -806,7 +812,7 @@ export interface TrustRequest {
  * seed order. A test reads that golden and fails on any drift, so this list is
  * never restated from memory.
  *
- * WHY "seeded" and not "all": event names are an OPEN registry (DL-312). A user
+ * WHY "seeded" and not "all": event names are an OPEN registry. A user
  * declares their own, and the engine refuses an UNDECLARED one loudly at emit.
  * So this is the floor of the vocabulary, never its ceiling.
  */
@@ -839,7 +845,7 @@ export type SeededWorkflowEventName =
   (typeof SEEDED_WORKFLOW_EVENT_NAMES)[number];
 
 /**
- * A workflow-event name on the wire. OPEN by ruling (DL-312): a user-declared
+ * A workflow-event name on the wire. OPEN by ruling: a user-declared
  * name is an ordinary member, so a CLOSED union is the wrong TYPE here — it
  * would make a valid declaration a compile error and would let a consumer
  * `switch` exhaustively over a vocabulary it cannot know. The seeded members
@@ -1053,7 +1059,7 @@ export type KanbanLinkTarget =
    */
   | { kind: "person"; id: string; name?: string }
   /**
-   * Something the reader may not see (DL-691 item 2): the link is there, and
+   * Something the reader may not see: the link is there, and
    * nothing of what it points at is said.
    */
   | { kind: "unseen" };
@@ -1150,7 +1156,7 @@ export type LinkRequestTarget =
       branch?: string;
     }
   /**
-   * A person or an agent picked with "@" (DL-681), by the name they were
+   * A person or an agent picked with "@", by the name they were
    * picked under; the write finds their id. Only `to` sends.
    */
   | { kind: "person"; name: string; id?: string };
@@ -1282,7 +1288,7 @@ export interface SavedAttachment {
 
 /**
  * Whether the owner trusts a linked file to be opened: trusted inside a
- * trusted folder (the VS Code model, DL-428, DL-459). `changed` means they
+ * trusted folder (the VS Code model). `changed` means they
  * said "Don't open" when the file's content was different, so Hylla asks
  * again; `unknown` means the file is outside every trusted folder.
  */
@@ -1315,7 +1321,7 @@ export interface AttachmentTrust {
   commit?: string;
   /**
    * The folder a "trust" answer covers: the one the file lives in, so every
-   * file in it opens after one answer (DL-428 item 1). Absent only for a
+   * file in it opens after one answer. Absent only for a
    * file at the filesystem root, which no answer may trust whole.
    */
   folder?: string;
@@ -1455,7 +1461,7 @@ export interface DraftTarget {
 
 /**
  * The person's unsent comment or answer as every device reads it — mirror of
- * `hylla_fe_api::drafts::KanbanDraft` (DL-738).
+ * `hylla_fe_api::drafts::KanbanDraft`.
  */
 export interface KanbanDraft extends DraftTarget {
   text: string;
@@ -1534,9 +1540,11 @@ export interface CardDeleteOutcome {
   card_id: string;
   /** The card and every node of its thread. */
   nodes_closed: number;
-  /** Each duty left naming the card, which a delete does not close. */
+  /** Each duty of the card still open: unreadable rows, or all when the queue's step did not run. */
   assignments_left?: string[];
-  /** Why what the delete stopped could not be settled on the queue. */
+  /** Each duty of the card the delete ended: kept, in the queue's finished state. */
+  duties_ended?: string[];
+  /** Why the queue's step after the delete failed, or a row it could not read; the delete stands. */
   queue_push_failed?: string;
 }
 
@@ -1811,7 +1819,7 @@ export interface KanbanFreeCard {
   /** What the card's own text links to, as {@link KanbanEntry.links}. */
   links?: KanbanLink[];
   /**
-   * The node id of the card this one is under (DL-665 item 1). Absent for a
+   * The node id of the card this one is under. Absent for a
    * card under no other.
    */
   parent?: string;
