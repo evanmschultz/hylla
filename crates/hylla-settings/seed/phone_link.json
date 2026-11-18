@@ -17,6 +17,7 @@
     "typing_wait_limit_ms": 10000,
     "typing_queue_max": 256,
     "repaint_hold_ms": 100,
+    "repaint_wait_limit_ms": 2000,
     "outbound_frames": 1024,
     "concurrent_calls": 16,
     "max_frame_bytes": 4194304,

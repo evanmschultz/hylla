@@ -113,7 +113,9 @@
 //! [`AGENT_RECORDS_STEP`] `agent_records` and `agent_short_ids_given`, one row
 //! per started agent and every short id ever given, then [`ROUTE_MAX_TURNS_STEP`]
 //! rebuilds `agent_routes` with a nullable `profile_name` and a `max_turns`
-//! column, a route's own turn limit. Each future change
+//! column, a route's own turn limit, then [`PHONE_LINK_REPAINT_WAIT_STEP`] a
+//! `tuning.repaint_wait_limit_ms` no shorter than the row's own hold into a
+//! `phone_link` row that predates it. Each future change
 //! appends a `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released — later reshapes
 //! are new steps, never edits to an old block.
@@ -130,7 +132,11 @@ use crate::{SealDriverError, SettingsError, retry, util};
 mod race_tests;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = ROUTE_MAX_TURNS_STEP;
+pub const SCHEMA_VERSION: i64 = PHONE_LINK_REPAINT_WAIT_STEP;
+
+/// Existing phone links need a declared bound on how long a repaint waits for
+/// a program to answer the taller size.
+pub(crate) const PHONE_LINK_REPAINT_WAIT_STEP: i64 = ROUTE_MAX_TURNS_STEP + 1;
 
 /// A route may be stored without a harness profile, carrying its own turn
 /// limit instead. The write door still refuses both until such a route is
@@ -1626,6 +1632,33 @@ UPDATE settings
  WHERE key = 'terminal.sessions'
    AND json_type(value) = 'object'
    AND json_type(value, ?1) IS NULL
+"#;
+
+/// The [`PHONE_LINK_REPAINT_WAIT_STEP`] step: a `phone_link` row saved before
+/// `tuning.repaint_wait_limit_ms` existed takes the shipped value, or its own
+/// `repaint_hold_ms` where that is longer, since a wait under the hold is
+/// refused. A row that holds the field keeps its own; one that is not a JSON
+/// object with a `tuning` object is left to the read path, which names it.
+/// `?1` the shipped value, `?2` the timestamp. Self-idempotent. FROZEN once
+/// shipped.
+const DDL_PHONE_LINK_REPAINT_WAIT: &str = r#"
+UPDATE settings
+   SET value = json_set(
+           value,
+           '$.tuning.repaint_wait_limit_ms',
+           CASE
+               WHEN json_type(value, '$.tuning.repaint_hold_ms') = 'integer'
+                AND json_extract(value, '$.tuning.repaint_hold_ms') > ?1
+               THEN json_extract(value, '$.tuning.repaint_hold_ms')
+               ELSE ?1
+           END
+       ),
+       updated_at = ?2
+ WHERE key = 'phone_link'
+   AND CASE WHEN json_valid(value) THEN
+       json_type(value, '$.tuning') = 'object'
+       AND json_type(value, '$.tuning.repaint_wait_limit_ms') IS NULL
+   ELSE 0 END
 "#;
 
 /// The [`PHONE_LINK_PARTS_STEP`] step, once per field: a `phone_link` row
@@ -3301,6 +3334,21 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
             // NOT a `column_exists` guard alone — like v11 this is a
             // multi-statement rebuild, so the probe is the SURVIVOR.
             rebuild_agent_routes_for_max_turns(tx)?;
+        }
+        from if from == PHONE_LINK_REPAINT_WAIT_STEP - 1 => {
+            if !fresh && table_exists(tx, "settings")? {
+                let shipped = crate::shipped_phone_link()?.tuning.repaint_wait_limit_ms;
+                let shipped = i64::try_from(shipped).map_err(|e| {
+                    SettingsError::CorruptRow(format!(
+                        "shipped phone_link repaint_wait_limit_ms {shipped}: {e}"
+                    ))
+                })?;
+                tx.execute(
+                    DDL_PHONE_LINK_REPAINT_WAIT,
+                    [Value::Integer(shipped), Value::Text(util::now_rfc3339()?)],
+                )
+                .seal()?;
+            }
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
@@ -7702,10 +7750,11 @@ mod tests {
                 AGENT_FRESH_OR_KEPT_STEP,
                 AGENT_RECORDS_STEP,
                 ROUTE_MAX_TURNS_STEP,
+                PHONE_LINK_REPAINT_WAIT_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70
+                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -7949,7 +7998,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, ROUTE_MAX_TURNS_STEP);
+        assert_eq!(SCHEMA_VERSION, PHONE_LINK_REPAINT_WAIT_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await
