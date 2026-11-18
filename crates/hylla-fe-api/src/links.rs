@@ -1,4 +1,4 @@
-//! What the `[[` picker offers, one mode at a time (DL-687), page by page with
+//! What the `[[` picker offers, one mode at a time, page by page with
 //! its total said, and what each linked file on a card reads as today.
 //!
 //! The picker's answer is drained by cursor: every page says where it starts,
@@ -82,7 +82,7 @@ pub enum LinksError {
     Settings(#[from] SettingsError),
 }
 
-/// Which one kind of thing the picker shows (DL-687 item 2): its modes are
+/// Which one kind of thing the picker shows: its modes are
 /// never mixed in one list. People are picked with "@", never here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -103,7 +103,7 @@ pub struct LinkCandidatesRequest {
     /// The one kind of thing this page offers.
     pub mode: LinkMode,
     /// In comment mode, the card whose entries are offered, as a file's
-    /// lines are chosen inside the file (DL-687 item 3); ignored otherwise.
+    /// lines are chosen inside the file; ignored otherwise.
     /// Absent, comment mode searches the entries of every card for a query
     /// of two or more letters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -308,7 +308,7 @@ pub async fn link_candidates(
         None => None,
     };
     // Offered is only what every reader of the text being written sees: the
-    // one access check decides, before any target is read (DL-691 item 3).
+    // one access check decides, before any target is read.
     let sight = Sight::of_text_in(
         here.as_ref()
             .map(|card| card.column.as_str())
