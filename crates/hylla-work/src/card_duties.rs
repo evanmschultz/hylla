@@ -120,7 +120,7 @@ impl WorkGraph {
             let mut blocked_by = Vec::new();
             let mut blocked_out_of_sight = 0;
             for blocker in record.blocked_by {
-                if sees_blocker_past_unreadable(sight, &head, &blocker) {
+                if sees_blocker_past_unreadable(sight, &head, &blocker)? {
                     blocked_by.push(blocker);
                 } else {
                     blocked_out_of_sight += 1;

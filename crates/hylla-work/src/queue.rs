@@ -305,12 +305,19 @@ pub fn sees_blocker(sight: &Sight, head: &WorkHead, blocker: &NodeId) -> Result<
 /// whose own row, or whose card's row, cannot be read is out of sight. Such a
 /// row cannot say which card its id would reveal, and its error names that
 /// card, so neither is shown.
+///
+/// # Errors
+/// Any failure that is not a row that cannot be read
+/// ([`WorkError::is_row_failure`]).
 pub(crate) fn sees_blocker_past_unreadable(
     sight: &Sight,
     head: &WorkHead,
     blocker: &NodeId,
-) -> bool {
-    sees_blocker(sight, head, blocker).unwrap_or(false)
+) -> Result<bool, WorkError> {
+    match sees_blocker(sight, head, blocker) {
+        Err(error) if error.is_row_failure() => Ok(false),
+        seen => seen,
+    }
 }
 
 /// What in `record`'s blockers has not finished, as [`QueueWait::Blocked`]
@@ -407,7 +414,8 @@ enum BadCard {
     /// The row is passed over as it stands: it is neither free nor stopped,
     /// so nothing is handed over or spent for it, and a write goes on for
     /// every other row. Its error names the card, which may be private, so it
-    /// is not said.
+    /// is not said. Only a row that cannot be read is passed over
+    /// ([`WorkError::is_row_failure`]); any other error fails the call.
     PassedOver,
 }
 
@@ -416,7 +424,7 @@ impl BadCard {
     fn judge<T>(self, judged: Result<T, WorkError>) -> Result<Option<T>, WorkError> {
         match judged {
             Ok(judged) => Ok(Some(judged)),
-            Err(_) if self == Self::PassedOver => Ok(None),
+            Err(error) if self == Self::PassedOver && error.is_row_failure() => Ok(None),
             Err(error) => Err(error),
         }
     }
@@ -3055,5 +3063,36 @@ mod look_tests {
             other => panic!("exactly one lands: {other:?}"),
         }
         assert_eq!(l.now(&on).await.version, won.version);
+    }
+
+    /// Only a row that cannot be read is passed over. Any other error still
+    /// fails the call, and [`BadCard::Fails`] fails on both.
+    #[test]
+    fn only_a_row_that_cannot_be_read_is_passed_over() {
+        let unreadable = || {
+            Err::<(), _>(WorkError::Corrupt {
+                id: hylla_model::NodeIdBuilder::new(
+                    &hylla_model::ArtifactRef::new("hylla.work", "main").expect("artifact"),
+                )
+                .segment(WorkNodeKind::Card.segment())
+                .segment("unreadable")
+                .build(),
+                reason: "not a work row".to_owned(),
+            })
+        };
+        let refused = || {
+            Err::<(), _>(WorkError::Storage(
+                hylla_storage::StorageError::NodeIdentityReadUnsupported,
+            ))
+        };
+        assert!(matches!(BadCard::PassedOver.judge(unreadable()), Ok(None)));
+        assert!(matches!(
+            BadCard::PassedOver.judge(refused()),
+            Err(WorkError::Storage(
+                hylla_storage::StorageError::NodeIdentityReadUnsupported
+            ))
+        ));
+        assert!(BadCard::Fails.judge(unreadable()).is_err());
+        assert!(BadCard::Fails.judge(refused()).is_err());
     }
 }
