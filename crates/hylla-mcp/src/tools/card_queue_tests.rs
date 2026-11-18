@@ -322,6 +322,118 @@ async fn queue_tools_hide_private_assignments_beside_visible_controls() {
     assert!(!text.contains("PRIVATE-"), "hylla_board_holes: {text}");
 }
 
+/// A column turned private after a queue tool read its sight, and before it read
+/// the rows, hands that column's row to no one: no key, title, duty, scope or row
+/// id leaves the reply. The same call with no change returns the row, or for
+/// `hylla_board_holes` the card beside it that no one was given.
+#[tokio::test]
+async fn a_column_made_private_during_a_queue_read_hides_its_row() {
+    for route in [
+        "hylla_board_next",
+        "hylla_board_available",
+        "hylla_board_queue",
+        "hylla_board_holes",
+    ] {
+        for hide in [false, true] {
+            let board = Board::new().await;
+            let on = board.card("HUSH-card", "ready").await;
+            let row = board
+                .assign(&on, Some("HUSH-duty"), "b-x", Vec::new(), None)
+                .await;
+            // A card no one was given is a hole whatever its row says.
+            let control = if route == "hylla_board_holes" {
+                board.card("HUSH-bare", "ready").await;
+                "HUSH-bare"
+            } else {
+                row.id.as_str()
+            };
+            let serve = board.serve_as("b-x", None).await;
+            let settings = board.settings().await;
+            let ran = std::cell::Cell::new(false);
+            let between = || async {
+                ran.set(true);
+                if hide {
+                    settings
+                        .board_column_set_private("ready", true)
+                        .await
+                        .expect("private");
+                }
+            };
+            let text = match route {
+                "hylla_board_next" => serde_json::to_string(
+                    &serve.board_next_after_sight(between).await.expect("next"),
+                ),
+                "hylla_board_available" => serde_json::to_string(
+                    &serve
+                        .board_available_after_sight(between)
+                        .await
+                        .expect("available"),
+                ),
+                "hylla_board_holes" => serde_json::to_string(
+                    &serve.board_holes_after_sight(between).await.expect("holes"),
+                ),
+                _ => serde_json::to_string(
+                    &serve
+                        .board_queue_after_sight(BoardQueueParams::default(), between)
+                        .await
+                        .expect("queue"),
+                ),
+            }
+            .expect("json");
+            assert!(ran.get(), "{route}: the read reached its rows");
+            if hide {
+                for word in ["HUSH-", "SECRET-scope", row.id.as_str()] {
+                    assert!(!text.contains(word), "{route} gave {word}: {text}");
+                }
+            } else {
+                assert!(text.contains(control), "{route}, the control: {text}");
+            }
+        }
+    }
+}
+
+/// A queue read whose every try has the person's columns change under it stops
+/// after its declared number of tries and refuses, so the caller asks again; it
+/// never answers with rows judged by a sight older than they are.
+#[tokio::test]
+async fn a_queue_read_whose_columns_keep_changing_refuses_after_its_tries() {
+    for route in [
+        "hylla_board_next",
+        "hylla_board_available",
+        "hylla_board_queue",
+        "hylla_board_holes",
+    ] {
+        let board = Board::new().await;
+        let serve = board.serve_as("b-x", None).await;
+        let settings = board.settings().await;
+        let tries = std::cell::Cell::new(0_usize);
+        // `vault` starts as the person's alone, so each try finds it changed.
+        let private = std::cell::Cell::new(true);
+        let between = || async {
+            tries.set(tries.get() + 1);
+            private.set(!private.get());
+            settings
+                .board_column_set_private("vault", private.get())
+                .await
+                .expect("flip");
+        };
+        let refused = match route {
+            "hylla_board_next" => serve.board_next_after_sight(between).await.map(|_| ()),
+            "hylla_board_available" => serve.board_available_after_sight(between).await.map(|_| ()),
+            "hylla_board_holes" => serve.board_holes_after_sight(between).await.map(|_| ()),
+            _ => serve
+                .board_queue_after_sight(BoardQueueParams::default(), between)
+                .await
+                .map(|_| ()),
+        };
+        assert!(
+            matches!(refused, Err(CardToolError::DeliverySettingsChanged)),
+            "{route}: {refused:?}"
+        );
+        assert_eq!(tries.get(), SIGHT_TRIES, "{route}: the tries are bounded");
+    }
+}
+
 async fn next_write(work: &WorkGraph) -> Snapshot {
     Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
         .expect("next")

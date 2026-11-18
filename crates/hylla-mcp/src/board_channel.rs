@@ -176,8 +176,7 @@ pub async fn board_name(
 }
 
 /// Records that a session bound `name`, so anyone on the board can address
-/// it from then on (DL-619); a name bound before keeps its first id (DL-535
-/// item 1). Called once the client has asked to start, so a serve that never
+/// it from then on; a name bound before keeps its first id. Called once the client has asked to start, so a serve that never
 /// starts leaves no name behind.
 ///
 /// # Errors
@@ -371,9 +370,9 @@ fn followed(head: &WorkHead, question: &NodeId) -> Result<Option<WorkNode>, Work
 }
 
 /// What one scan found waiting for the channel's author, who goes by every
-/// name in `names`: its current name and each alias of it (DL-438 item 5).
+/// name in `names`: its current name and each alias of it.
 /// Nothing on a card in a column that is the person's alone (`private`) goes
-/// out (DL-574 item 3), whoever it names, save the one line saying the card
+/// out, whoever it names, save the one line saying the card
 /// went in; that line shows the card by its key alone, since its title may
 /// have changed inside. A card is in the column `decided` leaves it in: the
 /// person's decision takes effect when it is recorded, before the board holds it.
@@ -489,14 +488,14 @@ fn due_items(
             card.title.clone().unwrap_or_else(|| card_key.clone())
         };
         // A re-parent line names each parent now, and one in the person's
-        // own columns only as a private card (DL-684 items 2-3).
+        // own columns only as a private card.
         let sees = |id: &NodeId| {
             head.column_of(id)
                 .map_or(true, |column| !hidden_in(id, column.as_deref()))
         };
         let said = item.words(|id| head.line_name(id, sees(id)))?;
         // A card the reader was added to later is their one notice, so it
-        // names who added them (DL-688 item 1).
+        // names who added them.
         let adder = match item.kind {
             WorkNodeKind::Card => added_by(head, &card_id, &me)?,
             _ => None,
@@ -1194,6 +1193,24 @@ impl Watcher {
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = ()>,
     {
+        self.poll_between(after_sample, |_| std::future::ready(()))
+            .await
+    }
+
+    // As `poll_after_sample`, with the scan's own boundaries explicit too:
+    // `at_stage` runs at each stage of the scan where the person's columns can
+    // change unseen by what the scan has read.
+    async fn poll_between<F, Fut, G, Gut>(
+        &mut self,
+        after_sample: F,
+        at_stage: G,
+    ) -> Result<Vec<ChannelEvent>, BoardChannelError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+        G: Fn(recipient_read::ScanStage) -> Gut,
+        Gut: std::future::Future<Output = ()>,
+    {
         // Sample before reading. A commit during any read then invalidates the
         // next tick, rather than being mistaken for state already processed.
         // The whole-file sample is the cheap test. Only when it moved does the
@@ -1243,7 +1260,10 @@ impl Watcher {
             self.read_calls.head += 1;
         }
         let poll = (poll_started, high_water_us);
-        let scan = match self.scan_owed(settings_token, settings_same, poll).await {
+        let scan = match self
+            .scan_owed(settings_token, settings_same, poll, at_stage)
+            .await
+        {
             Ok(scan) => scan,
             Err(error) => {
                 // What the cursor folded in was never handed over.
@@ -1306,7 +1326,7 @@ impl Watcher {
     /// the session ended. Every other failure is loud.
     ///
     /// A change to the person's columns is sent as a changed tool list, never
-    /// as a message (DL-574 item 5): the tools that take a column name them.
+    /// as a message: the tools that take a column name them.
     pub(crate) async fn run(mut self, peer: Peer<RoleServer>) -> Result<(), BoardChannelError> {
         self.columns_changed().await?;
         self.look_for_owed().await;
@@ -2311,6 +2331,117 @@ mod tests {
         let stable = watcher.read_calls;
         assert!(watcher.poll().await.expect("stable").is_empty());
         assert_eq!(watcher.read_calls, stable);
+    }
+
+    /// A column turned private after a scan read the board's rows hides its
+    /// card from that scan: no key, no title, no text is handed over, then or
+    /// on the next tick. The same scan with no change hands the card over.
+    #[tokio::test]
+    async fn polling_gate_a_column_made_private_after_the_rows_were_read_hides_its_card() {
+        for hide in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let work = work(&dir).await;
+            let settings = polling_settings(&dir).await;
+            let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+            let rival = hylla_settings::SettingsDb::open(&path)
+                .await
+                .expect("external settings");
+            let on = card(&work, "hush", "developer", &["orchestrator"]).await;
+            let mut watcher =
+                Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+            let ran = std::cell::Cell::new(false);
+            let (ran_at, rival_at) = (&ran, &rival);
+            let events = watcher
+                .poll_between(
+                    || std::future::ready(()),
+                    |stage| async move {
+                        if stage != recipient_read::ScanStage::PlacesRead {
+                            return;
+                        }
+                        ran_at.set(true);
+                        if hide {
+                            rival_at
+                                .board_column_set_private("todo", true)
+                                .await
+                                .expect("hide");
+                        }
+                    },
+                )
+                .await
+                .expect("interleaved poll");
+            assert!(ran.get(), "hide {hide}: the scan reached its second read");
+            let names_it = |events: &[ChannelEvent]| {
+                events.iter().any(|e| {
+                    e.item == on.id || e.meta["card_id"] == "hush" || e.content.contains("hush")
+                })
+            };
+            if hide {
+                assert!(!names_it(&events), "a private card was sent: {events:?}");
+                let next = take(&mut watcher).await;
+                assert!(!names_it(&next), "a private card was sent: {next:?}");
+            } else {
+                assert_eq!(events.len(), 1, "the control: {events:?}");
+                assert_eq!(events[0].item, on.id);
+                assert_eq!(events[0].meta["card_id"], "hush");
+                assert!(events[0].content.contains("hush"), "{events:?}");
+            }
+        }
+    }
+
+    /// A column changed after a scan read the person's columns, and before it
+    /// handed anything over, makes the scan hand over nothing. The next tick
+    /// reads again under the new columns: a card whose column turned private
+    /// never goes, and a card in a column that stayed open goes then, so the
+    /// round held back loses nothing.
+    #[tokio::test]
+    async fn polling_gate_columns_changed_after_they_were_read_hold_the_round_back() {
+        for (column, hidden) in [("todo", true), ("done", false)] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let work = work(&dir).await;
+            let settings = polling_settings(&dir).await;
+            let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+            let rival = hylla_settings::SettingsDb::open(&path)
+                .await
+                .expect("external settings");
+            let on = card(&work, "hush", "developer", &["orchestrator"]).await;
+            let mut watcher =
+                Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+            let ran = std::cell::Cell::new(false);
+            let (ran_at, rival_at) = (&ran, &rival);
+            let events = watcher
+                .poll_between(
+                    || std::future::ready(()),
+                    |stage| async move {
+                        if stage != recipient_read::ScanStage::ColumnsRead {
+                            return;
+                        }
+                        ran_at.set(true);
+                        rival_at
+                            .board_column_set_private(column, true)
+                            .await
+                            .expect("private");
+                    },
+                )
+                .await
+                .expect("interleaved poll");
+            assert!(ran.get(), "{column}: the scan read its columns");
+            assert!(
+                events.is_empty(),
+                "{column}: the round went out: {events:?}"
+            );
+            let next = take(&mut watcher).await;
+            if hidden {
+                assert!(
+                    next.iter().all(|e| e.item != on.id
+                        && e.meta["card_id"] != "hush"
+                        && !e.content.contains("hush")),
+                    "a private card was sent: {next:?}"
+                );
+            } else {
+                assert_eq!(next.len(), 1, "the round is picked up: {next:?}");
+                assert_eq!(next[0].item, on.id);
+            }
+        }
     }
 
     #[tokio::test]
@@ -3375,7 +3506,7 @@ mod tests {
     }
 
     /// The person's board changes reach the orchestrator as `board_change`
-    /// events (DL-574 item 4); an agent's change and an entry that says it
+    /// events; an agent's change and an entry that says it
     /// notifies no one never do; a card leaving the person's own column
     /// arrives whole (item 3).
     #[tokio::test]
@@ -3408,7 +3539,7 @@ mod tests {
                     title: "Title c1".to_owned(),
                     column: "drafts".to_owned(),
                     body: "the draft text".to_owned(),
-                    // A draft leaves Drafts only for whom it names (DL-720).
+                    // A draft leaves Drafts only for whom it names.
                     to: names(&["orchestrator"]),
                 },
                 &declared,
@@ -3498,7 +3629,7 @@ mod tests {
     }
 
     /// The person's unsent comment, naming the orchestrator, is the person's
-    /// alone (DL-738 item 1): its channel hears nothing of it, while a comment
+    /// alone: its channel hears nothing of it, while a comment
     /// sent beside it is heard.
     #[tokio::test]
     async fn an_unsent_comment_draft_reaches_no_channel() {
@@ -3577,9 +3708,9 @@ mod tests {
     }
 
     /// A recipient added to a card later is told exactly once, by the card
-    /// itself, naming who added them, and is not sent the change line too
-    /// (DL-688 item 1). Removed, they hear nothing more: not the line, not
-    /// the card again (DL-688 item 2). One added and removed before the next
+    /// itself, naming who added them, and is not sent the change line too.
+    /// Removed, they hear nothing more: not the line, not
+    /// the card again. One added and removed before the next
     /// look is told nothing.
     #[tokio::test]
     async fn an_added_recipient_is_told_once_and_a_removed_one_hears_nothing_more() {
@@ -3862,7 +3993,7 @@ mod tests {
     }
 
     /// Nothing on a card in a column that is the person's alone reaches the
-    /// orchestrator, whoever it names (DL-574 item 3): not the card, not a
+    /// orchestrator, whoever it names: not the card, not a
     /// comment on it, not an edit while it is there. The one line saying the
     /// card went in does, naming the card by its key alone, so a title
     /// changed inside never shows.
@@ -3949,7 +4080,7 @@ mod tests {
     /// A re-parent line reaching the orchestrator names each parent as it is
     /// when sent: a public one by its title then, one in the person's own
     /// columns only as a private card, though it was public when the line
-    /// was written (DL-684 items 2-3).
+    /// was written.
     #[tokio::test]
     async fn a_re_parent_line_names_a_private_parent_only_as_private() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -4112,6 +4243,62 @@ mod tests {
             !head.receipts_of(&kept.id).expect("receipts").is_empty(),
             "the control: what went says so"
         );
+    }
+
+    /// A card a recorded decision puts in a column is judged by the columns read
+    /// after that decision: the column turned private once the scan has read the
+    /// decisions hides what waits on the card, then and on the next tick. The same
+    /// scan with no change sends it.
+    #[tokio::test]
+    async fn a_decided_column_made_private_after_the_decisions_were_read_hides_its_card() {
+        for hide in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let work = work(&dir).await;
+            let settings = polling_settings(&dir).await;
+            let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+            let rival = hylla_settings::SettingsDb::open(&path)
+                .await
+                .expect("external settings");
+            let hush = card(&work, "hush", "developer", &[]).await;
+            let said = comment(&work, &hush, "hush-words", "writer", &["orchestrator"]).await;
+            decided_ahead(&work, &settings, &hush).await;
+            let mut watcher =
+                Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+            let ran = std::cell::Cell::new(false);
+            let (ran_at, rival_at) = (&ran, &rival);
+            let events = watcher
+                .poll_between(
+                    || std::future::ready(()),
+                    |stage| async move {
+                        if stage != recipient_read::ScanStage::PlacesRead {
+                            return;
+                        }
+                        ran_at.set(true);
+                        if hide {
+                            rival_at
+                                .board_column_set_private("done", true)
+                                .await
+                                .expect("private");
+                        }
+                    },
+                )
+                .await
+                .expect("interleaved poll");
+            assert!(ran.get(), "hide {hide}: the scan read its decisions");
+            let names_it = |events: &[ChannelEvent]| {
+                events.iter().any(|e| {
+                    e.item == said.id || e.meta["card_id"] == "hush" || e.content.contains("hush")
+                })
+            };
+            if hide {
+                assert!(!names_it(&events), "a private card was sent: {events:?}");
+                let next = take(&mut watcher).await;
+                assert!(!names_it(&next), "a private card was sent: {next:?}");
+            } else {
+                let items: Vec<&NodeId> = events.iter().map(|e| &e.item).collect();
+                assert_eq!(items, vec![&said.id], "the control: {events:?}");
+            }
+        }
     }
 
     /// A decision is written to `settings.db` alone, so the board's mark does not move.
@@ -5987,8 +6174,8 @@ mod tests {
     }
 
     /// An agent must not read, in an answered automatic question's words, card
-    /// text the person replaced while the card was in the person's own column
-    /// (DL-574 item 3): the words the person sent are the current ones, and
+    /// text the person replaced while the card was in the person's own
+    /// column: the words the person sent are the current ones, and
     /// the reply must be the one an id that never existed gets.
     #[tokio::test]
     async fn an_answered_questions_words_name_no_text_written_while_the_card_was_private() {
@@ -6124,8 +6311,8 @@ mod tests {
     }
 
     /// An agent must not read, in an answered automatic question's words, card
-    /// text the person wrote while the card was in the person's own column
-    /// (DL-574 item 3), even though the version the answer found was written by
+    /// text the person wrote while the card was in the person's own
+    /// column, even though the version the answer found was written by
     /// a later write that changed no text — a pin here. The write that produced
     /// that version carries no text mark, so the mark that decides is the one
     /// the text's own private write left.
