@@ -28,6 +28,7 @@ pub mod gate_probe;
 pub mod lock;
 pub mod pdf;
 pub mod pdfium;
+pub mod rows;
 pub mod sqlite_fault;
 pub mod tmp_leak;
 pub mod warm_up;
