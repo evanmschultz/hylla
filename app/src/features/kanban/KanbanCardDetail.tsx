@@ -3433,6 +3433,10 @@ function replyTarget(
   }
   if (here(shown)) {
     if (shown.questionId === null) {
+      // A shut store may keep comment words, so the box stays a comment. It
+      // also stays one that only the start left, after one of two open
+      // questions is answered, until the store opens: card
+      // edge-comment-box-stays-while-drafts-shut-after-one-of-two-questions-is-answered-2026-11-17.
       if (heldOrKept(commentDraftKey(card.id))?.trim() !== "") return null;
     } else {
       const q = find(shown.questionId);
