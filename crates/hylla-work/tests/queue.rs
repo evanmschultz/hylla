@@ -4692,6 +4692,231 @@ async fn a_row_blocked_by_a_bad_row_stops_no_other_agents_push() {
     );
 }
 
+/// Makes a card row no build can read, so that [`REPAIRED`] gives it back.
+const UNREADABLE: &str = "'x' || content";
+
+/// What [`UNREADABLE`] did, undone.
+const REPAIRED: &str = "substr(content, 2)";
+
+/// The offer `id`'s row holds now, read from that row alone.
+async fn offer_on(work: &WorkGraph, id: &NodeId) -> Option<hylla_work::QueueOffer> {
+    let node = work.node(id).await.expect("the row reads");
+    node.assignment.expect("an assignment").offer
+}
+
+/// One card row that cannot be read stops no queue push. A push for work that
+/// does not touch it hands that work over and tells its agent. A row waiting on
+/// it is not handed over, since that card cannot say it finished, and a told
+/// row waiting on it, or standing on it, keeps its offer as it stands: nothing
+/// is written for it. A read of the queue stays loud. Repaired, the waiting row
+/// is handed over as before.
+#[tokio::test]
+async fn a_card_row_that_cannot_be_read_stops_no_push_and_releases_nothing_on_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let gone_bad = card_in(&work, "gone-bad", "done").await;
+    let own_bad = card(&work, "own-bad").await;
+    let gate = card(&work, "gate").await;
+    let held_on = card(&work, "held-on").await;
+    let told_on = card(&work, "told-on").await;
+    let waits_on = card(&work, "waits-on").await;
+    let next_on = card(&work, "next-on").await;
+
+    let held = assign(
+        &work,
+        &held_on,
+        Some("b-an2"),
+        Some(1),
+        vec![gate.id.clone()],
+    )
+    .await;
+    let told = work
+        .assignment_set(
+            set_of(
+                &told_on.id,
+                Some("b-an1"),
+                Some(1),
+                waiting(),
+                vec![gone_bad.id.clone()],
+            ),
+            None,
+            given().rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("assigned");
+    assert!(
+        told.record.offer.is_some(),
+        "control: its blocker has finished"
+    );
+    let own = assign_live(&work, &own_bad, "b-an4", 1).await;
+    assert!(own.record.offer.is_some(), "control: told");
+    let waits = assign(
+        &work,
+        &waits_on,
+        Some("b-an3"),
+        Some(1),
+        vec![gone_bad.id.clone()],
+    )
+    .await;
+    let next = assign(
+        &work,
+        &next_on,
+        Some("b-an3"),
+        Some(2),
+        vec![gate.id.clone()],
+    )
+    .await;
+    store_content(&dir, gone_bad.id.as_str(), UNREADABLE);
+    store_content(&dir, own_bad.id.as_str(), UNREADABLE);
+    work.node(&gone_bad.id)
+        .await
+        .expect_err("control: the card no longer reads");
+    work.node(&own_bad.id)
+        .await
+        .expect_err("control: the card no longer reads");
+
+    let moved = work
+        .move_card(&gate, orch(), "done", &columns())
+        .await
+        .expect("moved");
+    let pushed = work
+        .queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("a card that cannot be read fails no push");
+    let pushed: BTreeSet<NodeId> = pushed.into_iter().map(|row| row.id).collect();
+    assert_eq!(pushed, BTreeSet::from([held.id.clone(), next.id.clone()]));
+    assert!(
+        offer_on(&work, &held.id).await.is_some(),
+        "the other agent's work"
+    );
+    assert_eq!(lines(&work, &held_on).await.len(), 1, "and its line");
+    assert!(
+        offer_on(&work, &next.id).await.is_some(),
+        "its agent's free work"
+    );
+    assert_eq!(offer_on(&work, &waits.id).await, None, "not released");
+    assert_eq!(lines(&work, &waits_on).await.len(), 0, "and no line");
+    assert_eq!(
+        offer_on(&work, &told.id).await,
+        told.record.offer,
+        "a told row on it is left as it stands"
+    );
+    assert_eq!(
+        offer_on(&work, &own.id).await,
+        own.record.offer,
+        "a told row on a card that cannot be read is left as it stands"
+    );
+    work.queue_next("b-an3", given().rules())
+        .await
+        .expect_err("a read of the queue stays loud");
+
+    store_content(&dir, gone_bad.id.as_str(), REPAIRED);
+    store_content(&dir, own_bad.id.as_str(), REPAIRED);
+    work.node(&gone_bad.id).await.expect("control: repaired");
+    let freed = work
+        .queue_available("b-an3", given().rules())
+        .await
+        .expect("available");
+    assert_eq!(next_id(&freed), &waits.id, "released as before");
+    assert!(offer_on(&work, &waits.id).await.is_some());
+    assert_eq!(lines(&work, &waits_on).await.len(), 1, "told now");
+}
+
+/// A row begun or told on a card that cannot be read may still be in its
+/// agent's hands, so no push hands that agent more work: neither the release of
+/// what its next row waits on, nor its own word that it is free. Another
+/// agent's write still lands. Repaired, the begun row is its current work and
+/// the told row its next, so nothing more is handed over then either.
+#[tokio::test]
+async fn work_in_hand_on_a_card_that_cannot_be_read_holds_back_more_work() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let run_bad = card(&work, "run-bad").await;
+    let told_bad = card(&work, "told-bad").await;
+    let gate = card(&work, "gate").await;
+    let after_run = card(&work, "after-run").await;
+    let after_told = card(&work, "after-told").await;
+    let fresh = card(&work, "fresh").await;
+
+    let running = assign_live(&work, &run_bad, "b-an2", 1).await;
+    let running = start(&work, "b-an2", &running).await;
+    let told = assign_live(&work, &told_bad, "b-an3", 1).await;
+    assert!(told.record.offer.is_some(), "control: told");
+    let later_run = assign(
+        &work,
+        &after_run,
+        Some("b-an2"),
+        Some(2),
+        vec![gate.id.clone()],
+    )
+    .await;
+    let later_told = assign(
+        &work,
+        &after_told,
+        Some("b-an3"),
+        Some(2),
+        vec![gate.id.clone()],
+    )
+    .await;
+    store_content(&dir, run_bad.id.as_str(), UNREADABLE);
+    store_content(&dir, told_bad.id.as_str(), UNREADABLE);
+    work.node(&run_bad.id)
+        .await
+        .expect_err("control: the card no longer reads");
+
+    let other = assign_live(&work, &fresh, "b-an4", 1).await;
+    assert!(other.record.offer.is_some(), "another agent's write lands");
+    assert_eq!(lines(&work, &fresh).await.len(), 1, "and tells it");
+
+    let moved = work
+        .move_card(&gate, orch(), "done", &columns())
+        .await
+        .expect("moved");
+    let pushed = work
+        .queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("a card that cannot be read fails no push");
+    assert!(pushed.is_empty(), "nothing handed over: {pushed:?}");
+    for who in ["b-an2", "b-an3"] {
+        let free = work
+            .queue_available(who, given().rules())
+            .await
+            .expect("a card that cannot be read fails no push");
+        assert!(matches!(free, NextWork::Waiting(_)), "{who}: {free:?}");
+    }
+    for (row, on) in [(&later_run, &after_run), (&later_told, &after_told)] {
+        assert_eq!(offer_on(&work, &row.id).await, None, "not handed over");
+        assert!(lines(&work, on).await.is_empty(), "and no line");
+    }
+    assert_eq!(offer_on(&work, &running.id).await, running.record.offer);
+    assert_eq!(offer_on(&work, &told.id).await, told.record.offer);
+
+    store_content(&dir, run_bad.id.as_str(), REPAIRED);
+    store_content(&dir, told_bad.id.as_str(), REPAIRED);
+    let current = work
+        .queue_available("b-an2", given().rules())
+        .await
+        .expect("available");
+    assert!(
+        matches!(&current, NextWork::Current(row) if row.id == running.id),
+        "control: {current:?}"
+    );
+    let next = work
+        .queue_available("b-an3", given().rules())
+        .await
+        .expect("available");
+    assert!(
+        matches!(&next, NextWork::Next(row) if row.id == told.id),
+        "control: {next:?}"
+    );
+    for (row, on) in [(&later_run, &after_run), (&later_told, &after_told)] {
+        assert_eq!(offer_on(&work, &row.id).await, None, "control: still not");
+        assert!(lines(&work, on).await.is_empty());
+    }
+}
+
 /// Aliases can make the queue's writer and holder one name with no write of either
 /// row refusing it: an alias landing first, then the seed. The holder would hear
 /// nothing, so every push says so, whichever came first, and the write stands.
