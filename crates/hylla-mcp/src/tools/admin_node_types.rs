@@ -5,8 +5,8 @@
 //! [`rmcp::ServerHandler::call_tool`] dispatch boundary, not in these handlers.
 //!
 //! Without this family the stored layer is writable only by an embedding host,
-//! which makes the taxonomy compiled for every actual user — a forbidden shape
-//! (Hylla hardcodes nothing). A row here is honoured by the running process on its next
+//! which makes the taxonomy compiled for every actual user, where Hylla is to
+//! hardcode nothing. A row here is honoured by the running process on its next
 //! resolution.
 //!
 //! The listing is the STORED layer alone, never the resolved union: an operator

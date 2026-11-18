@@ -836,8 +836,9 @@ fn release_mapping(
 ///   `version=NULL` interim). The ordinal is now a first-class range-queryable
 ///   version WITHIN the `GitOrdinal` scheme; the persisted per-row `scheme`
 ///   discriminator keeps it from ever cross-comparing against a `SemverBitpack`
-///   value, so V4's resolver stays within one scheme (the cross-scheme mis-order is now
-///   structurally impossible, not avoided by dropping the ordinal).
+///   value: V4's resolver folds only the rows of the scheme it was asked for, so
+///   an ordinal and a semver are never ordered against each other, and the
+///   ordinal need not be dropped to avoid that.
 /// - NO provenance + no explicit release ⇒ `version: None` (a label-only row, or
 ///   nothing to claim), unchanged.
 fn build_release_mapping(
