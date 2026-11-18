@@ -30,7 +30,8 @@ pub const PROBE_TEXT: &str = "probe";
 /// `Request` may be charged a try under the worker's charge rule: that is
 /// a bounded retry policy (`max_tries` and the delays between tries), not
 /// a finding of cause. A failed piece comes back to waiting when its text
-/// or the model changes; a list to try failed pieces again is being built.
+/// or the model changes, when an orchestrator asks for it from the failed
+/// list, and by itself with one more try after `failed_retry_wait_ms`.
 /// `Later` pauses the provider at once: no probe, no try.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelFailure {

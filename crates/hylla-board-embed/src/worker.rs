@@ -10,7 +10,7 @@ use crate::error::{Fenced, PortError, Refused};
 use crate::model::Model;
 use crate::pieces::{Declared, Pieces};
 use crate::settings::Settings;
-use crate::store::{Fence, Phase, Store, StoreState};
+use crate::store::{Fence, Phase, Store, StoreState, Waiting};
 use crate::timer::Timer;
 use crate::turn::Turn;
 
@@ -164,11 +164,10 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
             Phase::Idle => None,
         };
         self.wake_parked(&generation).await?;
-        let page = self
-            .store
-            .queue_page(self.settings.batch_pieces)
-            .await
-            .map_err(port)?;
+        let mut page = self.queue_page().await?;
+        if page.is_empty() && filled.is_none() && self.wake_stale_failed(&generation).await? {
+            page = self.queue_page().await?;
+        }
         if page.is_empty() {
             return Ok(match filled {
                 Some(page) => Turn::Filled { more: page.more },
@@ -191,6 +190,38 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
         let fence = self.fence_now()?;
         let woken = self.store.unpark(&fence, generation).await;
         self.settle(woken).map(drop)
+    }
+
+    /// The due pieces, at most one batch.
+    async fn queue_page(&self) -> Step<Vec<Waiting>> {
+        self.store
+            .queue_page(self.settings.batch_pieces)
+            .await
+            .map_err(port)
+    }
+
+    /// Gives the piece that failed longest ago, once that is
+    /// `failed_retry_wait_ms` or more, one more try, so a provider's bad
+    /// hour heals with no one asking. Says whether a piece was woken.
+    ///
+    /// It is asked only on a turn whose page found nothing due, outside a
+    /// fill, so new text always goes first, and a turn that ends early,
+    /// before or after the page, wakes nothing: a woken piece still waiting
+    /// fills the next page, so no second one is woken beside it. The turn
+    /// reads the page again at once, which then holds the woken piece
+    /// alone unless a piece came due in between, and drains it, so the
+    /// woken piece is sent in the same turn and not after an idle wait. A
+    /// text at fault fails alone and is charged after the probe, with no
+    /// pause of the provider: two requests per wait, its own and the probe.
+    /// Kept nowhere, as [`Self::wake_parked`] is. With none due the store
+    /// writes nothing and takes no write lock.
+    async fn wake_stale_failed(&mut self, generation: &str) -> Step<bool> {
+        let fence = self.fence_now()?;
+        let woken = self
+            .store
+            .retry_stale(&fence, generation, self.settings.failed_retry_wait_ms)
+            .await;
+        self.settle(woken).map(|woken| woken > 0)
     }
 
     /// A stored provider pause whose probe time has not come. It holds for

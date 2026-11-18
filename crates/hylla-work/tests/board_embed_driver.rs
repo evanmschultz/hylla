@@ -290,6 +290,7 @@ fn the_worker_settings_are_the_declared_values() {
             no_key_wait_ms: ms(embed.no_key_wait_ms),
             idle_wait_ms: ms(embed.idle_wait_ms),
             held_wait_ms: ms(embed.held_wait_ms),
+            failed_retry_wait_ms: ms(embed.failed_retry_wait_ms),
         }
     );
     let shipped = shipped_board_embed().expect("shipped");
@@ -326,7 +327,7 @@ fn a_request_timeout_the_lease_cannot_give_in_full_is_refused_naming_the_three_v
 fn each_unworkable_worker_setting_is_refused_by_name() {
     let catchup = shipped_board_catchup().expect("shipped");
     let good = embed_row();
-    let bad: [(&str, BoardEmbedSettings); 6] = [
+    let bad: [(&str, BoardEmbedSettings); 7] = [
         (
             "lease_margin_ms",
             BoardEmbedSettings {
@@ -359,6 +360,13 @@ fn each_unworkable_worker_setting_is_refused_by_name() {
             "held_wait_ms",
             BoardEmbedSettings {
                 held_wait_ms: 0,
+                ..good
+            },
+        ),
+        (
+            "failed_retry_wait_ms",
+            BoardEmbedSettings {
+                failed_retry_wait_ms: u64::MAX,
                 ..good
             },
         ),

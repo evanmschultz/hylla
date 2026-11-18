@@ -2,9 +2,12 @@
 //! file, the settings, the declared model and one shared clock.
 //!
 //! A host starts a worker on its own task with [`spawn_board_embed`], or
-//! builds one with [`board_embed_worker`] and runs it itself.
+//! builds one with [`board_embed_worker`] and runs it itself. An
+//! orchestrator lists the pieces that failed with [`board_embed_failed`]
+//! and puts them back with [`board_embed_retry`].
 
 mod declaration;
+mod failed;
 mod model;
 mod pieces;
 mod run;
@@ -20,6 +23,10 @@ use hylla_settings::SettingsDb;
 use hylla_storage_sqlite::BoardEmbedClock;
 
 pub use declaration::{CascadeSource, CurrentCascade};
+pub use failed::{
+    FAILED_LIST_DEFAULT, FAILED_LIST_MOST, FailedPage, FailedPiece, FailedPieceKind,
+    board_embed_failed, board_embed_retry,
+};
 pub use model::{BoardModel, DeclaredEmbedders, EmbedderSource, RequestCounts, failure_class};
 pub use pieces::BoardPieces;
 pub use run::{

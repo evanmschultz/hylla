@@ -12,6 +12,11 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
+/// `next_try_ms` has two meanings. On a waiting row it is when the row is
+/// due again. On a failed row it is when the row was marked failed, on the
+/// worker's clock: the failed list's order and the daily retry read it. A
+/// row marked failed before that time was kept holds the failure time plus
+/// its last short wait instead.
 const TABLE_SQL: &str = concat!(
     "CREATE TABLE IF NOT EXISTS board_embed_queue (
     scope_kind TEXT NOT NULL,
@@ -112,15 +117,33 @@ fn objects_present(conn: &Connection) -> Result<bool, SqliteError> {
 /// stores, so a current file compares equal.
 const DUE_INDEX_SQL: &str = "CREATE INDEX idx_board_embed_queue_due ON board_embed_queue (scope_kind, artifact_id, branch, coalesce(next_try_ms, 0), node_id, version_start) WHERE state = 'waiting'";
 
-fn due_index_current(conn: &Connection) -> Result<bool, SqliteError> {
+pub(crate) const FAILED_INDEX: &str = "idx_board_embed_queue_failed";
+
+/// The failed list's and the daily retry's index: a scope's failed rows,
+/// oldest failure first.
+const FAILED_INDEX_SQL: &str = "CREATE INDEX idx_board_embed_queue_failed ON board_embed_queue (scope_kind, artifact_id, branch, coalesce(next_try_ms, 0), node_id, version_start) WHERE state = 'failed'";
+
+/// The queue's indexes as `(name, definition)`.
+const INDEXES: [(&str, &str); 2] = [(DUE_INDEX, DUE_INDEX_SQL), (FAILED_INDEX, FAILED_INDEX_SQL)];
+
+fn index_current(conn: &Connection, name: &str, wanted: &str) -> Result<bool, SqliteError> {
     let stored: Option<String> = conn
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1",
-            [DUE_INDEX],
+            [name],
             |row| row.get(0),
         )
         .optional()?;
-    Ok(stored.as_deref() == Some(DUE_INDEX_SQL))
+    Ok(stored.as_deref() == Some(wanted))
+}
+
+fn indexes_current(conn: &Connection) -> Result<bool, SqliteError> {
+    for (name, wanted) in INDEXES {
+        if !index_current(conn, name, wanted)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) fn triggers_current(conn: &Connection) -> Result<bool, SqliteError> {
@@ -133,14 +156,14 @@ pub(crate) fn triggers_current(conn: &Connection) -> Result<bool, SqliteError> {
 }
 
 /// Makes the queue, the worker's state table and, on a file with vectors,
-/// the worker's guard on a board file. A file that has both tables, the due
-/// index, every trigger as written and the guard in place takes no lock and
-/// no write. Otherwise one immediate transaction creates what is missing and
-/// remakes the index or a trigger whose text differs.
+/// the worker's guard on a board file. A file that has both tables, both
+/// indexes, every trigger as written and the guard in place takes no lock
+/// and no write. Otherwise one immediate transaction creates what is missing
+/// and remakes an index or a trigger whose text differs.
 pub(crate) fn ensure_board_embed_queue(conn: &mut Connection) -> Result<(), SqliteError> {
     if objects_present(conn)?
         && crate::board_embed_state::table_present(conn)?
-        && due_index_current(conn)?
+        && indexes_current(conn)?
         && triggers_current(conn)?
         && crate::board_embed_guard::guard_in_place(conn)?
     {
@@ -149,10 +172,10 @@ pub(crate) fn ensure_board_embed_queue(conn: &mut Connection) -> Result<(), Sqli
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(TABLE_SQL)?;
     tx.execute_batch(crate::board_embed_state::TABLE_SQL)?;
-    if !due_index_current(&tx)? {
-        tx.execute_batch(&format!(
-            "DROP INDEX IF EXISTS {DUE_INDEX}; {DUE_INDEX_SQL};"
-        ))?;
+    for (name, wanted) in INDEXES {
+        if !index_current(&tx, name, wanted)? {
+            tx.execute_batch(&format!("DROP INDEX IF EXISTS {name}; {wanted};"))?;
+        }
     }
     for (name, wanted) in triggers() {
         if crate::schema::trigger_sql(&tx, name)?.as_deref() != Some(wanted.as_str()) {

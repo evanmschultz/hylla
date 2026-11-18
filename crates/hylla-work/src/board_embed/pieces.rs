@@ -38,6 +38,112 @@ fn holds(columns: &BoardColumns, column: &str) -> Option<&'static str> {
     }
 }
 
+/// The one rule for whether a card's column keeps the card's text, and the
+/// text of every entry on it, from anyone but the person: the column the
+/// card is stored in, or the one a decision not yet written moves it to,
+/// as search shows it, is private or undeclared. A step's body is its
+/// column, and no settings decision moves a step. A card with no column
+/// that is no step has no column to call public. The worker's last read
+/// before a send and the failed list both use it.
+pub(crate) struct CardRule<'a> {
+    pub(crate) graph: &'a WorkGraph,
+    pub(crate) settings: &'a SettingsDb,
+    /// The board's columns, read by the caller.
+    pub(crate) columns: &'a BoardColumns,
+}
+
+impl CardRule<'_> {
+    fn holds(&self, column: &str) -> Option<&'static str> {
+        holds(self.columns, column)
+    }
+
+    /// The column a decision `settings.db` holds and the board does not yet
+    /// will move `card` to, read as search reads it. `None` when no such
+    /// decision is on `card`. With no open settings request on the board
+    /// this is two indexed reads; otherwise the requests' rows, and the
+    /// decision rows of those on `card`.
+    async fn decided_column(
+        &self,
+        card: &NodeId,
+        stored: &str,
+    ) -> Result<Option<String>, WorkError> {
+        let at = self.graph.high_water().await?;
+        let pending: Vec<NodeId> = self
+            .graph
+            .storage
+            .work_pending_request_ids(self.graph.scope.clone(), at)
+            .try_collect()
+            .await?;
+        if pending.is_empty() {
+            return Ok(None);
+        }
+        let head = self.graph.narrow_head(Vec::new(), pending, at).await?;
+        let cards = BTreeSet::from([card.clone()]);
+        let ahead = DecisionsAhead::read_on_cards(self.graph, &head, self.settings, &cards).await?;
+        Ok(ahead
+            .column_of(card, Some(stored))
+            .filter(|decided| *decided != stored)
+            .map(str::to_owned))
+    }
+
+    /// Why `card`'s column, stored or decided, keeps its text. A decision
+    /// that cannot be read is an error, so nothing is let through.
+    pub(crate) async fn column_holds(
+        &self,
+        card: &NodeId,
+        stored: &str,
+    ) -> Result<Option<String>, WorkError> {
+        if let Some(reason) = self.holds(stored) {
+            return Ok(Some(reason.to_owned()));
+        }
+        let Some(decided) = self.decided_column(card, stored).await? else {
+            return Ok(None);
+        };
+        Ok(self
+            .holds(&decided)
+            .map(|reason| format!("decided into a {reason}")))
+    }
+
+    /// Whether a card with no column of its own is a run's step, by its
+    /// outgoing `StepOf` edge: one edge read of that card's outgoing edges.
+    async fn is_step(&self, card: &NodeId) -> Result<bool, WorkError> {
+        Ok(self
+            .graph
+            .edges_from(card)
+            .await?
+            .iter()
+            .any(|e| e.kind == WorkEdgeKind::StepOf))
+    }
+
+    /// Why `card`'s column keeps the text of the card and of every entry on
+    /// it.
+    pub(crate) async fn card_holds(&self, card: &WorkNode) -> Result<Option<String>, WorkError> {
+        if let Some(column) = card.column.as_deref() {
+            return self.column_holds(&card.id, column).await;
+        }
+        if !self.is_step(&card.id).await? {
+            return Ok(Some("its card has no column".to_owned()));
+        }
+        Ok(self.holds(&card.body).map(str::to_owned))
+    }
+}
+
+/// The card a thread entry hangs on, read whole. `None` when the entry
+/// hangs on no card, or that card is gone.
+pub(crate) async fn card_of(
+    graph: &WorkGraph,
+    entry: &NodeId,
+) -> Result<Option<WorkNode>, WorkError> {
+    let Some(card) = graph.entry_card(entry).await? else {
+        return Ok(None);
+    };
+    match graph.node(&card).await {
+        Ok(node) => Ok(Some(node)),
+        Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// The marks the revision was last read at.
 #[derive(Default)]
 struct Seen {
@@ -106,99 +212,36 @@ impl BoardPieces {
             .then(|| "the declared model changed".to_owned()))
     }
 
-    /// The column a decision `settings.db` holds and the board does not yet
-    /// will move `card` to, read as search reads it. `None` when no such
-    /// decision is on `card`. With no open settings request on the board
-    /// this is two indexed reads; otherwise the requests' rows, and the
-    /// decision rows of those on `card`.
-    async fn decided_column(
-        &self,
-        card: &NodeId,
-        stored: &str,
-    ) -> Result<Option<String>, PortError> {
-        let at = self.graph.high_water().await.map_err(work)?;
-        let pending: Vec<NodeId> = self
-            .graph
-            .storage
-            .work_pending_request_ids(self.graph.scope.clone(), at)
-            .try_collect()
+    /// The board's columns, read fresh for each piece.
+    async fn columns(&self) -> Result<BoardColumns, PortError> {
+        crate::board_columns(&self.settings)
             .await
-            .map_err(|e| work(e.into()))?;
-        if pending.is_empty() {
-            return Ok(None);
-        }
-        let head = self
-            .graph
-            .narrow_head(Vec::new(), pending, at)
-            .await
-            .map_err(work)?;
-        let cards = BTreeSet::from([card.clone()]);
-        let ahead = DecisionsAhead::read_on_cards(&self.graph, &head, &self.settings, &cards)
-            .await
-            .map_err(work)?;
-        Ok(ahead
-            .column_of(card, Some(stored))
-            .filter(|decided| *decided != stored)
-            .map(str::to_owned))
+            .map_err(|e| PortError::new(format!("the board columns: {e}")))
     }
 
-    /// The card a thread entry hangs on, read whole. `None` when the entry
-    /// hangs on no card, or that card is gone.
-    async fn card_of(&self, entry: &NodeId) -> Result<Option<WorkNode>, PortError> {
-        let Some(card) = self.graph.entry_card(entry).await.map_err(work)? else {
-            return Ok(None);
-        };
-        match self.graph.node(&card).await {
-            Ok(node) => Ok(Some(node)),
-            Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => Ok(None),
-            Err(error) => Err(work(error)),
+    fn rule<'a>(&'a self, columns: &'a BoardColumns) -> CardRule<'a> {
+        CardRule {
+            graph: &self.graph,
+            settings: &self.settings,
+            columns,
         }
     }
 
-    /// Whether `card`'s column keeps its text from the model: the column it
-    /// is stored in, or the one a decision not yet written moves it to, as
-    /// search shows it. Either one private or undeclared holds it. A
-    /// decision that cannot be read is an error, so nothing is sent.
+    /// Whether `card`'s column, stored or decided, keeps its text from the
+    /// model, by [`CardRule`].
     async fn column_holds(&self, card: &NodeId, stored: &str) -> Result<Option<String>, PortError> {
-        let columns = crate::board_columns(&self.settings)
+        let columns = self.columns().await?;
+        self.rule(&columns)
+            .column_holds(card, stored)
             .await
-            .map_err(|e| PortError::new(format!("the board columns: {e}")))?;
-        if let Some(reason) = holds(&columns, stored) {
-            return Ok(Some(reason.to_owned()));
-        }
-        let Some(decided) = self.decided_column(card, stored).await? else {
-            return Ok(None);
-        };
-        Ok(holds(&columns, &decided).map(|reason| format!("decided into a {reason}")))
-    }
-
-    /// Whether a card with no column of its own is a run's step, by its
-    /// outgoing `StepOf` edge: one edge read of that card's outgoing edges.
-    async fn is_step(&self, card: &NodeId) -> Result<bool, PortError> {
-        Ok(self
-            .graph
-            .edges_from(card)
-            .await
-            .map_err(work)?
-            .iter()
-            .any(|e| e.kind == WorkEdgeKind::StepOf))
+            .map_err(work)
     }
 
     /// Why the column of `card` keeps the text of an entry on it from the
-    /// model, as search reads that column. A step's body is its column, and
-    /// no settings decision moves a step. A card with no column that is no
-    /// step has no column to call public, so its entries are held.
+    /// model, by [`CardRule`].
     async fn card_holds(&self, card: &WorkNode) -> Result<Option<String>, PortError> {
-        if let Some(column) = card.column.as_deref() {
-            return self.column_holds(&card.id, column).await;
-        }
-        if !self.is_step(&card.id).await? {
-            return Ok(Some("its card has no column".to_owned()));
-        }
-        let columns = crate::board_columns(&self.settings)
-            .await
-            .map_err(|e| PortError::new(format!("the board columns: {e}")))?;
-        Ok(holds(&columns, &card.body).map(str::to_owned))
+        let columns = self.columns().await?;
+        self.rule(&columns).card_holds(card).await.map_err(work)
     }
 
     /// A thread entry's text, ruled by the column of the card it hangs on.
@@ -213,7 +256,7 @@ impl BoardPieces {
         if field == MatchField::Comment && !self.declaration.embed_comments().await? {
             return Ok(Text::Parked("comments are not embedded".to_owned()));
         }
-        let Some(card) = self.card_of(&node.id).await? else {
+        let Some(card) = card_of(&self.graph, &node.id).await.map_err(work)? else {
             return Ok(Text::Held("its card is not found".to_owned()));
         };
         if let Some(reason) = self.card_holds(&card).await? {

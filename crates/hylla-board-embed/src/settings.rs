@@ -21,4 +21,6 @@ pub struct Settings {
     pub idle_wait_ms: i64,
     /// How long a piece policy holds back waits before it is read again.
     pub held_wait_ms: i64,
+    /// How long a failed piece waits before the worker gives it one more try.
+    pub failed_retry_wait_ms: i64,
 }

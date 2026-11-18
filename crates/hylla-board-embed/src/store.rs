@@ -178,6 +178,19 @@ pub trait Store: Send + Sync {
     /// none parked it writes nothing and takes no write lock.
     async fn unpark(&self, fence: &Fence, generation: &str) -> Result<Fenced<u64>, PortError>;
 
+    /// Puts the one piece that failed longest ago, when that is
+    /// `older_than_ms` or more, back to waiting, due now, with one try given
+    /// back, so one more failure fails it again. Says how many: 0 or 1.
+    /// The worker asks only on a turn that found no piece due, so the woken
+    /// piece is sent alone. With none due it writes nothing and takes no
+    /// write lock.
+    async fn retry_stale(
+        &self,
+        fence: &Fence,
+        generation: &str,
+        older_than_ms: i64,
+    ) -> Result<Fenced<u64>, PortError>;
+
     /// Pauses the provider for `retry_in_ms` and counts one failed probe.
     /// No piece's tries change.
     async fn provider_failed(

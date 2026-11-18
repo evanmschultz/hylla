@@ -49,6 +49,7 @@ pub fn settings() -> Settings {
         no_key_wait_ms: 300_000,
         idle_wait_ms: 10_000,
         held_wait_ms: 120_000,
+        failed_retry_wait_ms: 86_400_000,
     }
 }
 
@@ -135,6 +136,8 @@ pub struct QueueRow {
     pub node_id: NodeId,
     pub version_start: Snapshot,
     pub tries: u32,
+    /// When a waiting row is due; when a failed row failed, as the real
+    /// store keeps it.
     pub next_try_ms: i64,
     pub state: RowState,
 }
@@ -168,6 +171,9 @@ pub struct StoreRow {
     pub gone: Vec<NodeId>,
     /// Unparks that found a parked row and wrote.
     pub unparks: u32,
+    /// Stale retries that found a row due and wrote, with the wait each
+    /// was asked with.
+    pub stale_retries: Vec<i64>,
     pub provider_failed: Vec<(String, i64)>,
     pub recovered: u32,
     pub claims: Vec<String>,
@@ -451,6 +457,7 @@ impl Store for FakeStore {
                 queued.next_try_ms = now + failure.retry_in_ms;
                 if queued.tries >= failure.max_tries {
                     queued.state = RowState::Failed;
+                    queued.next_try_ms = now;
                 }
             }
             row.failures.push(failure.clone());
@@ -512,6 +519,44 @@ impl Store for FakeStore {
             }
             row.unparks += 1;
             Ok(Ok(woken))
+        })
+        .await
+    }
+
+    /// Like the real store, it checks the fence only when a row is due, and
+    /// wakes the oldest due row only.
+    async fn retry_stale(
+        &self,
+        fence: &Fence,
+        generation: &str,
+        older_than_ms: i64,
+    ) -> Result<Fenced<u64>, PortError> {
+        self.call_for("retry_stale", generation, |row, now| {
+            let cutoff = now.saturating_sub(older_than_ms);
+            let due = |q: &QueueRow| q.state == RowState::Failed && q.next_try_ms <= cutoff;
+            if !row.queue.iter().any(due) {
+                return Ok(Ok(0));
+            }
+            if let Err(refused) = row.check_generation(fence, now, generation) {
+                return Ok(Err(refused));
+            }
+            let oldest = row
+                .queue
+                .iter_mut()
+                .filter(|q| due(q))
+                .min_by(|a, b| {
+                    (a.next_try_ms, &a.node_id, a.version_start).cmp(&(
+                        b.next_try_ms,
+                        &b.node_id,
+                        b.version_start,
+                    ))
+                })
+                .expect("a due row");
+            oldest.state = RowState::Waiting;
+            oldest.tries = oldest.tries.saturating_sub(1);
+            oldest.next_try_ms = 0;
+            row.stale_retries.push(older_than_ms);
+            Ok(Ok(1))
         })
         .await
     }
@@ -679,6 +724,7 @@ impl Rig {
                 parked: Vec::new(),
                 gone: Vec::new(),
                 unparks: 0,
+                stale_retries: Vec::new(),
                 provider_failed: Vec::new(),
                 recovered: 0,
                 claims: Vec::new(),

@@ -29,12 +29,14 @@ const CLIENT_NAME: &str = "orchestrator-policy-test";
 
 /// Every tool the orchestrator ceiling keeps. The corpus reads carry the full authority
 /// triple; the board tools and skill list touch no corpus.
-const KEPT: [&str; 38] = [
+const KEPT: [&str; 40] = [
     "hylla_assignment_report",
     "hylla_assignment_set",
     "hylla_board_available",
     "hylla_board_column_change",
     "hylla_board_columns",
+    "hylla_board_embed_failed",
+    "hylla_board_embed_retry",
     "hylla_board_entry_get",
     "hylla_board_get",
     "hylla_board_holes",
@@ -69,12 +71,14 @@ const KEPT: [&str; 38] = [
     "hylla_skill_list",
     "hylla_skill_run",
 ];
-const UNPINNED: [&str; 28] = [
+const UNPINNED: [&str; 30] = [
     "hylla_assignment_report",
     "hylla_assignment_set",
     "hylla_board_available",
     "hylla_board_column_change",
     "hylla_board_columns",
+    "hylla_board_embed_failed",
+    "hylla_board_embed_retry",
     "hylla_board_entry_get",
     "hylla_board_get",
     "hylla_board_holes",
@@ -100,10 +104,12 @@ const UNPINNED: [&str; 28] = [
     "hylla_skill_list",
 ];
 /// The kept tools only an unbound serve answers.
-const ORCHESTRATOR_ONLY: [&str; 18] = [
+const ORCHESTRATOR_ONLY: [&str; 20] = [
     "hylla_assignment_set",
     "hylla_board_column_change",
     "hylla_board_columns",
+    "hylla_board_embed_failed",
+    "hylla_board_embed_retry",
     "hylla_board_get",
     "hylla_board_holes",
     "hylla_board_queue",
@@ -784,7 +790,7 @@ async fn a_pair_tool_call_naming_a_version_pin_is_refused_by_lagom() {
     );
 }
 
-/// DL-358 and DL-359 over the real `hylla serve`, through the gate: `hylla_graph_nav` and
+/// Over the real `hylla serve`, through the gate: `hylla_graph_nav` and
 /// `hylla_query` answer in one call on the pinned branch, and a foreign-branch node never
 /// reaches either answer.
 #[tokio::test(flavor = "multi_thread")]

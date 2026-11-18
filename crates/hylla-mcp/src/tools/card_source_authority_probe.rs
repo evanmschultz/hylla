@@ -49,6 +49,7 @@ use hylla_work::{Author, NewCard, WorkEdgeKind, WorkGraph, WorkNodeKind};
 use super::*;
 use crate::ScopeBinding;
 use crate::testing::{AddressedGate, Faulty};
+use crate::tools::board_embed_failed::{BoardEmbedFailedParams, BoardEmbedRetryParams};
 
 const KEY: &str = "target";
 const AGENT: &str = "agent-a";
@@ -3509,10 +3510,12 @@ const LINE_ROUTES: [&str; 6] = [
 ];
 
 /// The other board tools. None of their output types holds a thread line.
-const NO_LINE_ROUTES: [&str; 25] = [
+const NO_LINE_ROUTES: [&str; 27] = [
     "hylla_board_batch",
     "hylla_board_column_change",
     "hylla_board_columns",
+    "hylla_board_embed_failed",
+    "hylla_board_embed_retry",
     "hylla_board_purge_archived",
     "hylla_card_ack",
     "hylla_card_ack_batch",
@@ -5467,6 +5470,22 @@ async fn write_route_every_listed_route_refuses_without_a_private_mark() {
         .await;
     replies.push(("hylla_card_history", said(history)));
     replies.push(("hylla_board_columns", said(orch.run_board_columns().await)));
+    for card_key in [Some(private_key()), None] {
+        let failed = orch
+            .run_board_embed_failed(BoardEmbedFailedParams {
+                card_key,
+                limit: None,
+            })
+            .await;
+        replies.push(("hylla_board_embed_failed", said(failed)));
+    }
+    let retried = orch
+        .run_board_embed_retry(BoardEmbedRetryParams {
+            card_key: Some(private_key()),
+            all: None,
+        })
+        .await;
+    replies.push(("hylla_board_embed_retry", said(retried)));
 
     // The column change, both ways a refusal can quote a private row.
     let change = |yes: &NodeId| BoardColumnChangeParams {

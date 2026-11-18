@@ -7,5 +7,6 @@
   "max_tries": 5,
   "no_key_wait_ms": 600000,
   "idle_wait_ms": 2000,
-  "held_wait_ms": 600000
+  "held_wait_ms": 600000,
+  "failed_retry_wait_ms": 86400000
 }

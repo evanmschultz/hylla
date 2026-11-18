@@ -160,8 +160,9 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
     /// at fault: a charge is a bounded retry policy, not a finding of cause.
     /// The bound is `max_tries` and the delays between tries. A piece that
     /// reaches `max_tries` is failed; it comes back to waiting when its text
-    /// or the model changes, and a list to try failed pieces again is being
-    /// built.
+    /// or the model changes, when an orchestrator asks for it from the
+    /// failed list, and by itself with one more try after
+    /// `failed_retry_wait_ms`.
     ///
     /// The time cap. The phase of pieces sent alone starts just before the
     /// first one is sent, on [`Timer::elapsed_ms`], so a wall clock that

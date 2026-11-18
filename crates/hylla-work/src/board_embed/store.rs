@@ -333,6 +333,25 @@ impl Store for BoardStore {
         fenced(woken)
     }
 
+    async fn retry_stale(
+        &self,
+        fence: &Fence,
+        generation: &str,
+        older_than_ms: i64,
+    ) -> Result<Fenced<u64>, PortError> {
+        let woken = self
+            .file
+            .board_embed_retry_stale(
+                &self.scope,
+                &to_store(fence),
+                &self.clock,
+                generation,
+                older_than_ms,
+            )
+            .await;
+        fenced(woken)
+    }
+
     async fn provider_failed(
         &self,
         fence: &Fence,

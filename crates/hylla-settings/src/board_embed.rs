@@ -34,6 +34,8 @@ pub struct BoardEmbedSettings {
     pub idle_wait_ms: u64,
     /// The wait in milliseconds before a piece policy held back is read again.
     pub held_wait_ms: u64,
+    /// The wait in milliseconds before a failed piece gets one more try by itself.
+    pub failed_retry_wait_ms: u64,
 }
 
 impl BoardEmbedSettings {
@@ -56,6 +58,7 @@ impl BoardEmbedSettings {
             no_key_wait_ms,
             idle_wait_ms,
             held_wait_ms,
+            failed_retry_wait_ms,
         } = *self;
         let invalid = |field: &str, reason: &str| SettingsError::InvalidBoardDeclaration {
             what: "embedding setting",
@@ -74,6 +77,7 @@ impl BoardEmbedSettings {
             ("no_key_wait_ms", no_key_wait_ms, millis),
             ("idle_wait_ms", idle_wait_ms, millis),
             ("held_wait_ms", held_wait_ms, millis),
+            ("failed_retry_wait_ms", failed_retry_wait_ms, millis),
         ] {
             if value == 0 {
                 return Err(invalid(field, "must be positive"));
@@ -177,7 +181,7 @@ mod tests {
     use super::*;
     use crate::{BOARD_CATCHUP_KEY, shipped_board_catchup};
 
-    const FIELDS: [&str; 9] = [
+    const FIELDS: [&str; 10] = [
         "lease_margin_ms",
         "request_timeout_ms",
         "batch_pieces",
@@ -187,6 +191,7 @@ mod tests {
         "no_key_wait_ms",
         "idle_wait_ms",
         "held_wait_ms",
+        "failed_retry_wait_ms",
     ];
 
     #[test]
@@ -203,8 +208,49 @@ mod tests {
                 no_key_wait_ms: 600_000,
                 idle_wait_ms: 2_000,
                 held_wait_ms: 600_000,
+                failed_retry_wait_ms: 86_400_000,
             }
         );
+    }
+
+    /// The one value the daily retry reads: a whole number of milliseconds,
+    /// above zero, that the worker's `i64` holds.
+    #[test]
+    fn failed_retry_wait_ms_must_be_a_positive_millis() {
+        let good = shipped_board_embed().expect("seed");
+        let with = |value: serde_json::Value| {
+            let mut row = serde_json::to_value(good).expect("json");
+            row["failed_retry_wait_ms"] = value;
+            serde_json::from_value::<BoardEmbedSettings>(row)
+        };
+        let refused = |declared: BoardEmbedSettings| match declared.validate() {
+            Err(SettingsError::InvalidBoardDeclaration { name, reason, .. }) => {
+                assert_eq!(name, "failed_retry_wait_ms");
+                reason
+            }
+            other => panic!("expected a refusal naming the field, got {other:?}"),
+        };
+        let zero = with(serde_json::json!(0)).expect("decode");
+        assert_eq!(refused(zero), "must be positive");
+        let past = with(serde_json::json!(i64::MAX.unsigned_abs() + 1)).expect("decode");
+        assert_eq!(refused(past), "is too large");
+        for bad in [
+            serde_json::json!(-1),
+            serde_json::json!(1.5),
+            serde_json::json!("86400000"),
+        ] {
+            assert!(with(bad.clone()).is_err(), "{bad}");
+        }
+        let mut missing = serde_json::to_value(good).expect("json");
+        missing
+            .as_object_mut()
+            .expect("object")
+            .remove("failed_retry_wait_ms");
+        assert!(serde_json::from_value::<BoardEmbedSettings>(missing).is_err());
+        with(serde_json::json!(1))
+            .expect("decode")
+            .validate()
+            .expect("one millisecond is a wait");
     }
 
     #[tokio::test]

@@ -53,6 +53,7 @@ pub fn worker_settings(
     let no_key_wait_ms = millis("no_key_wait_ms", embed.no_key_wait_ms)?;
     let idle_wait_ms = millis("idle_wait_ms", embed.idle_wait_ms)?;
     let held_wait_ms = millis("held_wait_ms", embed.held_wait_ms)?;
+    let failed_retry_wait_ms = millis("failed_retry_wait_ms", embed.failed_retry_wait_ms)?;
     let positive = [
         ("lease_ms", lease_ms),
         ("renew_ms", renew_ms),
@@ -66,6 +67,7 @@ pub fn worker_settings(
         ("no_key_wait_ms", no_key_wait_ms),
         ("idle_wait_ms", idle_wait_ms),
         ("held_wait_ms", held_wait_ms),
+        ("failed_retry_wait_ms", failed_retry_wait_ms),
     ];
     if let Some((field, _)) = positive.into_iter().find(|&(_, value)| value <= 0) {
         return Err(refuse(field, "must be positive"));
@@ -105,5 +107,6 @@ pub fn worker_settings(
         no_key_wait_ms,
         idle_wait_ms,
         held_wait_ms,
+        failed_retry_wait_ms,
     })
 }

@@ -95,6 +95,7 @@ pub fn embed_row() -> BoardEmbedSettings {
         no_key_wait_ms: 600_000,
         idle_wait_ms: 5_000,
         held_wait_ms: 600_000,
+        failed_retry_wait_ms: 86_400_000,
     }
 }
 
@@ -434,6 +435,26 @@ impl Rig {
             )
             .optional()
             .expect("queue row")
+    }
+
+    /// Marks the queue row of `id` failed at the try limit, at
+    /// `failed_at_ms`, with `reason`, as the worker leaves it.
+    pub fn mark_failed(&self, id: &NodeId, reason: &str, failed_at_ms: i64) {
+        let marked = self
+            .raw()
+            .execute(
+                "UPDATE board_embed_queue SET state = 'failed', tries = ?2, last_error = ?3,
+                     next_try_ms = ?4
+                 WHERE node_id = ?1",
+                rusqlite::params![
+                    id.as_str(),
+                    i64::from(limits().max_tries),
+                    reason,
+                    failed_at_ms
+                ],
+            )
+            .expect("mark failed");
+        assert_eq!(marked, 1, "control: {id} is queued");
     }
 
     pub fn queued(&self) -> i64 {

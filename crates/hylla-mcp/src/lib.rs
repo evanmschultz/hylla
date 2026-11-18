@@ -80,6 +80,10 @@ pub mod tools {
     pub mod board_catchup;
     /// Editable delivery exclusions, behind the settings approval gate.
     pub mod board_delivery;
+    /// `hylla_board_embed_failed` and `hylla_board_embed_retry`: the
+    /// orchestrator's list of board text the embed worker failed, and its
+    /// way to put that text back in the worker's queue.
+    pub mod board_embed_failed;
     /// `hylla_board_search` — one orch-only search over the board — plus the
     /// orch-only `hylla_settings_board_search_get` /
     /// `hylla_settings_board_search_set` that turn board embeddings on or off.
@@ -1316,6 +1320,7 @@ impl HyllaServer {
             + Self::terminal_tool_router()
             + Self::card_tool_router()
             + Self::board_search_tool_router()
+            + Self::board_embed_failed_tool_router()
             + Self::board_catchup_tool_router()
             + Self::board_delivery_tool_router()
             + Self::workflow_run_tool_router();

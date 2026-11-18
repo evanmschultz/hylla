@@ -356,11 +356,16 @@ impl SqliteStorage {
     }
 
     /// Counts one failed try of a waiting piece under `generation`: its error
-    /// and when it is due again. At `max_tries` tries it is marked failed and
-    /// waits for a person. A try of text that is no longer the piece's open
-    /// text, at its version and fingerprint, touches nothing: that text's
-    /// replacement has its own row. Returns whether a row was marked. Refused
-    /// when the scope's model is another.
+    /// and when it is due again. At `max_tries` tries it is marked failed,
+    /// and `next_try_ms` then holds the write's time, when it failed. A
+    /// failed piece comes back to waiting when its text or the model
+    /// changes, when someone asks
+    /// ([`Self::board_embed_retry_failed_keys`]), or by itself after the
+    /// worker's wait ([`Self::board_embed_retry_stale`]). A try of text
+    /// that is no longer the piece's open text, at its version and
+    /// fingerprint, touches nothing: that text's replacement has its own
+    /// row. Returns whether a row was marked. Refused when the scope's
+    /// model is another.
     ///
     /// # Errors
     /// Storage failure.
@@ -389,7 +394,8 @@ impl SqliteStorage {
             }
             let marked = tx.execute(
                 &format!(
-                    "UPDATE board_embed_queue SET tries = tries + 1, last_error = ?6, next_try_ms = ?7,
+                    "UPDATE board_embed_queue SET tries = tries + 1, last_error = ?6,
+                         next_try_ms = CASE WHEN tries + 1 >= ?8 THEN ?9 ELSE ?7 END,
                          state = CASE WHEN tries + 1 >= ?8 THEN 'failed' ELSE state END
                      WHERE {QUEUE_KEY} AND state = 'waiting'"
                 ),
@@ -402,6 +408,7 @@ impl SqliteStorage {
                     &failure.error,
                     now_ms.saturating_add(failure.retry_in_ms),
                     i64::from(failure.max_tries),
+                    now_ms,
                 ),
             )?;
             Ok(Ok(marked == 1))
@@ -528,25 +535,6 @@ impl SqliteStorage {
             Ok(Ok(woken as u64))
         })
         .await
-    }
-
-    /// Puts every failed piece of the scope back to waiting with no tries. A
-    /// person or an agent asks for it, so it takes no fence.
-    ///
-    /// # Errors
-    /// A file with no queue; storage failure.
-    pub async fn board_embed_retry_failed(&self, scope: &Scope) -> Result<u64, SqliteError> {
-        let key = ScopeKey::of(scope);
-        self.conn
-            .with_conn(move |conn| {
-                let count = conn.execute(
-                    "UPDATE board_embed_queue SET state = 'waiting', tries = 0, last_error = NULL, next_try_ms = NULL
-                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND state = 'failed'",
-                    (key.kind, &key.artifact, &key.branch),
-                )?;
-                Ok(count as u64)
-            })
-            .await
     }
 }
 
