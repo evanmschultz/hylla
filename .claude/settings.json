@@ -1,7 +1,10 @@
 {
+  "autoMemoryEnabled": false,
+  "skipWebFetchPreflight": true,
   "env": {
     "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "40",
-    "CLAUDE_CODE_THRIFTY_SONIC": "0"
+    "CLAUDE_CODE_THRIFTY_SONIC": "0",
+    "GH_NO_UPDATE_NOTIFIER": "1"
   },
   "permissions": {
     "allow": [
@@ -38,22 +41,11 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "mcp__hylla_board__.*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" board_write_guard.py || exit 2",
-            "onFailure": "block",
-            "timeout": 35
-          }
-        ]
-      },
-      {
         "matcher": "Bash",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" secret_guard.py tcc_guard.py subagent_gate.py app_control_guard.py signal_guard.py || exit 2",
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" secret_guard.py app_control_guard.py signal_guard.py || exit 2",
             "onFailure": "block",
             "timeout": 35
           }

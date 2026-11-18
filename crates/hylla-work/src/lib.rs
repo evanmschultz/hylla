@@ -10,9 +10,11 @@ mod archive_purge;
 mod assignment;
 mod attachment;
 mod board;
+mod card_duties;
 mod declared;
 mod draft;
 mod embed;
+mod ended_holder;
 mod head;
 mod link;
 /// A new file saved into a project's own folder for attaching.
@@ -36,17 +38,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-pub use address::{AddressError, address};
+pub use address::{
+    AddressError, NOT_HELD_NOTE, NOT_READ_NOTE, Unheld, address, board_locks, names_held, not_held,
+};
 pub use archive_purge::{
     ArchivePurgeKept, ArchivePurgePlan, ArchivePurgePolicy, ArchivePurgePolicyError,
     ArchivePurgeResult, AttachmentCleanup, AttachmentCleanupError, AttachmentCleanupResult,
 };
-pub use assignment::{Assignment, AssignmentError, AssignmentRecord, AssignmentSet};
+pub use assignment::{Assignment, AssignmentError, AssignmentRecord, AssignmentSet, HolderEnded};
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
 pub use board::{
-    Board, BoardColumns, BoardControlError, CardPatch, ColumnChange, MoveOutcome, OpenLink,
-    board_columns, board_order, check_entry_label, taken_off,
+    Board, BoardColumns, BoardControlError, BoardDeletion, CardPatch, ColumnChange, MoveOutcome,
+    OpenLink, RecipientsSet, board_columns, board_order, check_entry_label, taken_off,
 };
+pub use card_duties::{CardDuties, CardDuty};
 pub use declared::{
     BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause,
     board_search_setting, check_board_search, declare_board_search, declare_board_search_unready,
@@ -58,6 +63,9 @@ pub use draft::{
     DraftVersion, draft_version,
 };
 pub use embed::{BoardEmbedder, BoardVectors};
+pub use ended_holder::{
+    EndedCard, EndedHolder, EndedMarks, EndedReceivers, NoNotice, ended_notice, ended_receivers,
+};
 pub use head::{
     BoardHead, BoardOrder, CardAt, CursorAdvance, CursorWake, FullReadReason, RecipientCursor,
     SavedOrders, WorkHead, added_order,
@@ -81,7 +89,8 @@ pub use queue_rows::{QueueCursor, QueueRow, QueueRows};
 pub use receipt_write::ReceiptWrite;
 pub use search::{
     BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, CardHit, CardKind, CardState,
-    MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
+    EntriesFound, EntryAsk, EntryPage, EntryPageError, EntryShown, EntryWords, MatchField,
+    MatchReason, MatchVia, MixedWeights, SearchMode,
 };
 pub use settings_request::{AskedChange, SettingsApproval, SettingsCall};
 pub use sight::{Place, Reader, Sight, SightHead, Subject};
@@ -151,8 +160,8 @@ pub enum WorkNodeKind {
     /// A durable file-cleanup journal, never a user board item.
     AttachmentCleanup,
     /// The person's unsent comment on one card, or answer to one question,
-    /// kept so every device the person uses opens it (DL-738). No edge ties
-    /// it to the card, so no thread, board or search read meets it.
+    /// kept so every device the person uses opens it. No edge ties it to the
+    /// card, so no thread, board or search read meets it.
     Draft,
     /// Who owes and who does one duty on a card, and its place in the queue.
     /// No edge ties it to the card, so writing it disturbs nothing of the card.
@@ -196,7 +205,7 @@ impl WorkNodeKind {
     }
 
     /// Whether a node of this kind is an entry in a card's thread, so it may
-    /// carry a label (DL-582 item 1).
+    /// carry a label.
     #[must_use]
     pub fn is_entry(self) -> bool {
         matches!(
@@ -290,7 +299,7 @@ pub enum WorkEdgeKind {
     /// user read -> card | comment | question | answer | notice.
     ReadOf,
     /// attachment -> attachment: a marked copy to the file it was made from,
-    /// both on one card (DL-585 items 1-2).
+    /// both on one card.
     CopyOf,
 }
 
@@ -364,8 +373,8 @@ const SATELLITE_EDGES: [WorkEdgeKind; 3] = [
 ];
 
 /// Who wrote a node: the name they had then, never blank, and the id that
-/// name meant then, so history stays true after the name moves to a new id
-/// (DL-438 item 5). A node written before ids were kept has none.
+/// name meant then, so history stays true after the name moves to a new id.
+/// A node written before ids were kept has none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Author {
     name: String,
@@ -612,7 +621,7 @@ impl WorkError {
                         | hylla_storage_sqlite::SqliteError::Json(_)
                 )
             ),
-            Self::SettingsDecision(source) => {
+            Self::SettingsDecision(source) | Self::SettingsRead(source) => {
                 matches!(**source, hylla_settings::SettingsError::CorruptRow(_))
             }
             Self::AuthorId { source, .. } => {
@@ -738,23 +747,21 @@ pub struct WorkNode {
     /// The person's device action; never an agent delivery receipt.
     pub user_read: Option<UserReadRecord>,
     /// A board card the person pinned, which stays on top of its column in
-    /// every sort (DL-452 item 1, DL-574 item 2). `false` on every other kind.
+    /// every sort. `false` on every other kind.
     pub pinned: bool,
-    /// A board card's declared kind (DL-452 item 3); `None` for none and on
-    /// every other kind.
+    /// A board card's declared kind; `None` for none and on every other kind.
     pub card_kind: Option<String>,
-    /// A board card's colour, one the board offers (DL-452 item 2); `None` for
-    /// none and on every other kind.
-    pub colour: Option<String>,
-    /// A thread entry's declared label (DL-582 item 2); `None` for none and on
+    /// A board card's colour, one the board offers; `None` for none and on
     /// every other kind.
-    pub label: Option<String>,
-    /// Whether a thread entry notifies whoever `to` names (DL-582 item 1);
-    /// `None` on an entry written before entries said so, and on every other
+    pub colour: Option<String>,
+    /// A thread entry's declared label; `None` for none and on every other
     /// kind.
+    pub label: Option<String>,
+    /// Whether a thread entry notifies whoever `to` names; `None` on an entry
+    /// written before entries said so, and on every other kind.
     pub notify: Option<bool>,
-    /// The board change a thread line records (DL-574 item 4); `None` on
-    /// every other entry and kind.
+    /// The board change a thread line records; `None` on every other entry
+    /// and kind.
     pub change: Option<BoardChange>,
     /// The cards of one column in the order the person put them, on an order
     /// node; `None` on every other kind.
@@ -772,8 +779,7 @@ pub struct WorkNode {
     /// What a bell notice says and points to; `None` on every other kind.
     pub notice: Option<NoticeRecord>,
     /// On a question, the settings change an agent asks the person to
-    /// approve; on its answer, their decision (DL-631 item 2). `None` on
-    /// every other node.
+    /// approve; on its answer, their decision. `None` on every other node.
     pub settings_approval: Option<SettingsApproval>,
     /// What the item's text links to, by key; empty on every kind that is
     /// not a card or a thread entry.
@@ -914,10 +920,10 @@ pub const PRIVATE_SETTLE_WORDS: &str = "Decided while private.";
 
 /// The words of a [`BoardChange::Recipients`] line written while the card's
 /// column was the person's alone, and the only mark such a line carries. Its
-/// names stay stored, because what a card took off is read back from them
-/// (DL-694), and an agent's read and search leave them out of a line in these
-/// words. A stored field would stop an older serve reading the line, since
-/// [`BoardChange`] refuses unknown fields.
+/// names stay stored, because what a card took off is read back from them, and
+/// an agent's read and search leave them out of a line in these words. A stored
+/// field would stop an older serve reading the line, since [`BoardChange`]
+/// refuses unknown fields.
 ///
 /// A line already stored keeps these words, so rewording them shows its names.
 ///
@@ -934,8 +940,8 @@ pub const PRIVATE_RECIPIENTS_WORDS: &str = "Changed who it goes to.";
 /// The words of a title-only edit line written while the card's column was the
 /// person's alone, and the mark that names the write. The public words of the
 /// same edit quote the old and new title, which an agent must not read from
-/// before the card was sent (DL-574 item 3). A line already stored keeps these
-/// words, so rewording them shows the title it hid.
+/// before the card was sent. A line already stored keeps these words, so
+/// rewording them shows the title it hid.
 pub const PRIVATE_TITLE_WORDS: &str = "Edited the title.";
 
 /// The words of an edit line that changed both title and text while the card's
@@ -947,15 +953,15 @@ pub const PRIVATE_TITLE_AND_TEXT_WORDS: &str = "Edited the title and the text.";
 /// person's alone, and the mark that names the write. The public words of the
 /// same edit name nothing hidden, but the two must not share one string: the
 /// words are the only mark a read has, and a shared one would leave a private
-/// text edit unreadable as such (DL-574 item 3).
+/// text edit unreadable as such.
 ///
 /// Named limit: a text-only line stored while the two strings were shared
 /// carries the public words, so no read can tell it from a public edit and its
 /// text can still reach an agent through an answered question's words.
 pub const PRIVATE_TEXT_WORDS: &str = "Edited the text while private.";
 
-/// One board change, as the thread line that records it carries it
-/// (DL-574 item 4). Column names are the ids cards store.
+/// One board change, as the thread line that records it carries it. Column
+/// names are the ids cards store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BoardChange {
@@ -970,7 +976,7 @@ pub enum BoardChange {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         position: Option<usize>,
         /// It left a column whose cards are the person's alone, so this sends
-        /// the whole card (DL-574 item 3).
+        /// the whole card.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         revealed: bool,
         /// It entered such a column, so this line alone is sent.
@@ -1085,13 +1091,13 @@ impl BoardChange {
 }
 
 /// How a re-parent line names, to its reader, a parent that reader may not
-/// see (DL-684 item 2).
+/// see.
 pub const PRIVATE_CARD: &str = "a private card";
 /// How a re-parent line names a parent that is no longer on the board.
 pub const REMOVED_CARD: &str = "a card no longer on the board";
 /// How a re-parent line's stored text names each parent: by no title and no
 /// id, since which name a parent may go by depends on who reads the line and
-/// when (DL-684 item 3).
+/// when.
 const UNNAMED_CARD: &str = "a card";
 
 /// A card's title as a thread line quotes it.
@@ -1100,7 +1106,7 @@ pub fn quoted(title: &str) -> String {
     format!("“{title}”")
 }
 
-/// What a thread entry says about itself beyond its text (DL-582 item 1).
+/// What a thread entry says about itself beyond its text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EntryMeta {
     /// A declared label; checked against the declaration by the caller.
@@ -1550,9 +1556,8 @@ pub struct NewAttachment {
     pub copy_of: Option<CopyOf>,
 }
 
-/// The file a marked copy was made from (DL-585 item 1): a file already on
-/// the card, or one sent beside the copy because it was not on the card yet
-/// (DL-585 item 6).
+/// The file a marked copy was made from: a file already on the card, or one
+/// sent beside the copy because it was not on the card yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CopyOf {
     /// An attachment on the card itself or on anything in its thread.
@@ -1600,9 +1605,15 @@ pub struct CardDeletion {
     /// The snapshot every window closed at; a read pinned before it still
     /// sees them.
     pub closed_at: Snapshot,
-    /// Every assignment naming the card: not closed, because each duty outlives
-    /// its card until someone closes it, and named so the delete says so.
+    /// The card's duties the delete did not settle, so it says so: every one when the
+    /// queue's step after the delete did not run, else only the rows that step
+    /// could not read. A duty is a record of work, so it is never closed with its
+    /// card.
     pub assignments_left: Vec<NodeId>,
+    /// The card's duties the queue's step after the delete ended, by a new version
+    /// in the queue's finished state, in id order. [`crate::Board::delete_card`]
+    /// takes that step; [`WorkGraph::delete_card`] alone leaves this empty.
+    pub duties_ended: Vec<NodeId>,
 }
 
 /// A work edge as read back.
@@ -1683,6 +1694,10 @@ pub enum WorkError {
         #[source]
         source: Box<hylla_settings::SettingsError>,
     },
+    /// `settings.db` could not say who holds a board name or what names mean,
+    /// so nothing was written.
+    #[error("could not read the board's names in settings.db; nothing was written: {0}")]
+    SettingsRead(#[source] Box<hylla_settings::SettingsError>),
     /// A key was blank, `.` or `..`, or held `/` or a control character, any
     /// of which would forge or hide another id's path.
     #[error(
@@ -1693,7 +1708,7 @@ pub enum WorkError {
         key: String,
     },
     /// A settings request is settled only by the person's Approve or Deny
-    /// in the app, never by a written answer (DL-631 item 2).
+    /// in the app, never by a written answer.
     #[error(
         "{question} asks the person to approve or deny a settings change; only their Approve or Deny in the app answers it"
     )]
@@ -1852,7 +1867,7 @@ pub enum WorkError {
     },
     /// A card was asked to go under a card that is already under it, which
     /// would make a loop. Nothing was written. It names no card: one on the
-    /// way between them may be the person's alone (DL-684 item 7).
+    /// way between them may be the person's alone.
     #[error("that card is already under this one, so this would make a loop; nothing was changed")]
     ParentLoop,
     /// The same ref was listed twice.
@@ -2447,7 +2462,7 @@ struct Mint {
 
 /// Where an answer that settles its question puts the card the question is
 /// on, in the same write: a decided settings request no longer waits on the
-/// person (DL-561).
+/// person.
 pub(crate) struct Settle<'a> {
     /// The declared column the card goes to.
     pub(crate) column: &'a str,
@@ -2926,8 +2941,8 @@ pub struct WorkGraph {
     /// `None` for storage handed in whole.
     path: Option<camino::Utf8PathBuf>,
     /// Where each writer's id is looked up and kept, so every node written
-    /// stores the id its writer's name means (DL-438 item 5). `None` writes
-    /// a writer's id only when the caller gave one.
+    /// stores the id its writer's name means. `None` writes a writer's id only
+    /// when the caller gave one.
     author_ids: Option<hylla_settings::SettingsDb>,
     /// The lock policy `work.db` was opened under, which also bounds how
     /// long a card write re-reads a column other cards keep landing in.
@@ -3617,7 +3632,7 @@ impl WorkGraph {
     }
 
     /// [`create`](Self::create) for a thread entry that says what it is and
-    /// whether it notifies (DL-582 item 1).
+    /// whether it notifies.
     ///
     /// # Errors
     /// As [`create`](Self::create), plus [`WorkError::BadTag`] for a label a
@@ -5233,6 +5248,9 @@ impl WorkGraph {
     /// the read of the thread and the write refuses the delete as
     /// [`WorkError::Drift`] rather than being left open on a closed card.
     ///
+    /// The card's duties stay open and are named in
+    /// [`CardDeletion::assignments_left`]; [`crate::Board::delete_card`] ends them.
+    ///
     /// # Errors
     /// [`WorkError::WrongKind`], [`WorkError::NotABoardCard`],
     /// [`WorkError::StillReferenced`], [`WorkError::Drift`], or storage failure.
@@ -5503,6 +5521,7 @@ impl WorkGraph {
             edges_closed,
             closed_at,
             assignments_left: assignments,
+            duties_ended: Vec::new(),
         })
     }
 
@@ -6044,9 +6063,9 @@ impl WorkGraph {
 
     /// Writes one board change as ONE guarded write: `change` on the card
     /// (when it changes anything), each column's new order, and the thread
-    /// line that records the change, with who made it and when (DL-574 item
-    /// 4). A card or an order another writer changed since it was read
-    /// refuses the whole write as [`WorkError::Drift`], and nothing lands.
+    /// line that records the change, with who made it and when. A card or an
+    /// order another writer changed since it was read refuses the whole write
+    /// as [`WorkError::Drift`], and nothing lands.
     ///
     /// Columns are checked against `columns`; which ones exist, and what the
     /// line says, are the caller's.
@@ -7099,7 +7118,7 @@ impl WorkGraph {
     }
 
     /// [`comment_with_files`](Self::comment_with_files) for a comment that
-    /// says what it is and whether it notifies (DL-582 item 1).
+    /// says what it is and whether it notifies.
     ///
     /// # Errors
     /// As [`comment_with_files`](Self::comment_with_files) and
@@ -7398,8 +7417,8 @@ impl WorkGraph {
             Some(card) if reads_thread => self.card_thread(card).await?,
             _ => Vec::new(),
         };
-        // Whom the item itself is sent to are on the card with it (DL-681
-        // item 5), so a mention picked with "@" can name them.
+        // Whom the item itself is sent to are on the card with it, so a
+        // mention picked with "@" can name them.
         let mut people = people_on(&thread, &given.names);
         people.extend(
             own_to

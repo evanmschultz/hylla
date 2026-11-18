@@ -1,4 +1,4 @@
-//! The DECLARED builtin-tool deny set reaches the generated harness config (DL-304 item 1).
+//! The DECLARED builtin-tool deny set reaches the generated harness config.
 //!
 //! The column, its CRUD and its round-trip were built first and reached nothing: a route could
 //! declare a deny set and the spawn would stamp a compiled constant regardless. A test that only
@@ -112,7 +112,7 @@ fn route_row(kind: &str, deny_set_ref: Option<&str>) -> AgentRouteRow {
     AgentRouteRow {
         agent_type: "enricher".to_owned(),
         kind: kind.to_owned(),
-        profile_name: PROFILE.to_owned(),
+        profile_name: Some(PROFILE.to_owned()),
         model: "declared-deny-model".to_owned(),
         base_policy_ref: "researcher".to_owned(),
         upstream_command: "declared-upstream".to_owned(),
@@ -121,6 +121,7 @@ fn route_row(kind: &str, deny_set_ref: Option<&str>) -> AgentRouteRow {
         updated_at: OffsetDateTime::UNIX_EPOCH,
         deny_set_ref: deny_set_ref.map(str::to_owned),
         effort: None,
+        max_turns: None,
     }
 }
 
@@ -289,7 +290,7 @@ async fn the_shipped_default_set_is_what_a_default_route_stamps() {
     );
 }
 
-/// EVERY SHIPPED SET SAYS WHAT THE GATE IS NOT (DL-375 item 3).
+/// EVERY SHIPPED SET SAYS WHAT THE GATE IS NOT.
 ///
 /// A reader who meets `argv_allow` or `config_allow` for the first time meets it in a shipped
 /// deny set's note, and a vouch list reads like a capability boundary until something says it is
@@ -324,8 +325,7 @@ fn shipped_floor_names() -> Vec<String> {
     names
 }
 
-/// The settings every Claude role floor ships (DL-384 unit A1, DL-387 item 4; peer messaging
-/// refused, DL-501).
+/// The settings every Claude role floor ships, with peer messaging refused.
 fn role_floor_settings() -> serde_json::Value {
     serde_json::json!({
         "autoMemoryEnabled": false,
@@ -345,7 +345,7 @@ fn role_floor_settings() -> serde_json::Value {
     })
 }
 
-/// THE LOCK ON THE FLOORS THEMSELVES: every field of every shipped deny set (DL-375 item 1).
+/// THE LOCK ON THE FLOORS THEMSELVES: every field of every shipped deny set.
 ///
 /// Each field decides something a spawned agent runs under — `argv_allow` and `config_allow` what
 /// a DECLARATION may carry, `deny` and `allow` its tool surface, `args` the launch flags,
@@ -445,7 +445,11 @@ async fn every_shipped_floor_is_exactly_this_document() {
                 "--tools",
                 "",
             ][..],
-            serde_json::json!({ "autoMemoryEnabled": false, "crossSessionInbound": "refuse" }),
+            serde_json::json!({
+                "autoMemoryEnabled": false,
+                "crossSessionInbound": "refuse",
+                "env": { "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1" },
+            }),
             &["claude", "-p", "--output-format", "--verbose", "--model"][..],
             // ANNOTATED because no shipped set declares a non-empty `config_allow` to infer from.
             &[] as &[&str],
@@ -536,7 +540,7 @@ fn the_store_and_the_harness_allow_the_same_env_switches() {
     );
 }
 
-/// EVERY ADAPTER THAT ENFORCES THE VOUCH GATE SAYS WHAT THE GATE IS NOT (DL-375 item 3).
+/// EVERY ADAPTER THAT ENFORCES THE VOUCH GATE SAYS WHAT THE GATE IS NOT.
 ///
 /// The shipped sets above are one of the two places a reader meets a vouch list; the adapter
 /// module doc is the other, and omp enforced the gate with no disclaimer while both its siblings
@@ -671,14 +675,14 @@ async fn the_shipped_floor_reaches_the_spawned_argv_and_settings() {
 }
 
 /// THE ORACLE for the vouch gate, through the REAL route: the SHIPPED set's `argv_allow` is what a
-/// default route enforces (DL-375 item 1). The shipped profile prepares under it, and the flag
+/// default route enforces. The shipped profile prepares under it, and the flag
 /// that forced the ruling does not.
 ///
 /// MEASURED, against a real `claude 2.1.282` under this very floor: a declared `--plugin-dir`
 /// loaded a plugin whose `hooks.json` ran a shell command at SessionStart and UserPromptSubmit —
 /// shell the HARNESS runs, which the floor's `--tools ""` never touches.
 ///
-/// THIS IS NOT THE CAPABILITY BOUNDARY (DL-375 item 3). It governs what a DECLARATION may carry.
+/// THIS IS NOT THE CAPABILITY BOUNDARY. It governs what a DECLARATION may carry.
 #[tokio::test]
 async fn the_shipped_set_vouches_the_shipped_profile_and_refuses_plugin_dir() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -727,7 +731,7 @@ async fn the_shipped_set_vouches_the_shipped_profile_and_refuses_plugin_dir() {
     );
 }
 
-/// DL-387 item 4, both halves, through the real write door and the production lowering: a
+/// The env-switch rule, both halves, through the real write door and the production lowering: a
 /// floor's `settings.env` may carry a LISTED switch, and a route over it lowers and stamps it; a
 /// name off the list is refused at the write naming the variable and never its value; and a
 /// PROFILE env value is still refused at persist.
@@ -791,8 +795,8 @@ async fn only_listed_env_switches_may_carry_values_and_only_in_a_floor() {
         .expect_err("a profile env value is refused even for a listed switch");
 }
 
-/// THE ORACLE: absence REFUSES, naming the route. A compiled fallback would be the §1 violation
-/// DL-304 removed; an empty fallback would hand the agent a full shell.
+/// THE ORACLE: absence REFUSES, naming the route. A compiled fallback would break the
+/// hardcode-nothing rule; an empty fallback would hand the agent a full shell.
 #[tokio::test]
 async fn a_route_with_no_declared_deny_set_refuses_naming_the_agent_type() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -871,8 +875,9 @@ async fn a_misspelled_key_refuses_rather_than_lowering_to_an_empty_deny_set() {
     );
 }
 
-/// THE ORACLE for DL-197's honesty half: codex has no per-tool deny surface, so a NON-EMPTY
-/// declaration is refused by name instead of being accepted and rendered nowhere.
+/// THE ORACLE that no harness claims a deny it cannot enforce: codex has no per-tool deny
+/// surface, so a NON-EMPTY declaration is refused by name instead of being accepted and rendered
+/// nowhere.
 ///
 /// The empty arm is the positive control: a refusal that fired on every codex spawn would satisfy
 /// the negative vacuously, and the shipped codex default IS empty.
@@ -949,7 +954,7 @@ async fn shipped_route(
     let row = AgentRouteRow {
         agent_type: "enricher".to_owned(),
         kind: kind.to_owned(),
-        profile_name: profile.to_owned(),
+        profile_name: Some(profile.to_owned()),
         model: "declared-shipped-model".to_owned(),
         base_policy_ref: "enrichment".to_owned(),
         upstream_command: "declared-upstream".to_owned(),
@@ -958,6 +963,7 @@ async fn shipped_route(
         updated_at: OffsetDateTime::UNIX_EPOCH,
         deny_set_ref: Some(deny.to_owned()),
         effort: None,
+        max_turns: None,
     };
     db.routes_set(&row).await.expect("persist the route");
     to_agent_route(&db, &row, spawn_inputs())
@@ -1127,7 +1133,11 @@ async fn the_seeded_enrichment_route_prepares_under_the_shipped_floor() {
     );
 
     let mut bare = db
-        .harness_get(&row.profile_name)
+        .harness_get(
+            row.profile_name
+                .as_deref()
+                .expect("the route names a profile"),
+        )
         .await
         .expect("read")
         .expect("the seeded profile");

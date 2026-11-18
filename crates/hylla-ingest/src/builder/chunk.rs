@@ -1,15 +1,15 @@
-//! The `doc.Chunk` leaves under each `doc.Page` (SPEC §6.6.7).
+//! The `doc.Chunk` leaves under each `doc.Page`.
 //!
 //! Papers are summarised and mapped over this tree like code, NOT over the flat
 //! `doc.Doc -> doc.Page` spine [`crate::builder::docload`] builds — that spine
 //! stays the multimodal layer.
 //!
-//! A page's text is split at the DECLARED character size (DL-319, DL-320) under
-//! the splitter the artifact type declares (DL-395 item 3) — the same rule
+//! A page's text is split at the DECLARED character size under
+//! the splitter the artifact type declares — the same rule
 //! every oversized content unit of that type is cut under ([`crate::split`]) —
-//! with ZERO overlap (DL-386 item 3): the chunks PARTITION
+//! with ZERO overlap: the chunks PARTITION
 //! the page text, so their concatenation in `chunk-n` order is the page text
-//! byte for byte and each byte is stored once (DL-348 item 7). With no size
+//! byte for byte and each byte is stored once. With no size
 //! declared — an ingest that embeds nothing — a page is one chunk: no number is
 //! compiled in to stand for the user's.
 //!
@@ -239,7 +239,7 @@ mod tests {
 
     /// A page chunks under the line rule: a blank line inside the window is
     /// passed over for the last line break, so a re-ingest keeps the chunk
-    /// ids an existing corpus holds (DL-407 item 5).
+    /// ids an existing corpus holds.
     #[test]
     fn a_page_chunks_at_its_last_line_break_not_its_blank_line() {
         let text = "First line.\n\nSecond line.\nThird line runs on and on.";

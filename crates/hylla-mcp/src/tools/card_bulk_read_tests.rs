@@ -44,6 +44,7 @@ fn create(key: &str, column: &str, parent: Option<&str>) -> CardCreateParams {
         attachments: Vec::new(),
         to: Vec::new(),
         links: Vec::new(),
+        ask: None,
     }
 }
 
@@ -338,6 +339,7 @@ async fn a_second_placed_move_anchors_on_the_order_the_first_wrote() {
                 author: ORCH.into(),
                 column: "ready".into(),
                 position: Some(position),
+                ask: None,
             })
             .await
             .unwrap_or_else(|e| panic!("placing {key}: {e:?}"));
@@ -472,6 +474,7 @@ async fn a_move_takes_no_bulk_read_and_lands_where_the_whole_board_says() {
             author: ORCH.into(),
             column: "ready".into(),
             position: None,
+            ask: None,
         }))
         .await;
     assert!(moved.expect("move").changed);
@@ -495,6 +498,7 @@ async fn a_placed_move_keeps_the_order_the_whole_board_reads() {
             author: ORCH.into(),
             column: "ready".into(),
             position: Some(1),
+            ask: None,
         }))
         .await;
     moved.expect("move");
@@ -544,6 +548,7 @@ fn move_to(key: &str, column: &str, position: Option<u32>) -> CardMoveParams {
         author: ORCH.into(),
         column: column.into(),
         position,
+        ask: None,
     }
 }
 
@@ -1142,6 +1147,7 @@ async fn a_batch_item_fails_on_a_bad_row_with_no_trace_when_applied_and_when_pla
             card_key: card_key.into(),
             column: "ready".into(),
             position,
+            ask: None,
         }],
     };
     let applied = rig
@@ -1217,6 +1223,7 @@ async fn a_batch_move_whose_question_hits_a_bad_row_is_partial_and_drops_the_row
             card_key: "other".into(),
             column: waiting.clone(),
             position: None,
+            ask: None,
         }],
     }))
     .await;
@@ -2673,6 +2680,7 @@ async fn a_missing_key_or_id_gets_its_typed_answer_on_every_route() {
             parent_card_key: None,
             to: Vec::new(),
             links,
+            ask: None,
         };
         let batch_ask = |work_refs: Vec<String>, links: Vec<LinkWire>| BoardBatchItem::Ask {
             card_key: "parent".into(),
@@ -2697,6 +2705,7 @@ async fn a_missing_key_or_id_gets_its_typed_answer_on_every_route() {
                     parent_card_key: Some(MISSING.into()),
                     to: Vec::new(),
                     links: Vec::new(),
+                    ask: None,
                 },
             ),
             (
@@ -2706,6 +2715,7 @@ async fn a_missing_key_or_id_gets_its_typed_answer_on_every_route() {
                     card_key: MISSING.into(),
                     column: "ready".into(),
                     position: None,
+                    ask: None,
                 },
             ),
             (

@@ -4,6 +4,13 @@ expression: "prep.seed_files[0].contents"
 ---
 approval_policy = "never"
 sandbox_mode = "read-only"
+check_for_update_on_startup = false
+
+[analytics]
+enabled = false
+
+[feedback]
+enabled = false
 
 [features]
 shell_tool = false

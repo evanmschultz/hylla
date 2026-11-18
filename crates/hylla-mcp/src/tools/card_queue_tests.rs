@@ -1157,3 +1157,89 @@ async fn a_repair_says_so_when_another_row_is_still_bad() {
         "done"
     );
 }
+
+/// `hylla_card_get` returns the card's duties: set a duty, read the card, see the duty. A
+/// blocker on a card the reader may not see is counted and never named; a card the reader
+/// may not see is refused as before, so none of its duties is returned. That refusal comes
+/// before the duty read, so it does not prove the duty read's own sight check: the core's
+/// `card_duties` tests do. A board read reads no duties, so its cards carry no `duties` key.
+#[tokio::test]
+async fn card_duties_a_card_read_returns_them_and_a_hidden_card_returns_none() {
+    let board = Board::new().await;
+    let on = board.card("visible-duty-card", "ready").await;
+    board.card("visible-bare-card", "ready").await;
+    let hidden = board.card("PRIVATE-card", "vault").await;
+    board
+        .assign(&hidden, Some("PRIVATE-duty"), "b-hidden", Vec::new(), None)
+        .await;
+    board
+        .assign(&on, None, "b-x", vec![hidden.id.clone()], None)
+        .await;
+    let serve = board.serve().await;
+    let read = |card: &str| CardGetParams {
+        card_id: card.to_owned(),
+        include_threads: Some(false),
+        include_position: None,
+    };
+
+    let card = serve
+        .run_card_get(read("visible-duty-card"))
+        .await
+        .expect("card");
+    let duties = card.duties.as_ref().expect("a card read reads its duties");
+    assert_eq!(duties.len(), 1, "{duties:?}");
+    assert_eq!(duties[0].duty, None);
+    assert_eq!(duties[0].owner.as_deref(), Some("orch"));
+    assert_eq!(duties[0].assignee.as_deref(), Some("b-x"));
+    assert_eq!(
+        duties[0].state,
+        shipped_board_queue().expect("seed").states[0].name
+    );
+    assert!(
+        duties[0].blocked_by.is_empty(),
+        "the private blocker is not named"
+    );
+    assert_eq!(duties[0].blocked_out_of_sight, 1, "it is counted");
+    let text = serde_json::to_string(&card).expect("json");
+    assert!(text.contains("\"duties\""), "control: {text}");
+    assert!(!text.contains("PRIVATE-"), "{text}");
+
+    let bare = serve
+        .run_card_get(read("visible-bare-card"))
+        .await
+        .expect("card");
+    assert_eq!(
+        bare.duties.as_ref().map(Vec::len),
+        Some(0),
+        "no duty, an empty list"
+    );
+    let text = serde_json::to_string(&bare).expect("json");
+    assert!(text.contains("\"duties\":[]"), "{text}");
+
+    let refused = serve
+        .run_card_get(read("PRIVATE-card"))
+        .await
+        .expect_err("a card the reader may not see");
+    let text = format!("{refused:?}");
+    let text = format!("{text} {:?}", rmcp::ErrorData::from(refused));
+    for secret in ["PRIVATE-duty", "b-hidden", "SECRET-scope"] {
+        assert!(!text.contains(secret), "{secret} in {text}");
+    }
+
+    let whole = serve
+        .run_board_get(BoardGetParams::default())
+        .await
+        .expect("board");
+    let whole = serde_json::to_value(whole).expect("board json");
+    let cards = whole["cards"].as_array().expect("cards");
+    assert!(
+        cards.iter().any(|c| c["card_id"] == "visible-duty-card"),
+        "control: the card with a duty is on the board read: {whole}"
+    );
+    for card in cards {
+        assert!(
+            card.get("duties").is_none(),
+            "a board read reads no duties: {card}"
+        );
+    }
+}

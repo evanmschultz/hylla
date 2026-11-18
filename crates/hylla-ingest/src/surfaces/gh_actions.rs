@@ -5,7 +5,7 @@
 //! [`super::lockfile::LockfileWalker`] — that mint a single whole-file node
 //! per matched file, independent of the main structural ingest walk in
 //! [`crate::walker`]. CI workflow YAML is a build-surface artifact the
-//! cross-surface vulnerability JOIN (Wave 5, SPEC "cross-surface JOIN") needs
+//! cross-surface vulnerability JOIN needs
 //! a graph node for, not source with declarations of its own — so this
 //! walker mints one flat `ci.Workflow` node per file rather than routing
 //! through [`crate::builder::code::CodeBuilder`]'s decl-level containment
@@ -92,7 +92,7 @@ pub enum GhActionsError {
 }
 
 /// True when `path` carries a workflow YAML extension (`.yml`/`.yaml`,
-/// case-insensitive) and is not an env file (`.env.yml`, DL-408). The narrow
+/// case-insensitive) and is not an env file (`.env.yml`). The narrow
 /// discriminator this walker uses to INCLUDE a file, shared verbatim with
 /// [`crate::surfaces::classify::is_surface_owned`] so the main walk's EXCLUDE
 /// decision cannot drift from this INCLUDE one. Both walks read by it, so it
@@ -265,7 +265,7 @@ mod tests {
         assert!(names.contains(&"release.yaml"));
     }
 
-    /// A workflow-named env file is never read (DL-408). The directory listing
+    /// A workflow-named env file is never read. The directory listing
     /// shows dot files, so without the bar `.env.yml` would be minted with its
     /// bytes. The git walk reads by the same predicate.
     #[test]

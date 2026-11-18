@@ -381,7 +381,7 @@ async fn declare_route_with(
         .routes_set(&AgentRouteRow {
             agent_type: ROUTED_AGENT.to_owned(),
             kind: "claude".to_owned(),
-            profile_name: profile.name.clone(),
+            profile_name: Some(profile.name.clone()),
             model: "declared-run-executes-model".to_owned(),
             base_policy_ref: "enrichment".to_owned(),
             upstream_command: upstream.to_str().expect("utf8 tempdir").to_owned(),
@@ -393,6 +393,7 @@ async fn declare_route_with(
             updated_at: profile.updated_at,
             deny_set_ref: Some("claude-default-stub".to_owned()),
             effort: None,
+            max_turns: None,
         })
         .await
         .expect("declare the route");

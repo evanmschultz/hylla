@@ -7,8 +7,8 @@
 //! in for it.
 //!
 //! A use the server cannot follow out of its own file at all — a package that
-//! is not installed, a server without that resolution — is never a refusal
-//! (DL-567): it is reported per file as an [`UnresolvedImport`].
+//! is not installed, a server without that resolution — is never a refusal:
+//! it is reported per file as an [`UnresolvedImport`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
@@ -424,7 +424,7 @@ fn definitions(
     }
     // Never an import position as the fallback: a server answers nothing
     // outside the file at the use of a package it cannot find, however loaded
-    // it is (DL-567). A scope declaring anything has a planned gate; one
+    // it is. A scope declaring anything has a planned gate; one
     // declaring nothing has no declaration to judge readiness at, and each
     // use its server leaves in the file is reported unresolved below.
     ready.wait(scope, client, root, None)?;
@@ -483,8 +483,8 @@ fn definitions(
 
 /// The server's definitions at a position, with a ready server's refusal read
 /// as none: its own word that it cannot follow the name out of the file (gopls
-/// refuses a package it cannot find), so the use is reported unresolved
-/// (DL-567). Silence, a closed connection and a server that never became ready
+/// refuses a package it cannot find), so the use is reported unresolved.
+/// Silence, a closed connection and a server that never became ready
 /// still fail the pass.
 fn definition_or_refusal(
     client: &mut Client,

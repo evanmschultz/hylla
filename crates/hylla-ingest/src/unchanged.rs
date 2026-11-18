@@ -4,7 +4,7 @@
 //! and open an identical one: no fact changes, yet every row is rewritten and
 //! every window churns, so an unchanged tree costs a whole graph's writes. A
 //! row that is identical stays open instead, and only what changed is written
-//! (DL-547: the work is counted, and an unchanged re-ingest writes none).
+//! (the work is counted, and an unchanged re-ingest writes none).
 //!
 //! Eviction is per walked file, so a file is kept or restated WHOLE: kept only
 //! when every node under it is identical to its open row with an identical set
@@ -14,8 +14,8 @@
 //! not carry. A node under no walked file is kept on the same test alone.
 //!
 //! A node whose dependency changed is restated though its own row is
-//! identical: it owes a new generation and a new row id (DL-217), and a new
-//! summary all the way up to the artifact (DL-348 item 3), whether or not it
+//! identical: it owes a new generation and a new row id, and a new
+//! summary all the way up to the artifact, whether or not it
 //! held one. Which nodes those are is [`crate::carryover::restated`]'s answer,
 //! handed in, so the keep and the summary carry-over never disagree.
 

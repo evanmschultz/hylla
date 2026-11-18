@@ -147,7 +147,7 @@ async fn declare(dir: &Path, dirs: &DataDirs) {
         .routes_set(&AgentRouteRow {
             agent_type: AGENT.to_owned(),
             kind: "claude".to_owned(),
-            profile_name: profile.name.clone(),
+            profile_name: Some(profile.name.clone()),
             model: "declared-run-projects-model".to_owned(),
             base_policy_ref: "enrichment".to_owned(),
             upstream_command: hylla_settings::HYLLA_PLACEHOLDER.to_owned(),
@@ -156,6 +156,7 @@ async fn declare(dir: &Path, dirs: &DataDirs) {
             updated_at: profile.updated_at,
             deny_set_ref: Some("claude-default-stub".to_owned()),
             effort: None,
+            max_turns: None,
         })
         .await
         .expect("declare the route");
@@ -239,7 +240,7 @@ async fn workflow_run_projects_one_run_node_and_its_cards_into_work_db() {
         assert_eq!(columns, ["ready", "running", "done"], "card {}", card.id);
     }
     // Every row the run projected stores its writer's id, the one that name
-    // keeps in settings.db (DL-438 item 5); this handle looks no id up.
+    // keeps in settings.db; this handle looks no id up.
     let settings = hylla_settings::SettingsDb::open(&dirs.settings_db.path)
         .await
         .expect("settings.db");
