@@ -210,8 +210,30 @@ fn check_fence(
     }))
 }
 
+/// The row's owner, epoch and lease end, or `None` when the scope has no row.
+type LeaseRow = (Option<String>, i64, Option<i64>);
+
+fn read_lease(conn: &Connection, key: &ScopeKey) -> Result<Option<LeaseRow>, SqliteError> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT owner, epoch, lease_until_ms FROM board_embed_state WHERE {KEY_WHERE}"
+            ),
+            (key.kind, &key.artifact, &key.branch),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?)
+}
+
+fn lease_live(row: &LeaseRow, now_ms: i64) -> bool {
+    row.0.is_some() && row.2.is_some_and(|until| until > now_ms)
+}
+
 /// Claims an unowned or ended lease on `conn` under the next epoch, in one
-/// immediate transaction.
+/// immediate transaction. A lease seen live by a read outside the transaction
+/// is refused without taking the write lock, so the claims a waiting worker
+/// makes every turn never hold up the board's writes; the check inside the
+/// transaction decides every claim that goes on.
 fn claim(
     conn: &mut Connection,
     key: &ScopeKey,
@@ -219,25 +241,13 @@ fn claim(
     clock: &BoardEmbedClock,
     lease_ms: i64,
 ) -> Result<Option<BoardEmbedFence>, SqliteError> {
+    if read_lease(conn, key)?.is_some_and(|row| lease_live(&row, clock())) {
+        return Ok(None);
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let now_ms = clock();
     let until = now_ms.saturating_add(lease_ms);
-    let row = tx
-        .query_row(
-            &format!(
-                "SELECT owner, epoch, lease_until_ms FROM board_embed_state WHERE {KEY_WHERE}"
-            ),
-            (key.kind, &key.artifact, &key.branch),
-            |row| {
-                Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, Option<i64>>(2)?,
-                ))
-            },
-        )
-        .optional()?;
-    let epoch = match row {
+    let epoch = match read_lease(&tx, key)? {
         None => {
             tx.execute(
                 "INSERT INTO board_embed_state (scope_kind, artifact_id, branch, owner, epoch, lease_until_ms)
@@ -246,11 +256,11 @@ fn claim(
             )?;
             1
         }
-        Some((held, epoch, lease)) => {
-            if held.is_some() && lease.is_some_and(|until| until > now_ms) {
+        Some(row) => {
+            if lease_live(&row, now_ms) {
                 return Ok(None);
             }
-            let epoch = to_epoch(epoch)?.checked_add(1).ok_or_else(|| {
+            let epoch = to_epoch(row.1)?.checked_add(1).ok_or_else(|| {
                 SqliteError::CorruptRow("board_embed_state epoch overflow".to_owned())
             })?;
             tx.execute(
