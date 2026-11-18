@@ -391,11 +391,18 @@ test.describe("answering a board question (live devserver)", () => {
       // repeat) keeps each card its own.
       const key = `e2e-header-tip-${testInfo.project.name}-${height}-${zoom}-${testInfo.testId}-${testInfo.retry}-${Date.now().toString(36)}`;
       const distinct = fixture !== "duplicate-words control";
-      const author = overflow
-        ? "e2e-metadata-scroll-accessibility-review-orchestrator"
-        : distinct
-          ? "realapp-orchestrator"
-          : "e2e-orchestrator";
+      // The dismissal case types where the reply's "To" row, with its long
+      // name on it, leaves the typed line and Send no room under an open
+      // header. The row names the card's author only while a session holds
+      // that name, and one session holds a name at a time, so the case holds
+      // an author of its own, as long as the shared one.
+      const author = entropyDismissal
+        ? `e2e-metadata-scroll-accessibility-review-${caseLetters(testInfo, 12)}`
+        : overflow
+          ? "e2e-metadata-scroll-accessibility-review-orchestrator"
+          : distinct
+            ? "realapp-orchestrator"
+            : "e2e-orchestrator";
       const title = distinct
         ? "Real app header"
         : "Choose the board question layout";
@@ -407,6 +414,7 @@ test.describe("answering a board question (live devserver)", () => {
         ? "Asked by the real-app board test."
         : body;
       const step = stepClock(testInfo);
+      if (entropyDismissal) await hold([author]);
       const { made, asked } = await step(
         "write the card and its question through hylla serve",
         async () => ({
