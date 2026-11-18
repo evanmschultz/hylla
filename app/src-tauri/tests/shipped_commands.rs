@@ -72,30 +72,6 @@ const NOT_A_TAURI_COMMAND: &[&str] = &[
     "rpc_routes",
 ];
 
-/// The in-app AI chat's commands: its keychain, its direct model proxy and its
-/// provider ping. The chat is off in every build, and with no ACL manifest the
-/// shipped handler IS the IPC allowlist, so these stay defined for the chat's
-/// kept code but are served to no webview. The chat's frontend still names
-/// them, behind its own off switch, so they are excused from `required` here
-/// and nowhere else.
-const CHAT_ONLY_UNSERVED: &[&str] = &[
-    "ai_http_request",
-    "ai_http_stream",
-    "lm_ping",
-    "secrets_delete",
-    "secrets_get",
-    "secrets_get_all",
-    "secrets_set",
-];
-
-/// A name the chat owns by family, so a new keychain or proxy command cannot
-/// slip into the handler under a name this list does not spell yet.
-fn chat_only(name: &str) -> bool {
-    name.starts_with("secrets_")
-        || name.starts_with("ai_http_")
-        || CHAT_ONLY_UNSERVED.contains(&name)
-}
-
 fn crate_root() -> PathBuf {
     PathBuf::from(hylla_config::source_root::test_package_dir_str())
 }
@@ -282,7 +258,6 @@ fn required(root: &Path, phone_defined: &BTreeSet<String>) -> BTreeSet<String> {
     want.into_iter()
         .filter(|c| !phone_defined.contains(c) || HOST_LOCAL_RECOVERY.contains(&c.as_str()))
         .filter(|c| !NOT_A_TAURI_COMMAND.contains(&c.as_str()))
-        .filter(|c| !CHAT_ONLY_UNSERVED.contains(&c.as_str()))
         .collect()
 }
 
@@ -309,10 +284,7 @@ fn every_command_this_crate_defines_is_registered_in_the_shipped_handler() {
     );
     assert_eq!(
         (
-            defined
-                .difference(&registered)
-                .filter(|c| !CHAT_ONLY_UNSERVED.contains(&c.as_str()))
-                .collect::<Vec<_>>(),
+            defined.difference(&registered).collect::<Vec<_>>(),
             registered.difference(&defined).collect::<Vec<_>>(),
             duplicated,
         ),
@@ -323,8 +295,8 @@ fn every_command_this_crate_defines_is_registered_in_the_shipped_handler() {
 }
 
 /// Every lock above reads the handler through `registered`, so a path it skips
-/// is a command no lock can see: a chat command placed before another on one
-/// line would be served while every assertion stayed green.
+/// is a command no lock can see: a command placed before another on one line
+/// would be served while every assertion stayed green.
 #[test]
 fn the_handler_reader_sees_every_path_on_a_shared_line() {
     let source = "tauri::generate_handler![\n\
@@ -335,44 +307,6 @@ fn the_handler_reader_sees_every_path_on_a_shared_line() {
     assert_eq!(
         registered(source),
         ["first", "secrets_get", "history_suggest", "last"]
-    );
-}
-
-/// No MVP build serves the in-app chat's keychain, model proxy
-/// or provider ping over IPC. The real-app refusal is `real_app_ipc.rs`; this
-/// is the lock every test run reads.
-#[test]
-fn the_in_app_chat_commands_are_not_served() {
-    let root = crate_root();
-    let registered = registered(&read(&root.join("src/lib.rs")));
-    let defined = command_fns(&root.join("src"));
-
-    // Control: the scan sees each of them, so an empty result below means
-    // "left out", not "never looked".
-    let unseen: Vec<&&str> = CHAT_ONLY_UNSERVED
-        .iter()
-        .filter(|c| !defined.contains(**c))
-        .collect();
-    assert!(
-        unseen.is_empty(),
-        "{unseen:?} are not defined in this crate any more; drop them from \
-         CHAT_ONLY_UNSERVED"
-    );
-    let unlisted: Vec<&String> = defined
-        .iter()
-        .filter(|c| chat_only(c) && !CHAT_ONLY_UNSERVED.contains(&c.as_str()))
-        .collect();
-    assert!(
-        unlisted.is_empty(),
-        "{unlisted:?} belong to the chat's command family; name them in \
-         CHAT_ONLY_UNSERVED"
-    );
-
-    let served: Vec<&String> = registered.iter().filter(|c| chat_only(c)).collect();
-    assert!(
-        served.is_empty(),
-        "the shipped handler serves {served:?}, so any webview can reach the \
-         keychain or a direct model call"
     );
 }
 

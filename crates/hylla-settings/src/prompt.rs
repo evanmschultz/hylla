@@ -1,6 +1,6 @@
 //! The `prompt_templates` repo: per GROUP × node-TYPE × ACTION templates.
 //!
-//! HARD invariant (INV-101): there is NO generic fallback
+//! HARD invariant: there is NO generic fallback
 //! template. A `(prompt_group, node_type, action)` miss is
 //! [`SettingsError::PromptNotFound`] — never a silently-substituted default —
 //! so a misconfigured enrichment action fails loudly instead of running the
@@ -250,8 +250,8 @@ impl SettingsDb {
 
     /// Lists templates ordered by `(prompt_group, node_type, action)`, scoped to
     /// ONE group or — with `group = None` — spanning every group, which is what
-    /// an editing surface enumerating the whole registry needs (drain /
-    /// reported-truncation per SPEC §1.1.22).
+    /// an editing surface enumerating the whole registry needs. Drains by
+    /// default; an explicit limit truncates and reports it (no silent caps).
     ///
     /// The group is a BOUND param, so the read goes through the shared list
     /// helper's parameterised form: same executor, same no-silent-cap

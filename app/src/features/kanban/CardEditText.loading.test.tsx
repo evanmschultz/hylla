@@ -50,11 +50,11 @@ const BEGUN = JSON.stringify({
 
 const KEPT_WORDS = "Your unsaved changes from before are shown.";
 const STALE_UNKEPT_WORDS =
-  "This card changed on the other device, so your words were not saved. They are not kept on this device, only on this page.";
+  "This card changed elsewhere, so your words were not saved. They are not kept on this device, only on this page.";
 const STALE_KEPT_WORDS =
-  "This card changed on the other device, so your words were not saved. They are kept on this device.";
+  "This card changed elsewhere, so your words were not saved. They are kept on this device.";
 const STALE_SAVING_WORDS =
-  "This card changed on the other device, so your words were not saved. They are being kept on this device.";
+  "This card changed elsewhere, so your words were not saved. They are being kept on this device.";
 const OLDER = {
   title: "Older words",
   body: "from an earlier session",

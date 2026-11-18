@@ -37,10 +37,16 @@ pub mod view;
 /// block itself lives in, so this needs no `tools/mod.rs` beyond the
 /// per-tool files and this declaration.
 pub mod tools {
+    /// `hylla_admin_agent_type_{upsert,get,list,delete}` — orch-only
+    /// administration of the types of agent a user defines.
+    pub mod admin_agent_types;
     /// `hylla_admin_artifact_type_{list,get,create,update,delete,default_set}`
     /// and `hylla_admin_prompt_set_types_set` — orch-only artifact-type
     /// registry administration.
     pub mod admin_artifact_types;
+    /// `hylla_admin_declared_run_{upsert,get,list,delete}` — orch-only
+    /// administration of the runs a user or a workflow declares by name.
+    pub mod admin_declared_runs;
     /// `hylla_admin_group_{create,get,list,delete}` — construction-stage
     /// orch-only prompt-group administration.
     pub mod admin_groups;
@@ -1304,6 +1310,8 @@ impl HyllaServer {
             + Self::admin_workflows_tool_router()
             + Self::admin_harnesses_tool_router()
             + Self::admin_routes_tool_router()
+            + Self::admin_agent_types_tool_router()
+            + Self::admin_declared_runs_tool_router()
             + Self::admin_phone_link_tool_router()
             + Self::terminal_tool_router()
             + Self::card_tool_router()
@@ -1930,7 +1938,12 @@ fn close_failure(cause: &hylla_audit::AuditError) -> String {
         | A::EmptyAdmissionScope { .. }
         | A::EmptyWorkflowId
         | A::Backend(_)
-        | A::LockContended { .. } => nothing_written(board_channel::one_line(cause)),
+        | A::LockContended { .. }
+        | A::BlankModelCallField { .. }
+        | A::InvalidModelCall { .. }
+        | A::ModelCallNotFound { .. }
+        | A::ModelCallDivergence { .. }
+        | A::InvalidModelCallRetention { .. } => nothing_written(board_channel::one_line(cause)),
     }
 }
 
@@ -4620,8 +4633,16 @@ mod tests {
     fn every_tools_module_header_states_exactly_the_wire_surface_that_file_routes() {
         const HEADERS: &[(&str, &str)] = &[
             (
+                "tools/admin_agent_types.rs",
+                include_str!("tools/admin_agent_types.rs"),
+            ),
+            (
                 "tools/admin_artifact_types.rs",
                 include_str!("tools/admin_artifact_types.rs"),
+            ),
+            (
+                "tools/admin_declared_runs.rs",
+                include_str!("tools/admin_declared_runs.rs"),
             ),
             (
                 "tools/admin_groups.rs",

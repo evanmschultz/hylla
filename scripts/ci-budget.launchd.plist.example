@@ -29,6 +29,10 @@
         <string>evanmschultz/hylla</string>
         <key>CI_BUDGET_HOME</key>
         <string>__HOME__/.hylla/ci-budget</string>
+        <key>GH_TELEMETRY</key>
+        <string>false</string>
+        <key>GH_NO_UPDATE_NOTIFIER</key>
+        <string>1</string>
     </dict>
     <key>StartInterval</key>
     <integer>600</integer>

@@ -176,6 +176,9 @@ pub struct CardAnswerRunner {
     meaning_index: MeaningIndex,
     /// Why a catch-up's push failed, until a decision's outcome carries it.
     decision_push_failed: DecisionPushFailed,
+    /// Where each live session holds its board name, read to tell the person
+    /// which names an answer reached that nobody holds now.
+    board_sessions: std::path::PathBuf,
 }
 
 /// Where meaning search stands while its index is not made yet.
@@ -438,6 +441,7 @@ impl CardAnswerRunner {
         let undeclared = hylla_config::resolve_workflow_run_bounds(&cascade)
             .err()
             .map(Arc::new);
+        let board_sessions = dirs.board_sessions().path.into_std_path_buf();
         let host = DeclaredRunHost::new(
             settings.clone(),
             audit,
@@ -456,6 +460,7 @@ impl CardAnswerRunner {
             catching_up: SingleFlight::default(),
             meaning_index: MeaningIndex::default(),
             decision_push_failed: DecisionPushFailed::default(),
+            board_sessions,
         };
         runner.catch_up();
         Ok(runner)
@@ -710,6 +715,12 @@ impl CardAnswerRunner {
             &to,
         )
         .await?;
+        let not_held = crate::card_write::nobody_holds(
+            &self.settings,
+            Some(self.board_sessions.as_path()),
+            &to,
+        )
+        .await;
         if decision == CardDecision::Approve {
             self.ready_for_approval(&question).await?;
         }
@@ -770,6 +781,7 @@ impl CardAnswerRunner {
                 .decision_push_failed
                 .take()
                 .map(|reason| format!("an earlier decision's push failed: {reason}")),
+            not_held,
         })
     }
 
@@ -922,6 +934,12 @@ impl CardAnswerRunner {
             &picked,
         )
         .await?;
+        let not_held = crate::card_write::nobody_holds(
+            &self.settings,
+            Some(self.board_sessions.as_path()),
+            &to,
+        )
+        .await;
         let files = attachment_save::probe(&self.work, &self.settings, attachments).await?;
         if card.column.is_none() && !links.is_empty() {
             return Err(CardAnswerError::LinksOnRunCard);
@@ -964,6 +982,7 @@ impl CardAnswerRunner {
                 step_key: None,
                 run_status: None,
                 queue_push_failed,
+                not_held,
             });
         }
         let (run_id, step_key) = card_run_step(&self.work, &card.id).await?;
@@ -1016,11 +1035,12 @@ impl CardAnswerRunner {
             step_key: Some(step_key),
             run_status: Some(run_status_wire(report.status).to_owned()),
             queue_push_failed,
+            not_held,
         })
     }
 
     /// Attaches every checked file to `answer`, as the developer, and records
-    /// each as trusted: the person sending the answer chose it (DL-534 item 1).
+    /// each as trusted: the person sending the answer chose it.
     async fn attach_all(
         &self,
         answer: &WorkNode,

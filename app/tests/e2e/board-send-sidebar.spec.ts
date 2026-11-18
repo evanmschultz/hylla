@@ -58,16 +58,23 @@ function mint(info: TestInfo) {
     title: `Sidebar send ${s}`,
     body: "Minted by board-send-sidebar.spec.ts.",
   }) as { node_id: string };
-  for (const [agentId, body] of [
-    [builder, "Built it."],
-    [reviewer, "Reviewed it."],
-  ] as const) {
-    workWrites(
-      [["hylla_card_comment", { card_id: key, agent_id: agentId, body }]],
-      { cardKey: key, agentId },
-    );
-  }
-  return { id: card.node_id, builder, reviewer };
+  // The builder's comment is folded at open, so its words are not drawn: a
+  // test finds it by its node id.
+  const [builtId] = (
+    [
+      [builder, "Built it."],
+      [reviewer, "Reviewed it."],
+    ] as const
+  ).map(
+    ([agentId, body]) =>
+      (
+        workWrites(
+          [["hylla_card_comment", { card_id: key, agent_id: agentId, body }]],
+          { cardKey: key, agentId },
+        )[0] as { node_id: string }
+      ).node_id,
+  );
+  return { id: card.node_id, builder, reviewer, builtId };
 }
 
 async function shot(page: Page, info: TestInfo, name: string) {
@@ -274,7 +281,7 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
   }, info) => {
     test.setTimeout(120_000);
     const errors = collectBrowserErrors(page);
-    const { id } = mint(info);
+    const { id, builtId } = mint(info);
     const detail = await cardInSidebar(page, id);
     // Opened with nothing open on it (DL-605 item 3): one bar.
     await expect(detail).toHaveAttribute("data-card-head", "hidden");
@@ -435,10 +442,7 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
     ).toBeHidden();
 
     // Back to the thread: the header stays as the person left it.
-    await detail
-      .locator("[data-entry-id]")
-      .filter({ hasText: "Built it." })
-      .focus();
+    await detail.locator(`[data-entry-id="${builtId}"]`).focus();
     await page.waitForTimeout(200);
     await expect(detail).toHaveAttribute("data-card-head", "hidden");
     // The shared layout as it was, for the specs that follow.

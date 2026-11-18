@@ -45,11 +45,6 @@ tauri-plugin-os = "=2.3.2"
 tauri-plugin-store = "=2.4.3"
 tauri-plugin-process = "=2.3.1"
 tauri-plugin-notification = "=2.3.3"
-reqwest = { version = "=0.12.28", default-features = false, features = [
-	"rustls-tls",
-	"stream",
-] }
-bytes = "=1.12.1"
 futures-util = "=0.3.34"
 # rt-multi-thread + sync: `block_on` a real SQLite-backed FeApi at startup
 # (see src/hylla.rs), on top of the terminal shell's own `rt` use.
@@ -126,6 +121,12 @@ hylla-work = { path = "../../crates/hylla-work" }
 proptest = "=1.11.0"
 tempfile = "=3.27.0"
 tokio-tungstenite = "=0.29.0"
+# WHY: the real-app tests and the notice tests speak HTTP to the app and to the stand-in push
+# host. Tests only; no shipped code makes an HTTP request through it. The workspace is on
+# reqwest 0.13; this pin goes when the app's tests move to it.
+reqwest = { version = "=0.12.28", default-features = false, features = [
+	"rustls-tls",
+] }
 tauri = { version = "=2.12.5", features = ["test"] }
 # The phone's own client, so desktop tests drive the handshake the phone ships.
 hylla-remote-link = { path = "../../crates/hylla-remote-link", features = ["client"] }
@@ -140,9 +141,6 @@ hylla-settings = { path = "../../crates/hylla-settings", features = ["test-suppo
 libc = "=0.2.186"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "=3.6.3", default-features = false, features = [
-	"apple-native",
-] }
 objc2 = "=0.6.4"
 # WHY: a promised or temporary dropped file is copied inside AppKit's drop callback, before
 # macOS removes it; the callback takes a block (DL-542). Already in the build through wry.
@@ -160,9 +158,6 @@ objc2-foundation = { version = "=0.3.2", features = [
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-keyring = { version = "=3.6.3", default-features = false, features = [
-	"windows-native",
-] }
 windows-sys = { version = "=0.61.2", features = [
 	"Win32_Foundation",
 	"Win32_Security",

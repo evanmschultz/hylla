@@ -1,6 +1,6 @@
 //! Retraction-source clients + parsers backing the graph's `veracity` weight.
 //!
-//! `veracity` (INV-118) is a DURABLE external fact — a paper is retracted
+//! `veracity` is a DURABLE external fact — a paper is retracted
 //! only because an outside authority says so, keyed by DOI. This module is the
 //! read side that fetches + parses those authorities; it does NOT touch the
 //! graph or `veracity` itself (that write lands in Wt2c2 via `apply()`).
@@ -46,7 +46,7 @@ pub fn build_http_client() -> Result<reqwest::Client, RetractionError> {
         .map_err(RetractionError::Http)
 }
 
-/// The four retraction-lifecycle states Hylla tracks (INV-217's fixed
+/// The four retraction-lifecycle states Hylla tracks (a fixed
 /// three-value map: Retraction→veracity 0, Concern→~0.5,
 /// Correction≈concern-tier, Reinstatement→restore). The kind is
 /// source-agnostic; each source maps its own vocabulary

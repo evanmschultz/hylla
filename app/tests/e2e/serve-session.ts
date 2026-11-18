@@ -1,5 +1,8 @@
 import { spawn } from "node:child_process";
 
+/** When this script's first line ran, on this process's own clock. */
+const scriptMs = performance.now();
+
 /**
  * One `hylla serve` session for `work-writes.ts`, run as its own process so
  * the helper can stay synchronous for its many callers.
@@ -17,6 +20,11 @@ import { spawn } from "node:child_process";
  * Reads `{ bin, args, lines }` as JSON on stdin, where each line is one
  * JSON-RPC message and a request is a line with a numeric `id`; passes serve's
  * stdout through unchanged and exits with serve's code.
+ *
+ * When serve closes, writes one `serve-session: times {…}` line to stderr:
+ * when this script ran, when serve was spawned, when serve first answered a
+ * request, and when serve closed, all in ms on `performance.now()`. The
+ * helper reads it to tell a slow start from a slow board.
  */
 
 interface Session {
@@ -39,9 +47,12 @@ const lineIds = session.lines.map((line) => {
 });
 
 const waiting = new Set(lineIds.filter((id): id is number => id !== undefined));
+const spawnMs = performance.now();
 const serve = spawn(session.bin, session.args, {
   stdio: ["pipe", "pipe", "inherit"],
 });
+/** When serve first answered a request, if it has. */
+let firstAnswerMs: number | null = null;
 
 // The helper's own timeout ends this process; serve must go with it, and the
 // helper's error should say which answers never came.
@@ -100,6 +111,7 @@ serve.stdout.on("data", (chunk: string) => {
       continue;
     }
     if (typeof id !== "number") continue;
+    firstAnswerMs ??= performance.now();
     waiting.delete(id);
     if (id === pending) pending = undefined;
   }
@@ -107,6 +119,13 @@ serve.stdout.on("data", (chunk: string) => {
 });
 
 serve.on("close", (code, signal) => {
+  const times = {
+    scriptMs,
+    spawnMs,
+    firstAnswerMs,
+    closeMs: performance.now(),
+  };
+  process.stderr.write(`serve-session: times ${JSON.stringify(times)}\n`);
   if (signal !== null)
     process.stderr.write(`serve-session: serve ended on ${signal}\n`);
   process.exitCode = code ?? 1;

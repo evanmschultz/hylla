@@ -47,6 +47,11 @@ export class HyllaClientError extends Error {
    */
   readonly body?: WireErrorBody;
   /**
+   * The text of a non-2xx answer as the backend sent it, without the status
+   * and path `message` puts before it: its own words when it gave plain text.
+   */
+  readonly detail?: string;
+  /**
    * The deadline (ms) the client gave up at, present only when it did. The
    * backend may still be working: giving up stops the wait, not the call.
    */
@@ -58,7 +63,8 @@ export class HyllaClientError extends Error {
    * @param kind branchable {@link HyllaClientErrorKind}
    * @param message human-facing text (surfaced in `[role="alert"]`)
    * @param opts `status` for http failures, `cause` for chaining, `body` for
-   *   the backend's error object, `timeoutMs` for a deadline that fired
+   *   the backend's error object, `detail` for its answer's text, `timeoutMs`
+   *   for a deadline that fired
    */
   constructor(
     kind: HyllaClientErrorKind,
@@ -67,6 +73,7 @@ export class HyllaClientError extends Error {
       status?: number;
       cause?: unknown;
       body?: WireErrorBody;
+      detail?: string;
       timeoutMs?: number;
       beforeSend?: boolean;
     },
@@ -77,6 +84,7 @@ export class HyllaClientError extends Error {
     this.status = opts?.status;
     this.cause = opts?.cause;
     this.body = opts?.body;
+    this.detail = opts?.detail;
     this.timeoutMs = opts?.timeoutMs;
     this.beforeSend = opts?.beforeSend;
   }
@@ -274,6 +282,7 @@ export async function httpRequest<T>(
         {
           status: res.status,
           body: wireErrorBody(detail),
+          detail,
         },
       );
     }
@@ -348,7 +357,7 @@ export async function httpBytes(
       throw new HyllaClientError(
         "http",
         body?.error ?? `${res.status} ${url.pathname}: ${detail}`,
-        { status: res.status, body },
+        { status: res.status, body, detail },
       );
     }
     try {
@@ -417,7 +426,7 @@ export async function httpPostBytes<T>(
       throw new HyllaClientError(
         "http",
         body?.error ?? `${res.status} ${url.pathname}: ${text}`,
-        { status: res.status, body },
+        { status: res.status, body, detail: text },
       );
     }
     try {

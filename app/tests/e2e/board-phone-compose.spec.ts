@@ -370,9 +370,12 @@ test.describe("the composer on a phone (live devserver)", () => {
       detail.getByRole("button", { name: "Hide details" }),
     ).toHaveAttribute("aria-expanded", "true");
 
-    const plain = detail
-      .locator("[data-entry-id]")
-      .filter({ hasText: "Plain words only." });
+    // Found by its author's fold button: folded, its words are not drawn.
+    const plain = detail.locator("[data-entry-id]").filter({
+      has: page.getByRole("button", {
+        name: /^(Show|Hide) comment by e2e-builder$/,
+      }),
+    });
     // Not the last comment, so it opens folded to its line (DL-613).
     await expect(plain.getByText("Plain words only.")).toBeHidden();
     // On its arrow, as a finger presses it: the line's middle is Respond.

@@ -2,7 +2,7 @@
 
 import { TEST_BOARD_SYNC } from "@/lib/boardSync.test-support";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
-import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
+import type { KanbanBoard, KanbanFreeCard, KanbanQuestion } from "@/lib/hylla";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -90,6 +90,16 @@ const archived = (...comments: string[]): KanbanFreeCard => ({
   ...freeCard(CARD, "Release name", comments),
   archived: true,
 });
+
+/** An open question, so the notice says whether a reply can be saved. */
+const question: KanbanQuestion = {
+  id: `${CARD}/q1`,
+  author: "orchestrator",
+  title: "Which name?",
+  body: "Fjord or Lagom.",
+  caused_by: null,
+  answers: [],
+};
 
 /**
  * The page over a board the test changes. A whole read of the card off the
@@ -277,13 +287,42 @@ describe("a card open as it leaves the board", () => {
       expect(panel.textContent).toContain("Written before the archive."),
     );
     expect(t.reads()).toBe(2);
-    expect(screen.getByTestId("kanban-card-gone").textContent).toContain(
-      "This card is no longer on the board.",
+    expect(screen.getByTestId("kanban-card-gone").textContent).toBe(
+      "This card is no longer on the board.Someone archived it.",
     );
 
     // A quiet board reads nothing more.
     await pollsPass(2);
     expect(t.reads()).toBe(2);
+  }, 15_000);
+
+  it("says an archived card can still save a reply once its read finds it archived", async () => {
+    const t = page();
+    const panel = await t.open("Release name");
+    await waitFor(() => expect(panel.textContent).toContain("First note."));
+    t.world.off = { ...archived("First note."), questions: [question] };
+    t.leave();
+    await keepOpen();
+    await waitFor(() => expect(panel.textContent).toContain("Which name?"));
+    expect(screen.getByTestId("kanban-card-gone").textContent).toBe(
+      "This card is no longer on the board.Someone archived it.It can still save a reply.",
+    );
+  }, 15_000);
+
+  it("says both cases while no read of it has landed", async () => {
+    const t = page();
+    t.world.cards = t.world.cards.map((c) =>
+      c.id === CARD ? { ...c, questions: [question] } : c,
+    );
+    const panel = await t.open("Release name");
+    await waitFor(() => expect(panel.textContent).toContain("Which name?"));
+    t.world.fail = FAILED;
+    t.leave();
+    await keepOpen();
+    await within(panel).findByTestId("kanban-card-thread-error");
+    expect(screen.getByTestId("kanban-card-gone").textContent).toBe(
+      "This card is no longer on the board.Someone archived or deleted it.An archived card can still save a reply.A deleted card cannot. Your text stays here.",
+    );
   }, 15_000);
 
   it("is read again on each later change to the board", async () => {
@@ -317,8 +356,8 @@ describe("a card open as it leaves the board", () => {
         "Someone deleted it.",
       ),
     );
-    expect(screen.getByTestId("kanban-card-gone").textContent).not.toContain(
-      "archived",
+    expect(screen.getByTestId("kanban-card-gone").textContent).toBe(
+      "This card is no longer on the board.Someone deleted it.",
     );
     expect(t.reads()).toBe(2);
     // What it held stays shown.

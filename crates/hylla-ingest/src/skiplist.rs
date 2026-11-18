@@ -1,4 +1,4 @@
-//! The declared ingest skip list (SPEC §6.6.5).
+//! The declared ingest skip list.
 //!
 //! Ingest scope is all-minus-skip-list, never an allow-list. What is skipped
 //! is the user's declaration — the shipped definition

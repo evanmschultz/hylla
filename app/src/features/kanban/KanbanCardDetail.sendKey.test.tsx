@@ -579,7 +579,7 @@ describe("the send key follows what the comment holds", () => {
     const clash = await within(form).findByTestId("draft-clash");
     fireEvent.click(
       within(clash).getByRole("button", {
-        name: "Use the other device's text",
+        name: "Use the board's version",
       }),
     );
     await waitFor(() => expect(boxOf(form).value).toBe("See Same"));

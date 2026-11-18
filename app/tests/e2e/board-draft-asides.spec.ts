@@ -32,9 +32,9 @@ const FROM_BOARD =
 const FROM_BOX =
   "The text that was in the box, set aside when you took the other version.";
 const CHANGED =
-  "This draft changed on the other device. Your text is kept here.";
+  "This draft has two versions. Choose one for the box. The other stays listed on this card until you discard it.";
 const REMOVED =
-  "This draft was sent or removed on the other device. Your text is kept here.";
+  "This draft was sent or removed on another device. Your text is still in this box.";
 const ASKED = "Which margin?";
 
 /** The long draft the developer wrote first, saved to the board. */
@@ -389,7 +389,7 @@ async function addLink(
 }
 
 test.describe("words a draft choice drops are kept on the card (live devserver)", () => {
-  test("keep my text: the board's version is set aside, outlives a reload, and goes once discarded", async ({
+  test("use the text in this box: the board's version is set aside, outlives a reload, and goes once discarded", async ({
     page,
     recoverySession,
   }, testInfo) => {
@@ -401,7 +401,9 @@ test.describe("words a draft choice drops are kept on the card (live devserver)"
     await clash.scrollIntoViewIfNeeded();
     await shots(page, testInfo, "clash-two-versions");
 
-    await clash.getByRole("button", { name: "Keep my text" }).click();
+    await clash
+      .getByRole("button", { name: "Use the text in this box" })
+      .click();
     await expect(clash).toHaveCount(0);
     await expect(box).toHaveValue(ADDITION);
     const kept = keptList(detail);
@@ -447,7 +449,41 @@ test.describe("words a draft choice drops are kept on the card (live devserver)"
     await clearCardDrafts(page.request, cardId);
   });
 
-  test("use the other device's text: the box's words are set aside", async ({
+  test("put both in this box: one draft holds both, nothing is set aside", async ({
+    page,
+    recoverySession,
+  }, testInfo) => {
+    const { cardId, detail, box, clash } = await clashOverAddition(
+      page,
+      testInfo,
+      "asides-both",
+    );
+    const both = `${MAIN}\n\n${ADDITION}`;
+    await clash.getByRole("button", { name: "Put both in this box" }).click();
+    await expect(clash).toHaveCount(0);
+    await expect(box).toHaveValue(both);
+    await expect(keptList(detail)).toHaveCount(0);
+    await expect
+      .poll(
+        async () => (await draftOf(page.request, { card_id: cardId }))?.text,
+      )
+      .toBe(both);
+    await expect
+      .poll(() => asidesOnDisk(page.request, recoverySession, cardId))
+      .toEqual([]);
+    await box.scrollIntoViewIfNeeded();
+    await shots(page, testInfo, "both-in-the-box");
+
+    // One draft on the device too: the page comes back with it and no clash.
+    const again = await reopen(page, cardId);
+    await expect(commentBox(again)).toHaveValue(both);
+    await expect(again.getByTestId("draft-clash")).toHaveCount(0);
+    await expect(keptList(again)).toHaveCount(0);
+
+    await clearCardDrafts(page.request, cardId);
+  });
+
+  test("use the board's version: the box's words are set aside", async ({
     page,
     recoverySession,
   }, testInfo) => {
@@ -458,7 +494,7 @@ test.describe("words a draft choice drops are kept on the card (live devserver)"
     );
 
     await clash
-      .getByRole("button", { name: "Use the other device's text" })
+      .getByRole("button", { name: "Use the board's version" })
       .click();
     await expect(clash).toHaveCount(0);
     await expect(box).toHaveValue(MAIN);
@@ -507,7 +543,7 @@ test.describe("words a draft choice drops are kept on the card (live devserver)"
     );
 
     await clash
-      .getByRole("button", { name: "Use the other device's text" })
+      .getByRole("button", { name: "Use the board's version" })
       .click();
     await expect(clash).toHaveCount(0);
     await expect(box).toHaveValue(MAIN);
@@ -519,8 +555,11 @@ test.describe("words a draft choice drops are kept on the card (live devserver)"
     await expect(
       kept.getByText(new RegExp(`^To: (.+, )?${WRITER}(, .+)?$`)),
     ).toBeVisible();
+    // A linked card the board holds is said by its title, a link to it.
+    const linksLine = kept.locator("p", { hasText: /^Links: / });
+    await expect(linksLine).toHaveText(`Links: ${linked.title}`);
     await expect(
-      kept.getByText(`Links: ${linked.id}`, { exact: true }),
+      linksLine.getByRole("link", { name: linked.title, exact: true }),
     ).toBeVisible();
     await expect
       .poll(async () =>
@@ -586,7 +625,7 @@ test.describe("words a draft choice drops are kept on the card (live devserver)"
     await expect(clash).toContainText(REMOVED);
     await expect(commentBox(detail)).toHaveValue(words);
 
-    await clash.getByRole("button", { name: "Clear it here too" }).click();
+    await clash.getByRole("button", { name: "Clear this box" }).click();
     await expect(clash).toHaveCount(0);
     await expect(commentBox(detail)).toHaveValue("");
     const kept = keptList(detail);

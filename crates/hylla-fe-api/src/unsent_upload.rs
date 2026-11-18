@@ -313,6 +313,7 @@ mod tests {
             card_comment_at(
                 &self.work,
                 &self.settings,
+                None,
                 &developer(),
                 CardCommentRequest {
                     card_id: self.card_id.clone(),
@@ -374,6 +375,7 @@ mod tests {
         card_comment_at(
             &s.work,
             &s.settings,
+            None,
             &developer(),
             CardCommentRequest {
                 card_id: s.card_id.clone(),
@@ -662,6 +664,7 @@ mod tests {
         let refused = card_comment_at(
             &s.work,
             &s.settings,
+            None,
             &developer(),
             second_send_naming(&s, &file.path),
             a_day_later,
@@ -700,6 +703,7 @@ mod tests {
         card_comment_at(
             &s.work,
             &s.settings,
+            None,
             &developer(),
             second_send_naming(&s, &file.path),
             now + hours(1),

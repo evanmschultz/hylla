@@ -197,11 +197,15 @@ passes a thread or job count, and the recipe sets none.
   holds the gate's build folder, and removes it when the job ends, on pass or fail. A job reused
   from an earlier pass writes nothing. While the file exists, other sessions start no heavy run. A
   file left by a killed gate is stale: remove it once no gate runs.
-- **Every `ci-job` run bounds cargo's incremental state first** (`xtask/src/incremental_cap.rs`).
-  Cargo never trims `<build folder>/<profile>/incremental`. First it removes each crate variant
-  folder in there that no build touched for 48 hours (`XTASK_INCREMENTAL_MAX_AGE_HOURS`, `0` off).
-  Then, if what is left still passes 60 GiB (`XTASK_INCREMENTAL_CAP_GIB`, `0` off), it deletes the
-  whole `incremental` folders. Never anything else, never `cargo clean`. It checks the checkout's
+- **Every `ci-job` run bounds cargo's incremental state at its start and at its end**, on a pass
+  and on a failure (`xtask/src/incremental_cap.rs`). A failed trim prints a warning and never
+  changes the run's result. Cargo never trims `<build folder>/<profile>/incremental`. First it
+  removes each crate variant folder in there that no build touched for 48 hours
+  (`XTASK_INCREMENTAL_MAX_AGE_HOURS`, `0` off). Then, if what is left still passes 60 GiB
+  (`XTASK_INCREMENTAL_CAP_GIB`, `0` off), it removes the least recently used variant folders
+  first and stops as soon as the rest is at or under the limit. A variant whose last use cannot
+  be read is reported and kept. Never anything else, never
+  `cargo clean`. It checks the checkout's
   build folder and, with a declared `CARGO_TARGET_DIR`, its `-tauri` and `-mobile` siblings.
 - **Old object files are pruned by hand for now** (`xtask/src/object_prune.rs`). Cargo never
   removes a unit's old outputs in `deps/`, `.fingerprint/` and `build/`.
