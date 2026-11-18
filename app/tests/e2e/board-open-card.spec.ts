@@ -571,10 +571,13 @@ test.describe("an open card shows its true state (live devserver)", () => {
     const gone = detail.getByTestId("kanban-card-gone");
     await expect(gone).toBeVisible();
     await expect(gone).toContainText("This card is no longer on the board.");
-    await expect(gone).toContainText("Someone archived or deleted it.");
-    // The card is read again after it left, and shows the comment written
-    // just before.
+    // The card is read again after it left: the read finds it archived, and
+    // shows the comment written just before.
     await expect.poll(() => reads, { timeout: 15_000 }).toContain("archived");
+    await expect(gone).toContainText("Someone archived it.", {
+      timeout: 15_000,
+    });
+    await expect(gone).not.toContainText("deleted");
     await expect(detail.getByText(LATE_NOTE)).toBeVisible({ timeout: 15_000 });
     await expect(detail.getByText(FIRST_NOTE)).toBeVisible();
     await panelPictures(page, detail, testInfo, "card-archived");

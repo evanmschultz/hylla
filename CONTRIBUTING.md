@@ -40,8 +40,8 @@ doesn't fit the roadmap.
 - **Dependencies:** latest stable only; no new heavy dependency (>5 MB compiled Rust-side,
   >50 KB gzip in the client bundle) without written justification. Pins live in `Cargo.toml`
   and `Cargo.lock`; why a pin departs from latest stable — observed failure, rejected
-  alternatives, advisory/yank status, re-evaluation trigger — goes in
-  `docs/MVP_DECISIONS_LOG.md` beside a `WHY` comment at the pin itself.
+  alternatives, advisory/yank status, re-evaluation trigger — goes on
+  a card with the evidence, linked from a `WHY` comment at the pin itself.
   **Latest stable means latest stable that is MORE than 72 hours old** — anything younger sits in a
   supply-chain and fresh-regression window, so take the previous stable and note the pending bump.
 - **⚠ Never run a broad `pnpm update` in `app/` — update the named packages.** `package.json` pins
@@ -82,9 +82,8 @@ doesn't fit the roadmap.
 
 ## Install the commit hook (once per clone)
 
-`.githooks/pre-commit` refuses a commit with unformatted Rust or front-end files, or an image
-outside its allowed places. git runs it only through a shim in the clone's hooks dir, and a fresh
-clone has none.
+`.githooks/pre-commit` refuses a commit made directly on the default branch that is not a merge.
+git runs it only through a shim in the clone's hooks dir, and a fresh clone has none.
 
 Save this as `$(git rev-parse --git-common-dir)/hooks/pre-commit`, then `chmod +x` it:
 

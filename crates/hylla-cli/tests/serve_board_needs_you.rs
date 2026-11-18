@@ -290,13 +290,12 @@ fn moving_in_pushes_and_staying_or_returning_while_open_does_not() {
     );
     move_to(&env.data_dir, "mv", "backlog");
     let reentered = move_to(&env.data_dir, "mv", NEEDS_YOU);
-    assert_eq!(reentered["needs_you"]["raised"], json!(true), "{reentered}");
-    assert_ne!(reentered["needs_you"]["question_id"], question);
     assert_eq!(
-        env.pushed().len(),
-        2,
-        "answered, so a new arrival asks anew"
+        reentered["needs_you"],
+        json!({"question_id": question, "raised": false}),
+        "its question was answered, so it is not asked again"
     );
+    assert_eq!(env.pushed().len(), 1, "no re-push: {:?}", env.pushed());
 }
 
 #[test]

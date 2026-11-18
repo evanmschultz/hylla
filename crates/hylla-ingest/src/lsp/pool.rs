@@ -216,7 +216,7 @@ impl LspSessionPool {
     }
 
     /// Stops every server kept warm for the project at `source_root`: the
-    /// project was closed, so nothing will ask them again (DL-603 item 1).
+    /// project was closed, so nothing will ask them again.
     /// Servers still serving an ingest close when it releases them. Returns
     /// the sessions that did not shut down within their declared bounds;
     /// each was killed regardless.
@@ -884,7 +884,7 @@ mod tests {
     }
 
     /// A server declaring which files reshape its project is kept warm across
-    /// a commit that changes none of them (DL-603 item 1): the same process
+    /// a commit that changes none of them: the same process
     /// serves the new head, its copy brought to the new bytes.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_moved_branch_that_reshapes_nothing_keeps_its_server_warm() {

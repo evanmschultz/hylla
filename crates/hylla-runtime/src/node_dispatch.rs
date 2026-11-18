@@ -1,5 +1,5 @@
-//! A step's declared fan-out: one agent per item the declared feed tool yields (DL-387 item 1).
-//! Every tool name comes from the definition; this module knows none (DL-311).
+//! A step's declared fan-out: one agent per item the declared feed tool yields.
+//! Every tool name comes from the definition; this module knows none.
 //!
 //! HYLLA reads the feed and each item's context, not the agent. Each agent is handed ONE item
 //! with its grounding already rendered into its prompt, and its mint pins the declared binding
@@ -9,7 +9,7 @@
 //! An attempt is judged by the feed, never by the agent's own report: an item the whole frontier
 //! still holds after its agent finished was not accepted, whatever the agent said. A failed
 //! attempt is tried again as many times as the step declares, then routed as it declares
-//! (DL-311 item 3). The drive ends when the feed offers nothing left to try, and reports every
+//! The drive ends when the feed offers nothing left to try, and reports every
 //! item it could not get through, with the agent's own last words, and the feed's own counts.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -797,7 +797,7 @@ mod tests {
         assert!(detail.contains("prices a quote"), "{detail}");
     }
 
-    /// DL-311 item 3: an attempt the feed did not accept is tried again, and the item counts as
+    /// An attempt the feed did not accept is tried again, and the item counts as
     /// done once an attempt is accepted.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_rejected_attempt_is_retried_until_one_is_accepted() {

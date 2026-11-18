@@ -444,7 +444,7 @@ export default function KanbanPage({
           ],
     [board],
   );
-  const { openCard, openCardGone, openCardDeleted } = useOpenCard(
+  const { openCard, openCardGone, openCardGoneAs } = useOpenCard(
     openCardId,
     board,
     offBoard,
@@ -1464,7 +1464,7 @@ export default function KanbanPage({
           card={openCard}
           threadLoaded={threadLoaded}
           gone={openCardGone}
-          deleted={openCardDeleted}
+          goneAs={openCardGoneAs}
           {...openThreadNotice(threadFailures, threadWaits, threadNoticeId)}
           onThreadRetry={() => openCardId !== null && readThread(openCardId)}
           columns={board?.columns}

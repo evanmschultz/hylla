@@ -483,7 +483,7 @@ mod tests {
     /// A split cuts a unit and the unit nested inside it INDEPENDENTLY, so a
     /// parent piece can be NARROWER than the child it holds. Width then reads
     /// the parent as innermost and the child's calls land on it, mis-levelling
-    /// both nodes and re-summarising the wrong one (DL-348 items 2, 3).
+    /// both nodes and re-summarising the wrong one.
     #[test]
     fn a_parent_piece_narrower_than_the_child_it_holds_is_not_the_innermost() {
         let symbols = [nested("outer_1", 100, 150, 1), nested("inner", 120, 400, 2)];

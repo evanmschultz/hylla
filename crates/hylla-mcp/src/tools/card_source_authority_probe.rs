@@ -299,6 +299,7 @@ fn move_to(column: &str) -> CardMoveParams {
         author: "orch".into(),
         column: column.into(),
         position: None,
+        ask: None,
     }
 }
 
@@ -5711,6 +5712,7 @@ async fn write_route_every_listed_route_refuses_without_a_private_mark() {
                 author: author(),
                 column: "ready".into(),
                 position: None,
+                ask: None,
             })
             .await,
         ),
@@ -5787,11 +5789,13 @@ async fn write_route_every_listed_route_refuses_without_a_private_mark() {
             parent_card_key: None,
             to: Vec::new(),
             links: Vec::new(),
+            ask: None,
         },
         BoardBatchItem::Move {
             card_key: private_key(),
             column: "ready".into(),
             position: None,
+            ask: None,
         },
         BoardBatchItem::Archive {
             card_key: private_key(),
@@ -6527,6 +6531,7 @@ async fn write_route_batch_item_refers_to_a_card_an_earlier_item_makes() {
         parent_card_key: None,
         to: Vec::new(),
         links: Vec::new(),
+        ask: None,
     };
     let done = orch
         .run_board_batch(BoardBatchParams {
@@ -7116,6 +7121,7 @@ async fn write_route_drift_on_a_batch_move_reads_alike() {
             card_key: KEY.into(),
             column: "secret".into(),
             position: None,
+            ask: None,
         },
         "hylla_card_move",
     )

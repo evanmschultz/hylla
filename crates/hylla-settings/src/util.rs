@@ -29,7 +29,7 @@ pub(crate) fn parse_rfc3339(raw: &str) -> Result<OffsetDateTime, SettingsError> 
 /// The result of a list read: the rows plus whether an explicit `limit`
 /// truncated the full set.
 ///
-/// SPEC §1.1.22 (NO SILENT CAPS): a default (limit-less) list drains the
+/// NO SILENT CAPS: a default (limit-less) list drains the
 /// cursor fully and always reports `truncated = false`; an explicit `limit`
 /// is the ONLY thing that may truncate, and when it does `truncated = true`
 /// tells the caller more rows exist. The flag is never silently swallowed.

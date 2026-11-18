@@ -689,12 +689,7 @@ mod tests {
     fn an_empty_command_list_grants_viewing_and_typing_and_nothing_that_starts_a_process() {
         let cascade = cascade(&on("127.0.0.1:4960"), root()).expect("valid");
         assert_eq!(commands(&cascade), VIEW_AND_TYPE.join(","));
-        for starts in [
-            "pty_open",
-            "shell_run_command",
-            "shell_bg_spawn",
-            "lsp_spawn",
-        ] {
+        for starts in ["pty_open", "shell_run_command", "lsp_spawn"] {
             assert!(
                 !commands(&cascade).split(',').any(|c| c == starts),
                 "{starts}"

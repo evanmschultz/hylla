@@ -1,5 +1,5 @@
 //! `hylla settings {set,get,list,reset,review}`: the operator door onto `settings.db`
-//! rows, so no host needs a config file (DL-390).
+//! rows, so no host needs a config file.
 //!
 //! Every write validates BEFORE it lands, through the resolver that later reads
 //! the row, and a refusal writes nothing. Read verbs never create
@@ -17,14 +17,15 @@ use hylla_config::{
     ResolvedField,
 };
 use hylla_settings::{
-    ATTACHMENT_LIMITS_KEY, AssetOrigin, AttachmentLimits, BOARD_ALIASES_KEY, BOARD_QUEUE_KEY,
-    BOARD_RECIPIENTS_KEY, BOARD_SESSIONS_KEY, BOARD_SETTLED_KEY, BoardAliases, BoardQueue,
-    BoardRecipients, BoardSessions, BoardSettled, CorruptAsset, DENY_SET_PREFIX,
-    LAGOM_POLICY_PREFIX, LSP_SESSION_BOUNDS_KEY, LSP_SESSION_POOL_KEY, LagomAsset,
-    LspSessionBounds, LspSessionPoolPolicy, MODEL_SETTING_PREFIX, PHONE_LINK_KEY,
-    PROVIDER_SETTING_PREFIX, PhoneLink, SettingsDb, ShippedDifference, VIEW_AND_TYPE,
-    model_setting_key, provider_setting_key, shipped_attachment_limits, shipped_board_aliases,
-    shipped_board_queue, shipped_board_recipients, shipped_board_sessions, shipped_board_settled,
+    ATTACHMENT_LIMITS_KEY, AssetOrigin, AttachmentLimits, BOARD_ALIASES_KEY,
+    BOARD_FRESH_OR_KEPT_KEY, BOARD_QUEUE_KEY, BOARD_RECIPIENTS_KEY, BOARD_SESSIONS_KEY,
+    BOARD_SETTLED_KEY, BoardAliases, BoardFreshOrKept, BoardQueue, BoardRecipients, BoardSessions,
+    BoardSettled, CorruptAsset, DENY_SET_PREFIX, LAGOM_POLICY_PREFIX, LSP_SESSION_BOUNDS_KEY,
+    LSP_SESSION_POOL_KEY, LagomAsset, LspSessionBounds, LspSessionPoolPolicy, MODEL_SETTING_PREFIX,
+    PHONE_LINK_KEY, PROVIDER_SETTING_PREFIX, PhoneLink, SettingsDb, ShippedDifference,
+    VIEW_AND_TYPE, model_setting_key, provider_setting_key, shipped_attachment_limits,
+    shipped_board_aliases, shipped_board_fresh_or_kept, shipped_board_queue,
+    shipped_board_recipients, shipped_board_sessions, shipped_board_settled,
     shipped_lsp_session_bounds, shipped_lsp_session_pool,
 };
 use serde::Serialize;
@@ -51,13 +52,15 @@ pub enum SettingsAction {
     /// `weights`, `storage`, `storage.write`, `gdd`, `doc`, `search.vector`,
     /// `notify`, …), `lsp.session_bounds` and `lsp.session_pool` merge the
     /// given fields over the stored row; `board.attachment_limits`,
-    /// `board.recipients`, `board.aliases`, `board.sessions`, `board.settled`, `board.queue`,
+    /// `board.recipients`, `board.aliases`, `board.sessions`, `board.fresh_or_kept`,
+    /// `board.settled`, `board.queue`,
     /// `phone_link`, `concepts.analogy_policy`, `models.<algo>`,
     /// `providers.<id>`, `lagom.policy.<name>` and `deny_set.<name>` replace
     /// it whole.
     Set {
         /// A component row, `board.attachment_limits`, `board.recipients`,
-        /// `board.aliases`, `board.sessions`, `board.settled`, `board.queue`, `lsp.session_bounds`,
+        /// `board.aliases`, `board.sessions`, `board.fresh_or_kept`, `board.settled`,
+        /// `board.queue`, `lsp.session_bounds`,
         /// `lsp.session_pool`, `phone_link`, `concepts.analogy_policy`,
         /// `models.<algo>`, `providers.<id>`, `lagom.policy.<name>` or
         /// `deny_set.<name>`.
@@ -437,6 +440,7 @@ fn classify(key: &str) -> anyhow::Result<RowKey<'_>> {
         BOARD_RECIPIENTS_KEY,
         BOARD_ALIASES_KEY,
         BOARD_SESSIONS_KEY,
+        BOARD_FRESH_OR_KEPT_KEY,
         BOARD_SETTLED_KEY,
         LSP_SESSION_BOUNDS_KEY,
         LSP_SESSION_POOL_KEY,
@@ -451,8 +455,8 @@ fn classify(key: &str) -> anyhow::Result<RowKey<'_>> {
     let components: Vec<&str> = hylla_config::COMPONENTS.iter().map(|c| c.key).collect();
     bail!(
         "`{key}` is not a settings row; use one of {}, {ATTACHMENT_LIMITS_KEY}, \
-         {BOARD_RECIPIENTS_KEY}, {BOARD_ALIASES_KEY}, {BOARD_SESSIONS_KEY}, {BOARD_SETTLED_KEY}, \
-         {BOARD_QUEUE_KEY}, \
+         {BOARD_RECIPIENTS_KEY}, {BOARD_ALIASES_KEY}, {BOARD_SESSIONS_KEY}, \
+         {BOARD_FRESH_OR_KEPT_KEY}, {BOARD_SETTLED_KEY}, {BOARD_QUEUE_KEY}, \
          {LSP_SESSION_BOUNDS_KEY}, {LSP_SESSION_POOL_KEY}, {PHONE_LINK_KEY}, \
          {CONCEPT_ANALOGY_POLICY_KEY}, models.<algo>, providers.<id>, \
          lagom.policy.<name> or deny_set.<name>",
@@ -679,6 +683,13 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::Set { key, stored });
             }
+            if key == BOARD_FRESH_OR_KEPT_KEY {
+                let db = common::open_settings_db(env).await?;
+                let stored = set_board_fresh_or_kept(&db, &value)
+                    .await
+                    .with_context(|| format!("refused `{key}`; nothing was written"))?;
+                return Ok(SettingsReport::Set { key, stored });
+            }
             if key == BOARD_SETTLED_KEY {
                 let db = common::open_settings_db(env).await?;
                 let stored = set_board_settled(&db, &value)
@@ -736,6 +747,9 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             if key == BOARD_SESSIONS_KEY {
                 return Ok(SettingsReport::Get(get_board_sessions(env).await?));
             }
+            if key == BOARD_FRESH_OR_KEPT_KEY {
+                return Ok(SettingsReport::Get(get_board_fresh_or_kept(env).await?));
+            }
             if key == BOARD_SETTLED_KEY {
                 return Ok(SettingsReport::Get(get_board_settled(env).await?));
             }
@@ -759,6 +773,7 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             rows.push(get_board_recipients(env).await?);
             rows.push(get_board_aliases(env).await?);
             rows.push(get_board_sessions(env).await?);
+            rows.push(get_board_fresh_or_kept(env).await?);
             rows.push(get_board_settled(env).await?);
             rows.push(get_board_queue(env).await?);
             rows.push(get_concept_analogy_policy(env).await?);
@@ -860,6 +875,18 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                 }
                 let db = common::open_settings_db(env).await?;
                 db.board_sessions_set(&shipped_board_sessions()?)
+                    .await
+                    .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
+                return Ok(SettingsReport::ResetToShipped { id: key });
+            }
+            if key == BOARD_FRESH_OR_KEPT_KEY {
+                if let Some(field) = field {
+                    bail!("`{key}` is replaced whole; reset takes no field, not `{field}`");
+                }
+                let db = common::open_settings_db(env).await?;
+                // Back to the shipped switch, never to no row: with none declared,
+                // Hylla refuses to tell fresh from kept.
+                db.board_fresh_or_kept_set(&shipped_board_fresh_or_kept()?)
                     .await
                     .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::ResetToShipped { id: key });
@@ -1406,6 +1433,43 @@ async fn get_board_sessions(env: &common::HostEnv) -> anyhow::Result<RowEntry> {
         key: BOARD_SESSIONS_KEY.to_owned(),
         fields: vec![FieldEntry {
             key: format!("{BOARD_SESSIONS_KEY}.shown_days"),
+            value: value.map(serde_json::to_value).transpose()?,
+            source,
+        }],
+    })
+}
+
+/// Stores the board's fresh-or-kept switch, a whole row; a spelling that is
+/// neither writes nothing.
+async fn set_board_fresh_or_kept(db: &SettingsDb, value: &str) -> anyhow::Result<Json> {
+    let declared: BoardFreshOrKept = serde_json::from_str(value).with_context(|| {
+        format!("`{BOARD_FRESH_OR_KEPT_KEY}` takes {{\"agents\": \"fresh\" or \"kept\"}}")
+    })?;
+    db.board_fresh_or_kept_set(&declared).await?;
+    Ok(serde_json::to_value(db.board_fresh_or_kept().await?)?)
+}
+
+/// The board's fresh-or-kept switch and where it comes from. A root with no
+/// `settings.db` yet reads the shipped one, which its first open seeds; an
+/// absent row reads as unset, and Hylla refuses to tell fresh from kept until
+/// one is declared.
+async fn get_board_fresh_or_kept(env: &common::HostEnv) -> anyhow::Result<RowEntry> {
+    let db = common::settings_for_read(env).await?;
+    let (value, source) = match db.board_fresh_or_kept().await? {
+        Some(declared) => (
+            Some(declared.agents),
+            Some(format!("settings:{BOARD_FRESH_OR_KEPT_KEY}")),
+        ),
+        None if !common::settings_db_exists(env)? => (
+            Some(shipped_board_fresh_or_kept()?.agents),
+            Some("shipped".to_owned()),
+        ),
+        None => (None, None),
+    };
+    Ok(RowEntry {
+        key: BOARD_FRESH_OR_KEPT_KEY.to_owned(),
+        fields: vec![FieldEntry {
+            key: format!("{BOARD_FRESH_OR_KEPT_KEY}.agents"),
             value: value.map(serde_json::to_value).transpose()?,
             source,
         }],

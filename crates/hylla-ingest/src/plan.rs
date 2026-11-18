@@ -1,5 +1,5 @@
 //! The kinds one ingest will mint and summarize, known from its walk before
-//! anything is written (DL-378 items 4 and 7).
+//! anything is written.
 //!
 //! Each walked file is parsed by the same parse its builder runs — tree-sitter
 //! over the file's bytes, which writes nothing — and the plan holds the kinds

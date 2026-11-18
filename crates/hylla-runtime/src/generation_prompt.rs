@@ -26,7 +26,7 @@ use crate::routes::SpawnInputs;
 
 /// The DECLARED coordinate of one generation prompt: the full `prompt_templates` primary key.
 ///
-/// All three halves are carried because the registry is keyed on all three (DL-253): a group
+/// All three halves are carried because the registry is keyed on all three: a group
 /// alone selects a SET of bodies, and picking one out of that set would be Hylla choosing a
 /// prompt the user did not name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +57,7 @@ pub enum GenerationPromptError {
         group: ProfileName,
     },
     /// The group exists and declares no body under this `(node_type, action)`. Never substituted
-    /// from another key or another group — INV-101 forbids a generic fallback, and a borrowed body
+    /// from another key or another group — a generic fallback is forbidden, and a borrowed body
     /// would run the wrong prompt under the right name.
     #[error("prompt group {group:?} declares no {action:?} template for node type {node_type:?}")]
     MissingTemplate {
@@ -72,7 +72,7 @@ pub enum GenerationPromptError {
     #[error(transparent)]
     Settings(#[from] SettingsError),
     /// Reading the group registry failed for a reason other than absence. Carried transparently so
-    /// callers branch on the repo's own typed cause (§8) rather than on a re-worded string.
+    /// callers branch on the repo's own typed cause rather than on a re-worded string.
     #[error(transparent)]
     Group(PromptGroupError),
 }
@@ -126,8 +126,8 @@ pub async fn resolve_task_text(
 ///
 /// # Errors
 /// Whatever [`resolve_task_text`] refuses. On any refusal `inputs` is dropped rather than returned
-/// half-populated: a route carrying a task text nobody declared is the compiled-in policy §1
-/// forbids.
+/// half-populated: a route carrying a task text nobody declared is compiled-in policy, which is
+/// forbidden.
 pub async fn with_task_text(
     db: &SettingsDb,
     key: &GenerationPromptKey,

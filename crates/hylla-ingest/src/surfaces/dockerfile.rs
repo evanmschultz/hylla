@@ -56,7 +56,7 @@ pub enum DockerfileError {
 ///
 /// An env file is never one (`Dockerfile.env`, `.env.Dockerfile`): this is
 /// the one name check both walks read by, so it is where the env bar holds
-/// for this surface (DL-408).
+/// for this surface.
 pub(crate) fn is_dockerfile_name(name: &str) -> bool {
     (name == "Dockerfile" || name.starts_with("Dockerfile.") || name.ends_with(".Dockerfile"))
         && !hylla_model::is_never_ingested(Utf8Path::new(name))
@@ -203,7 +203,7 @@ mod tests {
     }
 
     /// An env file named like a Dockerfile is read by neither walk: not off
-    /// disk, and not from a git source's tracked blobs (DL-408).
+    /// disk, and not from a git source's tracked blobs.
     #[test]
     fn an_env_file_named_like_a_dockerfile_is_never_read() {
         for name in ["Dockerfile.env", "Dockerfile.ENV", ".env.Dockerfile"] {
@@ -233,7 +233,7 @@ mod tests {
     }
 
     /// Every env spelling is left unread by both walks, and a file root is
-    /// refused before anything is read (DL-408). Env files on disk are made
+    /// refused before anything is read. Env files on disk are made
     /// unreadable, so any attempt to read one fails the walk: the positive
     /// control shows an unreadable Dockerfile does exactly that.
     #[cfg(unix)]

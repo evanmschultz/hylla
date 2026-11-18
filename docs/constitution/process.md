@@ -9,8 +9,6 @@ Orchestrator = SOLE actor for history/state-mutating git (commit, push, add/stag
 rebase, reset, checkout, branch, tag, stash, restore, mv). Subagents: read-only git
 (diff/status/log/show) — unconditional, overrides any spawn instruction. Enforcement lives in
 spawn clauses, the effect-level compare defined below, and the independent check stage.
-`.claude/hooks/subagent_gate.py` refuses only the list below (best-effort — DL-288); `add`,
-`restore`, `mv` and the rest of the rule are held by the compare, not the hook.
 **PUSH IS STANDING-AUTHORIZED (dev-ruled 2026-08-27).** The orchestrator pushes and watches
 hosted CI without asking each time. The gate is what gates a push, not a permission prompt:
 §2.1 must report `GATE_RESULT: PASS` on a still, clean tree first, and CI is then pinned to that exact
@@ -32,39 +30,11 @@ stale branch is not a resource, it is a question nobody can answer. Minting a fr
 worktree costs two commands; leaving trash costs every future reader. *Broken if: a branch surviving
 its work's completion; a `git branch` listing an entry no live lane claims.*
 
-**`.githooks/pre-commit` REFUSES a commit on a rustfmt-dirty tree, or when a changed file under a
-directory declaring a biome config is biome-format-dirty** (`.githooks/commit_fmt_guard.py`, the
-same check `frontend-static` runs), so the miss lands next to its cause instead of surfacing at the
-pre-push gate attributed to whichever commit is under review. **It refuses ONLY on parsed rustfmt and
-biome format diffs**; every other failure — no manifest, missing component, no biome binary, a file
-biome cannot parse, broken toolchain — ALLOWS and prints the real error, because refusing on an
-unrecognised cause would hard-stop the only actor permitted to commit and would name a cause that is
-not the real one. The same hook refuses an added image outside the places images belong
-(`.githooks/image_location_guard.py`). git runs it for every commit however it is spelled;
-`git commit --no-verify` skips it, and a clone with no pre-commit shim in its hooks dir never runs it:
-install the shim once per clone (`CONTRIBUTING.md`, "Install the commit hook"). The shim fails loud
-when the tracked hook is missing (DL-544 item 2).
-It is a convenience, NOT a capability boundary. **Neither is `subagent_gate.py` (DL-288, DL-543).**
-It reads a subagent's command string and refuses exactly this, nothing more:
-- git: `commit`, `merge`, `rebase`, `reset`, `push`, `pull`, `cherry-pick`, `revert`, `am`,
-  `update-ref`; `tag` create or delete; `checkout -b/-B/--orphan`; `switch -c/-C/--orphan`;
-  `branch -d/-D/-m/-M/-f`; a bare `stash` and `stash push/save/pop/drop/clear/store/branch`;
-  `worktree add/remove`. A dashed program (`git-push`) counts as `git push`.
-- gh: `pr merge/create`; `release` and `repo` except view/list (and release download); `alias`
-  except list; `api` with a method other than GET, or with a body and no explicit GET.
-- A hidden verb: a git or gh verb that is not plain text (`$`, a substitution, backticks, a glob);
-  git or gh fed arguments by `xargs`; a shell reading commands from stdin, `<<<`, a here-document
-  or `<( )`; a `sh -c` or `eval` payload whose command cannot be named; `env -S`; `find -exec`
-  (`-execdir`, `-ok`, `-okdir`) with `{}` as the program; a `tar -I`/`--use-compress-program` or
-  `rsync -e`/`--rsh` program, judged as a `sh -c` payload.
-- A redefined verb: `git -c`/`--config-env` setting `alias.*` or `include*`, or with a value that
-  is not plain text; `git config` naming such a key; any `GIT_CONFIG*` assignment; an `export`,
-  `declare`, `typeset`, `readonly` or `local` of a name that is not plain text; `HOME` or
-  `XDG_CONFIG_HOME` set in a command that names git; `GH_CONFIG_DIR`, `XDG_CONFIG_HOME` or `HOME`
-  set in a command that names gh.
-
-An alias already in a git or gh config, a script file, or a program that runs git itself (a
-`python3 -c` calling subprocess) is invisible to it. The boundary is three things (DL-541).
+**`.githooks/pre-commit` refuses one thing: a non-merge commit made directly on the default
+branch.** git runs it only through a shim in the clone's hooks dir (`CONTRIBUTING.md`, "Install the
+commit hook"); `git commit --no-verify` skips it. The gate's format check, not a hook, refuses an
+unformatted change at landing. No hook judges a helper's git or GitHub command: a helper writes to
+git only when its brief says so, and the boundary is three things (DL-541).
 **(1) The delegate's returned report**: what it changed and what was refused. It is a claim, never
 proof. **(2) THE EFFECT-LEVEL COMPARE**, which checks that claim: before a dispatch the orchestrator
 holds `git status --short` and `git log --oneline -1`; after EVERY delegated result it re-runs both and
@@ -157,14 +127,13 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   DL/finding references as narrative** · apology or hedging.
   **WHY THIS IS A HARD RULE, not style:** Hylla INGESTS this repo and agents generate summaries from
   those bytes. A history-laden comment poisons the summary it feeds — the graph learns our changelog
-  instead of our system. Provenance belongs in `docs/MVP_DECISIONS_LOG.md` (ratified intent) and git
+  instead of our system. Provenance belongs in the developer's answers on the board (ratified intent) and git
   history; state is derived from git, the code graph and the board (DL-447). Never in the source. *Broken if: any comment
   naming a date, a round, a DL number as narrative, or describing a prior version of the code.*
   **THE SAME RULE GOVERNS PROSE — every `.md`, not just code.** A doc states what is true NOW.
   Correction narrative ("corrected 2026-08-09", "the former wording said", "was X now Y", "round 2
   found") is changelog, and `git log` already holds it losslessly.
-  **TWO carve-outs, both narrow:** `docs/MVP_DECISIONS_LOG.md` is append-only BY DESIGN and
-  deliberately retains superseded claims — that IS its function; and a single line may name a past
+  **ONE carve-out, narrow:** a single line may name a past
   error where it is genuinely load-bearing to stop an agent re-introducing it. Everything else goes.
   Sweep of the existing tree, code AND prose = roadmap RM24; new and touched material conforms NOW.
 - Docstrings where warranted are dense (rustdoc; TSDoc in app/): telegraphic, why > what.

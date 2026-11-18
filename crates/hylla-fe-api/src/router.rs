@@ -27,9 +27,9 @@ use hylla_model::{ArtifactRef, Page, Scope, SearchHit};
 use hylla_search::analytics::GraphStats;
 use hylla_settings::{
     AgentRouteRow, ApiAuthMode, EventRow, GranularityError, HarnessProfile, NodeTypeGranularity,
-    OutputMode, ProfileName, PromptTemplate, SettingsDb, SettingsError, TrustDecision, TrustKind,
-    WorkbenchError, WorkbenchLayout, model_setting_key, provider_setting_key,
-    strip_model_setting_prefix, strip_provider_setting_prefix,
+    OutputMode, ProfileName, PromptTemplate, ProviderSettingError, SettingsDb, SettingsError,
+    TrustDecision, TrustKind, WorkbenchError, WorkbenchLayout, model_setting_key,
+    strip_model_setting_prefix,
 };
 use hylla_storage::GraphHead;
 use hylla_work::{WorkError, WorkGraph};
@@ -96,7 +96,9 @@ pub struct RouterState {
     /// the host wired none: vector and mixed board search then refuse.
     board_cascade: Option<Arc<hylla_config::Cascade>>,
     /// Where each live session holds its name, or `None` when the host
-    /// declares no data root: taking a session off the board then refuses.
+    /// declares no data root: taking a session off the board then refuses,
+    /// and a card, a comment or a change of who a card goes to names no
+    /// recipient as held by nobody.
     board_sessions: Option<Arc<std::path::PathBuf>>,
     /// The recovery store the page keeps unsent words in, or `None` when the
     /// host declares no data root: its routes then refuse.
@@ -1311,8 +1313,18 @@ async fn card_edit_route(
     let limits = hylla_work::WorkLimits::resolve(cascade)
         .map_err(|e| SettingsHttpError::Internal(e.to_string()))?;
     Ok(Json(
-        crate::board_control::kanban_card_edit(&state.work, &state.settings, &limits, req, person)
-            .await?,
+        crate::board_control::kanban_card_edit_with_locks(
+            &state.work,
+            &state.settings,
+            state
+                .board_sessions
+                .as_deref()
+                .map(std::path::PathBuf::as_path),
+            &limits,
+            req,
+            person,
+        )
+        .await?,
     )
     .into_response())
 }
@@ -1675,7 +1687,18 @@ async fn card_create_route(
     };
     // Each file attached is recorded as trusted in settings.db.
     let _write = state.settings_write.lock().await;
-    match crate::card_write::card_create(&state.work, &state.settings, &person, req).await {
+    match crate::card_write::card_create_with_locks(
+        &state.work,
+        &state.settings,
+        state
+            .board_sessions
+            .as_deref()
+            .map(std::path::PathBuf::as_path),
+        &person,
+        req,
+    )
+    .await
+    {
         Ok(made) => Json(made).into_response(),
         Err(e) => write_refused(&e),
     }
@@ -1698,7 +1721,18 @@ async fn card_comment_route(
         Err(e) => return e.into_response(),
     };
     let _write = state.settings_write.lock().await;
-    match crate::card_write::card_comment(&state.work, &state.settings, &person, req).await {
+    match crate::card_write::card_comment_with_locks(
+        &state.work,
+        &state.settings,
+        state
+            .board_sessions
+            .as_deref()
+            .map(std::path::PathBuf::as_path),
+        &person,
+        req,
+    )
+    .await
+    {
         Ok(said) => Json(said).into_response(),
         Err(e) => write_refused(&e),
     }
@@ -1714,7 +1748,7 @@ struct MarkupCopyBody {
 }
 
 /// `POST /markup_copy`: saves a copy of a card's file beside it, for another
-/// app to mark up (DL-585 item 3).
+/// app to mark up.
 async fn markup_copy_route(
     State(state): State<RouterState>,
     WireJson(req): WireJson<MarkupCopyBody>,
@@ -2184,6 +2218,30 @@ impl IntoResponse for SettingsHttpError {
                     // name the variable of a refused env entry, never its value.
                     | SettingsError::InvalidLagomAsset { .. }
                     | SettingsError::UnknownLagomAsset { .. }
+                    // A route the caller declared names a harness profile that
+                    // does not exist: the same class. It names only the profile.
+                    | SettingsError::UnknownRouteProfile { .. }
+                    // A route that names no profile, or declares a turn limit
+                    // no route accepts yet: the caller's to fix.
+                    | SettingsError::RouteNeedsProfile { .. }
+                    | SettingsError::RouteMaxTurnsNotAccepted { .. }
+                    // An agent type name that is blank or padded, or an
+                    // update that left out a field: the caller's to fix.
+                    | SettingsError::InvalidAgentTypeName { .. }
+                    | SettingsError::AgentTypeFieldRequired { .. }
+                    // A fresh-or-kept spelling that is none of its field's
+                    // values: the caller's to fix. It names only the field.
+                    | SettingsError::InvalidFreshOrKept { .. }
+                    // A naming rule that does not parse: the caller's to fix.
+                    // It names the field and at most the slot it used.
+                    | SettingsError::InvalidNamingRule { .. }
+                    // A declared run name that is blank or padded, or an argv
+                    // with nothing to run: the caller's to fix.
+                    | SettingsError::InvalidDeclaredRunName { .. }
+                    | SettingsError::InvalidDeclaredRunArgv { .. }
+                    // An agent record field that is empty, relative, or names
+                    // no stored type: the caller's to fix. It names the field.
+                    | SettingsError::InvalidAgentRecord { .. }
                     // A board search setting no search could honour, such as
                     // embeddings on with no model named: the caller's to fix.
                     | SettingsError::InvalidBoardSearch { .. }
@@ -2197,6 +2255,9 @@ impl IntoResponse for SettingsHttpError {
                     // component the request names is absent.
                     | SettingsError::UnknownPromptGroup { .. }
                     | SettingsError::LspNotRegistered { .. }
+                    | SettingsError::AgentTypeNotFound { .. }
+                    | SettingsError::DeclaredRunNotFound { .. }
+                    | SettingsError::AgentRecordNotFound { .. }
                     | SettingsError::NotShipped { .. } => StatusCode::NOT_FOUND,
                     // This group's criterion: a well-formed request the CURRENT
                     // resource state refuses — distinct from a malformed 400 or
@@ -2230,6 +2291,17 @@ impl IntoResponse for SettingsHttpError {
                     // A board column a workflow event still moves steps to, or a
                     // colour still in use: cleared by changing those first.
                     | SettingsError::BoardDeclarationInUse { .. }
+                    // Another agent type holds the name: cleared by choosing
+                    // another or renaming that one first.
+                    | SettingsError::AgentTypeNameTaken { .. }
+                    // Another declared run holds the name: the same remedy.
+                    | SettingsError::DeclaredRunNameTaken { .. }
+                    // A short id given before, or a name or terminal another
+                    // agent holds: cleared by choosing another.
+                    | SettingsError::AgentRecordTaken { .. }
+                    // An agent in another state than the write expects: the
+                    // state refuses it.
+                    | SettingsError::AgentStateRefused { .. }
                     // A write built on a read of a row another writer has
                     // since changed: cleared by reading it again.
                     | SettingsError::ConceptAnalogyPolicyChanged { .. }
@@ -2245,6 +2317,9 @@ impl IntoResponse for SettingsHttpError {
                     // A stored row no request wrote: the operator declares it
                     // again; the request reading it cannot correct it.
                     | SettingsError::UnreadableBoardSearch { .. }
+                    // A stored agent record whose state word this build does
+                    // not know: no request wrote it.
+                    | SettingsError::UnknownAgentState { .. }
                     // A row this host needs is absent: the operator restores
                     // it; no request supplied or can supply it.
                     | SettingsError::Undeclared { .. }
@@ -2565,7 +2640,7 @@ async fn trust_request_clear(
 ///
 /// `argv` crosses the wire as a JSON ARRAY and is NEVER joined/split — a
 /// string round-trip would shell-split any element containing a space, which
-/// `hylla-harness/src/profile.rs` forbids (DL-168).
+/// `hylla-harness/src/profile.rs` forbids.
 #[derive(Serialize, Deserialize)]
 struct HarnessWire {
     name: String,
@@ -2919,7 +2994,7 @@ struct PromptGroupCreateReq {
 /// write the desktop's `hylla_group_create` makes. 204 once created; 400 for an
 /// unusable name or a blank description; 409 when the name is taken — by a row
 /// or by a shipped component standing beneath the rows — which is refused
-/// rather than merged (DL-383 item 2).
+/// rather than merged.
 async fn prompt_group_create(
     State(state): State<RouterState>,
     WireJson(req): WireJson<PromptGroupCreateReq>,
@@ -3173,10 +3248,9 @@ async fn model_settings_delete(
 
 // ---------------------------------------------------------------------------
 // Provider endpoints, mirroring the Tauri `hylla_provider_settings_*` commands.
-// They live in the flat `settings` KV under the shared canonical
-// `providers.<provider_id>` key ([`hylla_settings::provider_setting_key`]), the
-// same pair of words the config cascade reads, and
-// `ProviderSetting::validate` gates every upsert BEFORE the write.
+// The rows and their rules live in `hylla_settings` (`SettingsDb::provider_*`);
+// these handlers hold only the wire shape and its statuses. The core runs
+// `ProviderSetting::validate` BEFORE every write.
 //
 // SECRETS: the wire carries `key_env_var`, a variable NAME. `validate` runs it
 // through `EnvVarName::parse`, so a pasted VALUE is a 400 with nothing
@@ -3195,56 +3269,53 @@ struct ProviderSettingWire {
     updated_at: i64,
 }
 
-/// Core of `GET /provider_settings`. A row that fails to deserialize is a LOUD
-/// corrupt-row 500 naming the key — never silently skipped.
+/// This door's status and words for a core provider-setting failure: a bad
+/// setting is a 400, a create-only clash a 409, a corrupt row a 500 naming
+/// the key.
+fn provider_setting_http_error(e: ProviderSettingError) -> SettingsHttpError {
+    match e {
+        ProviderSettingError::Invalid(e) => SettingsHttpError::Bad(e.to_string()),
+        ProviderSettingError::Serialize(e) => {
+            SettingsHttpError::Bad(format!("serialize provider setting: {e}"))
+        }
+        ProviderSettingError::AlreadyExists { provider_id } => SettingsHttpError::Conflict(
+            format!("provider setting for provider_id {provider_id:?} already exists"),
+        ),
+        ProviderSettingError::CorruptRow { key, source } => SettingsHttpError::Settings(
+            SettingsError::CorruptRow(format!("provider setting {key:?}: {source}")),
+        ),
+        ProviderSettingError::Settings(e) => SettingsHttpError::Settings(e),
+    }
+}
+
+/// `GET /provider_settings` on the wire. A corrupt row is a loud 500.
 async fn fetch_provider_settings(
     settings: &SettingsDb,
 ) -> Result<Vec<ProviderSettingWire>, SettingsHttpError> {
-    let listing = settings.setting_list(None).await?;
-    let mut out = Vec::new();
-    for entry in listing.items {
-        let Some(provider_id) = strip_provider_setting_prefix(&entry.key) else {
-            continue;
-        };
-        let setting: ProviderSetting = serde_json::from_value(entry.value).map_err(|e| {
-            SettingsHttpError::Settings(SettingsError::CorruptRow(format!(
-                "provider setting {:?}: {e}",
-                entry.key
-            )))
-        })?;
-        out.push(ProviderSettingWire {
-            provider_id: provider_id.to_owned(),
-            setting,
+    let entries = settings
+        .provider_list()
+        .await
+        .map_err(provider_setting_http_error)?;
+    Ok(entries
+        .into_iter()
+        .map(|entry| ProviderSettingWire {
+            provider_id: entry.provider_id,
+            setting: entry.setting,
             updated_at: entry.updated_at.unix_timestamp(),
-        });
-    }
-    Ok(out)
+        })
+        .collect())
 }
 
-/// Core of `POST /provider_settings`: validates BEFORE any write, then creates
-/// atomically when `create_only` or upserts otherwise.
+/// `POST /provider_settings` on the wire: the core validates before any write.
 async fn store_provider_setting(
     settings: &SettingsDb,
     wire: &ProviderSettingWire,
     create_only: bool,
 ) -> Result<(), SettingsHttpError> {
-    wire.setting
-        .validate(&wire.provider_id)
-        .map_err(|e| SettingsHttpError::Bad(e.to_string()))?;
-    let value = serde_json::to_value(&wire.setting)
-        .map_err(|e| SettingsHttpError::Bad(format!("serialize provider setting: {e}")))?;
-    let key = provider_setting_key(&wire.provider_id);
-    if create_only {
-        if !settings.setting_create(&key, &value).await? {
-            return Err(SettingsHttpError::Conflict(format!(
-                "provider setting for provider_id {:?} already exists",
-                wire.provider_id
-            )));
-        }
-    } else {
-        settings.setting_set(&key, &value).await?;
-    }
-    Ok(())
+    settings
+        .provider_set(&wire.provider_id, &wire.setting, create_only)
+        .await
+        .map_err(provider_setting_http_error)
 }
 
 /// `GET /provider_settings`: every declared endpoint, fully drained.
@@ -3283,11 +3354,7 @@ async fn provider_settings_delete(
     Query(q): Query<ProviderIdParam>,
 ) -> Result<StatusCode, SettingsHttpError> {
     let _write = state.settings_write.lock().await;
-    if state
-        .settings
-        .setting_delete(&provider_setting_key(&q.provider_id))
-        .await?
-    {
+    if state.settings.provider_delete(&q.provider_id).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(SettingsHttpError::NotFound(format!(
@@ -3656,12 +3723,15 @@ struct AgentRouteWire {
 }
 
 impl AgentRouteWire {
-    /// [`AgentRouteRow`] → wire.
-    fn from_row(r: AgentRouteRow) -> Self {
-        AgentRouteWire {
+    /// [`AgentRouteRow`] → wire. The wire names a profile on every route, so
+    /// a stored route with none is refused rather than given a name nobody
+    /// declared; no write stores such a route today.
+    fn from_row(r: AgentRouteRow) -> Result<Self, SettingsError> {
+        let profile_name = r.profile()?.to_owned();
+        Ok(AgentRouteWire {
             agent_type: r.agent_type,
             kind: r.kind,
-            profile_name: r.profile_name,
+            profile_name,
             model: r.model,
             base_policy_ref: r.base_policy_ref,
             upstream_command: r.upstream_command,
@@ -3670,7 +3740,7 @@ impl AgentRouteWire {
             deny_set_ref: r.deny_set_ref,
             effort: r.effort,
             updated_at: r.updated_at.unix_timestamp(),
-        }
+        })
     }
 
     /// Wire → [`AgentRouteRow`]. `updated_at` is copied from the captured
@@ -3680,7 +3750,7 @@ impl AgentRouteWire {
         AgentRouteRow {
             agent_type: self.agent_type,
             kind: self.kind,
-            profile_name: self.profile_name,
+            profile_name: Some(self.profile_name),
             model: self.model,
             base_policy_ref: self.base_policy_ref,
             upstream_command: self.upstream_command,
@@ -3689,6 +3759,7 @@ impl AgentRouteWire {
             updated_at: donor.updated_at,
             deny_set_ref: self.deny_set_ref,
             effort: self.effort,
+            max_turns: None,
         }
     }
 }
@@ -3703,7 +3774,7 @@ async fn routes_list(
             .items
             .into_iter()
             .map(AgentRouteWire::from_row)
-            .collect(),
+            .collect::<Result<_, _>>()?,
     ))
 }
 
@@ -4205,7 +4276,7 @@ mod tests {
         assert!(detail.contains("shot.png"), "{detail}");
 
         // Followed as a link, the edited file still sits in the folder the
-        // yes trusted, so it is not asked about again (DL-677 item 3); gone,
+        // yes trusted, so it is not asked about again; gone,
         // it is a refusal in words, never a server fault.
         let edited = facts(attached.id.as_str()).await.expect("infallible");
         assert_eq!(edited.status(), StatusCode::OK);
@@ -5886,7 +5957,7 @@ mod tests {
         );
     }
 
-    /// The nesting routes over real stores (DL-665 items 1-3): the person
+    /// The nesting routes over real stores: the person
     /// puts a card under another and takes it out, each time only the parent
     /// link changing; a card under itself, a loop, a stale version and a
     /// parent gone are 4xx refusals in the person's words that change
@@ -5999,7 +6070,7 @@ mod tests {
         assert_eq!(line["change"]["action"], serde_json::json!("reparented"));
         assert_eq!(line["author"], serde_json::json!("developer"));
         // The person sees every card: the line names the parent by its title,
-        // read when the board is read (DL-684 item 3).
+        // read when the board is read.
         assert_eq!(
             line["body"],
             serde_json::json!(format!(
@@ -7257,7 +7328,7 @@ mod tests {
 
     /// v11 wire contract: `argv` survives `HarnessWire` VERBATIM as a list.
     /// A join/split round-trip would turn `"two words"` into two elements —
-    /// the shell splitting `hylla-harness/src/profile.rs` forbids (DL-168).
+    /// the shell splitting `hylla-harness/src/profile.rs` forbids.
     /// Donor comes from a REAL `SettingsDb` (its `updated_at` type is
     /// un-nameable here).
     #[tokio::test]
@@ -7484,7 +7555,7 @@ mod tests {
         let route = |profile: &str| AgentRouteRow {
             agent_type: "enricher".to_owned(),
             kind: "claude-code".to_owned(),
-            profile_name: profile.to_owned(),
+            profile_name: Some(profile.to_owned()),
             model: "opus".to_owned(),
             base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
@@ -7493,6 +7564,7 @@ mod tests {
             updated_at: stamp,
             deny_set_ref: None,
             effort: None,
+            max_turns: None,
         };
         db.routes_set(&route("claude")).await.expect("route");
 
@@ -7575,7 +7647,7 @@ mod tests {
         db.routes_set(&AgentRouteRow {
             agent_type: "enricher".to_owned(),
             kind: "claude-code".to_owned(),
-            profile_name: "claude".to_owned(),
+            profile_name: Some("claude".to_owned()),
             model: "opus".to_owned(),
             base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
@@ -7584,6 +7656,7 @@ mod tests {
             updated_at: donor.updated_at,
             deny_set_ref: None,
             effort: None,
+            max_turns: None,
         })
         .await
         .expect("route");
@@ -7686,7 +7759,7 @@ mod tests {
         let route = AgentRouteRow {
             agent_type: "enricher".to_owned(),
             kind: "claude-code".to_owned(),
-            profile_name: donor.name.clone(),
+            profile_name: Some(donor.name.clone()),
             model: "opus".to_owned(),
             base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
@@ -7695,6 +7768,7 @@ mod tests {
             updated_at: donor.updated_at,
             deny_set_ref: None,
             effort: None,
+            max_turns: None,
         };
 
         let err = db.routes_set(&route).await.expect_err("must refuse");
@@ -7729,8 +7803,10 @@ mod tests {
         for bad in ["", "lo w"] {
             let (app, db) = harness_app().await;
             let stored = seeded_route(&db).await;
-            let mut body =
-                serde_json::to_value(AgentRouteWire::from_row(stored.clone())).expect("json");
+            let mut body = serde_json::to_value(
+                AgentRouteWire::from_row(stored.clone()).expect("a stored route names a profile"),
+            )
+            .expect("json");
             body["effort"] = serde_json::Value::from(bad);
             let response = oneshot(app, route_post(&body)).await.expect("infallible");
             assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{bad:?}");
@@ -7848,7 +7924,7 @@ mod tests {
         let stored = AgentRouteRow {
             agent_type: "enricher".to_owned(),
             kind: "claude-code".to_owned(),
-            profile_name: donor.name.clone(),
+            profile_name: Some(donor.name.clone()),
             model: "opus".to_owned(),
             base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
@@ -7857,6 +7933,7 @@ mod tests {
             updated_at: donor.updated_at,
             deny_set_ref: Some("claude-default".to_owned()),
             effort: Some("low".to_owned()),
+            max_turns: None,
         };
         db.routes_set(&stored).await.expect("seed route");
         db.routes_get("enricher").await.expect("get").expect("row")
@@ -7876,7 +7953,10 @@ mod tests {
     async fn route_post_of_the_listed_row_keeps_every_declared_column() {
         let (app, db) = harness_app().await;
         let stored = seeded_route(&db).await;
-        let body = serde_json::to_value(AgentRouteWire::from_row(stored.clone())).expect("wire");
+        let body = serde_json::to_value(
+            AgentRouteWire::from_row(stored.clone()).expect("a stored route names a profile"),
+        )
+        .expect("wire");
 
         let response = oneshot(app, route_post(&body)).await.expect("infallible");
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
@@ -7900,8 +7980,10 @@ mod tests {
         ] {
             let (app, db) = harness_app().await;
             let stored = seeded_route(&db).await;
-            let mut body =
-                serde_json::to_value(AgentRouteWire::from_row(stored.clone())).expect("wire");
+            let mut body = serde_json::to_value(
+                AgentRouteWire::from_row(stored.clone()).expect("a stored route names a profile"),
+            )
+            .expect("wire");
             body.as_object_mut()
                 .expect("object")
                 .remove(field)
@@ -7929,7 +8011,10 @@ mod tests {
 
         let (app, db) = harness_app().await;
         let stored = seeded_route(&db).await;
-        let mut body = serde_json::to_value(AgentRouteWire::from_row(stored)).expect("wire");
+        let mut body = serde_json::to_value(
+            AgentRouteWire::from_row(stored).expect("a stored route names a profile"),
+        )
+        .expect("wire");
         body["deny_set_ref"] = serde_json::Value::Null;
         let response = oneshot(app, route_post(&body)).await.expect("infallible");
         assert_eq!(
@@ -8791,6 +8876,30 @@ mod tests {
             vec!["enricher"],
             "a refused declaration must leave no row"
         );
+    }
+
+    /// A route naming an undeclared harness profile is the caller's to fix: the
+    /// store refuses it by name before the foreign key fires, so the answer is
+    /// a 400 naming the profile, never a 500 driver fault, and nothing lands.
+    #[tokio::test]
+    async fn a_route_naming_an_undeclared_profile_is_a_bad_request() {
+        let state = declaration_state().await;
+        let refused = routes_set(
+            State(state.clone()),
+            WireJson(route_wire("enricher", "no-such-profile")),
+        )
+        .await
+        .into_response();
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body_text(refused).await,
+            serde_json::json!({
+                "error": "route names harness profile \"no-such-profile\", which is not declared"
+            })
+            .to_string()
+        );
+        let Json(after) = routes_list(State(state.clone())).await.expect("list");
+        assert!(after.is_empty(), "a refused declaration must leave no row");
     }
 
     fn unknown_composite() -> WorkflowPersistError {

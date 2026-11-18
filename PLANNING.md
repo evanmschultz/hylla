@@ -22,7 +22,7 @@ Code claims need verification against the current checkout; they are not shipped
 **Walkthrough priority:** start with what unblocks the local graph, stock SQLite and GDD. The board owns execution order; this is not another work list. Hosted-service choices must not hold up local MVP work. Before detailed team design, discuss the hosted corpus database and schema portability in [S9](#s9). Discuss receipts with [B20](#b20).
 
 **Sources**
-- DL-n = [decisions log](docs/MVP_DECISIONS_LOG.md): resolve by number, newest wins.
+- DL-n = an old ruling number; its file is deleted. Your latest answer on the board wins.
 - Card ids = the first 8 characters on the board, or the full key where a card has a named key.
 - **Outside ids** (not this file's): **board Q8-Q36** = question cards on the board · **Tillsyn D1-D9** = sections of the comparison [C] · **clash C1-C8** = §4 of hylla-rulings.
 - **Evidence links open on the Mac only**: `.hylla/*` is gitignored (the `/.hylla/*` rule in `.gitignore`). Load-bearing lines are quoted inline.
@@ -67,7 +67,7 @@ When Hylla works right and is done. Ruled lines cite a DL. **Open** lines link t
   - *node*: One thing in a graph: a card, a function, a file, a run.
   - *edge*: A labelled link between two nodes, e.g. 'card A is blocked by card B'.
   - *store / database*: One file on disk that holds data. Hylla has several.
-  - *DL-n*: A numbered ruling of yours in the decisions log. When two disagree, the newer (higher) number wins.
+  - *DL-n*: An old numbered ruling of yours; its file is deleted. When two rulings disagree, your latest answer on the board wins.
   - *Open*: Not decided yet. The linked decision id is where you decide it.
 - **Why:** Context only, nothing to pick. The writers put it first so every later choice can be checked against one shared goal. Your own words placed it there: 'the only other option from WHOLE PICTURE is to the end... so it isn't a choice at the start... we do the 4/4'.
 - **Your answer so far:** No choice recorded. None is needed: this is context.
@@ -3168,7 +3168,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Words used:**
   - *Foundation, Path, Person*: the three planning agents that argued each decision (also called debaters, designers or reviewers here). Foundation wants the fewest fixed rules, Path the shortest road to daily use; Person speaks for you, on Mac and phone.
   - *decision card*: a card of kind 'decision' carrying its DL number.
-  - *decisions log*: the file holding every ruling you make, by DL number.
+  - *decisions log*: the file that held every ruling you made, by DL number; it is now deleted.
   - *query / live query*: worked out fresh each time, never stored.
   - *hop*: One step along a link.
 - **Ruled:** "from a decision on the board, the chain of dependent items, files and nodes it touches, and the total work, can be seen at once" (DL-466 item 7).
@@ -6853,7 +6853,7 @@ The terminal lane does not wait on projects, except names, the project filter an
   - *channel*: Claude Code's way for Hylla to push a message straight to an agent.
   - *harness*: the agent program Hylla launches; MVP is Claude Code only (DL-417).
   - *ntfy*: a notification relay, deprecated (DL-549); Apple push is on (DL-588 item 2), and ntfy goes once Apple push is proven.
-  - *wins by number*: In the decisions log, a higher DL number overrides an older one it contradicts.
+  - *wins by number*: No longer used. Your latest answer on the board overrides an older one it contradicts.
 - **Clash C6** long-poll against "does not have to poll" (DL-439): Foundation keeps long-poll only for a harness without channels; Path and Person: channel only.
 - **Clash C7** phone notices foreground-only against background push. All three: DL-393 wins by number.
 - **Memory-file delete** (two Tillsyn-era files with expired secrets): destructive and outside the repo. **Needs your yes.**
@@ -7002,7 +7002,7 @@ At most two Rust lanes and three front-end lanes at once (DL-431). Each lane cle
 
 - **In short:** What is asked: context: rulings already made (do not reopen), plus the rulings this file asks you to change, and what is not proven.
   - Mostly not a choice. It points at what you already ruled, so nobody asks it again.
-  - Part 1, Today: every ruling is in the [decisions log](docs/MVP_DECISIONS_LOG.md). Resolve by DL number; the newest wins. This file keeps no copy.
+  - Part 1, Today: every ruling is your answer on the board. Your latest answer wins. This file keeps no copy.
     - Card 373fff9b ("14 open questions in ONE place") is answered (DL-534, DL-535) and in Running. The questions still open sit on separate Waiting-on-you cards, on the board, column Waiting on you.
   - Part 2, Earlier, still binding: 11 older rulings this plan must keep: projects are not cards; own level and below; explicit recipients through the live channel (DL-439, DL-636); you make and send cards; scoped board reads; blockers refuse and name themselves; audit per project; Hylla builds the graph; the system agent's own board; one data step per change; adding columns from the app later (reordering and hiding is ruled, DL-531).
   - Part 3, Rulings this file asks you to change: THESE NEED YOU. Each is decided in its linked decision:
@@ -7053,7 +7053,7 @@ At most two Rust lanes and three front-end lanes at once (DL-431). Each lane cle
 
 **Today**
 
-Every ruling is in the [decisions log](docs/MVP_DECISIONS_LOG.md): resolve by DL number; the newest wins. This file keeps no copy of them.
+Every ruling is your answer on the board; your latest answer wins. This file keeps no copy of them.
 
 **Earlier, still binding**
 1. A project is not a board node (DL-419 item 1); applets are MVP projects (DL-419 item 4, DL-343 item 3).

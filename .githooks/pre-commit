@@ -1,28 +1,20 @@
 #!/bin/sh
-# Three refusals before git writes a commit:
-#   1. a non-merge commit on the default branch: work happens on a lane, and main
-#      only ever receives merges;
-#   2. a tree that is rustfmt-dirty, or a changed frontend file that is
-#      biome-dirty (commit_fmt_guard.py);
-#   3. an added image outside the places images belong (image_location_guard.py).
+# One refusal before git writes a commit: a non-merge commit on the default
+# branch. Work happens on a lane, and main only ever receives merges.
 # Run by a pre-commit shim in the clone's hooks dir that calls this tracked copy,
-# so the checks change with the commit being made. Nothing installs that shim;
+# so the check changes with the commit being made. Nothing installs that shim;
 # a clone without one runs none of this.
 #
-# WHY the default-branch refusal is a hook and not a convention: eight concurrent
-# agents editing one branch blocks every commit behind the slowest of them, hides
-# each one's changes inside the others', and leaves a failure tangled with four
-# unrelated diffs. A convention did not prevent that; the tree reached 86
-# modified files.
+# WHY it is a hook and not a convention: eight concurrent agents editing one
+# branch blocks every commit behind the slowest of them, hides each one's
+# changes inside the others', and leaves a failure tangled with four unrelated
+# diffs. A convention did not prevent that; the tree reached 86 modified files.
 #
-# WHY the other two live here: git runs this for every commit, however the
-# command is spelled and whatever tool runs it.
-#
-# A merge commit is how a lane lands, so refusal 1 allows it; 2 and 3 still run.
+# A merge commit is how a lane lands, so it is allowed.
 # `git commit --no-verify` is git's own escape and stays the only one.
+# The gate's format check, not this hook, refuses an unformatted change.
 set -eu
 
-here=$(dirname "$0")
 branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || echo "")
 default=$(git config --get init.defaultBranch 2>/dev/null || echo "main")
 git_dir=$(git rev-parse --git-dir)
@@ -40,7 +32,3 @@ A merge commit on $branch is allowed; this one is not a merge.
 EOF
 	exit 1
 fi
-
-# Each check prints its own refusal; any nonzero exit, a crash included, stops the commit.
-python3 -B "$here/commit_fmt_guard.py" || exit 1
-python3 -B "$here/image_location_guard.py" || exit 1

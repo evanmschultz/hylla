@@ -23,7 +23,9 @@ use hylla_fe_api::attachment_save::{
     open_project_set, AttachmentPlace, AttachmentSaveError, AttachmentSaveRefusal, OpenFolderUse,
     OpenProject, SavedAttachment, UploadPart, UploadStep,
 };
-use hylla_fe_api::card_write::{card_comment, card_create, card_write_refusal, CardWriteError};
+use hylla_fe_api::card_write::{
+    card_comment_with_locks, card_create_with_locks, card_write_refusal, CardWriteError,
+};
 use hylla_fe_api::work_board::{
     attachment_read, attachment_refusal, attachment_trust, attachment_trust_set, file_trust_rows,
     owner_decision, sentence, the_file, AttachmentRefusal, AttachmentTrust, FileTrustRow,
@@ -731,9 +733,10 @@ pub(crate) async fn card_create_impl(
     request: CardCreateRequest,
 ) -> Result<CardWriteOutcome, Box<AttachmentSaveRefusal>> {
     files_authorized(registry, &request.sent_paths())?;
-    card_create(
+    card_create_with_locks(
         state.work(),
         state.settings(),
+        Some(state.board_sessions()),
         state.card_answer().developer(),
         request,
     )
@@ -760,9 +763,10 @@ pub(crate) async fn card_comment_impl(
     request: CardCommentRequest,
 ) -> Result<CardWriteOutcome, Box<AttachmentSaveRefusal>> {
     files_authorized(registry, &request.sent_paths())?;
-    card_comment(
+    card_comment_with_locks(
         state.work(),
         state.settings(),
+        Some(state.board_sessions()),
         state.card_answer().developer(),
         request,
     )

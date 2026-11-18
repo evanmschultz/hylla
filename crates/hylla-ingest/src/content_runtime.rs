@@ -34,13 +34,13 @@ pub const EMBED_CONTENT_ALGO: &str = hylla_config::EMBED_CONTENT_ALGO;
 ///
 /// Every variant names the DECLARATION at fault: a missing key is invalid input
 /// the surface REJECTS before publication, never a Hylla-chosen default nor a
-/// silent vector-less downgrade (DL-161, §1 HARDCODES-NOTHING). Payload-carrying
+/// silent vector-less downgrade. Payload-carrying
 /// variants keep the underlying typed source rather than restating it as prose.
 /// Deliberately NOT `PartialEq`/`Eq`: wrapped sources need not be either.
 #[derive(Debug, Error)]
 pub enum ContentRuntimeError {
     /// Corpus opened vector-less, so an embedding has nowhere to land. Formerly
-    /// an `Ok(None)` silent downgrade; DL-161 makes it a reject.
+    /// an `Ok(None)` silent downgrade; now it is a reject.
     #[error("corpus was opened vector-less; declare models.embed_content.embedding_dim")]
     CorpusWidthUnresolved,
     /// The corpus width is declared but does not resolve, so the corpus was
@@ -80,7 +80,7 @@ pub enum ContentRuntimeError {
         /// The declared model id.
         algo: String,
     },
-    /// No tokenizer, so the §6.3.2 pre-flight token guard cannot count input.
+    /// No tokenizer, so the pre-flight token guard cannot count input.
     #[error("models.{algo}.tokenizer is required to count embedding input tokens")]
     MissingTokenizer {
         /// The declared model id.
@@ -145,7 +145,7 @@ pub enum ContentRuntimeError {
         #[source]
         source: LlmError,
     },
-    /// Declared tokenizer is not one this build can construct, so the §6.3.2
+    /// Declared tokenizer is not one this build can construct, so the
     /// pre-flight guard cannot be armed. Names the DECLARED tokenizer.
     #[error("models.{algo}.tokenizer `{tokenizer}` could not be resolved")]
     TokenizerUnresolved {
@@ -170,7 +170,7 @@ pub enum ContentRuntimeError {
     /// shipped `embeddings.batch` definition, or resolved non-positive. Kept
     /// distinct from [`Self::ProviderRouteUnresolved`] for the same reason every
     /// other config variant is: the route resolved fine, and an unlimited batch
-    /// is never the answer (DL-227). The typed source names the exact keypath.
+    /// is never the answer. The typed source names the exact keypath.
     #[error("resolve the embeddings per-request batch bounds for models.{algo}")]
     BatchBoundsUnresolved {
         /// The declared model id.
@@ -307,7 +307,7 @@ fn batch_keys(algo: &str, leaf: &str) -> String {
 /// Narrows a resolved batch bound to the planner's [`NonZeroUsize`].
 ///
 /// Zero is unrepresentable downstream, and coercing it to `1` or to an unbounded
-/// request is exactly the silent cap DL-227 forbids — so it fails loud with the
+/// request is exactly a forbidden silent cap — so it fails loud with the
 /// keypath even though `hylla-config` already gates both bounds `> 0`.
 fn batch_bound(algo: &str, value: u64, key: &str) -> Result<NonZeroUsize, ContentRuntimeError> {
     let widened = usize::try_from(value).map_err(|_| ContentRuntimeError::TokenCountOverflow {
@@ -323,7 +323,7 @@ fn batch_bound(algo: &str, value: u64, key: &str) -> Result<NonZeroUsize, Conten
     })
 }
 
-/// Lowers a `models.embed_content` entry into the §6.3.2 pre-flight guard
+/// Lowers a `models.embed_content` entry into the pre-flight guard
 /// dependencies: cap+margin, aggregate batch bounds, token counter, over-cap
 /// policy.
 ///
@@ -332,10 +332,10 @@ fn batch_bound(algo: &str, value: u64, key: &str) -> Result<NonZeroUsize, Conten
 ///
 /// WHY THE `Cascade` AND NOT THE ENTRY ALONE: an absent per-model batch budget
 /// resolves through the shipped `embeddings.batch` definition, which lives in
-/// the cascade rather than on the entry (DL-227). Hylla compiles no batch
+/// the cascade rather than on the entry. Hylla compiles no batch
 /// number, so there is nothing to read when the cascade is out of reach.
 ///
-/// EVERY absent key is a REJECT, never a Hylla-chosen value (DL-161). The lone
+/// EVERY absent key is a REJECT, never a Hylla-chosen value. The lone
 /// exception is `margin`, whose `None`→`0` is the config authority's documented
 /// honest no-buffer (`ModelEntry::margin_tokens`): the hard cap still enforces,
 /// so absence caps nothing silently.
@@ -590,7 +590,7 @@ fn resolve_declared_embedder_observing(
 
 /// The corpus's [`ContentEmbeddingRuntime`]: the one route
 /// ([`resolve_declared_embedder`] over `models.embed_content`) plus what only a
-/// corpus needs. Absence of ANY declaration is a REJECT, never `None` (DL-161).
+/// corpus needs. Absence of ANY declaration is a REJECT, never `None`.
 ///
 /// WHY `&Cascade`, NOT a config path: one borrowed cascade means the corpus
 /// width and the runtime width cannot come from two different reads.
@@ -1000,7 +1000,7 @@ mod tests {
     }
 
     /// No `models.embed_content` at all is a REJECT, proving no `Ok`/`None`
-    /// vector-less path exists through this resolver (DL-161).
+    /// vector-less path exists through this resolver.
     #[test]
     fn absent_embed_content_table_rejects_with_the_cascade_reason_kept() {
         let cascade = cascade(OLLAMA);
@@ -1134,7 +1134,7 @@ connect_timeout_ms = 5000
     }
 
     /// Neither layer present is LOUD: an unbounded request is never the answer,
-    /// and no compiled number stands in for the definition (DL-227).
+    /// and no compiled number stands in for the definition.
     #[test]
     fn neither_declaration_nor_definition_rejects_rather_than_batching_unbounded() {
         assert_hermetic_env_unset();

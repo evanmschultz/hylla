@@ -1,4 +1,4 @@
-//! Fast integration tier (SPEC "fast" = in-process SQLite, real bage parse,
+//! Fast integration tier ("fast" =in-process SQLite, real bage parse,
 //! real fixture repo, no Docker) — the U2.6 acceptance test for
 //! [`hylla_ingest::pipeline::IngestPipeline`]: ingesting a real small
 //! multi-language fixture repo populates the graph with real non-zero
@@ -524,7 +524,7 @@ async fn ingest_pipeline_ingests_a_real_multi_lang_fixture_repo_with_non_zero_co
     let storage = embedding_store().await;
     let (blobs, _blob_dir) = blob_store();
     // No native pdfium library is bound in this test — `None` here proves a
-    // code+markdown-only repo ingests without one (SPEC "no doc loader
+    // code+markdown-only repo ingests without one ("no doc loader
     // configured" -> reported skip, not a hard failure, and this fixture has
     // no PDF/EPUB to even trigger that path).
     let pipeline = embedding_pipeline(storage, blobs);
@@ -651,7 +651,7 @@ async fn rejected_reingest_is_a_pure_no_op_against_storage() {
     );
 }
 
-/// DL-66 ruling 2 (call-site discriminator): an out-of-band `display_name`
+/// Call-site discriminator: an out-of-band `display_name`
 /// (e.g. an FE/orch rename) survives a re-ingest. The atomic band-advance
 /// PRESERVES an existing row's `display_name`; the superseded blind
 /// `upsert_artifact` leg clobbered it back to `artifact_id`. Reverting
@@ -706,7 +706,7 @@ async fn display_name_is_preserved_through_a_reingest() {
     );
 }
 
-/// DL-595 item 1 on a real ingest: every node version row a real ingest
+/// Every node version row a real ingest
 /// writes dates itself through its snapshots, with no time of its own. A
 /// second ingest after an edit closes windows at its own snapshot, and the
 /// closed windows read back ending then.
@@ -806,7 +806,7 @@ async fn every_ingested_node_window_is_dated_through_its_snapshots() {
     );
 }
 
-/// DL-66 ruling 2 / M-D1b ruling 1 (THE CLASS discriminator): a NON-COMMITTED
+/// Discriminator: a NON-COMMITTED
 /// (working-band) ingest snapshot is a TYPED [`IngestError::NonCommittedSnapshot`]
 /// reject at the ingest boundary, BEFORE reconcile / walk / apply — the
 /// artifact row is never seeded and no graph content lands. Reverting the

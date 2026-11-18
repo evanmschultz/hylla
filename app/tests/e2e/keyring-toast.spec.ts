@@ -45,10 +45,8 @@ async function secretCalls(
 /**
  * The welcome screen is the first thing a new user sees, so a toast there is a
  * claim that something went wrong and must only appear when something did.
- *
- * A browser has no keychain. "No key saved" is the true answer there, not "it
- * could not be read" — and RULE ZERO makes a seven-line error over the first
- * screen an accessibility failure, not a cosmetic one.
+ * RULE ZERO makes a seven-line error over the first screen an accessibility
+ * failure, not a cosmetic one.
  */
 /** Anything a keyring failure would put on the console, however it is spelled. */
 const KEYRING_NOISE = /saved api key|keychain|Keyring\w*Error/i;
@@ -94,20 +92,13 @@ async function welcomeIsQuiet(
 
 test.describe("the keychain speaks only when it fails", () => {
   /**
-   * THIS TIER CANNOT SEE THE BROWSER GUARD, and pretending otherwise would be
-   * the misreport. `keychainHost()` is false only where `__TAURI_INTERNALS__`
-   * is absent — and with it absent the app does not mount at all: `FileExplorer`,
-   * `AgentNotificationsBridge` and `App` call `getCurrentWindow()`/
-   * `getCurrentWebview()` unguarded and throw before any heading renders. A
-   * bridge-less page therefore has no welcome screen to assert quiet.
-   *
-   * `keyring.test.ts` owns that guard ("reads absent, never failed, where there
-   * is no keychain host"), and it goes red when the guard is removed. What this
-   * tier owns is what only a browser can show: the rendered toast, its length,
-   * and that a second mount does not stack a second one.
+   * The app has no keychain commands: the in-app AI chat kept its provider
+   * keys there, and the chat and its commands are removed. What this tier owns
+   * is what only a browser can show: that no page asks for a `secrets_*`
+   * command, and that no keychain toast or console error appears.
    */
 
-  /** With the bridge, the host answers every slot absent — the harness's half. */
+  /** With the bridge in place nothing asks the keychain, so no toast is owed. */
   test("a bridged welcome screen carries no keyring toast", async ({
     page,
   }, testInfo) => {
@@ -118,10 +109,8 @@ test.describe("the keychain speaks only when it fails", () => {
   });
 
   /**
-   * The keychain holds only the in-app AI chat's provider keys, and no build
-   * ships that chat. So even a keychain that would fail is never asked, and the
-   * failure has nothing to say. `keyring.test.ts` keeps the failure wording
-   * covered for the build that turns the chat back on.
+   * Even a keychain that would fail is never asked, so the failure has nothing
+   * to say.
    */
   test("a broken keychain is never asked, so the welcome stays quiet", async ({
     page,
