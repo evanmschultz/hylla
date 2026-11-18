@@ -2400,12 +2400,19 @@ pub struct CardDeleteOutcome {
     pub card_id: String,
     /// How many nodes closed: the card and every node of its thread.
     pub nodes_closed: usize,
-    /// Each duty left naming the card, by node id: a delete does not close one,
-    /// so the person who deleted it hears what is still owed.
+    /// Each duty of the card still open, by node id, so the person who deleted it
+    /// hears what is still owed: rows that could not be read, or every duty when
+    /// the queue's step after the delete did not run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assignments_left: Vec<String>,
-    /// Why what the delete stopped could not be settled on the queue. The delete
-    /// stands, and an agent holding that work may not be told when it is freed.
+    /// Each duty of the card the delete ended, by node id: kept, in the queue's
+    /// finished state.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub duties_ended: Vec<String>,
+    /// Why the queue's step after the delete failed, or a row on the board it could
+    /// not read. The delete stands, the duties it did not end are in
+    /// `assignments_left`, and an agent holding that work may not be told when it
+    /// is freed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_push_failed: Option<String>,
 }
