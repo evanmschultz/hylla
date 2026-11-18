@@ -12,7 +12,7 @@
 //!
 //! A language whose files import only names no project file declares, or no
 //! name at all, is ready on the server's own declared signal plus one
-//! non-empty answer at a declaration's own name (DL-528 item 1, DL-567): it is
+//! non-empty answer at a declaration's own name: it is
 //! never refused for lacking a candidate, nor because its server cannot find
 //! the packages those names come from. Each import the server cannot follow
 //! out of its file is reported per file by the imports pass instead.
@@ -383,7 +383,7 @@ impl ReadyGates {
         }
         // Only a name another project file declares proves a loaded project:
         // a package name stays in its file when the package is not installed,
-        // however long the server has had (DL-567).
+        // however long the server has had.
         Ok(by_language
             .into_iter()
             .filter(|(_, uses)| !uses.inside.is_empty())
@@ -604,7 +604,7 @@ mod tests {
 
     /// When no imported name is declared by another project file, no import
     /// gate is planned: a server that cannot find the packages would keep
-    /// every such answer in its file however long it ran (DL-567), so the
+    /// every such answer in its file however long it ran, so the
     /// language falls to the own-name gate. A name declared only in the file
     /// using it is not from another file.
     #[test]
@@ -810,7 +810,7 @@ mod tests {
     /// A scope whose declarations are all declared `container`, beside a
     /// `use` of a crate no manifest provides, still gets an own-name gate: a
     /// container's name resolves to itself, and the import never leaves its
-    /// file however loaded the server is (DL-567). Before containers counted,
+    /// file however loaded the server is. Before containers counted,
     /// this scope had no gate, and the imports pass fell back to the import.
     #[tokio::test]
     async fn a_scope_of_containers_alone_is_gated_at_a_containers_own_name() {

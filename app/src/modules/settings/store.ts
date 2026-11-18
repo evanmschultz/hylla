@@ -239,9 +239,7 @@ export type EditorFormatter =
   | "ruff"
   | "rustfmt"
   | "gofmt"
-  | "clang-format"
   | "shfmt"
-  | "zigfmt"
   | "custom";
 
 export type LspActivation = "enabled" | "dismissed";

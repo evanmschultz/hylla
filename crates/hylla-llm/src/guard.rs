@@ -1,5 +1,5 @@
 //! Embedding input-cap guard (Em1) — enforces the NO SILENT CAPS invariant
-//! (SPEC §1.1.22, §6.3.2; DL-41) for the embeddings seam.
+//! for the embeddings seam.
 //!
 //! Why: an over-length input must NEVER be silently truncated nor sink the whole
 //! batch. [`guard_embed`] embeds every input it can and reports each over-cap
@@ -14,7 +14,7 @@
 //!      tokenizer dependency and no `hylla-config` dependency. The survivors are
 //!      then partitioned by [`crate::batch::plan_batches`] into sub-batches that
 //!      each fit the declared aggregate budget, and the partition is REPORTED
-//!      before the first request (DL-227).
+//!      before the first request.
 //!   2. PROVIDER-AUTHORITATIVE (exact): the provider is ground truth. On a
 //!      length-class rejection the guard bisects the sub-batch and retries
 //!      halves, isolating the offender to a singleton slot. This backstops
@@ -33,12 +33,12 @@ use std::pin::Pin;
 use crate::batch::{BatchLimits, BatchPlan, ItemCost, plan_batches};
 use crate::traits::{Embedder, LlmError};
 
-/// Per-model cap the guard enforces before embedding (SPEC §1.1.25 — thresholds
-/// are per-model, never a universal constant). Constructed by the caller from
+/// Per-model cap the guard enforces before embedding (thresholds are per-model,
+/// never a universal constant). Constructed by the caller from
 /// config (Em3); this struct carries no `hylla-config` dependency.
 ///
 /// No `Default`: an undeclared aggregate budget must never resolve to an
-/// unlimited batch (DL-227), so there is no construction path that yields a
+/// unlimited batch, so there is no construction path that yields a
 /// bound the operator did not declare.
 ///
 /// ```compile_fail
@@ -82,7 +82,7 @@ pub enum EmbedOutcome {
     ///     that WAS the rejection basis (`n > cap`).
     ///   - `None` — provider-isolated rejection: the provider is ground truth
     ///     and no authoritative local count exists (a stale/mismatched local
-    ///     counter must NOT feed a fabricated number into the §6.3.2 run-report
+    ///     counter must NOT feed a fabricated number into the fallback run-report
     ///     event; absence is reported honestly instead of a bogus estimate).
     TooLong {
         /// Local counter estimate iff pre-flight rejected; `None` when the
@@ -99,7 +99,7 @@ pub enum EmbedOutcome {
 /// non-length faults (transport, non-length status, decode, count mismatch) —
 /// an over-length input is a per-item outcome, not a call failure.
 ///
-/// FAILURE-INDEPENDENT DETECTION REPORTING (findings S2/S3, §6.3.2.4, §1.1.22):
+/// FAILURE-INDEPENDENT DETECTION REPORTING (findings S2/S3; no silent caps):
 /// each over-cap detection is emitted as a structured `tracing::warn!` at the
 /// MOMENT it is detected — pre-flight, and again per provider-isolated singleton
 /// — BEFORE any later fault (a transport error on a sibling sub-batch, or a
@@ -179,7 +179,7 @@ where
 }
 
 /// Emits the pre-flight partition BEFORE the first sub-batch request leaves the
-/// machine (DL-227): a split the operator cannot see is the same NO SILENT CAPS
+/// machine: a split the operator cannot see is the same NO SILENT CAPS
 /// violation as a truncation the operator cannot see. Emitted AT PARTITION TIME
 /// in the same failure-independent style as the over-cap warning, so a
 /// batch-fatal fault on a later sub-batch cannot erase the record that the input
@@ -302,8 +302,8 @@ fn embed_bisect<'a>(
 }
 
 /// OpenAI-compatible error envelope (`{"error":{"code":..,"type":..,"message":..}}`),
-/// parsed so classification keys off the STRUCTURED discriminant first (HYLLA §8:
-/// prefer a typed discriminant over loose string-matching) and falls back to
+/// parsed so classification keys off the STRUCTURED discriminant first (a typed
+/// discriminant is preferred over loose string-matching) and falls back to
 /// message markers wherever the typed fields decide nothing — a provider that
 /// omits them, or a discriminant that is no code we know.
 #[derive(serde::Deserialize)]
@@ -1572,7 +1572,7 @@ mod tests {
         assert!(matches!(err, LlmError::Status { status: 500, .. }));
     }
 
-    /// Env-gated live bisect against the REAL OpenAI embeddings API (DL-41: OUR
+    /// Env-gated live bisect against the REAL OpenAI embeddings API (OUR
     /// embeddings tests hit the OpenAI API, NEVER Ollama). Bearer auth is wired
     /// ([`OpenAiCompat::new`]'s `api_key`), so this exercises the authed hosted
     /// path end-to-end: a genuinely over-length input isolated to a
@@ -1580,7 +1580,7 @@ mod tests {
     /// embed. `HYLLA_EMBED_GUARD_LIVE_URL`/`_MODEL` override the endpoint/model
     /// for a compatible authed gateway; defaults = OpenAI.
     ///
-    /// GATE (DL-166): SKIP-loud when `OPENAI_API_KEY` is unset **OR** the
+    /// GATE: SKIP-loud when `OPENAI_API_KEY` is unset **OR** the
     /// DECLARED endpoint is unreachable (`Transport`/`Timeout`); FAIL on any
     /// other error and on a semantic violation of the three outcomes. WHY:
     /// presence of a credential is NOT evidence of reachability, and
@@ -1622,8 +1622,8 @@ mod tests {
         // everything is "sendable" and the provider is the sole arbiter.
         let out = match guard_embed(&adapter, &inputs, &cfg, |_| 0).await {
             Ok(out) => out,
-            // DECLARED endpoint unreachable ⇒ no evidence either way, SKIP-loud
-            // (DL-166). A key is not egress; a red here would be a lie.
+            // DECLARED endpoint unreachable ⇒ no evidence either way, SKIP-loud.
+            // A key is not egress; a red here would be a lie.
             Err(e @ (LlmError::Transport(_) | LlmError::Timeout { .. })) => {
                 eprintln!(
                     "SKIP live_bisect_isolates_over_length_offender: declared endpoint {endpoint} unreachable ({e}); set HYLLA_EMBED_GUARD_LIVE_URL to a reachable authed gateway (DL-41 canonical route = OpenRouter)"
@@ -1645,6 +1645,8 @@ mod tests {
                 | LlmError::UnparseableRequestExtra { .. }
                 | LlmError::NonObjectRequestExtra { .. }
                 | LlmError::RequestExtraCollision { .. }
+                | LlmError::RequestExtraHoldsApiKey
+                | LlmError::Recorder { .. }
                 | LlmError::EmbeddingAdmission(_)
                 | LlmError::EmbeddingObserver { .. }
                 | LlmError::NoContent { .. }
@@ -1664,7 +1666,7 @@ mod tests {
 
     #[tokio::test]
     async fn over_budget_input_set_becomes_several_in_budget_requests_reported_first() {
-        // DL-227: the aggregate budget is enforced PRE-FLIGHT, so an input set
+        // The aggregate budget is enforced PRE-FLIGHT, so an input set
         // over it must leave as several in-budget requests — not one unbounded
         // request the provider rejects — and the split must be reported before
         // the first of them leaves the machine.

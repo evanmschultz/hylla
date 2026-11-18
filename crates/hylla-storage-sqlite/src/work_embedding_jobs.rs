@@ -8,7 +8,56 @@ use rusqlite::{OptionalExtension, TransactionBehavior};
 
 use crate::{SqliteError, SqliteStorage};
 
+/// The columns added to the jobs table after its first shape.
+const ADDED_JOB_COLUMNS: [(&str, &str); 3] = [
+    ("owner_uuid", "TEXT"),
+    (
+        "fence_epoch",
+        "INTEGER NOT NULL DEFAULT 0 CHECK (fence_epoch >= 0)",
+    ),
+    ("lease_until_ms", "INTEGER"),
+];
+
+fn job_columns(conn: &rusqlite::Connection) -> Result<Vec<String>, SqliteError> {
+    let mut statement = conn.prepare("PRAGMA table_info(work_embedding_jobs)")?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// Whether the file already holds every table and column [`ensure_schema`]
+/// makes, read from the schema alone.
+fn schema_current(conn: &rusqlite::Connection) -> Result<bool, SqliteError> {
+    let columns = job_columns(conn)?;
+    if !ADDED_JOB_COLUMNS
+        .iter()
+        .all(|(column, _)| columns.iter().any(|existing| existing == column))
+    {
+        return Ok(false);
+    }
+    let results: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='work_embedding_job_results'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if !results.is_some_and(|definition| definition.contains("'published'")) {
+        return Ok(false);
+    }
+    Ok(conn.query_row(
+        "SELECT count(*) = 1 FROM sqlite_master WHERE type='table' AND name='work_embedding_coverage'",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+/// Makes the board embedding queue's tables. A file that already holds them
+/// as written takes no lock and no write; otherwise one immediate transaction
+/// makes what is missing.
 pub(crate) fn ensure_schema(conn: &mut rusqlite::Connection) -> Result<(), SqliteError> {
+    if schema_current(conn)? {
+        return Ok(());
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(concat!(
         "CREATE TABLE IF NOT EXISTS work_embedding_jobs (
@@ -23,19 +72,8 @@ pub(crate) fn ensure_schema(conn: &mut rusqlite::Connection) -> Result<(), Sqlit
         );"
     ))?;
     // Additive changes preserve admitted UUIDs and the existing coalescing index.
-    let columns = {
-        let mut statement = tx.prepare("PRAGMA table_info(work_embedding_jobs)")?;
-        let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
-        rows.collect::<Result<Vec<_>, _>>()?
-    };
-    for (column, declaration) in [
-        ("owner_uuid", "TEXT"),
-        (
-            "fence_epoch",
-            "INTEGER NOT NULL DEFAULT 0 CHECK (fence_epoch >= 0)",
-        ),
-        ("lease_until_ms", "INTEGER"),
-    ] {
+    let columns = job_columns(&tx)?;
+    for (column, declaration) in ADDED_JOB_COLUMNS {
         if !columns.iter().any(|existing| existing == column) {
             tx.execute_batch(&format!(
                 "ALTER TABLE work_embedding_jobs ADD COLUMN {column} {declaration}"

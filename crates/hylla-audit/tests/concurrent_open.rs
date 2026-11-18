@@ -45,5 +45,5 @@ async fn concurrent_opens_of_one_fresh_file_all_succeed_at_the_current_schema() 
         "SELECT count(*) FROM sqlite_master m, pragma_table_info(m.name) p \
          WHERE m.type = 'table' AND p.name = 'uuid'",
     );
-    assert_eq!(with_uuid, 6, "every table carries a uuid column");
+    assert_eq!(with_uuid, 8, "every table carries a uuid column");
 }

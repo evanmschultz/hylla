@@ -213,6 +213,7 @@
             "label": null,
             "notify": null,
             "caused_by": null,
+            "raised_by_card": false,
             "answers": [
               {
                 "id": "hylla.work@main/answer/v-first-q",
@@ -455,6 +456,7 @@
             "label": null,
             "notify": null,
             "caused_by": null,
+            "raised_by_card": false,
             "answers": [
               {
                 "id": "hylla.work@main/answer/v-first-q",

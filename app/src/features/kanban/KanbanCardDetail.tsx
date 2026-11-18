@@ -11,7 +11,7 @@
  * stays in view as the thread scrolls. It starts as one line, grows with the
  * text to `COMPOSER_MAX_LINES`, then scrolls inside, and folds away with the
  * one fold arrow. It writes a comment, or a reply to the question picked with
- * that question's Reply; a card opens replying to its first open question.
+ * that question's Reply; a card opens replying to its only open question.
  * A reply closes its question and a comment does not (DL-534 item 6). The
  * stored kind stays `answer`; the app says "Reply".
  *
@@ -120,6 +120,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+  Fragment,
   type MouseEvent,
   memo,
   type ReactElement,
@@ -195,8 +196,10 @@ import {
 import { CopyText } from "./CopyText";
 import { runCardAction } from "./cardActionRun";
 import { everyFile, filesAsListed } from "./cardFiles";
+import { type CardGoneAs, cardGoneLines } from "./cardGoneWords";
 import { useCommentTo } from "./commentTo";
 import { DeliveryLine } from "./Delivery";
+import { EntryBody } from "./EntryBody";
 import { EntryDetails } from "./EntryDetails";
 import {
   type Respond,
@@ -255,6 +258,9 @@ import {
 } from "./markup/PhoneMarkupViews";
 import { canMarkUp } from "./markup/phoneMarkup";
 import { ParentPickerList } from "./ParentPicker";
+import { openToReply, PickQuestionHint, startsOn } from "./pickQuestion";
+import { type CardWords, questionShown } from "./questionShown";
+import { ReplyBoxLabel } from "./ReplyBoxLabel";
 import {
   type Aliases,
   cardRecipients,
@@ -612,21 +618,14 @@ const Entry = memo(function Entry({
         )}
         {entry.author}
       </EntryHead>
-      <div
+      <EntryBody
         id={bodyId}
-        hidden={folded}
-        className="flex flex-col gap-1.5 pr-2 pb-1.5"
-      >
-        <CardText
-          text={entry.body}
-          shownAs={shownAs}
-          under={under}
-          links={entry.links}
-        />
-        <LinkRow links={entry.links} of={kind} />
-        <AttachmentList attachments={entry.attachments} />
-        <DeliveryLine item={entry} />
-      </div>
+        folded={folded}
+        entry={entry}
+        kind={kind}
+        shownAs={shownAs}
+        under={under}
+      />
     </li>
   );
 });
@@ -887,6 +886,7 @@ function AnswerForm({
   cardId,
   cardTitle,
   question,
+  onCard,
   threadHeld,
   threadStale,
   headingId,
@@ -907,6 +907,8 @@ function AnswerForm({
   /** The card's title, as a link to one of its own comments names it. */
   cardTitle: string;
   question: KanbanQuestion;
+  /** The card's questions and body, which the box's label tells apart. */
+  onCard: { questions: readonly KanbanQuestion[]; body: string | null };
   threadHeld: boolean;
   threadStale: boolean;
   /** Who the reply goes to unless the person picks otherwise. */
@@ -950,6 +952,7 @@ function AnswerForm({
   // The box's words now, for a send that settles after the person typed on.
   const textNow = useRef(text);
   textNow.current = text;
+  const restId = useId();
   const closed = threadHeld && question.answers.length > 0;
   const [state, setState] = useState<AnswerState>({ kind: "idle" });
   // Files saved on the desktop for this reply, sent with it.
@@ -1215,11 +1218,19 @@ function AnswerForm({
     <Composer
       client={client}
       testId="kanban-answer-form"
-      // The question shows once, above; the box does not restate it
-      // (DL-559 item 3). A screen reader still hears which it answers
-      // (`namedBy`).
-      // Short, so a narrow box shows it whole.
-      label={asks ? "Reason (optional)" : "Your reply"}
+      // Names the question it answers, so two with one title differ.
+      label={
+        asks ? (
+          "Reason (optional)"
+        ) : (
+          <ReplyBoxLabel
+            question={question}
+            card={{ ...onCard, title: cardTitle }}
+            restId={restId}
+          />
+        )
+      }
+      labelCut={!asks}
       // The card's comment, out of sight while the box is on a question.
       fields={
         dock.commentInstead !== undefined && (
@@ -1250,7 +1261,7 @@ function AnswerForm({
       }
       namedBy={{
         lead: asks ? "Your answer to:" : "Your reply to:",
-        id: headingId,
+        id: asks ? headingId : `${headingId} ${restId}`,
       }}
       fold={dock.fold}
       dropRegion={dock.dropRegion}
@@ -1608,47 +1619,16 @@ function useTouchOutsidePutsKeyboardAway(panel: HTMLElement | null): void {
   }, [panel]);
 }
 
-/** Whether two pieces of card text say the same thing, spacing aside. */
-function sameWords(a: string | null, b: string | null): boolean {
-  return a !== null && b !== null && a.trim() !== "" && a.trim() === b.trim();
-}
-
-/**
- * What of a question is drawn, given the card it is on (DL-521 item 11). An
- * agent often asks a card's one question in the card's own words; those are
- * already in the header and its Details, so they are not drawn a second time
- * around the answer box. `headline` is `null` when it is the card's title, and
- * the question is then named by that title.
- */
-export function questionShown(
-  question: KanbanQuestion,
-  card: { title: string; body: string | null },
-): { headline: string | null; detail: string | null } {
-  if (question.error) return { headline: null, detail: null };
-  const { headline, detail } = questionText(question);
-  const body = card.body?.trim() ? card.body : card.title;
-  if (question.title === null && sameWords(question.body, body)) {
-    return { headline: null, detail: null };
-  }
-  return {
-    headline: sameWords(headline, card.title) ? null : headline,
-    detail: sameWords(detail, body) ? null : detail,
-  };
-}
-
 /** The DOM id of a question's own heading, which names its reply box. */
 function questionHeadingId(index: number): string {
   return `${questionDomId(index)}-heading`;
 }
 
-/**
- * What names a question: its heading's id. A question asked in the card's own
- * words is named by the card's title, which is drawn once (DL-521 item 11).
- */
+/** What names a question: its heading's id, or the card title's for its own. */
 function questionName(
   question: KanbanQuestion,
   index: number,
-  card: { title: string; body: string | null },
+  card: CardWords,
   cardTitleId: string,
 ): { id: string } {
   const { headline } = questionShown(question, card);
@@ -1677,9 +1657,9 @@ function QuestionItem({
   bodyIntent: RefObject<number>;
   /** Respond and Respond all for a reply, absent on the reader's own. */
   respond: RespondOn;
-  /** The card's title and body, which a question never repeats. */
-  cardWords: { title: string; body: string | null };
-  /** The card's title, which names a question asked in the card's words. */
+  /** The card's title and body, which its own question never repeats. */
+  cardWords: CardWords;
+  /** The card's title, which names the card's own question. */
   cardTitleId: string;
   question: KanbanQuestion;
   index: number;
@@ -1759,10 +1739,9 @@ function QuestionItem({
     question.caused_by === null
       ? -1
       : questions.findIndex((q) => q.id === question.caused_by);
-  // Asked in the card's own words, the question is the card's header, shown
-  // once there (DL-559 item 3): this item draws no panel of its own and
-  // nothing pointing back at it, and while it is open with the reply box
-  // pinned below, it has nothing under its line, so no fold either.
+  // The card's own question is the card's header, shown once there (DL-559
+  // item 3): no panel of its own, nothing pointing back at it, and while open
+  // with the reply box pinned below, nothing under its line, so no fold.
   const asksTheCard = headline === null;
   const hasBody =
     !asksTheCard ||
@@ -3427,8 +3406,9 @@ interface BoxOn {
  * What the reader picked holds while it still takes a reply. Else the box
  * stays on what it shows while it holds words typed or kept, or its shut
  * store may keep some (`stays`), so a board read never moves it from under
- * them. Else the question a push named; else the first open one. One replied
- * to from here takes no other; one closed while text was kept still shows it.
+ * them. Else the question a push named; else the only open one (`startsOn`).
+ * One replied to from here takes no other; one closed while text was kept
+ * still shows it.
  */
 function replyTarget(
   card: DetailCard,
@@ -3437,8 +3417,7 @@ function replyTarget(
   linked: string | null,
   sent: Readonly<Record<string, KanbanEntry>>,
 ): KanbanQuestion | null {
-  const open = (q: KanbanQuestion) =>
-    !q.error && q.answers.length === 0 && !(q.id in sent);
+  const open = (q: KanbanQuestion) => openToReply(q, sent);
   const takes = (q?: KanbanQuestion, stays = false): q is KanbanQuestion => {
     if (q === undefined || q.error) return false;
     const words = heldOrKept(answerDraftKey(card.id, q.id));
@@ -3462,7 +3441,7 @@ function replyTarget(
   }
   const named = linked === null ? undefined : find(linked);
   if (takes(named)) return named;
-  return card.questions.find(open) ?? null;
+  return startsOn(card.questions, sent);
 }
 
 /** A turn on the phone from one of the card's files to another (DL-662). */
@@ -3527,7 +3506,7 @@ export function KanbanCardDetail({
   threadFailed = null,
   threadWaiting = false,
   onThreadRetry,
-  deleted = false,
+  goneAs = "unknown",
   writesOff = null,
   focusQuestionId = null,
   columns = NO_COLUMNS,
@@ -3586,8 +3565,8 @@ export function KanbanCardDetail({
   /** Both reads of its thread are still away past the declared time. */
   threadWaiting?: boolean;
   onThreadRetry?: () => void;
-  /** The card left the board, and its read found it deleted. */
-  deleted?: boolean;
+  /** What the read of the card off the board found, once it left. */
+  goneAs?: CardGoneAs;
   focusQuestionId?: string | null;
 }): ReactElement | null {
   // A board read makes the list anew though no card in it changed.
@@ -4337,6 +4316,7 @@ export function KanbanCardDetail({
   const cardWords = {
     title,
     body: isBoardCard(shownCard) ? shownCard.body : null,
+    questions: card.questions,
   };
   const replyName =
     replyTo === null
@@ -4814,28 +4794,16 @@ export function KanbanCardDetail({
               onRetry={onThreadRetry}
             />
             {left && (
-              // A notice, not an error: nothing failed. An archived card's
-              // questions still take an answer; a deleted card's do not. Only a
-              // read that finds no card says deleted; until then both are said.
+              // A notice, not an error: nothing failed.
               <Alert role="status" data-testid="kanban-card-gone">
                 <AlertTitle>This card is no longer on the board.</AlertTitle>
                 <AlertDescription>
-                  {deleted
-                    ? "Someone deleted it."
-                    : "Someone archived or deleted it."}
-                  {answerable && deleted && (
-                    <>
-                      <br />
-                      It cannot save a reply. Your text stays here.
-                    </>
-                  )}
-                  {answerable && !deleted && (
-                    <>
-                      <br />
-                      An archived card can still save a reply.
-                      <br />A deleted card cannot. Your text stays here.
-                    </>
-                  )}
+                  {cardGoneLines(goneAs, answerable).map((line, i) => (
+                    <Fragment key={line}>
+                      {i > 0 && <br />}
+                      {line}
+                    </Fragment>
+                  ))}
                 </AlertDescription>
               </Alert>
             )}
@@ -4896,7 +4864,7 @@ export function KanbanCardDetail({
               // Failed, waiting or gone: a notice above says so, not Loading.
               threadFailed === null &&
               !threadWaiting &&
-              !deleted && (
+              goneAs !== "deleted" && (
                 <p
                   role="status"
                   data-testid="kanban-thread-loading"
@@ -5062,12 +5030,14 @@ export function KanbanCardDetail({
                   for the latest thread.
                 </p>
               )}
+              <PickQuestionHint on={replyTo} card={card} sent={sent} />
               {replyTo !== null ? (
                 <AnswerForm
                   key={replyTo.id}
                   cardId={card.id}
                   cardTitle={title}
                   question={replyTo}
+                  onCard={{ questions: card.questions, body: cardWords.body }}
                   threadHeld={threadHeld}
                   threadStale={card.thread_stale === true}
                   headingId={replyName?.id ?? titleId}

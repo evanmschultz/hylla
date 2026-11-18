@@ -140,7 +140,12 @@ mod tests {
         edited.model = "my-own-model".into();
         db.routes_set(&edited).await.expect("edit route");
         let profile = db
-            .harness_get(&route.profile_name)
+            .harness_get(
+                route
+                    .profile_name
+                    .as_deref()
+                    .expect("a shipped route names a profile"),
+            )
             .await
             .expect("read")
             .expect("shipped profile");

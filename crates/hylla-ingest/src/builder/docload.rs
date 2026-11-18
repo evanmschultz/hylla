@@ -1,9 +1,9 @@
 //! Docload builder: the `doc.Doc` -> `doc.Page` spine for non-byte-addressable
-//! formats (PDF/EPUB), sourced from a `hylla_doc::DocLoader` (SPEC §6.6.6).
+//! formats (PDF/EPUB), sourced from a `hylla_doc::DocLoader`.
 //!
 //! Unlike [`crate::builder::code`]/[`crate::builder::doc`], these formats
 //! carry no byte-addressable position in the source file — every node here
-//! has `locator: None` (`Position == nil` per SPEC §6.6) — so there is no
+//! has `locator: None` (`Position == nil`) — so there is no
 //! stable-slug/rename-registry concern: a PDF's page count and page N's
 //! identity are the document's own pagination, not a heading title that can
 //! be retitled.
@@ -20,13 +20,13 @@
 //! rather than worked around by overloading an existing field.
 
 //! This spine is the multimodal/lossless layer only. The bottom-up
-//! ENRICHMENT hierarchy papers are summarized/mapped over (SPEC §6.6.7) is
+//! ENRICHMENT hierarchy papers are summarized/mapped over is
 //! the `doc.Chunk` tree [`crate::builder::chunk`] hangs UNDER each
 //! `doc.Page`: [`DocLoadBuilder::build_file`] splits every page's extracted
 //! text at the declared size and appends those `doc.Chunk` nodes +
 //! `page contains chunk` edges to the same [`DocLoadOutput`]. The chunks hold
-//! the page's text and the page holds none, so it is stored once (DL-348
-//! item 7) and the page reads back as its chunks in `chunk-n` order.
+//! the page's text and the page holds none, so it is stored once
+//! and the page reads back as its chunks in `chunk-n` order.
 
 use camino::Utf8Path;
 use hylla_doc::DocLoader;
@@ -104,7 +104,7 @@ pub struct PageContent {
 #[derive(Debug, Default)]
 pub struct DocLoadOutput {
     /// The `doc.Doc` root, one `doc.Page` node per page, and the
-    /// `doc.Chunk` leaves the §6.6.7 chunker mints under each page.
+    /// `doc.Chunk` leaves the chunker mints under each page.
     pub nodes: Vec<Node>,
     /// `contains` edges: `doc.Doc` -> each `doc.Page`, and each `doc.Page`
     /// -> its `doc.Chunk` leaves.
@@ -137,8 +137,8 @@ impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
         }
     }
 
-    /// Chunks every page at the declared `size` (DL-319, DL-320) under the
-    /// type's declared `splitter` (DL-395 item 3).
+    /// Chunks every page at the declared `size` under the
+    /// type's declared `splitter`.
     #[must_use]
     pub fn with_split(mut self, size: Option<SplitSize>, splitter: Splitter) -> Self {
         self.split = size;

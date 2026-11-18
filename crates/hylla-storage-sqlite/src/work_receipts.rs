@@ -1,4 +1,4 @@
-use hylla_model::{Scope, Snapshot};
+use hylla_model::{NodeId, Scope, Snapshot};
 use hylla_storage::{
     BoardFormat, WorkReceiptProjectionState, WorkReceiptRoute, WorkReceiptStage, WorkReceiptStamp,
     WorkReceiptStamped,
@@ -21,6 +21,53 @@ const STAMP_WORK_RECEIPT_SQL: &str = "INSERT INTO work_receipts
      WHERE (excluded.delivered_at IS NOT NULL AND delivered_at IS NULL)
         OR (excluded.received_at IS NOT NULL AND received_at IS NULL)
         OR (excluded.pushed_at IS NOT NULL AND pushed_at IS NULL)";
+
+/// Deletes the rows of the items in one window (`?1`, a JSON array of ids)
+/// that have no open node row in the scope (`?2`-`?4`). The table has no
+/// scope column, because a Compact file is one board; the scope bounds only
+/// the node rows that keep an item's rows.
+const REMOVE_ROWS_OF_CLOSED_ITEMS_SQL: &str = "DELETE FROM work_receipts
+     WHERE item IN (SELECT value FROM json_each(?1))
+       AND NOT EXISTS (SELECT 1 FROM nodes
+            WHERE nodes.scope_kind = ?2 AND nodes.artifact_id = ?3 AND nodes.branch = ?4
+              AND nodes.node_id = work_receipts.item AND nodes.version_end IS NULL)";
+
+/// How many ids one delete binds, as one JSON array, so a batch of any size
+/// stays under SQLite's variable limit.
+const REMOVE_WINDOW: usize = 256;
+
+/// Inside `tx`, deletes every receipt row of each item in `closed` that has
+/// no open node row in the scope once the caller's batch is written; an id
+/// that still has an open node row keeps its rows. The caller runs it after
+/// its batch and before its commit, so the rows go in the same write as the
+/// item, and a rollback keeps every row. Each removal raises the change floor through
+/// `work_receipts_removed_raise_floor`, so the high-water mark never falls.
+/// Returns how many rows went.
+///
+/// # Errors
+/// [`SqliteError::Json`] or [`SqliteError::Backend`]; the caller's
+/// transaction then rolls back.
+pub(crate) fn remove_rows_of_closed_items<'a>(
+    tx: &rusqlite::Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    closed: impl IntoIterator<Item = &'a NodeId>,
+) -> Result<usize, SqliteError> {
+    let mut items: Vec<&str> = closed.into_iter().map(NodeId::as_str).collect();
+    if items.is_empty() {
+        return Ok(0);
+    }
+    items.sort_unstable();
+    items.dedup();
+    let mut delete = tx.prepare_cached(REMOVE_ROWS_OF_CLOSED_ITEMS_SQL)?;
+    let mut removed = 0;
+    for window in items.chunks(REMOVE_WINDOW) {
+        let window = serde_json::to_string(window)?;
+        removed += delete.execute((window.as_str(), scope_kind, artifact_id, branch))?;
+    }
+    Ok(removed)
+}
 
 impl SqliteStorage {
     /// Backs [`hylla_storage::Storage::stamp_work_receipts`]. One `BEGIN
@@ -250,6 +297,9 @@ pub(crate) fn write_addressed_routes(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod remove_tests;
 
 #[cfg(test)]
 mod tests {

@@ -87,7 +87,7 @@ pub struct ServerCandidate {
     /// it.
     pub restart_on: Vec<String>,
     /// This server's own limits on a code-navigation query, in place of the
-    /// session-wide ones; `None` keeps those (DL-441: each server's
+    /// session-wide ones; `None` keeps those (each server's
     /// definition carries its limit).
     pub query_bounds: Option<QueryBounds>,
 }

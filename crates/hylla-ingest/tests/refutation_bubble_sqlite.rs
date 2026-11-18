@@ -6,7 +6,7 @@
 //! propagation that over-reaches destroys the flag's meaning, so its bound is
 //! asserted rather than assumed.
 //!
-//! Discharges SPEC INV-217's GATE-OWED `refutation_marks_transitive_dependants`
+//! Covers `refutation_marks_transitive_dependants`
 //! and `non_dependant_neighbour_is_never_marked`.
 
 use hylla_ingest::refutation::{
@@ -318,7 +318,7 @@ async fn a_declared_containment_frontier_marks_ancestors_and_still_spares_siblin
 
     assert!(
         flagged(&store, "container").await,
-        "a parent's summary accumulates from the refuted child (INV-217)"
+        "a parent's summary accumulates from the refuted child"
     );
     assert!(
         !flagged(&store, "sibling").await,

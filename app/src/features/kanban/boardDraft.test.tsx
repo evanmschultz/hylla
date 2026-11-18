@@ -175,6 +175,38 @@ describe("the notices beside a draft, as a card's box says them", () => {
     );
     expect(shown()).toEqual(["draft-clash", "draft-card-archived"]);
   });
+
+  const buttons = () => screen.getAllByRole("button").map((b) => b.textContent);
+
+  it("names both versions and the choices, when the board still holds one", () => {
+    const current = {
+      ...TARGET,
+      text: "The phone's words",
+      to: [],
+      version: "v2",
+      at: "2026-01-01T00:00:00Z",
+    };
+    render(<DraftConflict draft={state({ clash: { current } })} />);
+    const clash = screen.getByTestId("draft-clash");
+    expect(clash.textContent).toContain(
+      "This draft has two versions. Choose one for the box. The other stays listed on this card until you discard it.",
+    );
+    expect(clash.textContent).toContain("The version saved on the board:");
+    expect(buttons()).toEqual(
+      expect.arrayContaining([
+        "Use the text in this box",
+        "Use the board's version",
+      ]),
+    );
+  });
+
+  it("says the draft was sent or removed, and the choices, when the board holds none", () => {
+    render(<DraftConflict draft={state({ clash: { current: null } })} />);
+    expect(screen.getByTestId("draft-clash").textContent).toContain(
+      "This draft was sent or removed on another device. Your text is still in this box.",
+    );
+    expect(buttons()).toEqual(["Keep it as a draft", "Clear this box"]);
+  });
 });
 
 describe("a comment draft on the board (DL-738)", () => {
@@ -215,13 +247,15 @@ describe("a comment draft on the board (DL-738)", () => {
     board.put(TARGET, "The phone's newer words");
     fireEvent.change(box(), { target: { value: "The Mac's own words" } });
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("changed on the other device");
+    expect(alert.textContent).toContain("This draft has two versions.");
     expect(alert.textContent).toContain("The phone's newer words");
     expect(typed()).toBe("The Mac's own words");
     expect(board.read(TARGET)?.text).toBe("The phone's newer words");
     expect(read.version).not.toBe(board.read(TARGET)?.version);
     // Keep mine: saved over what is there now.
-    fireEvent.click(screen.getByRole("button", { name: "Keep my text" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Use the text in this box" }),
+    );
     await waitFor(() =>
       expect(board.read(TARGET)?.text).toBe("The Mac's own words"),
     );
@@ -256,7 +290,7 @@ describe("a comment draft on the board (DL-738)", () => {
     fireEvent.change(box(), { target: { value: "Mine" } });
     await screen.findByRole("alert");
     fireEvent.click(
-      screen.getByRole("button", { name: "Use the other device's text" }),
+      screen.getByRole("button", { name: "Use the board's version" }),
     );
     // Taken once this box's words are set aside on this device.
     await waitFor(() => expect(typed()).toBe("Theirs"));
@@ -314,7 +348,7 @@ describe("a comment draft on the board (DL-738)", () => {
     ).toEqual({ outcome: "cleared" });
     render(<Box client={d.client} />);
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("sent or removed on the other device");
+    expect(alert.textContent).toContain("sent or removed on another device");
     expect(typed()).toBe("Sent from the phone");
     await act(() => new Promise((r) => setTimeout(r, 900)));
     expect(typed()).toBe("Sent from the phone");
@@ -406,7 +440,9 @@ describe("a comment draft on the board (DL-738)", () => {
     localStorage.setItem("hylla:field-draft:test-box", "Typed here");
     render(<Box client={d.client} />);
     await screen.findByRole("alert");
-    fireEvent.click(screen.getByRole("button", { name: "Keep my text" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Use the text in this box" }),
+    );
     await waitFor(() => expect(board.read(TARGET)?.text).toBe("Typed here"));
     expect(screen.queryByRole("alert")).toBeNull();
   });
@@ -466,9 +502,9 @@ describe("a comment draft on the board (DL-738)", () => {
     });
     fireEvent.change(box(), { target: { value: "start, and more" } });
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("sent or removed on the other device");
+    expect(alert.textContent).toContain("sent or removed on another device");
     expect(typed()).toBe("start, and more");
-    fireEvent.click(screen.getByRole("button", { name: "Keep my text" }));
+    fireEvent.click(screen.getByRole("button", { name: "Keep it as a draft" }));
     await waitFor(() =>
       expect(board.read(TARGET)?.text).toBe("start, and more"),
     );
@@ -485,7 +521,7 @@ describe("a comment draft on the board (DL-738)", () => {
     });
     fireEvent.change(box(), { target: { value: "start, and more" } });
     await screen.findByRole("alert");
-    fireEvent.click(screen.getByRole("button", { name: "Clear it here too" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear this box" }));
     await waitFor(() => expect(typed()).toBe(""));
     await act(() => new Promise((r) => setTimeout(r, 900)));
     expect(board.read(TARGET)).toBeUndefined();

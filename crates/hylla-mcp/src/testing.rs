@@ -1189,6 +1189,21 @@ impl Storage for Faulty {
         self.inner.keyword_terms_at(scope, words, prefix, at).await
     }
 
+    async fn work_entry_hits(
+        &self,
+        scope: &Scope,
+        whole: &[String],
+        prefix: Option<&str>,
+        at: Snapshot,
+        offered: std::sync::Arc<std::collections::HashSet<hylla_model::NodeId>>,
+        want: u32,
+        skip: u64,
+    ) -> Result<hylla_storage::WorkEntryWalk, StorageError> {
+        self.inner
+            .work_entry_hits(scope, whole, prefix, at, offered, want, skip)
+            .await
+    }
+
     fn vector(&self) -> Option<&dyn VectorIndex> {
         self.inner.vector()
     }

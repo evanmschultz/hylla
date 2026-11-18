@@ -274,11 +274,11 @@ for (const build of ["desktop", "phone"] as const) {
         { timeout: 3000 },
       );
       expect(sent.textContent).toContain(
-        "This draft was sent or removed on the other device.",
+        "This draft was sent or removed on another device.",
       );
       expect(box("kanban-comment-form").value).toBe("Sent on the other device");
       fireEvent.click(
-        within(form).getByRole("button", { name: "Clear it here too" }),
+        within(form).getByRole("button", { name: "Clear this box" }),
       );
       // Cleared once the words are set aside on this device.
       await waitFor(() => expect(box("kanban-comment-form").value).toBe(""));
@@ -301,7 +301,7 @@ for (const build of ["desktop", "phone"] as const) {
         { timeout: 3000 },
       );
       expect(clash.textContent).toContain(
-        "This draft was sent or removed on the other device.",
+        "This draft was sent or removed on another device.",
       );
       expect(box("kanban-comment-form").value).toBe(
         "A second thought, and more",

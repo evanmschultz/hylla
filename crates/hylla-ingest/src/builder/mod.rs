@@ -4,15 +4,15 @@
 //! `code` is the orchestrator (containment, hierarchical
 //! IDs); `ids` is the pure containment/ID-composition helper it uses;
 //! `registry` is the store-backed stable-slug lookup that keeps a
-//! declaration's primary ID unchanged across any number of renames (SPEC
-//! §6.9); `doc` is
+//! declaration's primary ID unchanged across any number of renames;
+//! `doc` is
 //! the markdown section slug-chain builder (also registry-backed); `docload`
 //! is the `doc.Doc`->`doc.Page` spine builder for non-byte-addressable
 //! formats (PDF/EPUB) sourced from a `hylla_doc::DocLoader`; `chunk` splits
 //! each page at the declared size into the `doc.Chunk` enrichment tree under
-//! that `doc.Page` (§6.6.7); `plain` builds the two routes a declared file
+//! that `doc.Page`; `plain` builds the two routes a declared file
 //! rule picks rather than a parser — the opt-in plain-text split and `.jsonl`
-//! one record per line (DL-386).
+//! one record per line.
 
 pub mod chunk;
 pub mod code;

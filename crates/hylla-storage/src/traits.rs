@@ -12,10 +12,11 @@
 //! store: &dyn Storage, ...)`, the FE API, the MCP tool handlers) needs
 //! `&dyn Storage`, not a generic parameter.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::num::NonZeroU32;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures::stream::BoxStream;
@@ -106,6 +107,34 @@ pub struct WorkCardPlace {
     /// The card's title, from the same row its place is read from; `None` for
     /// a card with none, such as a run's card.
     pub title: Option<String>,
+}
+
+/// One thread entry the keyword index found, and the card it is on
+/// ([`Storage::work_entry_hits`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkEntryHit {
+    /// The entry: a comment, question, answer or outcome.
+    pub id: NodeId,
+    /// The card it is on at the pin, by its `on` edge, or an answer's through
+    /// its question's.
+    pub card: NodeId,
+}
+
+/// What one walk of the ranked entry hits found
+/// ([`Storage::work_entry_hits`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkEntryWalk {
+    /// The hits kept, best match first: each is on an offered card. A hit
+    /// that no open edge ties to a card is on none, and is never kept.
+    pub hits: Vec<WorkEntryHit>,
+    /// How many hits the walk read after those it was told to skip, kept or
+    /// not. The next walk skips these too.
+    pub walked: u64,
+    /// Whether the walk looked past the last hit of the ranking and found no
+    /// more. `false` when it stopped because it held enough, even if the hit
+    /// it stopped on was the last, and always `false` for a walk that wants
+    /// none: a caller loops on what it still lacks, never on this alone.
+    pub ended: bool,
 }
 
 /// One word the keyword index holds on one row, and where in the row
@@ -3576,6 +3605,36 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkBoardReadUnsupported)
     }
 
+    /// The thread entries of `scope` open at `at` whose text, as the keyword
+    /// index holds it, has every word of `whole` and a word that begins with
+    /// `prefix`, best match first. The walk passes the first `skip` hits,
+    /// then keeps each hit on a card in `offered` until it holds `want`; it
+    /// says how many hits it read and whether the ranking ended. `offered`
+    /// holds at most the board's cards, and the store only tests whether a
+    /// card is in it. One walk ranks the hits once and goes as deep as its
+    /// hits lie. No board-change line is a hit. An index that holds a row's
+    /// stored metadata as well may find an entry by a word held only there;
+    /// the caller checks the entry's own text.
+    ///
+    /// # Errors
+    /// Storage failure, or a pin the index can no longer answer. The default
+    /// is [`StorageError::WorkEntryHitsUnsupported`]: a wrapper forwards this.
+    #[allow(clippy::too_many_arguments)]
+    async fn work_entry_hits(
+        &self,
+        _scope: &Scope,
+        _whole: &[String],
+        _prefix: Option<&str>,
+        _at: Snapshot,
+        _offered: Arc<HashSet<NodeId>>,
+        _want: u32,
+        _skip: u64,
+    ) -> Result<WorkEntryWalk, StorageError> {
+        Err(StorageError::WorkEntryHitsUnsupported {
+            method: "work_entry_hits",
+        })
+    }
+
     /// Capability probe: `Some` if this adapter backs a dedicated vector
     /// index, `None` if it does not (callers must not assume every adapter
     /// supports vector search — this is how they check before relying on
@@ -4101,6 +4160,33 @@ mod tests {
             store.doi_bindings("10.1/a").await,
             Err(StorageError::ExternalFactsUnsupported)
         ));
+    }
+
+    /// A store or wrapper that does not answer the entry search says which
+    /// method it left unforwarded, never an empty list of hits.
+    #[tokio::test]
+    async fn the_entry_search_default_names_the_unforwarded_method() {
+        let artifact = ArtifactRef::new("hylla.work", "main").unwrap();
+        let found = DefaultOnlyStore
+            .work_entry_hits(
+                &Scope::Artifact(artifact),
+                &["plan".to_owned()],
+                None,
+                Snapshot::committed(1).unwrap(),
+                Arc::default(),
+                50,
+                0,
+            )
+            .await;
+        assert!(
+            matches!(
+                found,
+                Err(StorageError::WorkEntryHitsUnsupported {
+                    method: "work_entry_hits"
+                })
+            ),
+            "{found:?}"
+        );
     }
 
     /// A partial adapter must never silently opt into only one checkpoint leg:
