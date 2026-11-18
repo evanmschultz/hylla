@@ -1,5 +1,5 @@
 /**
- * Marking up on the phone (DL-577, DL-585): the "What should change?" sheet
+ * Marking up on the phone: the "What should change?" sheet
  * for a copy Apple's viewer saved, what the card says while the file opens,
  * and the board's offer to send a copy a kill left behind.
  */

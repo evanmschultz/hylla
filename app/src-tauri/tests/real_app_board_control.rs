@@ -661,7 +661,7 @@ async fn author_id(data: &Path, node: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// DL-576 on the recipient picker's sessions (card 28e9f4e5): the window and
+/// The recipient picker's sessions (card 28e9f4e5): the window and
 /// the remove action abused over the real IPC, then the app stopped and
 /// started on the same data. What was refused wrote nothing; what was kept
 /// survives the relaunch; the person's kept id is the same on both sides of
@@ -758,7 +758,7 @@ async fn real_app_board_sessions_survive_abuse_and_a_relaunch() {
         .await
         .expect("the person's card stores the person's id");
 
-    // DL-576: stopped and started again on the same data.
+    // Stopped and started again on the same data.
     let app = RealApp::launch(&bin, data.path()).await;
     let again = app.run_async_with(SESSIONS_AGAIN, json!([fresh])).await;
     assert_eq!(again["ok"], json!(true), "{again}");
@@ -984,7 +984,7 @@ const out = {};
 /// careless value refused with nothing written, ten writes from one read
 /// leaving exactly one landed and nine refused as changed elsewhere, and the
 /// kept row the same after the app is stopped and started again on the same
-/// data (DL-576).
+/// data.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_concept_thresholds_reach_the_settings_row_over_ipc() {
@@ -1065,7 +1065,7 @@ async fn real_app_concept_thresholds_reach_the_settings_row_over_ipc() {
         "{out}"
     );
 
-    // DL-576: stopped and started again on the same data.
+    // Stopped and started again on the same data.
     let app = RealApp::launch(&bin, data.path()).await;
     let again = app
         .run_async_with(

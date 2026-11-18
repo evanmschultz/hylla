@@ -1,6 +1,6 @@
 /**
- * One card's thread, shown in the board's own area in place of the columns
- * (DL-460). The thread is comments (DL-546 item 2): an agent's question is a
+ * One card's thread, shown in the board's own area in place of the columns.
+ * The thread is comments: an agent's question is a
  * comment that asks, the replies that close it sit under it as comments, then
  * the other comments, then any outcome. Back, Escape, or the phone's back
  * gesture returns to the board. Nothing is drawn over the board, so nothing on
@@ -12,7 +12,7 @@
  * text to `COMPOSER_MAX_LINES`, then scrolls inside, and folds away with the
  * one fold arrow. It writes a comment, or a reply to the question picked with
  * that question's Reply; a card opens replying to its only open question.
- * A reply closes its question and a comment does not (DL-534 item 6). The
+ * A reply closes its question and a comment does not. The
  * stored kind stays `answer`; the app says "Reply".
  *
  * Two card shapes share it. A run's step card is headed by its step key, and
@@ -440,7 +440,7 @@ function CardDetails({
  * card is shown, so it takes back exactly then, above every screen drawn
  * before the card opened. A card kept open behind another tab, as when one
  * of its files is open in front of it, takes none: back then returns to the
- * card, and the card stays open (DL-456 item 5).
+ * card, and the card stays open.
  */
 function BackToBoard({
   onBack,
@@ -474,7 +474,7 @@ export function markTightPanel(panel: HTMLElement): void {
 /**
  * The first line of a thread item, a comment's or a question's: who wrote it,
  * then at the right edge the fold arrow leading its controls. The whole line
- * folds the item (DL-564). A long name wraps within its own room and never
+ * folds the item. A long name wraps within its own room and never
  * runs under the controls; where the line is too narrow for both, the
  * controls go to the line under it, still at the right, the arrow leading
  * them, so it is never alone on a line.
@@ -543,8 +543,8 @@ function EntryHead({
 
 /**
  * One reply, comment or outcome: who wrote it, then its text and files, which
- * fold away with the one fold arrow at the end of that first line (DL-546
- * item 1). Folded, the line still says whose it is. Text whose Markdown shows
+ * fold away with the one fold arrow at the end of that first line.
+ * Folded, the line still says whose it is. Text whose Markdown shows
  * differently rendered also has the switch to its raw text.
  *
  * @param kind what it is, said with its arrow and switch: "reply", "comment"
@@ -560,7 +560,7 @@ const Entry = memo(function Entry({
 }: {
   entry: KanbanEntry;
   kind: string;
-  /** Folded at first: one the card did not open on (DL-613). */
+  /** Folded at first: one the card did not open on. */
   startsFolded?: boolean;
   /** The level of the heading the entry is listed under. */
   under: HeadingLevel;
@@ -570,7 +570,7 @@ const Entry = memo(function Entry({
   linked?: boolean;
   /**
    * Respond and Respond all, on an entry someone else wrote: each opens the
-   * comment box addressed to exactly whom it says (DL-555 item 3).
+   * comment box addressed to exactly whom it says.
    */
   respond?: RespondOn;
 }): ReactElement {
@@ -613,7 +613,7 @@ const Entry = memo(function Entry({
       >
         {fresh && (
           <>
-            {/* What the reader has not seen yet: bold marks it (DL-598). */}
+            {/* What the reader has not seen yet: bold marks it. */}
             <span className="font-bold text-primary">New</span>
             {" · "}
           </>
@@ -725,8 +725,8 @@ function CardBody({
 
 /**
  * A part of the open card under a heading of its own, which folds and
- * unfolds from its whole heading line with the shared arrow (DL-610 item 3).
- * Folded at first unless it holds what the card opens on (DL-613).
+ * unfolds from its whole heading line with the shared arrow.
+ * Folded at first unless it holds what the card opens on.
  *
  * @param what the arrow's name, "comments" for "Hide comments", where the
  *   heading carries a count
@@ -964,12 +964,12 @@ function AnswerForm({
   // pick is kept with the text.
   const toKey = answerToKey(cardId, question.id);
   // Read against the card each time: a change on it since the pick takes the
-  // names it removed off the kept list too (DL-694 item 1).
+  // names it removed off the kept list too.
   const [kept, setKept, toSent] = useKeptTo(toKey);
   const to = kept == null ? [...defaultTo] : keptTo(kept);
   const setTo = (names: string[], how?: FieldSet): void =>
     setKept({ names, seen }, how);
-  // Kept on the board too, so every device the person uses opens it (DL-738).
+  // Kept on the board too, so every device the person uses opens it.
   const target = useMemo(
     () => ({ card_id: cardId, question_id: question.id }),
     [cardId, question.id],
@@ -1528,7 +1528,7 @@ const REPLY_BUTTON = "[data-reply-button]";
 
 /**
  * Whether a touch at `target` leaves the keyboard up while a box in `panel`
- * is typed in (DL-495 item 6): one on the card's header, on the pinned box's
+ * is typed in: one on the card's header, on the pinned box's
  * own form (its box and its Send), on a question's Reply, on another field,
  * which takes the keyboard over, or on the bar above the keyboard. Anywhere
  * else, the thread's text above all, puts it away, as other apps do.
@@ -1691,7 +1691,7 @@ function QuestionItem({
   // One switch for the whole question: its first line and the rest of it.
   const [shownAs, setShownAs] = useState<ShownAs>("rendered");
   // An open question is what the card waits on, so it shows with its Reply;
-  // an answered one folds to its line, unless a push named it (DL-613).
+  // an answered one folds to its line, unless a push named it.
   const [folded, setFolded] = useState(!open && !linked);
   // Unfolded in the same render that names it: the card moves focus to a
   // linked answer as that render lands, and a browser focuses nothing a
@@ -1741,8 +1741,8 @@ function QuestionItem({
     question.caused_by === null
       ? -1
       : questions.findIndex((q) => q.id === question.caused_by);
-  // The card's own question is the card's header, shown once there (DL-559
-  // item 3): no panel of its own, nothing pointing back at it, and while open
+  // The card's own question is the card's header, shown once there:
+  // no panel of its own, nothing pointing back at it, and while open
   // with the reply box pinned below, nothing under its line, so no fold.
   const asksTheCard = headline === null;
   const hasBody =
@@ -1973,8 +1973,8 @@ const CARD_DELETED_HELD =
   "This card was deleted, so nothing can be sent to it.";
 
 /**
- * The pinned box writing a comment on a card, in the one composer (DL-540
- * item 3), with its "+" for files. The files hang on the comment, so the card
+ * The pinned box writing a comment on a card, in the one composer,
+ * with its "+" for files. The files hang on the comment, so the card
  * shows them with the words they came with.
  */
 function CommentForm({
@@ -2033,7 +2033,7 @@ function CommentForm({
   const [text, setText, draftSent] = useFieldDraft(commentDraftKey(cardId));
   const [files, setFiles] = useState<SavedAttachment[]>([]);
   const [links, setLinks] = useKeptLinks(commentDraftKey(cardId));
-  // Kept on the board too, so every device the person uses opens it (DL-738).
+  // Kept on the board too, so every device the person uses opens it.
   const target = useMemo(() => ({ card_id: cardId }), [cardId]);
   const board = useBoardDraft({
     client,
@@ -2498,7 +2498,7 @@ function useOwnCommentInView(
 }
 
 /**
- * What a card opens on (DL-613): its last comment; with none, its Details;
+ * What a card opens on: its last comment; with none, its Details;
  * with neither, what else it holds, so it never opens with nothing showing.
  * Everything else starts folded. Held from the moment it opens: what arrives
  * later is new, and shows.
@@ -2666,7 +2666,7 @@ const REFUSED: Record<CardAction, string> = {
 
 /**
  * Where a board card sits among the others, said after its column: the card
- * it is under, and its sub-cards counted by column (DL-665 item 1). Nothing
+ * it is under, and its sub-cards counted by column. Nothing
  * when it has neither.
  */
 function Family({
@@ -2936,9 +2936,9 @@ function MoveToDialog({
 
 /**
  * What changes a board card's state, in the list the one "⋯" at the right of
- * the card's bar opens (DL-610 item 1): a move (one column left or right, or
- * to any declared column), Archive and Delete. Archive and delete each ask first
- * (DL-432 item 2), with Cancel holding focus, so Enter alone never acts.
+ * the card's bar opens: a move (one column left or right, or to any declared
+ * column), Archive and Delete. Archive and delete each ask first, with Cancel
+ * holding focus, so Enter alone never acts.
  *
  * Each question is asked about the card as it stood when it was asked, and
  * the change names that card version, so a change made since refuses it
@@ -3005,7 +3005,7 @@ function CardActions({
   const run = (what: CardAction, act: () => Promise<void>): Promise<void> =>
     runCardAction(runs, ACTION_LABELS[what].busy, what, act);
   // A card leaving the person's own column for one that is not is sent to
-  // whom it names, so the move says so before and after (DL-720 item 2).
+  // whom it names, so the move says so before and after.
   const ownColumn = (name: string) =>
     columns.some((c) => c.name === name && c.private === true);
   const sends = (to: string) => ownColumn(card.column) && !ownColumn(to);
@@ -3032,8 +3032,7 @@ function CardActions({
           : undefined,
       );
     });
-  // Pinning keeps the card at the top of its column, and nowhere else
-  // (DL-619 item 3).
+  // Pinning keeps the card at the top of its column, and nowhere else.
   const pinned = card.pinned === true;
   const pin = () =>
     void run("pin", async () => {
@@ -3049,8 +3048,7 @@ function CardActions({
           : `Pinned to the top of ${columnLabel(columns, outcome.column)}.`,
       );
     });
-  // Only the parent link changes; the card stays in its column (DL-665
-  // item 3).
+  // Only the parent link changes; the card stays in its column.
   const parent =
     card.parent === undefined
       ? null
@@ -3131,7 +3129,7 @@ function CardActions({
   );
   return (
     <>
-      {/* ONE "⋯" at the bar's right on every size (DL-610 item 1): the
+      {/* ONE "⋯" at the bar's right on every size: the
           title keeps the rest of its line. Not modal: the column list and
           the questions it opens take focus from it cleanly. */}
       <DropdownMenu modal={false}>
@@ -3457,7 +3455,7 @@ function replyTarget(
   return startsOn(card.questions, sent);
 }
 
-/** A turn on the phone from one of the card's files to another (DL-662). */
+/** A turn on the phone from one of the card's files to another. */
 interface Turn {
   /** The card's files as listed when the person turned. */
   files: readonly KanbanAttachment[];
@@ -3482,7 +3480,7 @@ interface Turn {
  * @param onDeleted a board card was deleted; receives its title
  * @param onArchived a board card was archived; receives its title
  * @param onMoved a board card moved to another column, so the board is stale
- * @param onOpenFile opens a file where every file opens (DL-456), with how
+ * @param onOpenFile opens a file where every file opens, with how
  *   to read its bytes by its attachment id; absent where the board runs alone
  * @param shown whether the card is on screen now, so back is the card's to
  *   take; a card kept behind a file opened from it is not
@@ -3543,7 +3541,7 @@ export function KanbanCardDetail({
   /** True once the full thread, not just the board's light card, is held. */
   threadLoaded?: boolean;
   gone?: boolean;
-  /** What the view offers, at the end of the card's one bar (DL-607). */
+  /** What the view offers, at the end of the card's one bar. */
   barEnd?: ReactNode;
   /** The board's declared columns, for the words the card's column shows by. */
   columns?: readonly KanbanColumn[];
@@ -3607,8 +3605,7 @@ export function KanbanCardDetail({
   const [store, setStore] = useState<AttachmentStore | null>(null);
   const [opening, setOpening] = useState<Opening | null>(null);
   // On the phone: the card's files as listed when the person turned from one
-  // of them, and the control turned with, while the file turned to opens
-  // (DL-662).
+  // of them, and the control turned with, while the file turned to opens.
   const turning = useRef<Turn | null>(null);
   const endTurn = (): void => {
     const turn = turning.current;
@@ -3658,7 +3655,7 @@ export function KanbanCardDetail({
   }, [client, cardId]);
   // A file of this card shown without it, as after a relaunch, is linked to
   // it again once it opens: the file turns through the card's files again,
-  // with Mark up, and back from it is this card (DL-662, DL-664).
+  // with Mark up, and back from it is this card.
   const relinkRef = useRef<
     ((path: string, a: KanbanAttachment) => void) | null
   >(null);
@@ -3682,7 +3679,7 @@ export function KanbanCardDetail({
   const shownOn = useRef<BoxOn | null>(null);
   const [, setRedraw] = useState(0);
   // The pinned box starts folded: nothing on a card is open until the person
-  // opens it (DL-605 item 3). A Reply or a Respond opens it, and on the
+  // opens it. A Reply or a Respond opens it, and on the
   // desktop a tapped push does too.
   // Held per card and per push, so a card, or a push naming a question,
   // starts from its own default in the very render it arrives in, and focus
@@ -3699,7 +3696,7 @@ export function KanbanCardDetail({
     setFoldFor(cardId);
     setFoldHeld(null);
   }
-  // On a phone it starts folded always, a push included (DL-610 item 4): an
+  // On a phone it starts folded always, a push included: an
   // open box there takes the screen the named question needs to be seen.
   const folded =
     foldHeld?.key === foldKey
@@ -4199,7 +4196,7 @@ export function KanbanCardDetail({
 
   // Where focus lands as a card opens: the question a tapped push named;
   // else the card itself, never whichever control comes first, and never the
-  // pinned box, which starts folded (DL-605 item 3). Once per card shown: a
+  // pinned box, which starts folded. Once per card shown: a
   // re-read of the same card leaves focus where the reader put it.
   const focusedFor = useRef<string | null>(null);
   // The card focus was put on while its thread was on the way: once the
@@ -4249,7 +4246,7 @@ export function KanbanCardDetail({
 
   if (card === null || shownCard === null) return null;
   const title = isBoardCard(shownCard) ? shownCard.title : shownCard.step_key;
-  // Folded, the bar is ONE line (DL-607 item 1: it never wraps before it is
+  // Folded, the bar is ONE line (it never wraps before it is
   // pressed). On a narrow bar the title takes whatever the controls leave,
   // cut short, and a press shows it whole; on a wide one it keeps at least
   // 12rem, so the view's controls take the line under it before they squeeze
@@ -4356,7 +4353,7 @@ export function KanbanCardDetail({
   // A card file is read by id, over this card's client: the phone has no path
   // to a desktop file, and both devices then read it the same way. On the
   // phone it carries the card, whose files its view turns through, with
-  // Apple's markup a button there (DL-662, DL-664).
+  // Apple's markup a button there.
   const linkedOf = (path: string, a: KanbanAttachment): LinkedFile => {
     const read = () => client.attachmentRead(a.attachment_id, a.size);
     if (!isPhoneBuild()) return { mediaType: a.media_type, read };
@@ -4409,7 +4406,7 @@ export function KanbanCardDetail({
     linkFile(path, linkedOf(path, a));
     turning.current = turn;
   };
-  // Today's file, where every file opens (DL-651 item 4): never the linked
+  // Today's file, where every file opens: never the linked
   // version. The desktop only: the phone has no way to read today's file.
   const openCurrent = (a: KanbanAttachment): (() => void) | undefined =>
     onOpenFile === undefined || isPhoneBuild()
@@ -4450,8 +4447,8 @@ export function KanbanCardDetail({
         answers,
         answered: () => setAnswers((n) => n + 1),
         project,
-        // Off the phone a copy is marked up in Preview (DL-585 item 3); on
-        // the phone, from the file's own viewer (DL-664).
+        // Off the phone a copy is marked up in Preview; on
+        // the phone, from the file's own viewer.
         markUp: isPhoneBuild()
           ? undefined
           : (a) => void useDesktopMarkup.getState().begin(client, card.id, a),
@@ -4475,8 +4472,8 @@ export function KanbanCardDetail({
           data-card-head={head.hidden ? "hidden" : "shown"}
           // Only the body scrolls: with the keyboard up the card is short, and
           // a scrolling header slides the title out of reach. It takes the
-          // board's whole place, with no box, border or padding round it
-          // (DL-605 item 1), in the card's own colour (DL-583 item 1).
+          // board's whole place, with no box, border or padding round it,
+          // in the card's own colour.
           className="relative flex min-h-0 w-full flex-1 flex-col bg-card text-body text-card-foreground outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
           onKeyDown={(e) => {
             // A dialog opened from the card (a file, a delete) is drawn
@@ -4496,7 +4493,7 @@ export function KanbanCardDetail({
           onMouseDown={(e) => {
             // WebKit's press after a tap on the header would move focus to the
             // panel, which takes focus itself, and put the keyboard away. The
-            // header is where the keyboard stays up (DL-495 item 6). The
+            // header is where the keyboard stays up. The
             // title is left out: its press must keep native text selection,
             // and it hands focus back to the box itself.
             if (
@@ -4510,10 +4507,10 @@ export function KanbanCardDetail({
           }}
         >
           <BackToBoard onBack={onClose} active={shown} />
-          {/* The card's ONE bar, in the board's place (DL-583 item 2, DL-607):
+          {/* The card's ONE bar, in the board's place:
             back, then the title on one line, which opens to show it whole
             with where the card is; the view's own controls, then the card's
-            one "⋯" at the right (DL-610 item 1). A named container, so the
+            one "⋯" at the right. A named container, so the
             title's room follows the bar's own width, not the window's. */}
           <div
             data-slot="card-header"
@@ -4568,7 +4565,7 @@ export function KanbanCardDetail({
                     </span>
                   </span>
                 )}
-                {/* The state chip sits in the one bar (DL-607), where the
+                {/* The state chip sits in the one bar, where the
                   bar has room for its words beside the title. Use the last
                   move's card so the state stays current while the board
                   refreshes. */}
@@ -4764,13 +4761,13 @@ export function KanbanCardDetail({
             // the rest (`phoneInputs.css`), down to the thread's floor: four
             // lines, or a quarter of the card where that is less, so a tall
             // box scrolls inside rather than leave the thread a sliver.
-            // Details, first, touch the header with no room between (DL-610
-            // item 2); anything else that comes first keeps a little.
+            // Details, first, touch the header with no room between;
+            // anything else that comes first keeps a little.
             // The floor gives way too while a refusal in the box needs the
             // room to show with who it was for, the kept text and Send
             // (`fitPinned`), until it is dismissed or sent, and while the box
             // whose "To" row is folded into its label line is written in or
-            // its list is open (DL-641): who it goes to, the line being typed
+            // its list is open: who it goes to, the line being typed
             // and Send then all need the room.
             className="relative flex min-h-[min(6rem,25%)] flex-[1_1_6rem] flex-col gap-4 overflow-y-auto px-4 [&>:first-child:not([data-testid=kanban-card-details])]:mt-3 [[data-card-panel]:has([data-composer-squeezed])_&]:min-h-0 [[data-card-panel]:has([data-composer-squeezed])_&]:basis-0 [[data-card-panel]:has([data-composer-line][data-composer-writing])_&]:min-h-0 [[data-card-panel]:has([data-composer-line][data-composer-writing])_&]:basis-0 [[data-card-panel]:has([data-composer-line]_[aria-haspopup=menu][aria-expanded=true])_&]:min-h-0 [[data-card-panel]:has([data-composer-line]_[aria-haspopup=menu][aria-expanded=true])_&]:basis-0"
           >
@@ -4864,7 +4861,7 @@ export function KanbanCardDetail({
             </div>
             {/* The files the card was made with, or that an agent put on the
               card itself. A file the person adds goes with a comment, below,
-              so it shows with the words it came with (DL-532 item 3). */}
+              so it shows with the words it came with. */}
             {cardFiles.length > 0 && (
               <Section
                 key={`${card.id}\nfiles`}
@@ -4876,8 +4873,8 @@ export function KanbanCardDetail({
                 <AttachmentList attachments={cardFiles} />
               </Section>
             )}
-            {/* Each question once, its replies under it, ahead of the comments
-              (DL-559 item 3). "Comments (n)" counts comments alone, and with
+            {/* Each question once, its replies under it, ahead of the comments.
+              "Comments (n)" counts comments alone, and with
               none the heading is not drawn. */}
             {/* The board list carries no thread texts: the thread is read when
               the card opens, and nothing blank stands in until it arrives. */}
@@ -5024,7 +5021,7 @@ export function KanbanCardDetail({
             <div aria-hidden className="h-2 shrink-0" />
           </div>
           {/* Pinned under the thread, never over it: the thread scrolls above
-            it and what is typed stays in view (DL-546 item 2). As tall as
+            it and what is typed stays in view. As tall as
             what it holds, until the thread is down to its least; past that
             it scrolls. */}
           {/* Switched off whole while no change can be made. Outside the

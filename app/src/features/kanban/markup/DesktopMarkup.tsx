@@ -1,5 +1,5 @@
 /**
- * Marking up on the desktop (DL-585 item 3). The app has no markup tools of
+ * Marking up on the desktop. The app has no markup tools of
  * its own, so "Mark up" saves a copy beside the file and opens it in
  * Preview: "Save there, then press Send here." Send waits until the copy's
  * bytes change, which is the person having saved it, and attaches it only

@@ -1,6 +1,6 @@
 /**
- * Who what the person writes goes to (DL-554), and how far it has got with
- * each of them (DL-439 item 7). Pure, so every rule is tested without a
+ * Who what the person writes goes to, and how far it has got with
+ * each of them. Pure, so every rule is tested without a
  * screen.
  *
  * Names come from the desktop's board read: the declared default
@@ -55,7 +55,7 @@ export type Aliases = Readonly<Record<string, string>>;
 const NO_ALIASES: Aliases = {};
 
 /**
- * Who the board knows, from its read (DL-438 item 5, DL-619): the declared
+ * Who the board knows, from its read: the declared
  * defaults, everyone the person may address on any card, and the older names
  * that still lead to someone.
  */
@@ -157,7 +157,7 @@ export function lastRecipientsChange(
 /**
  * The defaults taken off `card`, by current name: each a recipients change in
  * its history removed and that it does not go to now. The card's own list
- * wins for it (DL-694 item 1), so its later items start without them. With
+ * wins for it, so its later items start without them. With
  * `after`, only changes later than that entry count; one the card no longer
  * holds counts them all. `null` while the card's history is not here: no one
  * can be said to be on or off it yet.
@@ -206,7 +206,7 @@ function defaultsFor(
 /**
  * Who a new card or comment goes to when the person picks no one else: the
  * declared default recipients, less any taken off `card`, the card it is
- * written on. Every other card still has them (DL-694 item 2). `null` for a
+ * written on. Every other card still has them. `null` for a
  * card whose history is not here yet: who is off it is not known.
  */
 export function defaultRecipients(
@@ -274,8 +274,8 @@ export function commentStartRecipients(
 
 /**
  * A pick kept on `card`'s box, by current names, once each, less any name a
- * recipients change the person had not seen took off the card (DL-694 item
- * 1). A name they ticked back after the change stays: that tick is theirs.
+ * recipients change the person had not seen took off the card. A name they
+ * ticked back after the change stays: that tick is theirs.
  * `null` while the card's history is not here.
  */
 export function keptOnCard(
@@ -364,7 +364,7 @@ export function recipientChoices(
   );
 }
 
-/** Respond: exactly the entry's author (DL-555 item 3). */
+/** Respond: exactly the entry's author. */
 export function respondTo(
   author: string,
   names: { aliases: Aliases },
@@ -374,7 +374,7 @@ export function respondTo(
 
 /**
  * Respond all: everyone who has written on the card but the person, and no
- * one else (DL-555 item 3).
+ * one else.
  */
 export function respondAllTo(
   writers: readonly string[],
@@ -463,7 +463,7 @@ export function unreceived(item: Sent, aliases: Aliases = NO_ALIASES): boolean {
 }
 
 /**
- * Whether `name` is on `card` (DL-643, C5.1): its maker, anyone who wrote on
+ * Whether `name` is on `card` (C5.1): its maker, anyone who wrote on
  * it, or anyone any of it was sent to, each by the name they go by now.
  */
 export function onCard(

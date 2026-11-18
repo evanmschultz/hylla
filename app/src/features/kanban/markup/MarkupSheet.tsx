@@ -1,7 +1,7 @@
 /**
- * "What should change?": the small sheet a marked copy is sent from
- * (DL-577, DL-585). It shows the copy, says what it is a copy of, and holds
- * the one composer (DL-540 item 3) with its "To" row and Send. Sent, the copy
+ * "What should change?": the small sheet a marked copy is sent from.
+ * It shows the copy, says what it is a copy of, and holds
+ * the one composer with its "To" row and Send. Sent, the copy
  * goes on a new comment on the card, linked to the file it was made from, in
  * the same write as the comment.
  *
@@ -245,7 +245,7 @@ export function MarkupSheet({
 }: MarkupSheetProps): ReactElement {
   const [text, setText, draftSent] = useFieldDraft(markupDraftKey(markupId));
   const [to, setTo] = useState<string[]>(() => [...defaultTo]);
-  // What the text links and mentions, sent beside it (DL-644, DL-681).
+  // What the text links and mentions, sent beside it.
   const [links, setLinks] = useState<LinkRequest[]>([]);
   const [files, setFiles] = useState<SavedAttachment[]>([]);
   const [sending, setSending] = useState(false);

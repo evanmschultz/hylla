@@ -1,8 +1,8 @@
 /**
- * The person makes a board card (DL-540 item 3): a title, the column it
+ * The person makes a board card: a title, the column it
  * starts in, its Details, and any files, in the one composer the answer and
- * comment boxes use. Shown in the board's own place, as an open card is
- * (DL-460), with the same way back.
+ * comment boxes use. Shown in the board's own place, as an open card is,
+ * with the same way back.
  *
  * What is typed is kept on the device until the card is saved, so leaving
  * the screen or a dropped link loses nothing.
@@ -257,7 +257,7 @@ export function NewCardPanel({
         data-new-card-body=""
         className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4"
       >
-        {/* Back is the board header's arrow, above it (DL-557 item 3). */}
+        {/* Back is the board header's arrow, above it. */}
         <h2 id={headingId} className="text-panel text-foreground">
           New card
         </h2>
