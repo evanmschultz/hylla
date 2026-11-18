@@ -79,9 +79,7 @@ function readCard(key: string): {
   return workWrite("hylla_card_get", {
     card_id: key,
     include_threads: true,
-  }) as ReturnType<
-    typeof readCard
-  >;
+  }) as ReturnType<typeof readCard>;
 }
 
 /**
