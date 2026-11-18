@@ -455,18 +455,14 @@ mod tests {
         let upstream = format!("{base}/upstream.sh");
         let answer =
             r#"{"jsonrpc":"2.0","id":0,"result":{"structuredContent":{"units":[]},"content":[]}}"#;
-        std::fs::write(
+        executable(
             &upstream,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{argv_file}'\npwd -P > '{cwd_file}'\n\
                  while IFS= read -r line; do case \"$line\" in *'\"id\"'*) printf '%s\\n' '{answer}';; esac; done\n\
                  exec /bin/sleep 30\n"
             ),
-        )
-        .expect("write the upstream");
-        let mut mode = std::fs::metadata(&upstream).expect("stat").permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o755);
-        std::fs::set_permissions(&upstream, mode).expect("chmod");
+        );
 
         let audit = hylla_audit::AuditDb::open(
             format!("{base}/audit.db").as_str(),
@@ -579,11 +575,10 @@ mod tests {
     /// What the fake agent says as it finishes: that it submitted, without calling anything.
     const AGENT_CLAIM: &str = r#"{"submitted":true,"summary":"prices a quote"}"#;
 
+    /// Writes the shell script `body` to `path`, already started once, so the drive's ceiling
+    /// times the drive and not the OS's check of a new file.
     fn executable(path: &str, body: &str) {
-        std::fs::write(path, body).expect("write script");
-        let mut mode = std::fs::metadata(path).expect("stat").permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o755);
-        std::fs::set_permissions(path, mode).expect("chmod");
+        hylla_test_support::warm_up::write_admitted_script(std::path::Path::new(path), body);
     }
 
     /// A feed holding one node that becomes accepted once its context has been rendered

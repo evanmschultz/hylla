@@ -6,13 +6,14 @@
 //! `lagom`, and judges what reaches each side of it.
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+
+use crate::warm_up::write_admitted_script;
 
 /// The one tool the record keeps. Its `branch` is pinned and its `secret` forbidden.
 pub const KEPT_TOOL: &str = "stub_read";
@@ -189,6 +190,8 @@ fn mint_record(upstream: &str) -> Value {
 
 /// A `/bin/sh` MCP server using builtins only — the gate hands it no `PATH` worth the name.
 /// Every answer echoes its request's id; every `tools/call` line is appended to `calls_log`.
+/// macOS has already started it once, logging nothing, so [`RESPONSE_CEILING`] times the gate,
+/// not the OS's check of a new file.
 fn write_stub_upstream(dir: &Path, calls_log: &Path) -> std::path::PathBuf {
     let schema = json!({
         "type": "object",
@@ -209,9 +212,9 @@ fn write_stub_upstream(dir: &Path, calls_log: &Path) -> std::path::PathBuf {
     let listing = json!({"tools": [tool(KEPT_TOOL), tool(DROPPED_TOOL)]});
     let answered = json!({"content": [{"type": "text", "text": "stub answer"}]});
     let path = dir.join("stub-upstream.sh");
-    std::fs::write(
+    write_admitted_script(
         &path,
-        format!(
+        &format!(
             "#!/bin/sh\n\
              reply() {{ rest=${{line#*\\\"id\\\":}}; id=${{rest%%,*}}; id=${{id%%\\}}*}}; \
              printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":%s}}\\n' \"$id\" \"$1\"; }}\n\
@@ -225,10 +228,7 @@ fn write_stub_upstream(dir: &Path, calls_log: &Path) -> std::path::PathBuf {
              done\n",
             log = calls_log.display(),
         ),
-    )
-    .expect("write the stub upstream");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-        .expect("make the stub upstream executable");
+    );
     path
 }
 

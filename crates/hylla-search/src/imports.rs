@@ -189,7 +189,7 @@ fn endpoint_pin(caller: Option<SnapshotPredicate>, edge: &Edge) -> Option<Snapsh
 /// STORAGE OWNS THE BAND RULE — this hydration holds no predicate of its own, so
 /// there is one definition of "working" rather than a Rust copy that can drift
 /// from it. A COMMITTED `At` pin routes through `push_exclude_working_band`
-/// (`hylla-storage-sqlite/src/reads.rs`), which excludes the scaled in-flight
+/// (`hylla-storage-sqlite/src/window.rs`), which excludes the scaled in-flight
 /// overlay (`version_start >= SCALE` off a boundary) while deliberately KEEPING
 /// legacy band-0 raw committed content (`version_start` below `SCALE`) — a
 /// Rust-side band test cannot express that, because `Snapshot`'s modulo reports

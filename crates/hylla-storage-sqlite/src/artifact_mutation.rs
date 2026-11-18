@@ -9,6 +9,7 @@
 use hylla_model::{ArtifactRef, ChangeSetError, NodeError, Snapshot};
 use rusqlite::Connection;
 
+use crate::window::window_closed;
 use crate::{SqliteError, SqliteStorage};
 
 impl SqliteStorage {
@@ -167,7 +168,7 @@ pub(crate) fn reject_unpublished_committed_state(
     // remain compatible mappings by contract.
     reject_noncommitted_mapping(tx, artifact)?;
 
-    let mut stmt = tx.prepare(
+    let mut stmt = tx.prepare(concat!(
         "SELECT MAX(snapshot) FROM (
                  SELECT MAX(version_start) AS snapshot FROM nodes
                   WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
@@ -175,7 +176,9 @@ pub(crate) fn reject_unpublished_committed_state(
                  UNION ALL
                  SELECT MAX(version_end) FROM nodes
                   WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                    AND version_end IS NOT NULL
+                    AND ",
+        window_closed!(),
+        "
                     AND (version_end < ?3 OR version_end % ?3 = 0)
                  UNION ALL
                  SELECT MAX(version_start) FROM edges
@@ -184,14 +187,16 @@ pub(crate) fn reject_unpublished_committed_state(
                  UNION ALL
                  SELECT MAX(version_end) FROM edges
                   WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                    AND version_end IS NOT NULL
+                    AND ",
+        window_closed!(),
+        "
                     AND (version_end < ?3 OR version_end % ?3 = 0)
                  UNION ALL
                  SELECT MAX(snapshot) FROM snapshot_versions
                   WHERE artifact_id = ?1 AND branch = ?2
                     AND (snapshot < ?3 OR snapshot % ?3 = 0)
-             )",
-    )?;
+             )"
+    ))?;
     let mut rows = stmt.query((
         artifact.artifact_id.as_str(),
         artifact.branch.as_str(),
@@ -207,7 +212,7 @@ pub(crate) fn reject_unpublished_committed_state(
         .get(0)?;
 
     if vector_table_present(tx)? {
-        let mut vector_stmt = tx.prepare(
+        let mut vector_stmt = tx.prepare(concat!(
             "SELECT MAX(snapshot) FROM (
                      SELECT MAX(version_start) AS snapshot FROM node_embeddings
                       WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
@@ -215,10 +220,12 @@ pub(crate) fn reject_unpublished_committed_state(
                      UNION ALL
                      SELECT MAX(version_end) FROM node_embeddings
                       WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                        AND version_end IS NOT NULL
+                        AND ",
+            window_closed!(),
+            "
                         AND (version_end < ?3 OR version_end % ?3 = 0)
-                 )",
-        )?;
+                 )"
+        ))?;
         let mut vector_rows = vector_stmt.query((
             artifact.artifact_id.as_str(),
             artifact.branch.as_str(),

@@ -35,6 +35,8 @@ libc = "=0.2.186"
 
 [dev-dependencies]
 tempfile.workspace = true
+# Writes a stand-in script and has macOS admit it before a test starts it under its own wait.
+hylla-test-support = { path = "../crates/hylla-test-support" }
 # `board-db-report`'s fixture is a board the real writes make.
 hylla-work = { path = "../crates/hylla-work" }
 camino.workspace = true

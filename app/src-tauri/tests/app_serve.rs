@@ -1,4 +1,4 @@
-//! A desktop-only install needs nothing else on the machine (DL-399 item 1): an agent the app
+//! A desktop-only install needs nothing else on the machine: an agent the app
 //! spawns reaches Hylla's tools through the app binary alone — its lagom gate AND the MCP server
 //! behind it — with no `hylla` and no `lagom` anywhere on `PATH`.
 //!
@@ -474,19 +474,15 @@ fn a_host_route_not_starting_with_serve_is_refused_before_anything_starts() {
     let root = s.records.parent().expect("sandbox root").to_path_buf();
     let marker = root.join("host-executed");
     let host = root.join("host-stub.sh");
-    std::fs::write(
+    // The control starts the stub under the start seam's own wait, so the file is started once
+    // here first; that start ends before the line that leaves the mark.
+    hylla_test_support::warm_up::write_admitted_script(
         &host,
-        format!(
+        &format!(
             "#!/bin/sh\n: > {:?}\nexit 1\n",
             marker.to_str().expect("utf8")
         ),
-    )
-    .expect("write the host stub");
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o755))
-            .expect("make the host stub executable");
-    }
+    );
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
