@@ -5,6 +5,7 @@ import { DeviceDrafts } from "@/lib/deviceDrafts";
 import { installDeviceDrafts } from "@/lib/fieldDraft";
 import { MemoryRecoveryStore } from "@/lib/fieldDraft.test-support";
 import { ThemeProvider } from "@/modules/theme";
+import { EditorView } from "@codemirror/view";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -14,6 +15,7 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { toast } from "sonner";
 import {
@@ -327,5 +329,84 @@ describe("on the phone, kept edits for a file that is gone", () => {
     expect(readDraft(GONE)?.content).toBe("kept edit");
     mount();
     await offer();
+  });
+});
+
+describe("on the phone, older edits offered over what was typed", () => {
+  const HERE = "/w/here.txt";
+  const TYPED = "You typed here since. Restore replaces what you typed.";
+  const NOT_KEPT =
+    "Edits not kept. Choose Restore or Discard to keep your typing.";
+
+  /**
+   * The file open and read while the drafts are still opening, with the
+   * older edits kept before; `typing` is put in before they open.
+   */
+  async function openedLate(typing: string | null) {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    files[HERE] = "disk";
+    const store = new MemoryRecoveryStore();
+    store.epoch = 1;
+    await store.recoveryWrite({
+      key: `editor/${HERE}`,
+      generation: { epoch: 1, seq: 1 },
+      body: { draft: JSON.stringify({ content: "older", savedAt: 1 }) },
+    });
+    const drafts = new DeviceDrafts(store);
+    installDeviceDrafts(drafts);
+    const { container } = render(
+      <ThemeProvider>
+        <EditorPane path={HERE} />
+      </ThemeProvider>,
+    );
+    const text = () => container.querySelector(".cm-content")?.textContent;
+    const el = await waitFor(() => {
+      const found = container.querySelector(".cm-content");
+      if (!(found instanceof HTMLElement)) throw new Error("editor not up");
+      return found;
+    });
+    const view = EditorView.findFromDOM(el);
+    if (!view) throw new Error("no editor view");
+    if (typing !== null) {
+      act(() => {
+        view.dispatch({
+          changes: { from: view.state.doc.length, insert: typing },
+          userEvent: "input",
+        });
+      });
+    }
+    await act(() => drafts.load());
+    return { alert: await offer(), text };
+  }
+
+  it("say nothing of typing when nothing was typed", async () => {
+    const { alert } = await openedLate(null);
+    expect(within(alert).queryByText(TYPED)).toBeNull();
+    expect(within(alert).queryByText(NOT_KEPT)).toBeNull();
+  });
+
+  it("say what Restore replaces, and both lines go with Discard, which keeps the typing", async () => {
+    const { alert, text } = await openedLate(" typed");
+    expect(within(alert).getByText(TYPED)).toBeTruthy();
+    expect(within(alert).getByText(NOT_KEPT)).toBeTruthy();
+    fireEvent.click(within(alert).getByRole("button", { name: "Discard" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("alert", { name: /Unsaved edits/ })).toBeNull(),
+    );
+    expect(screen.queryByText(TYPED)).toBeNull();
+    expect(screen.queryByText(NOT_KEPT)).toBeNull();
+    expect(text()).toBe("disk typed");
+  });
+
+  it("both lines go with Restore, which puts the older edits in", async () => {
+    const { alert, text } = await openedLate(" typed");
+    expect(within(alert).getByText(TYPED)).toBeTruthy();
+    fireEvent.click(within(alert).getByRole("button", { name: "Restore" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("alert", { name: /Unsaved edits/ })).toBeNull(),
+    );
+    expect(screen.queryByText(TYPED)).toBeNull();
+    expect(screen.queryByText(NOT_KEPT)).toBeNull();
+    expect(text()).toBe("older");
   });
 });

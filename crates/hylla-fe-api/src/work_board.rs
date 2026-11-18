@@ -5730,6 +5730,64 @@ mod tests {
         assert_eq!(referrer_name(&work, &gone.id).await.unwrap(), None);
     }
 
+    /// A referrer that also has an edge of a kind this build does not know is
+    /// still named: the delete answers the named refusal, not a work error.
+    #[tokio::test]
+    async fn a_referrer_with_an_unknown_edge_kind_is_named_in_the_refusal() {
+        use hylla_model::{ChangeSet, ConfidenceTier, Edge, EdgeFamily, Snapshot, SnapshotWindow};
+        let work = work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+        let target = work.create_card(free_card("target"), &cols).await.unwrap();
+        let elsewhere = work
+            .create_card(free_card("elsewhere"), &cols)
+            .await
+            .unwrap();
+        let pointer = work
+            .create(
+                node(WorkNodeKind::Comment, "pointer", "see target"),
+                &[(WorkEdgeKind::On, elsewhere.id.clone())],
+            )
+            .await
+            .unwrap();
+        // The only edge from the comment into the target is of a later
+        // build's kind, written as that build would.
+        let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").unwrap());
+        work.storage()
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                nodes: Vec::new(),
+                edges: vec![Edge {
+                    from: pointer.id.clone(),
+                    to: target.id.clone(),
+                    edge_family: EdgeFamily::DependsOn,
+                    relation_kind: Some("kind_from_a_later_build".into()),
+                    scope,
+                    algo_provenance: "fixture".into(),
+                    confidence: 1.0,
+                    confidence_tier: ConfidenceTier::Extracted,
+                    veracity: None,
+                    version: SnapshotWindow::open(Snapshot::new(
+                        work.high_water().await.unwrap().value() + Snapshot::SCALE,
+                    )),
+                    span: None,
+                }],
+                evict_file_paths: Vec::new(),
+            })
+            .await
+            .unwrap();
+
+        let held = kanban_card_delete(&work, target.id.as_str(), &target.uuid.to_string(), &[])
+            .await
+            .expect_err("the comment still points at the card");
+        assert!(
+            matches!(&held, CardDeleteError::StillReferenced { by, names, .. }
+                if by == &[pointer.id.as_str().to_owned()]
+                    && names == &["a comment on the card “elsewhere”".to_owned()]),
+            "{held:?}"
+        );
+        assert!(work.node(&target.id).await.is_ok(), "nothing closed");
+    }
+
     #[test]
     fn unescape_inverts_the_projection_escape_and_refuses_unknown() {
         let id = crate::parse_node_id("hylla.work@main/card/x").expect("id");

@@ -1548,7 +1548,7 @@ impl WorkGraph {
         unreadable.into_iter().next().map_or(Ok(offered), Err)
     }
 
-    /// Settles the queue after `deleted` landed, in one write: with `end`, each duty
+    /// Settles the queue after `deleted` landed, in one write: each duty
     /// on the deleted card that is not finished is ended in the queue's first
     /// finished state and kept; then everything the delete closed and every duty
     /// ended is released, as [`queue_released`](Self::queue_released) releases one
@@ -1564,13 +1564,12 @@ impl WorkGraph {
     pub(crate) async fn queue_deleted(
         &self,
         deleted: &crate::CardDeletion,
-        end: bool,
         by: &str,
         rules: QueueRules<'_>,
     ) -> Result<DeletedDuties, WorkError> {
         let retry = WriteRetry::new(self.lock);
         loop {
-            match self.queue_deleted_once(deleted, end, by, rules).await {
+            match self.queue_deleted_once(deleted, by, rules).await {
                 Err(WorkError::Drift { .. }) if retry.again() => {}
                 other => return other,
             }
@@ -1580,7 +1579,6 @@ impl WorkGraph {
     async fn queue_deleted_once(
         &self,
         deleted: &crate::CardDeletion,
-        end: bool,
         by: &str,
         rules: QueueRules<'_>,
     ) -> Result<DeletedDuties, WorkError> {
@@ -1621,7 +1619,7 @@ impl WorkGraph {
             .states
             .iter()
             .find(|state| state.means == QueueStateMeans::Finished);
-        if let Some(finished) = finished.filter(|_| end) {
+        if let Some(finished) = finished {
             let at = now_rfc3339().map_err(|reason| WorkError::Clock { reason })?;
             // Rows this write reads on the card, not only those the delete listed: a
             // duty set on the card while the delete landed is ended too. A row this

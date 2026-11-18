@@ -1,5 +1,5 @@
 //! Data-directory resolution — the SOLE authority for where Hylla's on-disk
-//! state lives (INV-010).
+//! state lives.
 //!
 //! One resolver means no surface can fall back to a cwd-relative db or an
 //! in-memory open that never persists: every db/blob path in the workspace
@@ -24,16 +24,24 @@
 //! most-specific `storage.db_path` override still wins for the corpus db
 //! only (reported via provenance); `settings.db` and `blobs/` always stay
 //! under the resolved root. The `:memory:` sentinel is preserved verbatim.
+//!
+//! A process carrying a test marker never reaches a real data root: not by the
+//! platform default, not by a named or fed root, and not by a `storage.db_path`.
+//! A real root is the platform data folder joined with either leaf (the
+//! installed app's and its `-dev` twin), under the account's home from the
+//! account database and under the `HOME`-based default alike.
+
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
 
 use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::ConfigError;
 use crate::provenance::Provenance;
 
-/// The platform application identifier — MUST match the Tauri bundle
-/// `identifier` in `app/src-tauri/tauri.conf.json` so a Tauri-fed
-/// `app_data_dir` and the platform-computed default resolve to the same
-/// root when no explicit override is present.
+/// The leaf of the platform-default data root. It is not the Tauri bundle
+/// identifier (`app.hylla`): the desktop app feeds no base, so it resolves this
+/// same root as every other host.
 pub const HYLLA_APP_ID: &str = "io.hylla.app";
 
 /// The cascade key holding an explicit, verbatim data-directory override
@@ -160,7 +168,7 @@ pub struct ResolvedPath {
     pub provenance: PathProvenance,
 }
 
-/// The fully-resolved set of Hylla data paths (INV-010), each carrying
+/// The fully-resolved set of Hylla data paths, each carrying
 /// its own provenance so a diagnostic can explain every location.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataDirs {
@@ -178,9 +186,9 @@ pub struct DataDirs {
 
 impl DataDirs {
     /// The audit database (`audit.db` under [`DataDirs::root`]) — Hylla's THIRD
-    /// db, distinct from the corpus `hylla.db` and `settings.db` (INV-213:
-    /// per-agent tool-call audit stream, never the corpus; INV-214: its own
-    /// settable retention window). Always
+    /// db, distinct from the corpus `hylla.db` and `settings.db`: the
+    /// per-agent tool-call audit stream, never the corpus, with its own
+    /// settable retention window. Always
     /// resolves under the root, NEVER affected by a `storage.db_path` override
     /// (that key moves the CORPUS db only), mirroring [`DataDirs::settings_db`].
     ///
@@ -356,8 +364,23 @@ pub fn resolve_data_dirs(
     cascade: &crate::Cascade,
     fed_base: Option<&Utf8Path>,
 ) -> Result<DataDirs, ConfigError> {
-    let root = resolve_root(cascade, fed_base)?;
-    let corpus_db = resolve_corpus_db(cascade, &root.path)?;
+    resolve_data_dirs_against(cascade, fed_base, &production_real_roots)
+}
+
+/// [`resolve_data_dirs`] with the real roots supplied by the caller, so a test
+/// can keep a marked process out of made-up roots. `real_roots` runs only in a
+/// marked process: an unmarked one resolves exactly as it always has.
+fn resolve_data_dirs_against(
+    cascade: &crate::Cascade,
+    fed_base: Option<&Utf8Path>,
+    real_roots: &dyn Fn() -> Vec<PathBuf>,
+) -> Result<DataDirs, ConfigError> {
+    let marked = real_data_dir_trigger().map(|trigger| MarkedProcess {
+        trigger,
+        real_roots,
+    });
+    let root = resolve_root(cascade, fed_base, marked.as_ref())?;
+    let corpus_db = resolve_corpus_db(cascade, &root.path, marked.as_ref())?;
     let settings_db = ResolvedPath {
         path: root.path.join("settings.db"),
         provenance: PathProvenance::UnderRoot,
@@ -378,6 +401,7 @@ pub fn resolve_data_dirs(
 fn resolve_root(
     cascade: &crate::Cascade,
     fed_base: Option<&Utf8Path>,
+    marked: Option<&MarkedProcess<'_>>,
 ) -> Result<ResolvedPath, ConfigError> {
     // 1. Explicit `data_dir` key wins, verbatim, never suffixed. A present
     //    but malformed value (non-string) still errors loudly via
@@ -390,24 +414,36 @@ fn resolve_root(
                 key: DATA_DIR_KEY.to_owned(),
             });
         }
+        let path = Utf8PathBuf::from(resolved.value);
+        if let Some(marked) = marked {
+            marked.refuse_real(&path, RealDataDirRule::NamedRoot)?;
+        }
         return Ok(ResolvedPath {
-            path: Utf8PathBuf::from(resolved.value),
+            path,
             provenance: PathProvenance::DataDirKey(resolved.provenance),
         });
     }
 
     // 2. Tauri-fed base, with a `-dev` leaf suffix in debug builds.
     if let Some(base) = fed_base {
+        let path = suffix_leaf(base)?;
+        if let Some(marked) = marked {
+            marked.refuse_real(&path, RealDataDirRule::FedBase)?;
+        }
         return Ok(ResolvedPath {
-            path: suffix_leaf(base)?,
+            path,
             provenance: PathProvenance::FedBase,
         });
     }
 
     // 3. Platform default `dirs::data_dir()/io.hylla.app`, `-dev` leaf in debug.
     let path = platform_default_root()?;
-    if let Some(trigger) = real_data_dir_trigger() {
-        return Err(ConfigError::RealDataDirRefused { path, trigger });
+    if let Some(marked) = marked {
+        return Err(ConfigError::RealDataDirRefused {
+            path,
+            trigger: marked.trigger,
+            rule: RealDataDirRule::PlatformDefault,
+        });
     }
     Ok(ResolvedPath {
         path,
@@ -434,6 +470,285 @@ pub fn user_ssh_dir() -> Option<std::path::PathBuf> {
     dirs::home_dir().map(|home| home.join(".ssh"))
 }
 
+/// Which rule refused a test process a data path. Named in the refusal, so it
+/// says why it fired as well as what it refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RealDataDirRule {
+    /// Nothing named a root, and the platform default is a real one.
+    PlatformDefault,
+    /// `HYLLA_DATA_DIR` or `data_dir` names a real root or a folder inside one.
+    NamedRoot,
+    /// The fed base resolves to a real root or a folder inside one.
+    FedBase,
+    /// `storage.db_path` names a real root or a path inside one.
+    DbPath,
+}
+
+impl std::fmt::Display for RealDataDirRule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::PlatformDefault => "the real platform data directory",
+            Self::NamedRoot => "a named data directory that is the real data folder or inside it",
+            Self::FedBase => "a fed data directory that is the real data folder or inside it",
+            Self::DbPath => "a `storage.db_path` that is the real data folder or inside it",
+        })
+    }
+}
+
+/// A process carrying a test marker, and where its real roots come from.
+struct MarkedProcess<'a> {
+    trigger: &'static str,
+    real_roots: &'a dyn Fn() -> Vec<PathBuf>,
+}
+
+impl MarkedProcess<'_> {
+    /// Refuses `path` when it is a real root or lies inside one.
+    fn refuse_real(&self, path: &Utf8Path, rule: RealDataDirRule) -> Result<(), ConfigError> {
+        if reaches_real_root(path.as_std_path(), &(self.real_roots)()) {
+            return Err(ConfigError::RealDataDirRefused {
+                path: path.to_owned(),
+                trigger: self.trigger,
+                rule,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The two leaves a real root ends in: the installed app's and its `-dev`
+/// twin. Both, whatever this build is, so a debug test cannot reach the
+/// release root and a release test cannot reach the dev one.
+fn real_root_leaves() -> [String; 2] {
+    [
+        HYLLA_APP_ID.to_owned(),
+        format!("{HYLLA_APP_ID}{DEV_SUFFIX}"),
+    ]
+}
+
+/// Each base joined with both leaves.
+fn roots_in(bases: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    bases
+        .into_iter()
+        .flat_map(|base| real_root_leaves().map(|leaf| base.join(leaf)))
+        .collect()
+}
+
+/// The real roots of the account whose home is `home`, built the way
+/// [`dirs::data_dir`] builds its base from a home.
+///
+/// macOS: `Library/Application Support`. Other unix: `.local/share`, the base
+/// `dirs` uses when `XDG_DATA_HOME` is unset. A set `XDG_DATA_HOME` is a
+/// variable like `HOME`, so only the `dirs`-based roots cover it. Windows:
+/// none, because its data folder does not come from a home folder; only the
+/// `dirs`-based roots apply there, as before.
+fn real_roots_under(home: &Path) -> Vec<PathBuf> {
+    let base = if cfg!(target_os = "macos") {
+        Some(home.join("Library").join("Application Support"))
+    } else if cfg!(unix) {
+        Some(home.join(".local").join("share"))
+    } else {
+        None
+    };
+    roots_in(base)
+}
+
+/// The real roots under the account's home and under the `dirs` data base.
+/// The account's home comes from the account database, which no variable
+/// moves, so a test that changes `HOME` is still kept out of the real root.
+/// The `dirs` base follows `HOME` and `XDG_DATA_HOME`, and its roots are kept
+/// too.
+fn real_roots_from(account_home: Option<&Path>, dirs_base: Option<PathBuf>) -> Vec<PathBuf> {
+    let mut roots = account_home.map(real_roots_under).unwrap_or_default();
+    roots.extend(roots_in(dirs_base));
+    roots
+}
+
+/// The real roots of the account this process runs as.
+fn production_real_roots() -> Vec<PathBuf> {
+    real_roots_from(account_home(), dirs::data_dir())
+}
+
+/// The account's home from the account database, read once per process.
+/// `None` when the database names none; then only the `dirs`-based roots keep
+/// a marked process out, and that is said once on stderr.
+#[cfg(unix)]
+fn account_home() -> Option<&'static Path> {
+    static HOME: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| {
+        let home = account_home_from_database();
+        if home.is_none() {
+            eprintln!(
+                "hylla-config: the account database names no home folder; a test process is \
+                 kept out of the data roots under HOME only"
+            );
+        }
+        home
+    })
+    .as_deref()
+}
+
+/// Windows keeps the `dirs`-based roots only.
+#[cfg(not(unix))]
+fn account_home() -> Option<&'static Path> {
+    None
+}
+
+/// The home folder of the account this process runs as, read with
+/// `getpwuid_r`. `None` when there is no record, no home or a relative one.
+#[cfg(unix)]
+fn account_home_from_database() -> Option<PathBuf> {
+    use std::ffi::{CStr, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+
+    // A record never needs this much; past it the database is broken.
+    const MAX_BUF: usize = 1 << 20;
+    // SAFETY: sysconf reads a system constant and touches no memory of ours.
+    let suggested = unsafe { libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX) };
+    // -1 means the system names no size.
+    let mut len = usize::try_from(suggested)
+        .ok()
+        .filter(|n| *n > 0)
+        .unwrap_or(4096);
+    // SAFETY: getuid cannot fail and touches no memory of ours.
+    let uid = unsafe { libc::getuid() };
+    loop {
+        let mut buf = vec![0u8; len];
+        // SAFETY: an all-zero passwd is a valid value of a C struct of
+        // pointers and integers; getpwuid_r fills it.
+        let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: every pointer is to live memory of the length passed, and
+        // `buf` outlives every read of the strings `pwd` points into.
+        let rc = unsafe {
+            libc::getpwuid_r(
+                uid,
+                &raw mut pwd,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &raw mut found,
+            )
+        };
+        // A record longer than the buffer asks for a bigger one.
+        if rc == libc::ERANGE && len < MAX_BUF {
+            len *= 2;
+            continue;
+        }
+        if rc != 0 || found.is_null() || pwd.pw_dir.is_null() {
+            return None;
+        }
+        // SAFETY: pw_dir is non-null and points into `buf`, NUL-terminated by
+        // getpwuid_r.
+        let dir = unsafe { CStr::from_ptr(pwd.pw_dir) };
+        let home = PathBuf::from(OsStr::from_bytes(dir.to_bytes()));
+        return home.is_absolute().then_some(home);
+    }
+}
+
+/// Whether `candidate` is one of `real_roots` or lies inside one. Both sides
+/// are compared as paths after [`normalise`], component by component, so
+/// `/x/ab` is not inside `/x/a`. Reads nothing from the environment.
+fn reaches_real_root(candidate: &Path, real_roots: &[PathBuf]) -> bool {
+    let candidate = normalise(candidate);
+    real_roots
+        .iter()
+        .any(|root| is_within(&candidate, &normalise(root)))
+}
+
+/// `path` where creating it would land: walked one component at a time from
+/// its absolute form, as the system walks it. A link is followed where it
+/// stands, so a `..` before or after it lands where the system lands. A name
+/// that does not exist is kept: once made it is a plain folder.
+fn normalise(path: &Path) -> PathBuf {
+    // The steps still to walk, the next one last.
+    let mut todo = steps(&absolute(path));
+    todo.reverse();
+    let mut cur = PathBuf::new();
+    let mut hops = 0;
+    while let Some(step) = todo.pop() {
+        match step {
+            Step::Prefix(prefix) => cur = PathBuf::from(prefix),
+            Step::Root => {
+                // Keeps a Windows drive; on Unix this is `/`.
+                let mut root = match cur.components().next() {
+                    Some(Component::Prefix(prefix)) => PathBuf::from(prefix.as_os_str()),
+                    _ => PathBuf::new(),
+                };
+                root.push(Component::RootDir);
+                cur = root;
+            }
+            Step::Up => {
+                cur.pop();
+            }
+            Step::Name(name) => {
+                cur.push(name);
+                // Past the limit the name is kept as it is. That is safe: the
+                // limit is at least the system's, so the system refuses such
+                // a path with a loop error and creates nothing through it.
+                if hops < MAX_LINK_HOPS
+                    && let Ok(target) = std::fs::read_link(&cur)
+                {
+                    hops += 1;
+                    // A relative target starts at the link's folder; an
+                    // absolute one starts again at its root.
+                    cur.pop();
+                    todo.extend(steps(&target).into_iter().rev());
+                }
+            }
+        }
+    }
+    cur
+}
+
+/// `path` made absolute against the working directory.
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Links followed at most this many times in one walk: Linux's own limit,
+/// and above macOS's 32.
+const MAX_LINK_HOPS: u32 = 40;
+
+/// One step of a path walk.
+enum Step {
+    Prefix(OsString),
+    Root,
+    Up,
+    Name(OsString),
+}
+
+/// The steps of `path` in order, with `.` dropped.
+fn steps(path: &Path) -> Vec<Step> {
+    path.components()
+        .filter_map(|part| match part {
+            Component::Prefix(prefix) => Some(Step::Prefix(prefix.as_os_str().to_owned())),
+            Component::RootDir => Some(Step::Root),
+            Component::CurDir => None,
+            Component::ParentDir => Some(Step::Up),
+            Component::Normal(name) => Some(Step::Name(name.to_owned())),
+        })
+        .collect()
+}
+
+/// Whether `path` is `root` or below it, by whole components. Without case on
+/// macOS, whose default volumes fold case. An empty `root` holds nothing.
+fn is_within(path: &Path, root: &Path) -> bool {
+    let mut parts = path.components();
+    root.components().next().is_some()
+        && root
+            .components()
+            .all(|want| parts.next().is_some_and(|have| same_name(have, want)))
+}
+
+/// Two path components name the same entry.
+fn same_name(a: Component<'_>, b: Component<'_>) -> bool {
+    if cfg!(target_os = "macos") {
+        a.as_os_str().to_string_lossy().to_lowercase()
+            == b.as_os_str().to_string_lossy().to_lowercase()
+    } else {
+        a == b
+    }
+}
+
 /// The platform default root, computed without being claimed.
 fn platform_default_root() -> Result<Utf8PathBuf, ConfigError> {
     let std_base = dirs::data_dir().ok_or(ConfigError::NoPlatformDataDir)?;
@@ -447,20 +762,22 @@ fn platform_default_root() -> Result<Utf8PathBuf, ConfigError> {
 fn resolve_corpus_db(
     cascade: &crate::Cascade,
     root: &Utf8Path,
+    marked: Option<&MarkedProcess<'_>>,
 ) -> Result<ResolvedPath, ConfigError> {
     // A blank db path is SQLite's private anonymous temp db (silent
     // zero-persistence), so it is refused; `:memory:` is a distinct, explicit
     // sentinel that survives the blank check untouched.
     if let Some(resolved) = declared_non_blank_path(cascade, DB_PATH_KEY)? {
-        let provenance = if resolved.value == MEMORY_SENTINEL {
+        let path = Utf8PathBuf::from(resolved.value);
+        let provenance = if path.as_str() == MEMORY_SENTINEL {
             PathProvenance::Memory
         } else {
+            if let Some(marked) = marked {
+                marked.refuse_real(&path, RealDataDirRule::DbPath)?;
+            }
             PathProvenance::DbPathOverride(resolved.provenance)
         };
-        return Ok(ResolvedPath {
-            path: Utf8PathBuf::from(resolved.value),
-            provenance,
-        });
+        return Ok(ResolvedPath { path, provenance });
     }
     Ok(ResolvedPath {
         path: root.join("hylla.db"),
@@ -646,10 +963,16 @@ mod tests {
         let err = resolve_data_dirs(&Cascade::new(), None)
             .expect_err("a test process must never reach the real data dir");
 
-        let ConfigError::RealDataDirRefused { path, trigger } = &err else {
+        let ConfigError::RealDataDirRefused {
+            path,
+            trigger,
+            rule,
+        } = &err
+        else {
             panic!("expected RealDataDirRefused, got {err:?}");
         };
         assert_eq!(*trigger, TEST_NO_REAL_DATA_DIR_VAR);
+        assert_eq!(*rule, RealDataDirRule::PlatformDefault);
         assert_eq!(
             path,
             &platform_default_root().expect("platform root computes")
@@ -674,22 +997,372 @@ mod tests {
         );
     }
 
-    /// Guard: the refusal binds ONLY the platform fallback. A declared
-    /// `data_dir` and a fed base are the two ways a test names its own temp
-    /// root, and refusing either would make the guard unsatisfiable.
+    /// Control for the named-root rule: a declared `data_dir` and a fed base
+    /// are the two ways a test names its own temp root, and with the marker set
+    /// both still resolve while they lie outside every real root. Refusing them
+    /// would make the guard unsatisfiable.
+    /// Catches: a refusal that fires on any named root, not only a real one.
+    #[cfg(unix)]
     #[test]
-    fn declared_root_and_fed_base_still_resolve_with_the_marker_set() {
+    fn a_marked_process_naming_an_ordinary_temporary_folder_resolves() {
+        let account = made_up_account();
         let _lock = crate::lock_env();
         let _named = crate::RestoreVar::unset(TEST_NO_REAL_DATA_DIR_VAR);
         let _nextest = crate::RestoreVar::unset(NEXTEST_MARKER_VAR);
         let _set = crate::RestoreVar::set(TEST_NO_REAL_DATA_DIR_VAR, "1");
 
-        let declared = resolve_data_dirs(&cascade_from(&[("HYLLA_DATA_DIR", "/tmp/t")]), None)
+        let ordinary = account.path("ordinary");
+        let declared = account
+            .resolve(&cascade_from(&[(DATA_DIR_VAR, ordinary.as_str())]), None)
             .expect("declared root resolves");
-        assert_eq!(declared.root.path, Utf8PathBuf::from("/tmp/t"));
-        let fed = resolve_data_dirs(&Cascade::new(), Some(Utf8Path::new("/tmp/fed")))
+        assert_eq!(declared.root.path, ordinary);
+        let fed_base = account.path("fed").join(HYLLA_APP_ID);
+        let fed = account
+            .resolve(&Cascade::new(), Some(fed_base.as_path()))
             .expect("fed base resolves");
         assert_eq!(fed.root.provenance, PathProvenance::FedBase);
+    }
+
+    /// A made-up account under a temp folder: its home, and its real roots
+    /// made on disk so links and other spellings resolve through the file
+    /// system. No test of the named-root rule looks at a real home.
+    #[cfg(unix)]
+    struct MadeUpAccount {
+        tmp: tempfile::TempDir,
+        home: PathBuf,
+        roots: Vec<PathBuf>,
+    }
+
+    #[cfg(unix)]
+    fn made_up_account() -> MadeUpAccount {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let home = tmp.path().join("account");
+        let roots = real_roots_under(&home);
+        for root in &roots {
+            std::fs::create_dir_all(root).expect("made-up root");
+        }
+        MadeUpAccount { tmp, home, roots }
+    }
+
+    #[cfg(unix)]
+    impl MadeUpAccount {
+        /// `rel` under the temp folder, outside the made-up home.
+        fn path(&self, rel: &str) -> Utf8PathBuf {
+            utf8(self.tmp.path().join(rel))
+        }
+
+        /// The made-up root whose leaf is `leaf`.
+        fn root(&self, leaf: &str) -> Utf8PathBuf {
+            let root = self
+                .roots
+                .iter()
+                .find(|root| root.file_name().is_some_and(|name| name == leaf))
+                .expect("a made-up root with that leaf");
+            utf8(root.clone())
+        }
+
+        /// The installed app's made-up root.
+        fn stable_root(&self) -> Utf8PathBuf {
+            self.root(HYLLA_APP_ID)
+        }
+
+        /// Resolves against this account's made-up roots only.
+        fn resolve(
+            &self,
+            cascade: &Cascade,
+            fed_base: Option<&Utf8Path>,
+        ) -> Result<DataDirs, ConfigError> {
+            resolve_data_dirs_against(cascade, fed_base, &|| self.roots.clone())
+        }
+
+        /// Resolves `named` as `HYLLA_DATA_DIR`.
+        fn resolve_named(&self, named: &str) -> Result<DataDirs, ConfigError> {
+            self.resolve(&cascade_from(&[(DATA_DIR_VAR, named)]), None)
+        }
+    }
+
+    #[cfg(unix)]
+    fn utf8(path: PathBuf) -> Utf8PathBuf {
+        Utf8PathBuf::from_path_buf(path).expect("utf8 temp path")
+    }
+
+    /// The rule a refusal names, or `None` when `result` is not a refusal.
+    #[cfg(unix)]
+    fn refused_by(result: &Result<DataDirs, ConfigError>) -> Option<RealDataDirRule> {
+        match result {
+            Err(ConfigError::RealDataDirRefused { rule, .. }) => Some(*rule),
+            _ => None,
+        }
+    }
+
+    /// Holds the marker for one test, under the env lock.
+    #[cfg(unix)]
+    struct Marked {
+        _set: crate::RestoreVar,
+        _nextest: crate::RestoreVar,
+        _named: crate::RestoreVar,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    #[cfg(unix)]
+    fn marked() -> Marked {
+        let lock = crate::lock_env();
+        let named = crate::RestoreVar::unset(TEST_NO_REAL_DATA_DIR_VAR);
+        let nextest = crate::RestoreVar::unset(NEXTEST_MARKER_VAR);
+        let set = crate::RestoreVar::set(TEST_NO_REAL_DATA_DIR_VAR, "1");
+        Marked {
+            _set: set,
+            _nextest: nextest,
+            _named: named,
+            _lock: lock,
+        }
+    }
+
+    /// A marked process naming the real root is refused, by the named-root
+    /// rule, and the message says which rule. A fed base that resolves onto a
+    /// real root is refused the same way.
+    /// Catches: a guard that binds only the platform default.
+    #[cfg(unix)]
+    #[test]
+    fn a_marked_process_naming_the_real_root_is_refused() {
+        let account = made_up_account();
+        let _marked = marked();
+        let real = account.stable_root();
+
+        let err = account.resolve_named(real.as_str()).expect_err("refused");
+        let ConfigError::RealDataDirRefused {
+            path,
+            trigger,
+            rule,
+        } = &err
+        else {
+            panic!("expected RealDataDirRefused, got {err:?}");
+        };
+        assert_eq!(
+            (path, *trigger, *rule),
+            (&real, TEST_NO_REAL_DATA_DIR_VAR, RealDataDirRule::NamedRoot)
+        );
+        assert!(
+            err.to_string()
+                .contains("is the real data folder or inside it"),
+            "{err}"
+        );
+
+        // The fed leaf takes this build's suffix, which lands on one of the two
+        // real roots either way.
+        let fed = account.resolve(&Cascade::new(), Some(real.as_path()));
+        assert_eq!(refused_by(&fed), Some(RealDataDirRule::FedBase), "{fed:?}");
+    }
+
+    /// The `-dev` twin is a real root whatever this build is.
+    /// Catches: comparing only this build's flavour of the leaf.
+    #[cfg(unix)]
+    #[test]
+    fn a_marked_process_naming_the_dev_twin_is_refused() {
+        let account = made_up_account();
+        let _marked = marked();
+        let twin = account.root(&format!("{HYLLA_APP_ID}{DEV_SUFFIX}"));
+        let result = account.resolve_named(twin.as_str());
+        assert_eq!(
+            refused_by(&result),
+            Some(RealDataDirRule::NamedRoot),
+            "{result:?}"
+        );
+    }
+
+    /// A folder inside a real root, existing or not, is refused.
+    /// Catches: refusing only the root itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_marked_process_naming_a_folder_inside_the_real_root_is_refused() {
+        let account = made_up_account();
+        let _marked = marked();
+        let real = account.stable_root();
+        std::fs::create_dir_all(real.join("made")).expect("inner folder");
+        for inner in [real.join("made"), real.join("not/made/yet")] {
+            let result = account.resolve_named(inner.as_str());
+            assert_eq!(
+                refused_by(&result),
+                Some(RealDataDirRule::NamedRoot),
+                "{inner}: {result:?}"
+            );
+        }
+    }
+
+    /// A sibling whose name only begins like a real root's leaf is not inside
+    /// it: containment is by whole components.
+    /// Catches: a string-prefix test, under which `/x/ab` is inside `/x/a`.
+    #[cfg(unix)]
+    #[test]
+    fn a_sibling_whose_name_begins_like_the_real_root_resolves() {
+        let account = made_up_account();
+        let _marked = marked();
+        let base = account.stable_root();
+        let base = base.parent().expect("root has a base");
+        for leaf in ["io.hylla.apple", "io.hylla.app-devx", "io.hylla.app2"] {
+            let sibling = base.join(leaf);
+            let dirs = account
+                .resolve_named(sibling.as_str())
+                .unwrap_or_else(|err| panic!("{sibling}: {err}"));
+            assert_eq!(dirs.root.path, sibling);
+        }
+    }
+
+    /// A link to an ordinary folder, reached after a `..` past a folder not
+    /// made yet, resolves: following links does not refuse every link.
+    /// Catches: a walk that treats any link as a way into the real root.
+    #[cfg(unix)]
+    #[test]
+    fn a_marked_process_naming_a_link_to_an_ordinary_folder_resolves() {
+        let account = made_up_account();
+        let _marked = marked();
+        let ordinary = account.path("ordinary");
+        std::fs::create_dir_all(&ordinary).expect("ordinary folder");
+        std::os::unix::fs::symlink(&ordinary, account.path("link-to-ordinary")).expect("link");
+        let named = account.path("not-made/../link-to-ordinary/inner");
+        let dirs = account
+            .resolve_named(named.as_str())
+            .unwrap_or_else(|err| panic!("{named}: {err}"));
+        assert_eq!(dirs.root.path, named);
+    }
+
+    /// Another spelling of the real root is still the real root: a link to
+    /// it, a chain of links, a link to a folder not made yet inside it, a
+    /// `..` that comes back, a link reached after a `..` past a folder not
+    /// made yet, a trailing slash, and on macOS another letter case.
+    /// Catches: comparing the strings as given, and resolving links only in
+    /// the part of the path that exists.
+    #[cfg(unix)]
+    #[test]
+    fn a_marked_process_reaching_the_real_root_through_a_link_or_dots_is_refused() {
+        let account = made_up_account();
+        let _marked = marked();
+        let real = account.stable_root();
+        let base = real.parent().expect("root has a base").to_owned();
+
+        let link = account.path("link-to-root");
+        std::os::unix::fs::symlink(&real, &link).expect("link");
+        let pending = account.path("link-to-new-folder");
+        std::os::unix::fs::symlink(real.join("new-folder"), &pending).expect("link");
+        std::os::unix::fs::symlink(&real, base.join("link-in-base")).expect("link");
+        // Relative, so the second hop starts at the first link's folder.
+        std::os::unix::fs::symlink("link-to-root", account.path("link-to-link")).expect("link");
+
+        let mut spellings = vec![
+            link.to_string(),
+            link.join("inner").to_string(),
+            pending.to_string(),
+            base.join("not-made/../link-in-base").to_string(),
+            base.join("not-made/../link-in-base/inner").to_string(),
+            account.path("not-made/../link-to-link/inner").to_string(),
+            base.join("not-made/../io.hylla.app").to_string(),
+            real.join("inner/..").to_string(),
+            real.join(".").to_string(),
+            format!("{real}/"),
+            format!(
+                "{}/../account/{}",
+                account.home.display(),
+                real.strip_prefix(&account.home).expect("root under home")
+            ),
+        ];
+        if cfg!(target_os = "macos") {
+            spellings.push(base.join("IO.Hylla.App").to_string());
+        }
+        for spelling in spellings {
+            let result = account.resolve_named(&spelling);
+            assert_eq!(
+                refused_by(&result),
+                Some(RealDataDirRule::NamedRoot),
+                "{spelling}: {result:?}"
+            );
+        }
+    }
+
+    /// A `storage.db_path` into a real root is refused even when the root
+    /// itself is an ordinary temp folder; `:memory:` is never a path.
+    /// Catches: guarding the root but not the corpus override.
+    #[cfg(unix)]
+    #[test]
+    fn a_marked_process_with_a_db_path_into_the_real_root_is_refused() {
+        let account = made_up_account();
+        let _marked = marked();
+        let ordinary = account.path("ordinary");
+        let into_real = account.stable_root().join("hylla.db");
+        let result = account.resolve(
+            &cascade_from(&[
+                (DATA_DIR_VAR, ordinary.as_str()),
+                ("HYLLA_STORAGE__DB_PATH", into_real.as_str()),
+            ]),
+            None,
+        );
+        assert_eq!(
+            refused_by(&result),
+            Some(RealDataDirRule::DbPath),
+            "{result:?}"
+        );
+
+        let memory = account
+            .resolve(
+                &cascade_from(&[
+                    (DATA_DIR_VAR, ordinary.as_str()),
+                    ("HYLLA_STORAGE__DB_PATH", MEMORY_SENTINEL),
+                ]),
+                None,
+            )
+            .expect("memory resolves");
+        assert_eq!(memory.corpus_db.provenance, PathProvenance::Memory);
+    }
+
+    /// The roots built from the account's home stay put when `HOME` moves, and
+    /// the roots under the moved `HOME` are kept too. Pure functions only: the
+    /// account home is made up and `HOME` points into the same temp folder.
+    /// Catches: taking the real root from `HOME`, which a test can change.
+    #[cfg(unix)]
+    #[test]
+    fn a_changed_home_does_not_move_the_real_root() {
+        let account = made_up_account();
+        let moved = account.tmp.path().join("moved-home");
+        let _lock = crate::lock_env();
+        let _home = crate::RestoreVar::set("HOME", &moved);
+        let _xdg = crate::RestoreVar::unset("XDG_DATA_HOME");
+
+        let roots = real_roots_from(Some(account.home.as_path()), dirs::data_dir());
+        let in_account = account.stable_root().join("hylla.db");
+        let in_moved = real_roots_under(&moved)[0].join("hylla.db");
+        let ordinary = account.tmp.path().join("ordinary");
+        assert_eq!(
+            (
+                reaches_real_root(in_account.as_std_path(), &roots),
+                reaches_real_root(&in_moved, &roots),
+                reaches_real_root(&ordinary, &roots),
+            ),
+            (true, true, false)
+        );
+    }
+
+    /// An unmarked process naming the real root resolves it verbatim, as the
+    /// app's own children do, and never computes the real roots at all.
+    /// Catches: a guard that changes behaviour for an unmarked process.
+    #[cfg(unix)]
+    #[test]
+    fn an_unmarked_process_naming_the_real_root_resolves() {
+        let account = made_up_account();
+        let _lock = crate::lock_env();
+        let _named = crate::RestoreVar::unset(TEST_NO_REAL_DATA_DIR_VAR);
+        let _nextest = crate::RestoreVar::unset(NEXTEST_MARKER_VAR);
+        let real = account.stable_root();
+        let db = real.join("hylla.db");
+
+        let dirs = resolve_data_dirs_against(
+            &cascade_from(&[
+                (DATA_DIR_VAR, real.as_str()),
+                ("HYLLA_STORAGE__DB_PATH", db.as_str()),
+            ]),
+            None,
+            &|| -> Vec<PathBuf> { panic!("an unmarked process computes no real roots") },
+        )
+        .expect("resolves");
+        assert_eq!((dirs.root.path, dirs.corpus_db.path), (real, db));
     }
 
     /// Control for the refusal: with no marker set the SAME call resolves the
@@ -756,9 +1429,9 @@ mod tests {
         }
     }
 
-    /// (c) On macOS a fed_base equal to the platform-computed `app_data_dir`
-    /// resolves to the SAME root as the pure platform default — proving the
-    /// Tauri edge and the CLI agree when the bundle identifier matches.
+    /// (c) On macOS a fed_base of the platform data folder joined with
+    /// [`HYLLA_APP_ID`] resolves to the SAME root as the pure platform default,
+    /// so a host that feeds that base and one that feeds none agree.
     #[cfg(target_os = "macos")]
     #[test]
     fn fed_base_matches_platform_computed_root_when_identifier_matches() {
