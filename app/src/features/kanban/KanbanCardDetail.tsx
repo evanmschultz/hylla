@@ -83,6 +83,7 @@ import {
   type KanbanLink,
   type KanbanQuestion,
   type KanbanTag,
+  type NotHeld,
   type SavedAttachment,
 } from "@/lib/hylla";
 // `kept` names the recipients kept on the device here.
@@ -257,6 +258,7 @@ import {
   UnsentMarkup,
 } from "./markup/PhoneMarkupViews";
 import { canMarkUp } from "./markup/phoneMarkup";
+import { withNotHeld } from "./notHeld";
 import { ParentPickerList } from "./ParentPicker";
 import { openToReply, PickQuestionHint, startsOn } from "./pickQuestion";
 import { type CardWords, questionShown } from "./questionShown";
@@ -1998,12 +2000,17 @@ function CommentForm({
   reads: number;
   misses: Misses;
   threadReady: boolean;
-  /** The comment landed, as this node, to `sentTo`, so the board is stale. */
+  /**
+   * The comment landed, as this node, to `sentTo`, so the board is stale.
+   * `told` is what the core said of the names nobody holds, when its answer
+   * came back.
+   */
   onSaved: (
     nodeId: string,
     sentTo: readonly string[],
     intent: number,
     keepEditor?: boolean,
+    told?: NotHeld,
   ) => void;
   /**
    * A send started: what was said about the last one no longer holds, and
@@ -2178,20 +2185,22 @@ function CommentForm({
       sameSendContent(attempt.content, content),
     );
     let attemptedKey: string | null = null;
+    // Only an answer from the core can say it; a send found saved has none.
+    let told: NotHeld | undefined;
     try {
       const nodeId = await keys.send(content, async (key) => {
         attemptedKey = key;
-        return (
-          await client.kanbanCardComment(
-            cardId,
-            key,
-            text,
-            sentTo,
-            paths,
-            [],
-            sentLinks,
-          )
-        ).node_id;
+        const outcome = await client.kanbanCardComment(
+          cardId,
+          key,
+          text,
+          sentTo,
+          paths,
+          [],
+          sentLinks,
+        );
+        told = outcome.not_held;
+        return outcome.node_id;
       });
       setUncertain((held) =>
         held.filter((attempt) => attempt.key !== attemptedKey),
@@ -2202,7 +2211,7 @@ function CommentForm({
       setText("");
       setFiles([]);
       setLinks([]);
-      onSaved(nodeId, sentTo, intent);
+      onSaved(nodeId, sentTo, intent, undefined, told);
     } catch (err) {
       const failed = sendFailure(err);
       const stillUncertain =
@@ -3546,7 +3555,10 @@ export function KanbanCardDetail({
   person?: string | null;
   /** Who what the reader writes goes to unless they pick otherwise. */
   recipientsDefault?: readonly string[];
-  /** Everyone else the reader may address on any card. */
+  /**
+   * Who the board offers on any card, as the core decides: each session an
+   * agent holds now, the person and the defaults.
+   */
   participants?: readonly string[];
   /** Older names and the current name each means. */
   aliases?: Aliases;
@@ -3742,9 +3754,11 @@ export function KanbanCardDetail({
   const choices = recipientChoices(names, writers, person);
   // A comment on a board card starts with whoever is involved in it and no
   // default beside them; on the reader's own card that names no one, with no
-  // one. A run's step card names no one, so its comments start from the
-  // board's defaults. Until that card's history is here, who is off it is not
-  // known: the box names no one, and Send waits for the thread.
+  // one. Where the card names no one but the reader and the board no longer
+  // offers its author, from the defaults. A run's step card names no one, so
+  // its comments start from the board's defaults. Until that card's history
+  // is here, who is off it is not known: the box names no one, and Send
+  // waits for the thread.
   const startTo: readonly string[] =
     commentStartRecipients(card, names, person) ?? NO_NAMES;
   const commentRecipients: readonly string[] =
@@ -3792,7 +3806,10 @@ export function KanbanCardDetail({
     intent: number,
     said?: string,
   ): void => {
-    setSaved({ cardId, text: said ?? answeredMessage(outcome) });
+    setSaved({
+      cardId,
+      text: withNotHeld(said ?? answeredMessage(outcome), outcome.not_held),
+    });
     setSentFrom((was) => ({
       cardId,
       by: {
@@ -3947,7 +3964,11 @@ export function KanbanCardDetail({
     });
     setSaved({
       cardId: card.id,
-      text: words ?? `Moved to ${columnLabel(columns, outcome.column)}.`,
+      // An edit of who the card goes to can reach a name nobody holds.
+      text: withNotHeld(
+        words ?? `Moved to ${columnLabel(columns, outcome.column)}.`,
+        outcome.not_held,
+      ),
     });
     onMoved();
   };
@@ -4409,8 +4430,11 @@ export function KanbanCardDetail({
           );
         };
   // A marked copy landed on a new comment: said where a comment's is.
-  const markupSent = (nodeId: string): void => {
-    setSaved({ cardId: card.id, text: "Marked copy sent." });
+  const markupSent = (nodeId: string, told?: NotHeld): void => {
+    setSaved({
+      cardId: card.id,
+      text: withNotHeld("Marked copy sent.", told),
+    });
     head.sent();
     keepInView(nodeId);
     onAnswered();
@@ -5093,13 +5117,16 @@ export function KanbanCardDetail({
                     setSaved(null);
                     return bodyIntent.current;
                   }}
-                  onSaved={(nodeId, sentTo, intent, keepEditor) => {
+                  onSaved={(nodeId, sentTo, intent, keepEditor, told) => {
                     // A late confirmation must not change the newer editor's recipients.
                     if (!keepEditor)
                       setCommentTo(card, nextAfterSend(startTo, sentTo), {
                         typed: false,
                       });
-                    setSaved({ cardId: card.id, text: "Comment saved." });
+                    setSaved({
+                      cardId: card.id,
+                      text: withNotHeld("Comment saved.", told),
+                    });
                     // Said in the header, which a short window folded for the
                     // writing.
                     head.sent();

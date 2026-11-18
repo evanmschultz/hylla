@@ -108,6 +108,7 @@ import { keepScroll, scrolledFromTop, scrollToTop } from "./keepScroll";
 import { BOARD_DOWN, FEED_DOWN, LoadError } from "./LoadError";
 import { UnsentMarkup } from "./markup/PhoneMarkupViews";
 import { NewCardPanel } from "./NewCard";
+import { withNotHeld } from "./notHeld";
 import { openThreadNotice, useOpenCard } from "./openCard";
 import { sentTo } from "./recipients";
 import {
@@ -1453,8 +1454,8 @@ export default function KanbanPage({
               participants={board.participants}
               aliases={board.aliases}
               onClose={() => closeNew("button")}
-              onCreated={(title) => {
-                setNotice(`Created “${title}”.`);
+              onCreated={(title, _cardId, told) => {
+                setNotice(withNotHeld(`Created “${title}”.`, told));
                 closeNew("notice");
                 refresh();
               }}

@@ -12,6 +12,7 @@ import { More } from "@/components/ui/fold-more";
 import type {
   HyllaClient,
   KanbanAttachment,
+  NotHeld,
   SavedAttachment,
 } from "@/lib/hylla";
 import { type ReactElement, useEffect, useMemo, useState } from "react";
@@ -171,7 +172,8 @@ export function DesktopMarkupSheet({
   cardTitle: string;
   choices: readonly string[];
   defaultTo: readonly string[];
-  onSent: (nodeId: string) => void;
+  /** As {@link MarkupSheet}'s `onSent`. */
+  onSent: (nodeId: string, told?: NotHeld) => void;
 }): ReactElement | null {
   const draft = useDesktopMarkup((s) => s.draft);
   const clear = useDesktopMarkup((s) => s.clear);
@@ -231,9 +233,9 @@ export function DesktopMarkupSheet({
           },
         },
       ]}
-      onSent={(nodeId) => {
+      onSent={(nodeId, told) => {
         clear();
-        onSent(nodeId);
+        onSent(nodeId, told);
       }}
       onDiscard={async () => clear()}
       onLater={clear}

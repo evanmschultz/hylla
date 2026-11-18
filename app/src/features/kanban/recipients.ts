@@ -4,7 +4,8 @@
  * screen.
  *
  * Names come from the desktop's board read: the declared default
- * recipients, the card's writers and the person. None is written here, so
+ * recipients, the board's participants and the person; the card's writers
+ * only where the read does not say who is offered. None is written here, so
  * nothing about who an agent is lives in the screen's code.
  */
 
@@ -62,6 +63,27 @@ export interface BoardNames {
   defaults: readonly string[];
   participants: readonly string[];
   aliases: Aliases;
+}
+
+/**
+ * Whether the board read says who is offered. The core's `participants`
+ * always holds the person, so an empty list is a desktop that does not say,
+ * and the app then leaves no name out on its own.
+ */
+function offeredKnown(names: BoardNames): boolean {
+  return names.participants.length > 0;
+}
+
+/**
+ * Whether `name`, by its current name, is one the board offers: one of its
+ * participants or its defaults. Every name is where the read does not say.
+ */
+function isOffered(names: BoardNames, name: string): boolean {
+  if (!offeredKnown(names)) return true;
+  const current = currentName(name, names);
+  return [...names.participants, ...names.defaults].some(
+    (n) => currentName(n, names) === current,
+  );
 }
 
 /** The names a board read carries; a field it lacks is none. */
@@ -225,19 +247,29 @@ export function cardRecipients(
 /**
  * Who a comment on `card` starts addressed to. On a board card, whoever is
  * involved in it (`cardRecipients`) and no default beside them; on the
- * reader's own card that names no one, no one, and the reader picks. A run's
- * step card is sent to no one and has no list of its own, so a comment on it,
- * or with no card, starts from the declared defaults, less any taken off the
- * card. `null` there while the card's history is not here yet.
+ * reader's own card that names no one, no one, and the reader picks. Where
+ * the card names no one but the reader and the board no longer offers its
+ * author, because its agent has ended, the declared defaults instead, so the
+ * comment still reaches someone the board holds. The card's own recipients
+ * are its data and start as they are, held or not. A run's step card is sent
+ * to no one and has no list of its own, so a comment on it, or with no card,
+ * starts from the declared defaults, less any taken off the card. `null`
+ * where the defaults are needed and the card's history is not here yet.
  */
 export function commentStartRecipients(
   card: AnyCard | null | undefined,
   names: BoardNames,
   person: string | null,
 ): string[] | null {
-  return card !== null && card !== undefined && isBoardCard(card)
-    ? cardRecipients(card, person, names.aliases)
-    : defaultRecipients(names, person, card);
+  if (card === null || card === undefined || !isBoardCard(card))
+    return defaultRecipients(names, person, card);
+  const involved = cardRecipients(card, person, names.aliases);
+  const own = onceEach(card.to ?? [], person, names.aliases);
+  const authorNotOffered =
+    own.length === 0 &&
+    involved.length > 0 &&
+    !involved.every((n) => isOffered(names, n));
+  return authorNotOffered ? defaultRecipients(names, person, card) : involved;
 }
 
 /**
@@ -278,10 +310,11 @@ export function nextAfterSend(
 
 /**
  * Who a reply to a question starts addressed to: whoever asked, and no one
- * else. The declared default recipients, less any the card took off, only
- * where the person asked it themselves, so the reply still reaches someone.
- * `null` where the defaults are needed and the card's history is not here
- * yet.
+ * else. The declared default recipients, less any the card took off, where
+ * the person asked it themselves, or where the board no longer offers the
+ * asker because its agent has ended: the reply still reaches someone the
+ * board holds. `null` where the defaults are needed and the card's history
+ * is not here yet.
  */
 export function replyRecipients(
   asker: string,
@@ -301,16 +334,19 @@ export function replyRecipients(
   card?: AnyCard | null,
 ): string[] | null {
   const involved = onceEach([asker], person, names.aliases);
-  return involved.length > 0
+  return involved.length > 0 && involved.every((n) => isOffered(names, n))
     ? involved
     : defaultRecipients(names, person, card);
 }
 
 /**
  * Everyone the person may pick, the one list every picker shows (new card,
- * comment, reply, question): the defaults, every session and person the
- * board knows, and whoever has written on this card (none on a new one). The
- * same names the desktop accepts.
+ * comment, reply, question): the defaults and the board's participants, who
+ * are each session an agent holds now and the person. The core decides who
+ * those are. A writer on this card is offered only as one of them, so an
+ * ended agent's name is hidden; a name already picked stays shown where it
+ * is picked. Only where the read does not say who is offered are the card's
+ * writers added, as the one list there is.
  */
 export function recipientChoices(
   names: BoardNames,
@@ -318,7 +354,11 @@ export function recipientChoices(
   person: string | null,
 ): string[] {
   return onceEach(
-    [...names.defaults, ...names.participants, ...writers],
+    [
+      ...names.defaults,
+      ...names.participants,
+      ...(offeredKnown(names) ? [] : writers),
+    ],
     person,
     names.aliases,
   );

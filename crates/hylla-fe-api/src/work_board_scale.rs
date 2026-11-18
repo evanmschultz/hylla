@@ -1255,6 +1255,181 @@ async fn the_mark_moves_on_every_change_and_only_then() {
     assert_eq!(mark().await, last, "reading moves nothing");
 }
 
+/// Sessions bound within the window in the poll measure below; every other
+/// one holds its lock.
+const RECENT_SESSIONS: usize = 20;
+
+/// Sessions bound outside the window in the poll measure below. Each is two
+/// settings writes in memory; lower it if seeding them is slow.
+const OLD_SESSIONS: usize = 2_000;
+
+/// Polls of the mark before timing, so first-use costs are not measured.
+const MARK_WARM_UP: usize = 3;
+
+/// Timed polls of the mark; the median is printed.
+const MARK_SAMPLES: usize = 21;
+
+/// Polls the mark `MARK_WARM_UP` times, then times `MARK_SAMPLES` polls, and
+/// returns the last mark with the sorted times in milliseconds.
+async fn timed_marks(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    sessions: Option<&std::path::Path>,
+) -> (String, Vec<f64>) {
+    let poll = || async {
+        crate::work_board::kanban_board_mark(work, settings, sessions)
+            .await
+            .expect("mark")
+            .mark
+    };
+    for _ in 0..MARK_WARM_UP {
+        poll().await;
+    }
+    let mut mark = String::new();
+    let mut samples = Vec::with_capacity(MARK_SAMPLES);
+    for _ in 0..MARK_SAMPLES {
+        let start = Instant::now();
+        mark = poll().await;
+        samples.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    samples.sort_by(f64::total_cmp);
+    (mark, samples)
+}
+
+/// Prints one line of the poll measure: how many sessions are bound, whether
+/// a lock folder was given, and the times of the polls.
+fn print_marks(old: usize, folder: bool, samples: &[f64]) {
+    eprintln!(
+        "MARK_POLL recent={RECENT_SESSIONS} old={old} folder={folder} samples={} median_ms={:.3} min_ms={:.3} max_ms={:.3}",
+        samples.len(),
+        samples[samples.len() / 2],
+        samples[0],
+        samples[samples.len() - 1]
+    );
+}
+
+/// The mark a reader polls looks at a lock only for a session within the
+/// window that no record holds, so sessions bound long ago add no lock look.
+/// This prints the poll's median time with and without a lock folder, before
+/// and after many old sessions are bound; it judges no time. What holds by
+/// design is checked: old sessions change neither the mark nor whom the
+/// pickers offer, and the mark costs one storage call. The lock read answers
+/// only on macOS, so the check of whom a folder offers runs only there.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mark_poll_does_not_grow_with_sessions_bound_long_ago() {
+    use crate::work_board::board_people;
+    let dir = tempfile::tempdir().unwrap();
+    let (work, spy) = counted_work(dir.path()).await;
+    let settings = seeded_settings().await;
+    settings
+        .seed_default_board_sessions()
+        .await
+        .expect("window");
+    settings
+        .board_recipients_set(&hylla_settings::BoardRecipients {
+            default: vec!["reviewer".to_owned()],
+        })
+        .await
+        .expect("defaults");
+    let sessions = tempfile::tempdir().expect("lock folder");
+    let folder = Some(sessions.path());
+
+    let mut claims = Vec::new();
+    let mut held = Vec::new();
+    let mut recent = Vec::new();
+    for i in 0..RECENT_SESSIONS {
+        let name = format!("recent-{i:02}");
+        settings
+            .board_identity_bind(&name, &format!("u-{name}"))
+            .await
+            .expect("bind");
+        if i % 2 == 0 {
+            claims.push(hylla_settings::claim_board_name(sessions.path(), &name).expect("held"));
+            held.push(name.clone());
+        }
+        recent.push(name);
+    }
+    let tail = [hylla_work::DEVELOPER.to_owned(), "reviewer".to_owned()];
+    let with_folder: Vec<String> = held.iter().cloned().chain(tail.clone()).collect();
+    let without_folder: Vec<String> = recent.iter().cloned().chain(tail).collect();
+    let check_offered = || async {
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                board_people(&settings, folder)
+                    .await
+                    .expect("people")
+                    .participants,
+                with_folder,
+                "a folder offers the held sessions, the person and the default"
+            );
+        }
+        assert_eq!(
+            board_people(&settings, None)
+                .await
+                .expect("people")
+                .participants,
+            without_folder,
+            "no folder offers every session in the window, the person and the default"
+        );
+    };
+    check_offered().await;
+    spy.take();
+    crate::work_board::kanban_board_mark(&work, &settings, folder)
+        .await
+        .expect("mark");
+    assert_eq!(spy.take(), (1, 0), "the mark reads the store once");
+
+    let (folder_mark, folder_times) = timed_marks(&work, &settings, folder).await;
+    let (bare_mark, bare_times) = timed_marks(&work, &settings, None).await;
+    print_marks(0, true, &folder_times);
+    print_marks(0, false, &bare_times);
+
+    // Bound, then dated long before any window, as an old session's row
+    // reads.
+    let seeding = Instant::now();
+    let long_ago = "2026-01-01T00:00:00Z";
+    for i in 0..OLD_SESSIONS {
+        let name = format!("old-{i:04}");
+        settings
+            .board_identity_bind(&name, &format!("u-{name}"))
+            .await
+            .expect("bind");
+        settings
+            .setting_set(
+                &format!("{}{name}", hylla_settings::BOARD_IDENTITY_KEY_PREFIX),
+                &serde_json::json!({"uuid": format!("u-{name}"), "bound_at": long_ago,
+                                    "last_seen": long_ago}),
+            )
+            .await
+            .expect("an old session");
+    }
+    eprintln!(
+        "MARK_POLL_SEED old={OLD_SESSIONS} ms={:.0}",
+        seeding.elapsed().as_secs_f64() * 1000.0
+    );
+
+    check_offered().await;
+    spy.take();
+    crate::work_board::kanban_board_mark(&work, &settings, folder)
+        .await
+        .expect("mark");
+    assert_eq!(spy.take(), (1, 0), "old sessions add no store read");
+
+    let (folder_mark_old, folder_times_old) = timed_marks(&work, &settings, folder).await;
+    let (bare_mark_old, bare_times_old) = timed_marks(&work, &settings, None).await;
+    print_marks(OLD_SESSIONS, true, &folder_times_old);
+    print_marks(OLD_SESSIONS, false, &bare_times_old);
+    assert_eq!(
+        folder_mark, folder_mark_old,
+        "old sessions do not move the mark"
+    );
+    assert_eq!(
+        bare_mark, bare_mark_old,
+        "old sessions do not move the mark with no folder"
+    );
+    drop(claims);
+}
+
 /// One card reads as the board shows it, for a free card and a run's card;
 /// an archived card reads flagged `archived`; a deleted or never-made card
 /// reads as not on the board; the id of another kind of node is refused by

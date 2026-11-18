@@ -40,7 +40,10 @@ const declared =
 
 const ORCH = "realapp-orchestrator";
 const PEER = "realapp-peer";
-/** A session that asks on a card and is never told: only a name here. */
+/**
+ * A session that asks on a card: only a name, held by a live session only in
+ * the case that needs the board to offer it.
+ */
 const WRITER = "realapp-writer";
 const CHANNEL_METHOD = "notifications/claude/channel";
 const POLL_MS = 200;
@@ -1576,7 +1579,11 @@ describe.skipIf(!declared)(
 
     it("DL-694 in the reply box: a kept To list loses a default the card takes off after, live and reopened, and the reply goes without it", async () => {
       settingsSet("board.recipients", { default: [ORCH, PEER] });
+      // The asker is held for the whole case: a reply to an asker nobody
+      // holds starts from the defaults instead.
+      let writer: Channel | undefined;
       try {
+        writer = await Channel.start(WRITER);
         const card = mintAsked("reply-kept");
         await openAsked(card.id);
         // A reply starts as whoever asked, with no default beside them.
@@ -1685,6 +1692,7 @@ describe.skipIf(!declared)(
         expect(answer.body).toBe("yes ship");
         expect(answer.to).toEqual([WRITER, PEER]);
       } finally {
+        writer?.stop();
         settingsSet("board.recipients", { default: [ORCH] });
       }
     }, 240_000);
@@ -1736,6 +1744,19 @@ describe.skipIf(!declared)(
         { length: 14 },
         (_, i) => `realapp-m${String(i).padStart(2, "0")}`,
       );
+      // The @ list offers only the names an agent holds now, so each writer
+      // is a live session for the case's length.
+      const held: Channel[] = [];
+      try {
+        for (const name of many) held.push(await Channel.start(name));
+        await longListCase(many);
+      } finally {
+        for (const channel of held) channel.stop();
+      }
+    }, 240_000);
+
+    /** The long @ list case, once each of `many` is held. */
+    async function longListCase(many: string[]): Promise<void> {
       const card = mint(
         "long-list",
         ["developer"],
@@ -1787,7 +1808,7 @@ describe.skipIf(!declared)(
       );
       await shot("long-list-last-chosen");
       expect(chosen).toEqual({ text: many.at(-1), inView: true });
-    }, 240_000);
+    }
 
     it("[[ File mode offers a file in .hylla/attachments, and a comment linking it is sent and shows on the card", async () => {
       // A project as a person has one: git ignores `.hylla/`, and a file

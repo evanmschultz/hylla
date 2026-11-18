@@ -10,6 +10,7 @@ import {
   type HyllaClient,
   HyllaClientError,
   type MarkupCopySend,
+  type NotHeld,
 } from "@/lib/hylla";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
@@ -139,7 +140,8 @@ function useSendHeld(
 /**
  * The sheet for the copy being sent, when it was made on card `cardId`.
  *
- * @param onSent the comment landed, as this node
+ * @param onSent the comment landed, as this node, with what the core told of
+ *   the names nobody holds when it told something
  */
 export function PhoneMarkupSheet({
   client,
@@ -154,7 +156,7 @@ export function PhoneMarkupSheet({
   cardTitle: string;
   choices: readonly string[];
   defaultTo: readonly string[];
-  onSent: (nodeId: string) => void;
+  onSent: (nodeId: string, told?: NotHeld) => void;
 }): ReactElement | null {
   const markup = useMarkupStore((s) =>
     s.sending === null
@@ -197,13 +199,13 @@ export function PhoneMarkupSheet({
       markupId={markup.id}
       heldWhy={held}
       upload={() => uploadCopies(client, markup, workingFolder)}
-      onSent={(nodeId) => {
+      onSent={(nodeId, told) => {
         // Sent: the phone's copy is no longer needed. A forget that fails
         // leaves it offered again, and sending it again is refused as saved.
         forget(markup.id).catch((e: unknown) =>
           console.error("[hylla] a sent marked copy was not forgotten:", e),
         );
-        onSent(nodeId);
+        onSent(nodeId, told);
       }}
       onDiscard={() => forget(markup.id)}
       onLater={later}

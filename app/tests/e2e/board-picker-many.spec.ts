@@ -1,6 +1,10 @@
 import { AxeBuilder } from "./a11y-scan";
 import { expect, test } from "./protocol-capture";
-import { connectSession, settingsSet } from "./work-writes";
+import {
+  type ConnectedSession,
+  connectSession,
+  settingsSet,
+} from "./work-writes";
 
 /**
  * The "To" list with many sessions in it, against the LIVE devserver:
@@ -11,29 +15,53 @@ import { connectSession, settingsSet } from "./work-writes";
  *
  * SEED CONTRACT — declares `board.channel` so a session can connect, then
  * connects its own sessions, each named for this run, and writes nothing
- * else.
+ * else. The list offers only the names an agent holds now, so each session
+ * stays connected until the case has ended.
  */
 
 const KANBAN_URL = "/kanban.html";
 /** More than any window shows at once. */
 const SESSIONS = 40;
+/**
+ * The one project this spec runs in. Each held name is a live `hylla serve`,
+ * so running it in every project would start that many serves per project.
+ * WebKit at a desktop size is the engine and the size the desktop app shows
+ * this list in.
+ */
+const PROJECT = "webkit-1280x800";
 
 test.describe("the To list with many sessions", () => {
-  const stamp = Date.now().toString(36);
-  const names = Array.from(
-    { length: SESSIONS },
-    (_, i) => `e2e-many-${stamp}-${String(i).padStart(2, "0")}`,
-  );
+  let names: string[] = [];
+  const sessions: ConnectedSession[] = [];
 
-  test.beforeAll(() => {
+  // biome-ignore lint/correctness/noEmptyPattern: Playwright requires destructuring; this set-up needs no fixtures.
+  test.beforeAll(async ({}, workerInfo) => {
+    if (workerInfo.project.name !== PROJECT) return;
+    // Forty serves start one after another, past a case's own time.
+    test.setTimeout(240_000);
+    // Each worker holds its own names: a name another worker still holds
+    // would refuse this one's session.
+    const stamp = `${Date.now().toString(36)}-w${workerInfo.workerIndex}`;
+    names = Array.from(
+      { length: SESSIONS },
+      (_, i) => `e2e-many-${stamp}-${String(i).padStart(2, "0")}`,
+    );
     // A session connects only on a board that declares how its channel polls.
     settingsSet("board.channel", { poll_interval_ms: 2000 });
-    for (const name of names) connectSession(name);
+    for (const name of names) sessions.push(await connectSession(name));
+  });
+
+  test.afterAll(async () => {
+    await Promise.all(sessions.splice(0).map((s) => s.end()));
   });
 
   test("scrolls, and is reached and scrolled by keyboard", async ({
     page,
   }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== PROJECT,
+      `forty live sessions run in ${PROJECT} only`,
+    );
     await page.goto(KANBAN_URL);
     await page.getByTestId("kanban-new-card-open").click();
     const form = page.getByTestId("kanban-new-card-form");

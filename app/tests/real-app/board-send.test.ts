@@ -2414,6 +2414,13 @@ describe.skipIf(!declared)(
           const shown = await offered();
           return shown !== null && !shown.includes(name) ? true : null;
         });
+        // An ended session is not offered either, so only the board's own
+        // list of sessions tells that it was taken off.
+        const read = await wd.invoke("hylla_kanban_board");
+        if (!("ok" in read)) throw new Error(JSON.stringify(read));
+        expect(
+          (read.ok as { sessions?: string[] }).sessions ?? [],
+        ).not.toContain(name);
         await settled("the list opened again");
         await shot("picker-4-list-after");
         await close();

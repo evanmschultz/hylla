@@ -665,8 +665,8 @@ async fn author_id(data: &Path, node: &Value) -> Option<String> {
 /// the remove action abused over the real IPC, then the app stopped and
 /// started on the same data. What was refused wrote nothing; what was kept
 /// survives the relaunch; the person's kept id is the same on both sides of
-/// it; and the To list the person sees afterwards offers exactly the sessions
-/// the window and the removals leave.
+/// it; and the To list the person sees afterwards offers, of the sessions the
+/// window and the removals leave, only the one whose name is held now.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_board_sessions_survive_abuse_and_a_relaunch() {
@@ -780,8 +780,14 @@ async fn real_app_board_sessions_survive_abuse_and_a_relaunch() {
     assert_eq!(names(&again["sessions"]), [fresh, live], "{again}");
     let offered = names(&picker["offered"]);
     assert!(
-        offered.iter().any(|n| n == fresh) && offered.iter().any(|n| n == live),
-        "the To list offers both sessions: {offered:?}"
+        offered.iter().any(|n| n == live),
+        "the To list offers the session whose name is held: {offered:?}"
+    );
+    // Bound and within the window, so the person may still remove it, but
+    // nothing holds its name now.
+    assert!(
+        !offered.iter().any(|n| n == fresh),
+        "a session no one holds now is not offered: {offered:?}"
     );
     assert!(
         !offered.iter().any(|n| n == stale),
@@ -811,6 +817,120 @@ async fn real_app_board_sessions_survive_abuse_and_a_relaunch() {
             (live.to_owned(), "u-live".to_owned())
         ],
         "the sessions left keep their ids"
+    );
+}
+
+/// The board read's two name lists: whom the pickers offer, and the sessions
+/// the person may remove.
+const PEOPLE: &str = r"
+const done = arguments[arguments.length - 1];
+window.__TAURI_INTERNALS__.invoke('hylla_kanban_board', {})
+  .then((b) => done({ ok: true, participants: b.participants, sessions: b.sessions }),
+    (e) => done({ ok: false, error: typeof e === 'string' ? e : JSON.stringify(e) }));
+";
+
+/// Reads the open To list (`PICKER`) until `wanted` holds for the names it
+/// offers, and answers them. The list follows the board's mark, so it changes
+/// while the app runs. A list that opened and never changed is a wrong value,
+/// not a slow one.
+async fn offered_until(
+    app: &RealApp,
+    what: &str,
+    wanted: impl Fn(&[String]) -> bool,
+) -> Vec<String> {
+    let within = std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + within;
+    loop {
+        let seen = app.run_async(PICKER).await;
+        let open = seen["ok"] == json!(true);
+        if open {
+            let offered = names(&seen["offered"]);
+            if wanted(offered.as_slice()) {
+                return offered;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{what}: not within {within:?}; the To list offers {offered:?}"
+            );
+        } else if std::time::Instant::now() >= deadline {
+            real_app::until_ok_expired(
+                &format!("the New card form's To list open: not within {within:?}"),
+                &seen,
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}
+
+/// The To list offers a session only while an agent holds its name: offered
+/// while its board-name lock is held, gone once the hold ends, and back when
+/// the name is taken again, all in one run of the app with its list open. The
+/// person may remove the session the whole time.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
+async fn real_app_to_list_offers_a_session_only_while_its_name_is_held() {
+    let bin = wdio_bin("real_app_to_list_offers_a_session_only_while_its_name_is_held");
+    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("data dir");
+    let name = "realapp-held";
+    {
+        let settings_db =
+            Utf8PathBuf::from_path_buf(data.path().join("settings.db")).expect("utf8 path");
+        hylla_settings::SettingsDb::open(&settings_db)
+            .await
+            .expect("settings.db")
+            .board_identity_bind(name, "u-held")
+            .await
+            .expect("bind");
+    }
+    let locks = data.path().join("board-sessions");
+    // As a live `hylla serve` holds its name.
+    let held = hylla_settings::claim_board_name(&locks, name).expect("hold the name");
+
+    let app = RealApp::launch(&bin, data.path()).await;
+    app.until_ok(
+        "the New card form's To list open",
+        std::time::Duration::from_secs(60),
+        PICKER,
+    )
+    .await;
+    // The list may open before the first board read lands.
+    offered_until(&app, "a held name is offered", |o| {
+        o.iter().any(|n| n == name)
+    })
+    .await;
+
+    drop(held);
+    offered_until(&app, "the To list drops the name once its hold ends", |o| {
+        !o.iter().any(|n| n == name)
+    })
+    .await;
+    let people = app.run_async(PEOPLE).await;
+    assert_eq!(people["ok"], json!(true), "{people}");
+    assert!(
+        !names(&people["participants"]).iter().any(|n| n == name),
+        "the board read offers it no more: {people}"
+    );
+    assert_eq!(
+        names(&people["sessions"]),
+        [name],
+        "the person may still remove it: {people}"
+    );
+
+    let again = hylla_settings::claim_board_name(&locks, name).expect("take the name again");
+    let back = offered_until(&app, "the To list offers the name again", |o| {
+        o.iter().any(|n| n == name)
+    })
+    .await;
+    if let Ok(dir) = std::env::var(real_app::SHOT_DIR_ENV) {
+        app.screenshot(&std::path::PathBuf::from(dir).join("held-name-back-in-picker.png"))
+            .await;
+    }
+    drop(app.end().await);
+    drop(again);
+    assert_eq!(
+        back.iter().filter(|n| *n == name).count(),
+        1,
+        "offered once: {back:?}"
     );
 }
 

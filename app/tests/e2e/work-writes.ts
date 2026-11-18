@@ -1,4 +1,4 @@
-import { type SpawnSyncReturns, spawnSync } from "node:child_process";
+import { type SpawnSyncReturns, spawn, spawnSync } from "node:child_process";
 import path from "node:path";
 import { refuseDataDirInCheckout, refuseInCheckout } from "../checkout-own";
 import { HYLLA_CLI, pinnedBinary } from "../e2e-bins";
@@ -276,14 +276,92 @@ export function settingsSet(key: string, value: unknown): void {
     );
 }
 
+/** How long a session's serve may take to answer its start. */
+const SESSION_START_MS = 120_000;
+
+/** A session {@link connectSession} holds connected until it is ended. */
+export interface ConnectedSession {
+  /** Ends the session and waits for its serve to exit. */
+  end(): Promise<void>;
+}
+
 /**
- * A session that connects to the board as `name` and ends: the board knows
- * it from then on, so the person's pickers offer it, as they offer every
- * session that connected lately.
+ * A session that connects to the board as `name` and stays connected until
+ * it is ended. The board knows the name from then on, and the person may take
+ * it off the list once it ends. The pickers offer it only while it is
+ * connected: they offer only the names an agent holds now.
  */
-export function connectSession(name: string): void {
+export async function connectSession(name: string): Promise<ConnectedSession> {
   const cwd = serveFolder();
   refuseInCheckout(cwd, "the folder hylla serve starts in");
+  const serve = spawn(
+    pinnedBinary(HYLLA_CLI),
+    ["serve", "--board-channel", name],
+    { env: cliEnv(), cwd, stdio: ["pipe", "pipe", "pipe"] },
+  );
+  // A serve that never started has no exit to wait for.
+  const exited = new Promise<void>((resolve) => {
+    serve.once("exit", () => resolve());
+    serve.once("error", () => resolve());
+  });
+  serve.stdin.on("error", () => {
+    // A serve that ended refuses its input; why it ended is said below.
+  });
+  const end = async (): Promise<void> => {
+    serve.stdin.end();
+    serve.kill();
+    await exited;
+  };
+  let stderr = "";
+  serve.stderr.setEncoding("utf8");
+  serve.stderr.on("data", (chunk: string) => {
+    stderr = (stderr + chunk).slice(-2000);
+  });
+  const failed = (why: string) =>
+    new Error(`hylla serve --board-channel ${name} ${why}; stderr: ${stderr}`);
+  // Answered only once serve holds the name's lock and has bound it. Its
+  // output is read for as long as it runs, so serve never blocks on a full
+  // pipe.
+  const started = new Promise<void>((resolve, reject) => {
+    let buffered = "";
+    let answered = false;
+    const timer = setTimeout(
+      () => settle(failed(`gave no answer in ${SESSION_START_MS} ms`)),
+      SESSION_START_MS,
+    );
+    function settle(error?: Error): void {
+      answered = true;
+      buffered = "";
+      clearTimeout(timer);
+      if (error === undefined) resolve();
+      else reject(error);
+    }
+    serve.stdout.setEncoding("utf8");
+    serve.stdout.on("data", (chunk: string) => {
+      if (answered) return;
+      buffered += chunk;
+      let nl = buffered.indexOf("\n");
+      while (nl >= 0 && !answered) {
+        const line = buffered.slice(0, nl);
+        buffered = buffered.slice(nl + 1);
+        nl = buffered.indexOf("\n");
+        if (!line.startsWith("{")) continue;
+        const answer = JSON.parse(line) as RpcAnswer;
+        if (answer.id !== 1) continue;
+        settle(
+          answer.error === undefined
+            ? undefined
+            : failed(`refused its start: ${answer.error.message}`),
+        );
+      }
+    });
+    serve.once("exit", (code) => {
+      if (!answered) settle(failed(`ended with ${code} before it started`));
+    });
+    serve.once("error", (e) => {
+      if (!answered) settle(failed(`did not start: ${e.message}`));
+    });
+  });
   const initialize = {
     jsonrpc: "2.0",
     id: 1,
@@ -294,28 +372,16 @@ export function connectSession(name: string): void {
       clientInfo: { name: "hylla-e2e-session", version: "0.1.0" },
     },
   };
-  // One read after the start, answered only once serve has taken the start
-  // and bound the name: the input stays open until it answers.
-  const read = {
-    jsonrpc: "2.0",
-    id: 2,
-    method: "tools/call",
-    params: { name: "hylla_board_columns", arguments: {} },
-  };
-  const session = {
-    bin: pinnedBinary(HYLLA_CLI),
-    args: ["serve", "--board-channel", name],
-    lines: [
-      initialize,
-      { jsonrpc: "2.0", method: "notifications/initialized" },
-      read,
-    ].map((l) => JSON.stringify(l)),
-  };
-  const run = runSession(session, 1, cwd);
-  if (run.error !== undefined || run.status !== 0)
-    throw new Error(
-      `hylla serve --board-channel ${name} failed: ${run.error?.message ?? `status ${run.status}`}; stderr: ${(run.stderr ?? "").slice(-2000)}`,
-    );
+  serve.stdin.write(`${JSON.stringify(initialize)}\n`);
+  try {
+    await started;
+  } catch (e) {
+    await end();
+    throw e;
+  }
+  const initialized = { jsonrpc: "2.0", method: "notifications/initialized" };
+  serve.stdin.write(`${JSON.stringify(initialized)}\n`);
+  return { end };
 }
 
 /** One call, for the common case; `cwd` as {@link workWrites}'. */

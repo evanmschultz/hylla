@@ -23,6 +23,7 @@ import type {
   HyllaClient,
   LinkRequest,
   MarkupCopySend,
+  NotHeld,
   SavedAttachment,
 } from "@/lib/hylla";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
@@ -81,7 +82,11 @@ export interface MarkupSheetProps {
   engine?: PdfEngine;
   /** What Send attaches: each copy on the desktop and its original. */
   upload: () => Promise<MarkupCopySend[]>;
-  onSent: (nodeId: string) => void;
+  /**
+   * The comment landed, as this node. `told` is what the core said of the
+   * names nobody holds, when its answer came back and said something.
+   */
+  onSent: (nodeId: string, told?: NotHeld) => void;
   onDiscard: () => Promise<void>;
   /** The sheet closed unsent; the copies stay kept. */
   onLater: () => void;
@@ -268,23 +273,26 @@ export function MarkupSheet({
       const sentTo = [...to];
       const paths = files.map((f) => f.path);
       const sentLinks = linksInText(text, links);
+      // Only an answer from the core can say it; a send found saved has none.
+      let told: NotHeld | undefined;
       const nodeId = await keys.send(
         { text, to: sentTo, files: paths, links: sentLinks },
-        async (key) =>
-          (
-            await client.kanbanCardComment(
-              cardId,
-              key,
-              text,
-              sentTo,
-              paths,
-              copies,
-              sentLinks,
-            )
-          ).node_id,
+        async (key) => {
+          const outcome = await client.kanbanCardComment(
+            cardId,
+            key,
+            text,
+            sentTo,
+            paths,
+            copies,
+            sentLinks,
+          );
+          told = outcome.not_held;
+          return outcome.node_id;
+        },
       );
       draftSent();
-      onSent(nodeId);
+      onSent(nodeId, told);
     } catch (err) {
       setFailure(sendFailure(err));
     } finally {

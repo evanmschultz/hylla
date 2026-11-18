@@ -1,6 +1,7 @@
 import { BACKEND_URL } from "./backend";
 import { clearCardDrafts } from "./board-drafts";
 import { ORCH, ownCard } from "./board-own-card";
+import { ownStamp } from "./board-own-column";
 import { boardTile } from "./board-tile";
 import { openPinnedBox } from "./card-box";
 import {
@@ -11,7 +12,13 @@ import {
   type TestInfo,
   test,
 } from "./protocol-capture";
-import { workWrite, workWrites } from "./work-writes";
+import {
+  type ConnectedSession,
+  connectSession,
+  settingsSet,
+  workWrite,
+  workWrites,
+} from "./work-writes";
 
 /**
  * A CARD'S COMMENT BOX NEVER LOSES THE PERSON'S WORDS when the board's draft
@@ -45,7 +52,11 @@ const MAIN = Array.from(
 ).join("\n");
 /** The short words typed in this box without that draft under them. */
 const ADDITION = "One more thing: check the margins too.";
-/** Who writes on the card, so the box's "To" list offers them. */
+/**
+ * The start of the name of who writes on the card: each case adds its own
+ * stamp and holds the name as a live session, so the box's "To" list offers
+ * it.
+ */
 const WRITER = "e2e-asides-writer";
 
 interface Target {
@@ -255,7 +266,8 @@ async function shots(page: Page, info: TestInfo, name: string): Promise<void> {
  *
  * `more` adds to the box's draft while its saves are still kept off the
  * board, and gives back what the box then shows. `writer` comments on the
- * card first, so the box's "To" list offers that name.
+ * card first; the box's "To" list offers that name only while a session the
+ * caller holds has it.
  */
 async function clashOverAddition(
   page: Page,
@@ -389,6 +401,12 @@ async function addLink(
 }
 
 test.describe("words a draft choice drops are kept on the card (live devserver)", () => {
+  /** The sessions a case holds, ended once it is over, passed or not. */
+  const held: ConnectedSession[] = [];
+  test.afterEach(async () => {
+    await Promise.all(held.splice(0).map((s) => s.end()));
+  });
+
   test("use the text in this box: the board's version is set aside, outlives a reload, and goes once discarded", async ({
     page,
     recoverySession,
@@ -529,14 +547,20 @@ test.describe("words a draft choice drops are kept on the card (live devserver)"
       title: "Linked card",
       body: "Linked from a draft by board-draft-asides.spec.ts.",
     });
+    // The "To" list offers only the names an agent holds now, and a name is
+    // held by one session at a time: this case holds a name of its own
+    // before the card is opened.
+    const writer = `${WRITER}-${ownStamp(testInfo)}`;
+    settingsSet("board.channel", { poll_interval_ms: 200 });
+    held.push(await connectSession(writer));
     const { cardId, detail, box, clash } = await clashOverAddition(
       page,
       testInfo,
       "asides-whole",
       {
-        writer: WRITER,
+        writer,
         more: async (open, words) => {
-          await addRecipient(page, open, WRITER);
+          await addRecipient(page, open, writer);
           return addLink(page, open, words, linked.title);
         },
       },
@@ -553,7 +577,7 @@ test.describe("words a draft choice drops are kept on the card (live devserver)"
     await expect(kept.getByRole("textbox")).toHaveValue(startingWith(ADDITION));
     await expect(kept.getByText(FROM_BOX, { exact: true })).toBeVisible();
     await expect(
-      kept.getByText(new RegExp(`^To: (.+, )?${WRITER}(, .+)?$`)),
+      kept.getByText(new RegExp(`^To: (.+, )?${writer}(, .+)?$`)),
     ).toBeVisible();
     // A linked card the board holds is said by its title, a link to it.
     const linksLine = kept.locator("p", { hasText: /^Links: / });
@@ -576,7 +600,7 @@ test.describe("words a draft choice drops are kept on the card (live devserver)"
         {
           from: "box-text",
           words: true,
-          to: expect.arrayContaining([WRITER]),
+          to: expect.arrayContaining([writer]),
           links: [{ kind: "card", id: linked.id }],
         },
       ]);
