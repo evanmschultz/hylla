@@ -850,7 +850,7 @@ export const EditorPane = memo(
         {draft.offer ? (
           <DraftOffer
             savedAt={draft.offer.savedAt}
-            unopened={false}
+            typedSince={draft.typedSince}
             onRestore={draft.restore}
             onSaveAsNew={() => void saveDraftAsNew()}
             onDiscard={draft.discard}

@@ -1579,15 +1579,17 @@ describe.skipIf(!declared)(
       try {
         const card = mintAsked("reply-kept");
         await openAsked(card.id);
+        // A reply starts as whoever asked, with no default beside them.
         expect(
           await wd.until("the reply's To row", async () => {
             const r = await replyRowNow();
-            return r !== null && r.length === 3 ? r : null;
+            return r !== null && r.length > 0 ? r : null;
           }),
-        ).toEqual([WRITER, ORCH, PEER]);
-        // A pick of the person's own, kept on the device: orchestrator off,
-        // then back on, last. Its button opens on a key, as Radix wants; at
-        // a narrow width the row folds into one button, so the drawn one.
+        ).toEqual([WRITER]);
+        // A pick of the person's own, kept on the device: both defaults
+        // added from the list, orchestrator last. Its button opens on a key,
+        // as Radix wants; at a narrow width the row folds into one button, so
+        // the drawn one.
         const tickInList = async (name: string) => {
           await wd.until("the list's button focused", () =>
             wd.run<boolean | null>(
@@ -1606,7 +1608,7 @@ describe.skipIf(!declared)(
             (await wd.find('[role="menu"]')) === null ? true : null,
           );
         };
-        await tickInList(ORCH);
+        await tickInList(PEER);
         await tickInList(ORCH);
         expect(await replyRowNow()).toEqual([WRITER, PEER, ORCH]);
         await shot("reply-kept-1-picked");

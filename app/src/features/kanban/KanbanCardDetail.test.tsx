@@ -658,10 +658,9 @@ describe("KanbanCardDetail", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
 
-    // Whoever asked, then the default recipients (DL-554 item 1).
+    // Whoever asked, and no default beside them.
     expect(answer).toHaveBeenCalledWith(CARD_ID, OPEN_Q, "yes, publish", [
       "builder",
-      ...DEFAULT_TO,
     ]);
     expect(onAnswered).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("status").textContent).toBe(
@@ -680,10 +679,7 @@ describe("KanbanCardDetail", () => {
       fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
     });
 
-    expect(answer).toHaveBeenCalledWith(CARD_ID, OPEN_Q, "go", [
-      "builder",
-      ...DEFAULT_TO,
-    ]);
+    expect(answer).toHaveBeenCalledWith(CARD_ID, OPEN_Q, "go", ["builder"]);
   });
 
   it("a 409 renders an alert carrying the server's message and keeps the text", async () => {
@@ -811,7 +807,6 @@ describe("an unsent answer is kept", () => {
     });
     expect(answer).toHaveBeenCalledWith(BOARD_ID, FIRST_Q, "Fjord", [
       "orchestrator",
-      ...DEFAULT_TO,
     ]);
     expect(keptTexts()).toBe(0);
     // The board has not re-read yet: the same open question holds no old text.
@@ -858,7 +853,7 @@ describe("the keyboard shortcut hint", () => {
       );
       expect(ids[1]).toBe(hint.id);
     };
-    described("kanban-answer-form", BOX, `To builder and ${DEFAULT_TO[0]}`);
+    described("kanban-answer-form", BOX, "To builder");
     fireEvent.click(screen.getByRole("button", { name: "Comment instead" }));
     described("kanban-comment-form", "Comment", `To ${DEFAULT_TO[0]}`);
   });
@@ -873,7 +868,7 @@ describe("the keyboard shortcut hint", () => {
       (screen.getByLabelText(BOX).getAttribute("aria-describedby") ?? "")
         .split(" ")
         .map((id) => document.getElementById(id)?.textContent),
-    ).toEqual([`To builder and ${DEFAULT_TO[0]}`]);
+    ).toEqual(["To builder"]);
     expect(screen.getByTestId("kanban-card-detail").textContent).not.toMatch(
       /Ctrl|⌘|Cmd/,
     );
@@ -1354,7 +1349,6 @@ describe("KanbanCardDetail on a board card", () => {
 
     expect(answer).toHaveBeenCalledWith(BOARD_ID, FIRST_Q, "Fjord", [
       "orchestrator",
-      ...DEFAULT_TO,
     ]);
     expect(onAnswered).toHaveBeenCalledTimes(1);
     const status = screen.getByRole("status");
@@ -2228,7 +2222,7 @@ describe("an answer just sent", () => {
       [...replies.querySelectorAll("[data-delivery-state]")].map(
         (line) => line.textContent,
       ),
-    ).toEqual(["Not delivered to orchestrator and 1 more"]);
+    ).toEqual(["Not delivered to orchestrator"]);
     // The other open question is still open, and the box moves on to it.
     expect(
       screen
@@ -2941,7 +2935,7 @@ describe("retained thread freshness", () => {
         question_id: SETTINGS_QUESTION,
         decision,
         text,
-        to: [ASKER, ...DEFAULT_TO],
+        to: [ASKER],
       },
     });
     expect(props.onAnswered).toHaveBeenCalledTimes(1);

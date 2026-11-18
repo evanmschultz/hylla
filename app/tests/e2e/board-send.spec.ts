@@ -598,7 +598,7 @@ test.describe("who the person's writes go to (live devserver)", () => {
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 
-  test("a new card and a reply go to the default recipients, and a reply to whoever asked", async ({
+  test("a new card goes to the default recipients, and a reply to whoever asked alone", async ({
     page,
   }, info) => {
     test.setTimeout(120_000);
@@ -653,7 +653,7 @@ test.describe("who the person's writes go to (live devserver)", () => {
       `Created “${title}”.`,
     );
 
-    // A reply goes to whoever asked, then the default recipients.
+    // A reply goes to whoever asked, and no default beside them.
     const s = stamp(info);
     const key = `e2e-send-ask-${s}`;
     const asker = `e2e-asker-${s}`;
@@ -672,7 +672,7 @@ test.describe("who the person's writes go to (live devserver)", () => {
     });
     const detail = await openCard(page, card.node_id);
     const answer = detail.getByTestId("kanban-answer-form");
-    const expected = [asker, ...defaults.filter((n) => n !== asker)];
+    const expected = [asker];
     expect(await chips(answer)).toEqual(expected);
     await picture(page, info, "send-7-reply-to", answer);
     await answer.getByRole("textbox").fill("Yes.");

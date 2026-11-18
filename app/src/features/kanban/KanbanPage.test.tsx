@@ -471,14 +471,14 @@ describe("KanbanPage board card", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
 
-    // Whoever asked, then the default recipients the board read declared.
+    // Whoever asked, and none of the defaults the board read declared.
     expect(d.calls("hylla_card_answer")).toEqual([
       {
         request: {
           card_id: BOARD_CARD,
           question_id: BOARD_Q,
           text: "Fjord",
-          to: ["orchestrator", "lead"],
+          to: ["orchestrator"],
         },
       },
     ]);

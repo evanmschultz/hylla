@@ -103,12 +103,13 @@ impl BoardChannel {
 
     /// How to read the rest of a card's thread: a pinned serve reads only its
     /// own card, and a policy may keep the orchestrator's board read without
-    /// its card read.
+    /// its card read. Both reads leave the thread out unless asked.
     fn read_hint(&self) -> &'static str {
         if self.card.is_some() {
-            "hylla_card_get"
+            "hylla_card_get with include_threads true"
         } else {
-            "hylla_card_get with the event's card_id, or hylla_board_get with card_ids"
+            "hylla_card_get with the event's card_id and include_threads true, \
+             or hylla_board_get with card_ids and include_threads true"
         }
     }
 
@@ -907,15 +908,22 @@ async fn event(
         first
     };
     let mut content = lines(first, &rest);
+    // A card read keeps the card's own files and links but leaves its thread out
+    // unless asked, so an entry's are read by the entry alone.
+    let read = if matches!(item.kind, WorkNodeKind::Card) {
+        "hylla_card_get"
+    } else {
+        "hylla_board_entry_get"
+    };
     if files > 0 {
         let noun = if files == 1 { "file" } else { "files" };
-        content.push_str(&format!("\n{files} {noun}: hylla_card_get"));
+        content.push_str(&format!("\n{files} {noun}: {read}"));
     }
     // The text names each link only by its key; what the key points at is read off the card.
     let linked = item.links.len();
     if linked > 0 {
         let noun = if linked == 1 { "link" } else { "links" };
-        content.push_str(&format!("\n{linked} {noun}: hylla_card_get"));
+        content.push_str(&format!("\n{linked} {noun}: {read}"));
     }
     let sent_at = item
         .sent_at
@@ -1965,6 +1973,7 @@ mod tests {
         let read = server
             .run_card_get(crate::tools::card::CardGetParams {
                 card_id: "large-0".to_owned(),
+                include_threads: Some(true),
                 ..Default::default()
             })
             .await
@@ -3261,7 +3270,9 @@ mod tests {
         assert_eq!(events.len(), 1, "{events:?}");
         assert_eq!(
             events[0].content,
-            format!("developer commented on c1 \"Title c1\":\n{long}\n2 files: hylla_card_get")
+            format!(
+                "developer commented on c1 \"Title c1\":\n{long}\n2 files: hylla_board_entry_get"
+            )
         );
     }
 
@@ -3301,7 +3312,7 @@ mod tests {
         assert_eq!(
             events[0].content,
             "developer commented on c1 \"Title c1\":\nsee [the other card](./ref/c)\n\
-             1 link: hylla_card_get"
+             1 link: hylla_board_entry_get"
         );
     }
 
@@ -5466,6 +5477,7 @@ mod tests {
             let dto = server
                 .run_card_get(crate::tools::card::CardGetParams {
                     card_id: "target".to_owned(),
+                    include_threads: Some(true),
                     ..Default::default()
                 })
                 .await
@@ -5671,6 +5683,7 @@ mod tests {
                             server
                                 .run_card_get(crate::tools::card::CardGetParams {
                                     card_id: format!("card-{}", size - 1),
+                                    include_threads: Some(true),
                                     ..Default::default()
                                 })
                                 .await
@@ -5696,6 +5709,7 @@ mod tests {
                 let card_read = server
                     .run_card_get(crate::tools::card::CardGetParams {
                         card_id: format!("card-{}", size - 1),
+                        include_threads: Some(true),
                         ..Default::default()
                     })
                     .await

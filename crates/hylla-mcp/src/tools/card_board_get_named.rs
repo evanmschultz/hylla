@@ -58,7 +58,7 @@ impl HyllaServer {
             .await
             .map_err(work_err)?;
         let mut filtered = BoardFilterReport {
-            threads_omitted: params.include_threads == Some(false),
+            threads_omitted: !params.includes_threads(),
             ..BoardFilterReport::default()
         };
         let mut shown = Vec::new();

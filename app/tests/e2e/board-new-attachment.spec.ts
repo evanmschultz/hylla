@@ -549,6 +549,7 @@ test.describe("a new file (live devserver)", () => {
         () => {
           const board = workWrite("hylla_board_get", {
             include_archived: true,
+            include_threads: true,
           }) as {
             cards: {
               node_id: string;

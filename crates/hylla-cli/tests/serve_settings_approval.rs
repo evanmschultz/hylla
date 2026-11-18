@@ -749,7 +749,7 @@ async fn a_request_outlives_the_session_that_asked_it() {
     let mut later = Serve::spawn(fixture.path());
     let card = later.call(
         "hylla_card_get",
-        json!({"card_id": request.body["card_id"]}),
+        json!({"card_id": request.body["card_id"], "include_threads": true}),
     );
     assert!(
         card.to_string().contains("Approved. 1 change applied."),
@@ -1131,7 +1131,7 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
         );
         let agent = serve.call(
             "hylla_card_get",
-            json!({"card_id": request.body["card_id"]}),
+            json!({"card_id": request.body["card_id"], "include_threads": true}),
         );
         segments.lap("serve hylla_card_get");
         let agent = &agent["result"]["structuredContent"];
@@ -1307,7 +1307,7 @@ async fn a_board_read_never_waits_on_a_settings_db_writer() {
     );
     let agent = serve.call(
         "hylla_card_get",
-        json!({"card_id": request.body["card_id"]}),
+        json!({"card_id": request.body["card_id"], "include_threads": true}),
     );
     segments.lap("serve hylla_card_get");
     assert_eq!(
@@ -1362,7 +1362,7 @@ async fn a_board_read_never_waits_on_a_settings_db_writer() {
     serve.call("hylla_board_search", json!({"states": ["waiting"]}));
     serve.call(
         "hylla_card_get",
-        json!({"card_id": request.body["card_id"]}),
+        json!({"card_id": request.body["card_id"], "include_threads": true}),
     );
     assert_eq!(
         data_version(),
@@ -1582,7 +1582,7 @@ async fn a_decision_cut_off_between_its_writes_is_finished_when_serve_starts() {
     let mut later = Serve::spawn(fixture.path());
     let card = later.call(
         "hylla_card_get",
-        json!({"card_id": request.body["card_id"]}),
+        json!({"card_id": request.body["card_id"], "include_threads": true}),
     );
     assert!(
         card.to_string().contains("Approved. 1 change applied."),
@@ -2556,7 +2556,7 @@ async fn the_asker_is_named_one_way_everywhere_the_person_reads_it() {
         } else {
             let read = serve.call(
                 "hylla_card_get",
-                json!({"card_id": request.body["card_id"]}),
+                json!({"card_id": request.body["card_id"], "include_threads": true}),
             );
             assert!(read.to_string().contains("Not now."), "{read}");
         }

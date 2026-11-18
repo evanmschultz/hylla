@@ -1654,7 +1654,7 @@ test.describe("answering a board question (live devserver)", () => {
       await page.keyboard.type("B, with a note.");
       await expect(detail.getByTestId("composer-to-line")).toBeVisible();
       await expect(detail.getByTestId("composer-to-line")).toHaveAccessibleName(
-        "To e2e-orchestrator and orch. Change who gets this",
+        "To e2e-orchestrator. Change who gets this",
       );
       await shot("2-typing");
       expect((await layout(page)).head).toBe("hidden");

@@ -32,6 +32,7 @@ async fn written_by<T>(run: impl std::future::Future<Output = T>) -> (T, u64) {
 fn named_read() -> BoardGetParams {
     BoardGetParams {
         card_ids: Some(vec![NAMED.to_owned()]),
+        include_threads: Some(true),
         ..BoardGetParams::default()
     }
 }
@@ -39,6 +40,7 @@ fn named_read() -> BoardGetParams {
 fn card_get() -> CardGetParams {
     CardGetParams {
         card_id: NAMED.to_owned(),
+        include_threads: Some(true),
         ..Default::default()
     }
 }

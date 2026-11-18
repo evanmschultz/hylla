@@ -149,14 +149,25 @@ export class DeviceDrafts {
     this.settleMoves = resolve;
   });
 
+  /** The first load's second try, waiting for its time. */
+  private waiting: {
+    timer: ReturnType<typeof setTimeout>;
+    go: (now: boolean) => void;
+  } | null = null;
+
   /**
    * @param older the boxes an older build kept in the web view's storage;
    *   read once, after the store's load and before any box opens, so no box
    *   writes ahead of its older copy.
+   * @param againAfterMs when the first load fails, it is tried once more this
+   *   long after, and the store is still opening until that try answers; a
+   *   phone's store is often not open yet when the page first asks. `null`
+   *   tries once.
    */
   constructor(
     private readonly store: RecoveryStore,
     private readonly older: () => Promise<OlderBox[]> = async () => [],
+    private readonly againAfterMs: number | null = null,
   ) {}
 
   /**
@@ -189,8 +200,25 @@ export class DeviceDrafts {
 
   /** Loads every kept box once; every box is told when it ends. */
   load(): Promise<void> {
-    this.loading ??= this.loadOnce();
+    this.loading ??= this.loadOnce(this.againAfterMs);
     return this.loading;
+  }
+
+  /**
+   * Ends the wait for the first load's second try: it runs at once (`now`),
+   * or not at all, and the load ends failed with the first try's answer.
+   */
+  private endWait(now: boolean): void {
+    const w = this.waiting;
+    if (w === null) return;
+    this.waiting = null;
+    clearTimeout(w.timer);
+    w.go(now);
+  }
+
+  /** The page lets go of this store: a second try still waiting never runs. */
+  stopTrying(): void {
+    this.endWait(false);
   }
 
   /** Where the first load stands: still opening, opened, or failed. */
@@ -208,15 +236,35 @@ export class DeviceDrafts {
     if (typeof this.loadState !== "object") return this.load();
     this.loadState = "loading";
     this.notifyAll();
-    this.loading = this.loadOnce();
+    // Asked for by the person, so it is tried once, and its answer said.
+    this.loading = this.loadOnce(null);
     return this.loading;
   }
 
-  private async loadOnce(): Promise<void> {
+  /** Reads the store, and once more `againAfterMs` after a failed read. */
+  private async readStore(
+    againAfterMs: number | null,
+  ): Promise<RecoveryLoaded> {
+    try {
+      return await this.store.recoveryLoad();
+    } catch (e) {
+      if (againAfterMs === null) throw e;
+      const again = await new Promise<boolean>((go) => {
+        this.waiting = {
+          timer: setTimeout(() => this.endWait(true), againAfterMs),
+          go,
+        };
+      });
+      if (!again) throw e;
+      return this.store.recoveryLoad();
+    }
+  }
+
+  private async loadOnce(againAfterMs: number | null): Promise<void> {
     const problems: MoveProblem[] = [];
     let moves: Move[] = [];
     try {
-      const loaded = await this.store.recoveryLoad();
+      const loaded = await this.readStore(againAfterMs);
       let older: OlderBox[] = [];
       try {
         older = await this.older();
@@ -428,6 +476,9 @@ export class DeviceDrafts {
     const removing = new Map<string, Generation>();
     if (this.loadState === "loaded") this.removeEvery(removing);
     else this.forgetOnLoad = removing;
+    // A second try waiting for its time runs now: only an open store can
+    // delete what it keeps.
+    this.endWait(true);
     await this.load();
     if (typeof this.loadState === "object") {
       // The store judges each file itself, so it removes the unreadable ones

@@ -206,11 +206,11 @@ export function defaultRecipients(
 }
 
 /**
- * Who a reply on `card` starts addressed to: the card's own recipients now,
- * by current names, never the board's defaults and never the reader. A name
- * taken off the card is not on it, so it stays off. Where that leaves no one,
- * the card's author, whom the reader can untick; on the reader's own card,
- * no one, and the reader picks (card 98ade94c item 4).
+ * Who is involved in `card`, for a comment the reader writes on it: the
+ * card's own recipients now, by current names, never the board's defaults and
+ * never the reader. A name taken off the card is not on it, so it stays off.
+ * Where that leaves no one, the card's author, whom the reader can untick; on
+ * the reader's own card, no one (card 98ade94c item 4).
  */
 export function cardRecipients(
   card: AnyCard,
@@ -220,6 +220,24 @@ export function cardRecipients(
   const own = "to" in card ? (card.to ?? []) : [];
   const named = onceEach(own, person, aliases);
   return named.length > 0 ? named : onceEach([card.author], person, aliases);
+}
+
+/**
+ * Who a comment on `card` starts addressed to. On a board card, whoever is
+ * involved in it (`cardRecipients`) and no default beside them; on the
+ * reader's own card that names no one, no one, and the reader picks. A run's
+ * step card is sent to no one and has no list of its own, so a comment on it,
+ * or with no card, starts from the declared defaults, less any taken off the
+ * card. `null` there while the card's history is not here yet.
+ */
+export function commentStartRecipients(
+  card: AnyCard | null | undefined,
+  names: BoardNames,
+  person: string | null,
+): string[] | null {
+  return card !== null && card !== undefined && isBoardCard(card)
+    ? cardRecipients(card, person, names.aliases)
+    : defaultRecipients(names, person, card);
 }
 
 /**
@@ -259,10 +277,11 @@ export function nextAfterSend(
 }
 
 /**
- * Who a reply goes to when the person picks no one else: whoever asked, then
- * the declared default recipients, who receive everything (DL-554 item 1)
- * but a card that took them off (DL-694). `null` while the card's history is
- * not here.
+ * Who a reply to a question starts addressed to: whoever asked, and no one
+ * else. The declared default recipients, less any the card took off, only
+ * where the person asked it themselves, so the reply still reaches someone.
+ * `null` where the defaults are needed and the card's history is not here
+ * yet.
  */
 export function replyRecipients(
   asker: string,
@@ -281,9 +300,10 @@ export function replyRecipients(
   person: string | null,
   card?: AnyCard | null,
 ): string[] | null {
-  const defaults = defaultsFor(names, card);
-  if (defaults === null) return null;
-  return onceEach([asker, ...defaults], person, names.aliases);
+  const involved = onceEach([asker], person, names.aliases);
+  return involved.length > 0
+    ? involved
+    : defaultRecipients(names, person, card);
 }
 
 /**

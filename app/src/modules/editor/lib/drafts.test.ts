@@ -200,6 +200,37 @@ describe("phone editor drafts: a dirty buffer is never silently lost", () => {
     expect(await onDisk()).toBeNull();
   });
 
+  it("an offer over nothing typed says nothing of typing", () => {
+    writeDraft(PATH, "kept edit");
+    const { result } = mount(vi.fn());
+    expect(result.current.offer?.content).toBe("kept edit");
+    expect(result.current.typedSince).toBe(false);
+  });
+
+  it("an offer over typing says so until Discard, which keeps the typing", async () => {
+    writeDraft(PATH, "kept edit");
+    const { result, rerender } = mount(vi.fn());
+    act(() => result.current.note("disk\ntyped"));
+    rerender({ dirty: true, ready: true, disk: "disk\n" });
+    expect(result.current.typedSince).toBe(true);
+    act(() => result.current.discard());
+    expect(result.current.offer).toBeNull();
+    expect(result.current.typedSince).toBe(false);
+    expect(await onDisk()).toBe("disk\ntyped");
+  });
+
+  it("an offer over typing says so until Restore puts the older edits back", () => {
+    writeDraft(PATH, "kept edit");
+    const apply = vi.fn();
+    const { result, rerender } = mount(apply);
+    act(() => result.current.note("disk\ntyped"));
+    rerender({ dirty: true, ready: true, disk: "disk\n" });
+    expect(result.current.typedSince).toBe(true);
+    act(() => result.current.restore());
+    expect(result.current.typedSince).toBe(false);
+    expect(apply).toHaveBeenCalledWith("kept edit");
+  });
+
   it("a draft equal to the disk text is dropped without an offer", async () => {
     writeDraft(PATH, "disk\n");
     const { result } = mount(vi.fn());
