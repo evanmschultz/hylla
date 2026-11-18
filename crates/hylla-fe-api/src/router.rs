@@ -694,7 +694,16 @@ async fn kanban_board_route(
     State(state): State<RouterState>,
 ) -> Result<Json<KanbanBoard>, SettingsHttpError> {
     Ok(Json(
-        kanban_board(&state.work, &state.settings, state.board_person.as_ref()).await?,
+        kanban_board(
+            &state.work,
+            &state.settings,
+            state
+                .board_sessions
+                .as_deref()
+                .map(std::path::PathBuf::as_path),
+            state.board_person.as_ref(),
+        )
+        .await?,
     ))
 }
 
@@ -704,7 +713,15 @@ async fn kanban_board_mark_route(
     State(state): State<RouterState>,
 ) -> Result<Json<crate::dto::KanbanBoardMark>, SettingsHttpError> {
     Ok(Json(
-        crate::work_board::kanban_board_mark(&state.work, &state.settings).await?,
+        crate::work_board::kanban_board_mark(
+            &state.work,
+            &state.settings,
+            state
+                .board_sessions
+                .as_deref()
+                .map(std::path::PathBuf::as_path),
+        )
+        .await?,
     ))
 }
 
@@ -737,6 +754,10 @@ async fn kanban_board_since_route(
         crate::board_sync::kanban_board_since(
             &state.work,
             &state.settings,
+            state
+                .board_sessions
+                .as_deref()
+                .map(std::path::PathBuf::as_path),
             state.board_person.as_ref(),
             &request,
         )

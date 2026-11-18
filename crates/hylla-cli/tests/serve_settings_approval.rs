@@ -4,7 +4,7 @@
 //! person decides through the runner the desktop's `hylla_card_answer`
 //! command and the phone link both call. An approval applies the whole
 //! request in one write; a denial applies nothing and its words reach the
-//! waiting session as a channel event (DL-483 item 3, DL-631 item 2).
+//! waiting session as a channel event.
 
 use std::path::Path;
 use std::process::{Child, ChildStdin, Stdio};
@@ -624,11 +624,11 @@ fn link_on(at: &str) -> hylla_settings::PhoneLink {
     }
 }
 
-/// The phone link's two setters ask like every other setting (DL-638 item
-/// 2): each call writes nothing and waits; a Deny changes nothing; an Approve
-/// applies exactly what was asked; and a desktop save between the ask and
-/// the yes is never overwritten — the yes is refused as changed, the save
-/// stands, and the stale request can still be denied.
+/// The phone link's two setters ask like every other setting: each call
+/// writes nothing and waits; a Deny changes nothing; an Approve applies
+/// exactly what was asked; and a desktop save between the ask and the yes is
+/// never overwritten — the yes is refused as changed, the save stands, and
+/// the stale request can still be denied.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_phone_link_setters_wait_for_the_persons_yes_and_never_overwrite_a_later_save() {
     let (sink, _pushes) =
@@ -872,7 +872,7 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
         .expect("declared");
     assert_ne!(waiting_column, done);
     let work = std::sync::Arc::new(work_graph(fixture.path()).await);
-    let mark_before = hylla_fe_api::work_board::kanban_board_mark(&work, &settings)
+    let mark_before = hylla_fe_api::work_board::kanban_board_mark(&work, &settings, None)
         .await
         .expect("mark")
         .mark;
@@ -880,6 +880,7 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
     let copy = hylla_fe_api::board_sync::kanban_board_since(
         &work,
         &settings,
+        None,
         None,
         &hylla_fe_api::KanbanBoardSinceRequest {
             since: 0,
@@ -998,7 +999,7 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
             "read {reads} after {:?}: the card",
             held_at.elapsed()
         );
-        let board = hylla_fe_api::work_board::kanban_board(&work, &settings, None)
+        let board = hylla_fe_api::work_board::kanban_board(&work, &settings, None, None)
             .await
             .expect("the board");
         segments.lap("fe kanban_board");
@@ -1032,6 +1033,7 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
             &work,
             &settings,
             None,
+            None,
             &hylla_fe_api::KanbanBoardSinceRequest {
                 since: 0,
                 store_id: None,
@@ -1057,7 +1059,7 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
         // A reader holding the copy from before: nothing was written to
         // work.db, and the card still comes, decided, in its new place.
         let changes =
-            hylla_fe_api::board_sync::kanban_board_since(&work, &settings, None, &held_copy)
+            hylla_fe_api::board_sync::kanban_board_since(&work, &settings, None, None, &held_copy)
                 .await
                 .expect("changes since the copy");
         segments.lap("fe kanban_board_since held copy");
@@ -1076,7 +1078,7 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
             "{:?}",
             changes.orders
         );
-        let mark = hylla_fe_api::work_board::kanban_board_mark(&work, &settings)
+        let mark = hylla_fe_api::work_board::kanban_board_mark(&work, &settings, None)
             .await
             .expect("mark")
             .mark;
@@ -1256,12 +1258,13 @@ async fn a_board_read_never_waits_on_a_settings_db_writer() {
         (answers.len(), column.as_str()),
         (0, waiting_column.as_str())
     );
-    let board = hylla_fe_api::work_board::kanban_board(&work, &settings, None).await;
+    let board = hylla_fe_api::work_board::kanban_board(&work, &settings, None, None).await;
     let board = segments.settle("fe kanban_board", board, &work);
     assert!(board.free_cards.iter().any(|c| c.id == request.card));
     let since = hylla_fe_api::board_sync::kanban_board_since(
         &work,
         &settings,
+        None,
         None,
         &hylla_fe_api::KanbanBoardSinceRequest {
             since: 0,
@@ -1272,7 +1275,7 @@ async fn a_board_read_never_waits_on_a_settings_db_writer() {
     .await;
     let since = segments.settle("fe kanban_board_since whole", since, &work);
     assert!(since.free_cards.iter().any(|c| c.id == request.card));
-    let mark = hylla_fe_api::work_board::kanban_board_mark(&work, &settings).await;
+    let mark = hylla_fe_api::work_board::kanban_board_mark(&work, &settings, None).await;
     segments.settle("fe kanban_board_mark", mark, &work);
     let found = hylla_fe_api::board_search::board_search(
         &work,
@@ -2420,7 +2423,7 @@ async fn a_refused_call_asks_nothing_and_a_call_that_changes_nothing_needs_no_ye
         "{same}"
     );
 
-    // A secret stays refused (DL-164): the tool's own refusal, naming the
+    // A secret stays refused: the tool's own refusal, naming the
     // variable only, and the value is written nowhere, the board included.
     let secret = "sk-live-do-not-store-5d1e";
     let declared = serve.call(
@@ -2606,10 +2609,14 @@ async fn an_open_request_reads_what_the_setting_holds_now() {
         Some("3 days")
     );
     // The board read says the same.
-    let board =
-        hylla_fe_api::work_board::kanban_board(&work_graph(fixture.path()).await, &settings, None)
-            .await
-            .expect("board");
+    let board = hylla_fe_api::work_board::kanban_board(
+        &work_graph(fixture.path()).await,
+        &settings,
+        None,
+        None,
+    )
+    .await
+    .expect("board");
     let on_board = board
         .free_cards
         .iter()

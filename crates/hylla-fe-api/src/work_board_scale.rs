@@ -833,7 +833,7 @@ async fn answered_automatic_preparation_cost_is_measured_interleaved() {
                     .unwrap();
             }
         }
-        crate::work_board::kanban_board(&work, &settings, None)
+        crate::work_board::kanban_board(&work, &settings, None, None)
             .await
             .unwrap();
         fixtures.push((dir, work, spy, settings, changed, Vec::new()));
@@ -844,7 +844,7 @@ async fn answered_automatic_preparation_cost_is_measured_interleaved() {
             let (_, work, spy, settings, changed, samples) = &mut fixtures[index];
             spy.take();
             let start = Instant::now();
-            let board = crate::work_board::kanban_board(work, settings, None)
+            let board = crate::work_board::kanban_board(work, settings, None, None)
                 .await
                 .unwrap();
             let elapsed = start.elapsed().as_secs_f64() * 1000.0;
@@ -928,7 +928,7 @@ async fn measure_answered_history(total: usize) {
         }
     }
     let (_, (calls, drains), elapsed) = measure(&spy, 5, || async {
-        crate::work_board::kanban_board(&work, &settings, None)
+        crate::work_board::kanban_board(&work, &settings, None, None)
             .await
             .unwrap()
     })
@@ -997,19 +997,19 @@ async fn one_board_read_at_five_hundred_cards() {
     // each further read of it costs more than the rest of this test.
     spy.take();
     let old_start = Instant::now();
-    let per_card = super::legacy::kanban_board(&work, &settings, None)
+    let per_card = super::legacy::kanban_board(&work, &settings, None, None)
         .await
         .expect("per-card board");
     let old_once = old_start.elapsed();
     let (old_calls, old_streams) = spy.take();
     let (board, (calls, streams), mean) = measure(&spy, 5, || async {
-        crate::work_board::kanban_board(&work, &settings, None)
+        crate::work_board::kanban_board(&work, &settings, None, None)
             .await
             .expect("board")
     })
     .await;
     let (_, (mark_calls, mark_streams), mark_mean) = measure(&spy, 20, || async {
-        crate::work_board::kanban_board_mark(&work, &settings)
+        crate::work_board::kanban_board_mark(&work, &settings, None)
             .await
             .expect("mark");
         KanbanBoard::default()
@@ -1092,10 +1092,10 @@ async fn the_batched_read_equals_the_per_card_read_on_a_small_board() {
     let (work, _spy) = counted_work(dir.path()).await;
     seed_board(&work, 60, dir.path()).await;
     let settings = seeded_settings().await;
-    let old = super::legacy::kanban_board(&work, &settings, None)
+    let old = super::legacy::kanban_board(&work, &settings, None, None)
         .await
         .unwrap();
-    let new = crate::work_board::kanban_board(&work, &settings, None)
+    let new = crate::work_board::kanban_board(&work, &settings, None, None)
         .await
         .unwrap();
     pretty_assertions::assert_eq!(new, old);
@@ -1131,7 +1131,7 @@ async fn a_delete_between_the_node_and_edge_reads_is_not_half_seen() {
             .find(|c| c.id == target.as_str())
             .map(|c| (c.comments.len(), c.questions.len()))
     };
-    let before = kanban_board(&work, &settings, None).await.unwrap();
+    let before = kanban_board(&work, &settings, None, None).await.unwrap();
     assert_eq!(
         thread(&before),
         Some((2, 1)),
@@ -1162,13 +1162,13 @@ async fn a_delete_between_the_node_and_edge_reads_is_not_half_seen() {
         let card = other.node(&gone).await.expect("card");
         other.delete_card(&card).await.expect("delete");
     }));
-    let during = kanban_board(&work, &settings, None).await.unwrap();
+    let during = kanban_board(&work, &settings, None, None).await.unwrap();
     assert_eq!(
         thread(&during),
         Some((2, 1)),
         "the read pinned before the delete shows the card whole"
     );
-    let after = kanban_board(&work, &settings, None).await.unwrap();
+    let after = kanban_board(&work, &settings, None, None).await.unwrap();
     assert_eq!(thread(&after), None, "the next read shows it gone");
 }
 
@@ -1181,7 +1181,12 @@ async fn the_mark_moves_on_every_change_and_only_then() {
     let dir = tempfile::tempdir().unwrap();
     let (work, _spy) = counted_work(dir.path()).await;
     let settings = seeded_settings().await;
-    let mark = || async { kanban_board_mark(&work, &settings).await.unwrap().mark };
+    let mark = || async {
+        kanban_board_mark(&work, &settings, None)
+            .await
+            .unwrap()
+            .mark
+    };
     let cols = hylla_work::DeclaredColumns::new(["todo", "doing"]).unwrap();
     let mut seen = vec![mark().await];
     assert_eq!(mark().await, seen[0], "no write, no move");
@@ -1261,7 +1266,7 @@ async fn one_card_reads_as_the_board_shows_it() {
     let (work, spy) = counted_work(dir.path()).await;
     seed_board(&work, 60, dir.path()).await;
     let settings = seeded_settings().await;
-    let board = kanban_board(&work, &settings, None).await.unwrap();
+    let board = kanban_board(&work, &settings, None, None).await.unwrap();
 
     for free in board.free_cards.iter().step_by(7) {
         spy.take();

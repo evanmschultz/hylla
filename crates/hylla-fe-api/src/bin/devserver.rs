@@ -180,12 +180,13 @@ async fn project_unprojected_runs(
     settings: &SettingsDb,
     emitter: &EventEmitter,
 ) -> Result<Vec<String>, BoxError> {
-    let projected: BTreeSet<String> = hylla_fe_api::work_board::kanban_board(work, settings, None)
-        .await?
-        .runs
-        .into_iter()
-        .map(|run| run.run_id)
-        .collect();
+    let projected: BTreeSet<String> =
+        hylla_fe_api::work_board::kanban_board(work, settings, None, None)
+            .await?
+            .runs
+            .into_iter()
+            .map(|run| run.run_id)
+            .collect();
     let logged = emitter.events_after(None, None, None).await?;
     if logged.truncated {
         return Err("the event log read came back truncated with no limit asked; refusing to project a partial log".into());
@@ -1082,7 +1083,7 @@ mod tests {
         ];
         assert_eq!(
             placed(
-                hylla_fe_api::work_board::kanban_board(&work, &settings, None)
+                hylla_fe_api::work_board::kanban_board(&work, &settings, None, None)
                     .await
                     .expect("board")
             ),
@@ -1095,7 +1096,7 @@ mod tests {
         assert!(again.is_empty(), "already projected: {again:?}");
         assert_eq!(
             placed(
-                hylla_fe_api::work_board::kanban_board(&work, &settings, None)
+                hylla_fe_api::work_board::kanban_board(&work, &settings, None, None)
                     .await
                     .expect("board")
             ),
