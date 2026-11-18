@@ -116,7 +116,11 @@ fn board(data_dir: &Path, include_archived: bool) -> Vec<Value> {
     ok(
         data_dir,
         "hylla_board_get",
-        json!({"include_archived": include_archived, "include_position": true}),
+        json!({
+            "include_archived": include_archived,
+            "include_position": true,
+            "include_threads": true,
+        }),
     )["cards"]
         .as_array()
         .expect("cards")
@@ -1321,7 +1325,10 @@ fn a_comment_draft_reaches_no_agent() {
         &env.data_dir,
         &[],
         &[
-            ("hylla_card_get", json!({"card_id": "open"})),
+            (
+                "hylla_card_get",
+                json!({"card_id": "open", "include_threads": true}),
+            ),
             ("hylla_board_search", json!({"query": "zebraquill"})),
             ("hylla_board_entry_get", json!({"entry_id": draft_id})),
             (
@@ -1350,7 +1357,11 @@ fn a_comment_draft_reaches_no_agent() {
         "hylla_card_comment",
         json!({"card_key": "open", "author": ORCH, "body": "the agent's own"}),
     );
-    let after = ok(&env.data_dir, "hylla_card_get", json!({"card_id": "open"}));
+    let after = ok(
+        &env.data_dir,
+        "hylla_card_get",
+        json!({"card_id": "open", "include_threads": true}),
+    );
     assert!(!after.to_string().contains("zebraquill"), "{after}");
     let comments = after["comments"].as_array().expect("comments");
     assert_eq!(comments.len(), 1, "{after}");
@@ -1526,7 +1537,11 @@ fn a_column_changes_only_with_the_persons_yes() {
     assert_eq!(backlog(&changed)["label"], json!("Later"));
     let read = ok(&env.data_dir, "hylla_board_columns", json!({}));
     assert_eq!(backlog(&read)["label"], json!("Later"));
-    let card = ok(&env.data_dir, "hylla_card_get", json!({"card_id": "tidy"}));
+    let card = ok(
+        &env.data_dir,
+        "hylla_card_get",
+        json!({"card_id": "tidy", "include_threads": true}),
+    );
     let note = card["comments"]
         .as_array()
         .expect("comments")
@@ -2193,7 +2208,11 @@ fn write_route_settle_line_from_a_private_column_names_no_column_on_the_real_rou
             runner.caught_up().await;
         });
 
-    let read = ok(&env.data_dir, "hylla_card_get", json!({"card_id": key}));
+    let read = ok(
+        &env.data_dir,
+        "hylla_card_get",
+        json!({"card_id": key, "include_threads": true}),
+    );
     let lines = changes(&env.data_dir, &read);
     let settled: Vec<&Value> = lines
         .iter()

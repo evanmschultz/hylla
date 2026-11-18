@@ -8,7 +8,7 @@ description: Use when a contract card, plan or conversation must be cut into chi
 Type: skill. This file is its only home: edit it here. It grants no authority; the shared
 constitution and your role's limits still apply.
 
-**to-tickets: gather context.** Work from the conversation. If given a contract card, read its whole text and thread.
+**to-tickets: gather context.** Work from the conversation. If given a contract card, read its whole text and thread (`hylla_card_get` with `include_threads` true).
 
 **to-tickets: know the code.** If you have not explored, do it: graphify, then current bytes. Use the glossary cards' terms. Respect the developer's answers on the board for the area. Look for a prefactor that makes the work easy: make the change easy, then make the easy change.
 

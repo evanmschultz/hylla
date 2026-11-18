@@ -76,7 +76,10 @@ function readCard(key: string): {
   comments: { node_id: string }[];
   outcomes: { node_id: string }[];
 } {
-  return workWrite("hylla_card_get", { card_id: key }) as ReturnType<
+  return workWrite("hylla_card_get", {
+    card_id: key,
+    include_threads: true,
+  }) as ReturnType<
     typeof readCard
   >;
 }

@@ -249,7 +249,7 @@ async fn ask_push_desktop_answer_and_the_session_wakes() {
         "{event}"
     );
 
-    let board = serve.call("hylla_board_get", json!({}));
+    let board = serve.call("hylla_board_get", json!({"include_threads": true}));
     let answers = &board["cards"][0]["questions"][0]["answers"];
     assert_eq!(answers[0]["body"], json!(ANSWER), "{board}");
     assert_eq!(answers[0]["author"], json!(DEVELOPER), "{board}");

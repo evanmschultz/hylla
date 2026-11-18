@@ -2236,7 +2236,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     );
     await shot("board-9-sent");
     // On the board as the orchestrator reads it: once, with every word.
-    const board = workWrite("hylla_board_get", {}) as {
+    const board = workWrite("hylla_board_get", { include_threads: true }) as {
       cards: {
         card_id: string;
         questions: { node_id: string; answers: { body: string }[] }[];

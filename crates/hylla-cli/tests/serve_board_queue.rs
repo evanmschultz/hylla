@@ -361,7 +361,11 @@ fn uuid_like() -> &'static str {
 
 /// The node id of every line the queue wrote on `card`, oldest first.
 fn queue_lines(data_dir: &Path, card: &str) -> Vec<Value> {
-    ok(data_dir, "hylla_card_get", json!({"card_id": card}))["comments"]
+    ok(
+        data_dir,
+        "hylla_card_get",
+        json!({"card_id": card, "include_threads": true}),
+    )["comments"]
         .as_array()
         .expect("comments")
         .iter()

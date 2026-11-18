@@ -522,7 +522,8 @@ fn a_search_hit_reads_back_as_its_entry() {
 
 /// `include_threads` on and off over one card: off keeps the card's own text,
 /// its counts and its parent, says the thread was left out, and carries no
-/// entry's text; omitted reads as before, thread and all.
+/// entry's text; omitted reads as off, since one card's thread can be far
+/// larger than the card.
 #[test]
 fn a_card_reads_with_or_without_its_thread() {
     let (env, _) = fixture();
@@ -539,10 +540,11 @@ fn a_card_reads_with_or_without_its_thread() {
                 "hylla_card_get",
                 json!({"card_id": CHILD, "include_threads": false}),
             ),
+            ("hylla_board_get", json!({"card_ids": [CHILD]})),
         ],
     );
-    let full = ok(&replies[0]);
-    assert_eq!(full, ok(&replies[1]), "omitted means true");
+    let full = ok(&replies[1]);
+    assert_eq!(ok(&replies[0]), ok(&replies[2]), "omitted means false");
     assert_eq!(full["comments"].as_array().map(Vec::len), Some(3), "{full}");
     assert!(full.get("threads_omitted").is_none(), "{full}");
     carries_only(
@@ -572,6 +574,17 @@ fn a_card_reads_with_or_without_its_thread() {
         assert_eq!(slim[field], json!([]), "{field}: {slim}");
     }
     carries_only(&slim, &["childmarker"]);
+
+    // The board read leaves the thread out the same way unless asked.
+    let board = ok(&replies[3]);
+    assert_eq!(board["filtered"]["threads_omitted"], json!(true), "{board}");
+    let listed = &board["cards"][0];
+    assert_eq!(listed["card_id"], json!(CHILD), "{board}");
+    assert_eq!(listed["counts"], full["counts"], "{board}");
+    for field in ["comments", "questions", "outcomes"] {
+        assert_eq!(listed[field], json!([]), "{field}: {board}");
+    }
+    carries_only(&board, &["childmarker"]);
 
     // Same fixture as the probe: one child card with comments. Sizes in
     // characters of the structured reply, as an agent's context holds it.
@@ -624,8 +637,14 @@ fn children_list_by_key_and_page_and_read_alone() {
                 "hylla_card_get",
                 json!({"card_id": SIBLING, "include_threads": false}),
             ),
-            ("hylla_card_get", json!({"card_id": SIBLING})),
-            ("hylla_card_get", json!({"card_id": PARENT})),
+            (
+                "hylla_card_get",
+                json!({"card_id": SIBLING, "include_threads": true}),
+            ),
+            (
+                "hylla_card_get",
+                json!({"card_id": PARENT, "include_threads": true}),
+            ),
         ],
     );
     let all = ok(&replies[0]);

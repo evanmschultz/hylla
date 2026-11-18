@@ -1417,10 +1417,11 @@ pub struct CardGetParams {
     /// give the whole key or the start of one, when no other key starts the
     /// same way.
     pub card_id: String,
-    /// `false` leaves out the card's comments, questions and outcomes,
-    /// keeping their `counts`, its own text and `parent_card_id`;
-    /// `threads_omitted` then says so. Read one entry with
-    /// `hylla_board_entry_get`. Omitted: `true`.
+    /// `true` also returns the card's comments, questions and outcomes.
+    /// Without it they are left out, keeping their `counts`, its own text and
+    /// `parent_card_id`, and `threads_omitted` says so: one card's thread can
+    /// be far larger than the card. Read one entry with
+    /// `hylla_board_entry_get`. Omitted: `false`.
     #[serde(default)]
     pub include_threads: Option<bool>,
     /// `true` also gives the card's `position`: its place in its column, counted from 0.
@@ -1428,6 +1429,13 @@ pub struct CardGetParams {
     /// `saved_order_index` and `updated_seq` still order the column. Omitted: `false`.
     #[serde(default)]
     pub include_position: Option<bool>,
+}
+
+impl CardGetParams {
+    /// Whether the read returns the card's thread: only when asked.
+    pub(crate) fn includes_threads(&self) -> bool {
+        self.include_threads == Some(true)
+    }
 }
 
 /// `hylla_board_entry_get` input. The entry is named `entry_id`, never
@@ -1606,15 +1614,23 @@ pub struct BoardGetParams {
     /// Only cards whose `updated_seq` is greater than this: pass the highest
     /// `updated_seq` an earlier read returned to get what changed since.
     pub changed_since: Option<i64>,
-    /// `false` leaves out every card's comments, questions and outcomes,
-    /// keeping their `counts`; `filtered.threads_omitted` then says so.
-    /// Omitted: `true`.
+    /// `true` also returns every card's comments, questions and outcomes.
+    /// Without it they are left out, keeping their `counts`, and
+    /// `filtered.threads_omitted` says so. Read one entry with
+    /// `hylla_board_entry_get`. Omitted: `false`.
     pub include_threads: Option<bool>,
     /// `true` also gives each card's `position`: its place in its column, counted from 0.
     /// Counting it reads every card in the columns of the cards returned. Without it,
     /// `pinned`, `saved_order_index` and `updated_seq` still order a column. Omitted: `false`.
     #[serde(default)]
     pub include_position: Option<bool>,
+}
+
+impl BoardGetParams {
+    /// Whether the read returns each card's thread: only when asked.
+    pub(crate) fn includes_threads(&self) -> bool {
+        self.include_threads == Some(true)
+    }
 }
 
 /// `hylla_card_move` input.
@@ -4074,7 +4090,7 @@ pub struct CardDto {
     /// Outcomes, in id order. Empty when the read left threads out.
     pub outcomes: Vec<WorkEntryDto>,
     /// `true` when this read left out the comments, questions and outcomes
-    /// (`include_threads: false`), so empty lists there say nothing about
+    /// (`include_threads` not `true`), so empty lists there say nothing about
     /// the thread; `counts` still does.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub threads_omitted: bool,
@@ -4287,7 +4303,7 @@ pub struct BoardFilterReport {
     /// Matched every filter and were cut by `limit`.
     pub cut_by_limit: usize,
     /// `true` when every card's comments, questions and outcomes were left
-    /// out (`include_threads: false`).
+    /// out (`include_threads` not `true`).
     pub threads_omitted: bool,
 }
 
@@ -4989,7 +5005,7 @@ impl HyllaServer {
         const TOOL: &str = "hylla_card_get";
         let work_err = |source| CardToolError::work(TOOL, source);
         let work = self.work_for(TOOL)?;
-        let include_threads = params.include_threads != Some(false);
+        let include_threads = params.includes_threads();
         #[cfg(test)]
         let measured = board_size_measure::enabled();
         #[cfg(test)]
@@ -5723,7 +5739,7 @@ impl HyllaServer {
         }
         let mut filtered = BoardFilterReport {
             on_board: Some(visible.len()),
-            threads_omitted: params.include_threads == Some(false),
+            threads_omitted: !params.includes_threads(),
             ..BoardFilterReport::default()
         };
         let mut archived = 0;
@@ -10306,10 +10322,10 @@ fn parse_work_refs(ids: Vec<String>) -> Vec<NodeId> {
 
 #[tool_router(router = card_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
-    /// Reads one card with its comments, questions and outcomes.
+    /// Reads one card; its comments, questions and outcomes only when asked.
     #[tool(
         name = "hylla_card_get",
-        description = "Reads one kanban card with its comments, questions (and answers) and outcomes. The lines recording a move, pin, style, archive, edit, re-parent or recipients change are its history, not its thread: the orchestrator reads them with hylla_card_history. A card-pinned agent reads only its pinned card: the reply's card_id is your own card's key, the one a link to your card names. The orchestrator reads any card, by its whole key or the start of exactly one key; a start several keys share is refused naming them. include_threads false leaves the comments, questions and outcomes out, keeping their counts, the card's own text and parent_card_id, and threads_omitted says so. include_position true also gives the card's position, its place in its column counted from 0; counting it reads every card in that column. Without it, pinned, saved_order_index and updated_seq still order the column, as saved_order_index says. duties lists the card's duties: who answers for each, who holds it, its state and what it waits on; a blocker you cannot see is only counted, and duties_unreadable counts duty rows that could not be read."
+        description = "Reads one kanban card: its own text, parent_card_id and the counts of its comments, questions (and answers) and outcomes. The comments, questions and outcomes themselves are left out unless include_threads is true, and threads_omitted says so; read one entry with hylla_board_entry_get. The lines recording a move, pin, style, archive, edit, re-parent or recipients change are its history, not its thread: the orchestrator reads them with hylla_card_history. A card-pinned agent reads only its pinned card: the reply's card_id is your own card's key, the one a link to your card names. The orchestrator reads any card, by its whole key or the start of exactly one key; a start several keys share is refused naming them. include_position true also gives the card's position, its place in its column counted from 0; counting it reads every card in that column. Without it, pinned, saved_order_index and updated_seq still order the column, as saved_order_index says. duties lists the card's duties: who answers for each, who holds it, its state and what it waits on; a blocker you cannot see is only counted, and duties_unreadable counts duty rows that could not be read."
     )]
     async fn hylla_card_get_tool(
         &self,
@@ -10439,10 +10455,10 @@ impl HyllaServer {
             .map_err(rmcp::ErrorData::from)
     }
 
-    /// Lists the cards on the board with their comments and questions.
+    /// Lists the cards on the board; their comments and questions only when asked.
     #[tool(
         name = "hylla_board_get",
-        description = "Orch-only: lists kanban cards with their comments, questions and outcomes; the lines recording each card's moves and other changes are in hylla_card_history. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out; under card_ids it holds no on_board or archived count, because no other card is read, and naming an archived card without include_archived refuses the read. include_position true also gives each card's position, its place in its column counted from 0; counting it reads every card in those columns. Without it, pinned, saved_order_index and updated_seq still order each column, as saved_order_index says."
+        description = "Orch-only: lists kanban cards with the counts of their comments, questions and outcomes. The comments, questions and outcomes themselves are left out unless include_threads is true, and filtered.threads_omitted says so; read one entry with hylla_board_entry_get. The lines recording each card's moves and other changes are in hylla_card_history. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since). The filtered field counts what each filter left out; under card_ids it holds no on_board or archived count, because no other card is read, and naming an archived card without include_archived refuses the read. include_position true also gives each card's position, its place in its column counted from 0; counting it reads every card in those columns. Without it, pinned, saved_order_index and updated_seq still order each column, as saved_order_index says."
     )]
     async fn hylla_board_get_tool(
         &self,
@@ -11969,6 +11985,7 @@ mod tests {
             .run_board_get(BoardGetParams {
                 limit: None,
                 include_archived: false,
+                include_threads: Some(true),
                 ..BoardGetParams::default()
             })
             .await
@@ -12041,6 +12058,7 @@ mod tests {
             .run_board_get(BoardGetParams {
                 limit: None,
                 include_archived: false,
+                include_threads: Some(true),
                 ..BoardGetParams::default()
             })
             .await
@@ -12380,6 +12398,7 @@ mod tests {
             .run_board_get(BoardGetParams {
                 limit: None,
                 include_archived: true,
+                include_threads: Some(true),
                 ..BoardGetParams::default()
             })
             .await
@@ -12653,6 +12672,7 @@ mod tests {
         let card = server
             .run_card_get(CardGetParams {
                 card_id: CARD.into(),
+                include_threads: Some(true),
                 ..Default::default()
             })
             .await
@@ -12691,6 +12711,7 @@ mod tests {
         let card = orch
             .run_card_get(CardGetParams {
                 card_id: CARD.into(),
+                include_threads: Some(true),
                 ..Default::default()
             })
             .await
@@ -12727,6 +12748,7 @@ mod tests {
         let card = pinned
             .run_card_get(CardGetParams {
                 card_id: CARD.into(),
+                include_threads: Some(true),
                 ..Default::default()
             })
             .await
@@ -12754,6 +12776,7 @@ mod tests {
             .run_board_get(BoardGetParams {
                 limit: None,
                 include_archived: false,
+                include_threads: Some(true),
                 ..BoardGetParams::default()
             })
             .await
@@ -13414,6 +13437,7 @@ mod tests {
             .run_board_get(BoardGetParams {
                 limit: None,
                 include_archived: false,
+                include_threads: Some(true),
                 ..BoardGetParams::default()
             })
             .await
@@ -14862,6 +14886,7 @@ mod tests {
         let thread = orch
             .run_card_get(CardGetParams {
                 card_id: "plan".into(),
+                include_threads: Some(true),
                 ..Default::default()
             })
             .await
@@ -14935,6 +14960,7 @@ mod tests {
         let thread = orch
             .run_card_get(CardGetParams {
                 card_id: "plan".into(),
+                include_threads: Some(true),
                 ..Default::default()
             })
             .await
@@ -15138,6 +15164,7 @@ mod tests {
         let read = || async {
             orch.run_card_get(CardGetParams {
                 card_id: "plan".into(),
+                include_threads: Some(true),
                 ..Default::default()
             })
             .await
@@ -15262,6 +15289,7 @@ mod tests {
             .run_board_get(BoardGetParams {
                 limit: None,
                 include_archived: false,
+                include_threads: Some(true),
                 ..BoardGetParams::default()
             })
             .await
@@ -15368,6 +15396,7 @@ mod tests {
             .run_board_get(BoardGetParams {
                 limit: None,
                 include_archived: false,
+                include_threads: Some(true),
                 ..BoardGetParams::default()
             })
             .await
@@ -16010,6 +16039,7 @@ mod tests {
             BoardFilterReport {
                 on_board: Some(5),
                 archived: Some(1),
+                threads_omitted: true,
                 ..BoardFilterReport::default()
             }
         );
@@ -16032,6 +16062,7 @@ mod tests {
 
         let changed = read(BoardGetParams {
             changed_since: Some(since),
+            include_threads: Some(true),
             ..BoardGetParams::default()
         })
         .await
@@ -16130,6 +16161,114 @@ mod tests {
         assert_eq!(capped.filtered.cut_by_limit, 1);
     }
 
+    /// A card read and a board read leave the thread out unless the caller
+    /// asks for it: one card's thread can be far larger than the card, and an
+    /// agent rarely needs all of it. Omitted and `false` read alike: the
+    /// card's own text and counts stay and the reply says the thread was left
+    /// out; `true` returns the thread.
+    #[tokio::test]
+    async fn card_and_board_reads_leave_threads_out_unless_asked() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        free_cards(&work, &[("t2", "todo")], &[]).await;
+        let orch = server(Some(work), None).await;
+        orch.run_card_note(
+            "hylla_card_comment",
+            WorkNodeKind::Comment,
+            CardNoteParams {
+                card_key: Some("t2".into()),
+                author: Some("orchestrator".into()),
+                body: "the thread's comment".into(),
+                ..CardNoteParams::default()
+            },
+        )
+        .await
+        .expect("comment");
+        let one_comment = ThreadCounts {
+            comments: 1,
+            ..ThreadCounts::default()
+        };
+
+        for (what, include_threads) in [("omitted", None), ("false", Some(false))] {
+            let card = orch
+                .run_card_get(CardGetParams {
+                    card_id: "t2".into(),
+                    include_threads,
+                    ..Default::default()
+                })
+                .await
+                .expect("card");
+            assert!(card.threads_omitted, "{what}: {card:?}");
+            assert!(card.comments.is_empty(), "{what}: {card:?}");
+            assert_eq!(card.counts, one_comment, "{what}");
+            let wire = serde_json::to_value(&card).expect("json");
+            assert_eq!(wire["threads_omitted"], true, "{what}: {wire}");
+            assert!(
+                !wire.to_string().contains("the thread's comment"),
+                "{what}: {wire}"
+            );
+
+            let board = orch
+                .run_board_get(BoardGetParams {
+                    card_ids: Some(vec!["t2".into()]),
+                    include_threads,
+                    ..BoardGetParams::default()
+                })
+                .await
+                .expect("named board");
+            assert!(board.filtered.threads_omitted, "{what}: {board:?}");
+            assert!(board.cards[0].comments.is_empty(), "{what}");
+            assert_eq!(board.cards[0].counts, one_comment, "{what}");
+
+            let whole = orch
+                .run_board_get(BoardGetParams {
+                    include_threads,
+                    ..BoardGetParams::default()
+                })
+                .await
+                .expect("whole board");
+            assert!(whole.filtered.threads_omitted, "{what}: {whole:?}");
+            let t2 = whole.cards.iter().find(|c| c.card_id == "t2").expect("t2");
+            assert!(t2.comments.is_empty(), "{what}");
+            assert_eq!(t2.counts, one_comment, "{what}");
+        }
+
+        let card = orch
+            .run_card_get(CardGetParams {
+                card_id: "t2".into(),
+                include_threads: Some(true),
+                ..Default::default()
+            })
+            .await
+            .expect("card with its thread");
+        assert!(!card.threads_omitted, "{card:?}");
+        assert_eq!(card.comments.len(), 1, "{card:?}");
+        assert_eq!(card.comments[0].body, "the thread's comment");
+        let wire = serde_json::to_value(&card).expect("json");
+        assert!(wire.get("threads_omitted").is_none(), "{wire}");
+
+        let board = orch
+            .run_board_get(BoardGetParams {
+                card_ids: Some(vec!["t2".into()]),
+                include_threads: Some(true),
+                ..BoardGetParams::default()
+            })
+            .await
+            .expect("named board with threads");
+        assert!(!board.filtered.threads_omitted, "{board:?}");
+        assert_eq!(board.cards[0].comments.len(), 1, "{board:?}");
+        let whole = orch
+            .run_board_get(BoardGetParams {
+                include_threads: Some(true),
+                ..BoardGetParams::default()
+            })
+            .await
+            .expect("whole board with threads");
+        assert!(!whole.filtered.threads_omitted, "{whole:?}");
+        let t2 = whole.cards.iter().find(|c| c.card_id == "t2").expect("t2");
+        assert_eq!(t2.comments.len(), 1, "{t2:?}");
+    }
+
     /// The served board schema offers every filter and requires none, so the
     /// call every existing reader makes still reads the whole board.
     #[test]
@@ -16196,6 +16335,7 @@ mod tests {
         let read = orch
             .run_card_get(CardGetParams {
                 card_id: "edited-question".into(),
+                include_threads: Some(true),
                 ..Default::default()
             })
             .await
@@ -16228,6 +16368,7 @@ mod tests {
         let answered = orch
             .run_card_get(CardGetParams {
                 card_id: "edited-question".into(),
+                include_threads: Some(true),
                 ..Default::default()
             })
             .await
@@ -16298,6 +16439,7 @@ mod tests {
             .await
             .run_card_get(CardGetParams {
                 card_id: CARD.into(),
+                include_threads: Some(true),
                 ..Default::default()
             })
             .await
@@ -16567,6 +16709,7 @@ mod tests {
             .card_get_after_view(
                 CardGetParams {
                     card_id: "c00".into(),
+                    include_threads: Some(true),
                     ..Default::default()
                 },
                 || async {
@@ -17197,6 +17340,7 @@ mod tests {
         let read = orch
             .run_card_get(CardGetParams {
                 card_id: "qwords-private".into(),
+                include_threads: Some(true),
                 ..Default::default()
             })
             .await
@@ -17418,6 +17562,7 @@ mod tests {
         let read = orch
             .run_card_get(CardGetParams {
                 card_id: "qwords-pin".into(),
+                include_threads: Some(true),
                 ..Default::default()
             })
             .await
@@ -17524,6 +17669,7 @@ mod tests {
         let read = orch
             .run_card_get(CardGetParams {
                 card_id: "private-answered-all-routes".into(),
+                include_threads: Some(true),
                 ..Default::default()
             })
             .await
@@ -17609,6 +17755,7 @@ mod tests {
                 columns: None,
                 card_ids: None,
                 changed_since: None,
+                include_threads: Some(true),
                 ..Default::default()
             })
             .await;

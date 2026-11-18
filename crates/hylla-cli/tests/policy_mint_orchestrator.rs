@@ -865,7 +865,7 @@ async fn minted_entry_serves_the_board_and_confines_the_session_to_one_branch() 
         }
     }
 
-    let board = session.call("hylla_board_get", json!({}));
+    let board = session.call("hylla_board_get", json!({"include_threads": true}));
     assert!(board.get("error").is_none(), "{board}");
     let cards = &board["result"]["structuredContent"]["cards"];
     assert_eq!(cards[0]["card_id"], CARD, "{board}");
