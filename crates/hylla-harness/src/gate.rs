@@ -1090,7 +1090,7 @@ enum AuthorityShape {
     Full,
     /// Exposes EXACTLY `artifact_id` + `branch` and no snapshot arg — the WgS
     /// write/GDD shape (`hylla_graph_edit`, `hylla_gdd_commit|resume|abandon`, the
-    /// shadow legs, the mode-2 metadata legs) and `hylla_submit_concepts`. Pin the
+    /// mode-2 metadata legs) and `hylla_submit_concepts`. Pin the
     /// pair and FORBID the snapshot args, so the record itself proves the agent
     /// cannot name a snapshot; the serve argv binds the one the spawn runs at.
     Pair,
@@ -1207,7 +1207,7 @@ pub fn kept_tools(upstream: &[ToolDef], base: &Policy) -> BTreeSet<String> {
 ///
 /// **Pair-shaped tools (WFAUTH-3).** A kept tool exposing EXACTLY
 /// `artifact_id`+`branch` (every `WgS` write tool: `hylla_graph_edit`, the mode-2
-/// metadata legs, `hylla_gdd_commit|resume|abandon`, the shadow legs, and
+/// metadata legs, `hylla_gdd_commit|resume|abandon`, and
 /// `hylla_submit_concepts`) gets that pair pinned and `version_pin` and
 /// `version_range` forbidden; the serve argv ([`materialize_authority_upstream`])
 /// binds the snapshot. Any OTHER partial subset still fails loud. Two
@@ -1739,7 +1739,7 @@ fn validate_reach<'a>(reach: &Reach<'a>) -> Result<Option<BoundCorpus<'a>>, Gate
 /// `session_id` (WFAUTH-3) additionally binds a FIXED GDD write identity as
 /// `--session-id <id>`. Argv-bound, so the agent cannot forge or vary it — no WgS
 /// tool exposes `session_id`/`shadow_id` as a wire arg (verified against every
-/// param struct in `hylla-mcp/src/tools/{gdd,shadow}.rs`) — and
+/// param struct in `hylla-mcp/src/tools/gdd.rs`) — and
 /// `authority_gate::enforce_write_authority` refuses any bound write whose
 /// serve-side identity is absent or hollow (`McpError::WriteIdentityRequired`). A
 /// blank identity is refused HERE rather than forwarded, because `hylla serve`
