@@ -4548,4 +4548,203 @@ mod tests {
             assert_eq!(back, rec);
         }
     }
+
+    /// A [`Storage`] double whose history reads answer with the rows it holds
+    /// and whose other required methods are never called, so
+    /// [`Storage::high_water`] runs its trait DEFAULT body over known windows.
+    struct HistoryStore {
+        nodes: Vec<Node>,
+        edges: Vec<Edge>,
+    }
+
+    #[async_trait]
+    impl Storage for HistoryStore {
+        async fn ensure_schema(&self) -> Result<(), StorageError> {
+            unimplemented!()
+        }
+        async fn upsert_artifact(
+            &self,
+            _r: &ArtifactRef,
+            _m: &ArtifactMeta,
+        ) -> Result<(), StorageError> {
+            unimplemented!()
+        }
+        async fn get_artifact(&self, _r: &ArtifactRef) -> Result<ArtifactMeta, StorageError> {
+            unimplemented!()
+        }
+        async fn delete_artifact(&self, _r: &ArtifactRef) -> Result<(), StorageError> {
+            unimplemented!()
+        }
+        async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
+            unimplemented!()
+        }
+        async fn record_snapshot_version(
+            &self,
+            _r: &ArtifactRef,
+            _mapping: &SnapshotVersion,
+        ) -> Result<(), StorageError> {
+            unimplemented!()
+        }
+        async fn snapshot_versions(
+            &self,
+            _r: &ArtifactRef,
+        ) -> Result<Vec<SnapshotVersion>, StorageError> {
+            unimplemented!()
+        }
+        async fn apply(&self, _cs: ChangeSet) -> Result<ApplyReport, StorageError> {
+            unimplemented!()
+        }
+        async fn apply_cas(
+            &self,
+            _cs: ChangeSet,
+            _expect: CasExpectation,
+        ) -> Result<ApplyReport, StorageError> {
+            unimplemented!()
+        }
+        async fn get_node(&self, _scope: &Scope, _id: &NodeId) -> Result<Node, StorageError> {
+            unimplemented!()
+        }
+        fn nodes(&self, _q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
+            let rows = self.nodes.clone().into_iter();
+            Box::pin(futures::stream::iter(rows.map(Ok::<Node, StorageError>)))
+        }
+        async fn nodes_page(
+            &self,
+            _q: NodeQuery,
+            _limit: NonZeroU32,
+            _after: Option<Cursor>,
+        ) -> Result<Page<Node>, StorageError> {
+            unimplemented!()
+        }
+        fn edges(&self, _q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+            let rows = self.edges.clone().into_iter();
+            Box::pin(futures::stream::iter(rows.map(Ok::<Edge, StorageError>)))
+        }
+        async fn edges_page(
+            &self,
+            _q: EdgeQuery,
+            _limit: NonZeroU32,
+            _after: Option<Cursor>,
+        ) -> Result<Page<Edge>, StorageError> {
+            unimplemented!()
+        }
+        async fn dep_drift(&self, _r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError> {
+            unimplemented!()
+        }
+        async fn graph_head(&self, _scope: Option<Scope>) -> Result<GraphHead, StorageError> {
+            unimplemented!()
+        }
+        async fn search(&self, _q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
+            unimplemented!()
+        }
+        fn vector(&self) -> Option<&dyn VectorIndex> {
+            unimplemented!()
+        }
+    }
+
+    /// The window a row holds from `start`, closed at `end` when one is given.
+    /// A struct literal, so an end below its start can be built.
+    fn window(start: i64, end: Option<i64>) -> hylla_model::SnapshotWindow {
+        hylla_model::SnapshotWindow {
+            version_start: Snapshot::new(start),
+            version_end: end.map(Snapshot::new),
+        }
+    }
+
+    fn history_artifact() -> ArtifactRef {
+        ArtifactRef::new("github.com/hylla-io/edge-fixture", "main").expect("ref")
+    }
+
+    fn node_with(version: hylla_model::SnapshotWindow) -> Node {
+        Node {
+            core: hylla_model::NodeCore {
+                id: hylla_model::NodeIdBuilder::new(&history_artifact())
+                    .segment("f")
+                    .build(),
+                scope: Scope::Artifact(history_artifact()),
+                kind: "code.Function".into(),
+                name: "f".into(),
+                ..hylla_model::NodeCore::default()
+            },
+            version,
+            enrichment: None,
+        }
+    }
+
+    fn edge_with(version: hylla_model::SnapshotWindow) -> Edge {
+        Edge {
+            version,
+            ..edge_fixture()
+        }
+    }
+
+    async fn default_high_water(nodes: Vec<Node>, edges: Vec<Edge>) -> i64 {
+        let store = HistoryStore { nodes, edges };
+        let high = store.high_water(&Scope::Artifact(history_artifact())).await;
+        high.expect("the default high water reads the held rows")
+            .value()
+    }
+
+    /// The default high water counts a closed row at its END, node or edge,
+    /// above every start.
+    #[tokio::test]
+    async fn the_default_high_water_counts_a_closed_row_at_its_end() {
+        let closed_node = default_high_water(
+            vec![node_with(window(3, Some(7)))],
+            vec![edge_with(window(5, None))],
+        )
+        .await;
+        assert_eq!(closed_node, 7, "a closed node reaches its end");
+
+        let closed_edge = default_high_water(
+            vec![node_with(window(5, None))],
+            vec![edge_with(window(3, Some(7)))],
+        )
+        .await;
+        assert_eq!(closed_edge, 7, "a closed edge reaches its end");
+    }
+
+    /// The default high water counts an open row at its START, node or edge,
+    /// and the greatest row wins across both kinds.
+    #[tokio::test]
+    async fn the_default_high_water_counts_an_open_row_at_its_start() {
+        let open_node = default_high_water(
+            vec![node_with(window(9, None))],
+            vec![edge_with(window(2, Some(4)))],
+        )
+        .await;
+        assert_eq!(open_node, 9, "an open node reaches its start");
+
+        let open_edge = default_high_water(
+            vec![node_with(window(2, Some(4)))],
+            vec![edge_with(window(9, None))],
+        )
+        .await;
+        assert_eq!(open_edge, 9, "an open edge reaches its start");
+    }
+
+    /// A row whose end sits BELOW its start counts at its end, never at the
+    /// larger of the two.
+    #[tokio::test]
+    async fn the_default_high_water_counts_an_end_below_its_start_at_the_end() {
+        let node_row = default_high_water(
+            vec![node_with(window(8, Some(3)))],
+            vec![edge_with(window(1, Some(2)))],
+        )
+        .await;
+        assert_eq!(node_row, 3, "the node's end, not its start of 8");
+
+        let edge_row = default_high_water(
+            vec![node_with(window(1, Some(2)))],
+            vec![edge_with(window(8, Some(3)))],
+        )
+        .await;
+        assert_eq!(edge_row, 3, "the edge's end, not its start of 8");
+    }
+
+    /// A scope with no rows has a default high water of zero.
+    #[tokio::test]
+    async fn the_default_high_water_of_no_rows_is_zero() {
+        assert_eq!(default_high_water(Vec::new(), Vec::new()).await, 0);
+    }
 }

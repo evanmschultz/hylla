@@ -406,4 +406,81 @@ mod tests {
         assert_eq!(kept, UnchangedReport::default());
         assert_eq!(cs.nodes.len(), 2);
     }
+
+    /// A window opened at `start` and closed at `end`.
+    fn closed(start: i64, end: i64) -> SnapshotWindow {
+        SnapshotWindow::open(Snapshot::new(start))
+            .close(Snapshot::new(end))
+            .expect("the end is after the start")
+    }
+
+    /// A closed prior edge is no part of a node's outbound set: beside the
+    /// open call it leaves the node identical, and every row is kept.
+    #[test]
+    fn a_closed_prior_edge_is_left_out_of_the_outbound_comparison() {
+        let (nodes, mut edges) = prior();
+        let mut retired = calls("a.rs/f", "b.rs/h", 0);
+        retired.version = closed(0, 1);
+        edges.push(retired);
+        let mut cs = candidate("fn g() {}");
+        let kept = keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new());
+        assert_eq!(
+            kept,
+            UnchangedReport {
+                files: 2,
+                nodes: 2,
+                edges: 1
+            }
+        );
+        assert!(cs.nodes.is_empty() && cs.edges.is_empty() && cs.evict_file_paths.is_empty());
+    }
+
+    /// A closed prior row is no open row to stay: its identical candidate is
+    /// written with its file, and the node whose prior row is open is kept.
+    #[test]
+    fn a_closed_prior_row_restates_its_identical_candidate() {
+        let (mut nodes, edges) = prior();
+        nodes.get_mut(&id("b.rs/g")).expect("g").version = closed(0, 1);
+        let mut cs = candidate("fn g() {}");
+        let kept = keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new());
+        assert_eq!(
+            kept,
+            UnchangedReport {
+                files: 1,
+                nodes: 1,
+                edges: 1
+            }
+        );
+        assert_eq!(cs.evict_file_paths, [Utf8PathBuf::from("b.rs")]);
+        let ids: Vec<&str> = cs.nodes.iter().map(|n| n.core.id.as_str()).collect();
+        assert_eq!(ids, [id("b.rs/g").as_str()]);
+        assert!(cs.edges.is_empty(), "f's call is unchanged: {:?}", cs.edges);
+    }
+
+    /// A closed prior row the candidate does not carry is not missing from its
+    /// file, so the file is kept; the same row open restates the file.
+    #[test]
+    fn a_closed_prior_row_absent_from_the_candidate_restates_no_file() {
+        let (mut nodes, edges) = prior();
+        let mut retired = node("b.rs/h", "fn h() {}", 0);
+        retired.version = closed(0, 1);
+        nodes.insert(retired.core.id.clone(), retired);
+        let mut cs = candidate("fn g() {}");
+        let kept = keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new());
+        assert_eq!(
+            kept,
+            UnchangedReport {
+                files: 2,
+                nodes: 2,
+                edges: 1
+            }
+        );
+        assert!(cs.nodes.is_empty() && cs.edges.is_empty() && cs.evict_file_paths.is_empty());
+
+        let reopened = nodes.get_mut(&id("b.rs/h")).expect("h");
+        reopened.version = SnapshotWindow::open(Snapshot::new(1));
+        let mut cs = candidate("fn g() {}");
+        keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new());
+        assert_eq!(cs.evict_file_paths, [Utf8PathBuf::from("b.rs")]);
+    }
 }
