@@ -2832,8 +2832,14 @@ async fn a_delete_hands_the_agent_of_what_it_stopped_the_next_row() {
         );
 
         let doomed = work.node(&doomed).await.expect("the card");
-        let deleted = work.delete_card(&doomed).await.expect("deleted");
-        board.release_deleted(&deleted).await.expect("settled");
+        let done = board.delete_card(&doomed).await.expect("deleted");
+        assert_eq!(done.queue_push_failed, None, "{deleted_is}");
+        let ended: &[NodeId] = if deleted_is == "its own card" {
+            std::slice::from_ref(&top.id)
+        } else {
+            &[]
+        };
+        assert_eq!(done.deleted.duties_ended, ended, "{deleted_is}");
         let said = lines(&work, &lesser).await;
         assert_eq!(said.len(), 2, "{deleted_is}: told again: {said:?}");
         let offer = now(&work, &lesser).await.record.offer.expect("offered");
@@ -2853,9 +2859,6 @@ async fn a_delete_hands_the_agent_of_what_it_stopped_the_next_row() {
             matches!(&read, NextWork::Next(row) if row.id == next.id),
             "{deleted_is}: {read:?}"
         );
-
-        board.release_deleted(&deleted).await.expect("said again");
-        assert_eq!(lines(&work, &lesser).await.len(), 2, "{deleted_is}: once");
     }
 }
 
@@ -2869,11 +2872,11 @@ async fn a_delete_of_a_told_card_tells_of_a_next_row_never_told() {
     let (a, b, later) = an_agent_told_of_a_with_b_next(&work).await;
 
     let doomed = work.node(&a.id).await.expect("the card");
-    let deleted = work.delete_card(&doomed).await.expect("deleted");
-    Board::new(&work, &settings)
-        .release_deleted(&deleted)
+    let done = Board::new(&work, &settings)
+        .delete_card(&doomed)
         .await
-        .expect("settled");
+        .expect("deleted");
+    assert_eq!(done.queue_push_failed, None);
     let said = lines(&work, &b).await;
     assert_eq!(said.len(), 1, "{said:?}");
     assert_eq!(now(&work, &b).await.id, later.id);
@@ -4334,8 +4337,8 @@ async fn a_delete_spends_the_offer_it_stopped_so_clearing_it_tells_the_agent() {
         assert_eq!(lines(&work, &on).await.len(), 1);
 
         let doomed = work.node(doomed).await.expect("the card");
-        let deleted = work.delete_card(&doomed).await.expect("deleted");
-        board.release_deleted(&deleted).await.expect("settled");
+        let done = board.delete_card(&doomed).await.expect("deleted");
+        assert_eq!(done.queue_push_failed, None, "{key}");
         assert_eq!(now(&work, &on).await.record.offer, None, "{key}: spent");
         let read = next_of(&work, who).await;
         assert!(matches!(&read, NextWork::Waiting(_)), "{key}: {read:?}");
@@ -4506,12 +4509,6 @@ async fn a_told_duty_its_cards_delete_ends_hands_its_agent_the_next_row() {
         matches!(&read, NextWork::Next(row) if row.id == next.id),
         "{read:?}"
     );
-
-    board
-        .release_deleted(&done.deleted)
-        .await
-        .expect("said again");
-    assert_eq!(lines(&work, &lesser).await.len(), 2, "once");
 }
 
 /// Archiving a card ends none of its duties: what each says stays as it was.
