@@ -5,6 +5,7 @@ use hylla_storage::{
 };
 use rusqlite::{OptionalExtension, TransactionBehavior};
 
+use crate::window::window_open;
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
 /// Records one stage time, keeping a time already recorded. The stage's time
@@ -26,11 +27,15 @@ const STAMP_WORK_RECEIPT_SQL: &str = "INSERT INTO work_receipts
 /// that have no open node row in the scope (`?2`-`?4`). The table has no
 /// scope column, because a Compact file is one board; the scope bounds only
 /// the node rows that keep an item's rows.
-const REMOVE_ROWS_OF_CLOSED_ITEMS_SQL: &str = "DELETE FROM work_receipts
+const REMOVE_ROWS_OF_CLOSED_ITEMS_SQL: &str = concat!(
+    "DELETE FROM work_receipts
      WHERE item IN (SELECT value FROM json_each(?1))
        AND NOT EXISTS (SELECT 1 FROM nodes
             WHERE nodes.scope_kind = ?2 AND nodes.artifact_id = ?3 AND nodes.branch = ?4
-              AND nodes.node_id = work_receipts.item AND nodes.version_end IS NULL)";
+              AND nodes.node_id = work_receipts.item AND ",
+    window_open!("nodes."),
+    ")"
+);
 
 /// How many ids one delete binds, as one JSON array, so a batch of any size
 /// stays under SQLite's variable limit.

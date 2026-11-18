@@ -17,6 +17,7 @@ use rusqlite::{Connection, Row, TransactionBehavior};
 
 use crate::apply::{prevalidate_apply_batch_at, write_prevalidated_batch};
 use crate::conn::returned_rows;
+use crate::window::window_open;
 use crate::{
     SqliteError, SqliteStorage,
     artifact_mutation::{
@@ -711,9 +712,12 @@ fn record_retained_summary_replacements(
             String,
             Option<String>,
         ) = tx.query_row(
-            "SELECT kind, name, content, locator_json, uuid, enrichment_json FROM nodes \
+            concat!(
+                "SELECT kind, name, content, locator_json, uuid, enrichment_json FROM nodes \
              WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 \
-             AND version_start=?4 AND version_end IS NULL",
+             AND version_start=?4 AND ",
+                window_open!()
+            ),
             rusqlite::params![
                 request.artifact.artifact_id.as_str(),
                 request.artifact.branch.as_str(),

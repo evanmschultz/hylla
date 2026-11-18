@@ -52,6 +52,7 @@ use hylla_model::{ChangeSetError, NodeError, NodeId, Snapshot};
 use hylla_storage::{PromoteReport, PromoteWorking};
 use rusqlite::TransactionBehavior;
 
+use crate::window::{window_closed, window_open};
 use crate::{
     SqliteError, SqliteStorage,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
@@ -261,7 +262,7 @@ impl SqliteStorage {
                 // SCALE == req.band`) and are excluded by `band != ?5`.
                 let mut other_working_bands = Vec::new();
                 {
-                    let mut stmt = tx.prepare(
+                    let mut stmt = tx.prepare(concat!(
                         "SELECT DISTINCT band FROM (
                          SELECT version_start / ?1 AS band FROM nodes
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
@@ -273,17 +274,21 @@ impl SqliteStorage {
                          UNION
                          SELECT version_end / ?1 AS band FROM nodes
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND version_end IS NOT NULL
+                            AND ",
+                        window_closed!(),
+                        "
                             AND version_end >= ?1 AND version_end % ?1 != 0
                          UNION
                          SELECT version_end / ?1 AS band FROM edges
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND version_end IS NOT NULL
+                            AND ",
+                        window_closed!(),
+                        "
                             AND version_end >= ?1 AND version_end % ?1 != 0
                      )
                      WHERE band != ?5
-                     ORDER BY band",
-                    )?;
+                     ORDER BY band"
+                    ))?;
                     let mut rows =
                         stmt.query((Snapshot::SCALE, scope_kind, artifact_id, branch, req.band))?;
                     while let Some(row) = rows.next()? {
@@ -298,11 +303,15 @@ impl SqliteStorage {
                 // band N+1 is a fresh committed band with no prior row.
                 let promoted_ids = returned_node_ids(
                     &tx,
-                    "UPDATE nodes SET version_start = ?1
+                    concat!(
+                        "UPDATE nodes SET version_start = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                    AND version_start > ?5 AND version_start < ?6
-                   AND version_end IS NULL
-                 RETURNING node_id",
+                   AND ",
+                        window_open!(),
+                        "
+                 RETURNING node_id"
+                    ),
                     (
                         next_scale,
                         scope_kind,
@@ -363,11 +372,15 @@ impl SqliteStorage {
                 // never match this closed-row delete.
                 let residue_ids = returned_node_ids(
                     &tx,
-                    "DELETE FROM nodes
+                    concat!(
+                        "DELETE FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                    AND version_start > ?4 AND version_start < ?5
-                   AND version_end IS NOT NULL
-                 RETURNING node_id",
+                   AND ",
+                        window_closed!(),
+                        "
+                 RETURNING node_id"
+                    ),
                     (scope_kind, artifact_id, branch, band_scale, next_scale),
                 )?;
                 let residue_deleted = residue_ids.len() as u64;
@@ -411,11 +424,15 @@ impl SqliteStorage {
                 // delete below.
                 let edge_rows_promoted = returned_rows(
                     &tx,
-                    "UPDATE edges SET version_start = ?1
+                    concat!(
+                        "UPDATE edges SET version_start = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                    AND version_start > ?5 AND version_start < ?6
-                   AND version_end IS NULL
-                 RETURNING 1",
+                   AND ",
+                        window_open!(),
+                        "
+                 RETURNING 1"
+                    ),
                     (
                         next_scale,
                         scope_kind,
@@ -454,11 +471,15 @@ impl SqliteStorage {
                 // create-then-delete relationship that never commits).
                 let edge_residue_deleted = returned_rows(
                     &tx,
-                    "DELETE FROM edges
+                    concat!(
+                        "DELETE FROM edges
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                    AND version_start > ?4 AND version_start < ?5
-                   AND version_end IS NOT NULL
-                 RETURNING 1",
+                   AND ",
+                        window_closed!(),
+                        "
+                 RETURNING 1"
+                    ),
                     (scope_kind, artifact_id, branch, band_scale, next_scale),
                 )?;
 

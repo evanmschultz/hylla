@@ -21,7 +21,7 @@
 //! A search hit is reconstructed by joining back to `nodes`
 //! on `rowid` so `search()` can apply the temporal predicate (HEAD =
 //! `version_end IS NULL`, or a typed [`hylla_model::SnapshotPredicate`] pin —
-//! see [`push_snapshot_predicate`]) and the scope filter — a matched window
+//! see [`crate::window::push_snapshot_predicate`]) and the scope filter — a matched window
 //! outside the pin (a stale/newer version, or an uncommitted GDD working-band
 //! row on a range read) must never surface as a search result.
 //!
@@ -75,6 +75,7 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, Row, TransactionBehavior};
 
 use crate::board_text::PinCheck;
+use crate::window::{ALIASED_NODE_IDENTITY, push_snapshot_predicate};
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
 /// The FTS5 virtual table + sync triggers, run once by
@@ -251,7 +252,7 @@ impl SqliteStorage {
     /// row outside the pinned window (a newer/older version, or an in-flight GDD
     /// working-band row on a range read) is excluded by SQL before `LIMIT`, so
     /// there is no side-channel returning unbounded pre-filter rows. See
-    /// [`push_snapshot_predicate`] for per-comparator semantics.
+    /// [`crate::window::push_snapshot_predicate`] for per-comparator semantics.
     ///
     /// `q.query` is split into whitespace tokens and bound as an FTS5
     /// boolean-OR of individually-quoted phrases (see this module's doc
@@ -453,7 +454,12 @@ fn prefix_ids_sql(
     let table = index.table();
     let mut clauses = vec![format!("{table} MATCH ?1")];
     let mut params: Vec<Value> = vec![Value::Text(format!("{} *", fts5_phrase(prefix)))];
-    push_snapshot_predicate(&mut clauses, &mut params, Some(SnapshotPredicate::At(at)));
+    push_snapshot_predicate(
+        &mut clauses,
+        &mut params,
+        Some(SnapshotPredicate::At(at)),
+        ALIASED_NODE_IDENTITY,
+    );
     let (scope_kind, artifact_id, branch) = scope_columns(scope);
     clauses.push("n.scope_kind = ?".to_string());
     params.push(Value::Text(scope_kind.to_string()));
@@ -499,7 +505,12 @@ fn terms_sql(scope: &hylla_model::Scope, ask: TermAsk<'_>, at: Snapshot) -> (Str
             ],
         ),
     };
-    push_snapshot_predicate(&mut clauses, &mut params, Some(SnapshotPredicate::At(at)));
+    push_snapshot_predicate(
+        &mut clauses,
+        &mut params,
+        Some(SnapshotPredicate::At(at)),
+        ALIASED_NODE_IDENTITY,
+    );
     let (scope_kind, artifact_id, branch) = scope_columns(scope);
     clauses.push("n.scope_kind = ?".to_string());
     params.push(Value::Text(scope_kind.to_string()));
@@ -537,7 +548,7 @@ fn search_sql(
     // typed time-travel with the SAME comparator + working-band exclusion
     // the node/edge reads apply. Pushed right after the MATCH operand so the
     // positional param order stays MATCH → snapshot → scope → kind → limit.
-    push_snapshot_predicate(&mut clauses, &mut params, q.snapshot);
+    push_snapshot_predicate(&mut clauses, &mut params, q.snapshot, ALIASED_NODE_IDENTITY);
 
     if let Some(scope) = &q.scope {
         let (scope_kind, artifact_id, branch) = scope_columns(scope);
@@ -576,190 +587,6 @@ fn search_sql(
     #[allow(clippy::cast_possible_wrap)]
     params.push(Value::Integer(offset as i64));
     (sql, params)
-}
-
-/// Shared HEAD-vs-typed-[`SnapshotPredicate`] filter for the FTS join (typed
-/// temporal predicates). `None` selects the open (HEAD) window
-/// (`n.version_end IS NULL`); a `Some(pred)` maps each comparator to
-/// bound-parameterized SQL against the `nodes` alias `n`:
-///
-/// - [`At(v)`](SnapshotPredicate::At) — POINT-IN-TIME (`as_of`): the row whose
-///   half-open window `[version_start, version_end)` CONTAINS `v`
-///   (`version_start <= v` AND (`version_end IS NULL` OR `version_end > v`)),
-///   including a closed history row. The window guard splits on `v`'s band,
-///   the `n.`-qualified twin of `crate::reads`'s committed-`At` coherence
-///   (DL-69 ruling 3 + DL-70 item d):
-///   - a COMMITTED query point (`v % SCALE == 0`) is a release-history
-///     question: it EXCLUDES the in-flight working-band overlay by
-///     `version_start` ([`push_exclude_working_band`] — the RETRO ghost: a
-///     `working(1,1)` row with `version_start <= v` must NOT surface as an FTS
-///     hit at a later committed point), AND it honors only COMMITTED
-///     `version_end` stamps — a WORKING `version_end` (a first-edit close not
-///     yet promoted) does NOT hide the committed original from committed
-///     time-travel, that honor being itself narrowed by a correlated
-///     [`committed_successor_exists_sql`] `NOT EXISTS` (D6): honored ONLY while
-///     no COMMITTED successor of the same identity already supersedes the row
-///     at-or-before `v`, so a STRANDED band-(N-k) first-edit-close residue below
-///     a LATER committed truth (P8) stops double-resolving as an FTS hit while
-///     P1's open (non-committed) working successor keeps it resolvable.
-///   - a WORKING query point (`v % SCALE != 0`) is a working-pinned read: the
-///     plain half-open window resolves the GDD session's own in-flight overlay
-///     row back.
-/// - the four INEQUALITIES compare the row's `version_start` (`<`/`<=`/`>`/`>=`)
-///   and are ADDITIONALLY restricted to COMMITTED-band rows
-///   ([`push_committed_only`]): a range/history read is a release-lineage
-///   question — an uncommitted GDD working-band row must never leak into it,
-///   nor across a lagom snapshot-bound authority pin.
-///
-/// This is the `n.`-qualified twin of `crate::reads`'s private
-/// `push_snapshot_predicate` (reads.rs:502 — out of this unit's file scope, and
-/// not `pub(crate)`); like this module's own `parse_node_id`, it carries its own
-/// copy of the tested pattern rather than reaching across the module boundary.
-/// Exhaustive `match` so a new comparator forces a revisit here — no silent HEAD
-/// fallthrough. Every bound is a `Value::Integer` (never string-interpolated),
-/// matching this module's injection-safe posture.
-pub(crate) fn push_snapshot_predicate(
-    clauses: &mut Vec<String>,
-    params: &mut Vec<Value>,
-    pred: Option<SnapshotPredicate>,
-) {
-    match pred {
-        None => clauses.push("n.version_end IS NULL".to_string()),
-        Some(SnapshotPredicate::At(v)) => {
-            clauses.push("n.version_start <= ?".to_string());
-            params.push(Value::Integer(v.value()));
-            if v.is_committed() {
-                // COMMITTED as_of (DL-69 r3 + DL-70 item d + D6): honor only
-                // COMMITTED `version_end` stamps — a WORKING end-stamp (`>=
-                // SCALE`, off a boundary) is a not-yet-promoted first-edit close
-                // and must NOT hide the committed original from committed FTS
-                // time-travel. D6 narrows that honor: a working end-stamp is
-                // honored ONLY while no COMMITTED successor of the SAME identity
-                // already supersedes it at-or-before `v` (correlated `NOT
-                // EXISTS`) — P1's open working successor is NOT committed so the
-                // original stays FTS-resolvable, but a STRANDED band-(N-k)
-                // first-edit-close residue below a LATER committed truth (P8)
-                // stops double-resolving. Then exclude the working-band overlay
-                // by `version_start`. The `n.`-qualified twin of `crate::reads`'s
-                // committed-`At` carve-out — the two MUST stay in lockstep.
-                // Ordinary `n.version_end > v` arm honors ONLY COMMITTED
-                // end-stamps (`% SCALE = 0`); ALL working end-stamps route through
-                // the successor-guarded disjunct (lockstep with reads.rs — see the
-                // same-band-boundary double-resolve note there).
-                let successor_exists = committed_successor_exists_sql();
-                clauses.push(format!(
-                    "(n.version_end IS NULL OR (n.version_end > ? AND n.version_end % ? = 0) \
-                       OR (n.version_end >= ? AND n.version_end % ? <> 0 \
-                            AND NOT {successor_exists}))"
-                ));
-                params.push(Value::Integer(v.value())); // n.version_end > ?
-                params.push(Value::Integer(Snapshot::SCALE)); // n.version_end % ? = 0
-                params.push(Value::Integer(Snapshot::SCALE)); // n.version_end >= ?
-                params.push(Value::Integer(Snapshot::SCALE)); // n.version_end % ? <> 0
-                params.push(Value::Integer(Snapshot::SCALE)); // succ.version_start % ?
-                params.push(Value::Integer(v.value())); // succ.version_start <= ?
-                push_exclude_working_band(clauses, params);
-            } else {
-                // WORKING-pinned point-in-time: plain half-open window resolves
-                // the GDD session's own in-flight overlay row.
-                clauses.push("(n.version_end IS NULL OR n.version_end > ?)".to_string());
-                params.push(Value::Integer(v.value()));
-            }
-        }
-        Some(SnapshotPredicate::Before(v)) => {
-            clauses.push("n.version_start < ?".to_string());
-            params.push(Value::Integer(v.value()));
-            push_committed_only(clauses, params);
-        }
-        Some(SnapshotPredicate::AtOrBefore(v)) => {
-            clauses.push("n.version_start <= ?".to_string());
-            params.push(Value::Integer(v.value()));
-            push_committed_only(clauses, params);
-        }
-        Some(SnapshotPredicate::After(v)) => {
-            clauses.push("n.version_start > ?".to_string());
-            params.push(Value::Integer(v.value()));
-            push_committed_only(clauses, params);
-        }
-        Some(SnapshotPredicate::AtOrAfter(v)) => {
-            clauses.push("n.version_start >= ?".to_string());
-            params.push(Value::Integer(v.value()));
-            push_committed_only(clauses, params);
-        }
-        Some(SnapshotPredicate::ClosedAfter(v)) => {
-            // As `crate::reads`: only a committed close counts.
-            clauses.push(
-                "n.version_end IS NOT NULL AND n.version_end > ? AND n.version_end % ? = 0"
-                    .to_string(),
-            );
-            params.push(Value::Integer(v.value()));
-            params.push(Value::Integer(Snapshot::SCALE));
-            push_committed_only(clauses, params);
-        }
-    }
-}
-
-/// Restricts an inequality (release-range / history) read to COMMITTED-band
-/// rows only — `n.version_start % SCALE = 0`. Working-band rows
-/// (`version_start % SCALE != 0`) are in-flight GDD edit state and MUST stay
-/// invisible to `Before`/`AtOrBefore`/`After`/`AtOrAfter`. `SCALE` is a
-/// compile-time constant but bound as a `Value::Integer` param to keep this
-/// module's zero-string-interpolation posture. Mirrors `crate::reads`'s
-/// `push_committed_only` (reads.rs:580).
-fn push_committed_only(clauses: &mut Vec<String>, params: &mut Vec<Value>) {
-    clauses.push("n.version_start % ? = 0".to_string());
-    params.push(Value::Integer(Snapshot::SCALE));
-}
-
-/// Excludes GDD working-band rows from a COMMITTED `At` FTS point-in-time read
-/// by `version_start` (DL-69 ruling 3 — the RETRO ghost). A working-band row is
-/// `version_start >= SCALE AND version_start % SCALE != 0`; the complement
-/// `version_start < SCALE OR version_start % SCALE = 0` KEEPS committed rows AND
-/// legacy band-0 raw-committed content (`1..SCALE`), dropping ONLY the in-flight
-/// overlay. Distinct from [`push_committed_only`] (the stricter inequality-range
-/// guard, which also excludes legacy raw rows): a committed point-in-time read
-/// is answerable from committed OR legacy-raw history and must not silently hide
-/// the latter. `n.`-qualified twin of `crate::reads::push_exclude_working_band`.
-/// Both `SCALE` bounds are `Value::Integer` params (zero string interpolation).
-fn push_exclude_working_band(clauses: &mut Vec<String>, params: &mut Vec<Value>) {
-    clauses.push("(n.version_start < ? OR n.version_start % ? = 0)".to_string());
-    params.push(Value::Integer(Snapshot::SCALE));
-    params.push(Value::Integer(Snapshot::SCALE));
-}
-
-/// D6 committed-successor `EXISTS` probe for the FTS working-end-stamp honor
-/// disjunct of a COMMITTED `At(v)` read — the `n.`-qualified twin of
-/// `crate::reads::committed_successor_exists_sql` (specialized to the single
-/// `nodes` identity FTS searches, aliased `n`). A committed original closed at a
-/// not-yet-promoted WORKING end-stamp is honored ONLY while NO COMMITTED
-/// successor of the SAME identity (`scope_kind`/`artifact_id`/`branch`/`node_id`
-/// = the primary key's leading columns) already superseded it at-or-before `v`:
-///
-/// - P1 (open working successor, `version_start % SCALE != 0`) is NOT committed
-///   → probe empty → guard passes → the committed original stays FTS-resolvable
-///   mid-session (the locked P1-no-vanish contract).
-/// - P8 (a STRANDED band-(N-k) first-edit-close residue below a LATER committed
-///   truth: a row with `version_start % SCALE = 0` AND `> n.version_start` AND
-///   `<= v`) → probe non-empty → guard fails → the stale residue stops
-///   double-resolving as an FTS hit, leaving EXACTLY the later truth.
-///
-/// The discriminator is `succ.version_start > n.version_START` (NOT
-/// `> n.version_end`): the residue's working close stamp can sit above the
-/// later truth's committed `version_start` at a same-band boundary, so an
-/// end-anchored probe misses that successor. Lockstep with
-/// `crate::reads::committed_successor_exists_sql`.
-///
-/// Correlates `succ.<col> = n.<col>` on the outer FTS `nodes` alias. Emits two
-/// `?` placeholders — `SCALE` then `v` — the caller binds in that order; zero
-/// string interpolation of any runtime value.
-fn committed_successor_exists_sql() -> String {
-    "EXISTS (SELECT 1 FROM nodes succ \
-       WHERE succ.scope_kind = n.scope_kind AND succ.artifact_id = n.artifact_id \
-         AND succ.branch = n.branch AND succ.node_id = n.node_id \
-         AND succ.version_start % ? = 0 \
-         AND succ.version_start > n.version_start \
-         AND succ.version_start <= ?)"
-        .to_string()
 }
 
 /// Wraps free text as a double-quoted FTS5 phrase literal, doubling any

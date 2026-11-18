@@ -56,6 +56,7 @@ use hylla_model::{ArtifactRef, ChangeSetError, NodeError, Scope, Snapshot};
 use hylla_storage::{AbandonReport, ReconcileReport};
 use rusqlite::TransactionBehavior;
 
+use crate::window::window_closed;
 use crate::{
     SqliteError, SqliteStorage,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
@@ -99,10 +100,13 @@ use crate::{
 /// Selects the DISTINCT `node_id`s of reopen candidates with conflicting later
 /// committed truth — the fail-loud anomaly set reconcile/abandon report instead
 /// of resurrecting. Ordered for a deterministic report.
-const REOPEN_ANOMALY_SQL: &str = "SELECT DISTINCT c.node_id FROM nodes AS c
+const REOPEN_ANOMALY_SQL: &str = concat!(
+    "SELECT DISTINCT c.node_id FROM nodes AS c
      WHERE c.scope_kind = ?1 AND c.artifact_id = ?2 AND c.branch = ?3
        AND (c.version_start % ?4 = 0 OR c.version_start < ?4)
-       AND c.version_end IS NOT NULL AND c.version_end >= ?4 AND c.version_end % ?4 != 0
+       AND ",
+    window_closed!("c."),
+    " AND c.version_end >= ?4 AND c.version_end % ?4 != 0
        AND EXISTS (
            SELECT 1 FROM nodes AS later
             WHERE later.scope_kind = ?1 AND later.artifact_id = ?2 AND later.branch = ?3
@@ -113,7 +117,8 @@ const REOPEN_ANOMALY_SQL: &str = "SELECT DISTINCT c.node_id FROM nodes AS c
                   OR (later.version_end IS NOT NULL AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > c.version_start)
               )
        )
-     ORDER BY c.node_id";
+     ORDER BY c.node_id"
+);
 
 /// Re-opens first-edit-closed committed originals to HEAD, guarded by `NOT
 /// EXISTS` of the conflict predicate so a candidate with conflicting later
@@ -122,10 +127,13 @@ const REOPEN_ANOMALY_SQL: &str = "SELECT DISTINCT c.node_id FROM nodes AS c
 /// does not reliably support aliasing an UPDATE target); the correlated `later`
 /// subquery references the outer row by the bare table name `nodes`, matching
 /// [`REOPEN_ANOMALY_SQL`]'s `c`-aliased predicate arm-for-arm.
-const REOPEN_GUARDED_SQL: &str = "UPDATE nodes SET version_end = NULL
+const REOPEN_GUARDED_SQL: &str = concat!(
+    "UPDATE nodes SET version_end = NULL
      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
        AND (version_start % ?4 = 0 OR version_start < ?4)
-       AND version_end IS NOT NULL AND version_end >= ?4 AND version_end % ?4 != 0
+       AND ",
+    window_closed!(),
+    " AND version_end >= ?4 AND version_end % ?4 != 0
        AND NOT EXISTS (
            SELECT 1 FROM nodes AS later
             WHERE later.scope_kind = ?1 AND later.artifact_id = ?2 AND later.branch = ?3
@@ -136,7 +144,8 @@ const REOPEN_GUARDED_SQL: &str = "UPDATE nodes SET version_end = NULL
                   OR (later.version_end IS NOT NULL AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > nodes.version_start)
               )
        )
-     RETURNING 1";
+     RETURNING 1"
+);
 
 /// EDGE counterpart of [`REOPEN_ANOMALY_SQL`] (DL-76 ruling 3): the DISTINCT edge
 /// identities whose committed original was closed INTO a working band yet hold
@@ -146,10 +155,13 @@ const REOPEN_GUARDED_SQL: &str = "UPDATE nodes SET version_end = NULL
 /// `from_id` (the edge leg's stand-in identity in the node-keyed
 /// [`ReconcileReport::reopen_anomalies`] vec — see the fold note at the call
 /// site). Params `(scope_kind, artifact_id, branch, SCALE)`.
-const REOPEN_EDGE_ANOMALY_SQL: &str = "SELECT DISTINCT c.from_id FROM edges AS c
+const REOPEN_EDGE_ANOMALY_SQL: &str = concat!(
+    "SELECT DISTINCT c.from_id FROM edges AS c
      WHERE c.scope_kind = ?1 AND c.artifact_id = ?2 AND c.branch = ?3
        AND (c.version_start % ?4 = 0 OR c.version_start < ?4)
-       AND c.version_end IS NOT NULL AND c.version_end >= ?4 AND c.version_end % ?4 != 0
+       AND ",
+    window_closed!("c."),
+    " AND c.version_end >= ?4 AND c.version_end % ?4 != 0
        AND EXISTS (
            SELECT 1 FROM edges AS later
             WHERE later.scope_kind = ?1 AND later.artifact_id = ?2 AND later.branch = ?3
@@ -161,7 +173,8 @@ const REOPEN_EDGE_ANOMALY_SQL: &str = "SELECT DISTINCT c.from_id FROM edges AS c
                   OR (later.version_end IS NOT NULL AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > c.version_start)
               )
        )
-     ORDER BY c.from_id";
+     ORDER BY c.from_id"
+);
 
 /// EDGE counterpart of [`REOPEN_GUARDED_SQL`] (DL-76 ruling 3): re-opens a
 /// committed incident edge a Structural-CAS+evict crash sweep closed into the
@@ -170,10 +183,13 @@ const REOPEN_EDGE_ANOMALY_SQL: &str = "SELECT DISTINCT c.from_id FROM edges AS c
 /// resurrected. UNALIASED UPDATE target (SQLite); the correlated `later` subquery
 /// references the outer row by the bare table name `edges`. Params
 /// `(scope_kind, artifact_id, branch, SCALE)`.
-const REOPEN_EDGE_GUARDED_SQL: &str = "UPDATE edges SET version_end = NULL
+const REOPEN_EDGE_GUARDED_SQL: &str = concat!(
+    "UPDATE edges SET version_end = NULL
      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
        AND (version_start % ?4 = 0 OR version_start < ?4)
-       AND version_end IS NOT NULL AND version_end >= ?4 AND version_end % ?4 != 0
+       AND ",
+    window_closed!(),
+    " AND version_end >= ?4 AND version_end % ?4 != 0
        AND NOT EXISTS (
            SELECT 1 FROM edges AS later
             WHERE later.scope_kind = ?1 AND later.artifact_id = ?2 AND later.branch = ?3
@@ -185,7 +201,8 @@ const REOPEN_EDGE_GUARDED_SQL: &str = "UPDATE edges SET version_end = NULL
                   OR (later.version_end IS NOT NULL AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > edges.version_start)
               )
        )
-     RETURNING 1";
+     RETURNING 1"
+);
 
 /// Deletes every GDD working node row of one scope, open or closed. Params
 /// `(scope_kind, artifact_id, branch, SCALE)`.
@@ -285,7 +302,7 @@ impl SqliteStorage {
                 // `SELECT DISTINCT` over the union dedups a band seen more than once.
                 let mut bands_ahead = Vec::new();
                 {
-                    let mut stmt = tx.prepare(
+                    let mut stmt = tx.prepare(concat!(
                         "SELECT DISTINCT band FROM (
                          SELECT version_start / ?1 AS band FROM nodes
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
@@ -299,18 +316,22 @@ impl SqliteStorage {
                          UNION
                          SELECT version_end / ?1 AS band FROM nodes
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND version_end IS NOT NULL
+                            AND ",
+                        window_closed!(),
+                        "
                             AND version_end >= ?1 AND version_end % ?1 != 0
                             AND version_end / ?1 > ?5
                          UNION
                          SELECT version_end / ?1 AS band FROM edges
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND version_end IS NOT NULL
+                            AND ",
+                        window_closed!(),
+                        "
                             AND version_end >= ?1 AND version_end % ?1 != 0
                             AND version_end / ?1 > ?5
                      )
-                     ORDER BY band",
-                    )?;
+                     ORDER BY band"
+                    ))?;
                     let mut rows =
                         stmt.query((scale, scope_kind, artifact_id, branch, baseline))?;
                     while let Some(row) = rows.next()? {

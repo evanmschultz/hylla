@@ -37,6 +37,7 @@ use rusqlite::{Connection, Row, Rows, TransactionBehavior};
 
 use crate::distance::COS_DISTANCE_FN;
 use crate::search::parse_node_id;
+use crate::window::window_open;
 use crate::{
     SqliteError, SqliteStorage,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
@@ -833,11 +834,12 @@ pub(crate) fn close_retired_embedding_windows(
         // leak this close exists to prevent, whichever facet it is.
         let mut open: BTreeMap<EmbeddingFacet, i64> = BTreeMap::new();
         {
-            let mut stmt = tx.prepare(
+            let mut stmt = tx.prepare(concat!(
                 "SELECT facet, version_start FROM node_embeddings
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                       AND node_id = ?4 AND version_end IS NULL",
-            )?;
+                       AND node_id = ?4 AND ",
+                window_open!()
+            ))?;
             let mut rows =
                 stmt.query((scope_kind, artifact_id, branch, retirement.node_id.as_str()))?;
             while let Some(row) = rows.next()? {
@@ -870,11 +872,15 @@ pub(crate) fn close_retired_embedding_windows(
             let changed = if open_start == close_at {
                 returned_rows(
                     tx,
-                    "DELETE FROM node_embeddings
+                    concat!(
+                        "DELETE FROM node_embeddings
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                        AND node_id = ?4 AND facet = ?5 AND version_start = ?6
-                       AND version_end IS NULL
-                     RETURNING 1",
+                       AND ",
+                        window_open!(),
+                        "
+                     RETURNING 1"
+                    ),
                     (
                         scope_kind,
                         artifact_id,
@@ -887,11 +893,15 @@ pub(crate) fn close_retired_embedding_windows(
             } else {
                 returned_rows(
                     tx,
-                    "UPDATE node_embeddings SET version_end = ?7
+                    concat!(
+                        "UPDATE node_embeddings SET version_end = ?7
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                        AND node_id = ?4 AND facet = ?5 AND version_start = ?6
-                       AND version_end IS NULL
-                     RETURNING 1",
+                       AND ",
+                        window_open!(),
+                        "
+                     RETURNING 1"
+                    ),
                     (
                         scope_kind,
                         artifact_id,
@@ -1078,7 +1088,9 @@ macro_rules! open_embedding_windows_sql {
              WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3",
             $identity,
             "
-               AND e.version_end IS NULL
+               AND ",
+            window_open!("e."),
+            "
              ORDER BY e.node_id, e.facet, e.version_start, n.version_start"
         )
     };
@@ -1206,14 +1218,18 @@ macro_rules! open_embeddings_without_live_node_sql {
              WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3",
             $identity,
             "
-               AND e.version_end IS NULL
+               AND ",
+            window_open!("e."),
+            "
                AND NOT EXISTS (
                  SELECT 1 FROM nodes AS n
                  WHERE n.scope_kind = e.scope_kind
                    AND n.artifact_id = e.artifact_id
                    AND n.branch = e.branch
                    AND n.node_id = e.node_id
-                   AND n.version_end IS NULL
+                   AND ",
+            window_open!("n."),
+            "
                    AND n.version_start <= e.version_start
                )"
         )
@@ -1450,11 +1466,13 @@ pub(crate) fn sweep_orphan_embedding_windows_at_open(
 fn sweep_open_scopes(tx: &Connection, writes: SweepWrites) -> Result<SweepOutcome, SqliteError> {
     let scopes: Vec<(String, String, String)> = {
         // Ordered so the scopes sweep, and fail, in the same order every open.
-        let mut stmt = tx.prepare(
+        let mut stmt = tx.prepare(concat!(
             "SELECT DISTINCT scope_kind, artifact_id, branch FROM node_embeddings
-                 WHERE version_end IS NULL
-                 ORDER BY scope_kind, artifact_id, branch",
-        )?;
+                 WHERE ",
+            window_open!(),
+            "
+                 ORDER BY scope_kind, artifact_id, branch"
+        ))?;
         let rows = stmt.query_map((), |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -1665,11 +1683,15 @@ fn sweep_embedding_windows(
 
         let changed = returned_rows(
             tx,
-            "UPDATE node_embeddings SET version_end = ?7
+            concat!(
+                "UPDATE node_embeddings SET version_end = ?7
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                    AND node_id = ?4 AND facet = ?5 AND version_start = ?6
-                   AND version_end IS NULL
-                 RETURNING 1",
+                   AND ",
+                window_open!(),
+                "
+                 RETURNING 1"
+            ),
             (
                 scope_kind,
                 artifact_id,
@@ -1773,12 +1795,13 @@ impl SqliteStorage {
              LEFT JOIN nodes m
                ON m.scope_kind = scored.scope_kind AND m.artifact_id = scored.artifact_id
               AND m.branch = scored.branch AND m.node_id = scored.node_id
-              AND m.version_end IS NULL
+              AND {m_open}
              WHERE scored.facet_rank = 1
              ORDER BY scored.distance ASC NULLS LAST, scored.facet ASC,
                       scored.scope_kind ASC, scored.artifact_id ASC, scored.branch ASC,
                       scored.node_id ASC
-             LIMIT ?2"
+             LIMIT ?2",
+                    m_open = window_open!("m.")
                 );
                 let mut params: Vec<Value> =
                     vec![Value::Blob(query), Value::Integer(i64::from(k.get()))];
@@ -1816,7 +1839,7 @@ impl SqliteStorage {
         // Scope binds explicitly at `?3..=?5` because `?1` (query) and `?2`
         // (`k`) may appear after this clause in the SQL, where an anonymous `?`
         // would be numbered onto them.
-        let mut clauses = vec!["n.version_end IS NULL".to_string()];
+        let mut clauses = vec![window_open!("n.").to_string()];
         let mut scope_params: Vec<Value> = Vec::new();
         if let Some(scope) = scope {
             let (scope_kind, artifact_id, branch) = scope_columns(scope);
@@ -2057,7 +2080,8 @@ impl SqliteStorage {
                 // `name` is its whole source expression and its `content` is
                 // raw source, either of which may legally contain U+0000
                 // (`crate::text`).
-                "SELECT version_start, locator_json,
+                concat!(
+                    "SELECT version_start, locator_json,
                             CAST(kind AS BLOB) AS kind,
                             CAST(name AS BLOB) AS name,
                             CAST(content AS BLOB) AS content,
@@ -2065,7 +2089,9 @@ impl SqliteStorage {
                             length(trim(json_extract(enrichment_json, '$.summary')))
                      FROM nodes
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                       AND version_end IS NULL",
+                       AND ",
+                    window_open!()
+                ),
             )?;
             let mut rows = stmt.query((scope_kind, artifact_id, branch, write.node_id.as_str()))?;
             let Some(row) = rows.next()? else {
@@ -2163,11 +2189,12 @@ impl SqliteStorage {
                 }
             }
 
-            let mut vector_stmt = tx.prepare(
+            let mut vector_stmt = tx.prepare(concat!(
                 "SELECT version_start FROM node_embeddings
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                       AND facet = ?5 AND version_end IS NULL",
-            )?;
+                       AND facet = ?5 AND ",
+                window_open!()
+            ))?;
             let mut vector_rows = vector_stmt.query((
                 scope_kind,
                 artifact_id,
@@ -2227,9 +2254,12 @@ impl SqliteStorage {
                     match vector_head {
                         Some(prior) if prior < write.expected_version_start.value() => {
                             tx.execute(
-                                "UPDATE node_embeddings SET version_end = ?6
+                                concat!(
+                                    "UPDATE node_embeddings SET version_end = ?6
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                                   AND node_id = ?4 AND facet = ?5 AND version_end IS NULL",
+                                   AND node_id = ?4 AND facet = ?5 AND ",
+                                    window_open!()
+                                ),
                                 (
                                     scope_kind,
                                     artifact_id,
@@ -2257,9 +2287,12 @@ impl SqliteStorage {
                         }
                         Some(_) => {
                             tx.execute(
-                                "UPDATE node_embeddings SET embedding = ?6
+                                concat!(
+                                    "UPDATE node_embeddings SET embedding = ?6
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                                   AND node_id = ?4 AND facet = ?5 AND version_end IS NULL",
+                                   AND node_id = ?4 AND facet = ?5 AND ",
+                                    window_open!()
+                                ),
                                 (
                                     scope_kind,
                                     artifact_id,
@@ -2293,11 +2326,15 @@ impl SqliteStorage {
                     if write.facet == EmbeddingFacet::Content {
                         let changed = returned_rows(
                             tx,
-                            "UPDATE nodes SET embedding_rejected = 0
+                            concat!(
+                                "UPDATE nodes SET embedding_rejected = 0
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                                    AND node_id = ?4 AND version_start = ?5
-                                   AND version_end IS NULL
-                                 RETURNING 1",
+                                   AND ",
+                                window_open!(),
+                                "
+                                 RETURNING 1"
+                            ),
                             (
                                 scope_kind,
                                 artifact_id,
@@ -2320,9 +2357,12 @@ impl SqliteStorage {
                     match vector_head {
                         Some(prior) if prior < write.expected_version_start.value() => {
                             tx.execute(
-                                "UPDATE node_embeddings SET version_end = ?6
+                                concat!(
+                                    "UPDATE node_embeddings SET version_end = ?6
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                                   AND node_id = ?4 AND facet = ?5 AND version_end IS NULL",
+                                   AND node_id = ?4 AND facet = ?5 AND ",
+                                    window_open!()
+                                ),
                                 (
                                     scope_kind,
                                     artifact_id,
@@ -2335,10 +2375,13 @@ impl SqliteStorage {
                         }
                         Some(_) => {
                             tx.execute(
-                                "DELETE FROM node_embeddings
+                                concat!(
+                                    "DELETE FROM node_embeddings
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                                    AND node_id = ?4 AND facet = ?5 AND version_start = ?6
-                                   AND version_end IS NULL",
+                                   AND ",
+                                    window_open!()
+                                ),
                                 (
                                     scope_kind,
                                     artifact_id,
@@ -2353,10 +2396,14 @@ impl SqliteStorage {
                     }
                     let changed = returned_rows(
                         tx,
-                        "UPDATE nodes SET embedding_rejected = 1
+                        concat!(
+                            "UPDATE nodes SET embedding_rejected = 1
                              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                               AND node_id = ?4 AND version_start = ?5 AND version_end IS NULL
-                             RETURNING 1",
+                               AND node_id = ?4 AND version_start = ?5 AND ",
+                            window_open!(),
+                            "
+                             RETURNING 1"
+                        ),
                         (
                             scope_kind,
                             artifact_id,

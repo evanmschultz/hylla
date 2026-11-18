@@ -32,6 +32,7 @@ use crate::{
         bump_mutation_epoch, mutation_epoch_in_transaction, reject_applied_checkpoint,
     },
     scope_columns,
+    window::window_open,
 };
 
 /// One structurally retired node plus the exact snapshot that closes its
@@ -1242,27 +1243,7 @@ impl SqliteStorage {
     }
 }
 
-/// `true` when `s` lands in a GDD *working band* — at or above band 1
-/// (`>= SCALE`) AND off a committed `SCALE` boundary (`% SCALE != 0`).
-///
-/// THE SINGLE-SOURCE working-band predicate (DL-69 ruling 1): the SOLE Rust
-/// arbiter shared by `apply` (working-band mint reject), [`crate::advance`]
-/// (open-mint reject + edge `CommittedClose`), and — mirrored as the byte-
-/// identical SQL `version_start >= SCALE AND version_start % SCALE != 0` — by
-/// `reconcile_working_band`'s destroy predicate ([`crate::reconcile`], D3s-2).
-/// The three MUST never disagree or reconcile would delete rows `apply` accepted.
-///
-/// Legacy RAW band-0 snapshots (`1..SCALE-1`, e.g. `Snapshot::new(7)` or a
-/// `Snapshot::working(0, seq)`-shaped value from the MCP/fe-api ingest paths) are
-/// COMMITTED content, NOT working residue, and are deliberately EXCLUDED: the
-/// GDD working band starts at band `N >= 1` (`advance_working` mints
-/// `N*SCALE+seq`), so `working(0, seq)` at `advance` is a typed reject
-/// (`NonWorkingOpenSnapshot` on an open, `CommittedClose` on an edge close) —
-/// the band-`>= 1` invariant enforced here, never assumed downstream.
-pub(crate) fn is_gdd_working_band(s: Snapshot) -> bool {
-    let v = s.value();
-    v >= Snapshot::SCALE && v % Snapshot::SCALE != 0
-}
+pub(crate) use crate::window::is_gdd_working_band;
 
 /// The clobber vocabulary is the PORT's: [`SqliteError::CasDrift`] maps to
 /// `StorageError::CasDrift`, whose detail carries this text on a documented
@@ -2647,11 +2628,12 @@ fn evict_paths(
                 continue;
             }
             SnapshotWindow::open(Snapshot::new(open_start)).close(close_at)?;
-            tx.prepare_cached(
+            tx.prepare_cached(concat!(
                 "UPDATE nodes SET version_end = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                   AND node_id = ?5 AND version_start = ?6 AND version_end IS NULL",
-            )?
+                   AND node_id = ?5 AND version_start = ?6 AND ",
+                window_open!()
+            ))?
             .execute((
                 close_at.value(),
                 scope_kind,
@@ -2704,9 +2686,12 @@ fn evict_paths(
 /// order instead of its index, once per evicted path and over every closed
 /// row the scope has ever held. [`open_rows_in_scope`] keeps each row once.
 fn evict_drain_sql() -> (String, String) {
-    const OPEN_IN_SCOPE: &str = "SELECT node_id, version_start FROM nodes
+    const OPEN_IN_SCOPE: &str = concat!(
+        "SELECT node_id, version_start FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND version_end IS NULL";
+                   AND ",
+        window_open!()
+    );
     let locator_sql = format!("{OPEN_IN_SCOPE} AND file_path = ?4");
     let union_sql = format!(
         "{locator_sql}
@@ -2935,7 +2920,8 @@ fn close_incident_edges(tx: &Connection, ctx: IncidentCloseCtx<'_>) -> Result<u6
             let sql = format!(
                 "SELECT from_id, to_id, edge_family, relation_kind, version_start FROM edges
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND {column} = ?4 AND version_end IS NULL"
+                   AND {column} = ?4 AND {open}",
+                open = window_open!()
             );
             let mut stmt = tx.prepare_cached(&sql)?;
             let mut rows = stmt.query((scope_kind, artifact_id, branch, node_id))?;
@@ -3021,12 +3007,13 @@ fn close_incident_edges(tx: &Connection, ctx: IncidentCloseCtx<'_>) -> Result<u6
             ClobberRemedy::Ingest,
         )?;
         SnapshotWindow::open(Snapshot::new(open_start)).close(close_at)?;
-        tx.prepare_cached(
+        tx.prepare_cached(concat!(
             "UPDATE edges SET version_end = ?1
              WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
-               AND version_start = ?9 AND version_end IS NULL",
-        )?
+               AND version_start = ?9 AND ",
+            window_open!()
+        ))?
         .execute((
             close_at.value(),
             scope_kind,
@@ -3045,10 +3032,12 @@ fn close_incident_edges(tx: &Connection, ctx: IncidentCloseCtx<'_>) -> Result<u6
 
 /// The open-row read [`graft_open_carryforward`] makes for every intent but
 /// `EnrichmentSubmit`, once per batch node.
-pub(crate) const GRAFT_CARRYFORWARD_SQL: &str =
+pub(crate) const GRAFT_CARRYFORWARD_SQL: &str = concat!(
     "SELECT enrichment_json, veracity, embedding_rejected, structural_only FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                   AND version_end IS NULL";
+                   AND ",
+    window_open!()
+);
 
 /// For every intent except [`CasIntent::EnrichmentSubmit`], replaces every batch
 /// node's `enrichment` (and, under [`CasIntent::Structural`], its `veracity`)
@@ -3101,7 +3090,7 @@ fn graft_open_carryforward(
         // it reads: `kind`, `name` (a tier-2 node's is its whole source
         // expression) and `content` may each legally contain U+0000
         // (`crate::text`), and a short read here would be written back.
-        let mut stmt = tx.prepare_cached(
+        let mut stmt = tx.prepare_cached(concat!(
             "SELECT CAST(kind AS BLOB) AS kind,
                             CAST(name AS BLOB) AS name,
                             locator_json,
@@ -3110,8 +3099,9 @@ fn graft_open_carryforward(
                             split_label_json, structural_only
                      FROM nodes
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                       AND version_end IS NULL",
-        )?;
+                       AND ",
+            window_open!()
+        ))?;
         for node in nodes {
             let mut rows = stmt.query((scope_kind, artifact_id, branch, node.core.id.as_str()))?;
             let Some(row) = rows.next()? else {
@@ -3434,12 +3424,13 @@ fn open_edge_start(
     branch: &str,
     edge: &Edge,
 ) -> Result<Option<i64>, SqliteError> {
-    let mut stmt = tx.prepare_cached(
+    let mut stmt = tx.prepare_cached(concat!(
         "SELECT version_start FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
-               AND version_end IS NULL",
-    )?;
+               AND ",
+        window_open!()
+    ))?;
     let mut rows = stmt.query(rusqlite::params![
         scope_kind,
         artifact_id,
@@ -3832,12 +3823,13 @@ fn cas_gate(
             //     transaction. A working-band edge means the frontier is mid-GDD
             //     edit and no committed grounding claim can be made about it.
             let mut live_children = BTreeSet::<NodeId>::new();
-            let mut stmt = tx.prepare_cached(
+            let mut stmt = tx.prepare_cached(concat!(
                 "SELECT to_id, version_start FROM edges
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                        AND from_id = ?4 AND edge_family = 'contains'
-                       AND version_end IS NULL",
-            )?;
+                       AND ",
+                window_open!()
+            ))?;
             let mut rows =
                 stmt.query((scope_kind, artifact_id, branch, expect.node_id.as_str()))?;
             while let Some(edge_row) = rows.next()? {
@@ -4059,12 +4051,14 @@ fn reject_dangling_edges<'a>(
     branch: &str,
     retired: impl IntoIterator<Item = &'a NodeId>,
 ) -> Result<(), SqliteError> {
-    let mut stmt = tx.prepare_cached(
+    let mut stmt = tx.prepare_cached(concat!(
         "SELECT from_id, to_id, relation_kind FROM edges
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND version_end IS NULL AND (from_id = ?4 OR to_id = ?4)
-                 LIMIT 1",
-    )?;
+                   AND ",
+        window_open!(),
+        " AND (from_id = ?4 OR to_id = ?4)
+                 LIMIT 1"
+    ))?;
     for id in retired {
         let mut rows = stmt.query((scope_kind, artifact_id, branch, id.as_str()))?;
         if let Some(row) = rows.next()? {
@@ -4302,13 +4296,15 @@ fn live_alias_inventory(
     tx: &Connection,
     concept_id: &NodeId,
 ) -> Result<BTreeSet<NodeId>, SqliteError> {
-    let mut stmt = tx.prepare_cached(
+    let mut stmt = tx.prepare_cached(concat!(
         "SELECT from_id FROM edges
              WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = ''
                AND to_id = ?1 AND edge_family = 'depends_on'
-               AND relation_kind = 'alias-of' AND version_end IS NULL
-             ORDER BY from_id",
-    )?;
+               AND relation_kind = 'alias-of' AND ",
+        window_open!(),
+        "
+             ORDER BY from_id"
+    ))?;
     let mut rows = stmt.query([concept_id.as_str()])?;
     let mut aliases = BTreeSet::new();
     while let Some(row) = rows.next()? {
@@ -4606,13 +4602,15 @@ fn live_alias_projections(
     tx: &Connection,
     alias_id: &NodeId,
 ) -> Result<Vec<LiveAliasProjection>, SqliteError> {
-    let mut stmt = tx.prepare_cached(
+    let mut stmt = tx.prepare_cached(concat!(
         "SELECT to_id, version_start FROM edges
              WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = ''
                AND from_id = ?1 AND edge_family = 'depends_on'
-               AND relation_kind = 'alias-of' AND version_end IS NULL
-             ORDER BY to_id, version_start",
-    )?;
+               AND relation_kind = 'alias-of' AND ",
+        window_open!(),
+        "
+             ORDER BY to_id, version_start"
+    ))?;
     let mut rows = stmt.query([alias_id.as_str()])?;
     let mut projections = Vec::new();
     while let Some(row) = rows.next()? {
@@ -4633,13 +4631,15 @@ fn first_live_expresses_member(
     tx: &Connection,
     concept_id: &NodeId,
 ) -> Result<Option<String>, SqliteError> {
-    let mut stmt = tx.prepare_cached(
+    let mut stmt = tx.prepare_cached(concat!(
         "SELECT from_id FROM edges
              WHERE to_id = ?1 AND edge_family = 'depends_on'
-               AND relation_kind = 'expresses' AND version_end IS NULL
+               AND relation_kind = 'expresses' AND ",
+        window_open!(),
+        "
              ORDER BY scope_kind, artifact_id, branch, from_id
-             LIMIT 1",
-    )?;
+             LIMIT 1"
+    ))?;
     let mut rows = stmt.query([concept_id.as_str()])?;
     match rows.next()? {
         Some(row) => Ok(Some(row.get(0)?)),
@@ -4666,11 +4666,12 @@ fn open_row_version_start(
     branch: &str,
     node_id: &NodeId,
 ) -> Result<Option<i64>, SqliteError> {
-    let mut stmt = tx.prepare_cached(
+    let mut stmt = tx.prepare_cached(concat!(
         "SELECT version_start FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-               AND version_end IS NULL",
-    )?;
+               AND ",
+        window_open!()
+    ))?;
     let mut rows = stmt.query((scope_kind, artifact_id, branch, node_id.as_str()))?;
     match rows.next()? {
         Some(row) => Ok(Some(row.get(0)?)),
@@ -4724,13 +4725,16 @@ impl OpenCasRow {
 /// Every raw-text column the anchors cover casts to BLOB so they see the bytes
 /// that were written: `kind`, `name` (a tier-2 node's is its whole source
 /// expression) and `content` may each legally contain U+0000 (`crate::text`).
-pub(crate) const OPEN_CAS_ROW_SQL: &str = "SELECT version_start, locator_json,
+pub(crate) const OPEN_CAS_ROW_SQL: &str = concat!(
+    "SELECT version_start, locator_json,
                     CAST(kind AS BLOB) AS kind,
                     CAST(name AS BLOB) AS name,
                     CAST(content AS BLOB) AS content, enrichment_json
              FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-               AND version_end IS NULL";
+               AND ",
+    window_open!()
+);
 
 /// Reads the SINGLE currently-open row for `node_id` inside the caller's
 /// `IMMEDIATE` transaction — the shared read every [`cas_gate`] anchor check is
@@ -4899,9 +4903,12 @@ const EDGE_UPSERT_SQL: &str = "INSERT INTO edges
             span_end = excluded.span_end";
 
 /// The open-window read every node row of a scope holding rows makes first.
-pub(crate) const OPEN_NODE_WINDOW_SQL: &str = "SELECT version_start FROM nodes
+pub(crate) const OPEN_NODE_WINDOW_SQL: &str = concat!(
+    "SELECT version_start FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-               AND version_end IS NULL";
+               AND ",
+    window_open!()
+);
 
 /// Closes any open prior window for `node`'s identity, then upserts its row
 /// at its own `version_start`. Returns how many rows the close step
@@ -5395,11 +5402,12 @@ fn close_open_node_window(
     // comparison re-derived here.
     SnapshotWindow::open(Snapshot::new(open_start)).close(Snapshot::new(new_start))?;
 
-    tx.prepare_cached(
+    tx.prepare_cached(concat!(
         "UPDATE nodes SET version_end = ?1
          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 AND node_id = ?5
-           AND version_start = ?6 AND version_end IS NULL",
-    )?
+           AND version_start = ?6 AND ",
+        window_open!()
+    ))?
     .execute((
         new_start,
         scope_kind,
@@ -5437,12 +5445,13 @@ fn close_open_edge_window(
 ) -> Result<u64, SqliteError> {
     // Read and released before the close below writes the same table.
     let open_start: Option<i64> = {
-        let mut stmt = tx.prepare_cached(
+        let mut stmt = tx.prepare_cached(concat!(
             "SELECT version_start FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
-               AND version_end IS NULL",
-        )?;
+               AND ",
+            window_open!()
+        ))?;
         let mut rows = stmt.query((
             scope_kind,
             artifact_id,
@@ -5480,12 +5489,13 @@ fn close_open_edge_window(
 
     SnapshotWindow::open(Snapshot::new(open_start)).close(Snapshot::new(new_start))?;
 
-    tx.prepare_cached(
+    tx.prepare_cached(concat!(
         "UPDATE edges SET version_end = ?1
          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
            AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
-           AND version_start = ?9 AND version_end IS NULL",
-    )?
+           AND version_start = ?9 AND ",
+        window_open!()
+    ))?
     .execute((
         new_start,
         scope_kind,

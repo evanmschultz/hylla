@@ -59,6 +59,7 @@ use hylla_storage::{
 use rusqlite::{Connection, TransactionBehavior};
 
 use crate::apply::is_gdd_working_band;
+use crate::window::{window_closed, window_open};
 use crate::{
     SqliteError, SqliteStorage,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
@@ -274,7 +275,7 @@ pub(crate) fn artifact_head_committed_band(
     // artifact with no committed content on any arm resolves to SQL NULL ⇒ head
     // band 0. `snapshot_versions` has no `scope_kind` column (it is artifact-
     // keyed), so its arm keys on `(artifact_id, branch)` alone.
-    let mut stmt = tx.prepare(
+    let mut stmt = tx.prepare(concat!(
         "SELECT MAX(band) FROM (
                  SELECT MAX(version_start / ?1) AS band FROM nodes
                   WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
@@ -286,16 +287,20 @@ pub(crate) fn artifact_head_committed_band(
                  UNION ALL
                  SELECT MAX(version_end / ?1) FROM nodes
                   WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                    AND version_end IS NOT NULL AND version_end % ?1 = 0
+                    AND ",
+        window_closed!(),
+        " AND version_end % ?1 = 0
                  UNION ALL
                  SELECT MAX(version_end / ?1) FROM edges
                   WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                    AND version_end IS NOT NULL AND version_end % ?1 = 0
+                    AND ",
+        window_closed!(),
+        " AND version_end % ?1 = 0
                  UNION ALL
                  SELECT MAX(snapshot / ?1) FROM snapshot_versions
                   WHERE artifact_id = ?3 AND branch = ?4 AND snapshot % ?1 = 0
-             )",
-    )?;
+             )"
+    ))?;
     let mut rows = stmt.query((Snapshot::SCALE, scope_kind, artifact_id, branch))?;
     let row = rows
         .next()?
@@ -402,14 +407,17 @@ fn validate_and_plan(tx: &Connection, op: &WorkingSetOp) -> Result<AdvancePlan, 
         // casts to BLOB so it sees the bytes that were written: `kind`,
         // `name` (a tier-2 node's is its whole source expression) and
         // `content` may each legally contain U+0000 (`crate::text`).
-        "SELECT version_start, locator_json, enrichment_json, veracity,
+        concat!(
+            "SELECT version_start, locator_json, enrichment_json, veracity,
                     CAST(kind AS BLOB) AS kind,
                     CAST(name AS BLOB) AS name,
                     CAST(content AS BLOB) AS content,
                     structural_only
              FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-               AND version_end IS NULL",
+               AND ",
+            window_open!()
+        ),
     )?;
     let mut rows = stmt.query((scope_kind, artifact_id, branch, node_id))?;
 
@@ -565,14 +573,16 @@ fn validate_and_plan_open(tx: &Connection, o: &WorkingOpen) -> Result<AdvancePla
     // backward re-open would put TWO rows in scope at one `as_of` (the DL-63-dead
     // overlap; runtime-proven probe S1). An all-rows aggregate always returns one
     // row (counts 0 / MAX NULL for a fresh identity).
-    let mut stmt = tx.prepare(
+    let mut stmt = tx.prepare(concat!(
         "SELECT
-                 COUNT(*) FILTER (WHERE version_end IS NULL),
+                 COUNT(*) FILTER (WHERE ",
+        window_open!(),
+        "),
                  MAX(version_start),
                  MAX(version_end)
              FROM nodes
-             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4",
-    )?;
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4"
+    ))?;
     let mut rows = stmt.query((scope_kind, artifact_id, branch, id.as_str()))?;
     let row = rows
         .next()?
@@ -762,9 +772,12 @@ fn execute_plan(
         WorkingSetOp::Close(_) => {
             SnapshotWindow::open(op.expected_snapshot()).close(new_snapshot)?;
             tx.execute(
-                "UPDATE nodes SET version_end = ?1
+                concat!(
+                    "UPDATE nodes SET version_end = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 AND node_id = ?5
-                   AND version_start = ?6 AND version_end IS NULL",
+                   AND version_start = ?6 AND ",
+                    window_open!()
+                ),
                 (
                     new_snapshot.value(),
                     scope_kind,
@@ -784,9 +797,12 @@ fn execute_plan(
             // (structural edit never mints or drops enrichment).
             SnapshotWindow::open(req.expected_snapshot).close(new_snapshot)?;
             tx.execute(
-                "UPDATE nodes SET version_end = ?1
+                concat!(
+                    "UPDATE nodes SET version_end = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 AND node_id = ?5
-                   AND version_start = ?6 AND version_end IS NULL",
+                   AND version_start = ?6 AND ",
+                    window_open!()
+                ),
                 (
                     new_snapshot.value(),
                     scope_kind,
@@ -825,11 +841,14 @@ fn execute_plan(
             // (e.g. one grafted forward on the first edit or written via
             // `apply`). It travels with the row untouched.
             tx.execute(
-                "UPDATE nodes
+                concat!(
+                    "UPDATE nodes
                     SET version_start = ?1, kind = ?2, name = ?3, file_path = ?4,
                         locator_json = ?5, content = ?6
                  WHERE scope_kind = ?7 AND artifact_id = ?8 AND branch = ?9 AND node_id = ?10
-                   AND version_start = ?11 AND version_end IS NULL",
+                   AND version_start = ?11 AND ",
+                    window_open!()
+                ),
                 (
                     new_snapshot.value(),
                     node.core.kind.as_str(),
@@ -961,15 +980,17 @@ fn validate_and_plan_edge_open(
     // Anti-clobber gate (open-row ABSENCE) + FORWARD guard in ONE aggregate read
     // under the write lock: NO open row, and the fresh open lands STRICTLY forward
     // of every prior boundary (ruling 2, kills probe S1's edge overlap).
-    let mut stmt = tx.prepare(
+    let mut stmt = tx.prepare(concat!(
         "SELECT
-                 COUNT(*) FILTER (WHERE version_end IS NULL),
+                 COUNT(*) FILTER (WHERE ",
+        window_open!(),
+        "),
                  MAX(version_start),
                  MAX(version_end)
              FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-               AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7",
-    )?;
+               AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7"
+    ))?;
     let mut rows = stmt.query((
         scope_kind,
         artifact_id,
@@ -1017,12 +1038,13 @@ fn validate_and_plan_edge_close(
     let (scope_kind, artifact_id, branch) = scope_columns(&c.scope);
     let relation_kind = c.relation_kind.as_deref().unwrap_or("");
 
-    let mut stmt = tx.prepare(
+    let mut stmt = tx.prepare(concat!(
         "SELECT version_start, algo_provenance, confidence, confidence_tier FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
-               AND version_end IS NULL",
-    )?;
+               AND ",
+        window_open!()
+    ))?;
     let mut rows = stmt.query((
         scope_kind,
         artifact_id,
@@ -1213,10 +1235,13 @@ fn execute_edge_plan(
             let relation_kind = c.relation_kind.as_deref().unwrap_or("");
             SnapshotWindow::open(c.expected_snapshot).close(plan.new_snapshot)?;
             tx.execute(
-                "UPDATE edges SET version_end = ?1
+                concat!(
+                    "UPDATE edges SET version_end = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                    AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
-                   AND version_start = ?9 AND version_end IS NULL",
+                   AND version_start = ?9 AND ",
+                    window_open!()
+                ),
                 (
                     plan.new_snapshot.value(),
                     scope_kind,
