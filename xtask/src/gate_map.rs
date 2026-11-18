@@ -1781,6 +1781,11 @@ pub fn package_filterset<S: AsRef<str>>(names: &[S]) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" | "))
 }
 
+/// How many nextest partitions a whole-workspace test run is split into: the gate recipe's
+/// `GATE_PARTITIONS`, and the runs `ci-job changed` makes of its test job one after another.
+/// nextest's run ceiling (`global-timeout`) is per run, and one run of every test does not fit it.
+pub const TEST_PARTITIONS: u32 = 6;
+
 /// The test partitions' selection. They build `--workspace --all-features`, the seed's and the
 /// discovery step's own configuration, so only what the change touched compiles; the filterset
 /// runs only the reached packages. A narrowed run can reach a package with no tests of its own;
@@ -1882,7 +1887,11 @@ pub fn shell(
     out.push(sh_array("GATE_DOC_SCOPE", &docs));
     out.push(format!(
         "GATE_PARTITIONS={}",
-        if p.everything.is_some() { 6 } else { 1 }
+        if p.everything.is_some() {
+            TEST_PARTITIONS
+        } else {
+            1
+        }
     ));
     let vitest = |v: &Vitest| -> Vec<String> {
         match v {

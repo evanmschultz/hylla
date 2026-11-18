@@ -431,9 +431,21 @@ pub const TEST: &str = "test";
 const TEST_SHARDS: u32 = 3;
 
 /// The one shard a hosted test job runs, as `<index>/<total>`; nextest gets it as
-/// `--partition hash:<index>/<total>`. Unset or empty runs every test unsharded, as a local
-/// `ci-job test` and the gate want.
+/// `--partition hash:<index>/<total>`. Unset or empty runs every test in one job: a local
+/// `ci-job test` as one unsharded run, `ci-job changed` as [`gate_map::TEST_PARTITIONS`] runs.
 pub const TEST_SHARD_ENV: &str = "XTASK_CI_TEST_SHARD";
+
+/// Which hashed partitions of the selected tests one test job runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TestRuns {
+    /// One run of every selected test.
+    Whole,
+    /// The one partition `<index>/<total>` a hosted shard runs.
+    Shard(u32, u32),
+    /// Every partition of this many, one run after another. nextest's run ceiling
+    /// (`global-timeout`) is per run, so each partition has the whole of it.
+    Every(u32),
+}
 
 /// The step a malformed [`TEST_SHARD_ENV`] runs instead of the tests.
 fn test_shard_refused(_: &Path) -> Result<()> {
@@ -447,11 +459,21 @@ fn test_shard_refused(_: &Path) -> Result<()> {
 }
 
 /// The test job's steps from its two variables' values: a malformed shard runs only the refusal.
-fn test_job_steps(root: &Path, packages: Option<&str>, shard: Option<&str>) -> Vec<Step> {
-    match shard_value(TEST_SHARD_ENV, shard) {
-        Ok(shard) => test_steps(root, test_scope(packages), shard),
-        Err(_) => vec![task("test shard", test_shard_refused)],
-    }
+/// With no shard, `split` (`ci-job changed`'s [`gate_map::TEST_PARTITIONS`]) runs every partition
+/// of that many in this one job; `None` runs the tests as one run.
+fn test_job_steps(
+    root: &Path,
+    packages: Option<&str>,
+    shard: Option<&str>,
+    split: Option<u32>,
+) -> Vec<Step> {
+    let runs = match (shard_value(TEST_SHARD_ENV, shard), split) {
+        (Ok(Some((i, n))), _) => TestRuns::Shard(i, n),
+        (Ok(None), Some(n)) => TestRuns::Every(n),
+        (Ok(None), None) => TestRuns::Whole,
+        (Err(_), _) => return vec![task("test shard", test_shard_refused)],
+    };
+    test_steps(root, test_scope(packages), runs)
 }
 
 /// The frontend unit job's entry point.
@@ -1261,6 +1283,9 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
             root,
             mapped_packages.or(std::env::var(TEST_PACKAGES_ENV).ok().as_deref()),
             std::env::var(TEST_SHARD_ENV).ok().as_deref(),
+            // A mapped run is `ci-job changed`: one job runs every selected test, which one
+            // nextest run cannot do inside its ceiling.
+            mapped.map(|_| gate_map::TEST_PARTITIONS),
         ),
         CACHE_WARM => [&TEST_BUILD[..], &FOUNDATION_BUILD[..], &XTASK_BUILD[..]]
             .into_iter()
@@ -1553,26 +1578,39 @@ fn e2e_mapped_steps(
 /// whole workspace and runs its packages alone, a package without tests being a warning rather
 /// than a failure, and the foundation ratchet only when the scope names its package.
 ///
-/// `shard` (`None`: unsharded) runs that hashed partition of the selected tests. nextest assigns
-/// each test to one bucket by a hash of its binary id and name, after the filters, so the shards
-/// together run every selected test exactly once. Each shard builds the whole workspace, as the
-/// cache-warm job does, so each restores the same cached units. The foundation ratchet is no
-/// nextest partition, so it runs whole on the first shard only.
-fn test_steps(root: &Path, scope: Option<Vec<String>>, shard: Option<(u32, u32)>) -> Vec<Step> {
-    let partition = shard.map(|(i, n)| format!("hash:{i}/{n}"));
-    let partitioned = |args: &[&str]| -> Vec<String> {
-        let mut a: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
-        if let Some(p) = &partition {
-            a.push("--partition".to_owned());
-            a.push(p.clone());
-        }
-        a
+/// `runs` names the hashed partitions of the selected tests this job runs. nextest assigns each
+/// test to one bucket by a hash of its binary id and name, after the filters, so the partitions
+/// of one total together run every selected test exactly once. Each hosted shard builds the whole
+/// workspace, as the cache-warm job does, so each restores the same cached units; a job that runs
+/// every partition builds once. The foundation ratchet is no nextest partition, so it runs whole,
+/// once: of the hosted shards, on the first only.
+///
+/// The partitions of [`TestRuns::Every`] are independent steps: each runs tests no other runs, so
+/// a red one must not hide the reds of those after it.
+fn test_steps(root: &Path, scope: Option<Vec<String>>, runs: TestRuns) -> Vec<Step> {
+    let partitions: Vec<Option<String>> = match runs {
+        TestRuns::Whole => vec![None],
+        TestRuns::Shard(i, n) => vec![Some(format!("hash:{i}/{n}"))],
+        TestRuns::Every(n) => (1..=n).map(|i| Some(format!("hash:{i}/{n}"))).collect(),
     };
-    let run = |args: Vec<String>| {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        cmd(root, "cargo", &args)
+    let every = matches!(runs, TestRuns::Every(_));
+    let nextest_runs = |args: &[&str]| -> Vec<Step> {
+        partitions
+            .iter()
+            .map(|partition| {
+                let mut a = args.to_vec();
+                if let Some(p) = partition {
+                    a.extend_from_slice(&["--partition", p.as_str()]);
+                }
+                let step = cmd(root, "cargo", &a);
+                if every { independent(step) } else { step }
+            })
+            .collect()
     };
-    let first = shard.is_none_or(|(i, _)| i == 1);
+    let first = match runs {
+        TestRuns::Shard(i, _) => i == 1,
+        TestRuns::Whole | TestRuns::Every(_) => true,
+    };
     let mut out = Vec::new();
     let (packages, foundation_runs): (Vec<String>, bool) = match &scope {
         None => (Vec::new(), true),
@@ -1587,7 +1625,7 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>, shard: Option<(u32, u32)>
     };
     if scope.is_none() {
         out.push(cmd(root, "cargo", &TEST_BUILD));
-        out.push(run(partitioned(&nextest_run(
+        out.extend(nextest_runs(&nextest_run(
             root,
             &[
                 "--locked",
@@ -1597,13 +1635,13 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>, shard: Option<(u32, u32)>
                 foundation::PACKAGE,
                 "--no-fail-fast",
             ],
-        ))));
+        )));
     } else if let Some(filter) = gate_map::package_filterset(&packages) {
         // The build is the whole workspace's, as the cache-warm job makes it, so a pull request
         // reuses main's cached units; the filterset runs only the selected packages. A small
-        // selection can leave a shard no test, which `--no-tests=warn` already allows.
+        // selection can leave a partition no test, which `--no-tests=warn` already allows.
         out.push(cmd(root, "cargo", &TEST_BUILD));
-        out.push(run(partitioned(&nextest_run(
+        out.extend(nextest_runs(&nextest_run(
             root,
             &[
                 "--locked",
@@ -1614,7 +1652,7 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>, shard: Option<(u32, u32)>
                 "--no-tests=warn",
                 "--no-fail-fast",
             ],
-        ))));
+        )));
     }
     if foundation_runs && first {
         // Red by design until the founding ingest lands; the verdict is the known-red ratchet.
@@ -4168,10 +4206,16 @@ pub(crate) mod tests {
     }
 
     fn sharded_test_labels(scope: Option<&str>, shard: Option<(u32, u32)>) -> Vec<String> {
-        test_steps(&root(), test_scope(scope), shard)
+        let runs = shard.map_or(TestRuns::Whole, |(i, n)| TestRuns::Shard(i, n));
+        test_steps(&root(), test_scope(scope), runs)
             .into_iter()
             .map(|s| s.label)
             .collect()
+    }
+
+    /// The test job's steps as `ci-job changed` runs them for mapped packages `scope`.
+    fn changed_test_steps(scope: &str) -> Vec<Step> {
+        test_job_steps(&root(), Some(scope), None, Some(gate_map::TEST_PARTITIONS))
     }
 
     /// `cargo nextest run` and `root`'s profile, as a step's label starts (DL-771).
@@ -4363,8 +4407,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// Unset, the test job is the unsharded run a local `ci-job test` and the gate make, word
-    /// for word.
+    /// Unset, and not split, the test job is the one unsharded run a local `ci-job test` makes,
+    /// word for word.
     #[test]
     fn an_unset_test_shard_runs_the_whole_workspace_unsharded() {
         assert_eq!(shard_value(TEST_SHARD_ENV, None), Ok(None));
@@ -4384,12 +4428,116 @@ pub(crate) mod tests {
         );
         assert!(!test_labels(None).iter().any(|s| s.contains("--partition")));
         for unset in [None, Some(""), Some(" ")] {
-            let l: Vec<String> = test_job_steps(&root(), None, unset)
+            let l: Vec<String> = test_job_steps(&root(), None, unset, None)
                 .into_iter()
                 .map(|s| s.label)
                 .collect();
             assert_eq!(l, test_labels(None), "{unset:?}");
         }
+    }
+
+    /// `ci-job changed` runs its test job as every partition of [`gate_map::TEST_PARTITIONS`], one
+    /// nextest run each, so no run holds every test: one build first, then the run the unsplit
+    /// job makes once per partition, then the ratchet and the leak check once. A whole-workspace
+    /// scope and a narrowed one split alike, the narrowed one keeping its filter and its
+    /// `--no-tests=warn`.
+    #[test]
+    fn the_changed_test_job_runs_every_partition_once_in_one_job() {
+        let n = gate_map::TEST_PARTITIONS;
+        assert!(n > 1, "one partition is the unsplit run");
+        for (scope, filter) in [
+            ("--workspace", None),
+            (
+                "mapeq hylla-search hylla-foundation",
+                Some("-E package(=mapeq) | package(=hylla-search) --no-tests=warn"),
+            ),
+        ] {
+            let unsplit = test_labels(Some(scope));
+            let run = unsplit
+                .iter()
+                .find(|s| s.starts_with("cargo nextest run") && !s.ends_with("--no-run"))
+                .expect("the unsplit job runs nextest")
+                .clone();
+            if let Some(filter) = filter {
+                assert!(run.contains(filter), "{run}");
+            }
+            let steps = changed_test_steps(scope);
+            let l: Vec<&str> = steps.iter().map(|s| s.label.as_str()).collect();
+            let mut want = vec![format!("cargo {}", TEST_BUILD.join(" "))];
+            want.extend((1..=n).map(|i| format!("{run} --partition hash:{i}/{n}")));
+            want.push("foundation known-red ratchet".to_owned());
+            want.push("tree leaks".to_owned());
+            assert_eq!(l, want, "{scope}");
+            // A red partition stops nothing after it; a red build stops the job.
+            for s in &steps {
+                assert_eq!(
+                    s.independent,
+                    s.label.contains("--partition"),
+                    "{scope}: {}",
+                    s.label
+                );
+            }
+        }
+        // The foundation alone has no nextest run to split.
+        let l: Vec<String> = changed_test_steps("hylla-foundation")
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(l, ["foundation known-red ratchet", "tree leaks"]);
+        // A hosted shard's one partition stops its job when it fails, as an unsplit run does.
+        for runs in [TestRuns::Whole, TestRuns::Shard(2, TEST_SHARDS)] {
+            assert!(
+                test_steps(&root(), None, runs)
+                    .iter()
+                    .all(|s| !s.independent),
+                "{runs:?}"
+            );
+        }
+        // A shard value outranks the split: the job runs that one partition, word for word.
+        let shard: Vec<String> = test_job_steps(&root(), None, Some("2/3"), Some(n))
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(shard, sharded_test_labels(None, Some((2, 3))));
+    }
+
+    /// A failed partition never stops the partitions after it, so one run names every red one.
+    #[test]
+    fn a_failed_test_partition_does_not_stop_the_later_partitions() {
+        fn red(_: &Path) -> Result<()> {
+            bail!("red")
+        }
+        fn green(_: &Path) -> Result<()> {
+            Ok(())
+        }
+        let second = format!("--partition hash:2/{}", gate_map::TEST_PARTITIONS);
+        let steps: Vec<Step> = changed_test_steps("--workspace")
+            .into_iter()
+            .map(|s| Step {
+                action: Action::Task(if s.label.ends_with(&second) {
+                    red
+                } else {
+                    green
+                }),
+                ..s
+            })
+            .collect();
+        let mut took = Vec::new();
+        let e = run_steps_with(
+            &root(),
+            TEST,
+            &steps,
+            &mut CommandRunner {
+                status: &mut Command::status,
+                output: &mut Command::output,
+            },
+            &mut took,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.starts_with("1 step(s) failed: "), "{e}");
+        assert!(e.ends_with(&second), "{e}");
+        assert_eq!(took.len(), steps.len(), "every step ran");
     }
 
     /// Each shard builds the whole workspace, then runs its own hashed partition of the run the
@@ -4456,7 +4604,7 @@ pub(crate) mod tests {
             let e = shard_value(TEST_SHARD_ENV, Some(bad)).unwrap_err();
             assert!(e.starts_with(TEST_SHARD_ENV), "{bad}: {e}");
             assert!(e.contains(&format!("{bad:?}")), "{bad}: {e}");
-            let s = test_job_steps(&root(), None, Some(bad));
+            let s = test_job_steps(&root(), None, Some(bad), None);
             assert_eq!(s.len(), 1, "{bad}: the job runs only the refusal");
             assert!(
                 matches!(s[0].action, Action::Task(f) if std::ptr::fn_addr_eq(
@@ -4470,7 +4618,7 @@ pub(crate) mod tests {
         let e = test_shard_refused(&root()).unwrap_err().to_string();
         assert!(e.contains(TEST_SHARD_ENV), "{e}");
         // A well-formed value runs the tests, the refusal nowhere.
-        let good: Vec<String> = test_job_steps(&root(), None, Some("2/3"))
+        let good: Vec<String> = test_job_steps(&root(), None, Some("2/3"), None)
             .into_iter()
             .map(|s| s.label)
             .collect();
