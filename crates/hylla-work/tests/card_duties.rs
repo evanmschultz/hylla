@@ -13,8 +13,8 @@ use hylla_model::{
 };
 use hylla_settings::{BoardAliases, BoardNames, BoardQueue, QueueStateMeans, shipped_board_queue};
 use hylla_work::{
-    Assignment, AssignmentSet, Author, CardDuties, CardDuty, DeclaredColumns, NewCard, QueueRules,
-    Reader, Sight, WorkGraph, WorkLimits, WorkNode,
+    Assignment, AssignmentSet, Author, CardDuties, CardDuty, DeclaredColumns, NewCard, NewQuestion,
+    QueueRules, Reader, Sight, WorkGraph, WorkLimits, WorkNode,
 };
 
 fn cascade() -> Cascade {
@@ -692,4 +692,99 @@ async fn card_duties_a_readable_blocker_beside_an_unreadable_one_is_still_named(
     );
     assert_eq!(read.duties[0].blocked_out_of_sight, 1, "the broken one");
     tells_nothing_of(&read, &broken.id, &error);
+}
+
+async fn ask_on(work: &WorkGraph, card: &WorkNode, key: &str) -> WorkNode {
+    work.ask(
+        &card.id,
+        NewQuestion {
+            key: key.to_owned(),
+            author: Author::new("orch").expect("author"),
+            title: format!("Approve {key}?"),
+            body: "approve?".to_owned(),
+            refs: Vec::new(),
+            to: Vec::new(),
+            terminal: None,
+        },
+        &limits(),
+        &[],
+    )
+    .await
+    .expect("asked")
+}
+
+/// A duty waits on a card whose own row cannot be read, and on a question on
+/// such a card, in a column the reader sees and in one it may not. The read
+/// opens, both blockers are counted out of sight, and neither the card's key
+/// nor its error shows; before the rows broke, the seen ones were named.
+#[tokio::test]
+async fn card_duties_a_card_or_question_blocker_that_cannot_be_read_is_counted_out_of_sight() {
+    for (column, key) in [("ready", "zq-seen"), ("vault", "zq-hidden")] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let on = card_in(&work, "on", "ready").await;
+        let gate = card_in(&work, &format!("{key}-gate"), column).await;
+        let asked_on = card_in(&work, &format!("{key}-asked"), column).await;
+        let question = ask_on(&work, &asked_on, &format!("{key}-question")).await;
+        assign(
+            &work,
+            &on,
+            None,
+            "b-an1",
+            vec![gate.id.clone(), question.id.clone()],
+        )
+        .await;
+        let named = duties(&work, &on, &agent()).await[0].blocked_by.len();
+        assert_eq!(named, if column == "ready" { 2 } else { 0 }, "control");
+
+        let gate_error = break_row(&work, &gate.id).await;
+        let asked_error = break_row(&work, &asked_on.id).await;
+        for sight in [agent(), writer_sight()] {
+            let read = read_all(&work, &on, &sight).await;
+            assert_eq!(read.unreadable, 0, "{column}: the card's own rows all read");
+            assert_eq!(read.duties.len(), 1, "{column}: {read:?}");
+            assert_eq!(read.duties[0].blocked_by, Vec::<NodeId>::new(), "{column}");
+            assert_eq!(read.duties[0].blocked_out_of_sight, 2, "{column}: counted");
+            tells_nothing_of(&read, &gate.id, &gate_error);
+            tells_nothing_of(&read, &question.id, &asked_error);
+            tells_nothing_of(&read, &asked_on.id, &asked_error);
+            assert!(
+                !format!("{read:?}").contains(key),
+                "{column}: a broken card's key shows: {read:?}"
+            );
+        }
+    }
+}
+
+/// A duty waits on a duty whose own row reads, on a card whose row cannot be
+/// read, in a column the reader sees and in one it may not. The read opens,
+/// the blocker is counted out of sight, and neither its id, its card's key nor
+/// the card's error shows; before the card broke, the seen one was named.
+#[tokio::test]
+async fn card_duties_a_readable_blocker_on_a_card_that_cannot_be_read_is_counted_out_of_sight() {
+    for (column, key) in [("ready", "zq-seen"), ("vault", "zq-hidden")] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let on = card_in(&work, "on", "ready").await;
+        let other = card_in(&work, &format!("{key}-other"), column).await;
+        let blocker = assign(&work, &other, None, "b-an2", Vec::new()).await;
+        assign(&work, &on, None, "b-an1", vec![blocker.id.clone()]).await;
+        let named = duties(&work, &on, &agent()).await[0].blocked_by.len();
+        assert_eq!(named, usize::from(column == "ready"), "control");
+
+        let error = break_row(&work, &other.id).await;
+        for sight in [agent(), writer_sight()] {
+            let read = read_all(&work, &on, &sight).await;
+            assert_eq!(read.unreadable, 0, "{column}: the card's own rows all read");
+            assert_eq!(read.duties.len(), 1, "{column}: {read:?}");
+            assert_eq!(read.duties[0].blocked_by, Vec::<NodeId>::new(), "{column}");
+            assert_eq!(read.duties[0].blocked_out_of_sight, 1, "{column}: counted");
+            tells_nothing_of(&read, &blocker.id, &error);
+            tells_nothing_of(&read, &other.id, &error);
+            assert!(
+                !format!("{read:?}").contains(key),
+                "{column}: the broken card's key shows: {read:?}"
+            );
+        }
+    }
 }

@@ -31,8 +31,8 @@ pub struct CardDuty {
     /// names it.
     pub blocked_by: Vec<NodeId>,
     /// What it waits on that the reader may not be told of: private, no
-    /// longer on the board, or a duty whose row cannot be read. The queue's
-    /// row counts the private and the gone the same.
+    /// longer on the board, or one whose own row or card's row cannot be
+    /// read. The queue's row counts the private and the gone the same.
     pub blocked_out_of_sight: usize,
     /// That an agent it named as owner or assignee has ended, and who was
     /// told, as stored; `None` when none has.
@@ -55,9 +55,9 @@ impl WorkGraph {
     /// board at `at`. Writes nothing.
     ///
     /// A duty row that cannot be read does not fail the read: it is left out
-    /// and counted in [`CardDuties::unreadable`]. A duty blocker whose row
-    /// cannot be read, on this card or another, is counted out of sight and
-    /// never named.
+    /// and counted in [`CardDuties::unreadable`]. A blocker whose own row, or
+    /// whose card's row, cannot be read, on this card or another, is counted
+    /// out of sight and never named.
     ///
     /// The rows are read by the card's own id range, which reads what is open
     /// now, so the read costs this card's duties and none of the board's
@@ -120,7 +120,7 @@ impl WorkGraph {
             let mut blocked_by = Vec::new();
             let mut blocked_out_of_sight = 0;
             for blocker in record.blocked_by {
-                if sees_blocker_past_unreadable(sight, &head, &blocker)? {
+                if sees_blocker_past_unreadable(sight, &head, &blocker) {
                     blocked_by.push(blocker);
                 } else {
                     blocked_out_of_sight += 1;
