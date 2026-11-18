@@ -140,6 +140,23 @@ impl Snapshot {
         Self::committed(next)
     }
 
+    /// The COMMITTED snapshot of the band after this one's: `committed(band() +
+    /// 1)`. It is what a writer takes after a head it read, and unlike
+    /// [`Snapshot::promote`] it takes a committed head as well as a working one;
+    /// a working head's sub-sequence is dropped.
+    ///
+    /// `band()` is at most `i64::MAX / SCALE` in size, so the `+ 1` cannot
+    /// overflow; only the scale multiply inside [`Snapshot::committed`] can.
+    ///
+    /// # Errors
+    /// [`ModelError::SnapshotBandOverflow`] naming the NEXT band if its scale
+    /// multiply overflows `i64`; [`ModelError::SnapshotBandNegative`] naming the
+    /// next band if it is below zero, which only a raw negative value at or
+    /// below `-2 * SCALE` reaches.
+    pub fn next_committed(self) -> Result<Self, ModelError> {
+        Self::committed(self.band() + 1)
+    }
+
     /// The WORKING sub-sequence packed into this snapshot: `value % SCALE`. `0`
     /// for a committed band boundary, `1..SCALE` for a scaled working edit. The
     /// ONE modulo site [`Snapshot::is_committed`]/[`Snapshot::is_working`] derive
@@ -395,6 +412,57 @@ mod tests {
         assert!(w.contains(Snapshot::new(3)));
         assert!(w.contains(Snapshot::new(5)));
         assert!(!w.contains(Snapshot::new(6)));
+    }
+
+    #[test]
+    fn next_committed_is_the_band_after_the_head_for_every_kind_of_head() {
+        let next = |value: i64| Snapshot::new(value).next_committed();
+        let scale = Snapshot::SCALE;
+
+        assert_eq!(next(0), Ok(Snapshot::new(scale)));
+        assert_eq!(next(5 * scale), Ok(Snapshot::new(6 * scale)));
+        // A working head: its sub-sequence is dropped, the band is not skipped.
+        assert_eq!(next(5 * scale + 3), Ok(Snapshot::new(6 * scale)));
+        // A raw value below one band.
+        assert_eq!(next(7), Ok(Snapshot::new(scale)));
+
+        // Raw negatives: `band()` truncates toward zero.
+        assert_eq!(next(-1), Ok(Snapshot::new(scale)));
+        assert_eq!(next(-(scale - 1)), Ok(Snapshot::new(scale)));
+        assert_eq!(next(-scale), Ok(Snapshot::new(0)));
+        assert_eq!(next(-(2 * scale - 1)), Ok(Snapshot::new(0)));
+        assert_eq!(
+            next(-2 * scale),
+            Err(ModelError::SnapshotBandNegative { band: -1 })
+        );
+
+        // The top band: the error names the band that could not be built.
+        let top = i64::MAX / scale;
+        assert_eq!(next((top - 1) * scale), Ok(Snapshot::new(top * scale)));
+        assert_eq!(
+            next(top * scale),
+            Err(ModelError::SnapshotBandOverflow { band: top + 1 })
+        );
+        assert_eq!(
+            next(i64::MAX),
+            Err(ModelError::SnapshotBandOverflow { band: top + 1 })
+        );
+
+        // One below and one above a band boundary.
+        assert_eq!(next(scale - 1), Ok(Snapshot::new(scale)));
+        assert_eq!(next(scale), Ok(Snapshot::new(2 * scale)));
+        assert_eq!(next(scale + 1), Ok(Snapshot::new(2 * scale)));
+        assert_eq!(next(top * scale - 1), Ok(Snapshot::new(top * scale)));
+
+        // The `+ 1` on a band cannot overflow: a division by SCALE leaves the
+        // band of either integer extreme far inside `i64`.
+        assert_eq!(Snapshot::new(i64::MAX).band(), top);
+        assert_eq!(Snapshot::new(i64::MIN).band(), -top);
+        assert!(top.checked_add(1).is_some() && (-top).checked_add(1).is_some());
+        assert_eq!(
+            next(i64::MIN),
+            Err(ModelError::SnapshotBandNegative { band: -top + 1 })
+        );
     }
 
     /// A window `[start, end)` built with no validation, so a test can hold
