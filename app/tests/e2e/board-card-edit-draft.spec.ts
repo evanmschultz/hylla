@@ -361,8 +361,8 @@ test.describe("the card editor keeps what is typed (live devserver)", () => {
     const alert = dialog.getByRole("alert");
     await expect(
       alert,
-      "the refusal says the card changed on the other device",
-    ).toContainText("This card changed on the other device");
+      "the refusal says the card changed elsewhere",
+    ).toContainText("This card changed elsewhere");
     await expect(
       alert,
       "the refusal says the words are kept on this device",

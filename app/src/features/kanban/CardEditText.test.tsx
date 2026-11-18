@@ -56,7 +56,7 @@ const KEPT_WORDS = "Your unsaved changes from before are shown.";
 const CHANGED_WORDS =
   "This card changed since you typed this. Saving puts your text in place of the new one.";
 const STALE_WORDS =
-  "This card changed on the other device, so your words were not saved. They are kept on this device.";
+  "This card changed elsewhere, so your words were not saved. They are kept on this device.";
 
 /** What the recovery store holds on disk for this card's edit. */
 function kept(): Record<string, unknown> | undefined {

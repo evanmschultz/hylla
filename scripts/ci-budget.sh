@@ -27,6 +27,10 @@
 # same time can still pass the limit; the watcher's next tick cancels them.
 set -euo pipefail
 
+# No telemetry: gh sends no usage data and makes no update check from this script.
+export GH_TELEMETRY=false
+export GH_NO_UPDATE_NOTIFIER=1
+
 # Per-minute USD for GitHub-hosted standard runners on a private repository.
 # Source: https://docs.github.com/en/billing/reference/actions-runner-pricing (read 2026-11-12).
 # GitHub rounds each job up to the whole minute. Included free minutes are NOT subtracted: every

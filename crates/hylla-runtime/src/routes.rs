@@ -4,7 +4,7 @@
 //! (`hylla_settings`: `name` + one declared `argv`) and the executable tuple
 //! (`hylla_harness`: the `prefix`/`cmd`/`headless_cmd`/`args` split, nested `config_seed`/`api`).
 //! It lives HERE because `hylla-harness` bans a `hylla-settings` dep by layering ruling (crate
-//! docs); this crate is the caller sitting above both (DL-183).
+//! docs); this crate is the caller sitting above both.
 //!
 //! TRANSLATION ONLY: every value comes from the user's declaration. No provider,
 //! model, URL, timeout, or output mode is synthesized here; a shape Hylla cannot express is a
@@ -33,7 +33,7 @@ use crate::RuntimeError;
 /// program to exec → [`RuntimeError::EmptyArgv`].
 ///
 /// Field forks, each decided rather than papered over:
-/// - `output_mode`: settings tokens are canonical (DL-183). `Json→ClaudeJson`, `Jsonl→CodexJsonl`,
+/// - `output_mode`: settings tokens are canonical.`Json→ClaudeJson`, `Jsonl→CodexJsonl`,
 ///   `Text→Text`. **RISK:** `parser_for_mode` dispatches the real stdout parser on the harness
 ///   variant, so a wrong arm here silently selects the wrong parser — hence the named test.
 /// - `AuthMode`: harness has a third variant `None`; settings can express only two, so `None` is
@@ -130,13 +130,13 @@ pub async fn resolve_base_policy(
 /// the shipped definition.
 ///
 /// NOTHING is defaulted — a name that resolves to nothing refuses rather than yielding an empty
-/// set, because an empty set is a legal DECLARATION meaning "deny nothing" (DL-304 item 1a) and
+/// set, because an empty set is a legal DECLARATION meaning "deny nothing" and
 /// must never arise from a failed lookup.
 ///
 /// The set it returns is the WEAKER of Hylla's two tool mechanisms and must not be read as the
 /// stronger one. [`resolve_base_policy`] seals Hylla's OWN MCP tools, server-side, with pinned
 /// arguments; this governs the harness's BUILTIN tools, which never reach Hylla, and is enforced
-/// only by the harness refusing the call (DL-197).
+/// only by the harness refusing the call.
 ///
 /// # Errors
 /// [`RuntimeError::UnknownDenySet`]; [`RuntimeError::DenySetFloor`] when the harness's own env
@@ -212,7 +212,7 @@ pub struct SpawnInputs {
 
 /// Lowers a persisted `agent_routes` row into the spawnable [`AgentRoute`].
 ///
-/// The missing half of DL-188: the table stores the DECLARATION, this resolves it. Six route
+/// The table stores the DECLARATION; this resolves it. Six route
 /// fields come off the row (`kind`, the `profile_name` referent, `model`, the `base_policy_ref`
 /// ceiling, the `deny_set_ref` floor, and the `upstream_command`/`upstream_args` pair); the other
 /// six are per-SPAWN and arrive in [`SpawnInputs`].
@@ -220,7 +220,7 @@ pub struct SpawnInputs {
 /// The two named documents are different mechanisms and are resolved separately on purpose:
 /// `base_policy_ref` seals Hylla's own MCP tools server-side with pinned arguments, while
 /// `deny_set_ref` names the harness's BUILTIN deny list, which Hylla never enforces and the
-/// harness refuses on its own (DL-197). Neither substitutes for the other. Both resolve from
+/// harness refuses on its own. Neither substitutes for the other. Both resolve from
 /// `settings.db`; no file is read.
 ///
 /// **`upstream_env_names` IS NOT LOWERED, AND THAT IS THE POINT.** `UpstreamCommand::env` carries
@@ -329,19 +329,21 @@ pub async fn lower_route(
     row: &AgentRouteRow,
 ) -> Result<DeclaredRoute, RuntimeError> {
     let kind = harness_kind(row)?;
+    // A route with no profile names nothing to resolve; it gets its own refusal.
+    let profile_name = row.profile()?;
     let declared =
-        db.harness_get(&row.profile_name)
+        db.harness_get(profile_name)
             .await?
             .ok_or_else(|| RuntimeError::UnknownProfile {
                 agent_type: row.agent_type.clone(),
-                profile_name: row.profile_name.clone(),
+                profile_name: profile_name.to_owned(),
             })?;
     let mut profile = to_harness_profile(&declared)?;
-    output_mode_agrees(kind, &declared, row)?;
-    place_model(&mut profile, row)?;
+    output_mode_agrees(kind, &declared, row, profile_name)?;
+    place_model(&mut profile, row, profile_name)?;
     let base_policy = resolve_base_policy(db, &row.agent_type, &row.base_policy_ref).await?;
-    // ABSENCE is refused, never filled in: a compiled fallback is the DL-304 item 1 violation, and
-    // an empty fallback is a full shell.
+    // ABSENCE is refused, never filled in: a compiled fallback breaks the hardcode-nothing
+    // rule, and an empty fallback is a full shell.
     let deny_ref = row
         .deny_set_ref
         .as_ref()
@@ -393,6 +395,7 @@ fn output_mode_agrees(
     kind: HarnessKind,
     declared: &DeclaredProfile,
     row: &AgentRouteRow,
+    profile_name: &str,
 ) -> Result<(), RuntimeError> {
     if kind != HarnessKind::Claude {
         return Ok(());
@@ -418,7 +421,7 @@ fn output_mode_agrees(
         None => Ok(()),
         Some(problem) => Err(RuntimeError::OutputModeDisagreesWithArgv {
             agent_type: row.agent_type.clone(),
-            profile_name: row.profile_name.clone(),
+            profile_name: profile_name.to_owned(),
             output_mode: declared.output_mode.as_str(),
             kind: row.kind.clone(),
             problem,
@@ -437,7 +440,11 @@ pub use hylla_settings::MODEL_PLACEHOLDER;
 /// # Errors
 /// [`RuntimeError::BlankModel`] for a blank model; [`RuntimeError::ModelHasNoPlace`] when no argv
 /// element carries the placeholder.
-fn place_model(profile: &mut HarnessProfile, row: &AgentRouteRow) -> Result<(), RuntimeError> {
+fn place_model(
+    profile: &mut HarnessProfile,
+    row: &AgentRouteRow,
+    profile_name: &str,
+) -> Result<(), RuntimeError> {
     if row.model.trim().is_empty() {
         return Err(RuntimeError::BlankModel {
             agent_type: row.agent_type.clone(),
@@ -461,7 +468,7 @@ fn place_model(profile: &mut HarnessProfile, row: &AgentRouteRow) -> Result<(), 
     } else {
         Err(RuntimeError::ModelHasNoPlace {
             agent_type: row.agent_type.clone(),
-            profile_name: row.profile_name.clone(),
+            profile_name: profile_name.to_owned(),
             placeholder: MODEL_PLACEHOLDER,
         })
     }
@@ -503,7 +510,7 @@ pub struct RouteDriver {
 ///
 /// The read is LIMIT-LESS: `routes_list(None)` cursor-drains and its `Listing::truncated` is
 /// documented `false` for a fully drained read, so the table is the complete declaration and there
-/// is no cap to report (SPEC §1.1.22).
+/// is no cap to report.
 ///
 /// `inputs` supplies the per-SPAWN half for each key. It is caller-owned rather than sourced here
 /// for the reason `agent_routes` omits those six columns: `task_text`, identity, live tool schemas
@@ -602,7 +609,7 @@ mod tests {
         }
     }
 
-    /// PART 1 oracle (DL-169 class): a base URL may embed credentials, so no rendering of the
+    /// PART 1 oracle: a base URL may embed credentials, so no rendering of the
     /// error may echo the rejected value. Invalid port forces the parse failure. Mirrors the
     /// assertion style of `hylla-settings/src/harness.rs` `reject_env_values`.
     #[test]
@@ -964,7 +971,7 @@ mod tests {
         AgentRouteRow {
             agent_type: agent_type.to_owned(),
             kind: "codex".to_owned(),
-            profile_name: PROFILE.to_owned(),
+            profile_name: Some(PROFILE.to_owned()),
             model: "declared-lowering-model".to_owned(),
             base_policy_ref: "researcher".to_owned(),
             upstream_command: "declared-upstream".to_owned(),
@@ -973,6 +980,7 @@ mod tests {
             updated_at: OffsetDateTime::UNIX_EPOCH,
             deny_set_ref: Some("codex-default".to_owned()),
             effort: None,
+            max_turns: None,
         }
     }
 
@@ -1302,7 +1310,7 @@ mod tests {
             .await
             .expect("persist the first route");
         let mut second = route_row("mapper");
-        second.profile_name = SECOND_PROFILE.to_owned();
+        second.profile_name = Some(SECOND_PROFILE.to_owned());
         second.model = "mapper-declared-model".to_owned();
         db.routes_set(&second)
             .await

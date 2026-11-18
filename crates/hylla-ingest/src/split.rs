@@ -1,4 +1,4 @@
-//! Lossless content splitting at NODE PARSING SIZE (DL-319, DL-320).
+//! Lossless content splitting at NODE PARSING SIZE.
 //!
 //! A unit whose content exceeds the DECLARED character size becomes several
 //! nodes carrying the original path id enumerated `_N`. It is never rejected
@@ -15,7 +15,7 @@
 //! that ALSO contains nodes — a body with interstitial runs between its
 //! declarations — reaches this transform having ALREADY given its bytes to
 //! those children, so it splits as a LOCATOR-ONLY unit whose pieces store no
-//! second copy of them (DL-348 item 7), with the children re-pointed to the
+//! second copy of them, with the children re-pointed to the
 //! piece whose bytes hold them.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -66,7 +66,7 @@ pub enum SplitSizeError {
 
 /// A piece id a node in the same graph already carries.
 ///
-/// `_N` is the ruled spelling (DL-320), so a unit named `foo` beside a sibling
+/// `_N` is the ruled spelling, so a unit named `foo` beside a sibling
 /// genuinely named `foo_0` has no collision-free enumeration available. Two
 /// nodes under one id would clobber each other in the write, so the split
 /// refuses and names both, which an operator can act on.
@@ -89,7 +89,7 @@ pub struct SplitIdCollision {
 
 /// One user-perceived character longer than the declared size.
 ///
-/// A cut must fall between grapheme clusters (DL-388 item 2) AND leave every
+/// A cut must fall between grapheme clusters AND leave every
 /// piece within the declared size, and for this cluster both cannot hold. The
 /// size is the user's declaration, so the fix is theirs to make: never a
 /// silently over-size piece, never a cut through the character.
@@ -421,7 +421,7 @@ pub const SPLITTER_VERSION: u32 = 1;
 /// Greedy, preferring the boundaries `cuts` names in order, so a fragment
 /// ends where a reader would; a window with none of them cuts at the last
 /// grapheme boundary rather than growing past `limit`. A cut NEVER falls
-/// inside a grapheme cluster (DL-388 item 2): a multi-part emoji, a flag, a
+/// inside a grapheme cluster: a multi-part emoji, a flag, a
 /// base letter and its combining marks and a CRLF pair each stay whole.
 /// Fragments PARTITION the input: their concatenation is byte-identical to
 /// `text`, which is what makes the split lossless.
@@ -1004,7 +1004,7 @@ mod tests {
     }
 
     /// A cut inside a user-perceived character splits one symbol across two
-    /// nodes, and neither half means what the reader saw (DL-388 item 2). Each
+    /// nodes, and neither half means what the reader saw. Each
     /// fixture is one cluster repeated with no whitespace, so the only legal
     /// cuts are at multiples of its byte length, and every limit is at least
     /// one cluster long, so a legal cut always exists within it.
@@ -1073,7 +1073,7 @@ mod tests {
     }
 
     /// Code units, `.jsonl` records and PDF pages keep the `_N` boundaries an
-    /// existing corpus holds (DL-407 item 5): wherever the rule before it cut
+    /// existing corpus holds: wherever the rule before it cut
     /// only between grapheme clusters, the line rule cuts exactly where it
     /// did, blank lines included. Where it tore a cluster (inside a CRLF
     /// pair), the line rule must differ, because that cut was the defect. The
@@ -1185,8 +1185,8 @@ mod tests {
     }
 
     /// A plain-text window holding a paragraph break, a line break and spaces
-    /// cuts at the paragraph break: the coarsest boundary that fits wins
-    /// (DL-386 item 1). The line rule, on the same window, takes the last line
+    /// cuts at the paragraph break: the coarsest boundary that fits wins.
+    /// The line rule, on the same window, takes the last line
     /// break as it always has.
     #[test]
     fn a_split_prefers_a_blank_line_then_a_line_then_a_space() {
@@ -1412,7 +1412,7 @@ mod tests {
     /// Every piece owes its OWN dependencies: an outgoing edge whose target
     /// sits in a piece's bytes belongs to that piece, or the pieces below the
     /// head depend on nothing, compute dependency level 0, and are never
-    /// re-summarised when what they use changes (DL-348 items 2, 3).
+    /// re-summarised when what they use changes.
     #[test]
     fn an_outgoing_edge_lands_on_the_piece_whose_bytes_carry_its_target() {
         let big = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu";
@@ -1532,7 +1532,7 @@ mod tests {
     /// A unit its children already hold the bytes of arrives here with no
     /// content of its own, so its pieces store none either: a piece that gained
     /// no child would otherwise keep bytes a child of another piece already
-    /// carries (DL-348 item 7).
+    /// carries.
     #[test]
     fn a_container_splits_from_its_region_and_its_pieces_store_no_second_copy() {
         let file = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu";
@@ -1757,7 +1757,7 @@ mod tests {
     /// RESIDUAL, measured: a split unit carrying NO locator has no piece ranges
     /// to narrow to, so the fan repeats the ORIGINAL span once per piece — an
     /// overlap, not a gap. Reachable wherever content is not byte-addressable
-    /// (PDF/EPUB pages, SPEC §6.6). Pinned so the shape is visible rather than
+    /// (PDF/EPUB pages). Pinned so the shape is visible rather than
     /// discovered again.
     #[test]
     fn a_fanned_contains_span_repeats_when_the_pieces_have_no_byte_range() {

@@ -15,6 +15,9 @@ export type LspPreset = {
   install?: { command: string; docsUrl: string };
 };
 
+// Presets cover the languages ingest serves (Go, JavaScript, Python, Rust,
+// TypeScript) and some non-programming file kinds. Any other language needs
+// a custom server.
 export const LSP_PRESETS: LspPreset[] = [
   {
     id: "typescript",
@@ -104,71 +107,6 @@ export const LSP_PRESETS: LspPreset[] = [
     },
   },
   {
-    id: "clangd",
-    name: "C/C++",
-    command: "clangd",
-    args: [],
-    languages: { c: "c", h: "c", cpp: "cpp", hpp: "cpp", cc: "cpp" },
-    rootMarkers: [
-      "compile_commands.json",
-      "CMakeLists.txt",
-      "Makefile",
-      ".clangd",
-    ],
-    install: {
-      command: "brew install llvm",
-      docsUrl: "https://clangd.llvm.org/installation",
-    },
-  },
-  {
-    id: "zls",
-    name: "Zig",
-    command: "zls",
-    args: [],
-    languages: { zig: "zig" },
-    rootMarkers: ["build.zig"],
-    install: {
-      command: "brew install zls",
-      docsUrl: "https://zigtools.org/zls/install/",
-    },
-  },
-  {
-    id: "lua-ls",
-    name: "Lua",
-    command: "lua-language-server",
-    args: [],
-    languages: { lua: "lua" },
-    rootMarkers: [".luarc.json", ".luarc.jsonc"],
-    install: {
-      command: "brew install lua-language-server",
-      docsUrl: "https://luals.github.io/#install",
-    },
-  },
-  {
-    id: "ruby-lsp",
-    name: "Ruby",
-    command: "ruby-lsp",
-    args: [],
-    languages: { rb: "ruby" },
-    rootMarkers: ["Gemfile"],
-    install: {
-      command: "gem install ruby-lsp",
-      docsUrl: "https://shopify.github.io/ruby-lsp/",
-    },
-  },
-  {
-    id: "intelephense",
-    name: "PHP",
-    command: "intelephense",
-    args: ["--stdio"],
-    languages: { php: "php" },
-    rootMarkers: ["composer.json"],
-    install: {
-      command: "npm install -g intelephense",
-      docsUrl: "https://intelephense.com",
-    },
-  },
-  {
     id: "yaml-ls",
     name: "YAML",
     command: "yaml-language-server",
@@ -226,42 +164,6 @@ export const LSP_PRESETS: LspPreset[] = [
     install: {
       command: "npm install -g vscode-langservers-extracted",
       docsUrl: "https://github.com/hrsh7th/vscode-langservers-extracted",
-    },
-  },
-  {
-    id: "svelte-ls",
-    name: "Svelte",
-    command: "svelteserver",
-    args: ["--stdio"],
-    languages: { svelte: "svelte" },
-    rootMarkers: ["svelte.config.js", "package.json"],
-    install: {
-      command: "npm install -g svelte-language-server",
-      docsUrl: "https://github.com/sveltejs/language-tools",
-    },
-  },
-  {
-    id: "vue-ls",
-    name: "Vue",
-    command: "vue-language-server",
-    args: ["--stdio"],
-    languages: { vue: "vue" },
-    rootMarkers: ["vite.config.ts", "vite.config.js", "package.json"],
-    install: {
-      command: "npm install -g @vue/language-server",
-      docsUrl: "https://github.com/vuejs/language-tools",
-    },
-  },
-  {
-    id: "sourcekit",
-    name: "Swift",
-    command: "sourcekit-lsp",
-    args: [],
-    languages: { swift: "swift" },
-    rootMarkers: ["Package.swift"],
-    install: {
-      command: "xcode-select --install",
-      docsUrl: "https://github.com/swiftlang/sourcekit-lsp",
     },
   },
 ];

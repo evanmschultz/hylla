@@ -1,7 +1,7 @@
-//! Doc builder: the markdown §6.9 section slug-chain.
+//! Doc builder: the markdown section slug-chain.
 //!
 //! Markdown is a byte-addressable Tier-1 text format that routes through
-//! bage's shared `ParserPort` per SPEC §6.6 — NOT through
+//! bage's shared `ParserPort` — NOT through
 //! [`crate::builder::docload`], which only handles non-byte-addressable
 //! formats (PDF/EPUB) behind `hylla_doc::DocLoader`. This module builds the
 //! containment tree of `doc.Section` nodes directly from bage's raw
@@ -482,7 +482,7 @@ fn rename_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> 
     Edge {
         from: from.clone(),
         to: to.clone(),
-        // Rename-alias edge (§6.9) — see code builder's rename_edge note.
+        // Rename-alias edge — see code builder's rename_edge note.
         edge_family: EdgeFamily::DependsOn,
         relation_kind: Some("renamed-to".into()),
         scope: scope.clone(),

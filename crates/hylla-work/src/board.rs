@@ -3,16 +3,16 @@
 //! desktop API alike, so no surface decides a rule on its own.
 //!
 //! A card change is one guarded write of the card, the column orders it
-//! touches and the thread line that records it, with who made it and when
-//! (DL-574 item 4). The person's own changes are sent to the declared default
-//! recipients; an agent's are recorded and sent to no one. A card in a column
-//! whose cards are the person's alone is sent nowhere until it leaves, and its
-//! leaving sends the whole card (DL-574 item 3) to the people it names and no
-//! one else; a card naming no one cannot leave (DL-720).
+//! touches and the thread line that records it, with who made it and when.
+//! The person's own changes are sent to the declared default recipients; an
+//! agent's are recorded and sent to no one. A card in a column whose cards
+//! are the person's alone is sent nowhere until it leaves, and its leaving
+//! sends the whole card to the people it names and no one else; a card
+//! naming no one cannot leave.
 //!
 //! Columns, card kinds, colours and entry labels are the user's declarations
 //! in `settings.db`; a change naming one the board lacks is refused with the
-//! board's own words for what it has (DL-568 item 3).
+//! board's own words for what it has.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,7 +23,7 @@ use hylla_settings::{
 
 use crate::assignment::Assignment;
 use crate::head::BoardOrder;
-use crate::queue::QueueRules;
+use crate::queue::{DeletedDuties, QueueRules};
 use crate::settings_request::DecisionsAhead;
 use crate::{
     Author, BoardChange, CardChange, CardDeletion, ChangeLine, DeclaredColumns, OrderWrite, Place,
@@ -53,7 +53,7 @@ pub enum BoardControlError {
         ids: Vec<NodeId>,
     },
     /// An agent's change named no answer of the person's that says yes to
-    /// exactly this change (DL-574 item 6). Nothing was changed.
+    /// exactly this change. Nothing was changed.
     #[error(
         "the {change} was not made: {missing}. Ask the person with hylla_question_ask, naming the change ({wanted}), and pass the id of their answer as approved_by"
     )]
@@ -80,7 +80,7 @@ pub enum BoardControlError {
         used_by: NodeId,
     },
     /// A card leaving the person's own column goes only to the people it
-    /// names (DL-720), so one that names no one stays where it is.
+    /// names, so one that names no one stays where it is.
     #[error(
         "“{title}” goes to no one yet, so it stays in {column}. Pick who gets it first, then send it. Nothing was sent"
     )]
@@ -183,8 +183,8 @@ impl From<SettingsError> for BoardControlError {
 
 /// Each name a recipients change in `thread` removed that the card, going to
 /// `to` now, no longer goes to, by current name, once each. The card's own
-/// list wins for it (DL-694 item 1): whatever falls back on the declared
-/// defaults leaves these out on this card, and on no other.
+/// list wins for it: whatever falls back on the declared defaults leaves
+/// these out on this card, and on no other.
 #[must_use]
 pub fn taken_off(to: &[String], thread: &[WorkNode], names: &BoardNames) -> Vec<String> {
     let mut off: Vec<String> = Vec::new();
@@ -295,7 +295,7 @@ pub async fn board_order(work: &WorkGraph) -> Result<BoardOrder, WorkError> {
 
 /// Refuses an entry label the board does not declare, naming those it does.
 /// Answers the words the board shows for the label: the person's own words
-/// for it, else its name (DL-582 item 2).
+/// for it, else its name.
 ///
 /// # Errors
 /// [`SettingsError::UnknownBoardDeclaration`] or storage failure.
@@ -409,6 +409,27 @@ pub struct MoveOutcome {
     pub queue_push_failed: Option<String>,
 }
 
+/// What [`Board::delete_card`] did.
+#[derive(Debug)]
+pub struct BoardDeletion {
+    /// What the delete closed and which of the card's duties it ended.
+    pub deleted: CardDeletion,
+    /// Why the queue's step after the delete failed, or a row on the board it
+    /// could not read. The delete stands; the duties it did not end are in
+    /// [`CardDeletion::assignments_left`].
+    pub queue_push_failed: Option<String>,
+}
+
+/// What a change of who a card goes to did.
+#[derive(Debug)]
+pub struct RecipientsSet {
+    /// The card as changed.
+    pub card: WorkNode,
+    /// The names this change added, by current name, in the order given;
+    /// empty when nothing changed.
+    pub added: Vec<String>,
+}
+
 /// The board in one work graph and one `settings.db`.
 pub struct Board<'a> {
     work: &'a WorkGraph,
@@ -440,11 +461,11 @@ impl<'a> Board<'a> {
     }
 
     /// Who a change by `by` on `card` is sent to: the declared default
-    /// recipients when the person made it, less any `card` took off (DL-694
-    /// item 1), no one when an agent did (DL-574 item 4), and no one at all
-    /// while the card is the person's alone. A draft the person sent went to
-    /// the people picked and no one else (DL-720 item 1), so its later
-    /// changes go to those it names now, never to a default.
+    /// recipients when the person made it, less any `card` took off, no one
+    /// when an agent did, and no one at all while the card is the person's
+    /// alone. A draft the person sent went to the people picked and no one
+    /// else, so its later changes go to those it names now, never to a
+    /// default.
     async fn recipients(
         &self,
         by: &Author,
@@ -555,12 +576,12 @@ impl<'a> Board<'a> {
     }
 
     /// Moves `card` to `column`, at `position` in "Your order" when one is
-    /// given (DL-531 item 2, DL-574 item 2). Without a position a card that
-    /// changes column arrives on top, and one that stays where it is changes
-    /// nothing. A card put back where it already is writes nothing either.
+    /// given. Without a position a card that changes column arrives on top,
+    /// and one that stays where it is changes nothing. A card put back where
+    /// it already is writes nothing either.
     ///
     /// A card leaving the person's own column for one that is not is sent to
-    /// the people it names and no one else (DL-720).
+    /// the people it names and no one else.
     ///
     /// # Errors
     /// [`SettingsError::UnknownBoardDeclaration`] for an undeclared column,
@@ -688,7 +709,7 @@ impl<'a> Board<'a> {
         let revealed = was_private && !now_private;
         let concealed = !was_private && now_private;
         // Leaving the person's own column sends the card to whom it names and
-        // no one else (DL-720 item 1); naming no one, it stays (item 2).
+        // no one else; naming no one, it stays.
         let named = if revealed {
             let names = self.settings.board_names().await?;
             let mut own: Vec<String> = Vec::new();
@@ -741,7 +762,7 @@ impl<'a> Board<'a> {
             },
             // Leaving the person's own column sends the card; entering one
             // sends this line; moving among them sends nothing. An agent's
-            // change is sent to no one (DL-574 item 4).
+            // change is sent to no one.
             to: match named {
                 Some(own) if by.is_developer() => own,
                 Some(_) => Vec::new(),
@@ -805,14 +826,77 @@ impl<'a> Board<'a> {
     /// on one of its questions. An agent that reads that stop goes idle, so the
     /// write that frees the work must tell it again. A node gone frees nothing it
     /// stopped, so each such agent is handed only its next work, by an event naming
-    /// no source, since nothing is left at a version.
+    /// no source, since nothing is left at a version. Every node the delete closed is
+    /// released in one write. It ends no duty: [`Self::delete_card`] does that.
     ///
     /// # Errors
-    /// As [`Self::release`], the first of them, after every node was tried.
-    /// Nothing the delete closed is undone.
+    /// As [`Self::release`]; a row that cannot be read, after everything else has
+    /// landed. Nothing the delete closed is undone.
     pub async fn release_deleted(&self, deleted: &CardDeletion) -> Result<(), BoardControlError> {
+        let settled = self.settle_deleted(deleted, false).await?;
+        settled.unreadable.map_or(Ok(()), |error| Err(error.into()))
+    }
+
+    /// Deletes `expected` with its thread, as [`WorkGraph::delete_card`] does, then
+    /// ends the card's duties and releases what the delete stopped, as one more
+    /// write. A board with no queue declared ends nothing.
+    ///
+    /// # Errors
+    /// As [`WorkGraph::delete_card`]: nothing was deleted. A failure after the
+    /// delete landed is in [`BoardDeletion::queue_push_failed`] instead.
+    pub async fn delete_card(&self, expected: &WorkNode) -> Result<BoardDeletion, WorkError> {
+        let deleted = self.work.delete_card(expected).await?;
+        Ok(self.end_deleted(deleted).await)
+    }
+
+    /// [`Self::delete_card`] for a caller that showed a person the thread first, as
+    /// [`WorkGraph::delete_card_seen`] takes it.
+    ///
+    /// # Errors
+    /// As [`WorkGraph::delete_card_seen`]: nothing was deleted.
+    pub async fn delete_card_seen(
+        &self,
+        expected: &WorkNode,
+        thread: &BTreeSet<NodeId>,
+    ) -> Result<BoardDeletion, WorkError> {
+        let deleted = self.work.delete_card_seen(expected, thread).await?;
+        Ok(self.end_deleted(deleted).await)
+    }
+
+    /// Ends the duties of the card `deleted` closed and releases what it stopped.
+    /// The delete has landed, so a failure here is said beside it and undoes
+    /// nothing.
+    async fn end_deleted(&self, mut deleted: CardDeletion) -> BoardDeletion {
+        // A second write: if it fails, the duties stay open on a card that is gone,
+        // which the queue's defects read shows. A rare edge, card
+        // edge-a-delete-whose-second-write-fails-leaves-its-duties-open-2026-11-17.
+        let queue_push_failed = match self.settle_deleted(&deleted, true).await {
+            Ok(settled) => {
+                // A duty finished before the delete is not open, so it is not left.
+                deleted
+                    .assignments_left
+                    .retain(|id| !settled.ended.contains(id) && !settled.finished.contains(id));
+                deleted.duties_ended = settled.ended;
+                settled.unreadable.map(|error| error.to_string())
+            }
+            Err(error) => Some(error.to_string()),
+        };
+        BoardDeletion {
+            deleted,
+            queue_push_failed,
+        }
+    }
+
+    /// The queue's one write after `deleted` landed: with `end`, the card's duties
+    /// ended; what the delete closed and ended, released. A queue never declared
+    /// does nothing.
+    async fn settle_deleted(
+        &self,
+        deleted: &CardDeletion,
+        end: bool,
+    ) -> Result<DeletedDuties, BoardControlError> {
         let Some(queue) = self.settings.board_queue().await? else {
-            return Ok(());
+            return Ok(DeletedDuties::default());
         };
         let names = self.settings.board_names().await?;
         queue.check_names(&names)?;
@@ -823,24 +907,10 @@ impl<'a> Board<'a> {
             sight: &sight,
             names: &names,
         };
-        let mut failed = None;
-        for node in &deleted.nodes {
-            if !matches!(
-                WorkNodeKind::of_id(node),
-                Some(WorkNodeKind::Card | WorkNodeKind::Question)
-            ) {
-                continue;
-            }
-            if let Err(error) = self
-                .work
-                .queue_released(node, &queue.writes_as, rules)
-                .await
-                && failed.is_none()
-            {
-                failed = Some(error);
-            }
-        }
-        failed.map_or(Ok(()), |error| Err(error.into()))
+        Ok(self
+            .work
+            .queue_deleted(deleted, end, &queue.writes_as, rules)
+            .await?)
     }
 
     /// Pins `card` to the top of its column, or unpins it. A card already as
@@ -880,8 +950,8 @@ impl<'a> Board<'a> {
             .await
     }
 
-    /// Archives `card`, or restores it to its column (DL-574 item 1). Nothing
-    /// on it is deleted. A card already as asked writes nothing.
+    /// Archives `card`, or restores it to its column. Nothing on it is
+    /// deleted. A card already as asked writes nothing.
     ///
     /// # Errors
     /// [`WorkError::NotABoardCard`], [`WorkError::Drift`] or storage failure.
@@ -953,12 +1023,12 @@ impl<'a> Board<'a> {
     }
 
     /// Puts `card` under the board card `parent`, or takes it out from under
-    /// its parent with `None` (DL-665 item 3). Only the parent link changes:
-    /// the card keeps its id, text, thread, column and sub-cards, and a
-    /// thread line records who made the change and both parents. The line's
-    /// text names no parent: each reader names them when it reads it, so a
-    /// parent that is or turns private is never named to an agent (DL-684
-    /// item 3). Asking for the parent it already has writes nothing.
+    /// its parent with `None`. Only the parent link changes: the card keeps
+    /// its id, text, thread, column and sub-cards, and a thread line records
+    /// who made the change and both parents. The line's text names no
+    /// parent: each reader names them when it reads it, so a parent that is
+    /// or turns private is never named to an agent. Asking for the parent it
+    /// already has writes nothing.
     ///
     /// # Errors
     /// [`WorkError::NotABoardCard`], [`WorkError::SelfParent`],
@@ -1240,18 +1310,17 @@ impl<'a> Board<'a> {
     }
 
     /// Changes who `card` itself goes to, to `to`, each a current name the
-    /// caller has checked (DL-681 item 6). A thread line names who made the
-    /// change and each name added and removed (DL-688 item 3); while the
-    /// card's column is the person's alone its words are
+    /// caller has checked. A thread line names who made the change and each
+    /// name added and removed; while the card's column is the person's alone
+    /// its words are
     /// [`PRIVATE_RECIPIENTS_WORDS`](crate::PRIVATE_RECIPIENTS_WORDS), and name
     /// no one.
     ///
     /// The line never goes to whom it adds: the card itself, now addressed to
-    /// them, is their one notice (DL-688 item 1). One added back who already
-    /// received the card is told by the line instead, since the card is
-    /// theirs already. Nor does it go to whom it removes, who hear nothing
-    /// more (DL-688 item 2). Giving the names the card already goes to
-    /// writes nothing.
+    /// them, is their one notice. One added back who already received the
+    /// card is told by the line instead, since the card is theirs already.
+    /// Nor does it go to whom it removes, who hear nothing more. Giving the
+    /// names the card already goes to writes nothing.
     ///
     /// # Errors
     /// [`WorkError::NotABoardCard`], [`WorkError::BadRecipient`],
@@ -1262,6 +1331,21 @@ impl<'a> Board<'a> {
         by: &Author,
         to: Vec<String>,
     ) -> Result<WorkNode, BoardControlError> {
+        self.set_recipients_outcome(card, by, to)
+            .await
+            .map(|outcome| outcome.card)
+    }
+
+    /// [`Self::set_recipients`], which also says the names the change added.
+    ///
+    /// # Errors
+    /// As [`Self::set_recipients`].
+    pub async fn set_recipients_outcome(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        to: Vec<String>,
+    ) -> Result<RecipientsSet, BoardControlError> {
         let column = Self::column_of(card)?.to_owned();
         let names = self.settings.board_names().await?;
         let current = |name: &String| names.current(name).to_owned();
@@ -1275,7 +1359,10 @@ impl<'a> Board<'a> {
         let added: Vec<String> = next.iter().filter(|n| !was.contains(n)).cloned().collect();
         let removed: Vec<String> = was.iter().filter(|n| !next.contains(n)).cloned().collect();
         if added.is_empty() && removed.is_empty() {
-            return Ok(self.work.node(&card.id).await?);
+            return Ok(RecipientsSet {
+                card: self.work.node(&card.id).await?,
+                added,
+            });
         }
         let columns = board_columns(self.settings).await?;
         let private = columns.is_private(&column);
@@ -1323,14 +1410,18 @@ impl<'a> Board<'a> {
         let line = ChangeLine {
             author: by.clone(),
             body,
-            change: BoardChange::Recipients { added, removed },
+            change: BoardChange::Recipients {
+                added: added.clone(),
+                removed,
+            },
             to: line_to,
         };
         let change = CardChange {
             to: Some(next),
             ..CardChange::default()
         };
-        self.write(card, change, Vec::new(), line, &columns).await
+        let card = self.write(card, change, Vec::new(), line, &columns).await?;
+        Ok(RecipientsSet { card, added })
     }
 
     /// Changes who besides its author may edit `card`'s title and text, to
@@ -1413,7 +1504,7 @@ impl<'a> Board<'a> {
     }
 
     /// Sets `card`'s kind, its colour, or both; `Some(None)` clears one. A
-    /// kind and a colour must be ones the board declares (DL-452 items 2-3).
+    /// kind and a colour must be ones the board declares.
     /// Giving what the card already holds writes nothing.
     ///
     /// # Errors
@@ -1595,10 +1686,10 @@ impl<'a> Board<'a> {
     }
 
     /// Makes an agent's column change, only with the person's yes to exactly
-    /// this change (DL-574 item 6): `approved_by` names their answer to a
-    /// question whose text names the change. One answer approves one change;
-    /// using it is a line in that question's card's thread, written before
-    /// the change, so a second use is refused even mid-way.
+    /// this change: `approved_by` names their answer to a question whose text
+    /// names the change. One answer approves one change; using it is a line
+    /// in that question's card's thread, written before the change, so a
+    /// second use is refused even mid-way.
     ///
     /// # Errors
     /// [`BoardControlError::NotApproved`] naming what the approval lacks,

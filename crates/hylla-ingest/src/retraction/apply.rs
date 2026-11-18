@@ -4,7 +4,7 @@
 //!
 //! For every event whose normalized DOI resolves to a bound paper node
 //! (`doi_bindings`, seeded at `--doi` doc ingest by Wt2c2b) UNDER THE RUN TARGET
-//! artifact (DL-46 scoping, W2), one sync run:
+//! artifact, one sync run:
 //! - mints an `external.RetractionNotice` node + a `depends_on` verb edge
 //!   (`retracts|corrects|concern|reinstates`, [`super::RetractionKind::verb`]) FROM the
 //!   notice TO the paper node — the graph-visible provenance link — via plain
@@ -13,7 +13,7 @@
 //!   [`Storage::apply_cas`] under [`CasIntent::VeracityWrite`] (VERACITY leg),
 //!   so the flip is lost-update-free (anchored on `version_start` +
 //!   content-fingerprint) AND versioned (window-closed — a pre-retraction
-//!   `as_of` read still sees the old value, INV-118);
+//!   `as_of` read still sees the old value);
 //! - records the raw evidence via [`Storage::record_external_facts`] (the
 //!   append-only, DOI-keyed poisoning-defense trail, NOT a graph write).
 //!
@@ -30,13 +30,13 @@
 //! # Idempotency
 //! Notice-node id + edge identity are DETERMINISTIC in `(artifact, doi)`, so a
 //! re-run upserts the same identity-triple rows (window-close + re-open, never a
-//! duplicate at HEAD) — SPEC identity-triple upsert semantics. External-fact
+//! duplicate at HEAD) — identity-triple upsert semantics. External-fact
 //! rows are append-only BY DESIGN (evidence history), not duplicates.
 //!
 //! # Unmatched DOIs
 //! An event whose DOI has no binding is COUNTED + REPORTED
 //! ([`RetractionApplyReport::unmatched`]) with ZERO writes — never silently
-//! dropped (SPEC §1.1.22 NO SILENT CAPS).
+//! dropped (NO SILENT CAPS).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -69,15 +69,15 @@ const RETRACTION_ALGO: &str = "retraction-ingest@0.1.0";
 const MAX_CAS_ATTEMPTS: u32 = 8;
 
 /// The `veracity` a retraction lifecycle state asserts on the paper node
-/// (INV-217's fixed three-value map over retraction kinds).
+/// (a fixed three-value map over retraction kinds).
 ///
 /// - [`super::RetractionKind::Retracted`] → `Some(0.0)` — withdrawn from the record.
 /// - [`super::RetractionKind::Concern`] → `Some(0.5)` — flagged, not withdrawn.
-/// - [`super::RetractionKind::Corrected`] → `Some(0.5)` — SPEC unlists a distinct
+/// - [`super::RetractionKind::Corrected`] → `Some(0.5)` — no distinct
 ///   correction value; `mod.rs` documents "Correction≈concern-tier", so it maps
 ///   to the concern midpoint (never a fabricated third constant).
 /// - [`super::RetractionKind::Reinstated`] → `None` — a reversal RESTORES the node to
-///   "no external fact asserted" (the only truthful legacy value, DL-33 OQ1),
+///   "no external fact asserted" (the only truthful legacy value),
 ///   NOT a fabricated `1.0` measurement.
 ///
 /// `f32` in `[0.0, 1.0]` — validated fail-loud by [`NodeCore::validate`](hylla_model::Validate::validate) inside
@@ -122,13 +122,13 @@ pub struct RetractionApplyReport {
     /// Normalized DOIs of events with NO binding — reported, never dropped.
     pub unmatched: Vec<String>,
     /// DOIs with NO in-scope binding whose bindings ALL resolved to a DIFFERENT
-    /// artifact than the run's target (DL-46 artifact scoping, W2/L5): pushed
+    /// artifact than the run's target (artifact scoping): pushed
     /// ONLY when `in_scope` is EMPTY — a DOI with even one in-scope binding is
     /// PROCESSED, so it never appears here (L5 truth: a processed DOI is never a
     /// skipped DOI). Counted + surfaced (NO SILENT CAPS) rather than silently
     /// rewritten at the wrong artifact's band. Ascending, deduped.
     pub skipped_out_of_scope: Vec<String>,
-    /// DOIs FULLY idempotent for a given paper root (DL-51.2 / M2): the root
+    /// DOIs FULLY idempotent for a given paper root: the root
     /// already carried the winner's target `veracity` AND the winner's verb edge
     /// (notice→paper, `relation_kind`) was already present at HEAD — only THEN is
     /// a re-run a true no-op (both legs skipped, no CAS, no notice re-upsert),
@@ -141,20 +141,20 @@ pub struct RetractionApplyReport {
     /// group iteration).
     pub skipped_idempotent: Vec<String>,
     /// Paper roots whose veracity CAS observed a CONCURRENT writer advance HEAD
-    /// to/beyond the run's derived band mid-flight (DL-51.1): head-aware band
+    /// to/beyond the run's derived band mid-flight: head-aware band
     /// derivation makes a COMMITTED head never block on the common path, so this
     /// is populated ONLY by a genuine concurrent race in [`write_veracity_cas`] —
     /// the flip is reported, NEVER a backward clobber. Empty on an uncontended
     /// run.
     pub forward_blocked: Vec<RetractionForwardConflict>,
     /// Matched paper roots whose HEAD sits at a NON-committed (working-band) GDD
-    /// snapshot (DL-51.3 / M3): a retraction veracity write derives a COMMITTED
+    /// snapshot: a retraction veracity write derives a COMMITTED
     /// band, and clobbering an in-progress working row would corrupt a live GDD
     /// session — so the DOI is reported here and BOTH legs are skipped, never
     /// written. Deterministic order (ascending by DOI group).
     pub working_band_blocked: Vec<RetractionWorkingBandConflict>,
     /// DOIs whose deterministic notice id collided with a PRE-EXISTING node of a
-    /// FOREIGN kind (not `external.RetractionNotice`) at HEAD (DL-51.4 / M4): the
+    /// FOREIGN kind (not `external.RetractionNotice`) at HEAD: the
     /// foreign node is NEVER closed/overwritten (that would be an unguarded
     /// side-write of someone else's node) — the DOI is reported here and skipped
     /// entirely, siblings unaffected. Empty unless a node-id segment collision
@@ -177,8 +177,8 @@ pub struct RetractionApplyReport {
     /// uncontended run (the idempotent re-run proof: read-check-skip issues NO
     /// CAS, so this stays `0` — no churn).
     pub cas_retries: u64,
-    /// Per-DOI DISAGREEMENTS this run resolved (SPEC §1.1.22 NO SILENT CAPS,
-    /// orch ruling 2026-07-14): every matched DOI whose events carried MORE
+    /// Per-DOI DISAGREEMENTS this run resolved (NO SILENT CAPS, orch
+    /// ruling 2026-07-14): every matched DOI whose events carried MORE
     /// THAN ONE distinct [`super::RetractionKind`]. The winner was chosen
     /// deterministically ([`select_winner`]) and EVERY event still recorded as
     /// evidence, but the disagreement is surfaced here — count = `.len()`, never
@@ -211,7 +211,7 @@ pub struct RetractionConflict {
 }
 
 /// One paper root whose HEAD was advanced to/beyond the run's derived band by a
-/// CONCURRENT writer between the pipeline's fresh read and its CAS (DL-51.1).
+/// CONCURRENT writer between the pipeline's fresh read and its CAS.
 /// Head-aware band derivation makes a committed head never block on the common
 /// path; this records the residual concurrent-race case so an operator sees WHY
 /// a matched retraction did not flip veracity — writing at/behind the newer HEAD
@@ -230,7 +230,7 @@ pub struct RetractionForwardConflict {
 }
 
 /// One matched paper root whose HEAD sits at a NON-committed working-band GDD
-/// snapshot (DL-51.3 / M3). Recorded so an operator sees WHY the retraction was
+/// snapshot. Recorded so an operator sees WHY the retraction was
 /// held: a committed veracity band cannot be derived forward of an in-progress
 /// working row without corrupting a live GDD session, so the write is refused
 /// (never a clobber, never a silent skip).
@@ -246,7 +246,7 @@ pub struct RetractionWorkingBandConflict {
 }
 
 /// One DOI whose deterministic notice id collided with a pre-existing FOREIGN
-/// node at HEAD (DL-51.4 / M4). Recorded so an operator sees WHY the DOI was
+/// node at HEAD. Recorded so an operator sees WHY the DOI was
 /// skipped: minting the notice would ON CONFLICT overwrite a node of a different
 /// kind (e.g. a `file.Source`) — an unguarded destructive side-write — so the
 /// notice/edge/veracity legs are all refused for this DOI while siblings run.
@@ -304,8 +304,8 @@ pub enum RetractionApplyError {
     /// bug surfaced loud rather than joined against an empty key.
     #[error("retraction apply DOI: {0}")]
     Doi(#[from] RetractionError),
-    /// Head-aware run-band derivation overflowed `i64` at [`Snapshot::SCALE`]
-    /// (DL-51.1): a pathological matched-head band near `i64::MAX / SCALE`.
+    /// Head-aware run-band derivation overflowed `i64` at [`Snapshot::SCALE`]:
+    /// a pathological matched-head band near `i64::MAX / SCALE`.
     /// Fail-loud rather than wrap into a negative band.
     #[error("retraction run-band derivation: {0}")]
     BandDerivation(#[from] hylla_model::ModelError),
@@ -436,14 +436,14 @@ where
 }
 
 /// Applies `events` against the DOI bindings in `storage` that belong to the run
-/// `target` artifact (DL-46 scoping, W2), writing provenance + veracity at
+/// `target` artifact, writing provenance + veracity at
 /// `snapshot` (strictly forward of every touched paper node's window).
 ///
 /// `retrieved_at` = the caller's observation instant (epoch millis) stamped on
 /// every [`ExternalFact`]; storage mints no hidden clock, so provenance time is
 /// always the fetcher's.
 ///
-/// # Artifact scoping (W2 / DL-46)
+/// # Artifact scoping
 /// `target` restricts which bindings PARTICIPATE: a DOI bound under a DIFFERENT
 /// artifact is NOT rewritten at this run's band — it is counted in
 /// [`RetractionApplyReport::skipped_out_of_scope`] (NO SILENT CAPS), never
@@ -467,14 +467,14 @@ where
 /// writer that advanced the paper between read and write drifts the CAS
 /// ([`StorageError::CasDrift`]); the fix is a bounded RE-READ + re-anchor +
 /// re-issue ([`MAX_CAS_ATTEMPTS`]), never a clobber — `cas_retries` counts them.
-/// Idempotency (DL-51.2 / M2): a re-run is a true no-op for a paper root ONLY
+/// Idempotency: a re-run is a true no-op for a paper root ONLY
 /// when it already carries the winner's target veracity AND the winner's verb
 /// edge — then both legs skip (`skipped_idempotent`, zero CAS). Veracity-equal
 /// but edge-absent (Concern→Corrected) still mints the edge; the CAS then
 /// read-check-skips on veracity alone. Persistent drift past the cap is a typed
 /// `retry_exhausted` entry (the run continues to every other DOI).
 ///
-/// # Head-aware run band (DL-51.1 / M1)
+/// # Head-aware run band
 /// The run's write band is DERIVED, not fixed: `max(snapshot.band()+? floor,
 /// max in-scope matched paper/notice HEAD band + 1)`. `snapshot` is the
 /// meta-derived FLOOR; deriving forward of every matched head makes a crash-redo
@@ -847,7 +847,7 @@ where
 /// PRESERVES an existing `display_name`, and SEEDS a missing row with
 /// `artifact_id` as display_name (retraction before any structural ingest).
 ///
-/// # Behavior DRIFT vs the superseded body (honest, DL-66 ruling 3 / M-D1b 4)
+/// # Behavior DRIFT vs the superseded body (honest)
 /// The old `get_artifact`-check-then-`upsert_artifact` body drifts from the
 /// atomic op in THREE observable ways (not one — the earlier "only observable
 /// change" note was wrong):
@@ -899,7 +899,7 @@ where
 /// Flips ONE paper root's `veracity` via a lost-update-free CAS (W1). Reads the
 /// paper's open row FRESH, returns cleanly on an already-target row (a concurrent
 /// satisfy — phase 1 owns idempotency accounting), reports a concurrent-forward
-/// advance (DL-51.1), else anchors on `version_start` +
+/// advance, else anchors on `version_start` +
 /// [`NodeCore::content_fingerprint`] and writes forward under
 /// [`CasIntent::VeracityWrite`]. A [`StorageError::CasDrift`] splits two ways: a
 /// working-band refusal ([`CasDriftCause::WorkingBandClobber`]) is a live GDD session
@@ -940,7 +940,7 @@ where
             return Ok(());
         }
 
-        // Concurrent-forward guard (DL-51.1): the effective band is derived
+        // Concurrent-forward guard: the effective band is derived
         // forward of every matched HEAD, so a committed head never blocks on the
         // common path. This fires ONLY when a concurrent writer advanced HEAD
         // to/beyond the derived band between phase 1 and this CAS — writing here
@@ -1911,8 +1911,8 @@ mod tests {
         /// with new content — drifts `version_start`, so the retraction's stale
         /// anchor is rejected and the retry must carry the new content forward.
         Advance,
-        /// An in-place content mutation at the SAME `version_start` (DL-43
-        /// MAJOR-1): drifts only the content-fingerprint anchor, so the veracity
+        /// An in-place content mutation at the SAME `version_start`:
+        /// drifts only the content-fingerprint anchor, so the veracity
         /// CAS keeps drifting WITHOUT ever forward-blocking — the persistent-loss
         /// shape that must surface as `retry_exhausted`, not a clobber.
         InPlace,
@@ -2663,7 +2663,7 @@ mod tests {
         assert_eq!(p2.core.veracity, Some(0.0));
     }
 
-    /// DL-51.1 / M1: crash-safety WITHOUT the settled-idempotent heuristic. A
+    /// Crash-safety WITHOUT the settled-idempotent heuristic. A
     /// rerun after a crash BETWEEN the writes and the band persist re-derives the
     /// same floor, finds the DOI FULLY idempotent (veracity + verb edge already
     /// at HEAD), and does NOTHING — the meta is NOT phantom-advanced. Convergence
@@ -2832,7 +2832,7 @@ mod tests {
         assert_eq!(meta.display_name, art.artifact_id.as_str());
     }
 
-    /// DL-51.1 / M1: paper A at band 5, a fresh paper B at band 1, one run with
+    /// Paper A at band 5, a fresh paper B at band 1, one run with
     /// floor band 3. Head-aware derivation lifts the WHOLE run to band 6 (max
     /// HEAD 5 + 1), so BOTH papers process forward — no forward-block, no sibling
     /// aborted, and each prior state stays readable `as_of` its own band.
@@ -2935,7 +2935,7 @@ mod tests {
         assert_eq!(notices, 2);
     }
 
-    /// DL-51.1 / M1: a paper HEAD BEYOND the meta-derived floor band does NOT
+    /// A paper HEAD BEYOND the meta-derived floor band does NOT
     /// forward-block — head-aware derivation lands the write at `HEAD+1` (never
     /// backward), flips veracity forward, and preserves time-travel (the prior
     /// state stays readable `as_of` its own band). This is the behavior that
@@ -3211,9 +3211,9 @@ mod tests {
         );
     }
 
-    // ---- DL-51 (M1-M7) falsifier-probe reproductions ----------------------
+    // ---- falsifier-probe reproductions ----------------------
 
-    /// Reads a scope's HEAD verb edges (helper for the DL-51 edge-presence
+    /// Reads a scope's HEAD verb edges (helper for the edge-presence
     /// probes).
     async fn verb_edges(store: &SqliteStorage) -> Vec<String> {
         edges_of(store)

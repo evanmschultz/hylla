@@ -2,7 +2,8 @@
 //! A Legacy board file writes one receipt node and its `receipt_of` edge per
 //! (item, recipient, stage); a Compact one stamps the stage's time on the
 //! (item, recipient) row of its receipt table and writes no node or edge.
-//! Either way a stage is recorded once and keeps its first time.
+//! Either way a stage is recorded once and keeps its first time, until a
+//! delete or a purge of the item takes its receipts with it.
 
 use std::collections::{BTreeMap, BTreeSet};
 

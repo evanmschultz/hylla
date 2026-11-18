@@ -93,7 +93,7 @@ ruled_extra[1]{id,what,why,revisit}:
   RD4,"MCP/fe-api auto-git ingest parity: tools/ingest.rs + fe-api IngestRequest take a MANDATORY semver version and have NO git-provenance path (only CLI calls head_provenance) — optional version + head_provenance + GitOrdinal auto-recording would be an MCP contract change","no caller can express an auto-git MCP/fe-api ingest today; VD1 stamps their rows SemverBitpack (DL-25 Q1)","hylla_gdd_commit / tool-surface lane, or first consumer needing it"
 ```
 
-(BC1 band-consistency sweep SHIPPED 2026-07-13 `ac577bb` — 5 live prod sites converted incl. 2 tuple-ctor mints the grep missed; methodology note in MVP_DECISIONS_LOG DL-25 addendum.)
+(BC1 band-consistency sweep SHIPPED 2026-07-13 `ac577bb` — 5 live prod sites converted incl. 2 tuple-ctor mints the grep missed.)
 
 ## FE-surfaced backend gaps (DL-30/DL-32, non-blocking; devserver is dev-only)
 
@@ -191,7 +191,7 @@ rm23[1]{id,what,why_deferred,unblocked_by}:
 
 ```toon
 rm24[1]{id,what,why_deferred,unblocked_by}:
-  RM24,"COMMENT/DOCSTRING/PROSE PURGE, whole tree (Rust + TS + hooks + xtask + scripts) AND every tracked .md. Enforce docs/constitution/process.md §8: comments say WHY, never HOW, never HISTORY. DELETE every comment that narrates what the code does, restates an algorithm, or carries decision history — dated provenance, 'corrected on <date>', 'was X now Y', 'found in round N', 'the former wording said', DL numbers as narrative. Where a comment was load-bearing because the code was vague, FIX THE CODE instead. Same for prose: strip correction narrative from every .md, carve-outs being docs/MVP_DECISIONS_LOG.md (append-only by design) and single lines genuinely needed to stop an error recurring. Pairs with the dead-code sweep (AF2) and the duplicate-abstraction collapse — same pass, same goal: the code IS the documentation. Deliverable includes a mechanical detector (lint or xtask check) so the rule is a gate, not a hope, since a purge with no gate re-rots.","dev-ruled 2026-08-09. NOT cosmetic and NOT a style preference: Hylla INGESTS this repo and agents generate summaries from these bytes, so a history-laden comment poisons the summary it feeds — the graph learns our changelog instead of our system. Directly implicated in the 230k-LOC size. Cannot run before MVP because it touches every crate and would collide with every in-flight unit.","FIRST POST-MVP DOGFOOD TARGET, explicitly: run it THROUGH Hylla's own GDD tools over Hylla's own graph. It is the ideal dogfood — mechanical, whole-tree, high-volume, and it makes the graph better as it goes. Sequence with AF2 and the duplicate collapse in one cleanup wave"
+  RM24,"COMMENT/DOCSTRING/PROSE PURGE, whole tree (Rust + TS + hooks + xtask + scripts) AND every tracked .md. Enforce docs/constitution/process.md §8: comments say WHY, never HOW, never HISTORY. DELETE every comment that narrates what the code does, restates an algorithm, or carries decision history — dated provenance, 'corrected on <date>', 'was X now Y', 'found in round N', 'the former wording said', DL numbers as narrative. Where a comment was load-bearing because the code was vague, FIX THE CODE instead. Same for prose: strip correction narrative from every .md, the only carve-out being single lines genuinely needed to stop an error recurring. Pairs with the dead-code sweep (AF2) and the duplicate-abstraction collapse — same pass, same goal: the code IS the documentation. Deliverable includes a mechanical detector (lint or xtask check) so the rule is a gate, not a hope, since a purge with no gate re-rots.","dev-ruled 2026-08-09. NOT cosmetic and NOT a style preference: Hylla INGESTS this repo and agents generate summaries from these bytes, so a history-laden comment poisons the summary it feeds — the graph learns our changelog instead of our system. Directly implicated in the 230k-LOC size. Cannot run before MVP because it touches every crate and would collide with every in-flight unit.","FIRST POST-MVP DOGFOOD TARGET, explicitly: run it THROUGH Hylla's own GDD tools over Hylla's own graph. It is the ideal dogfood — mechanical, whole-tree, high-volume, and it makes the graph better as it goes. Sequence with AF2 and the duplicate collapse in one cleanup wave"
 ```
 
 ```toon
@@ -1163,21 +1163,19 @@ roadmap owes a per-project, per-route, and per-workflow credential binding, so a
 receives exactly the one credential its declaration named and structurally cannot enumerate the
 others.
 
-**What already exists to build on, verified 2026-09-07.** `keyring 3.6.3` ships in the desktop binary
-(macOS Keychain, Windows Credential Manager) with four registered Tauri commands, and
-`keyring::Entry::new(service, account)` takes both as caller strings, so nothing about the scoping
-vocabulary is compiled in. `settings.db` already holds the key NAME. **Linux has no keychain arm —
-its fallback is a plaintext mode-0600 JSON file — so Linux is part of this work, not a footnote to
-it.** The pin is `keyring` in `app/src-tauri/Cargo.toml`.
+**What exists to build on.** `settings.db` holds the key NAME, and nothing else: the desktop app has
+no credential store. The Keychain store it once carried (`keyring`, four Tauri commands, and on
+Linux a plaintext mode-0600 JSON file) served only the in-app chat and went out with it, by the
+developer's ruling on card q-fable5-remove-the-apps-unused-keychain-store-2026-11-14. So this work
+brings its own store, **and Linux, which has no keychain, is part of it, not a footnote to it.**
 
 **Why deferred:** at MVP the developer is the only user and the environment is their own shell, so
 scope has no observable consequence. Building a scoped credential model before a second declared
 route exists would fix the vocabulary to a case nobody has run.
 
 **Falsifiable:** a published claim that Hylla protects a user's keys from the agents it spawns, made
-before per-route scoping ships; an MVP droplet persisting a credential VALUE anywhere, including the
-Linux JSON fallback; a community-facing document describing MVP's single-process-env model without
-naming this row.
+before per-route scoping ships; an MVP droplet persisting a credential VALUE anywhere; a
+community-facing document describing MVP's single-process-env model without naming this row.
 
 ## RM36 · DEPRECATION AS A GATED WORKFLOW STATE (dev-ruled 2026-09-08)
 

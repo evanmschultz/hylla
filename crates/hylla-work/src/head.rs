@@ -201,6 +201,7 @@ impl WorkHead {
         self.receipts.commit(staged);
         let rows = Arc::make_mut(&mut self.rows);
         let decoded = Arc::make_mut(&mut self.decoded);
+        let mut dropped = Vec::new();
         for row in closed_nodes {
             if rows
                 .get(&row.core.id)
@@ -208,6 +209,7 @@ impl WorkHead {
             {
                 rows.remove(&row.core.id);
                 decoded.remove(&row.core.id);
+                dropped.push(row.core.id);
             }
         }
         for row in opened_nodes
@@ -217,6 +219,10 @@ impl WorkHead {
             decoded.insert(row.core.id.clone(), Arc::new(std::sync::OnceLock::new()));
             rows.insert(row.core.id.clone(), Arc::new(row));
         }
+        // An item closed and not opened again is gone; on a Compact file the
+        // write that closed it removed its table rows too.
+        dropped.retain(|id| !rows.contains_key(id));
+        self.receipts.forget(&dropped);
         let from = Arc::make_mut(&mut self.from);
         let into = Arc::make_mut(&mut self.into);
         for edge in closed_edges {
@@ -554,6 +560,21 @@ impl WorkHead {
         card: &NodeId,
     ) -> Result<Option<(Option<String>, String)>, WorkError> {
         let node = self.node(question)?;
+        if self.raised_by_card(question, card)? {
+            return Ok(None);
+        }
+        Ok(Some((node.title, node.body)))
+    }
+
+    /// Whether `question` is the one `card` raised about itself: its single
+    /// `caused_by` edge points at `card`, and it hangs `on` it. Read from the
+    /// stored edges alone, so a question whose own row is damaged still
+    /// answers; a question asked on purpose or a follow-up answers `false`.
+    ///
+    /// # Errors
+    /// [`WorkError::Corrupt`] for an unknown edge kind, more than one cause,
+    /// or a question caused by `card` but not on it.
+    pub fn raised_by_card(&self, question: &NodeId, card: &NodeId) -> Result<bool, WorkError> {
         let edges = self.edges_from(question)?;
         let causes: Vec<_> = edges
             .iter()
@@ -566,7 +587,7 @@ impl WorkHead {
             });
         }
         if !causes.first().is_some_and(|cause| cause.to == *card) {
-            return Ok(Some((node.title, node.body)));
+            return Ok(false);
         }
         if !edges
             .iter()
@@ -577,7 +598,7 @@ impl WorkHead {
                 reason: "automatic question is not on its causing card".into(),
             });
         }
-        Ok(None)
+        Ok(true)
     }
 
     fn question_word_source(

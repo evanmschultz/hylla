@@ -103,7 +103,7 @@ pub enum LockfileError {
     },
     /// A recognized lockfile's dependency surface was malformed (not
     /// well-formed TOML/JSON) — surfaced typed rather than silently yielding a
-    /// zero-edge graph for a corrupt file (SPEC §1.1.22 NO SILENT CAPS).
+    /// zero-edge graph for a corrupt file (NO SILENT CAPS).
     #[error("parse dependency graph for {path}: {source}")]
     Manifest {
         path: Utf8PathBuf,
@@ -138,7 +138,7 @@ pub enum LockfileError {
 
 /// One lockfile's within-corpus dependency-graph materialization result — the
 /// per-file counts the ingest run report surfaces (unresolved children
-/// REPORTED, never silently dropped; SPEC §1.1.22).
+/// REPORTED, never silently dropped).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LockfileDependencyReport {
     /// The lockfile this graph was read from.
@@ -627,7 +627,7 @@ mod tests {
     }
 
     /// This surface reads only the exact names in [`LOCKFILES`], so it can
-    /// never read an env file while none of them is one (DL-408). A name added
+    /// never read an env file while none of them is one. A name added
     /// that is one fails here, not in the graph.
     #[test]
     fn no_lockfile_name_is_an_env_file() {
@@ -641,7 +641,7 @@ mod tests {
 
     /// Every env spelling is left unread by every walk, and a file root is
     /// refused before anything is read, even one named like a lockfile and
-    /// linked onto an env file (DL-408). Env files on disk are made
+    /// linked onto an env file. Env files on disk are made
     /// unreadable, so any attempt to read one fails the walk: the positive
     /// control shows an unreadable lockfile does exactly that.
     #[cfg(unix)]

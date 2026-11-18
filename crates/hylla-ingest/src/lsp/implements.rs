@@ -14,7 +14,7 @@
 //!
 //! The edge runs implementor -> implemented and is a DEPENDENCY edge: a type
 //! that implements a trait depends on that trait, so the trait's summary is
-//! part of what the implementor's summary accumulates from (DL-348 items 2, 3).
+//! part of what the implementor's summary accumulates from.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;

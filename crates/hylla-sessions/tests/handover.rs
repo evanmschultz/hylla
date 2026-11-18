@@ -12,6 +12,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -1410,11 +1411,16 @@ fn a_failed_handover_leaves_the_daemon_free_to_hand_over_next_time() {
 /// Input a client sent before its session moved reaches the shell before any
 /// it sends after, and none is lost: an 8 MB paste across three handovers
 /// arrives byte for byte. Each handover starts with the reading program
-/// stopped, so the old daemon still holds input the shell has not taken.
+/// stopped and more input sent than it has taken, so the old daemon still
+/// holds input the shell has not read. The paste is held back until the last
+/// handover, so the reader cannot finish first.
 #[test]
 fn an_eight_megabyte_paste_crosses_three_handovers_byte_for_byte() {
-    const SIZE: usize = 8 * 1024 * 1024;
-    const MIB: u64 = 1024 * 1024;
+    const SIZE: usize = 8 * MIB;
+    const MIB: usize = 1024 * 1024;
+    const CHUNK: usize = 64 * 1024;
+    // A whole number of chunks. Three rounds of two each stay short of SIZE.
+    const HEADROOM: usize = MIB / 2;
     let dir = socket_dir();
     let socket = dir.path().join("s.sock");
     let out = dir.path().join("pasted");
@@ -1448,12 +1454,26 @@ fn an_eight_megabyte_paste_crosses_three_handovers_byte_for_byte() {
             .collect(),
     );
     let Watching { ended, writer, .. } = watching;
+    // The sender sends only up to `allowance`, so the reader cannot take the
+    // whole paste and end before the last handover. `sent` counts the bytes
+    // of every send that returned.
+    let allowance = Arc::new(AtomicUsize::new(0));
+    let sent = Arc::new(AtomicUsize::new(0));
     let sending = {
         let paste = paste.clone();
+        let (allowance, sent) = (allowance.clone(), sent.clone());
         let mut writer = writer;
         thread::spawn(move || {
-            for chunk in paste.chunks(64 * 1024) {
+            for chunk in paste.chunks(CHUNK) {
+                while sent.load(Ordering::SeqCst) >= allowance.load(Ordering::SeqCst) {
+                    // The test has ended and dropped its handle: stop.
+                    if Arc::strong_count(&allowance) == 1 {
+                        return Ok(writer);
+                    }
+                    thread::sleep(Duration::from_millis(1));
+                }
                 writer.send(chunk)?;
+                sent.fetch_add(chunk.len(), Ordering::SeqCst);
                 // Room for the reading half to take the line for a move.
                 thread::sleep(Duration::from_millis(1));
             }
@@ -1461,27 +1481,54 @@ fn an_eight_megabyte_paste_crosses_three_handovers_byte_for_byte() {
         })
     };
     let pasted = || std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+    let ended_as = || ended.lock().unwrap().clone();
+    let signal = |round: usize, sig: libc::c_int| {
+        // SAFETY: kill(2) on the paste's own reader, which this test started.
+        let done = unsafe { libc::kill(pid, sig) };
+        assert_eq!(
+            done,
+            0,
+            "round {round}: kill({sig}) failed with {}; {} bytes arrived; the reader ended: {:?}",
+            std::io::Error::last_os_error(),
+            pasted(),
+            ended_as()
+        );
+    };
     let mut serving: Option<Adopted> = None;
-    for round in 1..=3u64 {
+    for round in 1..=3usize {
         let deadline = Instant::now() + Duration::from_secs(30);
-        while pasted() < round * 2 * MIB {
+        // Enough for the file to pass this round's mark, and well short of
+        // the whole paste.
+        allowance.store(round * 2 * MIB + HEADROOM, Ordering::SeqCst);
+        while pasted() < (round * 2 * MIB) as u64 {
             assert!(
                 Instant::now() < deadline,
-                "round {round}: the paste stalled at {} bytes",
-                pasted()
+                "round {round}: the paste stalled at {} bytes; the reader ended: {:?}",
+                pasted(),
+                ended_as()
             );
             thread::sleep(Duration::from_millis(5));
         }
-        // SAFETY: kill(2) on the paste's own reader, which this test started.
-        assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+        signal(round, libc::SIGSTOP);
+        // More input than the stopped reader has taken. The daemon takes at
+        // least one more frame from the socket, so `sent` passes what the
+        // reader holds even if it had taken all the rest.
+        allowance.fetch_add(HEADROOM, Ordering::SeqCst);
+        while sent.load(Ordering::SeqCst) as u64 <= pasted() {
+            assert!(
+                Instant::now() < deadline,
+                "round {round}: the stopped reader took all {} bytes sent",
+                sent.load(Ordering::SeqCst)
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
         thread::sleep(Duration::from_millis(300));
         let asking = {
             let socket = socket.clone();
             thread::spawn(move || hand_over(&socket, 10_000))
         };
         thread::sleep(Duration::from_millis(600));
-        // SAFETY: as above.
-        assert_eq!(unsafe { libc::kill(pid, libc::SIGCONT) }, 0);
+        signal(round, libc::SIGCONT);
         let new_pid = asking
             .join()
             .expect("the asking thread")
@@ -1492,6 +1539,7 @@ fn an_eight_megabyte_paste_crosses_three_handovers_byte_for_byte() {
             None => first.handed_over(),
         }
     }
+    allowance.store(SIZE, Ordering::SeqCst);
     let _writer = sending
         .join()
         .expect("the sending thread")

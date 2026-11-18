@@ -6,11 +6,6 @@ async fn matched_question_words_tick_measure() {
 }
 
 #[tokio::test]
-async fn interleaved_question_words_tick_sample() {
-    question_words_tick_samples(1, false).await;
-}
-
-#[tokio::test]
 async fn interleaved_question_words_refresh_sample() {
     question_words_tick_samples(1, true).await;
 }

@@ -97,6 +97,7 @@ async fn start(db: &SettingsDb, composite: i64) -> Result<Start, SettingsError> 
     reports.push(format!("{colours:?}"));
     let counted = [
         db.seed_default_board_sessions().await?,
+        db.seed_default_board_fresh_or_kept().await?,
         db.seed_default_board_queue().await?,
         db.seed_default_terminal_sessions().await?,
     ];

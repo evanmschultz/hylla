@@ -2,7 +2,7 @@
 //! `hylla.db`): user settings, harness profiles, per GROUP × node-TYPE × ACTION
 //! prompt templates, and workflow-definition envelopes (the declared harness
 //! tuple, and a template registry with no generic fallback). The prompt
-//! GROUP is the user-named, unbounded axis of DL-297: `math`, `ts project`,
+//! GROUP is the user-named, unbounded axis: `math`, `ts project`,
 //! however many they want, keyed on [`ProfileName`].
 //!
 //! Deliberately a *direct* SQLite client, NOT the corpus `Storage` trait:
@@ -15,7 +15,7 @@
 //! Layout:
 //! - [`SettingsDb::open`] opens/creates the file and migrates to
 //!   [`SCHEMA_VERSION`].
-//! - [`Listing`] + cursor-drained list reads never cap silently: default
+//! - [`Listing`] + cursor-drained list reads make no silent cap: default
 //!   reads drain fully, an explicit `limit` reports truncation.
 //! - Repos are inherent `impl SettingsDb` blocks per table (`settings`,
 //!   `harness`, `prompt`, `granularity`, `workflow`, `event_log` modules).
@@ -27,6 +27,9 @@
 //!   at all: it is stored exactly as declared, so a literal typed there is
 //!   persisted in plaintext.
 
+mod agent_name;
+mod agent_records;
+mod agent_types;
 mod apns_devices;
 mod archive_purge;
 mod artifact_profile;
@@ -39,6 +42,7 @@ mod board_claim;
 mod board_control;
 mod board_delivery;
 mod board_embedding;
+mod board_fresh_or_kept;
 mod board_names;
 mod board_queue;
 mod board_recipients;
@@ -52,6 +56,7 @@ mod command;
 mod composite;
 mod concept_analogy;
 mod db;
+mod declared_runs;
 mod enrich_claim;
 mod enrich_kinds;
 mod error;
@@ -77,6 +82,7 @@ mod prompt;
 mod prompt_group;
 mod prompt_profile;
 mod prompt_seed;
+mod providers;
 mod question_link;
 mod repair;
 mod retry;
@@ -97,6 +103,15 @@ mod vocab;
 mod workbench;
 mod workflow;
 
+pub use agent_name::{
+    NameError, NamingRule, NamingRuleError, SHORT_ID_ALPHABET, SHORT_ID_LEN, SHORT_ID_MAX_DRAWS,
+    ShortId, ShortIdError, StoredNameError, readable_name, readable_name_from_stored, short_id,
+    shown_name,
+};
+pub use agent_records::{AgentRecord, AgentState, NewAgentRecord};
+pub use agent_types::{
+    AgentTypeDeclaration, AgentTypeFreshOrKept, AgentTypeRow, AgentTypeWrite, WhenCutOff,
+};
 pub use apns_devices::{APNS_DEVICE_KEY_PREFIX, ApnsDevice, ApnsDeviceError, ApnsEnvironment};
 pub use archive_purge::{
     ARCHIVE_PURGE_KEY, ArchiveKeepRule, ArchivePurgeDeclaration, shipped_archive_purge,
@@ -124,6 +139,9 @@ pub use board_delivery::{
     BOARD_DELIVERY_KEY, BoardDeliverySettings, BoardDeliveryState, BoardDeliveryToken,
     shipped_board_delivery,
 };
+pub use board_fresh_or_kept::{
+    BOARD_FRESH_OR_KEPT_KEY, BoardFreshOrKept, FreshOrKept, shipped_board_fresh_or_kept,
+};
 pub use board_names::{
     BOARD_ALIASES_KEY, BOARD_AUTHOR_KEY_PREFIX, BOARD_IDENTITY_KEY_PREFIX, BoardAliases,
     BoardIdentity, BoardNames, shipped_board_aliases,
@@ -149,6 +167,7 @@ pub use command::{
     CommandTerminalOutcome,
 };
 pub use composite::{COMPOSITE_SEED_SET, CompositeRow, CompositeSeedReport};
+pub use declared_runs::{DeclaredRun, DeclaredRunRow};
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,
     InvalidClaimCaller, shipped_enrichment_claim_policy,
@@ -223,6 +242,7 @@ pub use prompt_seed::{
     BodySeed, ComponentSeed, ProfileSeed, PromptSeedReport, ShippedPromptLayer, SkippedBody,
     SkippedProfile,
 };
+pub use providers::{ProviderEntry, ProviderRowFault, ProviderSettingError};
 pub use question_link::{QUESTION_LINK_KEY, QuestionLink, shipped_question_link};
 pub use repair::{BrokenRow, import_toml_command, sh_quote};
 pub use retry::{OpenLockBudget, declared_lock_policy};
@@ -893,7 +913,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 66);
+        assert_eq!(v, 71);
 
         for table in [
             "settings",
@@ -928,6 +948,10 @@ mod tests {
             "board_card_kinds",
             "board_entry_labels",
             "settings_decisions",
+            "agent_types",
+            "declared_runs",
+            "agent_records",
+            "agent_short_ids_given",
         ] {
             let mut rows = db
                 .conn()

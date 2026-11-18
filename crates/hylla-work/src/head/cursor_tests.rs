@@ -34,6 +34,9 @@ use crate::{
 #[path = "cursor_pinned_tests.rs"]
 mod pinned;
 
+#[path = "cursor_delete_tests.rs"]
+mod deleted;
+
 const READER: &str = "reader";
 const OTHER: &str = "planner";
 /// More changes than any step here writes.

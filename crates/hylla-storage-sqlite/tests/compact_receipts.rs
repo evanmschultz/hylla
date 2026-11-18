@@ -1156,3 +1156,181 @@ async fn measure_the_bytes_a_receipt_write_costs() {
     assert!(delivered_used <= DELIVERED_USED_BYTES, "{delivered_used}");
     assert!(received_used <= RECEIVED_USED_BYTES, "{received_used}");
 }
+
+/// Closes `row` in one Retire write one band above the high-water mark,
+/// anchored at its window and at `hash`.
+async fn retire(
+    store: &SqliteStorage,
+    row: &hylla_model::Node,
+    hash: hylla_model::HashHex,
+) -> Result<hylla_model::ApplyReport, SqliteError> {
+    let high = store.high_water(&scope()).await.expect("high water");
+    let at = committed(high.value() / Snapshot::SCALE + 1);
+    let closed = hylla_model::Node {
+        version: row.version.close(at).expect("close"),
+        ..row.clone()
+    };
+    let expect = CasExpectation {
+        node_id: row.core.id.clone(),
+        expected_version_start: row.version.version_start,
+        intent: CasIntent::Retire {
+            anchors: std::collections::BTreeMap::from([(
+                row.core.id.clone(),
+                hylla_storage::RetireAnchor {
+                    expected_version_start: row.version.version_start,
+                    expected_content_hash: hash,
+                },
+            )]),
+            absent: BTreeSet::new(),
+            creates: BTreeSet::new(),
+        },
+    };
+    store
+        .apply_cas_forward(make_changeset(scope(), vec![closed]), expect)
+        .await
+}
+
+/// A Retire write removes the table rows of the item it closes in the same
+/// write, and only those: an item that stays open keeps its rows, the mark
+/// does not fall, and a Retire that fails, by drift or by any statement of
+/// its write, removes nothing. Fails while a Retire leaves the closed item's
+/// rows in the table: the failing write lands, and the rows stay.
+#[tokio::test]
+async fn a_retire_removes_the_rows_of_the_items_it_closes_in_its_own_write() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("work.db");
+    let store = compact(&path).await;
+    land_next(&store, "gone").await;
+    land_next(&store, "kept").await;
+    let stamped = stamp_all(
+        &store,
+        &[
+            stamp("gone", "reader", WorkReceiptStage::Delivered, "t1"),
+            stamp("gone", "planner", WorkReceiptStage::Received, "t1"),
+            stamp("kept", "reader", WorkReceiptStage::Delivered, "t1"),
+        ],
+    )
+    .await;
+    let removed_seq = stamped.seq.expect("written");
+    let both = [item("gone"), item("kept")];
+    assert_eq!(
+        of_items(&store, &both).await.len(),
+        3,
+        "control: three rows"
+    );
+    let gone = store
+        .get_node(&scope(), &item("gone"))
+        .await
+        .expect("gone row");
+    let kept = store
+        .get_node(&scope(), &item("kept"))
+        .await
+        .expect("kept row");
+
+    // Drift: the anchor names another row's content, and nothing changes.
+    let before = store.high_water(&scope()).await.expect("mark");
+    let drifted = retire(&store, &gone, kept.core.content_fingerprint()).await;
+    assert!(
+        matches!(drifted, Err(SqliteError::CasDrift { .. })),
+        "{drifted:?}"
+    );
+    assert_eq!(
+        of_items(&store, &both).await.len(),
+        3,
+        "drift removes nothing"
+    );
+
+    // The removal's own floor write fails: the delete runs inside the Retire's
+    // write, and its failure rolls back the whole write.
+    rusqlite::Connection::open(&path)
+        .expect("raw")
+        .execute_batch(
+            "CREATE TRIGGER refuse_floor_insert BEFORE INSERT ON work_change_floor
+                 BEGIN SELECT RAISE(ABORT, 'floor refused'); END;
+             CREATE TRIGGER refuse_floor_update BEFORE UPDATE ON work_change_floor
+                 BEGIN SELECT RAISE(ABORT, 'floor refused'); END;",
+        )
+        .expect("inject");
+    let refused = retire(&store, &gone, gone.core.content_fingerprint()).await;
+    assert!(
+        matches!(refused, Err(SqliteError::Backend(_))),
+        "the removal runs inside the Retire write: {refused:?}"
+    );
+    assert_eq!(
+        of_items(&store, &both).await.len(),
+        3,
+        "a rolled-back Retire removes nothing"
+    );
+    assert!(
+        store.get_node(&scope(), &item("gone")).await.is_ok(),
+        "a rolled-back Retire closes nothing"
+    );
+    rusqlite::Connection::open(&path)
+        .expect("raw")
+        .execute_batch("DROP TRIGGER refuse_floor_insert; DROP TRIGGER refuse_floor_update;")
+        .expect("restore");
+
+    // A later statement of the same write fails once the delete is done: the
+    // epoch write refuses only when the closed item's rows are already gone.
+    // The write fails, so the delete ran first, and the rows come back.
+    let gone_id = item("gone");
+    let only_after_the_delete =
+        format!("WHEN NOT EXISTS (SELECT 1 FROM work_receipts WHERE item = '{gone_id}')");
+    rusqlite::Connection::open(&path)
+        .expect("raw")
+        .execute_batch(&format!(
+            "CREATE TRIGGER refuse_epoch_insert BEFORE INSERT ON artifact_mutation_epochs
+                 {only_after_the_delete} BEGIN SELECT RAISE(ABORT, 'epoch refused'); END;
+             CREATE TRIGGER refuse_epoch_update BEFORE UPDATE ON artifact_mutation_epochs
+                 {only_after_the_delete} BEGIN SELECT RAISE(ABORT, 'epoch refused'); END;"
+        ))
+        .expect("inject");
+    let refused = retire(&store, &gone, gone.core.content_fingerprint()).await;
+    assert!(
+        matches!(refused, Err(SqliteError::Backend(_))),
+        "the epoch write after the delete fails the Retire: {refused:?}"
+    );
+    assert_eq!(
+        of_items(&store, &both).await.len(),
+        3,
+        "a delete already done rolls back with the write"
+    );
+    assert!(
+        store.get_node(&scope(), &item("gone")).await.is_ok(),
+        "a rolled-back Retire closes nothing"
+    );
+    rusqlite::Connection::open(&path)
+        .expect("raw")
+        .execute_batch("DROP TRIGGER refuse_epoch_insert; DROP TRIGGER refuse_epoch_update;")
+        .expect("restore");
+    assert_eq!(
+        store.high_water(&scope()).await.expect("mark"),
+        before,
+        "control: no failed write moved the mark"
+    );
+
+    retire(&store, &gone, gone.core.content_fingerprint())
+        .await
+        .expect("retire");
+    let left = of_items(&store, &both).await;
+    assert!(
+        left.iter().all(|row| row.item == item("kept")) && left.len() == 1,
+        "only the open item's row stays: {left:?}"
+    );
+    let after = store.high_water(&scope()).await.expect("mark after");
+    assert!(
+        after > before,
+        "the mark does not fall: {before:?} -> {after:?}"
+    );
+    assert!(
+        scalar(&path, "SELECT floor FROM work_change_floor") >= removed_seq.value(),
+        "the floor holds the removed rows' number"
+    );
+    assert!(
+        changed_since(&store, Snapshot::new(0))
+            .await
+            .iter()
+            .all(|row| row.item == item("kept")),
+        "no read hands out a removed row"
+    );
+}

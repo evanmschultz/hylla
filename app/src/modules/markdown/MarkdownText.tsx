@@ -487,7 +487,7 @@ const INLINE_REHYPE: RehypePlugins = REHYPE.map((step) =>
 );
 
 /** The underlined link look the card's own in-card links use. */
-const LINK_LOOK =
+export const LINK_LOOK =
   "rounded-sm text-primary underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-ring";
 
 /**

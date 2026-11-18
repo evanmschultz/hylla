@@ -15,6 +15,7 @@ pub mod handlers {
     pub mod context;
     pub mod ready;
     pub mod submit;
+    pub mod summary_submit;
 }
 pub mod plan;
 pub mod policy;
@@ -28,6 +29,10 @@ pub use handlers::context::{
 };
 pub use handlers::ready::enrichment_ready;
 pub use handlers::submit::{SubmitOutcome, SummarySubmission, submit_summaries};
+pub use handlers::summary_submit::{
+    SubmitBinding, SummaryBatch, SummaryClaims, SummaryItem, SummaryItemOutcome,
+    submit_summary_batch,
+};
 pub use plan::{EnrichmentPlan, PlanError, Unit};
 pub use policy::{
     DeclaredEligibilityPolicy, Eligibility, EligibilityError, EligibilityPolicy, IneligibleReason,

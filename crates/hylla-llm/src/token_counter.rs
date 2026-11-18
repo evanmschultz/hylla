@@ -72,8 +72,7 @@ impl TokenCounter {
     ///
     /// Only [`CL100K_BASE`] is wired; every other name (including the deferred
     /// `"o200k_base"`) is an [`LlmError::UnknownTokenizer`] — never a silent
-    /// fallback, because counting with the wrong BPE is the silent-cap class
-    /// §1.1.22 forbids.
+    /// fallback, because counting with the wrong BPE is a silent cap.
     ///
     /// # Errors
     /// [`LlmError::UnknownTokenizer`] when `tokenizer` is not a wired encoding.

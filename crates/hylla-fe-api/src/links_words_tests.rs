@@ -79,5 +79,5 @@ async fn the_picker_finds_cards_by_their_words() {
         ["Board speed notes", "Speed 5: the board on the phone"],
         "no private title, no unrelated card"
     );
-    assert_eq!(page.total, 2);
+    assert_eq!(page.total, Some(2));
 }

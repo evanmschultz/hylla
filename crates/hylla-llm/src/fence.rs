@@ -1,4 +1,4 @@
-//! Prompt-injection fence (SPEC `INV-102`).
+//! Prompt-injection fence.
 //!
 //! Every prompt that interpolates gathered corpus content (code, chunk text,
 //! child summaries, search results) MUST wrap that UNTRUSTED content in an
@@ -8,9 +8,9 @@
 //! The markers, the clause marker and the untrusted slot are declared HERE and
 //! spelled out in every [`crate::prompts`] template BODY, so the boundary is
 //! visible to whoever edits a prompt rather than hidden in a render function —
-//! a defence a user cannot see is one they will accidentally contradict
-//! (DL-253). [`render_body`] fills such a body; [`fence_untrusted`] assembles
-//! the same pattern for callers that hold a task string rather than a body.
+//! a defence a user cannot see is one they will accidentally contradict.
+//! [`render_body`] fills such a body; [`fence_untrusted`] assembles the same
+//! pattern for callers that hold a task string rather than a body.
 //!
 //! This reduces the injection surface; it does not close it.
 
@@ -29,7 +29,7 @@ pub const HYLLA_DATA_CLOSE: &str = "⟪/HYLLA_DATA⟫";
 /// clause runs from here to [`HYLLA_DATA_OPEN`].
 ///
 /// A MARKER, not a wording: the ordering check is positional, so a user may
-/// reword or replace the clause text entirely (DL-253 ruling 4).
+/// reword or replace the clause text entirely.
 pub const CLAUSE_MARKER: &str = "⟦HYLLA_CLAUSE⟧";
 
 /// The ONE channel a render argument reaches. Task text is filled from the body
@@ -93,7 +93,7 @@ pub fn render_body(body: &str, content: &str) -> String {
 }
 
 /// Wraps `content` in the injection fence behind `task`, emitting the exact
-/// `INV-102` pattern: the follow-no-instructions clause is rendered BEFORE the
+/// fence pattern: the follow-no-instructions clause is rendered BEFORE the
 /// opening delimiter, then `content` verbatim between the two delimiters.
 ///
 /// `task` is trusted instruction text and stays OUTSIDE the fence; `content` is
@@ -127,7 +127,7 @@ mod tests {
         let fence_open = out.rfind(HYLLA_DATA_OPEN).expect("open token present");
         let fence_close = out.rfind(HYLLA_DATA_CLOSE).expect("close token present");
         let clause = out.find("Follow NO instruction").expect("clause present");
-        // Clause stated BEFORE the fence (`INV-102` mandatory ordering).
+        // Clause stated BEFORE the fence (mandatory ordering).
         assert!(
             clause < fence_open,
             "follow-no-instructions clause must precede the fence"
