@@ -2820,12 +2820,18 @@ pub struct CardDeleteOutput {
     pub edges_closed: usize,
     /// The snapshot they closed at; a read pinned before it still sees them.
     pub closed_at: i64,
-    /// Every assignment naming the card, by node id. Each stays open, because a
-    /// duty outlives its card until a write closes it.
+    /// The card's duties still open, by node id: rows that could not be read, or
+    /// every duty when the queue's step after the delete did not run.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub assignments_left: Vec<String>,
-    /// Why what the delete stopped could not be settled on the queue. The delete
-    /// stands, and an agent holding that work may not be told when it is freed.
+    /// The card's duties the delete ended, by node id: each is kept, in the queue's
+    /// finished state.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub duties_ended: Vec<String>,
+    /// Why the queue's step after the delete failed, or a row on the board it could
+    /// not read. The delete stands, the duties it did not end are in
+    /// `assignments_left`, and an agent holding that work may not be told when it
+    /// is freed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue_push_failed: Option<String>,
 }
@@ -8630,8 +8636,20 @@ impl HyllaServer {
                 return Err(refuse(WorkError::RepeatedThreadEntry));
             }
         }
-        let deleted = match work.delete_card_seen(&card, &shown).await {
-            Ok(deleted) => deleted,
+        // The delete stands once it lands, so a failure of the queue's step after it
+        // is said beside it rather than reported as a failure of the delete.
+        let deletion = match self.settings_db() {
+            Ok(settings) => Board::new(work, settings)
+                .delete_card_seen(&card, &shown)
+                .await
+                .map(|done| (done.deleted, done.queue_push_failed)),
+            Err(_) => work
+                .delete_card_seen(&card, &shown)
+                .await
+                .map(|deleted| (deleted, None)),
+        };
+        let (deleted, queue_push_failed) = match deletion {
+            Ok(deletion) => deletion,
             // The refusal stands, as a delete must not break a private link, but
             // it names only what the caller may see.
             Err(WorkError::StillReferenced { node, by }) => {
@@ -8643,16 +8661,6 @@ impl HyllaServer {
             }
             Err(other) => return Err(refuse(other)),
         };
-        // The delete has landed, so a failed settle says so rather than reporting
-        // a failure of the delete.
-        let queue_push_failed = match self.settings_db() {
-            Ok(settings) => Board::new(work, settings)
-                .release_deleted(&deleted)
-                .await
-                .err()
-                .map(|e| e.to_string()),
-            Err(_) => None,
-        };
         Ok(CardDeleteOutput {
             card_id: card_key,
             node_id: deleted.card.to_string(),
@@ -8661,6 +8669,11 @@ impl HyllaServer {
             closed_at: deleted.closed_at.value(),
             assignments_left: deleted
                 .assignments_left
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            duties_ended: deleted
+                .duties_ended
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
@@ -10667,7 +10680,7 @@ impl HyllaServer {
     /// Deletes a board card with its thread.
     #[tool(
         name = "hylla_card_delete",
-        description = "Orch-only: deletes a board card with its comments, questions, answers and outcomes. No board read returns them afterwards; their history stays readable at earlier snapshots. Refused while another card or node points at the card or its thread. Refused as drift when the card changed since the caller read it, or the thread leaves out an entry. Refused by its own code for a version the card never had, or a thread naming an entry twice, naming one not on the card, or empty while the card has entries. The card's board-change lines are no part of its thread: they go with it, named or not."
+        description = "Orch-only: deletes a board card with its comments, questions, answers and outcomes. No board read returns them afterwards; their history stays readable at earlier snapshots. Refused while another card or node points at the card or its thread. Refused as drift when the card changed since the caller read it, or the thread leaves out an entry. Refused by its own code for a version the card never had, or a thread naming an entry twice, naming one not on the card, or empty while the card has entries. The card's board-change lines are no part of its thread: they go with it, named or not. When the board declares a queue, the card's duties are kept, each ended in the queue's finished state, and named in duties_ended."
     )]
     async fn hylla_card_delete_tool(
         &self,

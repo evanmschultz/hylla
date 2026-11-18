@@ -27,8 +27,8 @@ use hylla_model::{ArtifactRef, Page, Scope, SearchHit};
 use hylla_search::analytics::GraphStats;
 use hylla_settings::{
     AgentRouteRow, ApiAuthMode, EventRow, GranularityError, HarnessProfile, NodeTypeGranularity,
-    OutputMode, ProfileName, PromptTemplate, ProviderSettingError, SettingsDb, SettingsError,
-    TrustDecision, TrustKind, WorkbenchError, WorkbenchLayout, model_setting_key,
+    OutputMode, ProfileName, PromptTemplate, ProviderRowFault, ProviderSettingError, SettingsDb,
+    SettingsError, TrustDecision, TrustKind, WorkbenchError, WorkbenchLayout, model_setting_key,
     strip_model_setting_prefix,
 };
 use hylla_storage::GraphHead;
@@ -3259,7 +3259,8 @@ async fn model_settings_delete(
 // ---------------------------------------------------------------------------
 
 /// One provider endpoint on the wire: routing `provider_id` + its validated
-/// [`ProviderSetting`]; `updated_at` (Unix seconds) is OUTPUT-only.
+/// [`ProviderSetting`]; `updated_at` (Unix seconds) and `fault` are
+/// OUTPUT-only. `fault` is the core's screen of a stored row, passed through.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProviderSettingWire {
@@ -3267,6 +3268,8 @@ struct ProviderSettingWire {
     setting: ProviderSetting,
     #[serde(default)]
     updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fault: Option<ProviderRowFault>,
 }
 
 /// This door's status and words for a core provider-setting failure: a bad
@@ -3302,6 +3305,7 @@ async fn fetch_provider_settings(
             provider_id: entry.provider_id,
             setting: entry.setting,
             updated_at: entry.updated_at.unix_timestamp(),
+            fault: entry.fault,
         })
         .collect())
 }
@@ -8071,6 +8075,7 @@ mod tests {
                 provider_id: "openrouter".into(),
                 setting: openrouter_setting(),
                 updated_at: 0,
+                fault: None,
             },
             false,
         )
@@ -8097,6 +8102,7 @@ mod tests {
                 provider_id: "openrouter".into(),
                 setting: pasted,
                 updated_at: 0,
+                fault: None,
             },
             false,
         )

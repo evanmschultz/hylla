@@ -557,6 +557,29 @@ struct Halted {
     why: String,
 }
 
+/// What [`QueueWrite::end`] did with one duty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DutyEnd {
+    /// The write could not read it, so it stays open.
+    Unread,
+    /// It was finished already, so it was left as it is.
+    AlreadyFinished,
+    /// This write ends it.
+    Ended,
+}
+
+/// What the queue's write after a card's delete did with the card's duties.
+#[derive(Debug, Default)]
+pub(crate) struct DeletedDuties {
+    /// The duties it ended, in id order.
+    pub(crate) ended: Vec<NodeId>,
+    /// The duties already finished, left as they were, in id order.
+    pub(crate) finished: Vec<NodeId>,
+    /// The first row on the board that could not be read. Such a row is never
+    /// ended and stops nothing else.
+    pub(crate) unreadable: Option<WorkError>,
+}
+
 /// What one queue write lands: each changed row's old and new versions, and
 /// what goes with them.
 pub(crate) type WriteParts = (Vec<(WorkNode, WorkNode)>, Vec<Rider>);
@@ -726,6 +749,61 @@ impl<'a> QueueWrite<'a> {
             self.rows.insert(id, node);
         }
         Ok(())
+    }
+
+    /// Ends the duty `id`, whose card a delete just closed, in `finished`, as a
+    /// finish does: a new version written as the queue, with its note, its stop and
+    /// its start cleared, its offer and its ended-holder mark kept. A duty already
+    /// finished, or one this write could not read, is left as it is, and the answer
+    /// says which. Its assignee, when it was running or told of it, is noted as
+    /// [`Self::settle`] notes a stop, so [`Self::hand_over_stopped`] hands it its next
+    /// work: the delete ended that work without its word. Run before
+    /// [`Self::settle`].
+    pub(crate) fn end(
+        &mut self,
+        id: &NodeId,
+        finished: &QueueState,
+        at: &str,
+    ) -> Result<DutyEnd, WorkError> {
+        let Some(read) = self.rows.get(id).cloned() else {
+            return Ok(DutyEnd::Unread);
+        };
+        let row = assignment_of(read.clone())?;
+        let record = &row.record;
+        let means = self.rules.state_of(record).map(|state| state.means);
+        if means == Some(QueueStateMeans::Finished) {
+            return Ok(DutyEnd::AlreadyFinished);
+        }
+        if matches!(
+            means,
+            Some(QueueStateMeans::Waiting | QueueStateMeans::Active)
+        ) && (record.offer.is_some() || record.started_by.is_some())
+            && let Some(assignee) = &record.assignee
+        {
+            let knew = self
+                .told_at(&row)
+                .filter(|_| record.started_by.is_none())
+                .or_else(|| self.landed_at(&row.id));
+            let session = self.rules.names.current(assignee).to_owned();
+            let newest = self.stopped.entry(session).or_default();
+            *newest = knew.max(*newest);
+        }
+        let mut next = read;
+        if self.touched.insert(id.clone()) {
+            next.author = Author::new(self.rules.queue.writes_as.as_str())?;
+            next.uuid = Uuid::new_v4();
+        }
+        let record = next.assignment.as_mut().ok_or_else(|| WorkError::Corrupt {
+            id: id.clone(),
+            reason: "an assignment node carries no record".to_owned(),
+        })?;
+        record.state = finished.name.clone();
+        record.note = None;
+        record.held_by = None;
+        record.started_by = None;
+        record.at = at.to_owned();
+        self.rows.insert(id.clone(), next);
+        Ok(DutyEnd::Ended)
     }
 
     /// Notes that this write stopped `row`, running in `who`'s hands on `card`, for
@@ -1468,6 +1546,115 @@ impl WorkGraph {
         write.hand_over_stopped(&mut cause)?;
         let offered = write.land().await?;
         unreadable.into_iter().next().map_or(Ok(offered), Err)
+    }
+
+    /// Settles the queue after `deleted` landed, in one write: with `end`, each duty
+    /// on the deleted card that is not finished is ended in the queue's first
+    /// finished state and kept; then everything the delete closed and every duty
+    /// ended is released, as [`queue_released`](Self::queue_released) releases one
+    /// node. `by` is who the event names. Answers what it did with the card's
+    /// duties, and the first row on the board that could not be read.
+    ///
+    /// A write can only change rows on a closed node or waiting on one, so when
+    /// there are none this reads the assignment rows alone and writes nothing.
+    ///
+    /// # Errors
+    /// [`WorkError::Drift`] when rival writes outlasted the declared wait;
+    /// [`WorkError::BadAssignment`] for a person's sight; storage failure.
+    pub(crate) async fn queue_deleted(
+        &self,
+        deleted: &crate::CardDeletion,
+        end: bool,
+        by: &str,
+        rules: QueueRules<'_>,
+    ) -> Result<DeletedDuties, WorkError> {
+        let retry = WriteRetry::new(self.lock);
+        loop {
+            match self.queue_deleted_once(deleted, end, by, rules).await {
+                Err(WorkError::Drift { .. }) if retry.again() => {}
+                other => return other,
+            }
+        }
+    }
+
+    async fn queue_deleted_once(
+        &self,
+        deleted: &crate::CardDeletion,
+        end: bool,
+        by: &str,
+        rules: QueueRules<'_>,
+    ) -> Result<DeletedDuties, WorkError> {
+        rules.check_writes_for_agents()?;
+        let closed: Vec<NodeId> = deleted
+            .nodes
+            .iter()
+            .filter(|node| {
+                matches!(
+                    WorkNodeKind::of_id(node),
+                    Some(WorkNodeKind::Card | WorkNodeKind::Question)
+                )
+            })
+            .cloned()
+            .collect();
+        let mut touches = false;
+        let mut unreadable = Vec::new();
+        for row in self.assignment_rows().await? {
+            match row {
+                Ok(row) => {
+                    touches |= closed.contains(&row.record.card)
+                        || row.record.blocked_by.iter().any(|b| closed.contains(b));
+                }
+                Err(bad) => unreadable.push(bad),
+            }
+        }
+        if !touches {
+            return Ok(DeletedDuties {
+                unreadable: unreadable.into_iter().next(),
+                ..DeletedDuties::default()
+            });
+        }
+        let head = self.queue_view(&closed).await?;
+        let (mut write, unreadable) = QueueWrite::of_readable_rows(self, &head, rules);
+        let mut done = DeletedDuties::default();
+        let finished = rules
+            .queue
+            .states
+            .iter()
+            .find(|state| state.means == QueueStateMeans::Finished);
+        if let Some(finished) = finished.filter(|_| end) {
+            let at = now_rfc3339().map_err(|reason| WorkError::Clock { reason })?;
+            // Rows this write reads on the card, not only those the delete listed: a
+            // duty set on the card while the delete landed is ended too. A row this
+            // write cannot read is not among them, so it stays open.
+            let on_card: Vec<NodeId> = write
+                .rows
+                .values()
+                .filter(|node| {
+                    node.assignment
+                        .as_ref()
+                        .is_some_and(|record| record.card == deleted.card)
+                })
+                .map(|node| node.id.clone())
+                .collect();
+            for id in &on_card {
+                match write.end(id, finished, &at)? {
+                    DutyEnd::Ended => done.ended.push(id.clone()),
+                    DutyEnd::AlreadyFinished => done.finished.push(id.clone()),
+                    DutyEnd::Unread => {}
+                }
+            }
+        }
+        write.settle()?;
+        let mut cause = Cause::new(QueueTrigger::Released, rules.names.current(by), None);
+        for node in closed.iter().chain(&done.ended) {
+            write.release(node, &mut cause)?;
+        }
+        write.hand_over_stopped(&mut cause)?;
+        write.land().await?;
+        done.ended.sort();
+        done.finished.sort();
+        done.unreadable = unreadable.into_iter().next();
+        Ok(done)
     }
 
     /// `who` says where its assignment stands: its declared `state` and, for a
