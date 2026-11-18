@@ -164,7 +164,11 @@ pub enum WorkNodeKind {
     /// card, so no thread, board or search read meets it.
     Draft,
     /// Who owes and who does one duty on a card, and its place in the queue.
-    /// No edge ties it to the card, so writing it disturbs nothing of the card.
+    /// A [`WorkEdgeKind::DutyOf`] edge links it to its card in the graph. Every
+    /// read of a card's thread, order and last change picks its edges by kind
+    /// and leaves that one out, and a write of the duty revises only the duty's
+    /// row, so writing it disturbs nothing of the card. A card's duties are
+    /// found by their id, which starts with the card's, never by the edge.
     Assignment,
     /// One event that handed work over: what happened, recorded so a handover's
     /// line can name it. It hangs on nothing, so it holds nothing open.
@@ -301,10 +305,19 @@ pub enum WorkEdgeKind {
     /// attachment -> attachment: a marked copy to the file it was made from,
     /// both on one card.
     CopyOf,
+    /// assignment -> card: the card a duty is on. A duty's first write opens
+    /// it, and the card's delete or purge closes it with the card. It adds no
+    /// thread line, no move and no card version, since those reads pick edges
+    /// by kind. An older build that skips edge kinds it does not know refuses
+    /// to delete a card that has a duty, and its purge keeps such a card; both
+    /// damage nothing. A build older than that skip reads a duty's edges as
+    /// corrupt. A rare edge, card
+    /// edge-an-older-build-meets-a-duty-edge-it-does-not-know-2026-11-17.
+    DutyOf,
 }
 
 impl WorkEdgeKind {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::StepOf,
         Self::On,
         Self::Answers,
@@ -316,6 +329,7 @@ impl WorkEdgeKind {
         Self::ReceiptOf,
         Self::ReadOf,
         Self::CopyOf,
+        Self::DutyOf,
     ];
 
     /// Storage `relation_kind` token.
@@ -333,6 +347,7 @@ impl WorkEdgeKind {
             Self::ReceiptOf => "receipt_of",
             Self::ReadOf => "read_of",
             Self::CopyOf => "copy_of",
+            Self::DutyOf => "duty_of",
         }
     }
 
@@ -360,6 +375,7 @@ impl WorkEdgeKind {
             Self::ReceiptOf => from == K::Receipt && to.is_item(),
             Self::ReadOf => from == K::UserRead && (to.is_item() || to == K::Notice),
             Self::CopyOf => from == K::Attachment && to == K::Attachment,
+            Self::DutyOf => from == K::Assignment && to == K::Card,
         }
     }
 }
@@ -1600,7 +1616,7 @@ pub struct CardDeletion {
     pub card: NodeId,
     /// The card and every node of its thread, each closed.
     pub nodes: Vec<NodeId>,
-    /// Edge windows closed with them.
+    /// Edge windows closed with them, each duty's edge to the card included.
     pub edges_closed: usize,
     /// The snapshot every window closed at; a read pinned before it still
     /// sees them.
@@ -5322,6 +5338,8 @@ impl WorkGraph {
     ///
     /// The card's duties stay open and are named in
     /// [`CardDeletion::assignments_left`]; [`crate::Board::delete_card`] ends them.
+    /// Their [`WorkEdgeKind::DutyOf`] edges to the card do not refuse the delete:
+    /// they close in the same write and count in [`CardDeletion::edges_closed`].
     ///
     /// # Errors
     /// [`WorkError::WrongKind`], [`WorkError::NotABoardCard`],
@@ -5442,6 +5460,12 @@ impl WorkGraph {
         let mut edges = Vec::new();
         for id in &doomed {
             let into: Vec<Edge> = self.open_edges(None, Some(id)).await?;
+            // A duty's edge to its own card belongs to the card: it closes with
+            // the card. The duty itself stays open, for the board's delete to end.
+            let (duties, into): (Vec<Edge>, Vec<Edge>) = into
+                .into_iter()
+                .partition(|e| *id == expected.id && assignment::is_duty_edge_to_its_card(e));
+            edges.extend(duties);
             let outside: Vec<Edge> = into
                 .into_iter()
                 .filter(|e| !in_thread.contains(&e.from))
@@ -5570,6 +5594,11 @@ impl WorkGraph {
             .await?;
         match retired {
             Ok(_) => {}
+            // A duty first written on the card between the read and this write
+            // opened an edge into the card that this write does not close, so
+            // the delete drifts on the card and its words say the card changed.
+            // A rare edge, card
+            // edge-a-duty-set-while-its-card-is-deleted-makes-the-delete-drift-2026-11-17.
             Err(StorageError::CasDrift {
                 id: drifted,
                 cause: CasDriftCause::AnchorDrift | CasDriftCause::TargetAbsent,

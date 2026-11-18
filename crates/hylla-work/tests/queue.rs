@@ -6545,3 +6545,202 @@ async fn a_bad_row_stops_no_look_and_the_look_names_it() {
     assert!(now(&work, &on).await.record.offer.is_some());
     assert_eq!(lines(&work, &on).await.len(), 1);
 }
+
+/// Every open edge row stored from or to `id`, as (from, to, kind, opened at), read
+/// from the file itself: a graph read leaves out an edge whose other end is closed.
+fn open_edge_rows(dir: &tempfile::TempDir, id: &NodeId) -> Vec<(String, String, String, i64)> {
+    let plain = rusqlite::Connection::open(dir.path().join("work.db")).expect("plain connection");
+    let mut read = plain
+        .prepare(
+            "SELECT from_id, to_id, relation_kind, version_start FROM edges
+             WHERE version_end IS NULL AND (from_id = ?1 OR to_id = ?1)
+             ORDER BY from_id, to_id, relation_kind",
+        )
+        .expect("query");
+    read.query_map([id.as_str()], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+    })
+    .expect("rows")
+    .collect::<Result<_, _>>()
+    .expect("rows")
+}
+
+/// A report on a duty, under a queue that hands nothing over, adds no thread line,
+/// moves no card and makes no card version. The edge the duty's first write opened
+/// to its card is the same row, still open, over the revised duty.
+#[tokio::test]
+async fn a_report_leaves_the_card_as_it_was_and_the_duty_edge_open() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "reported").await;
+    card(&work, "other").await;
+    let row = assign(&work, &on, Some("b-an1"), Some(1), Vec::new()).await;
+    let edge = open_edge_rows(&dir, &row.id);
+    assert_eq!(edge.len(), 1, "control: {edge:?}");
+    assert_eq!(
+        (edge[0].0.as_str(), edge[0].1.as_str(), edge[0].2.as_str()),
+        (row.id.as_str(), on.id.as_str(), "duty_of"),
+        "control"
+    );
+    let order = hylla_work::board_order(&work).await.expect("order");
+    let head = work.head().await.expect("head");
+    let latest = head.thread_latest(&on.id).expect("latest");
+    let touched = head.card_touched(&on.id).expect("touched");
+
+    let started = work
+        .assignment_report(
+            "b-an1",
+            &row.id,
+            row.version,
+            &active(),
+            None,
+            quiet().rules(),
+            &limits(),
+        )
+        .await
+        .expect("started");
+    assert_ne!(
+        started.version, row.version,
+        "control: the duty's row was revised"
+    );
+
+    assert_eq!(
+        hylla_work::board_order(&work).await.expect("order"),
+        order,
+        "no card moved"
+    );
+    let head = work.head().await.expect("head");
+    assert_eq!(head.thread_latest(&on.id).expect("latest"), latest);
+    assert_eq!(head.card_touched(&on.id).expect("touched"), touched);
+    assert_eq!(
+        head.node(&on.id).expect("card").uuid,
+        on.uuid,
+        "no new card version"
+    );
+    assert!(
+        head.sources_into(&on.id, WorkEdgeKind::On).is_empty(),
+        "no thread line"
+    );
+    assert_eq!(
+        open_edge_rows(&dir, &row.id),
+        edge,
+        "the same edge row, still open"
+    );
+    assert_eq!(
+        head.sources_into(&on.id, WorkEdgeKind::DutyOf),
+        std::slice::from_ref(&row.id)
+    );
+}
+
+/// A text edit of the card, made over the card version read before a duty's state
+/// report, still lands: the report made no card version for it to drift on.
+#[tokio::test]
+async fn a_card_edit_over_the_version_read_before_a_report_lands() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "edited").await;
+    let row = assign(&work, &on, Some("b-an1"), Some(1), Vec::new()).await;
+    let read = work.node(&on.id).await.expect("the card as read");
+
+    work.assignment_report(
+        "b-an1",
+        &row.id,
+        row.version,
+        &active(),
+        None,
+        quiet().rules(),
+        &limits(),
+    )
+    .await
+    .expect("started");
+
+    let edited = work
+        .revise(&read, orch(), "new words")
+        .await
+        .expect("the edit lands");
+    assert_eq!(edited.body, "new words");
+}
+
+/// A first write that lands beside a revision of another row, here the stale offer
+/// it spends, carries the duty's edge to its card in that same write.
+#[tokio::test]
+async fn a_first_write_beside_another_rows_revision_carries_its_edge() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let parked = card(&work, "parked").await;
+    let told = assign_live(&work, &parked, "b-an1", 1).await;
+    assert!(told.record.offer.is_some(), "control: told");
+    work.move_card(&parked, orch(), "backlog", &columns())
+        .await
+        .expect("moved with nothing told");
+    let fresh = card(&work, "fresh").await;
+    assert!(
+        now(&work, &parked).await.record.offer.is_some(),
+        "control: the move left the offer for the next write to spend"
+    );
+
+    let row = assign(&work, &fresh, Some("b-an2"), Some(1), Vec::new()).await;
+
+    assert_eq!(
+        now(&work, &parked).await.record.offer,
+        None,
+        "control: the same write revised the parked row"
+    );
+    let edge = open_edge_rows(&dir, &row.id);
+    assert_eq!(edge.len(), 1, "{edge:?}");
+    assert_eq!(
+        (edge[0].0.as_str(), edge[0].1.as_str(), edge[0].2.as_str()),
+        (row.id.as_str(), fresh.id.as_str(), "duty_of")
+    );
+}
+
+/// The board's delete of a card with two duties closes both duties' edges in its
+/// one write and counts them, then ends both duties as before.
+#[tokio::test]
+async fn the_board_delete_closes_each_duty_edge_and_ends_each_duty() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let settings = seeded_settings(&dir).await;
+    let on = card(&work, "two-duties").await;
+    let duty = |act: &str| AssignmentSet {
+        duty: Some(act.to_owned()),
+        ..set_of(&on.id, Some("b-an1"), Some(1), waiting(), Vec::new())
+    };
+    let mut ids = Vec::new();
+    for act in ["ship", "publish"] {
+        let row = work
+            .assignment_set(duty(act), None, quiet().rules(), &known(), &limits())
+            .await
+            .expect("written");
+        ids.push(row.id);
+    }
+    ids.sort();
+    assert_eq!(
+        open_edge_rows(&dir, &on.id).len(),
+        2,
+        "control: one edge per duty"
+    );
+
+    let done = Board::new(&work, &settings)
+        .delete_card(&on)
+        .await
+        .expect("deleted");
+
+    assert_eq!(done.queue_push_failed, None);
+    assert_eq!(done.deleted.edges_closed, 2, "both duties' edges");
+    let mut ended = done.deleted.duties_ended.clone();
+    ended.sort();
+    assert_eq!(ended, ids, "both duties end");
+    assert!(
+        open_edge_rows(&dir, &on.id).is_empty(),
+        "no open edge names the card"
+    );
+    for act in ["ship", "publish"] {
+        let row = work
+            .assignment(&on.id, Some(act))
+            .await
+            .expect("read")
+            .expect("kept");
+        assert_eq!(row.record.state, finished(), "{act}");
+    }
+}
