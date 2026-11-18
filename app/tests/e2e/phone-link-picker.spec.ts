@@ -7,7 +7,12 @@ import {
   showKeyboard,
 } from "./fake-keyboard";
 import { expect, type Page, type TestInfo, test } from "./protocol-capture";
-import { workWrite, workWrites } from "./work-writes";
+import {
+  type ConnectedSession,
+  connectSession,
+  workWrite,
+  workWrites,
+} from "./work-writes";
 
 /**
  * THE `[[` PICKER'S SEARCH FIELD AND CLOSE STAY IN SIGHT on a phone with the
@@ -136,6 +141,11 @@ async function expectHeadShown(
 }
 
 test.describe("phone: the [[ picker keeps its search field in sight (live devserver)", () => {
+  const held: ConnectedSession[] = [];
+  test.afterEach(async () => {
+    await Promise.all(held.splice(0).map((s) => s.end()));
+  });
+
   test("typed, scrolled and arrowed through, the search field and Close stay whole", async ({
     page,
   }, info) => {
@@ -258,6 +268,17 @@ test.describe("phone: the [[ picker keeps its search field in sight (live devser
         author,
         body: "A mention choice.",
       });
+    // The @ list offers only names an agent holds now, so each writer is
+    // held for the case. They start together: one after another would take
+    // most of the case's time.
+    const starts = await Promise.allSettled(
+      names.map((name) => connectSession(name)),
+    );
+    for (const s of starts) if (s.status === "fulfilled") held.push(s.value);
+    const refused = starts.find(
+      (s): s is PromiseRejectedResult => s.status === "rejected",
+    );
+    if (refused !== undefined) throw refused.reason;
     await page.addInitScript(fakeKeyboard);
     await page.goto(KANBAN_URL);
     const opener = await boardTile(page, id, { firstRead: 60_000 });
@@ -277,6 +298,13 @@ test.describe("phone: the [[ picker keeps its search field in sight (live devser
     const list = form.getByRole("listbox", { name: "Who to mention" });
     await expect(list.getByRole("option")).toHaveCount(names.length);
     await expect(box).toBeFocused();
+    // The card's author is not held, so the comment starts at the defaults.
+    const startTo = JSON.parse(
+      (await form
+        .locator("[data-composer-to]")
+        .getAttribute("data-recipients")) ?? "[]",
+    ) as string[];
+    expect(startTo).not.toContain(ORCH);
     const faults = (active: boolean) =>
       form.locator("[data-mention-picker]").evaluate((picker, checkActive) => {
         const area = picker.closest<HTMLElement>("[data-card-dock]");
@@ -434,7 +462,7 @@ test.describe("phone: the [[ picker keeps its search field in sight (live devser
     await expect(form.locator("[data-mention-shown]")).toHaveText(`@${chosen}`);
     await expect(form.locator("[data-composer-to]")).toHaveAttribute(
       "data-recipients",
-      JSON.stringify(["e2e-orchestrator", chosen]),
+      JSON.stringify([...startTo, chosen]),
     );
     const kept = await box.inputValue();
     await page.keyboard.type(` @${prefix}`);

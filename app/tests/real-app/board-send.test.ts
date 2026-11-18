@@ -2397,6 +2397,17 @@ describe.skipIf(!declared)(
         await settled("the list closed");
         await shot("picker-2-session-connected");
 
+        // The board's own list of sessions, which an ended hold leaves as it
+        // is and only a removal changes.
+        const listed = async (): Promise<string[]> => {
+          const read = await wd.invoke("hylla_kanban_board");
+          if (!("ok" in read)) throw new Error(JSON.stringify(read));
+          const sessions = (read.ok as { sessions?: unknown }).sessions;
+          expect(Array.isArray(sessions)).toBe(true);
+          return sessions as string[];
+        };
+        expect(await listed()).toContain(name);
+
         // Once it has ended, it comes off.
         await session.ended();
         await openList();
@@ -2416,11 +2427,7 @@ describe.skipIf(!declared)(
         });
         // An ended session is not offered either, so only the board's own
         // list of sessions tells that it was taken off.
-        const read = await wd.invoke("hylla_kanban_board");
-        if (!("ok" in read)) throw new Error(JSON.stringify(read));
-        expect(
-          (read.ok as { sessions?: string[] }).sessions ?? [],
-        ).not.toContain(name);
+        expect(await listed()).not.toContain(name);
         await settled("the list opened again");
         await shot("picker-4-list-after");
         await close();

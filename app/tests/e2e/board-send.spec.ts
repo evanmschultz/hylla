@@ -1127,6 +1127,9 @@ test.describe("who the person's writes go to (live devserver)", () => {
     await expect(
       page.getByRole("menu").getByRole("menuitemcheckbox", { name: session }),
     ).toHaveCount(0, { timeout: 30_000 });
+    // The session ended before this, so the menu hides it either way; the
+    // board's own list tells the removal from an ended hold.
+    expect(await listed()).not.toContain(session);
     await page.keyboard.press("Escape");
 
     // A reload keeps the board readable, and a session that connects again

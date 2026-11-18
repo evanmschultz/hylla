@@ -37,8 +37,6 @@ test.describe("the To list with many sessions", () => {
   // biome-ignore lint/correctness/noEmptyPattern: Playwright requires destructuring; this set-up needs no fixtures.
   test.beforeAll(async ({}, workerInfo) => {
     if (workerInfo.project.name !== PROJECT) return;
-    // Forty serves start one after another, past a case's own time.
-    test.setTimeout(240_000);
     // Each worker holds its own names: a name another worker still holds
     // would refuse this one's session.
     const stamp = `${Date.now().toString(36)}-w${workerInfo.workerIndex}`;
@@ -48,7 +46,18 @@ test.describe("the To list with many sessions", () => {
     );
     // A session connects only on a board that declares how its channel polls.
     settingsSet("board.channel", { poll_interval_ms: 2000 });
-    for (const name of names) sessions.push(await connectSession(name));
+    // They start together: one after another would take past the set-up's
+    // time. Each that started is kept, so the end below reaches it even when
+    // another's start failed.
+    const starts = await Promise.allSettled(
+      names.map((name) => connectSession(name)),
+    );
+    for (const s of starts)
+      if (s.status === "fulfilled") sessions.push(s.value);
+    const refused = starts.find(
+      (s): s is PromiseRejectedResult => s.status === "rejected",
+    );
+    if (refused !== undefined) throw refused.reason;
   });
 
   test.afterAll(async () => {
