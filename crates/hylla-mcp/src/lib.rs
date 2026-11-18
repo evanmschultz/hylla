@@ -129,9 +129,6 @@ pub mod tools {
     /// `hylla_settings_request` and the gate every settings write passes:
     /// nothing changes until the person approves in the app.
     pub mod settings_request;
-    /// `hylla_shadow_copy` / `hylla_shadow_diff` / `hylla_shadow_merge` /
-    /// `hylla_shadow_delete` — the shadow-workspace lifecycle.
-    pub mod shadow;
     /// `hylla_skill_run` / `hylla_skill_list` — the deterministic
     /// skill layer.
     pub mod skill;
@@ -1298,7 +1295,6 @@ impl HyllaServer {
             + Self::concept_flow_tool_router()
             + Self::skill_tool_router()
             + Self::gdd_tool_router()
-            + Self::shadow_tool_router()
             + Self::ingest_tool_router()
             + Self::audit_tool_router()
             + Self::settings_tool_router()
@@ -2856,17 +2852,13 @@ mod tests {
             .map(|spec| spec.wire_name)
             .collect();
         assert!(ghosts.is_empty(), "planned ghosts remain: {ghosts:?}");
-        // The GDD write family, including the shadow lifecycle, is live-and-routed.
+        // The GDD write family is live-and-routed.
         for live in [
             "hylla_graph_edit",
             "hylla_graph_edit_add_node",
             "hylla_graph_edit_add_edge",
             "hylla_graph_edit_update_metadata",
             "hylla_graph_edit_remove_edge",
-            "hylla_shadow_copy",
-            "hylla_shadow_diff",
-            "hylla_shadow_merge",
-            "hylla_shadow_delete",
         ] {
             let spec = crate::registry::find(live).unwrap_or_else(|| panic!("{live} registered"));
             assert!(!spec.planned, "{live} must be live (not planned)");
@@ -4563,7 +4555,7 @@ mod tests {
             (
                 "registry.rs",
                 include_str!("registry.rs"),
-                "hylla_shadow_delete",
+                "hylla_gdd_read",
             ),
             (
                 "error.rs",
@@ -4628,7 +4620,7 @@ mod tests {
     /// — a routed tool the header omits is the defect `tools/gdd.rs` carried.
     ///
     /// Only the summary paragraph binds; later prose may reference sibling
-    /// modules' tools (`tools/shadow.rs` legitimately does).
+    /// modules' tools.
     #[test]
     fn every_tools_module_header_states_exactly_the_wire_surface_that_file_routes() {
         const HEADERS: &[(&str, &str)] = &[
@@ -4705,7 +4697,6 @@ mod tests {
                 "tools/settings_request.rs",
                 include_str!("tools/settings_request.rs"),
             ),
-            ("tools/shadow.rs", include_str!("tools/shadow.rs")),
             ("tools/skill.rs", include_str!("tools/skill.rs")),
             ("tools/terminal.rs", include_str!("tools/terminal.rs")),
             (
