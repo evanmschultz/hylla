@@ -23,10 +23,12 @@ use crate::{
     artifact_mutation::{
         bump_mutation_epoch, reject_unpublished_committed_state, require_mutation_epoch,
     },
+    edge_rows, embedding_rows,
     mapping::{
         duplicate_git_hash_snapshot, record_snapshot_version_in_transaction,
         require_snapshot_version_in_transaction,
     },
+    node_rows,
 };
 
 const SELECT_CHECKPOINT: &str = "
@@ -611,47 +613,17 @@ fn invert_applied_candidate(tx: &Connection, scoped: (&str, &str, i64)) -> Resul
     // Delete candidate-opened rows BEFORE reopening candidate-closed ones:
     // a same-start restatement can leave a row that is both, and the
     // deletion is the correct outcome for it.
-    tx.execute(
-        "DELETE FROM nodes
-             WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-               AND version_start = ?3",
-        scoped,
-    )?;
-    tx.execute(
-        "DELETE FROM edges
-             WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-               AND version_start = ?3",
-        scoped,
-    )?;
-    tx.execute(
-        "UPDATE nodes SET version_end = NULL
-             WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-               AND version_end = ?3",
-        scoped,
-    )?;
-    tx.execute(
-        "UPDATE edges SET version_end = NULL
-             WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-               AND version_end = ?3",
-        scoped,
-    )?;
+    tx.execute(node_rows::DELETE_STARTED_AT_SQL, scoped)?;
+    tx.execute(edge_rows::DELETE_STARTED_AT_SQL, scoped)?;
+    tx.execute(node_rows::REOPEN_ENDED_AT_SQL, scoped)?;
+    tx.execute(edge_rows::REOPEN_ENDED_AT_SQL, scoped)?;
 
     // Probed through `tx`, independent of this handle's configured vector
     // capability: an unconfigured recovery handle must still invert history
     // another configured handle wrote. Absent table = vectorless store.
     if embedding_table_in_transaction(tx)? {
-        tx.execute(
-            "DELETE FROM node_embeddings
-                 WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                   AND version_start = ?3",
-            scoped,
-        )?;
-        tx.execute(
-            "UPDATE node_embeddings SET version_end = NULL
-                 WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                   AND version_end = ?3",
-            scoped,
-        )?;
+        tx.execute(embedding_rows::DELETE_STARTED_AT_SQL, scoped)?;
+        tx.execute(embedding_rows::REOPEN_ENDED_AT_SQL, scoped)?;
     }
 
     // The candidate was never published; its retry is made at its own time.

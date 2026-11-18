@@ -59,6 +59,8 @@ use hylla_storage::{
 use rusqlite::{Connection, TransactionBehavior};
 
 use crate::apply::is_gdd_working_band;
+use crate::edge_rows;
+use crate::node_rows;
 use crate::window::{window_closed, window_open};
 use crate::{
     SqliteError, SqliteStorage,
@@ -687,16 +689,7 @@ fn insert_working_row(
     let split_label_json = crate::reads::split_label_json(node.core.split_label.as_ref())?;
     let structural_only = i64::from(plan.carried_structural_only || node.core.structural_only);
     tx.execute(
-        "INSERT INTO nodes
-            (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
-             locator_json, version_start, version_end, enrichment_json,
-             enrichment_status, review_due, review_pass, content, veracity,
-             split_label_json, structural_only)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10,
-             json_extract(?10, '$.status'),
-             json_extract(?10, '$.review_due'),
-             json_extract(?10, '$.review_pass'),
-             ?11, ?12, ?13, ?14)",
+        node_rows::INSERT_WORKING_SQL,
         rusqlite::params![
             scope_kind,
             artifact_id,
@@ -772,12 +765,7 @@ fn execute_plan(
         WorkingSetOp::Close(_) => {
             SnapshotWindow::open(op.expected_snapshot()).close(new_snapshot)?;
             tx.execute(
-                concat!(
-                    "UPDATE nodes SET version_end = ?1
-                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 AND node_id = ?5
-                   AND version_start = ?6 AND ",
-                    window_open!()
-                ),
+                node_rows::CLOSE_AT_ADVANCE_SQL,
                 (
                     new_snapshot.value(),
                     scope_kind,
@@ -797,12 +785,7 @@ fn execute_plan(
             // (structural edit never mints or drops enrichment).
             SnapshotWindow::open(req.expected_snapshot).close(new_snapshot)?;
             tx.execute(
-                concat!(
-                    "UPDATE nodes SET version_end = ?1
-                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 AND node_id = ?5
-                   AND version_start = ?6 AND ",
-                    window_open!()
-                ),
+                node_rows::CLOSE_AT_ADVANCE_SQL,
                 (
                     new_snapshot.value(),
                     scope_kind,
@@ -841,14 +824,7 @@ fn execute_plan(
             // (e.g. one grafted forward on the first edit or written via
             // `apply`). It travels with the row untouched.
             tx.execute(
-                concat!(
-                    "UPDATE nodes
-                    SET version_start = ?1, kind = ?2, name = ?3, file_path = ?4,
-                        locator_json = ?5, content = ?6
-                 WHERE scope_kind = ?7 AND artifact_id = ?8 AND branch = ?9 AND node_id = ?10
-                   AND version_start = ?11 AND ",
-                    window_open!()
-                ),
+                node_rows::ADVANCE_IN_PLACE_SQL,
                 (
                     new_snapshot.value(),
                     node.core.kind.as_str(),
@@ -1179,11 +1155,7 @@ fn execute_edge_plan(
             let veracity = edge.veracity.map(f64::from);
             let (span_ordinal, span_start, span_end) = crate::apply::span_columns(edge)?;
             tx.execute(
-                "INSERT INTO edges
-                    (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
-                     algo_provenance, confidence, confidence_tier, veracity, version_start, version_end,
-                     span_ordinal, span_start, span_end)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL, ?13, ?14, ?15)",
+                edge_rows::INSERT_WORKING_SQL,
                 rusqlite::params![
                     scope_kind,
                     artifact_id,
@@ -1235,13 +1207,7 @@ fn execute_edge_plan(
             let relation_kind = c.relation_kind.as_deref().unwrap_or("");
             SnapshotWindow::open(c.expected_snapshot).close(plan.new_snapshot)?;
             tx.execute(
-                concat!(
-                    "UPDATE edges SET version_end = ?1
-                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                   AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
-                   AND version_start = ?9 AND ",
-                    window_open!()
-                ),
+                edge_rows::CLOSE_AT_ADVANCE_SQL,
                 (
                     plan.new_snapshot.value(),
                     scope_kind,

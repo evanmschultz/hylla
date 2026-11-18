@@ -872,15 +872,7 @@ pub(crate) fn close_retired_embedding_windows(
             let changed = if open_start == close_at {
                 returned_rows(
                     tx,
-                    concat!(
-                        "DELETE FROM node_embeddings
-                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                       AND node_id = ?4 AND facet = ?5 AND version_start = ?6
-                       AND ",
-                        window_open!(),
-                        "
-                     RETURNING 1"
-                    ),
+                    crate::embedding_rows::DELETE_RETIRED_AT_START_SQL,
                     (
                         scope_kind,
                         artifact_id,
@@ -893,15 +885,7 @@ pub(crate) fn close_retired_embedding_windows(
             } else {
                 returned_rows(
                     tx,
-                    concat!(
-                        "UPDATE node_embeddings SET version_end = ?7
-                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                       AND node_id = ?4 AND facet = ?5 AND version_start = ?6
-                       AND ",
-                        window_open!(),
-                        "
-                     RETURNING 1"
-                    ),
+                    crate::embedding_rows::CLOSE_RETIRED_SQL,
                     (
                         scope_kind,
                         artifact_id,
@@ -1683,15 +1667,7 @@ fn sweep_embedding_windows(
 
         let changed = returned_rows(
             tx,
-            concat!(
-                "UPDATE node_embeddings SET version_end = ?7
-                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND facet = ?5 AND version_start = ?6
-                   AND ",
-                window_open!(),
-                "
-                 RETURNING 1"
-            ),
+            crate::embedding_rows::CLOSE_SWEPT_SQL,
             (
                 scope_kind,
                 artifact_id,
@@ -2254,12 +2230,7 @@ impl SqliteStorage {
                     match vector_head {
                         Some(prior) if prior < write.expected_version_start.value() => {
                             tx.execute(
-                                concat!(
-                                    "UPDATE node_embeddings SET version_end = ?6
-                                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                                   AND node_id = ?4 AND facet = ?5 AND ",
-                                    window_open!()
-                                ),
+                                crate::embedding_rows::CLOSE_OPEN_FACET_SQL,
                                 (
                                     scope_kind,
                                     artifact_id,
@@ -2270,10 +2241,7 @@ impl SqliteStorage {
                                 ),
                             )?;
                             tx.execute(
-                                "INSERT INTO node_embeddings
-                                    (scope_kind, artifact_id, branch, node_id, facet, embedding,
-                                     version_start, version_end)
-                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
+                                crate::embedding_rows::INSERT_OPEN_SQL,
                                 (
                                     scope_kind,
                                     artifact_id,
@@ -2305,10 +2273,7 @@ impl SqliteStorage {
                         }
                         None => {
                             tx.execute(
-                                "INSERT INTO node_embeddings
-                                    (scope_kind, artifact_id, branch, node_id, facet, embedding,
-                                     version_start, version_end)
-                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
+                                crate::embedding_rows::INSERT_OPEN_SQL,
                                 (
                                     scope_kind,
                                     artifact_id,
@@ -2357,12 +2322,7 @@ impl SqliteStorage {
                     match vector_head {
                         Some(prior) if prior < write.expected_version_start.value() => {
                             tx.execute(
-                                concat!(
-                                    "UPDATE node_embeddings SET version_end = ?6
-                                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                                   AND node_id = ?4 AND facet = ?5 AND ",
-                                    window_open!()
-                                ),
+                                crate::embedding_rows::CLOSE_OPEN_FACET_SQL,
                                 (
                                     scope_kind,
                                     artifact_id,
@@ -2375,13 +2335,7 @@ impl SqliteStorage {
                         }
                         Some(_) => {
                             tx.execute(
-                                concat!(
-                                    "DELETE FROM node_embeddings
-                                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                                   AND node_id = ?4 AND facet = ?5 AND version_start = ?6
-                                   AND ",
-                                    window_open!()
-                                ),
+                                crate::embedding_rows::DELETE_OPEN_AT_START_SQL,
                                 (
                                     scope_kind,
                                     artifact_id,

@@ -31,7 +31,7 @@ use crate::{
     artifact_mutation::{
         bump_mutation_epoch, mutation_epoch_in_transaction, reject_applied_checkpoint,
     },
-    scope_columns,
+    edge_rows, node_rows, scope_columns,
     window::window_open,
 };
 
@@ -2628,13 +2628,7 @@ fn evict_paths(
                 continue;
             }
             SnapshotWindow::open(Snapshot::new(open_start)).close(close_at)?;
-            tx.prepare_cached(concat!(
-                "UPDATE nodes SET version_end = ?1
-                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                   AND node_id = ?5 AND version_start = ?6 AND ",
-                window_open!()
-            ))?
-            .execute((
+            tx.prepare_cached(node_rows::CLOSE_AT_EVICT_SQL)?.execute((
                 close_at.value(),
                 scope_kind,
                 artifact_id,
@@ -3007,14 +3001,7 @@ fn close_incident_edges(tx: &Connection, ctx: IncidentCloseCtx<'_>) -> Result<u6
             ClobberRemedy::Ingest,
         )?;
         SnapshotWindow::open(Snapshot::new(open_start)).close(close_at)?;
-        tx.prepare_cached(concat!(
-            "UPDATE edges SET version_end = ?1
-             WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-               AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
-               AND version_start = ?9 AND ",
-            window_open!()
-        ))?
-        .execute((
+        tx.prepare_cached(edge_rows::CLOSE_AT_EVICT_SQL)?.execute((
             close_at.value(),
             scope_kind,
             artifact_id,
@@ -4860,47 +4847,12 @@ fn reject_closed_window_overlap(
     })
 }
 
-/// The node row write. One text, so every row of a batch runs on the one
-/// statement the connection's cache holds for it.
-const NODE_UPSERT_SQL: &str = "INSERT INTO nodes
-            (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
-             locator_json, version_start, version_end, enrichment_json,
-             enrichment_status, review_due, review_pass, content, veracity,
-             embedding_rejected, external_calls_json, split_label_json, structural_only)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
-         ON CONFLICT (scope_kind, artifact_id, branch, node_id, version_start) DO UPDATE SET
-            kind = excluded.kind,
-            name = excluded.name,
-            file_path = excluded.file_path,
-            locator_json = excluded.locator_json,
-            version_end = excluded.version_end,
-            enrichment_json = excluded.enrichment_json,
-            enrichment_status = excluded.enrichment_status,
-            review_due = excluded.review_due,
-            review_pass = excluded.review_pass,
-            content = excluded.content,
-            veracity = excluded.veracity,
-            embedding_rejected = excluded.embedding_rejected,
-            external_calls_json = excluded.external_calls_json,
-            split_label_json = excluded.split_label_json,
-            structural_only = excluded.structural_only";
-
-/// The edge row write, as [`NODE_UPSERT_SQL`] is the node's.
-const EDGE_UPSERT_SQL: &str = "INSERT INTO edges
-            (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
-             algo_provenance, confidence, confidence_tier, veracity, version_start, version_end,
-             span_ordinal, span_start, span_end)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
-         ON CONFLICT (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, version_start)
-         DO UPDATE SET
-            algo_provenance = excluded.algo_provenance,
-            confidence = excluded.confidence,
-            confidence_tier = excluded.confidence_tier,
-            veracity = excluded.veracity,
-            version_end = excluded.version_end,
-            span_ordinal = excluded.span_ordinal,
-            span_start = excluded.span_start,
-            span_end = excluded.span_end";
+pub(crate) use crate::edge_rows::{
+    EDGE_COLUMNS, EDGE_UPSERT_SQL, FRESH_EDGE_ROWS, FULL_FRESH_EDGE_SQL, edge_upsert_rows_sql,
+};
+pub(crate) use crate::node_rows::{
+    FRESH_NODE_ROWS, FULL_FRESH_NODE_SQL, NODE_COLUMNS, NODE_UPSERT_SQL, node_upsert_rows_sql,
+};
 
 /// The open-window read every node row of a scope holding rows makes first.
 pub(crate) const OPEN_NODE_WINDOW_SQL: &str = concat!(
@@ -4965,27 +4917,6 @@ fn apply_node(
     Ok(closed)
 }
 
-/// Rows per statement when a scope that holds no node row is written. The
-/// statement binds every column of every row, so this times the column count
-/// stays inside SQLite's bound-parameter limit, which a test checks.
-const FRESH_NODE_ROWS: usize = 500;
-
-/// The columns of one node row, as [`NODE_UPSERT_SQL`] binds them.
-const NODE_COLUMNS: usize = 20;
-
-/// The node row write for `rows` rows in one statement: the same columns and
-/// the same conflict rule as [`NODE_UPSERT_SQL`], whose text it is built from.
-fn node_upsert_rows_sql(rows: usize) -> String {
-    let (head, rest) = NODE_UPSERT_SQL
-        .split_once("VALUES (")
-        .expect("the node write names its values");
-    let (_, conflict) = rest
-        .split_once(')')
-        .expect("the node write closes its values");
-    let row = format!("({})", vec!["?"; NODE_COLUMNS].join(", "));
-    format!("{head}VALUES {}{conflict}", vec![row; rows].join(", "))
-}
-
 /// Writes every node of a scope that holds no node row, [`FRESH_NODE_ROWS`]
 /// to a statement.
 ///
@@ -5020,10 +4951,6 @@ fn insert_fresh_nodes(
     }
     Ok(())
 }
-
-/// [`node_upsert_rows_sql`] for a full chunk, built once.
-static FULL_FRESH_NODE_SQL: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| node_upsert_rows_sql(FRESH_NODE_ROWS));
 
 /// One node's row, in [`NODE_UPSERT_SQL`]'s column order.
 fn node_row(
@@ -5231,27 +5158,6 @@ fn apply_edge(
     Ok(closed)
 }
 
-/// Rows per statement when a scope that holds no edge row is written. The
-/// statement binds every column of every row, so this times the column count
-/// stays inside SQLite's bound-parameter limit, as [`FRESH_NODE_ROWS`] does.
-const FRESH_EDGE_ROWS: usize = 500;
-
-/// The columns of one edge row, as [`EDGE_UPSERT_SQL`] binds them.
-const EDGE_COLUMNS: usize = 16;
-
-/// The edge row write for `rows` rows in one statement: the same columns and
-/// the same conflict rule as [`EDGE_UPSERT_SQL`], whose text it is built from.
-fn edge_upsert_rows_sql(rows: usize) -> String {
-    let (head, rest) = EDGE_UPSERT_SQL
-        .split_once("VALUES (")
-        .expect("the edge write names its values");
-    let (_, conflict) = rest
-        .split_once(')')
-        .expect("the edge write closes its values");
-    let row = format!("({})", vec!["?"; EDGE_COLUMNS].join(", "));
-    format!("{head}VALUES {}{conflict}", vec![row; rows].join(", "))
-}
-
 /// Writes every edge of a scope that holds no edge row, [`FRESH_EDGE_ROWS`]
 /// to a statement.
 ///
@@ -5285,10 +5191,6 @@ fn insert_fresh_edges(
     }
     Ok(())
 }
-
-/// [`edge_upsert_rows_sql`] for a full chunk, built once.
-static FULL_FRESH_EDGE_SQL: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| edge_upsert_rows_sql(FRESH_EDGE_ROWS));
 
 /// One edge's row, in [`EDGE_UPSERT_SQL`]'s column order. Both the row-by-row
 /// and the many-row write bind this, so the two cannot store different values.
@@ -5402,13 +5304,7 @@ fn close_open_node_window(
     // comparison re-derived here.
     SnapshotWindow::open(Snapshot::new(open_start)).close(Snapshot::new(new_start))?;
 
-    tx.prepare_cached(concat!(
-        "UPDATE nodes SET version_end = ?1
-         WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 AND node_id = ?5
-           AND version_start = ?6 AND ",
-        window_open!()
-    ))?
-    .execute((
+    tx.prepare_cached(node_rows::CLOSE_AT_APPLY_SQL)?.execute((
         new_start,
         scope_kind,
         artifact_id,
@@ -5489,14 +5385,7 @@ fn close_open_edge_window(
 
     SnapshotWindow::open(Snapshot::new(open_start)).close(Snapshot::new(new_start))?;
 
-    tx.prepare_cached(concat!(
-        "UPDATE edges SET version_end = ?1
-         WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-           AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
-           AND version_start = ?9 AND ",
-        window_open!()
-    ))?
-    .execute((
+    tx.prepare_cached(edge_rows::CLOSE_AT_APPLY_SQL)?.execute((
         new_start,
         scope_kind,
         artifact_id,
