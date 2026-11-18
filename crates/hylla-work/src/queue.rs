@@ -287,6 +287,39 @@ fn released(view: &View<'_>, blocker: &NodeId) -> Result<bool, WorkError> {
 /// # Errors
 /// A malformed row.
 pub fn sees_blocker(sight: &Sight, head: &WorkHead, blocker: &NodeId) -> Result<bool, WorkError> {
+    blocker_sight(sight, head, blocker, UnreadableBlocker::Fails)
+}
+
+/// As [`sees_blocker`], for a read that must answer past a bad row: an
+/// assignment blocker whose row cannot be read is out of sight. That row
+/// cannot say which card its id would reveal, so neither its id nor its error
+/// is shown.
+///
+/// # Errors
+/// A malformed row other than such a blocker's own.
+pub(crate) fn sees_blocker_past_unreadable(
+    sight: &Sight,
+    head: &WorkHead,
+    blocker: &NodeId,
+) -> Result<bool, WorkError> {
+    blocker_sight(sight, head, blocker, UnreadableBlocker::OutOfSight)
+}
+
+/// What an assignment blocker whose row cannot be read means to a caller.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UnreadableBlocker {
+    /// The caller stops: the queue's own tools act on what the row says.
+    Fails,
+    /// The blocker is counted and never named.
+    OutOfSight,
+}
+
+fn blocker_sight(
+    sight: &Sight,
+    head: &WorkHead,
+    blocker: &NodeId,
+    unreadable: UnreadableBlocker,
+) -> Result<bool, WorkError> {
     if !head.ids_contains(blocker) {
         return Ok(false);
     }
@@ -294,7 +327,11 @@ pub fn sees_blocker(sight: &Sight, head: &WorkHead, blocker: &NodeId) -> Result<
         Some(WorkNodeKind::Card) => sight.sees(head, None, Subject::Card(blocker)),
         Some(WorkNodeKind::Question) => sight.sees(head, None, Subject::Entry(blocker)),
         Some(WorkNodeKind::Assignment) => {
-            let card = assignment_of(head.node(blocker)?)?.record.card;
+            let card = match head.node(blocker).and_then(assignment_of) {
+                Ok(assignment) => assignment.record.card,
+                Err(_) if unreadable == UnreadableBlocker::OutOfSight => return Ok(false),
+                Err(error) => return Err(error),
+            };
             Ok(sees_card(sight, head, &card)?.unwrap_or(false))
         }
         _ => Ok(false),
