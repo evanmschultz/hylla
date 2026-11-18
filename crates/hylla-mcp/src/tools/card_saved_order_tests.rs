@@ -652,6 +652,7 @@ async fn place(server: &HyllaServer, key: &str, column: &str, position: Option<u
             author: ORCH.into(),
             column: column.into(),
             position,
+            ask: None,
         })
         .await
         .expect("move");

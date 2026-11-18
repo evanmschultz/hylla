@@ -185,7 +185,7 @@ async fn a_private_column_answers_what_the_writer_may_see() {
         .get(public)
         .await
         .expect("a declared column is no refusal");
-    assert_eq!((page.items.len(), page.total), (0, 0), "{page:?}");
+    assert_eq!((page.items.len(), page.total), (0, Some(0)), "{page:?}");
     let private = LinkCandidatesRequest {
         card_id: Some(b.secret_two.clone()),
         in_column: Some("ideas".to_owned()),
@@ -282,7 +282,7 @@ async fn both_filters_together_page_the_filtered_list() {
     let mut cursor = None;
     loop {
         let page = b.get(both(cursor)).await.expect("page");
-        assert_eq!(page.total, 3, "{page:?}");
+        assert_eq!(page.total, Some(3), "{page:?}");
         seen.extend(cards(&page));
         match page.next {
             Some(next) => cursor = Some(next),

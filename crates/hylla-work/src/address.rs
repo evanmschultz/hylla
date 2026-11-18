@@ -1,12 +1,29 @@
 //! Who a board write reaches: the names picked for it, each turned into the
-//! one current name it means (DL-438 item 5). Nothing is read out of the
-//! text (DL-681 item 2): an `@` the writer typed is plain text, so an email
-//! address or an unpicked name never adds a recipient or refuses a write.
+//! one current name it means. Nothing is read out of the text: an `@` the
+//! writer typed is plain text, so an email address or an unpicked name never
+//! adds a recipient or refuses a write.
 //!
-//! A picked name nobody on the board has is refused, never sent silently
-//! (DL-534 item 7); the caller keeps the writer's text.
+//! A picked name nobody on the board has is refused, never sent silently;
+//! the caller keeps the writer's text.
+//!
+//! A known name nobody holds now is not refused: the item is kept by name for
+//! the next agent that takes it, and [`crate::not_held`] names it so the
+//! sender is told. A failed read of who holds a name never refuses a write.
 
-use hylla_settings::BoardNames;
+use std::path::Path;
+
+use hylla_settings::{BoardNames, SettingsDb, SettingsError};
+
+use crate::DEVELOPER;
+use crate::queue_holder::{HolderObservation, HolderUnknown, observe_session_holder};
+
+/// What a sender is told beside the names [`crate::Unheld::Names`] holds.
+pub const NOT_HELD_NOTE: &str =
+    "nobody holds this name now; it is kept for the next agent that takes it";
+
+/// What a sender is told when [`crate::Unheld::NotRead`] is the answer.
+pub const NOT_READ_NOTE: &str =
+    "Hylla could not check who holds these names now; the message is stored";
 
 /// Why the names a write is addressed to were refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -72,6 +89,107 @@ pub fn address(
         Ok(to)
     } else {
         Err(AddressError::Unknown { names: unknown })
+    }
+}
+
+/// The lock read for the board-name locks in `dir`, the folder where each
+/// running session holds its name. It is given every name of one session and
+/// reads them as [`crate::queue_holder::observe_session_holder`] does: a
+/// session started under an older name still holds that name's lock. With no
+/// folder every session reads
+/// [`crate::queue_holder::HolderObservation::Unknown`], so every name counts
+/// as held.
+pub fn board_locks(dir: Option<&Path>) -> impl Fn(&[String]) -> HolderObservation {
+    move |names: &[String]| match dir {
+        Some(dir) => observe_session_holder(dir, names),
+        None => HolderObservation::Unknown(HolderUnknown::Missing),
+    }
+}
+
+/// The names among `names` that are held now, in the order given.
+///
+/// A name is held under any of its names
+/// ([`hylla_settings::BoardNames::all_names_of`]): when a starting or living
+/// agent's record holds one
+/// ([`hylla_settings::SettingsDb::agent_held_names`]), or when `lock`, given
+/// them all, does not read the session's board-name lock as free. `lock` is
+/// [`crate::board_locks`] in production. It answers only on macOS; an unknown
+/// answer counts as held, so no one is told a name is free when it may not be.
+///
+/// The lock half covers sessions started by hand with
+/// `hylla serve --board-channel`. It goes when the launcher starts every
+/// agent: the record alone then says who holds a name.
+///
+/// # Errors
+/// Every failure of [`hylla_settings::SettingsDb::board_names`] and of
+/// [`hylla_settings::SettingsDb::agent_held_names`], an unknown stored state
+/// word among them. Nothing is guessed held or free.
+pub async fn names_held<L>(
+    settings: &SettingsDb,
+    names: &[String],
+    lock: L,
+) -> Result<Vec<String>, SettingsError>
+where
+    L: Fn(&[String]) -> HolderObservation,
+{
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let board = settings.board_names().await?;
+    let agents = settings.agent_held_names().await?;
+    Ok(names
+        .iter()
+        .filter(|name| {
+            let all = board.all_names_of(name);
+            all.iter().any(|n| agents.contains(n.as_str())) || lock(&all) != HolderObservation::Free
+        })
+        .cloned()
+        .collect())
+}
+
+/// What a send learns of the names it reached: which of them nobody holds
+/// now, or that this could not be read. Either way the send is stored.
+#[derive(Debug)]
+pub enum Unheld {
+    /// The names nobody holds now, in the order sent; empty when each is held.
+    Names(Vec<String>),
+    /// Who holds the names could not be read, and why. The caller logs it;
+    /// the sender is told only [`crate::NOT_READ_NOTE`].
+    NotRead(SettingsError),
+}
+
+impl Unheld {
+    /// What the sender is told: the names nobody holds, and the fixed text
+    /// that goes with them. `None` when every name is held. When the read
+    /// failed there are no names and the text is [`crate::NOT_READ_NOTE`].
+    #[must_use]
+    pub fn told(&self) -> Option<(&[String], &'static str)> {
+        match self {
+            Self::Names(names) if names.is_empty() => None,
+            Self::Names(names) => Some((names, NOT_HELD_NOTE)),
+            Self::NotRead(_) => Some((&[], NOT_READ_NOTE)),
+        }
+    }
+}
+
+/// The names in `to`, as [`crate::address()`] returned them, that nobody holds
+/// now. The developer is never among them. It says nothing of who holds the
+/// others.
+///
+/// It never fails: a send is stored whether or not this can be read, so a
+/// failed read of [`crate::names_held`] is [`crate::Unheld::NotRead`].
+pub async fn not_held<L>(settings: &SettingsDb, to: &[String], lock: L) -> Unheld
+where
+    L: Fn(&[String]) -> HolderObservation,
+{
+    let agents: Vec<String> = to
+        .iter()
+        .filter(|n| n.as_str() != DEVELOPER)
+        .cloned()
+        .collect();
+    match names_held(settings, &agents, lock).await {
+        Ok(held) => Unheld::Names(agents.into_iter().filter(|n| !held.contains(n)).collect()),
+        Err(error) => Unheld::NotRead(error),
     }
 }
 

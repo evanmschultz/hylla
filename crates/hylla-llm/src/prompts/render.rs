@@ -1,16 +1,15 @@
 //! Structural refusal of a template body that would place untrusted content
-//! outside the fence (SPEC `INV-102`).
+//! outside the fence.
 //!
 //! The fence is TEXT IN THE BODY, so an editor may reword or replace the clause
 //! freely; what may not change is the ARRANGEMENT. The decision is therefore
 //! POSITIONAL over the markers [`crate::fence`] declares — a substring check on
 //! our own phrasing would forbid exactly the rewording the fence contract
-//! permits (DL-253 ruling 4).
+//! permits.
 //!
 //! A failing body is refused before any string reaches a model, and never
 //! repaired: production does not synthesise a fence a stored body does not
-//! carry, because a fence the editor cannot see is one they will contradict
-//! (DL-272).
+//! carry, because a fence the editor cannot see is one they will contradict.
 //!
 //! Reduces the injection surface; it does not close it.
 

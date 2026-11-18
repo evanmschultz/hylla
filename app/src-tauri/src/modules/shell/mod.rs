@@ -1,5 +1,3 @@
-pub mod background;
-pub mod ringbuffer;
 pub mod session;
 
 use std::collections::HashMap;
@@ -18,7 +16,6 @@ use shared_child::SharedChild;
 use crate::modules::workspace::validate_wsl_distro_name;
 use crate::modules::workspace::{authorize_spawn_cwd, WorkspaceEnv, WorkspaceRegistry};
 
-use background::{BackgroundLogResponse, BackgroundProc, BackgroundProcInfo};
 use session::{SessionRunOutput, ShellSession};
 
 const DEFAULT_TIMEOUT_SECS: u64 = 30;
@@ -147,23 +144,19 @@ fn run_blocking(
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Persistent agent shell state + background process state.
+// Persistent agent shell state.
 // ──────────────────────────────────────────────────────────────────────────
 
 pub struct ShellState {
     sessions: RwLock<HashMap<u32, Arc<ShellSession>>>,
-    bg: RwLock<HashMap<u32, Arc<BackgroundProc>>>,
     next_session_id: AtomicU32,
-    next_bg_id: AtomicU32,
 }
 
 impl Default for ShellState {
     fn default() -> Self {
         Self {
             sessions: RwLock::new(HashMap::new()),
-            bg: RwLock::new(HashMap::new()),
             next_session_id: AtomicU32::new(1),
-            next_bg_id: AtomicU32::new(1),
         }
     }
 }
@@ -230,57 +223,6 @@ pub async fn shell_session_run(
 pub fn shell_session_close(state: tauri::State<ShellState>, id: u32) -> Result<(), String> {
     state.sessions.write().unwrap().remove(&id);
     Ok(())
-}
-
-#[tauri::command]
-pub fn shell_bg_spawn(
-    state: tauri::State<ShellState>,
-    registry: tauri::State<WorkspaceRegistry>,
-    command: String,
-    cwd: Option<String>,
-    workspace: Option<WorkspaceEnv>,
-) -> Result<u32, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    authorize_spawn_cwd(&registry, cwd.as_deref(), &workspace)?;
-    let proc = background::spawn(command, cwd, workspace)?;
-    let id = state.next_bg_id.fetch_add(1, Ordering::Relaxed);
-    state.bg.write().unwrap().insert(id, proc);
-    Ok(id)
-}
-
-#[tauri::command]
-pub fn shell_bg_logs(
-    state: tauri::State<ShellState>,
-    handle: u32,
-    since_offset: Option<u64>,
-) -> Result<BackgroundLogResponse, String> {
-    let proc = state
-        .bg
-        .read()
-        .unwrap()
-        .get(&handle)
-        .cloned()
-        .ok_or_else(|| "no background handle".to_string())?;
-    Ok(proc.read_logs(since_offset.unwrap_or(0)))
-}
-
-#[tauri::command]
-pub fn shell_bg_kill(state: tauri::State<ShellState>, handle: u32) -> Result<(), String> {
-    if let Some(proc) = state.bg.read().unwrap().get(&handle).cloned() {
-        proc.kill();
-    }
-    Ok(())
-}
-
-#[tauri::command]
-pub fn shell_bg_list(state: tauri::State<ShellState>) -> Result<Vec<BackgroundProcInfo>, String> {
-    let map = state.bg.read().unwrap();
-    let mut out = Vec::with_capacity(map.len());
-    for (id, p) in map.iter() {
-        out.push(p.info(*id));
-    }
-    out.sort_by_key(|i| i.handle);
-    Ok(out)
 }
 
 pub(crate) fn build_oneshot_command(

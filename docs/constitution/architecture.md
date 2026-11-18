@@ -13,8 +13,8 @@ MVP supports Claude Code only (DL-417, below).
 > **THIS SECTION IS NORMATIVE ARCHITECTURE — WHAT HYLLA MUST BE. IT IS NOT A STATUS REPORT.**
 > Where the implementation does not yet conform, that is a defect to fix, never a repeal.
 > **NEVER cite this section as evidence that something is SHIPPED.**
-> Per DL-203, a fact lives in exactly ONE file: ratified intent = `docs/MVP_DECISIONS_LOG.md`
-> (resolve by DL NUMBER) · current state = git, the code graph and the board, never a prose file
+> Per DL-203, a fact lives in exactly ONE file: ratified intent = the developer's answers on the board
+> (the developer's latest answer on the board wins) · current state = git, the code graph and the board, never a prose file
 > (DL-447) · process = THIS FILE (cascade is RETIRED and its docs
 > deleted, DL-355). Never read conformance from this file: derive it from the code.
 > This section STOPS SUMMARIZING RULINGS: it states the
@@ -65,7 +65,7 @@ Decided and load-bearing:
   THEM.** The model is the developer's own 2023 fenec/python_parser work and his 2025 PLAN.md
   (`d726cd0f`), given its vocabulary by Code-Craft / HCGS (Sounthiraraj et al., Cisco,
   arXiv:2504.08975) — credit both wherever the model is described (DL-348). Read
-  DL-345 and DL-348 in `docs/MVP_DECISIONS_LOG.md` before touching ingest.
+  DL-345 and DL-348 before touching ingest.
   (1) Cross-file edges, including `calls`, come from the LANGUAGE SERVER, with tree-sitter. **A code
   language whose server is not on the system is NOT ingested**: the typed error reaches the user
   naming the server and how to install it, and static resolution is NEVER a fallback. Code with no

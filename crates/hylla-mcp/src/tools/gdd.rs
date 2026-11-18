@@ -15,7 +15,7 @@
 //! through the shared coordinator, then folds the returned `EditResult` back
 //! into the graph as a working-band op set via
 //! `hylla_gdd::reingest::reingest_intersection_working_set`, landed through one
-//! atomic `advance_working_set` (DL-5/DL-9/DL-11 — mid-session in-place
+//! atomic `advance_working_set` (mid-session in-place
 //! advances + contained-child closes, no committed mint) so the graph reflects
 //! the edit in the same call. Sharing one coordinator
 //! is load-bearing: its `bage::session::Session` per-file lock map serializes
@@ -254,7 +254,7 @@ impl TofuPlan {
     }
 }
 
-/// The outcome of a first-write TOFU RESERVE (F3/DL-82 + S1 reserve-before-write):
+/// The outcome of a first-write TOFU RESERVE (F3 + S1 reserve-before-write):
 /// [`HyllaServer::reserve`] CAS-binds the trusted ROOT to the leg's artifact
 /// immediately BEFORE its first disk/graph write, so a LOSING artifact is rejected
 /// pre-mutation (the S1 committed-loser-mutation fix — never bind post-write).
@@ -275,7 +275,7 @@ pub(crate) enum TofuReservation {
     Held(Utf8PathBuf),
 }
 
-/// DL-86 U3 — RAII cancellation safety-net. An rmcp tool future ABORTED between
+/// U3 — RAII cancellation safety-net. An rmcp tool future ABORTED between
 /// guard construction (just AFTER [`HyllaServer::reserve`] returns a held pin)
 /// and [`HyllaServer::settle_reservations`] drops the leg stack WITHOUT running
 /// the settle await, stranding a bumped pin — `reserve_refs > 0` forever (rivals
@@ -301,7 +301,7 @@ pub(crate) enum TofuReservation {
 /// inside `reserve` holding the pin across its awaits — a restructure of the
 /// S1/F2/F3 reserve/recheck logic, out of this pass's scope.
 ///
-/// Design (b) of the DL-86 fork (zero schema cost): process-death is ALREADY
+/// Design (b) of the cancellation fork (zero schema cost): process-death is ALREADY
 /// conservative-safe (refcount design, no boot auto-reap), so this closes ONLY
 /// the in-process future-abort class — no reintroduced auto-repair machinery.
 struct ReservationGuard {
@@ -496,7 +496,7 @@ async fn cleanup_orphaned_reserves(
 ///
 /// [`HyllaServer::enforce_write_session`] binds a working band to its FIRST
 /// writing identity BEFORE the write lands (the bind MUST precede the write to
-/// detect the DL-84 S2 clobber). Without a release, a REFUSED first write
+/// detect the S2 clobber). Without a release, a REFUSED first write
 /// (untrusted repo, unknown node, missing LSP, scope, drift, rival CAS) left a
 /// DURABLE pin on a band with NO open rows — permanently rejecting the next
 /// legitimate rival session on that band (band poisoning). This guard clears the
@@ -643,7 +643,7 @@ pub(crate) enum GddToolError {
     #[error(transparent)]
     Model(#[from] hylla_model::ModelError),
     /// The target node's `kind` is not writable under the caller's scope
-    /// binding, OR the target repo path is not `Trusted` (DL-1/DL-10/DL-12) —
+    /// binding, OR the target repo path is not `Trusted` —
     /// both reuse [`McpError`]'s canonical typed shapes (`out-of-scope-write`,
     /// `trust_required`) rather than locally-duplicated variants, so their
     /// wire mapping stays single-sourced in `error.rs`.
@@ -655,7 +655,7 @@ pub(crate) enum GddToolError {
     #[error(transparent)]
     Trust(#[from] hylla_settings::SettingsError),
     /// Canonicalizing a leg's target path (to close the symlink escape BEFORE
-    /// the lexical trust check, DL-12) failed for a reason other than the leaf
+    /// the lexical trust check) failed for a reason other than the leaf
     /// not yet existing (which the gate tolerates by anchoring on the existing
     /// parent). The path cannot be safely trust-checked, so the leg fails LOUD
     /// rather than proceeding against an unresolved path.
@@ -667,7 +667,7 @@ pub(crate) enum GddToolError {
         #[source]
         source: std::io::Error,
     },
-    /// A root-relative locator (DL-348 item 4) reached a disk leg for an
+    /// A root-relative locator reached a disk leg for an
     /// artifact this machine has no recorded checkout for. The corpus names no
     /// directory by design, so there is nothing to resolve the path against and
     /// the leg refuses rather than resolving against this process's `cwd` —
@@ -703,7 +703,7 @@ pub(crate) enum GddToolError {
         reason: &'static str,
     },
     /// The leg names an env file (`.env`, any `*.env` or any `.env.*`),
-    /// directly or through a symlink (DL-405, DL-408). Its bytes may be
+    /// directly or through a symlink. Its bytes may be
     /// secrets: a GDD write folds what it writes into the graph and a GDD read
     /// hands them to the caller, so no leg reads or writes one. Refused before
     /// any read or write. `.env.example` is not barred.
@@ -768,7 +768,7 @@ pub(crate) enum GddToolError {
     /// Folding the landed `EditResult` back into the node's locator failed.
     #[error(transparent)]
     Reingest(#[from] ReingestError),
-    /// DL-5/DL-11: the graph-leg WORKING-BAND compare-and-set rejected the
+    /// The graph-leg WORKING-BAND compare-and-set rejected the
     /// intersection fold. Between the pre-edit graph read and the atomic
     /// [`hylla_storage::Storage::advance_working_set`], one of the edited file's
     /// open rows drifted its working snapshot / `region_hash`, was evicted, or
@@ -860,8 +860,7 @@ pub(crate) enum GddToolError {
     #[error("update_metadata requires at least one of name/content")]
     EmptyMetadataUpdate,
     /// A mode-2 leg passed `corpus: true` AND an `artifact_id`/`branch` — the
-    /// two scope selectors conflict. Fail-loud (no silent precedence) per the
-    /// DL-70 r5 shared resolution.
+    /// two scope selectors conflict. Fail-loud (no silent precedence).
     #[error("corpus:true conflicts with an explicit artifact_id/branch")]
     CorpusScopeConflict,
     /// A mode-2 leg (`corpus: false`) omitted `artifact_id` or `branch` — an
@@ -873,7 +872,7 @@ pub(crate) enum GddToolError {
     /// (TOFU or explicit `trust_bind`). Refused BEFORE any disk/graph mutation —
     /// a trusted `repo_path` no longer grants writing ANY artifact's rows, only
     /// the one that root is pinned to. Branch is deliberately OUT of the binding
-    /// key (DL-82): the mismatch is on `artifact_id` alone. Names BOTH the bound
+    /// key: the mismatch is on `artifact_id` alone. Names BOTH the bound
     /// and the requested artifact so the caller sees exactly which pin it
     /// violated. A trusted-but-UNBOUND root instead TOFU-records the requested
     /// artifact and proceeds (first-write-wins), never reaching this variant.
@@ -916,7 +915,7 @@ pub(crate) enum GddToolError {
     /// into the promoted snapshot. Fail LOUD listing them; the caller cleans
     /// them or re-invokes with `allow_dirty:true` (which STILL stages only the
     /// session paths, never the laundered ones). Mirrors the ingest
-    /// dirty-tree-reject idiom (DL-82 ruling 4).
+    /// dirty-tree-reject idiom.
     #[error("dirty tree: {} path(s) outside the session working set: {paths:?}", paths.len())]
     DirtyTree {
         /// The repo-relative dirty paths not attributable to this session.
@@ -1052,9 +1051,9 @@ pub(crate) enum GddToolError {
         #[source]
         source: hylla_settings::SettingsError,
     },
-    /// D7/D8 (DL-82(5) full equality): a bound GDD write presented a shadow/session
+    /// D7/D8 (full equality): a bound GDD write presented a shadow/session
     /// identity that does NOT match the one already pinned to the target working
-    /// band's registry row — a rival session clobbering another's band (the DL-84
+    /// band's registry row — a rival session clobbering another's band (the
     /// S2 cross-shadow-session clobber). Refused BEFORE any disk/graph mutation.
     /// Names BOTH the pinned and the presenting identity so the caller sees which
     /// session owns the band. A band's FIRST write binds its identity and proceeds;
@@ -1114,7 +1113,7 @@ pub(crate) enum GddToolError {
     /// self-refuse on the second edit (the guard then probes `head_band`), AND
     /// orphan the band-`band` rows below the head. Fail LOUD to `hylla_gdd_abandon`
     /// (discard the orphan, restoring committed head) — never a silent misreport.
-    /// Ingest refuses on the orphan too and never sweeps it (DL-234).
+    /// Ingest refuses on the orphan too and never sweeps it.
     #[error(
         "stranded GDD working band {band} on {artifact}@{branch} sits BEHIND committed \
          head band {head_band} ({rows} orphaned row(s)) — resume cannot continue a band \
@@ -1487,7 +1486,7 @@ pub struct GraphEditOutput {
 /// rerank/filter can tell a graph-edit mint from a structural extraction.
 const MODE2_EDGE_PROVENANCE: &str = "mcp.graph_edit@0";
 
-/// Shared scope selector for the four mode-2 legs (DL-70 r5). `corpus == true`
+/// Shared scope selector for the four mode-2 legs. `corpus == true`
 /// rides the U2 corpus SENTINEL [`ArtifactRef`] (`artifact_id`/`branch` MUST be
 /// absent — a supplied one is a LOUD [`GddToolError::CorpusScopeConflict`], never
 /// silent precedence); otherwise BOTH `artifact_id` and `branch` are required.
@@ -1530,14 +1529,14 @@ fn parse_confidence_tier(token: Option<&str>) -> Result<ConfidenceTier, GddToolE
 }
 
 /// Wire params for `hylla_graph_edit_add_node` (mode-2 graph-only node mint).
-/// `repo_path` is a REQUIRED trust anchor on every mode-2 leg (DL-1): a
+/// `repo_path` is a REQUIRED trust anchor on every mode-2 leg: a
 /// path-less mode-2 mint still gates on an explicit trusted repo, keeping the
 /// path-keyed trust store fail-closed and branch-free.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct GraphEditAddNodeParams {
     /// The trusted repo this metadata edit belongs to (trust anchor).
     pub repo_path: String,
-    /// Ride the corpus sentinel scope instead of an artifact (DL-70 r5).
+    /// Ride the corpus sentinel scope instead of an artifact.
     #[serde(default)]
     pub corpus: bool,
     /// The target artifact id (required unless `corpus`).
@@ -1559,7 +1558,7 @@ pub struct GraphEditAddNodeParams {
 pub struct GraphEditAddEdgeParams {
     /// The trusted repo this metadata edit belongs to (trust anchor).
     pub repo_path: String,
-    /// Ride the corpus sentinel scope instead of an artifact (DL-70 r5).
+    /// Ride the corpus sentinel scope instead of an artifact.
     #[serde(default)]
     pub corpus: bool,
     /// The target artifact id (required unless `corpus`).
@@ -1586,7 +1585,7 @@ pub struct GraphEditAddEdgeParams {
 pub struct GraphEditRemoveEdgeParams {
     /// The trusted repo this metadata edit belongs to (trust anchor).
     pub repo_path: String,
-    /// Ride the corpus sentinel scope instead of an artifact (DL-70 r5).
+    /// Ride the corpus sentinel scope instead of an artifact.
     #[serde(default)]
     pub corpus: bool,
     /// The target artifact id (required unless `corpus`).
@@ -1608,7 +1607,7 @@ pub struct GraphEditRemoveEdgeParams {
 pub struct GraphEditUpdateMetadataParams {
     /// The trusted repo this metadata edit belongs to (trust anchor).
     pub repo_path: String,
-    /// Ride the corpus sentinel scope instead of an artifact (DL-70 r5).
+    /// Ride the corpus sentinel scope instead of an artifact.
     #[serde(default)]
     pub corpus: bool,
     /// The target artifact id (required unless `corpus`).
@@ -1661,7 +1660,7 @@ pub struct GddCommitParams {
     pub message: String,
     /// Allow committing while OTHER (non-session) paths are dirty in the tree.
     /// Even when set, ONLY the session-touched paths are staged (anti-laundering
-    /// — the dirty non-session paths are never committed), DL-82 ruling 4.
+    /// — the dirty non-session paths are never committed).
     #[serde(default)]
     pub allow_dirty: bool,
 }
@@ -1787,7 +1786,7 @@ pub struct GddCommitOutput {
     /// CLOSED working residue deleted (from `PromoteReport`).
     pub residue_deleted: u64,
     /// Pre-session closes re-stamped forward to the committed boundary (from
-    /// `PromoteReport`) — auditable, never silent (DL-71 ruling 3).
+    /// `PromoteReport`) — auditable, never silent.
     pub restamped_closes: u64,
     /// OTHER live working bands co-resident at commit time (from
     /// `PromoteReport`) — a loud multi-session signal, never silently swept.
@@ -1837,7 +1836,7 @@ pub struct GddReadOutput {
     /// The node's structural kind.
     pub kind: String,
     /// The file the bytes came from, IN THE SAME TERMS AS `node_id` — the path
-    /// the graph holds, which is relative to the artifact root (DL-348 item 4).
+    /// the graph holds, which is relative to the artifact root.
     /// Answering the on-disk path instead would hand an agent the checkout root
     /// this machine happens to use, and a string `edit_region` does not accept.
     /// `None` for a whole-file read served from the node's own stored source.
@@ -1873,7 +1872,7 @@ impl HyllaServer {
 
     /// Mode-2 graph-only node mint: opens a working-band node with NO file leg
     /// (shadow metadata), so it is VISIBLE at HEAD yet uncommitted until
-    /// `hylla_gdd_commit` (DL-9). `locator` is always absent.
+    /// `hylla_gdd_commit`. `locator` is always absent.
     #[tool(
         name = "hylla_graph_edit_add_node",
         description = "Mode-2 metadata: mints a working-band node (graph-only, no file leg). locator is always absent; opens at working(head_band, seq), uncommitted until hylla_gdd_commit."
@@ -1927,7 +1926,7 @@ impl HyllaServer {
 
     /// Mode-2 graph-only metadata update: in-place working-band advance of an
     /// existing node's `name`/`content` under a content-hash CAS (no new
-    /// history row, DL-5(c)).
+    /// history row).
     #[tool(
         name = "hylla_graph_edit_update_metadata",
         description = "Mode-2 metadata: in-place update of a node's name/content (working-band advance, content-hash CAS). At least one of name/content required."
@@ -2028,10 +2027,10 @@ impl HyllaServer {
     /// BOUND serve REFUSES a write whose resolved `call` artifact/branch strays
     /// from the pinned identity ([`McpError::ArtifactOutOfScope`] /
     /// [`McpError::BranchMismatch`]) or that carries no fixed shadow identity to
-    /// land in ([`McpError::WriteIdentityRequired`], DL-82 presence-gate) —
+    /// land in ([`McpError::WriteIdentityRequired`], presence-gate) —
     /// LOUD, so a stray write never touches state. `Some(identity)` = the fixed
     /// [`ShadowSessionIdentity`] the leg MAY thread into a future fold/audit
-    /// slot; today no output shape carries it (DL-82 presence-gate ONLY), so the
+    /// slot; today no output shape carries it (presence-gate ONLY), so the
     /// callers discard it after the gate passes. Every gated GDD write leg (the
     /// file + mode-2 legs the S5 matrix iterates) calls this first.
     fn enforce_write_binding(
@@ -2045,9 +2044,9 @@ impl HyllaServer {
     }
 
     /// D7/D8: the AUTHORITY gate ([`Self::enforce_write_binding`]) PLUS the
-    /// per-band session-identity registry (DL-82(5) full equality). Every mutating
+    /// per-band session-identity registry (full equality). Every mutating
     /// GDD leg calls this FIRST — the presence-gate alone (pre-D7) let a SECOND
-    /// bound identity land rows in a band another session already opened (DL-84 S2
+    /// bound identity land rows in a band another session already opened (S2
     /// clobber). Here the FIRST write for a band binds its identity; a later write
     /// by a DIFFERENT identity is a fail-loud
     /// [`GddToolError::SessionIdentityMismatch`], never a silent adoption.
@@ -2109,7 +2108,7 @@ impl HyllaServer {
 
     /// Trust anchor for a GDD leg whose node carries NO locator (PDF/EPUB page,
     /// concept summary): nothing to canonicalize, so [`Self::trust_gate`]'s path
-    /// predicate cannot run — yet DL-1 confines every GDD surface to trusted
+    /// predicate cannot run — yet the trust rule confines every GDD surface to trusted
     /// repos, and such a leg still serves HEAD content that no snapshot pin
     /// describes. Enforces what stays checkable without a path: a WIRED gate plus
     /// a `Trusted` root this artifact could actually write under (UNBOUND =
@@ -2172,8 +2171,8 @@ impl HyllaServer {
     /// The checkout `artifact`'s root-relative path ids resolve against, as
     /// ingest recorded it in settings.db.
     ///
-    /// Machine-local by construction: the corpus holds no absolute path (DL-348
-    /// item 4), so this is the ONLY binding from an artifact to a directory, and
+    /// Machine-local by construction: the corpus holds no absolute path, so
+    /// this is the ONLY binding from an artifact to a directory, and
     /// an absent one REFUSES. It is deliberately not inferred from the trust
     /// table — one trusted directory may cover many artifacts, and picking one
     /// would be a guess that lands bytes in the wrong tree.
@@ -2193,7 +2192,7 @@ impl HyllaServer {
     }
 
     /// Where a graph path names a file on THIS machine: the artifact's recorded
-    /// checkout joined to the root-relative path ids carry since DL-348 item 4.
+    /// checkout joined to the root-relative path ids carry.
     ///
     /// An ALREADY-ABSOLUTE path is returned untouched and needs no checkout
     /// record — it is a locator minted before the ruling and it already names a
@@ -2364,7 +2363,7 @@ impl HyllaServer {
     /// later promotes the WHOLE band (pre-crash rows + resumed edits) as one
     /// snapshot.
     ///
-    /// Doubly gated (sol F4, DL-84 S2): authority scope
+    /// Doubly gated (sol F4, S2): authority scope
     /// ([`Self::enforce_write_binding`], pre-read) so a bound spawn resumes ONLY
     /// its pinned artifact/branch, THEN the per-band session-identity registry
     /// ([`Self::enforce_write_session`]) so a RIVAL BOUND identity cannot
@@ -2429,7 +2428,7 @@ impl HyllaServer {
             });
         }
 
-        // sol F4 (DL-84 S2): resume is a BAND-MUTATING remedy, so it must pass the
+        // sol F4 (S2): resume is a BAND-MUTATING remedy, so it must pass the
         // SAME session-identity gate the edit + abandon legs do — otherwise a RIVAL
         // whose write was already refused by `SessionIdentityMismatch` could call
         // resume to CLEAR the live session's pin and hijack its band (or abandon it
@@ -2580,10 +2579,10 @@ impl HyllaServer {
 
         // An env file's bytes may be secrets, and this read hands them to the
         // caller: refused as the graph names it and as the disk resolves it,
-        // so a symlink cannot read one under another name (DL-408).
+        // so a symlink cannot read one under another name.
         refuse_env_path(locator.file_path.as_str(), locator.file_path.as_str())?;
-        // Same resolution as the write legs: the graph's path is root-relative
-        // (DL-348 item 4), and a read that resolved it against `cwd` would show
+        // Same resolution as the write legs: the graph's path is root-relative,
+        // and a read that resolved it against `cwd` would show
         // an agent bytes no edit could land in.
         let disk_path = self.locate_on_disk(&artifact, &locator.file_path).await?;
         let plan = self.trust_gate(disk_path.as_str(), &artifact).await?;
@@ -2629,7 +2628,7 @@ impl HyllaServer {
     /// result into the graph as a GDD WORKING-BAND op set
     /// (`reingest_intersection_working_set`) — every open node of the edited
     /// file, not just the one bage rewrote — landed through ONE
-    /// atomic `advance_working_set` (DL-5/DL-9/DL-11). A mid-session edit
+    /// atomic `advance_working_set`. A mid-session edit
     /// advances the file's open rows IN PLACE (no per-edit committed mint, no
     /// per-edit history row); a contained-child deletion closes in the SAME
     /// fold. Per-node CAS (working snapshot + `region_hash`) closes the TOCTOU
@@ -2648,7 +2647,7 @@ impl HyllaServer {
     ) -> Result<GraphEditOutput, GddToolError> {
         // D4b: authority-bind gate FIRST — a bound spawn writing outside its
         // pinned artifact/branch is refused before ANY read/disk/graph op.
-        // Identity presence-gated only (DL-82): no output slot threads it yet.
+        // Identity presence-gated only: no output slot threads it yet.
         let artifact = scope
             .artifact()
             .cloned()
@@ -2676,7 +2675,7 @@ impl HyllaServer {
             .clone()
             .ok_or_else(|| GddToolError::NotByteAddressable(node_id.to_string()))?;
 
-        // The graph holds a root-relative path (DL-348 item 4); disk needs the
+        // The graph holds a root-relative path; disk needs the
         // checkout it is relative to. Resolved BEFORE the trust gate, because
         // gating the relative string would canonicalize it against this
         // process's `cwd` — a directory that has nothing to do with the artifact.
@@ -2687,14 +2686,14 @@ impl HyllaServer {
             canonicalize_for_trust(disk_path.as_str())?.as_str(),
         )?;
 
-        // DL-1/DL-10/DL-12 + D4c: refuse an untrusted repo BEFORE the coordinator
+        // D4c: refuse an untrusted repo BEFORE the coordinator
         // touches disk. Canonicalizes the node's real file path first, so a
         // symlinked path cannot escape the trusted subtree. S1: the trust DECISION
         // runs here; the first-write CAS is deferred to `reserve` just before the
         // disk write below (so a mid-flight read failure never leaves a pin).
         let plan = self.trust_gate(disk_path.as_str(), &artifact).await?;
 
-        // L2 (DL-40 · DL-60 fork 8): AFTER trust, refuse a CODE-language edit whose
+        // L2: AFTER trust, refuse a CODE-language edit whose
         // language has no configured LSP; doc + config grammars (Text/Markdown +
         // Json/Yaml/Toml/Xml/Makefile) are exempt. Runs before `reserve` so a
         // refusal leaves nothing pinned. Classifies the CANONICAL target the trust
@@ -2717,7 +2716,7 @@ impl HyllaServer {
         // S1: RESERVE the trusted-root bind immediately before the write — a rival
         // artifact loses the CAS and is rejected here, pre-mutation.
         let reservation = self.reserve(plan, &artifact).await?;
-        // DL-86: arm the cancellation guard the instant the pin is held.
+        // Arm the cancellation guard the instant the pin is held.
         let guard =
             ReservationGuard::new(self.trust().cloned(), artifact.clone(), vec![reservation]);
 
@@ -2737,7 +2736,7 @@ impl HyllaServer {
         // untouched (`applied_landed_disk` = false → released).
         let applied = self.gdd().apply_edit(&resolver, &node_id, new_text);
         let mutated = applied_landed_disk(&applied);
-        // DL-86: disk bytes landed → an abort now PROMOTES the pin, never releases.
+        // Disk bytes landed → an abort now PROMOTES the pin, never releases.
         if mutated {
             guard.mark_landed();
         }
@@ -2753,7 +2752,7 @@ impl HyllaServer {
             // id below is keyed on the root-relative one, so the result is put
             // back into graph terms before anything reads it. Skipping this both
             // fails the fold's path check and would republish the checkout root
-            // into the graph, which is the defect DL-348 item 4 closes.
+            // into the graph.
             let mut edit_result = applied.result;
             edit_result.path = graph_path.as_str().to_owned();
 
@@ -2782,7 +2781,7 @@ impl HyllaServer {
             }
             drop(stream);
 
-            // Fold the edit into a WORKING-BAND op set (DL-5/DL-9/DL-11) instead
+            // Fold the edit into a WORKING-BAND op set instead
             // of a committed `apply_cas` mint: each surviving node advances IN
             // PLACE (first-edit-vs-in-place inferred by the adapter from the open
             // row's band), each deleted contained child closes at
@@ -2826,7 +2825,7 @@ impl HyllaServer {
     ///
     /// The node opens at `working(head_band, 1)` — a mid-session WORKING
     /// snapshot inside the artifact's CURRENT committed band, NEVER a fresh
-    /// committed mint (DL-9/DL-11): a whole-file create is an uncommitted edit
+    /// committed mint: a whole-file create is an uncommitted edit
     /// that `hylla_gdd_commit` re-stamps into band `head_band+1` later. Opening
     /// at the working band keeps the create VISIBLE at HEAD yet absent from any
     /// prior committed `as_of` read.
@@ -2839,19 +2838,19 @@ impl HyllaServer {
     ) -> Result<GraphEditOutput, GddToolError> {
         // D4b: authority-bind gate BEFORE trust/scope and BEFORE bage writes
         // bytes — a bound spawn creating outside its pinned artifact/branch is
-        // refused with nothing touched. Identity presence-gated only (DL-82).
+        // refused with nothing touched. Identity presence-gated only.
         // D7/D8: S2 band pin; guard clears it on a refused/failed first write.
         let session_pin = self.enforce_write_session(&artifact).await?;
         // Crash-recovery SESSION gate: refuse the first edit against a stranded
         // working band this process never opened (resume|abandon).
         self.guard_fresh_or_adopted_band(&artifact).await?;
-        // DL-1/DL-10/DL-12 + D4c: refuse an untrusted repo BEFORE bage writes
+        // D4c: refuse an untrusted repo BEFORE bage writes
         // bytes. S1: the trust DECISION runs here; the first-write CAS is deferred
         // to `reserve` just before the disk write (so the scope/Exists rejects
         // below never leave a pin).
         let LegPath { rel: path, disk } = self.resolve_leg_path(&artifact, &path).await?;
         let plan = self.trust_gate(&disk, &artifact).await?;
-        // L2 (DL-40 · DL-60 fork 8): AFTER trust, refuse a CODE-language create
+        // L2: AFTER trust, refuse a CODE-language create
         // whose language has no configured LSP; doc + config grammars (`.txt`,
         // `LICENSE`, `Cargo.toml`, `*.yml`, `Makefile`, …) are exempt and proceed
         // in bage's whole-file/structural mode. Nothing pinned yet. Classifies the
@@ -2875,7 +2874,7 @@ impl HyllaServer {
         // S1: RESERVE the trusted-root bind immediately before the disk write — a
         // rival artifact loses the CAS and is rejected here, pre-mutation.
         let reservation = self.reserve(plan, &artifact).await?;
-        // DL-86: arm the cancellation guard the instant the pin is held.
+        // Arm the cancellation guard the instant the pin is held.
         let guard =
             ReservationGuard::new(self.trust().cloned(), artifact.clone(), vec![reservation]);
 
@@ -2890,7 +2889,7 @@ impl HyllaServer {
         // NOTHING (`Ok` = false → released).
         let created = self.gdd().create_file(&disk, &content);
         let mutated = created.is_ok();
-        // DL-86: file bytes landed → an abort now PROMOTES the pin, never releases.
+        // File bytes landed → an abort now PROMOTES the pin, never releases.
         if mutated {
             guard.mark_landed();
         }
@@ -2935,7 +2934,7 @@ impl HyllaServer {
             // working-band `version_start` once the artifact has committed
             // history (head band >= 1) — the common post-ingest path — so a
             // create-after-ingest went through `apply` would fail structurally.
-            // The `Open` op writes the working row directly (DL-9).
+            // The `Open` op writes the working row directly.
             self.storage()
                 .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node })])
                 .await
@@ -2962,7 +2961,7 @@ impl HyllaServer {
     /// open row's snapshot + `region_hash` and closes at its OWN derived
     /// `working(N, seq+1)` (a committed open row closes at `working(N, 1)`; an
     /// already-working row — a create/edit this session — at `working(N, seq+1)`),
-    /// so a created-this-session node closes cleanly too. NO successor row (DL-11):
+    /// so a created-this-session node closes cleanly too. NO successor row:
     /// the deletion is VISIBLE at HEAD yet the node stays readable at any prior
     /// committed `as_of`; `hylla_gdd_commit` re-stamps the band later.
     ///
@@ -2981,7 +2980,7 @@ impl HyllaServer {
     ) -> Result<GraphEditOutput, GddToolError> {
         // D4b: authority-bind gate FIRST — a bound spawn deleting outside its
         // pinned artifact/branch is refused before the drift gate / graph close
-        // / disk unlink. Identity presence-gated only (DL-82).
+        // / disk unlink. Identity presence-gated only.
         let artifact = scope
             .artifact()
             .cloned()
@@ -2991,7 +2990,7 @@ impl HyllaServer {
         // Crash-recovery SESSION gate: refuse the first edit against a stranded
         // working band this process never opened (resume|abandon).
         self.guard_fresh_or_adopted_band(&artifact).await?;
-        // DL-1/DL-10/DL-12 + D4c: refuse an untrusted repo BEFORE the drift gate
+        // D4c: refuse an untrusted repo BEFORE the drift gate
         // / graph close / disk unlink — no state is read or mutated first. S1: the
         // trust DECISION runs here; the first-write CAS is deferred to `reserve`
         // just before the graph close (so the scope/drift rejects never leave a pin).
@@ -3038,7 +3037,7 @@ impl HyllaServer {
         // advanced), never release it to a rival. Track it so `settle_reservations`
         // discriminates a post-close unlink failure (RETAIN) from a graph-close
         // failure (RELEASE — nothing durable).
-        // DL-86: arm the cancellation guard the instant the pin is held.
+        // Arm the cancellation guard the instant the pin is held.
         let guard =
             ReservationGuard::new(self.trust().cloned(), artifact.clone(), vec![reservation]);
         let mut graph_closed = false;
@@ -3048,7 +3047,7 @@ impl HyllaServer {
             // Empty when no graph node exists under the path (a bare on-disk file);
             // then only the unlink runs and no graph reject is possible.
             if !ops.is_empty() {
-                // DL-86 (finding 5): mark BEFORE the durable await — an abort
+                // Mark BEFORE the durable await — an abort
                 // parked at the advance await AFTER its txn commits must PROMOTE
                 // the pin, never RELEASE it to a rival (the release-after-commit
                 // blocker; run_gdd_commit already marks pre-await). A spurious mark
@@ -3101,7 +3100,7 @@ impl HyllaServer {
     /// V2b-F1); each source CLOSEs at its OWN `working(N, seq+1)` derived by the
     /// fold — for the common single-source relocate these coincide, so the source
     /// closes exactly where the destination opens. A mid-session relocate, NEVER a
-    /// committed mint (DL-9); `hylla_gdd_commit` re-stamps the band later.
+    /// committed mint; `hylla_gdd_commit` re-stamps the band later.
     async fn run_move_file(
         &self,
         scope: Scope,
@@ -3112,13 +3111,13 @@ impl HyllaServer {
     ) -> Result<GraphEditOutput, GddToolError> {
         // D4b: authority-bind gate FIRST — a bound spawn moving outside its
         // pinned artifact/branch is refused before any trust/coordinator/disk
-        // op. Identity presence-gated only (DL-82).
+        // op. Identity presence-gated only.
         // D7/D8: S2 band pin; guard clears it on a refused/failed first write.
         let session_pin = self.enforce_write_session(&artifact).await?;
         // Crash-recovery SESSION gate: refuse the first edit against a stranded
         // working band this process never opened (resume|abandon).
         self.guard_fresh_or_adopted_band(&artifact).await?;
-        // DL-1/DL-10/DL-12 + D4c: BOTH endpoints must be trusted — a relocate
+        // D4c: BOTH endpoints must be trusted — a relocate
         // reads the source AND writes bytes at the destination — checked BEFORE
         // any coordinator/disk op. S1: the trust DECISIONS run here; the first-write
         // CAS for each endpoint is deferred to `reserve` just before the disk move
@@ -3133,7 +3132,7 @@ impl HyllaServer {
         } = self.resolve_leg_path(&artifact, &to).await?;
         let plan_from = self.trust_gate(&from_disk, &artifact).await?;
         let plan_to = self.trust_gate(&to_disk, &artifact).await?;
-        // L2 (DL-40 · DL-60 fork 8): AFTER trust, LSP-gate ONLY the DESTINATION (it
+        // L2: AFTER trust, LSP-gate ONLY the DESTINATION (it
         // mints a code-kind node, like `create`); the SOURCE is a hash-gated
         // whole-file relocate with no structural claim — a REMOVAL leg, never
         // gated. Doc + config dest grammars are exempt. Classifies the CANONICAL
@@ -3165,7 +3164,7 @@ impl HyllaServer {
                 return Err(e);
             }
         };
-        // DL-86: arm the cancellation guard over BOTH held pins (built AFTER both
+        // Arm the cancellation guard over BOTH held pins (built AFTER both
         // reserves won, so the second-reserve-failure path above still releases
         // the first synchronously).
         let guard = ReservationGuard::new(
@@ -3189,7 +3188,7 @@ impl HyllaServer {
             .gdd()
             .move_file(&from_disk, &to_disk, &expected_raw_hash);
         let mutated = moved.is_ok();
-        // DL-86: disk relocate landed → an abort now PROMOTES both pins.
+        // Disk relocate landed → an abort now PROMOTES both pins.
         if mutated {
             guard.mark_landed();
         }
@@ -3229,7 +3228,7 @@ impl HyllaServer {
                 enrichment: None,
             };
 
-            // ONE atomic working-band fold (DL-9/DL-11): CLOSE each source open
+            // ONE atomic working-band fold: CLOSE each source open
             // row + OPEN the destination, all-or-nothing. Routed through
             // `advance_working_set`, NOT `apply` — a source CREATED-then-moved
             // carries a working `version_start` `apply`'s V7 guard rejects, and
@@ -3269,7 +3268,7 @@ impl HyllaServer {
 
     /// The `add_node` leg: mints ONE graph-only working-band node (no file leg,
     /// `locator: None` always — a located node comes from ingest / the file
-    /// legs, never a shadow-metadata mint). Trust-gates `repo_path` (DL-1), scope-
+    /// legs, never a shadow-metadata mint). Trust-gates `repo_path`, scope-
     /// gates `kind`, V7-guards a pre-existing identity, then OPENs above any
     /// closed history the identity holds (V2b-F1, via `next_working`'s fresh-id
     /// consult) through the atomic working-band leg — NOT `apply` (whose V7
@@ -3282,13 +3281,13 @@ impl HyllaServer {
         // D4b: resolve the pinned-scope target FIRST (pure validation, no IO),
         // then the authority-bind gate BEFORE trust/scope/graph — a bound spawn
         // minting outside its pinned artifact/branch is refused with nothing
-        // touched. Identity presence-gated only (DL-82).
+        // touched. Identity presence-gated only.
         let (artifact, scope) = resolve_meta_scope(
             params.corpus,
             params.artifact_id.as_deref(),
             params.branch.as_deref(),
         )?;
-        // DL-405, DL-408: a node named for an env file would carry what the
+        // A node named for an env file would carry what the
         // caller sends as that file's content into the graph.
         refuse_env_path(&params.segment, &params.segment)?;
         refuse_env_path(&params.name, &params.name)?;
@@ -3327,7 +3326,7 @@ impl HyllaServer {
         // S1: RESERVE the trusted-root bind immediately before the advance — a
         // rival artifact loses the CAS and is rejected here, pre-mutation.
         let reservation = self.reserve(plan, &artifact).await?;
-        // DL-86: arm the cancellation guard the instant the pin is held.
+        // Arm the cancellation guard the instant the pin is held.
         let guard =
             ReservationGuard::new(self.trust().cloned(), artifact.clone(), vec![reservation]);
         let node = Node {
@@ -3357,7 +3356,7 @@ impl HyllaServer {
         // flag: the single advance is all-or-nothing, so Ok-vs-Err is the whole
         // discriminator.
         let outcome: Result<GraphEditMetaOutput, GddToolError> = async {
-            // DL-86 (finding 5): mark BEFORE the durable await — an abort at the
+            // Mark BEFORE the durable await — an abort at the
             // advance await AFTER its txn commits must PROMOTE, never RELEASE (the
             // release-after-commit blocker). The normal Err path still releases:
             // settle uses `durable_mutation: false` + the Err outcome, NOT this
@@ -3419,7 +3418,7 @@ impl HyllaServer {
         // trust/scope/graph — a bound spawn's `(artifact_id, branch)` is now
         // constrained to its pinned identity, not just the `repo_path` trust
         // decision. A stray-artifact edge mint is refused with nothing touched.
-        // Identity presence-gated only (DL-82).
+        // Identity presence-gated only.
         let (artifact, scope) = resolve_meta_scope(
             params.corpus,
             params.artifact_id.as_deref(),
@@ -3490,7 +3489,7 @@ impl HyllaServer {
         // S1: RESERVE the trusted-root bind immediately before the advance — a
         // rival artifact loses the CAS and is rejected here, pre-mutation.
         let reservation = self.reserve(plan, &artifact).await?;
-        // DL-86: arm the cancellation guard the instant the pin is held.
+        // Arm the cancellation guard the instant the pin is held.
         let guard =
             ReservationGuard::new(self.trust().cloned(), artifact.clone(), vec![reservation]);
 
@@ -3500,7 +3499,7 @@ impl HyllaServer {
         // finding 2: an unsettled ref is reaped on the next open), any reject
         // RELEASES it (each advance is atomic — nothing landed).
         let outcome: Result<GraphEditEdgeOutput, GddToolError> = async {
-            // DL-86 (finding 5): mark BEFORE the durable await(s) — covers BOTH the
+            // Mark BEFORE the durable await(s) — covers BOTH the
             // initial mint and the single in-band re-add retry below, so an abort
             // parked at either advance await AFTER its txn commits PROMOTES the pin,
             // never RELEASES it (the release-after-commit blocker). The normal Err
@@ -3558,7 +3557,7 @@ impl HyllaServer {
         // D4b: resolve the pinned-scope target FIRST, then the authority-bind
         // gate BEFORE trust/scope/graph — a bound spawn closing an edge outside
         // its pinned artifact/branch is refused with nothing touched. Identity
-        // presence-gated only (DL-82).
+        // presence-gated only.
         let (artifact, scope) = resolve_meta_scope(
             params.corpus,
             params.artifact_id.as_deref(),
@@ -3643,14 +3642,14 @@ impl HyllaServer {
         // S1: RESERVE the trusted-root bind immediately before the advance — a
         // rival artifact loses the CAS and is rejected here, pre-mutation.
         let reservation = self.reserve(plan, &artifact).await?;
-        // DL-86: arm the cancellation guard the instant the pin is held.
+        // Arm the cancellation guard the instant the pin is held.
         let guard =
             ReservationGuard::new(self.trust().cloned(), artifact.clone(), vec![reservation]);
         // S1: route the atomic close through `settle_reservations` — Ok RETAINS the
         // pin (durable TOFU claim; the success path MUST settle, sol r3 finding 2),
         // a rejected (atomic) close RELEASES it (nothing landed).
         let outcome: Result<GraphEditEdgeOutput, GddToolError> = async {
-            // DL-86 (finding 5): mark BEFORE the durable await — an abort at the
+            // Mark BEFORE the durable await — an abort at the
             // close await AFTER its txn commits must PROMOTE, never RELEASE (the
             // release-after-commit blocker). Normal Err still releases (settle uses
             // `durable_mutation: false` + Err, not this abort-only flag).
@@ -3673,7 +3672,7 @@ impl HyllaServer {
     }
 
     /// The `update_metadata` leg: an IN-PLACE working-band advance of an
-    /// existing node's `name`/`content` (no new history row, DL-5(c)). The CAS
+    /// existing node's `name`/`content` (no new history row). The CAS
     /// anchor is derived from the PRE-READ (TOCTOU-close, same posture as
     /// edit_region's fold): `region_hash` for a LOCATED node, its
     /// [`NodeCore::content_fingerprint`] for a locator-less one (the dual-role
@@ -3686,7 +3685,7 @@ impl HyllaServer {
         // D4b: resolve the pinned-scope target FIRST, then the authority-bind
         // gate BEFORE trust/scope/graph — a bound spawn advancing metadata
         // outside its pinned artifact/branch is refused with nothing touched.
-        // Identity presence-gated only (DL-82).
+        // Identity presence-gated only.
         let (artifact, scope) = resolve_meta_scope(
             params.corpus,
             params.artifact_id.as_deref(),
@@ -3716,7 +3715,7 @@ impl HyllaServer {
         let node_id = super::search::parse_node_id(params.node_id.as_str());
         let node = self.storage().get_node(&scope, &node_id).await?;
         self.scope().check_write(node.core.kind.as_str())?;
-        // DL-405, DL-408: neither a new name nor the target itself may be an
+        // Neither a new name nor the target itself may be an
         // env file.
         for named in params
             .name
@@ -3762,7 +3761,7 @@ impl HyllaServer {
                 return Err(e);
             }
         };
-        // DL-86: arm the cancellation guard over BOTH held pins (built AFTER both
+        // Arm the cancellation guard over BOTH held pins (built AFTER both
         // reserves won, so the second-reserve-failure path above still releases
         // the first synchronously).
         let guard = ReservationGuard::new(
@@ -3775,7 +3774,7 @@ impl HyllaServer {
         // settle, sol r3 finding 2), a rejected (atomic) advance RELEASES both
         // (nothing landed).
         let outcome: Result<GraphEditMetaOutput, GddToolError> = async {
-            // DL-86 (finding 5): mark BEFORE the durable await — an abort at the
+            // Mark BEFORE the durable await — an abort at the
             // advance await AFTER its txn commits must PROMOTE both pins, never
             // RELEASE them (the release-after-commit blocker). Normal Err still
             // releases (settle uses `durable_mutation: false` + Err).
@@ -3840,9 +3839,9 @@ impl HyllaServer {
     /// `seq` one past the highest working sub-seq CONSUMED in `band` by either
     /// source (`1` when none is). Strictly forward of every touched row yet
     /// BELOW committed band `band+1` — a mid-session WORKING mutation, never a
-    /// committed mint (DL-9/DL-11); `hylla_gdd_commit` promotes the band later.
+    /// committed mint; `hylla_gdd_commit` promotes the band later.
     ///
-    /// The band is CLAMPED to `>= 1` (DL-70 ruling 6 + DL-69 ruling 1): working
+    /// The band is CLAMPED to `>= 1`: working
     /// bands start at N=1, so a fresh / band-0 corpus (`artifact_head_band == 0`,
     /// no committed ingest yet) mints `working(1, seq)`, never `working(0, seq)`
     /// — a `working(0, seq)` value (1..SCALE-1) is now LEGACY-COMMITTED content
@@ -3885,7 +3884,7 @@ impl HyllaServer {
         nodes: &[Node],
         fresh_ids: &[NodeId],
     ) -> Result<Snapshot, GddToolError> {
-        // Clamp to band >= 1 (DL-70 r6): a fresh/band-0 corpus mints working(1,
+        // Clamp to band >= 1: a fresh/band-0 corpus mints working(1,
         // seq); an ingested artifact's head band N (>= 1) is unchanged.
         let band = self.artifact_head_band(artifact).await?.max(1);
         let mut max_seq = 0;
@@ -3929,7 +3928,7 @@ impl HyllaServer {
         Ok(out)
     }
 
-    /// DL-1/DL-10/DL-12 trust gate: REFUSES a GDD leg whose target filesystem
+    /// Trust gate: REFUSES a GDD leg whose target filesystem
     /// path is not explicitly `Trusted`, BEFORE any coordinator/disk mutation.
     ///
     /// Order is load-bearing: `fs::canonicalize` FIRST (resolving symlinks +
@@ -3948,7 +3947,7 @@ impl HyllaServer {
     ///
     /// TARGET-BINDING (D4c, AF22/sol MAJOR-3 fix; S1 reserve-before-write): a
     /// `Trusted` decision is NOT sufficient on its own — the trusted ROOT is bound
-    /// to a single `artifact_id` (branch OUT of the key, DL-82), and `artifact`
+    /// to a single `artifact_id` (branch OUT of the key), and `artifact`
     /// (the leg's resolved target) MUST match it. Trusted sub-cases:
     /// - bound to a DIFFERENT artifact → refuse with
     ///   [`GddToolError::TrustBindingMismatch`] naming BOTH (a trusted
@@ -4031,7 +4030,7 @@ impl HyllaServer {
         }
     }
 
-    /// L2 (DL-40 · DL-60 fork 8) LSP gate over the THREE-way refusal matrix:
+    /// L2 LSP gate over the THREE-way refusal matrix:
     /// `docs` = **exempt** · `config` grammars = grammar-**only** (exempt) ·
     /// `code` grammars = grammar **+ LSP** (gated). Refuses a CODE-language GDD
     /// write leg whose language has NO server in the BYO L1 registry — placed
@@ -4047,7 +4046,7 @@ impl HyllaServer {
     /// would refuse every `Cargo.toml`/`*.yml`/`*.json`/`Makefile` write on a
     /// machine with no registered server (Makefile has no mainstream LSP at all —
     /// un-editable forever); config edits ride bage's structural parse instead
-    /// (DL-60 fork 8, the BLOCKER this split fixes). G12 dogfood depends on plain +
+    /// (the BLOCKER this split fixes). G12 dogfood depends on plain +
     /// config files being writable.
     ///
     /// CODE TARGETS require a DECLARED server: a code language with no
@@ -4074,7 +4073,7 @@ impl HyllaServer {
     /// proves runnability by SPAWNING each declared candidate. Do not read a
     /// passing gate as "the stack can format/lint/serve this language".
     ///
-    /// SCOPE (DL-60 fork 8 ratification): the gate fires ONLY on CONTENT-LANDING
+    /// SCOPE: the gate fires ONLY on CONTENT-LANDING
     /// code legs — `edit_region`, `create_file`, and a `move_file` DESTINATION.
     /// REMOVAL legs (`delete_file`, `move_file` SOURCE) are NOT gated: removing
     /// bytes / vacating a path makes no structural claim and needs no server, so
@@ -4451,7 +4450,7 @@ impl HyllaServer {
     /// diagnosable. Wrapping a leg's whole body in one `async {…}` and routing its
     /// `Result` here makes every path — read OR write — settle identically.
     ///
-    /// DL-86 U3: takes the leg's [`ReservationGuard`] by value and DISARMS it at
+    /// U3: takes the leg's [`ReservationGuard`] by value and DISARMS it at
     /// entry (before any await) — the guard's Drop only fires if this settle is
     /// never reached (an rmcp future abort in the guard-construction->settle
     /// window). The held reserves are read back from the guard (its single-owner
@@ -4569,8 +4568,8 @@ impl HyllaServer {
         self.gdd_write_lock(artifact).write_owned().await
     }
 
-    /// D5b: commits the GDD session's working band. Order (DL-82 ruling 3,
-    /// forced by the hash dependency): gix-commit FIRST — the hash the promote
+    /// D5b: commits the GDD session's working band. Order
+    /// (forced by the hash dependency): gix-commit FIRST — the hash the promote
     /// records — THEN [`hylla_storage::Storage::promote_working`], which
     /// re-stamps the band to `committed(N+1)` and records the write-once
     /// hash->ordinal mapping in ONE atomic txn.
@@ -4586,8 +4585,8 @@ impl HyllaServer {
     /// working-band graph rows but NO file paths, so there is nothing
     /// file-backed to git-commit. It promotes with `git_hash: None` (the storage
     /// seam already supports a hashless mapping row) and returns `commit: None`.
-    /// The identity gate is KEPT even though no git signature is minted (DL-73
-    /// ruling: uniform gate order, one contract — every promote demands a wired
+    /// The identity gate is KEPT even though no git signature is minted
+    /// (uniform gate order, one contract — every promote demands a wired
     /// author, hashless or not); trust / authority / band-lock / drift all apply
     /// identically (the drift loop is a no-op over the empty file set).
     ///
@@ -4644,7 +4643,7 @@ impl HyllaServer {
         let (band, session_paths) = self
             .session_working_paths(&artifact, &scope, &params.repo_path)
             .await?;
-        // DL-405, DL-408: no leg writes an env file, so one here came from
+        // No leg writes an env file, so one here came from
         // outside GDD;
         // committing it would still stage it into git and the promoted graph.
         for sp in &session_paths {
@@ -4689,7 +4688,7 @@ impl HyllaServer {
         // trusted root, so the TOFU first-write CAS binds uniformly (settle
         // releases it on any failure).
         let reservation = self.reserve(plan, &artifact).await?;
-        // DL-86: arm the cancellation guard the instant the pin is held.
+        // Arm the cancellation guard the instant the pin is held.
         let guard =
             ReservationGuard::new(self.trust().cloned(), artifact.clone(), vec![reservation]);
         let outcome: Result<GddCommitOutput, GddToolError> = async {
@@ -4701,7 +4700,7 @@ impl HyllaServer {
                 // NOT the orphan-carrying `PromoteAfterCommit`. All prior gates
                 // (authority, band lock, identity KEEP, trust, reserve) already
                 // ran identically to the file path.
-                // DL-86: the hashless graph promote is the durable step — mark it
+                // The hashless graph promote is the durable step — mark it
                 // so an abort at the promote await PROMOTES the pin, not releases.
                 guard.mark_landed();
                 let report = self
@@ -4782,7 +4781,7 @@ impl HyllaServer {
                         snapshot: m.snapshot.value(),
                     });
                 }
-                // DL-86: the hashless graph promote (reused HEAD + genuine graph
+                // The hashless graph promote (reused HEAD + genuine graph
                 // delta) is the durable step — mark before its await.
                 guard.mark_landed();
                 let report = self
@@ -4836,7 +4835,7 @@ impl HyllaServer {
             // THEN promote the band, recording the hash->ordinal mapping. A
             // promote failure AFTER the commit landed is a LOUD orphan-carrying
             // error (retry is idempotent via the reused hash + write-once map).
-            // DL-86: the git commit ALREADY landed (git_commit_session returned) —
+            // The git commit ALREADY landed (git_commit_session returned) —
             // there is NO await between it and this promote on the fresh path, so
             // marking here PROMOTES the pin on an abort at the promote await, never
             // releasing it to a rival who could build on our orphan commit.
@@ -5427,8 +5426,8 @@ struct LegPath {
     disk: String,
 }
 
-/// Refuses a leg whose target, as `checked` names it, is an env file
-/// (DL-405, DL-408). Called on the path as named AND as the filesystem
+/// Refuses a leg whose target, as `checked` names it, is an env file.
+/// Called on the path as named AND as the filesystem
 /// resolves it, so a symlink cannot carry a read or write to an env file
 /// under another name.
 fn refuse_env_path(named: &str, checked: &str) -> Result<(), GddToolError> {
@@ -5473,7 +5472,7 @@ fn root_relative(raw: &str) -> Result<Utf8PathBuf, GddToolError> {
 }
 
 /// Canonicalizes `path` to its real on-disk form (resolving symlinks + `..`)
-/// for the DL-12 trust check. A create / move-destination leaf need not exist
+/// for the trust check. A create / move-destination leaf need not exist
 /// yet: on `NotFound`, canonicalize the existing PARENT (which resolves every
 /// symlink in the prefix — the escape vector) and re-attach the not-yet-present
 /// final component. Any other IO failure — or a non-UTF-8 canonical path — is a
@@ -5524,7 +5523,7 @@ fn canonicalize_for_trust(path: &str) -> Result<Utf8PathBuf, GddToolError> {
 /// Re-writes a node-locator `file_path` to its repo-RELATIVE form for git tree
 /// staging.
 ///
-/// An ALREADY-RELATIVE `file_path` is returned UNCHANGED: since DL-348 item 4 a
+/// An ALREADY-RELATIVE `file_path` is returned UNCHANGED: a
 /// locator is relative to the artifact root, which is the repo root git stages
 /// against, so it is already the answer. Passing it to `canonicalize` instead
 /// would resolve it against the SERVING PROCESS'S `cwd` — a directory with
@@ -6196,7 +6195,7 @@ fn disk_entry_kind(_meta: &std::fs::Metadata) -> gix::object::tree::EntryKind {
     gix::object::tree::EntryKind::Blob
 }
 
-// L2 (DL-40) grammar-load-failure half — DROPPED, documented per orch ruling.
+// L2 grammar-load-failure half — DROPPED, documented per orch ruling.
 //
 // The ratified L2 gate had TWO refusal triggers: (1) a REGISTERED code language
 // whose grammar fails to LOAD at runtime, and (2) a code language with no
@@ -6224,7 +6223,7 @@ fn file_node_kind(path: &str) -> &'static str {
     }
 }
 
-/// The GDD grammar class governing the L2 LSP refusal matrix (DL-60 fork 8):
+/// The GDD grammar class governing the L2 LSP refusal matrix:
 /// `code` = grammar **+ LSP** · `config` = grammar-**only** · `docs` = **exempt**.
 /// Distinct from [`file_node_kind`]'s doc/code NODE split: a config grammar mints
 /// a `file.Source` structural node yet is LSP-EXEMPT here.
@@ -6247,7 +6246,7 @@ enum GrammarClass {
 /// unclassified language errs toward REQUIRING a server, never toward silently
 /// skipping the gate. `Json`/`Yaml`/`Toml`/`Xml` are data-serialization formats
 /// and `Makefile` a build manifest — all parse structurally through bage but have
-/// no de-facto editing language server, so they edit grammar-only (DL-60 fork 8).
+/// no de-facto editing language server, so they edit grammar-only.
 fn grammar_class(path: &str) -> GrammarClass {
     match Lang::for_path(path) {
         Lang::Markdown | Lang::Text => GrammarClass::Doc,
@@ -6348,11 +6347,11 @@ mod tests {
 
     /// A [`TrustGate`] that trusts the CANONICALIZED system temp dir, so every
     /// gdd test's `tempfile::tempdir()` path resolves `Trusted` through the T2
-    /// gate (the trusted-repo pass-through, DL-1). Canonicalized on the STORED
+    /// gate (the trusted-repo pass-through). Canonicalized on the STORED
     /// side too so the macOS `/var`→`/private/var` symlink matches the tool's
     /// own canonicalized query.
     ///
-    /// L2 (DL-40): ALSO registers L1 LSP rows for the code languages the fixtures
+    /// L2: ALSO registers L1 LSP rows for the code languages the fixtures
     /// exercise (`go`, `rust`) so a code-language write leg passes the post-trust
     /// `lsp_gate`. `python` is deliberately LEFT UNREGISTERED — the refusal tests
     /// drive a `.py` target to prove the fail-closed miss.
@@ -6373,7 +6372,7 @@ mod tests {
         db
     }
 
-    /// L2 (DL-40): registers L1 LSP rows for the code languages the GDD fixtures
+    /// L2: registers L1 LSP rows for the code languages the GDD fixtures
     /// exercise (`go`, `rust`, `bash` for the `run.sh` executable-bit fixture) so a
     /// trusted code-language write leg passes the post-trust `lsp_gate`. `python` is
     /// deliberately LEFT UNREGISTERED — the refusal tests drive a `.py` target to
@@ -6394,7 +6393,7 @@ mod tests {
     }
 
     /// A [`TrustGate`] over an EMPTY trust table: every path resolves `Unknown`
-    /// — the headless-agent refusal path (DL-1/DL-10).
+    /// — the headless-agent refusal path.
     async fn empty_trust() -> TrustGate {
         TrustGate::new(SettingsDb::open_in_memory().await.expect("settings db"))
     }
@@ -6509,7 +6508,7 @@ mod tests {
         let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
         // Seeded committed (band-0, `Snapshot::new(1)`); `apply` rejects a true
         // working row, so the row starts committed and the FIRST edit close+mints
-        // its working successor (DL-71 first-edit leg).
+        // its working successor (first-edit leg).
         let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
         let server = server_with(n, scope.clone(), ScopeBinding::unrestricted()).await;
         let wal = server
@@ -6614,7 +6613,7 @@ mod tests {
         (server, scope, id, root)
     }
 
-    /// The DL-348 item 4 shape end to end: the graph holds a ROOT-RELATIVE
+    /// The root-relative locator shape end to end: the graph holds a ROOT-RELATIVE
     /// locator, the recorded checkout is what turns it into a file, and what
     /// comes back out is the relative path again — never the checkout root.
     ///
@@ -6919,7 +6918,7 @@ mod tests {
         assert_eq!(tag["hylla_error"], "path_not_root_relative");
     }
 
-    /// Every file leg refuses an env path (DL-405, DL-408) — `.env`, `*.env`
+    /// Every file leg refuses an env path — `.env`, `*.env`
     /// or `.env.*`, named directly, in another case, or reached through a
     /// symlink — before anything is written: no file, no graph row.
     /// `.env.example` is created.
@@ -7613,7 +7612,7 @@ mod tests {
         assert_eq!(pending, vec![canonical]);
     }
 
-    /// DL-79 head-band unify (fork A) at the MCP LAYER: after `promote_working`
+    /// Head-band unify (fork A) at the MCP LAYER: after `promote_working`
     /// advances committed HEAD to `committed(N+1)`, the NEXT GDD leg's
     /// `next_working` band PREDICTION (reads `artifacts.latest_version`) and
     /// storage's `advance_working` session-band ENFORCEMENT (reads the derived
@@ -7648,7 +7647,7 @@ mod tests {
             .await
             .expect("first edit");
 
-        // Commit band 1 → committed(2). DL-79: promote advances the artifacts
+        // Commit band 1 → committed(2). Promote advances the artifacts
         // `latest_version` column (MCP next_working's band source) to committed(2)
         // IN-TXN, unifying it with the derived head promote already moves.
         let report = server
@@ -8692,7 +8691,7 @@ mod tests {
         );
     }
 
-    /// sol F4 (DL-84 S2): `hylla_gdd_resume` is now session-identity gated exactly
+    /// sol F4 (S2): `hylla_gdd_resume` is now session-identity gated exactly
     /// like abandon — a RIVAL identity cannot clear a LIVE session's pin and hijack
     /// its band under the guise of crash recovery. sess-a binds the band; sess-b's
     /// resume is a LOUD `SessionIdentityMismatch`; sess-a resumes its OWN band.
@@ -9107,11 +9106,11 @@ mod tests {
         assert!(resumed.rows >= 1);
     }
 
-    /// D7/D8 SESSION REGISTRY (DL-82(5) full equality): two BOUND servers sharing
+    /// D7/D8 SESSION REGISTRY (full equality): two BOUND servers sharing
     /// one storage + one settings.db but PINNED to DIFFERENT session identities —
     /// the first identity's edit binds the band; the SECOND (rival) identity's
     /// write to the SAME band is a LOUD `SessionIdentityMismatch` BEFORE any
-    /// mutation (the DL-84 S2 cross-shadow-session clobber), while the FIRST
+    /// mutation (the S2 cross-shadow-session clobber), while the FIRST
     /// identity continues freely.
     #[tokio::test]
     async fn tools_gdd_write_rejects_a_rival_session_identity_on_the_same_band() {
@@ -10971,7 +10970,7 @@ mod tests {
         let scope = Scope::Artifact(artifact.clone());
         let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
         // Seeded committed (band 0); the winning edit close+mints the working
-        // successor working(1, 1) via the DL-71 first-edit leg (`apply` rejects a
+        // successor working(1, 1) via the first-edit leg (`apply` rejects a
         // true working seed).
         let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
         let server = server_with(n, scope.clone(), ScopeBinding::unrestricted()).await;
@@ -11122,12 +11121,12 @@ mod tests {
             .expect("create leg");
     }
 
-    // ---- L2 (DL-40) LSP refusal gate — REVERSED matrix ------------------
+    // ---- L2 LSP refusal gate — REVERSED matrix ------------------
     // Doc-class targets (Text fallback + Markdown) are EXEMPT and PROCEED; a
     // CODE-language write leg with NO configured LSP refuses typed. `temp_trust`
     // registers `go`/`rust` but NOT `python`, so `.py` is the missing-LSP probe.
 
-    /// L2 classification unit (DL-60 fork 8): the post-trust
+    /// L2 classification unit: the post-trust
     /// [`HyllaServer::lsp_gate`] EXEMPTS every doc-class target — the Text fallback
     /// (`.txt`, `LICENSE`, `Dockerfile`, `.xyz`/unregistered) AND Markdown (`.md`) —
     /// AND every CONFIG grammar (`.toml`/`.yml`/`.yaml`/`.json`/`.xml`/`Makefile`,
@@ -11262,7 +11261,7 @@ mod tests {
         assert_eq!(minted.core.kind.as_str(), "doc.File", "minted as doc.File");
     }
 
-    /// L2 acceptance (DL-60 fork 8, the BLOCKER): a `create_file` on a CONFIG
+    /// L2 acceptance (the BLOCKER): a `create_file` on a CONFIG
     /// grammar (`Cargo.toml` → `toml`) PROCEEDS with NO registered LSP — the seeded
     /// registry holds only `go`/`rust`/`bash`, so a code-gate would have refused.
     /// Config grammars edit grammar-only: the file lands on disk and a `file.Source`
@@ -11428,7 +11427,7 @@ mod tests {
 
     /// `create_file` lands the new bytes on disk AND mints a whole-file graph
     /// node (kind classified from the path) in the same call — opened at the
-    /// mid-session WORKING band `working(head_band, 1)` (DL-9/DL-11), so it is
+    /// mid-session WORKING band `working(head_band, 1)`, so it is
     /// VISIBLE at HEAD yet is NOT a committed mint.
     #[tokio::test]
     async fn tools_gdd_create_file_lands_bytes_and_mints_a_file_node() {
@@ -11470,9 +11469,9 @@ mod tests {
             path_str,
             "the minted file node points at the created file"
         );
-        // No artifact row exists → head_band 0, CLAMPED to band 1 (DL-70 r6) →
+        // No artifact row exists → head_band 0, CLAMPED to band 1 →
         // the create opens at the mid-session WORKING band `working(1, 1)`, NOT
-        // a committed mint (DL-9/DL-11) and NOT band-0 legacy-committed content.
+        // a committed mint and NOT band-0 legacy-committed content.
         assert_eq!(
             minted.version.version_start,
             Snapshot::working(1, 1).unwrap(),
@@ -11872,7 +11871,7 @@ mod tests {
         assert_eq!(
             closed.version.version_end,
             Some(Snapshot::working(1, 2).unwrap()),
-            "window closed at working(1, 2), no successor row (DL-11)"
+            "window closed at working(1, 2), no successor row"
         );
     }
 
@@ -12210,8 +12209,8 @@ mod tests {
     }
 
     /// `delete_file` with the matching raw_hash unlinks the file AND closes its
-    /// graph node's version window at a WORKING snapshot with NO successor row
-    /// (DL-11): the deletion is VISIBLE at HEAD (no open HEAD row survives) yet
+    /// graph node's version window at a WORKING snapshot with NO successor row:
+    /// the deletion is VISIBLE at HEAD (no open HEAD row survives) yet
     /// the node stays readable at the prior COMMITTED `as_of` it was ingested
     /// at — a mid-session working deletion, NEVER a committed mint.
     ///
@@ -12284,7 +12283,7 @@ mod tests {
                 server.storage().get_node(&scope, &id).await,
                 Err(StorageError::NodeNotFound { .. })
             ),
-            "the file node's window is closed — no open HEAD row (DL-11)"
+            "the file node's window is closed — no open HEAD row"
         );
         // Still present at the prior committed as_of: the window closed at
         // working(1, 1) so it still CONTAINS committed(1).
@@ -12309,14 +12308,14 @@ mod tests {
         assert_eq!(
             historical.version.version_end,
             Some(Snapshot::working(1, 1).unwrap()),
-            "window closed at the WORKING band with no successor row (DL-11)"
+            "window closed at the WORKING band with no successor row"
         );
     }
 
     /// `move_file` relocates the bytes unchanged AND reflects the move in the
     /// graph in the same call: the source node's window CLOSES at a WORKING
     /// snapshot and a fresh whole-file node OPENS at the destination at that
-    /// SAME working snapshot (DL-9) — a mid-session relocate, never a committed
+    /// SAME working snapshot — a mid-session relocate, never a committed
     /// mint. Source created at `working(1, 1)`, so the move lands at
     /// `working(1, 2)`.
     #[tokio::test]
@@ -12388,7 +12387,7 @@ mod tests {
         assert_eq!(dest.core.locator.unwrap().file_path.as_str(), to_str);
         // Old id CLOSED working, new id OPEN working — one shared working
         // snapshot working(1, 2) (source created at working(1, 1)), never a
-        // committed mint (DL-9).
+        // committed mint.
         assert_eq!(
             dest.version.version_start,
             Snapshot::working(1, 2).unwrap(),
@@ -12424,7 +12423,7 @@ mod tests {
     /// Committed-HEAD-axis invariant (V2b-2, supersedes the G3-R3 "past the
     /// artifact HEAD" mint): `edit_region` never consults the committed ARTIFACT
     /// HEAD. The new working snapshot's band comes from the EDITED ROW's own band
-    /// (clamped `>= 1`, DL-71 `derive_new_snapshot`), NOT the artifact head — so a
+    /// (clamped `>= 1`, `derive_new_snapshot`), NOT the artifact head — so a
     /// committed row seeded at `working(0, 10)` (a legacy band-0 committed value,
     /// seq irrelevant) first-edits to `working(1, 1)`, band 1, regardless of the
     /// committed HEAD sitting at `committed(11)` on the orthogonal band axis. The
@@ -12612,9 +12611,9 @@ mod tests {
         );
     }
 
-    /// DL-5(c) at the tool level: THREE sequential `edit_region` calls on the
+    /// In-place advance at the tool level: THREE sequential `edit_region` calls on the
     /// SAME region. The seeded committed row (band 0) close+mints its working
-    /// successor working(1,1) on the FIRST edit (DL-71 first-edit leg), then the
+    /// successor working(1,1) on the FIRST edit (first-edit leg), then the
     /// two later edits advance that OPEN working row IN PLACE working(1,1)→(1,2)→
     /// (1,3). The open-row count stays 1 throughout; the later edits mint NO
     /// history — an `as_of` read at each in-place-passed working seq ((1,1),(1,2))
@@ -12633,7 +12632,7 @@ mod tests {
         let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
         // Seeded committed (band-0 `Snapshot::new(1)`); `apply` rejects a true
         // working seed, so the row starts committed and the first edit close+mints
-        // its working successor working(1, 1) (DL-71 first-edit leg).
+        // its working successor working(1, 1) (first-edit leg).
         let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
         let server = server_with(n, scope.clone(), ScopeBinding::unrestricted()).await;
 
@@ -12701,9 +12700,9 @@ mod tests {
 
     /// A file of FIVE committed sibling decls edited 3× keeps each sibling at ONE
     /// open row — the "one open row per identity" invariant is band-wide, not just
-    /// the edited node (DL-5(c)). Editing `a` shifts `b`..`e` each time; on the
+    /// the edited node. Editing `a` shifts `b`..`e` each time; on the
     /// FIRST edit every sibling first-edits its committed row to working(1,1)
-    /// (DL-71), then the two later edits advance each in place, so after three
+    /// (first-edit leg), then the two later edits advance each in place, so after three
     /// edits every node sits at a single open working row at working(1, 3), five
     /// open rows total.
     #[tokio::test]
@@ -12819,7 +12818,7 @@ mod tests {
     }
 
     /// Edit + contained-child delete in ONE intersection fold, applied
-    /// ATOMICALLY (DL-11): emptying `impl S {}` deletes method `m`, so `m`'s
+    /// ATOMICALLY: emptying `impl S {}` deletes method `m`, so `m`'s
     /// window CLOSES at the working band (invisible at HEAD, still resolvable at
     /// its prior `as_of`) while the enclosing `impl` advances IN PLACE — both in
     /// one `advance_working_set` transaction, so either both land or neither.
@@ -12915,7 +12914,7 @@ mod tests {
         );
 
         // ...yet still resolvable at its pre-edit working `as_of`, its window
-        // closed exactly at the working snapshot the fold advanced to (DL-11).
+        // closed exactly at the working snapshot the fold advanced to.
         let as_of: Vec<Node> = server
             .storage()
             .nodes(NodeQuery {
@@ -12933,7 +12932,7 @@ mod tests {
         assert_eq!(
             closed_m.version.version_end,
             Some(Snapshot::working(1, 1).unwrap()),
-            "child window closed at the working band, no successor row (DL-11)"
+            "child window closed at the working band, no successor row"
         );
     }
 
@@ -13161,7 +13160,7 @@ mod tests {
         assert_no_overlap_for(&server, &scope, &dst_id, &dst_str, 4).await;
     }
 
-    // ---- T2 trust gate (DL-1/DL-10/DL-12) ----
+    // ---- T2 trust gate ----
 
     /// The load-bearing refusal: with a trust gate that trusts NOTHING (empty
     /// table → `Unknown`), EVERY gdd leg — edit_region, create_file,
@@ -13332,7 +13331,7 @@ mod tests {
         assert!(!path.exists(), "denied create wrote nothing");
     }
 
-    /// DL-12: the gate CANONICALIZES before the (lexical) trust check. Only the
+    /// The gate CANONICALIZES before the (lexical) trust check. Only the
     /// REAL canonical repo root is trusted; the leg is driven through a SYMLINK
     /// path that is NOT lexically under the trusted root. Canonicalization
     /// resolves the symlink FIRST, so the create resolves `Trusted` and lands —
@@ -13512,7 +13511,7 @@ mod tests {
         assert!(second.exists(), "matching-artifact write landed");
     }
 
-    /// F3(a)/DL-82: a call that PASSES the trust gate but FAILS afterward must
+    /// F3(a): a call that PASSES the trust gate but FAILS afterward must
     /// NOT pin the root — the TOFU bind is a POST-WRITE receipt, never the
     /// pre-validation intent. An `add_edge` for artifact A with ABSENT endpoints
     /// fails after the gate; the root stays UNBOUND, so a later SUCCESSFUL write
@@ -14101,7 +14100,7 @@ mod tests {
         assert_eq!(payload["root"], "/repo/root");
     }
 
-    /// F3(c)/DL-82: the corpus SENTINEL is binding-EXEMPT. A `corpus:true` edit
+    /// F3(c): the corpus SENTINEL is binding-EXEMPT. A `corpus:true` edit
     /// under a trusted root neither BINDS nor MATCHES the artifact binding, so a
     /// real-artifact edit under the SAME root still binds normally — corpus + a
     /// real artifact COEXIST under one root (not mutually exclusive). The binding
@@ -14449,7 +14448,7 @@ mod tests {
         );
     }
 
-    /// D4c regression re-run of the DL-12 symlink escape UNDER binding: the
+    /// D4c regression re-run of the symlink escape UNDER binding: the
     /// gate still canonicalizes the symlinked path to the real trusted root
     /// BEFORE the binding check, so a create via a symlink whose real target is
     /// the trusted (unbound) root TOFU-binds and lands — the symlink cannot dodge
@@ -15577,7 +15576,7 @@ mod tests {
         assert_eq!(now.core.content.as_deref(), Some("v2"));
     }
 
-    /// AC7 + F(DL-1/DL-10): every mode-2 leg REFUSES an untrusted `repo_path`
+    /// AC7: every mode-2 leg REFUSES an untrusted `repo_path`
     /// before any storage write (headless agent has no TTY to self-grant).
     #[tokio::test]
     async fn tools_gdd_every_leg_refuses_untrusted_repo_before_any_write() {
@@ -15739,7 +15738,7 @@ mod tests {
     use crate::authority::{AuthorityBinding, VersionPin};
 
     /// A fixed shadow/session identity a bound WgS spawn pins — the presence of
-    /// which the gate REQUIRES (DL-82) but whose value threads to no output slot
+    /// which the gate REQUIRES but whose value threads to no output slot
     /// yet.
     fn shadow() -> ShadowSessionIdentity {
         ShadowSessionIdentity {
@@ -15997,8 +15996,8 @@ mod tests {
     }
 
     /// MATRIX: a BOUND spawn matching artifact+branch but carrying NO fixed
-    /// shadow identity is refused [`McpError::WriteIdentityRequired`] (DL-82
-    /// presence-gate) on EVERY one of the 8 write legs — a bound write has
+    /// shadow identity is refused [`McpError::WriteIdentityRequired`]
+    /// (presence-gate) on EVERY one of the 8 write legs — a bound write has
     /// nowhere legitimate to land without its pinned identity.
     #[tokio::test]
     async fn tools_gdd_gated_write_leg_matrix_requires_identity_when_bound() {
@@ -16126,10 +16125,10 @@ mod tests {
     /// write as a TYPED zero-mutation reject that never perturbs the live
     /// working row: a cross-artifact target ([`McpError::ArtifactOutOfScope`]),
     /// a hollow-identity bound spawn ([`McpError::WriteIdentityRequired`],
-    /// DL-82), and an untrusted repo ([`McpError::UntrustedRepo`]); (3) commits
+    /// presence-gate), and an untrusted repo ([`McpError::UntrustedRepo`]); (3) commits
     /// → `committed(2)`, the hash records into the write-once mapping and git
     /// HEAD carries OUR explicit signature; (4) a SECOND session mints
-    /// `working(2, 1)` with NO [`SessionBandMismatch`] (DL-79 head-band unify —
+    /// `working(2, 1)` with NO [`SessionBandMismatch`] (head-band unify —
     /// pre-fix this bricked); (5) commits → `committed(3)`; (6) BOTH committed
     /// bands stay `as_of`-resolvable with DISTINCT region content. Locks the
     /// D4+D5 seam as one flow — authority gate, trust gate, promote, band-unify,
@@ -16319,8 +16318,8 @@ mod tests {
         assert_eq!(head_author, "Hylla Test", "OUR signature, not gitconfig");
         let r1 = region_at(&server, &scope, &id, Snapshot::committed(2).unwrap()).await;
 
-        // (4) SECOND session: mints working(2, 1) — NO SessionBandMismatch (DL-79
-        // head-band unify; pre-fix predicted the retired band and bricked).
+        // (4) SECOND session: mints working(2, 1) — NO SessionBandMismatch
+        // (head-band unify; pre-fix predicted the retired band and bricked).
         server
             .run_graph_edit(params(
                 &artifact,
@@ -16479,7 +16478,7 @@ mod tests {
         );
     }
 
-    // ---- DL-86 U3: ReservationGuard cancellation drop-guard ----
+    // ---- U3: ReservationGuard cancellation drop-guard ----
     //
     // COVERAGE NOTE (findings 2/7): these tests construct + Drop a real
     // `ReservationGuard` over a REAL settings.db-backed `TrustGate` on a

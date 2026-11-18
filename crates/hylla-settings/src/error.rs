@@ -285,7 +285,7 @@ pub enum SettingsError {
     },
 
     /// A body that would give a stored profile two bodies for one kind and
-    /// action (DL-383 item 2): another component that profile names already
+    /// action: another component that profile names already
     /// holds one. Refused before the write, naming each profile and the
     /// components that would both answer.
     #[error(
@@ -338,7 +338,7 @@ pub enum SettingsError {
     /// to the filesystem ROOT (`/`, `/..`, `/a/..`, …). A root decision would
     /// blanket EVERY path on the machine from one consent row — an absurd blast
     /// radius in either direction — so trusting AND denying root are rejected
-    /// symmetrically, fail-loud (falsifier A6, DL-12). Simpler than a partial
+    /// symmetrically, fail-loud (falsifier A6). Simpler than a partial
     /// "deny-root-ok" carve-out and closes the accidental-`/` authority hole.
     #[error("trust path {path:?} normalizes to filesystem root — too broad to trust or deny")]
     TrustPathTooBroad {
@@ -693,30 +693,193 @@ pub enum SettingsError {
         reason: String,
     },
 
-    /// A route names a ceiling or deny set that no row and no shipped
-    /// definition declares, so the spawn could not resolve it.
+    /// A route or an agent type names a ceiling or deny set that no row and no
+    /// shipped definition declares, so the spawn could not resolve it.
     #[error(
-        "agent_routes.{column} names {kind} {name:?}, which is not declared; \
+        "{table}.{column} names {kind} {name:?}, which is not declared; \
          `hylla settings list` shows the declared names"
     )]
     UnknownLagomAsset {
         /// Which kind of document.
         kind: crate::LagomAsset,
-        /// The route column that named it.
+        /// The table whose row named it.
+        table: &'static str,
+        /// The column that named it.
         column: &'static str,
         /// The name that resolved to nothing.
         name: String,
     },
 
+    /// A route names a harness profile that no `harness_profiles` row declares.
+    /// The column is a live foreign key, so without this refusal the driver's
+    /// constraint failure would reach the caller as an untyped fault for what
+    /// is the caller's own input.
+    #[error("route names harness profile {profile_name:?}, which is not declared")]
+    UnknownRouteProfile {
+        /// The profile name the route named.
+        profile_name: String,
+    },
+
+    /// A route names no harness profile. Every route a write accepts runs
+    /// through a harness, so a route without one could not start.
+    #[error("route {agent_type:?} names no harness profile; a route needs one")]
+    RouteNeedsProfile {
+        /// The key of the refused route.
+        agent_type: String,
+    },
+
+    /// A route declares its own turn limit. Only a route without a harness
+    /// profile takes one, and no write accepts such a route yet.
+    #[error("route {agent_type:?} declares max_turns, which no route accepts yet")]
+    RouteMaxTurnsNotAccepted {
+        /// The key of the refused route.
+        agent_type: String,
+    },
+
+    /// An agent type's name is empty, or is not identical to its trimmed form.
+    /// The name is how a person finds the type, so a padded name would be a
+    /// second entry nobody finds by the name they wrote.
+    #[error("agent type name is not usable: {reason}")]
+    InvalidAgentTypeName {
+        /// Which half of the rule the name broke.
+        reason: &'static str,
+    },
+
+    /// Another agent type already has this name.
+    #[error("an agent type named {name:?} already exists")]
+    AgentTypeNameTaken {
+        /// The name the write asked for.
+        name: String,
+    },
+
+    /// An update named an agent type id that no row has.
+    #[error("no agent type has id {id:?}")]
+    AgentTypeNotFound {
+        /// The id the update named.
+        id: String,
+    },
+
+    /// An agent type update left out a field. An update replaces the whole
+    /// entry, so a left-out field would silently overwrite what is stored.
+    #[error("an agent type update must give {field}")]
+    AgentTypeFieldRequired {
+        /// The field the update left out.
+        field: &'static str,
+    },
+
+    /// A fresh-or-kept value spelled as none of its field's values. The
+    /// spelling is left out: it is caller content, and the field and its
+    /// values say what to write.
+    #[error("{field} must be {allowed}")]
+    InvalidFreshOrKept {
+        /// The field the value was given for.
+        field: &'static str,
+        /// The spellings the field takes.
+        allowed: &'static str,
+    },
+
+    /// An agent type's naming rule does not parse, so no agent of the type
+    /// could be named. The rule is left out: the reason names at most the
+    /// slot it used.
+    #[error("{field} is not usable: {reason}")]
+    InvalidNamingRule {
+        /// The field the rule was given for.
+        field: &'static str,
+        /// Why the rule does not parse.
+        reason: crate::NamingRuleError,
+    },
+
+    /// A declared run's name is empty, or is not identical to its trimmed
+    /// form. A padded name would be an entry nobody finds by the name they
+    /// wrote.
+    #[error("declared run name is not usable: {reason}")]
+    InvalidDeclaredRunName {
+        /// Which half of the rule the name broke.
+        reason: &'static str,
+    },
+
+    /// A declared run's argv is empty, or its program is blank, so there is
+    /// nothing to run.
+    #[error("declared run argv is not usable: {reason}")]
+    InvalidDeclaredRunArgv {
+        /// What is wrong with it: `empty` or `blank program`.
+        reason: &'static str,
+    },
+
+    /// Another declared run already has this name.
+    #[error("a declared run named {name:?} already exists")]
+    DeclaredRunNameTaken {
+        /// The name the write asked for.
+        name: String,
+    },
+
+    /// An update named a declared run id that no row has.
+    #[error("no declared run has id {id:?}")]
+    DeclaredRunNotFound {
+        /// The id the update named.
+        id: String,
+    },
+
+    /// A new agent's record has a field it cannot store: an empty name or
+    /// terminal, a type id no stored type has, or a folder that is not an
+    /// absolute path. The value is left out: the field and the reason say
+    /// what to give. Nothing was written.
+    #[error("agent record {field} is not usable: {reason}")]
+    InvalidAgentRecord {
+        /// The field at fault.
+        field: &'static str,
+        /// What is wrong with it.
+        reason: &'static str,
+    },
+
+    /// A new agent's short id was given before, or an agent that is starting
+    /// or living holds its name or its terminal. Nothing was written.
+    #[error("agent record {field} {value:?} is already taken")]
+    AgentRecordTaken {
+        /// The field at fault: `short_id`, `name` or `terminal`.
+        field: &'static str,
+        /// The value the save asked for.
+        value: String,
+    },
+
+    /// No agent record has this short id.
+    #[error("no agent has short id {short_id:?}")]
+    AgentRecordNotFound {
+        /// The short id the write named.
+        short_id: String,
+    },
+
+    /// A write that expects an agent in one state found it in another, so
+    /// nothing changed.
+    #[error("agent {short_id:?} cannot be {action}: it is {}", found.as_str())]
+    AgentStateRefused {
+        /// The short id the write named.
+        short_id: String,
+        /// What the write would have done.
+        action: &'static str,
+        /// The state the agent is in.
+        found: crate::AgentState,
+    },
+
+    /// A stored agent record holds a state word this build does not know.
+    /// The word is left out; the record is never read as ended.
+    #[error("agent_records.state holds an unknown value for agent {short_id:?}")]
+    UnknownAgentState {
+        /// The record's short id.
+        short_id: String,
+    },
+
     /// A reset targeted a ceiling or deny set with no shipped default that
-    /// routes still name; removing it would strand them.
+    /// routes or agent types still name; removing it would strand them.
     #[error("{kind} {name:?} is still named by agent routes {agent_types:?}")]
     LagomAssetInUse {
         /// Which kind of document.
         kind: crate::LagomAsset,
         /// The name the reset targeted.
         name: String,
-        /// `agent_type` of every route naming it, ascending.
+        /// `agent_type` of every route naming it, ascending; then
+        /// `agent type <name>` for every agent type whose lagom limit names
+        /// it, ascending by name.
         agent_types: Vec<String>,
     },
 
@@ -892,9 +1055,26 @@ impl SettingsError {
             | Self::InvalidProfileEnvName { .. }
             | Self::InvalidLagomAsset { .. }
             | Self::UnknownLagomAsset { .. }
+            | Self::UnknownRouteProfile { .. }
+            | Self::RouteNeedsProfile { .. }
+            | Self::RouteMaxTurnsNotAccepted { .. }
+            | Self::InvalidAgentTypeName { .. }
+            | Self::AgentTypeNameTaken { .. }
+            | Self::AgentTypeFieldRequired { .. }
+            | Self::InvalidFreshOrKept { .. }
+            | Self::InvalidNamingRule { .. }
+            | Self::InvalidDeclaredRunName { .. }
+            | Self::InvalidDeclaredRunArgv { .. }
+            | Self::DeclaredRunNameTaken { .. }
+            | Self::InvalidAgentRecord { .. }
+            | Self::AgentRecordTaken { .. }
             | Self::InvalidBoardSearch { .. }
             | Self::InvalidBoardDeclaration { .. } => true,
-            Self::LagomAssetInUse { .. }
+            // A miss, as `PromptNotFound` is.
+            Self::AgentTypeNotFound { .. }
+            | Self::DeclaredRunNotFound { .. }
+            | Self::AgentRecordNotFound { .. }
+            | Self::LagomAssetInUse { .. }
             | Self::UnknownBoardDeclaration { .. }
             | Self::BoardDeclarationInUse { .. }
             | Self::PromptNotFound { .. }
@@ -906,6 +1086,7 @@ impl SettingsError {
             | Self::ChangeSetRefused(_)
             // A STORED row, refused on read: no write of the caller's caused it.
             | Self::UnreadableBoardSearch { .. }
+            | Self::UnknownAgentState { .. }
             | Self::Undeclared { .. }
             | Self::TrustReserveLost { .. }
             | Self::TrustReleaseNotHeld { .. }
@@ -919,6 +1100,8 @@ impl SettingsError {
             | Self::ProfileInUse { .. }
             // A CONFLICT with another writer, not a value the caller got wrong.
             | Self::ConceptAnalogyPolicyChanged { .. }
+            // The agent's state, not a value the caller declared.
+            | Self::AgentStateRefused { .. }
             | Self::DeleteRaceExhausted { .. }
             | Self::LockRetryExhausted { .. }
             | Self::OpenLockContended { .. }

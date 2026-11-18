@@ -136,7 +136,7 @@ async fn declared_settings(base: &str) -> SettingsDb {
         .routes_set(&AgentRouteRow {
             agent_type: AGENT_TYPE.to_string(),
             kind: "claude".to_string(),
-            profile_name: PROFILE.to_string(),
+            profile_name: Some(PROFILE.to_string()),
             model: "projection-model".to_string(),
             base_policy_ref: "enrichment".to_string(),
             upstream_command: "hylla".to_string(),
@@ -145,6 +145,7 @@ async fn declared_settings(base: &str) -> SettingsDb {
             updated_at: OffsetDateTime::UNIX_EPOCH,
             deny_set_ref: Some(stub_floor(&settings).await),
             effort: None,
+            max_turns: None,
         })
         .await
         .expect("route row");
@@ -319,7 +320,7 @@ async fn two_step_run_projects_one_run_two_cards_and_versioned_column_history() 
         );
         let current = work.node(card).await.expect("card at HEAD");
         assert_eq!(current.body, "done", "HEAD reads the last column");
-        // Written under the id the projection's writer keeps (DL-438 item 5),
+        // Written under the id the projection's writer keeps,
         // read through a handle that looks no id up.
         let kept = settings
             .setting_get(&format!(

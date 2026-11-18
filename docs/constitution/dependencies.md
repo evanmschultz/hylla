@@ -98,7 +98,7 @@ buggy, incompatible w/ required functionality, or less safe: prefer root-cause r
 narrowly verified patch; evidence-backed temporary downgrade allowed ONLY by explicit
 developer/orchestrator ruling. NEVER downgrade silently. Record exact pin, observed
 failure/security evidence, rejected alternatives, advisory/yank status, and a dated or
-event-based re-evaluation trigger as a dated entry in `docs/MVP_DECISIONS_LOG.md` (DL-305), beside a
+event-based re-evaluation trigger on a card with the evidence (DL-305), linked from a
 `WHY` comment at the pin in the manifest so it cannot drift from the version it explains.
 `[patch]`/git-rev = verified
 vulnerability fixes/forks only. Audit before each batch of code work.

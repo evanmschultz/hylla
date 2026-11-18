@@ -6,13 +6,14 @@
 //! build fails loudly ([`AuditError::UnsupportedSchemaVersion`]) rather than
 //! being read through stale column assumptions.
 //!
-//! Nine versions today: v1 (all four tables) + v2 (adds the `pct` fraction CHECK
+//! Ten versions today: v1 (all four tables) + v2 (adds the `pct` fraction CHECK
 //! to `contributions`, [`DDL_V2`]) + v3 (adds `workflow_admissions`, the spawn
 //! lineage record, [`DDL_V3`]) + v4 (pins each admission's graph scope,
 //! [`DDL_V4`]) + v5 (records the deny declaration a run applied, [`DDL_V5`]) +
 //! v6 (a `uuid` on every row of every table, [`DDL_V6`]) + v7 (why a failed run
 //! stopped, [`DDL_V7`]) + v8 (each finished workflow run's audit report,
-//! [`DDL_V8`]) + v9 (every time in the one stored form, [`DDL_V9`]).
+//! [`DDL_V8`]) + v9 (every time in the one stored form, [`DDL_V9`]) + v10 (one
+//! record per model call with its full bodies, [`DDL_V10`]).
 //! Each future change appends a `DDL_V{n}` step
 //! keyed on the pre-step version in [`migrate`] and bumps [`SCHEMA_VERSION`];
 //! every shipped `DDL_V*` block is FROZEN once released — later reshapes are new
@@ -24,7 +25,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use crate::{AuditError, error::SealDriverError};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 /// The v1 DDL (all four audit tables) applied as one `execute_batch`. [`migrate`]
 /// runs it and its `user_version` stamp in one transaction; every `CREATE` is
@@ -39,8 +40,9 @@ pub const SCHEMA_VERSION: i64 = 9;
 /// - `contributions`: per-agent share of a region anchor, `pct` a FRACTION in
 ///   the closed range `[0.0, 1.0]` (the CHECK added by [`DDL_V2`]), never a
 ///   percent — see [`crate::Contribution::pct`].
-/// - `gc_log`: one row per [`crate::AuditDb::gc`] pass — the durable NO-SILENT-
-///   CAP journal of what retention pruned.
+/// - `gc_log`: one row per [`crate::AuditDb::gc`] or
+///   [`crate::AuditDb::gc_model_calls`] pass — the durable NO-SILENT-CAP
+///   journal of what retention pruned.
 ///
 /// Child rows are NOT declared with SQL foreign keys: `gc` deletes children
 /// explicitly (counting first) so it can REPORT exact prune counts rather than
@@ -126,9 +128,8 @@ COMMIT;
 /// v3: `workflow_admissions` — the spawn-lineage row. Without it a fresh child
 /// PROCESS reaches a workflow-start surface with no ancestry to recover and
 /// starts at depth 0. See [`crate::AdmissionRecord`] in `model.rs`.
-/// `docs/MVP_DECISIONS_LOG.md`
-/// DL-171 rules the fail-closed typed rejection and DEFERS the cross-process
-/// budget accounting — this table is lineage storage, not that ledger.
+/// The rejection is typed and fail-closed; cross-process budget accounting is
+/// not built — this table is lineage storage, not that ledger.
 ///
 /// Additive `CREATE TABLE IF NOT EXISTS` — self-idempotent like [`DDL_V1`], so
 /// no `column_exists`-style guard is needed (contrast an `ALTER`/`DROP` step,
@@ -221,7 +222,7 @@ COMMIT;
 
 /// v5: `runs.applied_deny_json` — the builtin-tool deny declaration a run
 /// actually applied, so an EMPTY deny set (a full-shell spawn) is a recorded
-/// choice rather than an accident. `docs/MVP_DECISIONS_LOG.md` DL-304 (a).
+/// choice rather than an accident.
 ///
 /// NULLABLE WITH NO SQL DEFAULT, and that is the invariant, not an oversight. A
 /// default would state that every pre-existing run deliberately denied that set;
@@ -452,7 +453,7 @@ const V8_COLUMN_PRESENT: &str =
 
 /// v9: every time moves from epoch milliseconds to the one stored time form
 /// every Hylla database uses, RFC 3339 UTC with milliseconds
-/// ([`hylla_sqlite::utc`], DL-595 item 2), and each `*_ms` column is renamed
+/// ([`hylla_sqlite::utc`]), and each `*_ms` column is renamed
 /// for what it now holds: `runs.started_at`/`ended_at`, `tool_calls.at`,
 /// `gc_log.at`, `workflow_admissions.created_at`, `workflow_audits.created_at`.
 ///
@@ -639,6 +640,104 @@ fn v9_refuse_unstorable(conn: &Connection) -> Result<(), AuditError> {
 const V9_COLUMN_PRESENT: &str =
     "SELECT count(*) FROM pragma_table_info('runs') WHERE name = 'started_at'";
 
+/// v10, the columns: `gc_log` journals how many model calls a pass compacted
+/// (bodies removed, metadata kept) and how many it deleted whole. Their zero
+/// default is TRUE for every older pass: no model call existed before this step.
+macro_rules! v10_columns_ddl {
+    () => {
+        r#"
+ALTER TABLE gc_log ADD COLUMN compacted_model_calls INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE gc_log ADD COLUMN pruned_model_calls INTEGER NOT NULL DEFAULT 0;
+"#
+    };
+}
+
+/// v10, the tables: one record per model call. See [`crate::ModelCallStart`],
+/// [`crate::ModelCallEnd`] and [`crate::ModelCallRecord`] in `model.rs`.
+///
+/// `model_calls` holds what is kept for the long age: identity, outcome,
+/// tokens, cost, and the size and digest of each body. `model_call_bodies`
+/// holds the two bodies, verbatim and never parsed here, in their own table so
+/// that removing them is one `DELETE` that leaves the metadata rows untouched.
+///
+/// The row is written before the request is sent (`outcome = 'pending'`, no
+/// end) and finished after, so a call that never finished still has a record.
+/// Every identity column but `call_id` is nullable: a call made outside a
+/// workflow run has no run to name. `cost` NULL means unknown, never zero; each
+/// token count NULL means the provider did not report it. `response_*` NULL
+/// means no response body arrived.
+///
+/// The indexes serve retention by start time and the reads by run. No SQL
+/// foreign key, matching [`DDL_V1`]. `CREATE ... IF NOT EXISTS`, so the tables
+/// replay harmlessly.
+macro_rules! v10_tables_ddl {
+    () => {
+        concat!(
+            r#"
+CREATE TABLE IF NOT EXISTS model_calls (
+    call_id           TEXT PRIMARY KEY NOT NULL,
+    label             TEXT NOT NULL,
+    run_id            TEXT,
+    workflow_run_id   TEXT,
+    step_key          TEXT,
+    item_id           TEXT,
+    attempt           INTEGER CHECK (attempt IS NULL OR attempt >= 1),
+    round             INTEGER CHECK (round IS NULL OR round >= 1),
+    provider          TEXT NOT NULL,
+    model             TEXT NOT NULL,
+    endpoint          TEXT NOT NULL,
+    started_at        TEXT NOT NULL CHECK (length(started_at) = 24),
+    ended_at          TEXT CHECK (ended_at IS NULL OR length(ended_at) = 24),
+    elapsed_ms        INTEGER CHECK (elapsed_ms IS NULL OR elapsed_ms >= 0),
+    outcome           TEXT NOT NULL,
+    http_status       INTEGER,
+    error_detail      TEXT,
+    prompt_tokens     INTEGER CHECK (prompt_tokens IS NULL OR prompt_tokens >= 0),
+    completion_tokens INTEGER CHECK (completion_tokens IS NULL OR completion_tokens >= 0),
+    total_tokens      INTEGER CHECK (total_tokens IS NULL OR total_tokens >= 0),
+    reasoning_tokens  INTEGER CHECK (reasoning_tokens IS NULL OR reasoning_tokens >= 0),
+    cost              REAL CHECK (cost IS NULL OR cost >= 0),
+    usage_json        TEXT CHECK (usage_json IS NULL OR json_valid(usage_json)),
+    request_bytes     INTEGER NOT NULL CHECK (request_bytes >= 0),
+    response_bytes    INTEGER CHECK (response_bytes IS NULL OR response_bytes >= 0),
+    request_xxh64     TEXT NOT NULL,
+    response_xxh64    TEXT,
+    compacted_at      TEXT CHECK (compacted_at IS NULL OR length(compacted_at) = 24),
+    uuid              TEXT NOT NULL UNIQUE "#,
+            uuid_v4_default!(),
+            r#"
+);
+CREATE INDEX IF NOT EXISTS model_calls_started_at ON model_calls (started_at);
+CREATE INDEX IF NOT EXISTS model_calls_run_id ON model_calls (run_id);
+CREATE INDEX IF NOT EXISTS model_calls_workflow_run_id ON model_calls (workflow_run_id);
+
+CREATE TABLE IF NOT EXISTS model_call_bodies (
+    call_id       TEXT PRIMARY KEY NOT NULL,
+    request_body  TEXT NOT NULL,
+    response_body TEXT,
+    uuid          TEXT NOT NULL UNIQUE "#,
+            uuid_v4_default!(),
+            r#"
+);
+"#
+        )
+    };
+}
+
+/// v10: the `gc_log` columns, then the two model-call tables. `ALTER TABLE ADD
+/// COLUMN` is not self-idempotent, like [`DDL_V5`], so the step is guarded by
+/// [`V10_COLUMN_PRESENT`]; once the columns exist only [`DDL_V10_TABLES`] runs.
+///
+/// FROZEN once released, like [`DDL_V1`].
+const DDL_V10: &str = concat!(v10_columns_ddl!(), v10_tables_ddl!());
+
+/// The table half of [`DDL_V10`], for a replay after the columns landed.
+const DDL_V10_TABLES: &str = v10_tables_ddl!();
+
+/// Whether [`DDL_V10`]'s columns are already present.
+const V10_COLUMN_PRESENT: &str =
+    "SELECT count(*) FROM pragma_table_info('gc_log') WHERE name = 'pruned_model_calls'";
+
 /// The tables [`DDL_V6`] rebuilds, which is every table audit.db had at v6.
 const V6_TABLES: [&str; 5] = [
     "runs",
@@ -762,7 +861,9 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<(), AuditError> {
                 v9_refuse_unstorable(&tx)?;
                 DDL_V9
             }
-            // Unreachable while SCHEMA_VERSION == 9: every gap has a step above.
+            9 if column_present(&tx, V10_COLUMN_PRESENT)? => DDL_V10_TABLES,
+            9 => DDL_V10,
+            // Unreachable while SCHEMA_VERSION == 10: every gap has a step above.
             other => {
                 return Err(AuditError::corrupt(format!(
                     "no migration step from schema version {other}"
@@ -1254,7 +1355,7 @@ mod tests {
             && b"89ab".contains(&b[19])
     }
 
-    /// The DL-321 observable: every table declares `uuid NOT NULL UNIQUE`, and
+    /// The observable: every table declares `uuid NOT NULL UNIQUE`, and
     /// every row holds a distinct, v4-shaped value. Every table must hold a row,
     /// or an empty table would pass without a single uuid being read.
     fn assert_every_row_carries_a_unique_uuid(conn: &Connection) {
@@ -1390,6 +1491,52 @@ mod tests {
         })
         .await
         .expect("admission");
+        let call_id = format!("{tag}-call");
+        db.begin_model_call(&model_call_start(&call_id, &format!("{tag}-promoted")))
+            .await
+            .expect("model call begin");
+        db.finish_model_call(&call_id, &model_call_end())
+            .await
+            .expect("model call finish");
+    }
+
+    /// A begun model call of `run_id`, every identity field set.
+    fn model_call_start(call_id: &str, run_id: &str) -> crate::ModelCallStart {
+        crate::ModelCallStart {
+            call_id: call_id.to_owned(),
+            label: "api".to_owned(),
+            run_id: Some(run_id.to_owned()),
+            workflow_run_id: Some("wf-run".to_owned()),
+            step_key: Some("s".to_owned()),
+            item_id: Some("node-1".to_owned()),
+            attempt: Some(1),
+            round: Some(1),
+            provider: "local".to_owned(),
+            model: "m".to_owned(),
+            endpoint: "chat/completions".to_owned(),
+            started_ms: 60,
+            request_body: r#"{"model":"m"}"#.to_owned(),
+            request_xxh64: "rq".to_owned(),
+        }
+    }
+
+    /// A successful end for [`model_call_start`].
+    fn model_call_end() -> crate::ModelCallEnd {
+        crate::ModelCallEnd {
+            ended_ms: 61,
+            elapsed_ms: 1,
+            outcome: crate::ModelCallOutcome::Ok,
+            http_status: Some(200),
+            error_detail: None,
+            prompt_tokens: Some(3),
+            completion_tokens: Some(2),
+            total_tokens: Some(5),
+            reasoning_tokens: None,
+            cost: None,
+            usage_json: Some(r#"{"total_tokens":5}"#.to_owned()),
+            response_body: Some(r#"{"choices":[]}"#.to_owned()),
+            response_xxh64: Some("rs".to_owned()),
+        }
     }
 
     /// A fresh file: every row written through every production insert path
@@ -1409,6 +1556,8 @@ mod tests {
             [
                 "contributions",
                 "gc_log",
+                "model_call_bodies",
+                "model_calls",
                 "runs",
                 "tool_calls",
                 "workflow_admissions",
@@ -1446,6 +1595,9 @@ mod tests {
         })
         .await
         .expect("workflow audit");
+        db.begin_model_call(&model_call_start("after-upgrade-call", "old-r1"))
+            .await
+            .expect("model call");
         assert_every_row_carries_a_unique_uuid(&conn);
 
         // The upgrade kept every row and every value, not just the count.
@@ -1745,6 +1897,8 @@ mod tests {
             ("gc_log", "at"),
             ("workflow_admissions", "created_at"),
             ("workflow_audits", "created_at"),
+            ("model_calls", "started_at"),
+            ("model_calls", "ended_at"),
         ] {
             for text in column::<Option<String>>(
                 &conn,
@@ -1758,7 +1912,7 @@ mod tests {
                 read += 1;
             }
         }
-        assert!(read >= 6, "every time column held a time: {read}");
+        assert!(read >= 8, "every time column held a time: {read}");
     }
 
     /// Uniqueness under WRITERS THAT OVERLAP, on the on-disk substrate that is
@@ -1820,5 +1974,221 @@ mod tests {
             "got {err:?}"
         );
         assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 5);
+    }
+
+    /// Seeds a real v9 file holding one row in every v9 table, the way a v9
+    /// build left them.
+    fn seed_populated_v9(conn: &Connection) {
+        seed_populated_v8(conn);
+        conn.execute_batch(DDL_V9).expect("v9");
+        conn.execute_batch("PRAGMA user_version = 9")
+            .expect("stamp");
+    }
+
+    /// Every row of `table`, read through `columns` only, in rowid order.
+    fn rows_of(
+        conn: &Connection,
+        table: &str,
+        columns: &[String],
+    ) -> Vec<Vec<rusqlite::types::Value>> {
+        let sql = format!("SELECT {} FROM {table} ORDER BY rowid", columns.join(", "));
+        let mut statement = conn.prepare(&sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        let width = columns.len();
+        statement
+            .query_map((), |row| {
+                (0..width)
+                    .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows")
+    }
+
+    /// The columns of `table`, read off the file, in declared order.
+    fn columns_of(conn: &Connection, table: &str) -> Vec<String> {
+        column(
+            conn,
+            &format!("SELECT name FROM pragma_table_info('{table}') ORDER BY cid"),
+        )
+    }
+
+    /// A fresh file lands at v10 with both model-call tables, their indexes,
+    /// and the two new `gc_log` counters defaulting to zero.
+    #[test]
+    fn a_fresh_file_has_both_model_call_tables_at_v10() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut conn = file_conn(dir.path());
+        migrate(&mut conn).expect("migrate");
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 10);
+        let tables = user_tables(&conn);
+        for table in ["model_calls", "model_call_bodies"] {
+            assert!(
+                tables.contains(&table.to_owned()),
+                "{table} missing: {tables:?}"
+            );
+        }
+        assert_eq!(
+            column::<String>(
+                &conn,
+                "SELECT name FROM sqlite_master WHERE type = 'index' \
+                 AND tbl_name = 'model_calls' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            ),
+            [
+                "model_calls_run_id",
+                "model_calls_started_at",
+                "model_calls_workflow_run_id"
+            ]
+        );
+        for counter in ["compacted_model_calls", "pruned_model_calls"] {
+            let declared: (i64, Option<String>) = conn
+                .query_row(
+                    "SELECT \"notnull\", dflt_value FROM pragma_table_info('gc_log') \
+                     WHERE name = ?1",
+                    [counter],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap_or_else(|e| panic!("gc_log.{counter}: {e}"));
+            assert_eq!(declared, (1, Some("0".to_owned())), "gc_log.{counter}");
+        }
+        // Unknown cost, absent end and absent response are representable; a
+        // negative cost is not.
+        for nullable in [
+            "run_id",
+            "workflow_run_id",
+            "cost",
+            "ended_at",
+            "response_bytes",
+            "response_xxh64",
+        ] {
+            assert_eq!(
+                scalar_i64(
+                    &conn,
+                    &format!(
+                        "SELECT \"notnull\" FROM pragma_table_info('model_calls') \
+                         WHERE name = '{nullable}'"
+                    )
+                ),
+                0,
+                "model_calls.{nullable} must be nullable"
+            );
+        }
+        let err = conn
+            .execute_batch(
+                "INSERT INTO model_calls (call_id, label, provider, model, endpoint, started_at, \
+                 outcome, request_bytes, request_xxh64, cost) VALUES ('c', 'api', 'p', 'm', 'e', \
+                 '1970-01-01T00:00:00.001Z', 'pending', 0, 'x', -1.0)",
+            )
+            .expect_err("a negative cost is refused at the storage layer");
+        assert!(err.to_string().contains("CHECK"), "{err}");
+    }
+
+    /// A populated v9 file upgrades to v10 keeping every row and every value
+    /// of every v9 table; each old `gc_log` pass reads zero model calls
+    /// compacted or pruned, because none existed.
+    #[test]
+    fn a_v9_file_with_rows_upgrades_keeping_every_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut conn = file_conn(dir.path());
+        seed_populated_v9(&conn);
+        let tables = user_tables(&conn);
+        assert_eq!(tables.len(), 6, "{tables:?}");
+        let before: Vec<_> = tables
+            .iter()
+            .map(|table| {
+                let columns = columns_of(&conn, table);
+                let rows = rows_of(&conn, table, &columns);
+                assert!(
+                    !rows.is_empty(),
+                    "{table} must hold a row for the check to range over"
+                );
+                (table.clone(), columns, rows)
+            })
+            .collect();
+
+        migrate(&mut conn).expect("upgrade");
+
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 10);
+        for (table, columns, rows) in &before {
+            assert_eq!(&rows_of(&conn, table, columns), rows, "{table} changed");
+        }
+        let passes = scalar_i64(&conn, "SELECT count(gc_id) FROM gc_log");
+        assert_eq!(
+            scalar_i64(
+                &conn,
+                "SELECT count(gc_id) FROM gc_log \
+                 WHERE compacted_model_calls = 0 AND pruned_model_calls = 0"
+            ),
+            passes
+        );
+        assert_eq!(scalar_i64(&conn, "SELECT count(*) FROM model_calls"), 0);
+        assert_eq!(
+            scalar_i64(&conn, "SELECT count(*) FROM model_call_bodies"),
+            0
+        );
+    }
+
+    /// The v10 step's `ADD COLUMN` cannot replay, so a file rewound to 9 after
+    /// the step landed re-enters through the guard and keeps its model calls.
+    #[tokio::test]
+    async fn replaying_the_v10_step_keeps_every_model_call() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
+        let db = crate::AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("open");
+        db.begin_model_call(&model_call_start("kept", "r"))
+            .await
+            .expect("begin");
+        drop(db);
+        let mut conn = file_conn(dir.path());
+        conn.execute_batch("PRAGMA user_version = 9")
+            .expect("rewind");
+
+        migrate(&mut conn).expect("replayed v10 step");
+
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 10);
+        assert_eq!(
+            column::<String>(&conn, "SELECT call_id FROM model_call_bodies"),
+            ["kept"]
+        );
+        assert_eq!(
+            column::<String>(&conn, "SELECT call_id FROM model_calls"),
+            ["kept"]
+        );
+    }
+
+    /// A file a newer build stamped at v11 is refused, not read through v10
+    /// columns, and left at v11.
+    #[tokio::test]
+    async fn a_file_at_v11_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        {
+            let mut conn = file_conn(dir.path());
+            migrate(&mut conn).expect("migrate");
+            conn.execute_batch("PRAGMA user_version = 11")
+                .expect("stamp a newer build's version");
+        }
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
+        let err = crate::AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .err()
+            .expect("a v11 file is refused");
+        assert!(
+            matches!(
+                err,
+                AuditError::UnsupportedSchemaVersion {
+                    found: 11,
+                    supported: 10
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(
+            scalar_i64(&file_conn(dir.path()), "PRAGMA user_version"),
+            11
+        );
     }
 }

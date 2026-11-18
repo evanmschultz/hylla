@@ -20,6 +20,12 @@
 //!   limit-less reads drain fully, an explicit `limit` reports truncation.
 //! - [`AuditDb::gc`] prunes by retention window and REPORTS what it removed
 //!   ([`GcReport`]), journaling every pass to `gc_log` — never a silent cap.
+//! - [`AuditDb::begin_model_call`] records one model call and its request body
+//!   before the send; [`AuditDb::finish_model_call`] adds the outcome and the
+//!   response body after it.
+//! - [`AuditDb::gc_model_calls`] removes old model calls whole, then the
+//!   bodies of the remaining old calls, by [`ModelCallRetention`], journaling
+//!   each pass to `gc_log` like [`AuditDb::gc`].
 //! - This crate reads no clock: all timestamps (`*_ms`, `now_ms`) are
 //!   caller-supplied, keeping tests deterministic and time policy external.
 
@@ -36,11 +42,14 @@ pub use migrate::SCHEMA_VERSION;
 pub use model::{
     AdmissionLineage, AdmissionRecord, Contribution, DEFAULT_RETENTION_DAYS, GcReport,
     LifecycleRun, LifecycleToolCall, Listing, LiveRunFinish, LiveRunStart, LiveToolCallFinish,
-    LiveToolCallStart, PromoteReport, Retention, RunLifecycle, RunMeta, ToolCallLifecycle,
-    ToolCallRecord, WorkflowAudit,
+    LiveToolCallStart, ModelCallBodies, ModelCallBodiesRead, ModelCallEnd, ModelCallGcReport,
+    ModelCallOutcome, ModelCallRecord, ModelCallRetention, ModelCallStart, ModelCallWrite,
+    PromoteReport, Retention, RunLifecycle, RunMeta, ToolCallLifecycle, ToolCallRecord,
+    WorkflowAudit,
 };
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use camino::Utf8Path;
 pub use hylla_sqlite::LockPolicy;
@@ -955,7 +964,7 @@ impl AuditDb {
     }
 
     /// Durably records ONE workflow's spawn lineage
-    /// ([`AdmissionRecord`], `docs/MVP_DECISIONS_LOG.md` DL-171). Fail-CLOSED:
+    /// ([`AdmissionRecord`]). Fail-CLOSED:
     /// the existence probe and the INSERT share one `IMMEDIATE` transaction, and
     /// the statement is a plain `INSERT` (never `OR REPLACE`), so a replayed
     /// admission can NEVER rewrite the lineage or `capability_hash` already on
@@ -1245,6 +1254,360 @@ impl AuditDb {
         .await
     }
 
+    /// Durably records one model call before its request is sent: the
+    /// metadata row as [`ModelCallOutcome::Pending`] and the request body, in
+    /// ONE `IMMEDIATE` transaction. A call that never finishes still has this
+    /// record.
+    ///
+    /// A replay with the same `call_id` and the same content joins, whatever
+    /// the call has reached since; a replay with changed content is refused
+    /// and the stored rows are left untouched.
+    ///
+    /// # Errors
+    /// [`AuditError::BlankModelCallField`], [`AuditError::InvalidModelCall`] or
+    /// [`AuditError::Time`] before any write; [`AuditError::ModelCallDivergence`]
+    /// on a changed replay; backend failures otherwise.
+    pub async fn begin_model_call(
+        &self,
+        start: &ModelCallStart,
+    ) -> Result<ModelCallWrite, AuditError> {
+        validate_model_call_start(start)?;
+        let start = start.clone();
+        let started_at = stored_at(start.started_ms)?;
+        let request_bytes = body_bytes(&start.call_id, &start.request_body)?;
+        self.write(move |tx| {
+            if let Some(stored) = read_model_call(tx, &start.call_id)? {
+                let bodies = read_model_call_bodies(tx, &start.call_id)?;
+                let fields = start_divergence(&stored, bodies.as_ref(), &start, request_bytes);
+                return joined_or_refused(&start.call_id, "begin", fields);
+            }
+            tx.execute(
+                "INSERT INTO model_calls (
+                    call_id, label, run_id, workflow_run_id, step_key, item_id, attempt, round,
+                    provider, model, endpoint, started_at, outcome, request_bytes, request_xxh64
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                params![
+                    start.call_id,
+                    start.label,
+                    start.run_id,
+                    start.workflow_run_id,
+                    start.step_key,
+                    start.item_id,
+                    start.attempt,
+                    start.round,
+                    start.provider,
+                    start.model,
+                    start.endpoint,
+                    started_at,
+                    ModelCallOutcome::Pending.as_str(),
+                    request_bytes,
+                    start.request_xxh64,
+                ],
+            )
+            .seal()?;
+            tx.execute(
+                "INSERT INTO model_call_bodies (call_id, request_body) VALUES (?1, ?2)",
+                params![start.call_id, start.request_body],
+            )
+            .seal()?;
+            Ok(ModelCallWrite::Written)
+        })
+        .await
+    }
+
+    /// Durably finishes one begun model call: its outcome, usage and cost on
+    /// the metadata row and the response body beside the request body, in ONE
+    /// `IMMEDIATE` transaction. `cost` is stored as given: `None` stays unknown.
+    ///
+    /// A replay on a finished call with the same content joins; one with
+    /// changed content is refused and the stored rows are left untouched.
+    ///
+    /// A pending call whose bodies [`AuditDb::gc_model_calls`] already removed
+    /// takes the end metadata, stores no response body, and stays compacted.
+    ///
+    /// # Errors
+    /// [`AuditError::BlankModelCallField`], [`AuditError::InvalidModelCall`] or
+    /// [`AuditError::Time`] before any write; [`AuditError::ModelCallNotFound`]
+    /// for a call never begun or already removed by retention;
+    /// [`AuditError::CorruptRow`] for a pending call that is not compacted,
+    /// has no body row, and gets a response body;
+    /// [`AuditError::InvalidModelCall`] for an end
+    /// before the stored start or a `usage_json` that is not valid JSON;
+    /// [`AuditError::ModelCallDivergence`] on a changed
+    /// replay; backend failures otherwise.
+    pub async fn finish_model_call(
+        &self,
+        call_id: &str,
+        end: &ModelCallEnd,
+    ) -> Result<ModelCallWrite, AuditError> {
+        validate_model_call_end(call_id, end)?;
+        let call_id = call_id.to_owned();
+        let end = end.clone();
+        let ended_at = stored_at(end.ended_ms)?;
+        let response_bytes = end
+            .response_body
+            .as_deref()
+            .map(|body| body_bytes(&call_id, body))
+            .transpose()?;
+        self.write(move |tx| {
+            let Some(stored) = read_model_call(tx, &call_id)? else {
+                return Err(AuditError::ModelCallNotFound {
+                    call_id: call_id.clone(),
+                });
+            };
+            if stored.outcome != ModelCallOutcome::Pending {
+                let bodies = read_model_call_bodies(tx, &call_id)?;
+                let fields = end_divergence(&stored, bodies.as_ref(), &end, response_bytes);
+                return joined_or_refused(&call_id, "finish", fields);
+            }
+            if end.ended_ms < stored.started_ms {
+                return Err(AuditError::InvalidModelCall {
+                    call_id: call_id.clone(),
+                    reason: "ended_ms precedes the stored started_ms".to_owned(),
+                });
+            }
+            // Asked of SQLite's own `json_valid`, the column's CHECK, so a bad
+            // usage text is a typed refusal and not a bare constraint failure.
+            if let Some(usage) = &end.usage_json {
+                let valid: bool = tx
+                    .query_row("SELECT json_valid(?1)", [usage], |row| row.get(0))
+                    .seal()?;
+                if !valid {
+                    return Err(AuditError::InvalidModelCall {
+                        call_id: call_id.clone(),
+                        reason: "usage_json is not valid JSON".to_owned(),
+                    });
+                }
+            }
+            let changed = returned_rows(
+                tx,
+                "UPDATE model_calls
+                 SET ended_at = ?2, elapsed_ms = ?3, outcome = ?4, http_status = ?5,
+                     error_detail = ?6, prompt_tokens = ?7, completion_tokens = ?8,
+                     total_tokens = ?9, reasoning_tokens = ?10, cost = ?11, usage_json = ?12,
+                     response_bytes = ?13, response_xxh64 = ?14
+                 WHERE call_id = ?1 AND outcome = 'pending'
+                 RETURNING 1",
+                params![
+                    call_id,
+                    ended_at,
+                    end.elapsed_ms,
+                    end.outcome.as_str(),
+                    end.http_status,
+                    end.error_detail,
+                    end.prompt_tokens,
+                    end.completion_tokens,
+                    end.total_tokens,
+                    end.reasoning_tokens,
+                    end.cost,
+                    end.usage_json,
+                    response_bytes,
+                    end.response_xxh64,
+                ],
+            )?;
+            if changed != 1 {
+                return Err(AuditError::corrupt(format!(
+                    "pending model call {call_id} changed {changed} rows on finish"
+                )));
+            }
+            // A pending call compacted by retention is an abandoned request
+            // whose bodies are gone: its end metadata is still recorded, its
+            // response body is not, and it stays marked compacted.
+            if stored.compacted_ms.is_some() {
+                return Ok(ModelCallWrite::Written);
+            }
+            if let Some(body) = &end.response_body {
+                let changed = returned_rows(
+                    tx,
+                    "UPDATE model_call_bodies SET response_body = ?2
+                     WHERE call_id = ?1 AND response_body IS NULL
+                     RETURNING 1",
+                    params![call_id, body],
+                )?;
+                if changed != 1 {
+                    return Err(AuditError::corrupt(format!(
+                        "pending model call {call_id} has no body row to take its response"
+                    )));
+                }
+            }
+            Ok(ModelCallWrite::Written)
+        })
+        .await
+    }
+
+    /// Lists the model calls one run made, oldest-started first,
+    /// cursor-drained. Metadata only: bodies are read one call at a time.
+    ///
+    /// # Errors
+    /// Reconstruction or driver failures.
+    pub async fn model_calls_by_run(
+        &self,
+        run_id: &str,
+        limit: Option<usize>,
+    ) -> Result<Listing<ModelCallRecord>, AuditError> {
+        let sql = format!("{MODEL_CALL_SELECT} WHERE run_id = ?1 ORDER BY started_at, call_id");
+        self.list(sql, run_id, limit, model_call_from_row).await
+    }
+
+    /// Lists the model calls one WORKFLOW run made, oldest-started first,
+    /// cursor-drained. Metadata only: bodies are read one call at a time.
+    ///
+    /// # Errors
+    /// Reconstruction or driver failures.
+    pub async fn model_calls_by_workflow_run(
+        &self,
+        workflow_run_id: &str,
+        limit: Option<usize>,
+    ) -> Result<Listing<ModelCallRecord>, AuditError> {
+        let sql =
+            format!("{MODEL_CALL_SELECT} WHERE workflow_run_id = ?1 ORDER BY started_at, call_id");
+        self.list(sql, workflow_run_id, limit, model_call_from_row)
+            .await
+    }
+
+    /// The exact bodies one model call sent and received, or why there are
+    /// none: removed by retention, or no such call.
+    ///
+    /// The call row and its bodies are read in one transaction, so a
+    /// retention pass cannot fall between the two reads.
+    ///
+    /// # Errors
+    /// [`AuditError::CorruptRow`] for a stored call that is not compacted
+    /// but has no body row; reconstruction or backend failures otherwise.
+    pub async fn model_call_bodies(
+        &self,
+        call_id: &str,
+    ) -> Result<ModelCallBodiesRead, AuditError> {
+        let call_id = call_id.to_owned();
+        self.with_conn(move |conn| {
+            let tx = conn.transaction().seal()?;
+            let Some(record) = read_model_call(&tx, &call_id)? else {
+                return Ok(ModelCallBodiesRead::NotFound);
+            };
+            if let Some(compacted_ms) = record.compacted_ms {
+                return Ok(ModelCallBodiesRead::Compacted { compacted_ms });
+            }
+            match read_model_call_bodies(&tx, &call_id)? {
+                Some(bodies) => Ok(ModelCallBodiesRead::Stored(bodies)),
+                None => Err(AuditError::corrupt(format!(
+                    "model call {call_id} is not compacted but has no body row"
+                ))),
+            }
+        })
+        .await
+    }
+
+    /// Applies `retention` to model calls, measured against the caller's
+    /// `now_ms`: calls that started before the delete cutoff are removed
+    /// whole, then calls that started before the compact cutoff lose their
+    /// bodies and are marked compacted at `now_ms`. A call started exactly
+    /// at a cutoff is kept. A pending call ages by its start like any other.
+    ///
+    /// One `IMMEDIATE` transaction holds both steps and one `gc_log` row with
+    /// their exact counts, written also when nothing went. Runs, tool calls,
+    /// workflow audits and admissions are not touched.
+    ///
+    /// # Errors
+    /// [`AuditError::InvalidModelCallRetention`] or [`AuditError::Time`] before
+    /// any write. The windows are compared in whole milliseconds, each held
+    /// at `i64::MAX`, so two windows that both reach that bound are refused
+    /// as equal. [`AuditError::CorruptRow`] when the body rows removed do not
+    /// match the calls compacted; backend failures otherwise. Every failure
+    /// rolls back the whole pass.
+    pub async fn gc_model_calls(
+        &self,
+        retention: ModelCallRetention,
+        now_ms: i64,
+    ) -> Result<ModelCallGcReport, AuditError> {
+        let compact_ms = window_ms(retention.compact_after);
+        let delete_ms = retention.delete_after.map(window_ms);
+        if compact_ms < 1 {
+            return Err(AuditError::InvalidModelCallRetention {
+                reason: "the compact window must be at least one millisecond".to_owned(),
+            });
+        }
+        if let Some(delete_ms) = delete_ms
+            && delete_ms <= compact_ms
+        {
+            return Err(AuditError::InvalidModelCallRetention {
+                reason: format!(
+                    "the delete window ({delete_ms} ms) must be longer than the compact \
+                     window ({compact_ms} ms)"
+                ),
+            });
+        }
+        let now_at = stored_at(now_ms)?;
+        let compact_cutoff = cutoff_at(now_ms, compact_ms)?;
+        let delete_cutoff = delete_ms
+            .map(|delete_ms| cutoff_at(now_ms, delete_ms))
+            .transpose()?;
+        let delete_label = match delete_ms {
+            Some(delete_ms) => format!("delete_ms:{delete_ms}"),
+            None => "delete:never".to_owned(),
+        };
+        let label = format!("model_calls compact_ms:{compact_ms} {delete_label}");
+
+        self.write(move |tx| {
+            let pruned_model_calls = match &delete_cutoff {
+                None => 0,
+                Some(cutoff) => {
+                    tx.execute(
+                        "DELETE FROM model_call_bodies WHERE call_id IN \
+                         (SELECT call_id FROM model_calls WHERE started_at < ?1)",
+                        [cutoff],
+                    )
+                    .seal()?;
+                    tx.execute("DELETE FROM model_calls WHERE started_at < ?1", [cutoff])
+                        .seal()? as u64
+                }
+            };
+
+            // Only a call that still holds a body row is compacted, so a call
+            // missing its bodies by fault stays visible as a fault.
+            let compacted_model_calls = tx
+                .execute(
+                    "UPDATE model_calls SET compacted_at = ?2 \
+                     WHERE started_at < ?1 AND compacted_at IS NULL \
+                     AND call_id IN (SELECT call_id FROM model_call_bodies)",
+                    params![compact_cutoff, now_at],
+                )
+                .seal()? as u64;
+            let removed_bodies = tx
+                .execute(
+                    "DELETE FROM model_call_bodies WHERE call_id IN \
+                     (SELECT call_id FROM model_calls \
+                      WHERE started_at < ?1 AND compacted_at IS NOT NULL)",
+                    [&compact_cutoff],
+                )
+                .seal()? as u64;
+            if removed_bodies != compacted_model_calls {
+                return Err(AuditError::corrupt(format!(
+                    "model call retention marked {compacted_model_calls} calls compacted \
+                     but removed {removed_bodies} body rows"
+                )));
+            }
+
+            tx.execute(
+                "INSERT INTO gc_log \
+                 (at, retention, pruned_runs, pruned_calls, pruned_workflow_audits, \
+                  compacted_model_calls, pruned_model_calls) \
+                 VALUES (?1, ?2, 0, 0, 0, ?3, ?4)",
+                params![
+                    now_at,
+                    label,
+                    compacted_model_calls as i64,
+                    pruned_model_calls as i64,
+                ],
+            )
+            .seal()?;
+            Ok(ModelCallGcReport {
+                compacted_model_calls,
+                pruned_model_calls,
+            })
+        })
+        .await
+    }
+
     /// One list read keyed on a single text value, on its own turn.
     async fn list<T: Send + 'static>(
         &self,
@@ -1296,6 +1659,295 @@ const RUN_SELECT: &str = "SELECT run_id, workflow_id, agent_id, run_kind, step_k
 /// The `tool_calls` column list, in [`tool_call_from_row`] order.
 const CALL_SELECT: &str = "SELECT seq, at, tool_name, args_json, result_digest, \
      result_bytes, is_error FROM tool_calls";
+
+/// The `model_calls` column list, in [`model_call_from_row`] order.
+const MODEL_CALL_SELECT: &str = "SELECT call_id, label, run_id, workflow_run_id, step_key, \
+     item_id, attempt, round, provider, model, endpoint, started_at, ended_at, elapsed_ms, \
+     outcome, http_status, error_detail, prompt_tokens, completion_tokens, total_tokens, \
+     reasoning_tokens, cost, usage_json, request_bytes, response_bytes, request_xxh64, \
+     response_xxh64, compacted_at FROM model_calls";
+
+/// Decodes one [`MODEL_CALL_SELECT`] row. An outcome text no
+/// [`ModelCallOutcome`] has is a conversion failure naming the column.
+fn model_call_from_row(row: &Row<'_>) -> rusqlite::Result<ModelCallRecord> {
+    let outcome: String = row.get(14)?;
+    let outcome = ModelCallOutcome::from_stored(&outcome).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            14,
+            rusqlite::types::Type::Text,
+            format!("no model call outcome is stored as {outcome:?}").into(),
+        )
+    })?;
+    Ok(ModelCallRecord {
+        call_id: row.get(0)?,
+        label: row.get(1)?,
+        run_id: row.get(2)?,
+        workflow_run_id: row.get(3)?,
+        step_key: row.get(4)?,
+        item_id: row.get(5)?,
+        attempt: row.get(6)?,
+        round: row.get(7)?,
+        provider: row.get(8)?,
+        model: row.get(9)?,
+        endpoint: row.get(10)?,
+        started_ms: ms_at(row, 11)?,
+        ended_ms: ms_at_opt(row, 12)?,
+        elapsed_ms: row.get(13)?,
+        outcome,
+        http_status: row.get(15)?,
+        error_detail: row.get(16)?,
+        prompt_tokens: row.get(17)?,
+        completion_tokens: row.get(18)?,
+        total_tokens: row.get(19)?,
+        reasoning_tokens: row.get(20)?,
+        cost: row.get(21)?,
+        usage_json: row.get(22)?,
+        request_bytes: row.get(23)?,
+        response_bytes: row.get(24)?,
+        request_xxh64: row.get(25)?,
+        response_xxh64: row.get(26)?,
+        compacted_ms: ms_at_opt(row, 27)?,
+    })
+}
+
+/// Reads one model call's metadata. Inside a transaction the read holds its
+/// write lock.
+fn read_model_call(
+    conn: &Connection,
+    call_id: &str,
+) -> Result<Option<ModelCallRecord>, AuditError> {
+    conn.query_row(
+        &format!("{MODEL_CALL_SELECT} WHERE call_id = ?1"),
+        [call_id],
+        model_call_from_row,
+    )
+    .optional()
+    .seal()
+}
+
+/// Reads one model call's bodies, if they are stored.
+fn read_model_call_bodies(
+    conn: &Connection,
+    call_id: &str,
+) -> Result<Option<ModelCallBodies>, AuditError> {
+    conn.query_row(
+        "SELECT call_id, request_body, response_body FROM model_call_bodies WHERE call_id = ?1",
+        [call_id],
+        |row| {
+            Ok(ModelCallBodies {
+                call_id: row.get(0)?,
+                request_body: row.get(1)?,
+                response_body: row.get(2)?,
+            })
+        },
+    )
+    .optional()
+    .seal()
+}
+
+/// A body's byte length as the `INTEGER` column stores it.
+fn body_bytes(call_id: &str, body: &str) -> Result<i64, AuditError> {
+    i64::try_from(body.len()).map_err(|_| AuditError::InvalidModelCall {
+        call_id: call_id.to_owned(),
+        reason: "a body is longer than the byte count column can hold".to_owned(),
+    })
+}
+
+/// Refuses a begin whose required text is blank, whose optional identity is
+/// `Some` but blank, or whose attempt or round is below 1.
+fn validate_model_call_start(start: &ModelCallStart) -> Result<(), AuditError> {
+    let blank = |field: &str| AuditError::BlankModelCallField {
+        call_id: start.call_id.clone(),
+        field: field.to_owned(),
+    };
+    for (field, value) in [
+        ("call_id", &start.call_id),
+        ("label", &start.label),
+        ("provider", &start.provider),
+        ("model", &start.model),
+        ("endpoint", &start.endpoint),
+        ("request_xxh64", &start.request_xxh64),
+    ] {
+        if value.trim().is_empty() {
+            return Err(blank(field));
+        }
+    }
+    for (field, value) in [
+        ("run_id", &start.run_id),
+        ("workflow_run_id", &start.workflow_run_id),
+        ("step_key", &start.step_key),
+        ("item_id", &start.item_id),
+    ] {
+        if value.as_deref().is_some_and(|v| v.trim().is_empty()) {
+            return Err(blank(field));
+        }
+    }
+    for (field, value) in [("attempt", start.attempt), ("round", start.round)] {
+        if value.is_some_and(|n| n < 1) {
+            return Err(AuditError::InvalidModelCall {
+                call_id: start.call_id.clone(),
+                reason: format!("{field} is 1-based and must be 1 or more"),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a finish that names no terminal outcome, carries a negative count,
+/// a cost that is not a finite non-negative number, or a response body without
+/// its digest (or the reverse).
+fn validate_model_call_end(call_id: &str, end: &ModelCallEnd) -> Result<(), AuditError> {
+    if call_id.trim().is_empty() {
+        return Err(AuditError::BlankModelCallField {
+            call_id: call_id.to_owned(),
+            field: "call_id".to_owned(),
+        });
+    }
+    let invalid = |reason: String| AuditError::InvalidModelCall {
+        call_id: call_id.to_owned(),
+        reason,
+    };
+    if end.outcome == ModelCallOutcome::Pending {
+        return Err(invalid(
+            "a finish names how the call ended; pending is not an end".to_owned(),
+        ));
+    }
+    if end.elapsed_ms < 0 {
+        return Err(invalid("elapsed_ms must be non-negative".to_owned()));
+    }
+    for (field, value) in [
+        ("prompt_tokens", end.prompt_tokens),
+        ("completion_tokens", end.completion_tokens),
+        ("total_tokens", end.total_tokens),
+        ("reasoning_tokens", end.reasoning_tokens),
+    ] {
+        if value.is_some_and(|n| n < 0) {
+            return Err(invalid(format!("{field} must be non-negative")));
+        }
+    }
+    // SQLite stores a NaN as NULL, which reads back as unknown: refused here so
+    // a bad number can never pass for an unknown one.
+    if end
+        .cost
+        .is_some_and(|cost| !cost.is_finite() || cost.is_sign_negative())
+    {
+        return Err(invalid(
+            "cost must be a finite non-negative number, or None when unknown".to_owned(),
+        ));
+    }
+    if end.response_body.is_some() != end.response_xxh64.is_some() {
+        return Err(invalid(
+            "response_body and response_xxh64 are both present or both absent".to_owned(),
+        ));
+    }
+    if end
+        .response_xxh64
+        .as_deref()
+        .is_some_and(|digest| digest.trim().is_empty())
+    {
+        return Err(AuditError::BlankModelCallField {
+            call_id: call_id.to_owned(),
+            field: "response_xxh64".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// The fields in which a replayed begin differs from the stored call. The
+/// request body is compared only while it is stored; its size and digest
+/// always are.
+fn start_divergence(
+    stored: &ModelCallRecord,
+    bodies: Option<&ModelCallBodies>,
+    start: &ModelCallStart,
+    request_bytes: i64,
+) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut check = |field: &str, same: bool| {
+        if !same {
+            fields.push(field.to_owned());
+        }
+    };
+    check("label", stored.label == start.label);
+    check("run_id", stored.run_id == start.run_id);
+    check(
+        "workflow_run_id",
+        stored.workflow_run_id == start.workflow_run_id,
+    );
+    check("step_key", stored.step_key == start.step_key);
+    check("item_id", stored.item_id == start.item_id);
+    check("attempt", stored.attempt == start.attempt);
+    check("round", stored.round == start.round);
+    check("provider", stored.provider == start.provider);
+    check("model", stored.model == start.model);
+    check("endpoint", stored.endpoint == start.endpoint);
+    check("started_ms", stored.started_ms == start.started_ms);
+    check("request_bytes", stored.request_bytes == request_bytes);
+    check("request_xxh64", stored.request_xxh64 == start.request_xxh64);
+    if let Some(bodies) = bodies {
+        check("request_body", bodies.request_body == start.request_body);
+    }
+    fields
+}
+
+/// The fields in which a replayed finish differs from the stored, finished
+/// call. The response body is compared only while it is stored; its size and
+/// digest always are.
+fn end_divergence(
+    stored: &ModelCallRecord,
+    bodies: Option<&ModelCallBodies>,
+    end: &ModelCallEnd,
+    response_bytes: Option<i64>,
+) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut check = |field: &str, same: bool| {
+        if !same {
+            fields.push(field.to_owned());
+        }
+    };
+    check("ended_ms", stored.ended_ms == Some(end.ended_ms));
+    check("elapsed_ms", stored.elapsed_ms == Some(end.elapsed_ms));
+    check("outcome", stored.outcome == end.outcome);
+    check("http_status", stored.http_status == end.http_status);
+    check("error_detail", stored.error_detail == end.error_detail);
+    check("prompt_tokens", stored.prompt_tokens == end.prompt_tokens);
+    check(
+        "completion_tokens",
+        stored.completion_tokens == end.completion_tokens,
+    );
+    check("total_tokens", stored.total_tokens == end.total_tokens);
+    check(
+        "reasoning_tokens",
+        stored.reasoning_tokens == end.reasoning_tokens,
+    );
+    check("cost", stored.cost == end.cost);
+    check("usage_json", stored.usage_json == end.usage_json);
+    check("response_bytes", stored.response_bytes == response_bytes);
+    check(
+        "response_xxh64",
+        stored.response_xxh64 == end.response_xxh64,
+    );
+    if let Some(bodies) = bodies {
+        check("response_body", bodies.response_body == end.response_body);
+    }
+    fields
+}
+
+/// A replay that matches joins; one that differs is refused, naming the fields.
+fn joined_or_refused(
+    call_id: &str,
+    step: &'static str,
+    fields: Vec<String>,
+) -> Result<ModelCallWrite, AuditError> {
+    if fields.is_empty() {
+        return Ok(ModelCallWrite::Joined);
+    }
+    Err(AuditError::ModelCallDivergence {
+        call_id: call_id.to_owned(),
+        step,
+        fields: fields.into_boxed_slice(),
+    })
+}
 
 /// Builds the exact row written by [`AuditDb::start_live_run`].
 fn running_meta(start: &LiveRunStart) -> RunMeta {
@@ -1655,6 +2307,23 @@ fn insert_run_atomic(
 /// crate epoch millis; only the stored form reaches the file.
 fn stored_at(ms: i64) -> Result<String, AuditError> {
     Ok(hylla_sqlite::utc::format_ms(ms)?)
+}
+
+/// A retention window in whole milliseconds, saturated at `i64::MAX` so an
+/// implausibly long window stays bounded instead of failing.
+fn window_ms(window: Duration) -> i64 {
+    i64::try_from(window.as_millis()).unwrap_or(i64::MAX)
+}
+
+/// The stored time `window_ms` before `now_ms`. No stored time is older than
+/// the earliest storable one, so a cutoff before it is held there and matches
+/// nothing, exactly as the true cutoff would.
+fn cutoff_at(now_ms: i64, window_ms: i64) -> Result<String, AuditError> {
+    stored_at(
+        now_ms
+            .saturating_sub(window_ms)
+            .max(hylla_sqlite::utc::MIN_MS),
+    )
 }
 
 /// As [`stored_at`], for a time that may be absent.
@@ -2600,6 +3269,8 @@ mod tests {
             vec![
                 "contributions".to_owned(),
                 "gc_log".to_owned(),
+                "model_call_bodies".to_owned(),
+                "model_calls".to_owned(),
                 "runs".to_owned(),
                 "tool_calls".to_owned(),
                 "workflow_admissions".to_owned(),
@@ -2801,7 +3472,7 @@ mod tests {
     /// An EMPTY deny declaration survives promote + read as EMPTY and stays
     /// distinguishable from a run that declared nothing. Collapsing the two makes
     /// a full-shell spawn look like a missing field instead of the recorded
-    /// choice DL-304 (a) requires it to be.
+    /// choice it must be.
     ///
     /// File-backed and read through a SECOND handle on purpose: a value can
     /// survive on the writer's own connection without ever crossing a durable

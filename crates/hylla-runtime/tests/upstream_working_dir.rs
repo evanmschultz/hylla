@@ -218,7 +218,7 @@ async fn declared_settings(base: &str, server: &Path) -> SettingsDb {
         .routes_set(&AgentRouteRow {
             agent_type: AGENT_TYPE.to_string(),
             kind: "claude".to_string(),
-            profile_name: PROFILE.to_string(),
+            profile_name: Some(PROFILE.to_string()),
             model: "seed-model".to_string(),
             base_policy_ref: "enrichment".to_string(),
             upstream_command: server.to_str().expect("utf8").to_string(),
@@ -227,6 +227,7 @@ async fn declared_settings(base: &str, server: &Path) -> SettingsDb {
             updated_at: OffsetDateTime::UNIX_EPOCH,
             deny_set_ref: Some("upstream-working-dir-floor".to_string()),
             effort: None,
+            max_turns: None,
         })
         .await
         .expect("persist the route row");

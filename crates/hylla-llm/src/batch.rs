@@ -1,4 +1,4 @@
-//! Aggregate-budget batch planner for the embeddings pre-flight (DL-227).
+//! Aggregate-budget batch planner for the embeddings pre-flight.
 //!
 //! Why separate and PURE: no I/O, no clock, no ambient state — so every
 //! boundary (empty, exact fit, over-by-one, lone offender) is exhaustively
@@ -10,14 +10,14 @@
 //! rejection authority. The per-item cap in [`crate::guard`] is what refuses an
 //! input; an item over the whole aggregate budget is still emitted here, as its
 //! own singleton, so the guard's decision is never preempted and no index ever
-//! vanishes (SPEC §1.1.22 NO SILENT CAPS). Reporting the resulting partition is
+//! vanishes (no silent caps). Reporting the resulting partition is
 //! the caller's job — a pure function cannot log without becoming impure.
 
 use std::num::NonZeroUsize;
 use std::ops::Range;
 
-/// Declared per-model aggregate bounds on ONE embedding request (SPEC §1.1.25 —
-/// thresholds are per-model, never a universal constant). Carries no default:
+/// Declared per-model aggregate bounds on ONE embedding request (thresholds
+/// are per-model, never a universal constant). Carries no default:
 /// every value arrives from the caller's declaration.
 ///
 /// `NonZeroUsize` is the zero-budget refusal: a zero aggregate budget is

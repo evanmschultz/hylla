@@ -175,7 +175,7 @@ async fn declare(dir: &Path, dirs: &DataDirs, record_dir: &Path) {
         .routes_set(&AgentRouteRow {
             agent_type: AGENT.to_owned(),
             kind: "claude".to_owned(),
-            profile_name: profile.name.clone(),
+            profile_name: Some(profile.name.clone()),
             model: "declared-spawn-card-pin-model".to_owned(),
             base_policy_ref: CEILING.to_owned(),
             upstream_command: hylla_settings::HYLLA_PLACEHOLDER.to_owned(),
@@ -184,6 +184,7 @@ async fn declare(dir: &Path, dirs: &DataDirs, record_dir: &Path) {
             updated_at: profile.updated_at,
             deny_set_ref: Some("claude-default-stub".to_owned()),
             effort: None,
+            max_turns: None,
         })
         .await
         .expect("declare the route");

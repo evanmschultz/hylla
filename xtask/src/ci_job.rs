@@ -1045,19 +1045,13 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
     .collect()
 }
 
-/// Each retained guard needs its refusal checked; the git suites exercise the commit hook.
-const HOOK_GUARD_SUITES: [&str; 10] = [
+/// Each retained guard needs its refusal checked.
+const HOOK_GUARD_SUITES: [&str; 4] = [
     ".claude/hooks/fail_closed_test.py",
     ".claude/hooks/app_control_guard_test.py",
-    ".claude/hooks/subagent_gate_test.py",
-    ".claude/hooks/board_write_guard_test.py",
-    ".claude/hooks/tcc_guard_test.py",
     ".claude/hooks/signal_guard_test.py",
     // A parser defect affects every guard that imports it.
     ".claude/hooks/shell_words_test.py",
-    ".githooks/commit_fmt_guard_test.py",
-    ".githooks/image_location_guard_test.py",
-    ".githooks/image_location_guard_e2e_test.py",
 ];
 
 fn steps(job: &Job, root: &Path) -> Vec<Step> {
@@ -1632,10 +1626,29 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>, shard: Option<(u32, u32)>
 
 /// Entry point for `cargo xtask ci-job <args>`.
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
-    // Cargo never trims its incremental state, so every run that builds bounds it first.
-    if !matches!(args.first().map(String::as_str), None | Some("list")) {
-        incremental_cap::apply(&capped_target_dirs(root));
-    }
+    // Cargo never trims its incremental state. Every run that builds bounds it at its start, and
+    // again at its end so the state the run added is bounded before the next run.
+    let builds = !matches!(args.first().map(String::as_str), None | Some("list"));
+    let trim = || incremental_cap::apply(&capped_target_dirs(root));
+    trimmed_around(builds, trim, || dispatch(root, args))
+}
+
+/// Runs `body`, calling `trim` before and after it when `on`, on a pass and on a failure alike.
+/// A panic in `trim` becomes one warning line and never changes `body`'s result.
+fn trimmed_around<T>(on: bool, trim: impl Fn(), body: impl FnOnce() -> T) -> T {
+    let trim_quietly = || {
+        if on && std::panic::catch_unwind(std::panic::AssertUnwindSafe(&trim)).is_err() {
+            eprintln!("warning: incremental state: the trim failed; the run's result stands");
+        }
+    };
+    trim_quietly();
+    let out = body();
+    trim_quietly();
+    out
+}
+
+/// The run `args`'s first word names.
+fn dispatch(root: &Path, args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
         Some("all") => run_jobs(
             root,
@@ -2592,6 +2605,40 @@ pub(crate) mod tests {
 
     fn root() -> PathBuf {
         crate::workspace_root().expect("the test binary runs inside the workspace")
+    }
+
+    #[test]
+    fn the_trim_runs_before_and_after_a_passing_and_a_failing_run() {
+        use std::cell::RefCell;
+        let log = RefCell::new(Vec::new());
+        let trim = || log.borrow_mut().push("trim");
+        let pass: Result<()> = trimmed_around(true, trim, || {
+            log.borrow_mut().push("body");
+            Ok(())
+        });
+        assert!(pass.is_ok());
+        assert_eq!(*log.borrow(), ["trim", "body", "trim"]);
+        log.borrow_mut().clear();
+        let fail: Result<()> = trimmed_around(true, trim, || {
+            log.borrow_mut().push("body");
+            bail!("red")
+        });
+        assert_eq!(fail.unwrap_err().to_string(), "red");
+        assert_eq!(*log.borrow(), ["trim", "body", "trim"]);
+    }
+
+    #[test]
+    fn a_failing_trim_never_changes_the_result_and_off_means_no_trim() {
+        fn broken_trim(calls: &std::cell::Cell<u32>) {
+            calls.set(calls.get() + 1);
+            panic!("trim broke");
+        }
+        let calls = std::cell::Cell::new(0);
+        let panics = || broken_trim(&calls);
+        assert_eq!(trimmed_around(true, panics, || 7), 7);
+        assert_eq!(calls.get(), 2);
+        assert_eq!(trimmed_around(false, panics, || 8), 8);
+        assert_eq!(calls.get(), 2);
     }
 
     #[test]
@@ -5276,14 +5323,8 @@ pub(crate) mod tests {
             ".claude/hooks/secret_guard_test.py",
             ".claude/hooks/fail_closed_test.py",
             ".claude/hooks/app_control_guard_test.py",
-            ".claude/hooks/subagent_gate_test.py",
-            ".claude/hooks/board_write_guard_test.py",
-            ".claude/hooks/tcc_guard_test.py",
             ".claude/hooks/signal_guard_test.py",
             ".claude/hooks/shell_words_test.py",
-            ".githooks/commit_fmt_guard_test.py",
-            ".githooks/image_location_guard_test.py",
-            ".githooks/image_location_guard_e2e_test.py",
         ] {
             let want = format!("python3 -B {suite}");
             assert!(l.contains(&want), "lint no longer runs {suite}: {l:?}");
@@ -5295,7 +5336,7 @@ pub(crate) mod tests {
     fn lint_runs_every_hook_suite_on_disk() {
         let l = labels("lint");
         // Empty or unreadable directories must not pass as fully covered.
-        for (rel, at_least) in [(".claude/hooks", 7), (".githooks", 3)] {
+        for (rel, at_least) in [(".claude/hooks", 5)] {
             let dir = root().join(rel);
             let mut seen = 0;
             for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {rel}: {e}")) {
@@ -5946,7 +5987,7 @@ pub(crate) mod tests {
         let unrelated = [
             "docs/HANDOFF.md",
             "docs/evidence/run.json",
-            ".claude/hooks/subagent_gate.py",
+            ".claude/hooks/signal_guard.py",
             ".claude/settings.json",
             "graphify-out/graph.json",
             "CLAUDE.md",

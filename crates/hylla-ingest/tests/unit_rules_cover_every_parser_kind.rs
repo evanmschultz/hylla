@@ -1,7 +1,7 @@
 //! The shipped unit-kind declaration must cover every (language, kind) pair
 //! the parser actually emits.
 //!
-//! A kind with no row is a hard ingest failure by design (§1: Hylla enforces
+//! A kind with no row is a hard ingest failure by design (Hylla enforces
 //! declarations and never guesses), so a grammar the shipped seed does not
 //! speak for makes the whole corpus un-ingestable. This test is the gate: it
 //! drives the REAL `FileParser` over a committed sample per `bage::Lang`,

@@ -1198,7 +1198,7 @@ pub enum EmbeddingRuleProvenance {
     },
 }
 
-/// What the declared content split did to this ingest's units (DL-319, DL-320).
+/// What the declared content split did to this ingest's units.
 ///
 /// Reported because the user declared a size and the system acted on it: a unit
 /// that silently became eleven nodes is exactly what NO SILENT CAPS forbids —
@@ -1370,19 +1370,19 @@ pub struct IngestReport {
     /// Edges written — see [`Self::nodes_written`].
     pub edges_written: u64,
     /// Content-addressed blobs stored while building doc-pipeline files
-    /// (Layer0 raw bytes + one Layer1 page image per page — SPEC §6.6.6).
+    /// (Layer0 raw bytes + one Layer1 page image per page).
     pub blobs_stored: u64,
     /// Previously-open version windows closed by this ingest's `apply`
     /// call — a positive count on a re-ingest is the caller's proof real
     /// time-travel happened rather than an in-place overwrite.
     pub windows_closed: u64,
     /// Always [`ReconcileReport::empty`]: ingest refuses on GDD working rows
-    /// and never sweeps them (SPEC INV-077). Kept so the report's wire shape
+    /// and never sweeps them. Kept so the report's wire shape
     /// does not change.
     pub reconcile: ReconcileReport,
     /// Languages this ingest walked that lost cross-file edges: no server ran
     /// for them, and no declaration says they need none. Their nodes are built;
-    /// their CROSS-FILE edges do not exist and were not guessed (DL-348 item 1).
+    /// their CROSS-FILE edges do not exist and were not guessed.
     ///
     /// Reported rather than left silent because a missing edge is invisible in
     /// the graph: a reader who cannot see the gap reads an incomplete dependency
@@ -1428,7 +1428,7 @@ pub struct IngestReport {
     /// apply. Each carries `packages_written`/`edges_written`/`edges_unresolved`
     /// so a caller sees exactly how complete each lockfile's graph is —
     /// unresolved (ambiguous/absent) children are REPORTED here, never silently
-    /// dropped (SPEC §1.1.22 NO SILENT CAPS). Empty on a repo with no lockfile.
+    /// dropped (NO SILENT CAPS). Empty on a repo with no lockfile.
     #[serde(default)]
     pub lockfile_dependencies: Vec<LockfileDependencyReport>,
     /// The declared skip list this ingest applied, each list with its layer.
@@ -1460,7 +1460,7 @@ pub struct IngestReport {
     #[serde(default)]
     pub carried_summary_vectors: u64,
     /// Every use of an imported name its language server could not follow out
-    /// of the file using it, in path and line order (DL-567). Each carries no
+    /// of the file using it, in path and line order. Each carries no
     /// edge and its target is unknown; the ingest went on rather than refuse.
     /// Older wire reports deserialize as none.
     #[serde(default)]
@@ -1489,7 +1489,7 @@ pub struct IngestReport {
     /// no file went that way, which is every ingest without the opt-in.
     #[serde(default)]
     pub plain_text: Option<PlainTextReport>,
-    /// Present when this ingest was declared structural-only (DL-320 item 4):
+    /// Present when this ingest was declared structural-only:
     /// what the published graph lacks, in words a reader acts on. `None` on
     /// every embedding ingest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1498,7 +1498,7 @@ pub struct IngestReport {
 
 /// What a re-ingest kept: files whose every row was identical to the open row
 /// before it, and the node and edge rows of those files and of unchanged nodes
-/// outside any file. Counted work (DL-547): an unchanged re-ingest keeps every
+/// outside any file. Counted work: an unchanged re-ingest keeps every
 /// row and writes none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct UnchangedReport {
@@ -1510,7 +1510,7 @@ pub struct UnchangedReport {
     pub edges: u64,
 }
 
-/// What a structural-only ingest owes its reader (DL-320 item 4): the graph
+/// What a structural-only ingest owes its reader: the graph
 /// has no embeddings and no summaries, and it says so before anyone searches
 /// it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1542,8 +1542,8 @@ pub const STRUCTURAL_ONLY_WARNING: &str = "Structural-only ingest: no embeddings
      the artifact are labelled `structural_only`. Ingest again with embeddings to make them \
      searchable.";
 
-/// What an ingest owes a reader whose files were split as plain text (DL-386
-/// item 2): a loud warning that the result is weaker, the label its nodes
+/// What an ingest owes a reader whose files were split as plain text:
+/// a loud warning that the result is weaker, the label its nodes
 /// carry, the splitter version and the size used, and every file it split.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlainTextReport {

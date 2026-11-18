@@ -107,7 +107,8 @@ impl SettingsDb {
 
     /// Streams events with `id > after` (or from the very start when `after` is
     /// `None` or `"0"`), optionally scoped to one `run_id`, ordered by `id`
-    /// (== emission order). Drain / reported-truncation per SPEC §1.1.22.
+    /// (== emission order). Drains by default; an explicit limit truncates and
+    /// reports it (no silent caps).
     ///
     /// The extra bound params rule out reusing the shared `list_drained` helper
     /// (which reserves `?1` for its own limit probe), so the drain + `limit + 1`

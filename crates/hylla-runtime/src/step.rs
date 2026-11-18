@@ -325,13 +325,13 @@ pub async fn probe_route_inputs(
     Ok(inputs)
 }
 
-/// The agent-protocol skill THIS spawn gets, as a RunDir-relative seed file (DL-41: the skill is
+/// The agent-protocol skill THIS spawn gets, as a RunDir-relative seed file (the skill is
 /// seeded into every spawned RunDir).
 ///
 /// Rendered from `pin_tools` — the same live `tools/list` inventory the authority compiler pins —
 /// rather than from any list written here, so the skill names exactly the tools the spawn can
-/// call and no name in it can rot when the registry changes (§1.1.26). That is also why this
-/// crate needs no `hylla-mcp` edge to render it (DL-286): the inventory arrives as an argument,
+/// call and no name in it can rot when the registry changes. That is also why this
+/// crate needs no `hylla-mcp` edge to render it: the inventory arrives as an argument,
 /// and the body lives in `hylla-agent-skill`, below both.
 ///
 /// A tool advertising no description contributes an empty summary rather than a synthesized one:
@@ -513,7 +513,7 @@ mod tests {
         let row = AgentRouteRow {
             agent_type: "enrichment".into(),
             kind: "claude".into(),
-            profile_name: "claude".into(),
+            profile_name: Some("claude".into()),
             model: "m".into(),
             base_policy_ref: "summary".into(),
             upstream_command: hylla_settings::HYLLA_PLACEHOLDER.into(),
@@ -522,6 +522,7 @@ mod tests {
             updated_at: time::OffsetDateTime::UNIX_EPOCH,
             deny_set_ref: None,
             effort: None,
+            max_turns: None,
         };
         let serve = RunServe::new(
             "/scratch/root",
