@@ -6,7 +6,7 @@
 //! processes: each owns its own SQLite connection, so only SQLite's own
 //! locking arbitrates between them, never the per-handle write gate. Raw
 //! verification reads use a THIRD connection and `count(node_id)` /
-//! `count(from_id)`, never `count(*)` (DL-192).
+//! `count(from_id)`, never `count(*)`.
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
