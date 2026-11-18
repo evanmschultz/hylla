@@ -8,7 +8,7 @@
 //! (`=`/`<=`/`>=`/`<`/`>`) rather than always returning latest state as the Go
 //! MVP effectively did despite carrying the column. The old `as_of_version:
 //! Option<Snapshot>` point read is now the SUGAR [`SnapshotPredicate::at`]
-//! (equality) — one variant of the comparator set (SPEC §3.1.2 typed temporal
+//! (equality) — one variant of the comparator set (typed temporal
 //! predicates, F12: storage stays snapshot-domain; version/git-hash ranges
 //! resolve to these snapshot predicates at the MCP layer).
 
@@ -21,7 +21,7 @@ use crate::scope::Scope;
 use crate::snapshot::Snapshot;
 
 /// A typed temporal comparator over the SNAPSHOT axis — the storage-domain
-/// predicate every node/edge read filters history by (SPEC §3.1.2, F12).
+/// predicate every node/edge read filters history by (F12).
 ///
 /// Storage stays snapshot-domain: release-`Version` ranges and git-hash ranges
 /// are RESOLVED to these snapshot predicates at the MCP layer (never here).
@@ -79,7 +79,7 @@ impl SnapshotPredicate {
 /// artifact or to the shared corpus scope. `kinds: Vec::new()` means "any
 /// kind" — an empty allow-list is "unfiltered", never "match nothing",
 /// matching the same convention used by the MCP `scope_binding.kinds_allow`
-/// gate (SPEC §1.1.16) where an absent filter is permissive, not exclusive.
+/// gate where an absent filter is permissive, not exclusive.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct NodeQuery {
     /// Restrict to one scope, or `None` for no scope filter.
@@ -89,8 +89,8 @@ pub struct NodeQuery {
     pub kinds: Vec<SmolStr>,
     /// Restrict to nodes whose locator points at this `file_path`, or `None`
     /// for no file filter. Backed by the denormalized indexed `file_path`
-    /// column (SPEC §6.7.5:1589) — the read the GDD intersection re-ingest
-    /// (§6.7.5:1623) pulls EVERY open node in an edited file with, to refresh
+    /// column — the read the GDD intersection re-ingest
+    /// pulls EVERY open node in an edited file with, to refresh
     /// each one's file-level drift hashes + shifted offsets after one edit.
     pub file_path: Option<Utf8PathBuf>,
     /// The temporal comparator (time-travel), or `None` for HEAD (the open

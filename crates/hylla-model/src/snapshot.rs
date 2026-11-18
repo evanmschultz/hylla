@@ -11,7 +11,7 @@
 //! This module supplies the pure, storage-independent shape + the
 //! forward-only comparator the storage adapter and layer share.
 //!
-//! # Scaled encoding (three-tier temporal model, SPEC §3.1.2.x / §6.7.6.x)
+//! # Scaled encoding (three-tier temporal model)
 //! One `i64` encodes both a COMMITTED band and a WORKING sub-sequence via a
 //! fixed [`Snapshot::SCALE`] (`1_000_000`): a committed snapshot `N` encodes as
 //! `N * SCALE` (working sub-sequence `0`); a working snapshot `(N, seq)` with
@@ -32,9 +32,9 @@ use crate::ModelError;
 /// A monotonic, caller-supplied snapshot number (the ingest/edit clock).
 ///
 /// Forward-only per `(artifact_id, branch)`: re-ingesting an earlier commit
-/// for the same key must be rejected at the ingest entry point (SPEC
-/// §3.1.13/§3.7). This type only carries the comparator + the scaled encoding;
-/// the storage layer enforces rejection against persisted state.
+/// for the same key must be rejected at the ingest entry point. This type
+/// only carries the comparator + the scaled encoding; the storage layer
+/// enforces rejection against persisted state.
 ///
 /// Wire format = bare `i64` newtype (serde-transparent) — the rename from the
 /// old snapshot type MUST NOT change persisted/serialized bytes.
@@ -156,7 +156,7 @@ impl Snapshot {
     /// GDD/reconcile/read paths branch on instead of re-inlining `value % SCALE
     /// == 0`.
     ///
-    /// DL-71 caveat: a RAW LEGACY band-0 committed value built via
+    /// Caveat: a RAW LEGACY band-0 committed value built via
     /// [`Snapshot::new`] (e.g. `Snapshot::new(7)`, off any SCALE boundary)
     /// reports `is_committed() == false` even though it is committed content —
     /// it carries a non-zero `seq()` by the modulo. Scaled
@@ -254,7 +254,7 @@ impl SnapshotWindow {
     ///
     /// READS deliberately do NOT call this: read-path hydration
     /// (`hylla-storage-sqlite` `reads.rs`) reconstructs windows from persisted
-    /// rows and must tolerate legacy raw/band-0 shapes (DL-71) — fail-loud
+    /// rows and must tolerate legacy raw/band-0 shapes — fail-loud
     /// belongs at the write boundary, read tolerance of history is ratified.
     ///
     /// `end > start >= 0` transitively bans a negative `version_end`, so no
@@ -535,7 +535,7 @@ mod tests {
 
     #[test]
     fn is_committed_raw_legacy_band0_caveat_locked() {
-        // DL-71: a RAW legacy band-0 committed value (off any SCALE boundary)
+        // A RAW legacy band-0 committed value (off any SCALE boundary)
         // reports NOT committed by the modulo — the documented caveat, locked so a
         // refactor cannot silently "fix" it and change advance.rs first-edit routing.
         let raw = Snapshot::new(7);
