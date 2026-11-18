@@ -7,12 +7,7 @@ import {
   showKeyboard,
 } from "./fake-keyboard";
 import { expect, type Page, type TestInfo, test } from "./protocol-capture";
-import {
-  type ConnectedSession,
-  connectSession,
-  workWrite,
-  workWrites,
-} from "./work-writes";
+import { holdNames, releaseNames, workWrite, workWrites } from "./work-writes";
 
 /**
  * THE `[[` PICKER'S SEARCH FIELD AND CLOSE STAY IN SIGHT on a phone with the
@@ -141,9 +136,10 @@ async function expectHeadShown(
 }
 
 test.describe("phone: the [[ picker keeps its search field in sight (live devserver)", () => {
-  const held: ConnectedSession[] = [];
-  test.afterEach(async () => {
-    await Promise.all(held.splice(0).map((s) => s.end()));
+  const held: string[] = [];
+  test.afterEach(async ({ request }) => {
+    const names = held.splice(0);
+    if (names.length > 0) await releaseNames(request, names);
   });
 
   test("typed, scrolled and arrowed through, the search field and Close stay whole", async ({
@@ -268,17 +264,11 @@ test.describe("phone: the [[ picker keeps its search field in sight (live devser
         author,
         body: "A mention choice.",
       });
-    // The @ list offers only names an agent holds now, so each writer is
-    // held for the case. They start together: one after another would take
-    // most of the case's time.
-    const starts = await Promise.allSettled(
-      names.map((name) => connectSession(name)),
-    );
-    for (const s of starts) if (s.status === "fulfilled") held.push(s.value);
-    const refused = starts.find(
-      (s): s is PromiseRejectedResult => s.status === "rejected",
-    );
-    if (refused !== undefined) throw refused.reason;
+    // The @ list offers only names an agent holds now, so the dev server
+    // holds each writer's name for the case. They are kept before the call,
+    // so the release after the case reaches them even when it fails.
+    held.push(...names);
+    await holdNames(page.request, names);
     await page.addInitScript(fakeKeyboard);
     await page.goto(KANBAN_URL);
     const opener = await boardTile(page, id, { firstRead: 60_000 });

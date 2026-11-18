@@ -1,8 +1,10 @@
 import { type SpawnSyncReturns, spawn, spawnSync } from "node:child_process";
 import path from "node:path";
+import type { APIRequestContext } from "@playwright/test";
 import { refuseDataDirInCheckout, refuseInCheckout } from "../checkout-own";
 import { HYLLA_CLI, pinnedBinary } from "../e2e-bins";
 import { takeServeFolder } from "../serve-folder";
+import { BACKEND_URL } from "./backend";
 import embeddingsDeclarationEnv from "./fixtures/embedding-declaration.json" with {
   type: "json",
 };
@@ -382,6 +384,42 @@ export async function connectSession(name: string): Promise<ConnectedSession> {
   const initialized = { jsonrpc: "2.0", method: "notifications/initialized" };
   serve.stdin.write(`${JSON.stringify(initialized)}\n`);
   return { end };
+}
+
+/** Posts `names` to the dev server's `path`, throwing with its answer when refused. */
+async function postNames(
+  request: APIRequestContext,
+  path: string,
+  names: readonly string[],
+): Promise<void> {
+  const res = await request.post(`${BACKEND_URL}${path}`, {
+    data: { names },
+  });
+  if (!res.ok())
+    throw new Error(`${path} answered ${res.status()}: ${await res.text()}`);
+}
+
+/**
+ * Has the dev server hold each of `names` and bind it, as a connected
+ * session's is, with no serve behind it. The pickers offer each until
+ * {@link releaseNames} lets it go.
+ */
+export async function holdNames(
+  request: APIRequestContext,
+  names: readonly string[],
+): Promise<void> {
+  await postNames(request, "/test_names_hold", names);
+}
+
+/**
+ * Lets go of names {@link holdNames} held. Each stays on the board, and the
+ * person may take it off the list, as an ended session's.
+ */
+export async function releaseNames(
+  request: APIRequestContext,
+  names: readonly string[],
+): Promise<void> {
+  await postNames(request, "/test_names_release", names);
 }
 
 /** One call, for the common case; `cwd` as {@link workWrites}'. */

@@ -854,6 +854,8 @@ async fn main() -> Result<(), BoxError> {
                 .with_card_answer(runner)
                 .with_workflow_start(starter)
                 .with_board_sessions(sessions)
+                // E2e specs hold many offered names with no serve each.
+                .with_test_name_holds()
                 .with_recovery(recovery)
                 .with_recovery_sessions(recovery_sessions)
         }
