@@ -166,6 +166,8 @@ pub(crate) fn ensure_board_embed_queue(conn: &mut Connection) -> Result<(), Sqli
 pub struct BoardEmbedWaiting {
     pub node_id: NodeId,
     pub version_start: Snapshot,
+    /// Failed tries so far, from which the worker sets its next wait.
+    pub tries: u32,
 }
 
 /// How many queued rows of a scope are in each state.
@@ -179,7 +181,7 @@ pub struct BoardEmbedCounts {
 /// Written in the due index's own terms, so SQLite walks that index in its
 /// order and stops at the first row not due. A row with no wait counts as
 /// due at 0.
-const PAGE_SQL: &str = "SELECT node_id, version_start FROM board_embed_queue
+const PAGE_SQL: &str = "SELECT node_id, version_start, tries FROM board_embed_queue
     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND state = 'waiting'
       AND coalesce(next_try_ms, 0) <= ?4
     ORDER BY coalesce(next_try_ms, 0), node_id, version_start
@@ -198,8 +200,8 @@ impl SqliteStorage {
     /// by node id and version.
     ///
     /// # Errors
-    /// A file with no queue; a stored id that is not a node id; storage
-    /// failure.
+    /// A file with no queue; a stored id that is not a node id; a try count
+    /// past `u32`; storage failure.
     pub async fn board_embed_queue_page(
         &self,
         scope: &Scope,
@@ -221,9 +223,13 @@ impl SqliteStorage {
                 ])?;
                 let mut page = Vec::new();
                 while let Some(row) = rows.next()? {
+                    let tries: i64 = row.get(2)?;
                     page.push(BoardEmbedWaiting {
                         node_id: crate::reads::parse_node_id(&row.get::<_, String>(0)?)?,
                         version_start: Snapshot::new(row.get(1)?),
+                        tries: u32::try_from(tries).map_err(|_| {
+                            SqliteError::CorruptRow(format!("board_embed_queue tries {tries}"))
+                        })?,
                     });
                 }
                 drop(rows);

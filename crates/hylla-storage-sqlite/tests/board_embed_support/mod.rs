@@ -348,6 +348,16 @@ pub async fn every_write(
             ),
         ),
         (
+            "defer",
+            refused(
+                store
+                    .board_embed_defer(&s, fence, &clock, MODEL, &node_id("a"), at(1), 10)
+                    .await
+                    .expect("defer")
+                    .map(drop),
+            ),
+        ),
+        (
             "provider",
             refused(
                 store

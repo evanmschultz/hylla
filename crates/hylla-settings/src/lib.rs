@@ -41,6 +41,7 @@ mod board_catchup;
 mod board_claim;
 mod board_control;
 mod board_delivery;
+mod board_embed;
 mod board_embedding;
 mod board_fresh_or_kept;
 mod board_names;
@@ -139,6 +140,7 @@ pub use board_delivery::{
     BOARD_DELIVERY_KEY, BoardDeliverySettings, BoardDeliveryState, BoardDeliveryToken,
     shipped_board_delivery,
 };
+pub use board_embed::{BOARD_EMBED_KEY, BoardEmbedSettings, shipped_board_embed};
 pub use board_fresh_or_kept::{
     BOARD_FRESH_OR_KEPT_KEY, BoardFreshOrKept, FreshOrKept, shipped_board_fresh_or_kept,
 };
