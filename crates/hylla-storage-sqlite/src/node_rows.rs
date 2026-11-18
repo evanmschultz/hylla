@@ -170,9 +170,13 @@ pub(crate) const REOPEN_GUARDED_SQL: &str = concat!(
             WHERE later.scope_kind = ?1 AND later.artifact_id = ?2 AND later.branch = ?3
               AND later.node_id = nodes.node_id
               AND (
-                  (later.version_end IS NULL AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
+                  (",
+    window_open!("later."),
+    " AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
                   OR ((later.version_start % ?4 = 0 OR later.version_start < ?4) AND later.version_start > nodes.version_start)
-                  OR (later.version_end IS NOT NULL AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > nodes.version_start)
+                  OR (",
+    window_closed!("later."),
+    " AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > nodes.version_start)
               )
        )
      RETURNING 1"

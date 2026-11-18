@@ -1066,7 +1066,9 @@ macro_rules! open_embedding_windows_sql {
               AND n.branch = e.branch
               AND n.node_id = e.node_id
               AND n.version_start <= e.version_start
-              AND (n.version_end IS NULL
+              AND (",
+            window_open!("n."),
+            "
                    OR n.version_end < 0
                    OR e.version_start < n.version_end)
              WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3",

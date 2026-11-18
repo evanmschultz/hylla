@@ -58,7 +58,7 @@ use rusqlite::TransactionBehavior;
 
 use crate::edge_rows::{DELETE_WORKING_EDGES_SQL, REOPEN_EDGE_GUARDED_SQL};
 use crate::node_rows::{DELETE_WORKING_NODES_SQL, REOPEN_GUARDED_SQL};
-use crate::window::window_closed;
+use crate::window::{window_closed, window_open};
 use crate::{
     SqliteError, SqliteStorage,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
@@ -114,9 +114,13 @@ const REOPEN_ANOMALY_SQL: &str = concat!(
             WHERE later.scope_kind = ?1 AND later.artifact_id = ?2 AND later.branch = ?3
               AND later.node_id = c.node_id
               AND (
-                  (later.version_end IS NULL AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
+                  (",
+    window_open!("later."),
+    " AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
                   OR ((later.version_start % ?4 = 0 OR later.version_start < ?4) AND later.version_start > c.version_start)
-                  OR (later.version_end IS NOT NULL AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > c.version_start)
+                  OR (",
+    window_closed!("later."),
+    " AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > c.version_start)
               )
        )
      ORDER BY c.node_id"
@@ -143,9 +147,13 @@ const REOPEN_EDGE_ANOMALY_SQL: &str = concat!(
               AND later.from_id = c.from_id AND later.to_id = c.to_id
               AND later.edge_family = c.edge_family AND later.relation_kind = c.relation_kind
               AND (
-                  (later.version_end IS NULL AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
+                  (",
+    window_open!("later."),
+    " AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
                   OR ((later.version_start % ?4 = 0 OR later.version_start < ?4) AND later.version_start > c.version_start)
-                  OR (later.version_end IS NOT NULL AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > c.version_start)
+                  OR (",
+    window_closed!("later."),
+    " AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > c.version_start)
               )
        )
      ORDER BY c.from_id"

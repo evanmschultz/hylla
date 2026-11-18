@@ -32,7 +32,7 @@ use crate::{
         bump_mutation_epoch, mutation_epoch_in_transaction, reject_applied_checkpoint,
     },
     edge_rows, node_rows, scope_columns,
-    window::window_open,
+    window::{window_closed, window_open},
 };
 
 /// One structurally retired node plus the exact snapshot that closes its
@@ -4776,14 +4776,18 @@ fn describe_window(start: i64, end: Option<i64>) -> String {
 }
 
 /// The closed-history read [`reject_closed_window_overlap`] makes.
-pub(crate) const CLOSED_WINDOW_OVERLAP_SQL: &str = "SELECT version_start, version_end FROM nodes
+pub(crate) const CLOSED_WINDOW_OVERLAP_SQL: &str = concat!(
+    "SELECT version_start, version_end FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-               AND version_end IS NOT NULL
+               AND ",
+    window_closed!(),
+    "
                AND version_start <> ?5
                AND ?5 < version_end
                AND (?6 IS NULL OR version_start < ?6)
              ORDER BY version_start
-             LIMIT 1";
+             LIMIT 1"
+);
 
 /// Refuses an incoming node window that INTERSECTS an already-CLOSED window of
 /// the same identity.
@@ -5042,17 +5046,19 @@ fn reject_closed_edge_window_overlap(
     new_start: i64,
     new_end: Option<i64>,
 ) -> Result<(), SqliteError> {
-    let mut stmt = tx.prepare_cached(
+    let mut stmt = tx.prepare_cached(concat!(
         "SELECT version_start, version_end FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
-               AND version_end IS NOT NULL
+               AND ",
+        window_closed!(),
+        "
                AND version_start <> ?8
                AND ?8 < version_end
                AND (?9 IS NULL OR version_start < ?9)
              ORDER BY version_start
-             LIMIT 1",
-    )?;
+             LIMIT 1"
+    ))?;
     let mut rows = stmt.query(rusqlite::params![
         scope_kind,
         artifact_id,

@@ -151,9 +151,13 @@ pub(crate) const REOPEN_EDGE_GUARDED_SQL: &str = concat!(
               AND later.from_id = edges.from_id AND later.to_id = edges.to_id
               AND later.edge_family = edges.edge_family AND later.relation_kind = edges.relation_kind
               AND (
-                  (later.version_end IS NULL AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
+                  (",
+    window_open!("later."),
+    " AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
                   OR ((later.version_start % ?4 = 0 OR later.version_start < ?4) AND later.version_start > edges.version_start)
-                  OR (later.version_end IS NOT NULL AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > edges.version_start)
+                  OR (",
+    window_closed!("later."),
+    " AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > edges.version_start)
               )
        )
      RETURNING 1"
