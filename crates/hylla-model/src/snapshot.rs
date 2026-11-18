@@ -288,6 +288,54 @@ impl SnapshotWindow {
     pub fn contains(&self, v: Snapshot) -> bool {
         v >= self.version_start && self.version_end.is_none_or(|end| v < end)
     }
+
+    /// True when this window has a `version_end`: the exact opposite of
+    /// [`SnapshotWindow::is_open`]. It reads the end only, so it says nothing
+    /// about where the end stands against the start.
+    pub fn is_closed(&self) -> bool {
+        self.version_end.is_some()
+    }
+
+    /// The last snapshot this window was stamped at: its end when it is
+    /// closed, its start while it is open.
+    ///
+    /// It is the end, not the later of the two bounds: a stored window whose
+    /// end stands below its start still gives its end.
+    pub fn last_stamp(&self) -> Snapshot {
+        self.version_end.unwrap_or(self.version_start)
+    }
+
+    /// True when this window is open and started exactly at `at`. A closed
+    /// window gives `false` whatever its start.
+    pub fn opened_at(&self, at: Snapshot) -> bool {
+        self.version_start == at && self.version_end.is_none()
+    }
+
+    /// True when this window is closed and its end is exactly `at`. It reads
+    /// the end only.
+    pub fn ends_at(&self, at: Snapshot) -> bool {
+        self.version_end == Some(at)
+    }
+
+    /// True when this window started at or before `at`: the start half of
+    /// [`SnapshotWindow::contains`], with no test of the end.
+    pub fn started_by(&self, at: Snapshot) -> bool {
+        self.version_start <= at
+    }
+
+    /// True when this window started strictly before `at`.
+    pub fn started_before(&self, at: Snapshot) -> bool {
+        self.version_start < at
+    }
+
+    /// The end of this window when it closed at or before `at`, else `None`.
+    ///
+    /// The end counts at `at` itself, where [`SnapshotWindow::contains`] is
+    /// already `false`: a window that ends at `at` is closed by `at` and does
+    /// not contain it. It reads the end only, with no test of the start.
+    pub fn closed_by(&self, at: Snapshot) -> Option<Snapshot> {
+        self.version_end.filter(|end| *end <= at)
+    }
 }
 
 #[cfg(test)]
@@ -347,6 +395,101 @@ mod tests {
         assert!(w.contains(Snapshot::new(3)));
         assert!(w.contains(Snapshot::new(5)));
         assert!(!w.contains(Snapshot::new(6)));
+    }
+
+    /// A window `[start, end)` built with no validation, so a test can hold
+    /// one whose end stands at or below its start, as a stored row may.
+    fn raw_window(start: i64, end: Option<i64>) -> SnapshotWindow {
+        SnapshotWindow {
+            version_start: Snapshot::new(start),
+            version_end: end.map(Snapshot::new),
+        }
+    }
+
+    #[test]
+    fn is_closed_is_the_opposite_of_is_open_and_reads_the_end_only() {
+        let open = raw_window(3, None);
+        let closed = raw_window(3, Some(6));
+        let reversed = raw_window(6, Some(3));
+        assert!(!open.is_closed());
+        assert!(closed.is_closed());
+        assert!(reversed.is_closed());
+        for window in [open, closed, reversed] {
+            assert_eq!(window.is_closed(), !window.is_open());
+        }
+    }
+
+    #[test]
+    fn last_stamp_is_the_end_when_closed_and_the_start_when_open() {
+        assert_eq!(raw_window(3, None).last_stamp(), Snapshot::new(3));
+        assert_eq!(raw_window(3, Some(6)).last_stamp(), Snapshot::new(6));
+        // The end, not the later bound.
+        assert_eq!(raw_window(6, Some(3)).last_stamp(), Snapshot::new(3));
+    }
+
+    #[test]
+    fn opened_at_needs_the_exact_start_and_no_end() {
+        let open = raw_window(3, None);
+        assert!(open.opened_at(Snapshot::new(3)));
+        assert!(!open.opened_at(Snapshot::new(2)));
+        assert!(!open.opened_at(Snapshot::new(4)));
+
+        let closed = raw_window(3, Some(6));
+        assert!(!closed.opened_at(Snapshot::new(3)));
+        assert!(!closed.opened_at(Snapshot::new(6)));
+    }
+
+    #[test]
+    fn ends_at_needs_the_exact_end() {
+        let closed = raw_window(3, Some(6));
+        assert!(closed.ends_at(Snapshot::new(6)));
+        assert!(!closed.ends_at(Snapshot::new(5)));
+        assert!(!closed.ends_at(Snapshot::new(7)));
+        assert!(!closed.ends_at(Snapshot::new(3)));
+
+        assert!(!raw_window(3, None).ends_at(Snapshot::new(3)));
+        // The end only: the start is not asked.
+        assert!(raw_window(6, Some(3)).ends_at(Snapshot::new(3)));
+    }
+
+    #[test]
+    fn started_by_counts_the_start_itself_and_started_before_does_not() {
+        for window in [raw_window(3, None), raw_window(3, Some(6))] {
+            assert!(!window.started_by(Snapshot::new(2)));
+            assert!(window.started_by(Snapshot::new(3)));
+            assert!(window.started_by(Snapshot::new(4)));
+            // No test of the end: true at the end and past it.
+            assert!(window.started_by(Snapshot::new(6)));
+            assert!(window.started_by(Snapshot::new(7)));
+
+            assert!(!window.started_before(Snapshot::new(2)));
+            assert!(!window.started_before(Snapshot::new(3)));
+            assert!(window.started_before(Snapshot::new(4)));
+        }
+    }
+
+    #[test]
+    fn closed_by_counts_the_end_itself_where_contains_is_already_false() {
+        let closed = raw_window(3, Some(6));
+        assert_eq!(closed.closed_by(Snapshot::new(2)), None);
+        assert_eq!(closed.closed_by(Snapshot::new(3)), None);
+        assert_eq!(closed.closed_by(Snapshot::new(5)), None);
+        assert_eq!(closed.closed_by(Snapshot::new(6)), Some(Snapshot::new(6)));
+        assert_eq!(closed.closed_by(Snapshot::new(7)), Some(Snapshot::new(6)));
+
+        // At the exact end the window is closed by the pin and does not
+        // contain it; one pin earlier it contains it and is not closed by it.
+        assert!(!closed.contains(Snapshot::new(6)));
+        assert!(closed.contains(Snapshot::new(5)));
+        // Below the start neither holds, so the two are not opposites.
+        assert!(!closed.contains(Snapshot::new(2)));
+
+        assert_eq!(raw_window(3, None).closed_by(Snapshot::new(100)), None);
+        // The end only: the start is not asked.
+        assert_eq!(
+            raw_window(6, Some(3)).closed_by(Snapshot::new(4)),
+            Some(Snapshot::new(3))
+        );
     }
 
     // --- scaled three-tier encoding (F1) -----------------------------------
