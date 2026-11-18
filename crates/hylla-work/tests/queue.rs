@@ -4354,6 +4354,290 @@ async fn a_delete_spends_the_offer_it_stopped_so_clearing_it_tells_the_agent() {
     }
 }
 
+/// An ended-holder mark as a row stores it.
+const HOLDER_ENDED_MARK: &str = "json_set(content, '$.assignment.holder_ended', \
+     json('{\"name\":\"b-an1\",\"ending\":\"end-1\",\"told\":[\"orch\"],\"orphaned\":false,\
+     \"at\":\"2026-11-01T12:00:00Z\"}'))";
+
+/// A duty `act` on `on` for `who`, under the shipped queue.
+async fn duty_on(work: &WorkGraph, on: &WorkNode, act: &str, who: &str) -> Assignment {
+    work.assignment_set(
+        AssignmentSet {
+            duty: Some(act.to_owned()),
+            ..set_of(&on.id, Some(who), Some(1), waiting(), Vec::new())
+        },
+        None,
+        given().rules(),
+        &known(),
+        &limits(),
+    )
+    .await
+    .expect("written")
+}
+
+/// `row` as it stands now, by its card and duty, whether or not its card is there.
+async fn now_of(work: &WorkGraph, row: &Assignment) -> Assignment {
+    work.assignment(&row.record.card, row.record.duty.as_deref())
+        .await
+        .expect("read")
+        .expect("kept")
+}
+
+/// The board's delete ends each duty on its card: each is kept as a new version in
+/// the queue's finished state, written as the queue, and the answer names them.
+#[tokio::test]
+async fn the_boards_delete_ends_and_keeps_each_duty_on_its_card() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let settings = seeded_settings(&dir).await;
+    let on = card(&work, "doomed").await;
+    let written = [
+        duty_on(&work, &on, "ship", "b-an1").await,
+        duty_on(&work, &on, "publish", "b-an2").await,
+    ];
+    let mut ids: Vec<NodeId> = written.iter().map(|row| row.id.clone()).collect();
+    ids.sort();
+
+    let doomed = work.node(&on.id).await.expect("the card");
+    let done = Board::new(&work, &settings)
+        .delete_card(&doomed)
+        .await
+        .expect("deleted");
+    assert_eq!(done.queue_push_failed, None);
+    assert_eq!(done.deleted.duties_ended, ids);
+    assert_eq!(done.deleted.assignments_left, Vec::<NodeId>::new());
+    let writer = given().queue.writes_as;
+    for row in &written {
+        let kept = now_of(&work, row).await;
+        assert_eq!(kept.record.state, finished(), "{kept:?}");
+        assert_ne!(kept.version, row.version, "a new version: {kept:?}");
+        assert_eq!(kept.author.as_str(), writer, "{kept:?}");
+        assert_eq!(kept.record.assignee, row.record.assignee, "{kept:?}");
+        assert_eq!(kept.record.owner, row.record.owner, "{kept:?}");
+        assert_eq!(kept.record.started_by, None, "{kept:?}");
+        assert_eq!(kept.record.held_by, None, "{kept:?}");
+        assert_eq!(kept.record.note, None, "{kept:?}");
+    }
+    assert_eq!(
+        work.assignments().await.expect("all").len(),
+        2,
+        "nothing erased"
+    );
+}
+
+/// A duty its card's delete ends releases what waits on it, as any finish does.
+#[tokio::test]
+async fn a_duty_its_cards_delete_ends_releases_what_waits_on_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let settings = seeded_settings(&dir).await;
+    let gate_on = card(&work, "gate-on").await;
+    let gate = assign(&work, &gate_on, Some("b-an1"), Some(1), Vec::new()).await;
+    let waits_on = card(&work, "waits-on").await;
+    let waiting_row = work
+        .assignment_set(
+            set_of(
+                &waits_on.id,
+                Some("b-an2"),
+                Some(1),
+                waiting(),
+                vec![gate.id.clone()],
+            ),
+            None,
+            given().rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("assigned");
+    assert!(waiting_row.record.offer.is_none(), "control: held");
+    assert!(lines(&work, &waits_on).await.is_empty(), "control: no line");
+
+    let doomed = work.node(&gate_on.id).await.expect("the card");
+    let done = Board::new(&work, &settings)
+        .delete_card(&doomed)
+        .await
+        .expect("deleted");
+    assert_eq!(done.queue_push_failed, None);
+    assert_eq!(done.deleted.duties_ended, std::slice::from_ref(&gate.id));
+    let freed = now(&work, &waits_on).await;
+    assert!(freed.record.offer.is_some(), "{freed:?}");
+    assert_eq!(lines(&work, &waits_on).await.len(), 1, "told once");
+    let read = next_of(&work, "b-an2").await;
+    assert!(
+        matches!(&read, NextWork::Next(row) if row.id == waiting_row.id),
+        "{read:?}"
+    );
+}
+
+/// A told duty its card's delete ends hands its agent the next row, once, even one
+/// told before it: the agent heard of the ended work last.
+#[tokio::test]
+async fn a_told_duty_its_cards_delete_ends_hands_its_agent_the_next_row() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let settings = seeded_settings(&dir).await;
+    let board = Board::new(&work, &settings);
+    let lesser = card(&work, "lesser").await;
+    let better = card(&work, "better").await;
+    let next = assign_live(&work, &lesser, "b-an1", 5).await;
+    let top = work
+        .assignment_set(
+            set_of(&better.id, Some("b-an1"), Some(1), waiting(), Vec::new()),
+            None,
+            given().rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("assigned");
+    assert!(top.record.offer.is_some(), "control: told");
+    assert_eq!(lines(&work, &lesser).await.len(), 1, "control");
+
+    let doomed = work.node(&better.id).await.expect("the card");
+    let done = board.delete_card(&doomed).await.expect("deleted");
+    assert_eq!(done.queue_push_failed, None);
+    assert_eq!(done.deleted.duties_ended, std::slice::from_ref(&top.id));
+    assert_eq!(now_of(&work, &top).await.record.state, finished());
+    let said = lines(&work, &lesser).await;
+    assert_eq!(said.len(), 2, "told again: {said:?}");
+    let read = next_of(&work, "b-an1").await;
+    assert!(
+        matches!(&read, NextWork::Next(row) if row.id == next.id),
+        "{read:?}"
+    );
+
+    board
+        .release_deleted(&done.deleted)
+        .await
+        .expect("said again");
+    assert_eq!(lines(&work, &lesser).await.len(), 2, "once");
+}
+
+/// Archiving a card ends none of its duties: what each says stays as it was.
+#[tokio::test]
+async fn an_archive_ends_no_duty_on_its_card() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let settings = seeded_settings(&dir).await;
+    let on = card(&work, "parked").await;
+    let gate = card(&work, "gate").await;
+    let row = work
+        .assignment_set(
+            set_of(
+                &on.id,
+                Some("b-an1"),
+                Some(1),
+                waiting(),
+                vec![gate.id.clone()],
+            ),
+            None,
+            given().rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("assigned");
+    store_content(&dir, row.id.as_str(), HOLDER_ENDED_MARK);
+    let row = now(&work, &on).await;
+    assert!(row.record.holder_ended.is_some(), "control: {row:?}");
+
+    let archived = Board::new(&work, &settings)
+        .archive_outcome(&on, &orch(), true)
+        .await
+        .expect("archived");
+    assert!(archived.changed);
+    let after = now(&work, &on).await;
+    assert_eq!(after.record.state, row.record.state, "{after:?}");
+    assert_eq!(after.record.owner, row.record.owner, "{after:?}");
+    assert_eq!(after.record.assignee, row.record.assignee, "{after:?}");
+    assert_eq!(after.record.rank, row.record.rank, "{after:?}");
+    assert_eq!(after.record.blocked_by, row.record.blocked_by, "{after:?}");
+    assert_eq!(
+        after.record.holder_ended, row.record.holder_ended,
+        "{after:?}"
+    );
+}
+
+/// A board with no queue declared has no finished state to end a duty in: the
+/// board's delete ends none and names each as left.
+#[tokio::test]
+async fn with_no_queue_declared_the_boards_delete_ends_no_duty() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+    let settings = SettingsDb::open(root.join("settings.db"))
+        .await
+        .expect("settings.db");
+    assert_eq!(
+        settings.board_queue().await.expect("read"),
+        None,
+        "control: no queue"
+    );
+    let on = card(&work, "doomed").await;
+    let row = assign(&work, &on, Some("b-an1"), Some(1), Vec::new()).await;
+
+    let doomed = work.node(&on.id).await.expect("the card");
+    let done = Board::new(&work, &settings)
+        .delete_card(&doomed)
+        .await
+        .expect("deleted");
+    assert_eq!(done.queue_push_failed, None);
+    assert_eq!(done.deleted.duties_ended, Vec::<NodeId>::new());
+    assert_eq!(done.deleted.assignments_left, std::slice::from_ref(&row.id));
+    assert_eq!(now(&work, &on).await.version, row.version, "not written");
+}
+
+/// A duty finished before its card's delete is left as it is: no new version, and
+/// the delete names it neither as ended nor as left.
+#[tokio::test]
+async fn a_duty_finished_before_its_cards_delete_is_not_written_again() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let settings = seeded_settings(&dir).await;
+    let on = card(&work, "doomed").await;
+    let row = assign(&work, &on, Some("b-an1"), Some(1), Vec::new()).await;
+    let row = finish(&work, "b-an1", &row).await;
+
+    let doomed = work.node(&on.id).await.expect("the card");
+    let done = Board::new(&work, &settings)
+        .delete_card(&doomed)
+        .await
+        .expect("deleted");
+    assert_eq!(done.queue_push_failed, None);
+    assert_eq!(done.deleted.duties_ended, Vec::<NodeId>::new());
+    assert_eq!(done.deleted.assignments_left, Vec::<NodeId>::new());
+    assert_eq!(now(&work, &on).await.version, row.version, "not written");
+}
+
+/// A duty marked as having lost its holder is ended like any other and keeps the
+/// mark.
+#[tokio::test]
+async fn a_duty_whose_holder_ended_is_ended_and_keeps_the_mark() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let settings = seeded_settings(&dir).await;
+    let on = card(&work, "doomed").await;
+    let row = assign(&work, &on, Some("b-an1"), Some(1), Vec::new()).await;
+    store_content(&dir, row.id.as_str(), HOLDER_ENDED_MARK);
+    let marked = now(&work, &on).await;
+    assert!(marked.record.holder_ended.is_some(), "control: {marked:?}");
+
+    let doomed = work.node(&on.id).await.expect("the card");
+    let done = Board::new(&work, &settings)
+        .delete_card(&doomed)
+        .await
+        .expect("deleted");
+    assert_eq!(done.queue_push_failed, None);
+    assert_eq!(done.deleted.duties_ended, std::slice::from_ref(&row.id));
+    let kept = now(&work, &on).await;
+    assert_eq!(kept.record.state, finished(), "{kept:?}");
+    assert_eq!(
+        kept.record.holder_ended, marked.record.holder_ended,
+        "{kept:?}"
+    );
+}
+
 /// A row waiting on a bad row keeps no other agent from its work: its blocker is
 /// counted, never named, and the push names the bad row once it has gone on.
 #[tokio::test]

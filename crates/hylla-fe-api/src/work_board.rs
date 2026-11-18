@@ -2244,7 +2244,8 @@ fn delete_drift_words(what: &str) -> String {
 /// `card_version` is the card version the caller showed and `thread` every
 /// thread node id it showed — questions, their answers, comments, outcomes. A
 /// card or thread that differs is refused as [`CardDeleteError::Drift`], so
-/// nothing is deleted that the person deleting never saw.
+/// nothing is deleted that the person deleting never saw. The card's duties stay
+/// open and are named; [`kanban_card_delete_settled`] ends them.
 ///
 /// # Errors
 /// [`CardDeleteError`] naming the refusal, or a work-graph failure.
@@ -2254,12 +2255,13 @@ pub async fn kanban_card_delete(
     card_version: &str,
     thread: &[String],
 ) -> Result<CardDeleteOutcome, CardDeleteError> {
-    let deleted = shown_card_deleted(work, card_id, card_version, thread).await?;
-    Ok(delete_outcome(&deleted, None))
+    let (deleted, failed) = shown_card_deleted(work, None, card_id, card_version, thread).await?;
+    Ok(delete_outcome(&deleted, failed))
 }
 
-/// [`kanban_card_delete`] as a host runs it: what the delete stopped is settled
-/// on the queue too, and a failure of that is said, with the delete standing.
+/// [`kanban_card_delete`] as a host runs it: the card's duties are ended and what
+/// the delete stopped is settled on the queue too, and a failure of that is said,
+/// with the delete standing.
 ///
 /// # Errors
 /// As [`kanban_card_delete`].
@@ -2270,12 +2272,8 @@ pub async fn kanban_card_delete_settled(
     card_version: &str,
     thread: &[String],
 ) -> Result<CardDeleteOutcome, CardDeleteError> {
-    let deleted = shown_card_deleted(work, card_id, card_version, thread).await?;
-    let failed = hylla_work::Board::new(work, settings)
-        .release_deleted(&deleted)
-        .await
-        .err()
-        .map(|e| e.to_string());
+    let (deleted, failed) =
+        shown_card_deleted(work, Some(settings), card_id, card_version, thread).await?;
     Ok(delete_outcome(&deleted, failed))
 }
 
@@ -2291,16 +2289,24 @@ fn delete_outcome(
             .iter()
             .map(ToString::to_string)
             .collect(),
+        duties_ended: deleted
+            .duties_ended
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
         queue_push_failed,
     }
 }
 
+/// The delete as shown, through the board when `settings` is given, so the
+/// card's duties end with it; with why the step after the delete failed, if it did.
 async fn shown_card_deleted(
     work: &WorkGraph,
+    settings: Option<&SettingsDb>,
     card_id: &str,
     card_version: &str,
     thread: &[String],
-) -> Result<hylla_work::CardDeletion, CardDeleteError> {
+) -> Result<(hylla_work::CardDeletion, Option<String>), CardDeleteError> {
     let unknown = || CardDeleteError::UnknownCard {
         card_id: card_id.to_owned(),
     };
@@ -2337,8 +2343,18 @@ async fn shown_card_deleted(
             return Err(drift("the thread given names one entry twice"));
         }
     }
-    match work.delete_card_seen(&card, &shown).await {
-        Ok(deleted) => Ok(deleted),
+    let deletion = match settings {
+        Some(settings) => hylla_work::Board::new(work, settings)
+            .delete_card_seen(&card, &shown)
+            .await
+            .map(|done| (done.deleted, done.queue_push_failed)),
+        None => work
+            .delete_card_seen(&card, &shown)
+            .await
+            .map(|deleted| (deleted, None)),
+    };
+    match deletion {
+        Ok(deletion) => Ok(deletion),
         Err(WorkError::NotABoardCard { .. }) => Err(CardDeleteError::NotABoardCard {
             card_id: card_id.to_owned(),
         }),
@@ -4836,6 +4852,7 @@ mod tests {
                 card_id: gone.id.as_str().to_owned(),
                 nodes_closed: 2,
                 assignments_left: Vec::new(),
+                duties_ended: Vec::new(),
                 queue_push_failed: None,
             }
         );
