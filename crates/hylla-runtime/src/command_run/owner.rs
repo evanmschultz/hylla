@@ -227,7 +227,9 @@ struct Holds {
 }
 
 impl Holds {
-    /// Holds the folder of each live record whose folder is not held yet.
+    /// Holds the folder of each live record whose folder is not held yet. A second live record
+    /// in a held folder is not held: a rare edge. Fix once the feature is built; card
+    /// edge-two-live-run-records-in-one-folder-only-the-first-holds-it-2026-11-17.
     fn hold_live(&mut self, records: &[CommandRunRecord]) {
         for record in records.iter().filter(|record| !record.state.is_final()) {
             self.by_folder.entry(record.folder.clone()).or_insert(Hold {

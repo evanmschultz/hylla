@@ -352,11 +352,32 @@ impl CommandRunStore for FileCommandRunStore {
     fn list(&self) -> Result<CommandRunListing, CommandRunStoreError> {
         let mut listing = CommandRunListing::default();
         for entry in fs::read_dir(&self.root).map_err(io_at(&self.root))? {
-            let entry = entry.map_err(io_at(&self.root))?;
+            // An entry the system cannot read is named and passed over, like a broken record:
+            // one bad entry must not stop the list for every other run.
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    listing.unreadable.push(UnreadableRun {
+                        place: self.root.clone(),
+                        reason: RecordReadError::Io(error),
+                    });
+                    continue;
+                }
+            };
             let place = entry.path();
+            let is_folder = match entry.file_type() {
+                Ok(kind) => kind.is_dir(),
+                Err(error) => {
+                    listing.unreadable.push(UnreadableRun {
+                        place,
+                        reason: RecordReadError::Io(error),
+                    });
+                    continue;
+                }
+            };
             // Only folders are runs: a stray file under the root holds no record, and a staging
             // folder holds a run not yet stored.
-            if !entry.file_type().map_err(io_at(&place))?.is_dir()
+            if !is_folder
                 || entry
                     .file_name()
                     .to_str()
