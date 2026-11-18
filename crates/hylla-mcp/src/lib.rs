@@ -4552,11 +4552,7 @@ mod tests {
         // Each anchor is the file's deepest `hylla_`-prefixed span, and the
         // assertion below holds it in that POSITION rather than merely present.
         const SOURCES: &[(&str, &str, &str)] = &[
-            (
-                "registry.rs",
-                include_str!("registry.rs"),
-                "hylla_gdd_read",
-            ),
+            ("registry.rs", include_str!("registry.rs"), "hylla_gdd_read"),
             (
                 "error.rs",
                 include_str!("error.rs"),
