@@ -18,11 +18,11 @@ mod worker;
 
 pub use backoff::Backoff;
 pub use error::{Fenced, PortError, Refused};
-pub use model::{Model, ModelFailure, Prepared, TextResult};
+pub use model::{Model, ModelFailure, PROBE_TEXT, Prepared, TextResult};
 pub use pieces::{Declared, PieceNow, Pieces};
 pub use settings::Settings;
 pub use store::{
-    Fence, Page, Phase, PieceFailure, PieceResult, Published, Store, StoreState, Waiting,
+    Fence, Page, Phase, PieceFailure, PieceResult, Published, SetAside, Store, StoreState, Waiting,
 };
 pub use timer::Timer;
 pub use turn::Turn;

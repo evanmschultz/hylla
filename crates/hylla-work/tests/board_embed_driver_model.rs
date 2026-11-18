@@ -23,23 +23,32 @@ fn status(status: u16) -> LlmError {
 }
 
 #[test]
-fn only_a_refusal_of_this_requests_content_is_a_request_failure() {
-    for code in [400, 413, 422] {
+fn a_failure_the_text_may_cause_is_a_request_failure() {
+    let request = [400, 413, 422].map(status).into_iter().chain([
+        LlmError::Timeout {
+            connect_phase: false,
+        },
+        LlmError::Timeout {
+            connect_phase: true,
+        },
+        LlmError::Decode(BODY.to_owned()),
+        LlmError::EmptyResult(BODY.to_owned()),
+    ]);
+    for error in request {
+        let class = failure_class(&error);
+        let ModelFailure::Request { reason } = &class else {
+            panic!("{error:?} is a request failure, got {class:?}");
+        };
         assert!(
-            matches!(failure_class(&status(code)), ModelFailure::Request { .. }),
-            "{code}"
+            !reason.contains("sk-") && !reason.contains("texts sent"),
+            "{reason}"
         );
     }
-    let wide = [401, 402, 403, 404, 408, 409, 429, 500, 502, 503, 504]
+    let wide = [401, 402, 403, 404, 408, 409, 500]
         .map(status)
         .into_iter()
         .chain([
             LlmError::Transport(BODY.to_owned()),
-            LlmError::Timeout {
-                connect_phase: false,
-            },
-            LlmError::Decode(BODY.to_owned()),
-            LlmError::EmptyResult(BODY.to_owned()),
             LlmError::WidthMismatch {
                 declared: 16,
                 returned: 8,
@@ -58,15 +67,26 @@ fn only_a_refusal_of_this_requests_content_is_a_request_failure() {
         assert!(!reason.contains("sk-"), "{reason}");
         assert!(!reason.contains("texts sent"), "{reason}");
     }
-    for code in [400, 413, 422] {
-        let ModelFailure::Request { reason } = failure_class(&status(code)) else {
-            unreachable!("checked above");
+}
+
+#[test]
+fn a_rate_limit_an_overload_or_a_gateway_says_later_and_a_server_error_stays_provider_wide() {
+    for code in [429, 502, 503, 504] {
+        let class = failure_class(&status(code));
+        let ModelFailure::Later { reason } = &class else {
+            panic!("status {code} says later, got {class:?}");
         };
+        assert!(reason.contains(&code.to_string()), "{reason}");
         assert!(
             !reason.contains("sk-") && !reason.contains("texts sent"),
             "{reason}"
         );
     }
+    let class = failure_class(&status(500));
+    assert!(
+        matches!(class, ModelFailure::ProviderWide { .. }),
+        "status 500 is provider-wide, got {class:?}"
+    );
 }
 
 #[tokio::test]
@@ -74,7 +94,7 @@ async fn a_provider_wide_failure_pauses_the_provider_and_counts_no_try() {
     let rig = Rig::answering(
         "embed_a",
         false,
-        Box::new(|_| EmbeddingsReply::Status(503, r#"{"error":{"message":"down"}}"#.to_owned())),
+        Box::new(|_| EmbeddingsReply::Status(500, r#"{"error":{"message":"down"}}"#.to_owned())),
     )
     .await;
     let card = rig.card("c", "todo", "a card", "text").await;
@@ -89,9 +109,35 @@ async fn a_provider_wide_failure_pauses_the_provider_and_counts_no_try() {
         "{paused:?}"
     );
     let (failure, failures, next_probe, _) = rig.state_row();
-    assert!(failure.is_some_and(|f| f.contains("503")));
+    assert!(failure.is_some_and(|f| f.contains("500")));
     assert_eq!(failures, 1);
     assert_eq!(next_probe, Some(START_MS + limits().first_delay_ms));
+    let row = rig.queue_row(&card.id).expect("queued");
+    assert_eq!((row.state.as_str(), row.tries), ("waiting", 0));
+}
+
+#[tokio::test]
+async fn a_request_refused_for_every_text_pauses_and_counts_no_try() {
+    let rig = Rig::answering(
+        "embed_a",
+        false,
+        Box::new(|_| EmbeddingsReply::Status(400, r#"{"error":{"message":"bad"}}"#.to_owned())),
+    )
+    .await;
+    let card = rig.card("c", "todo", "a card", "text").await;
+    let (mut worker, _) = rig.worker();
+
+    worker.turn().await;
+    let paused = worker.turn().await;
+
+    assert_eq!(
+        paused.wait_ms(&rig::worker_config()),
+        limits().first_delay_ms,
+        "{paused:?}"
+    );
+    let (failure, failures, _, _) = rig.state_row();
+    assert!(failure.is_some_and(|f| f.contains("400")));
+    assert_eq!(failures, 1);
     let row = rig.queue_row(&card.id).expect("queued");
     assert_eq!((row.state.as_str(), row.tries), ("waiting", 0));
 }
@@ -175,7 +221,7 @@ async fn dropping_the_call_ends_its_http_request() {
     .expect("the adapter's timeout ended the call");
 
     assert!(
-        matches!(answer, Err(ModelFailure::ProviderWide { .. })),
+        matches!(answer, Err(ModelFailure::Request { .. })),
         "{answer:?}"
     );
     probe

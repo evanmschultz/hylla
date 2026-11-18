@@ -99,12 +99,21 @@ impl EmbeddingRequestObserver for RequestCounts {
     }
 }
 
-/// Sorts a failed request: one about this request's own content, or one
-/// that fails every text alike. The reason names the class only, never the
-/// key, the texts or the provider's body.
+/// Sorts a failed request: one this request's content may cause, one that
+/// looks like the provider failing every text alike, or one where the
+/// provider says to come back later (status 429, a rate limit; 503,
+/// overloaded; 502 and 504, a gateway that cannot reach the provider behind
+/// it). For the first two, a piece that fails alone may be charged a try
+/// under the worker's charge rule, a bounded retry policy and not a finding
+/// of cause. The last pauses the provider with no probe and no try, because
+/// a tiny probe can pass a limit a long text meets. The reason names the
+/// class only, never the key, the texts or the provider's body.
 #[must_use]
 pub fn failure_class(error: &LlmError) -> ModelFailure {
     let wide = |reason: &str| ModelFailure::ProviderWide {
+        reason: reason.to_owned(),
+    };
+    let request = |reason: &str| ModelFailure::Request {
         reason: reason.to_owned(),
     };
     match error {
@@ -113,13 +122,18 @@ pub fn failure_class(error: &LlmError) -> ModelFailure {
                 reason: format!("the provider refused this request (status {status})"),
             }
         }
+        LlmError::Status { status, .. } if matches!(*status, 429 | 502 | 503 | 504) => {
+            ModelFailure::Later {
+                reason: format!("the provider asked to come back later (status {status})"),
+            }
+        }
         LlmError::Status { status, .. } => ModelFailure::ProviderWide {
             reason: format!("the provider answered status {status}"),
         },
         LlmError::Transport(_) => wide("the provider could not be reached"),
-        LlmError::Timeout { .. } => wide("the provider did not answer in its declared time"),
+        LlmError::Timeout { .. } => request("the provider did not answer in its declared time"),
         LlmError::Decode(_) | LlmError::EmptyResult(_) => {
-            wide("the provider's answer could not be read")
+            request("the provider's answer could not be read")
         }
         LlmError::WidthMismatch { .. } => wide("the provider's vectors are not the declared width"),
         LlmError::EmbeddingAdmission(_) | LlmError::EmbeddingObserver { .. } => {
@@ -228,7 +242,7 @@ impl<E: EmbedderSource> Model for BoardModel<E> {
         let limit = Duration::from_millis(u64::try_from(timeout_ms).unwrap_or(0));
         let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
         match tokio::time::timeout(limit, bound.embedder.embed(&refs)).await {
-            Err(_elapsed) => Err(ModelFailure::ProviderWide {
+            Err(_elapsed) => Err(ModelFailure::Request {
                 reason: format!("the model did not answer in {timeout_ms} ms"),
             }),
             Ok(Ok(outcomes)) => Ok(outcomes.into_iter().map(outcome).collect()),

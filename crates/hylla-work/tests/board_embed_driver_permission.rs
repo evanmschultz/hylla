@@ -15,6 +15,7 @@ use hylla_board_embed::{
 };
 use hylla_model::{NodeId, Snapshot};
 use hylla_settings::{BoardSearchSettings, SettingsChangeSet, SettingsDecision};
+use hylla_storage_sqlite::BOARD_EMBED_PARKED_MS;
 use hylla_test_support::fixture_server::{EmbeddingsCall, EmbeddingsReply};
 use hylla_work::board_embed::{BoardModel, BoardPieces, BoardStore, BoardTimer, DeclaredEmbedders};
 use hylla_work::settings_request::DECIDED_EVENT;
@@ -88,6 +89,10 @@ impl<P: Pieces> Pieces for BeforeTheSend<P> {
 
     async fn read(&self, node_id: &NodeId, version: Snapshot) -> Result<PieceNow, PortError> {
         self.inner.read(node_id, version).await
+    }
+
+    async fn parked_lifted(&self) -> Result<bool, PortError> {
+        self.inner.parked_lifted().await
     }
 }
 
@@ -533,6 +538,106 @@ async fn a_comment_on_a_step_in_a_public_column_is_sent_once() {
 
     assert_eq!(rig.sent(), vec!["step words".to_owned()]);
     assert_eq!(rig.open_vectors(&comment.id), 1);
+}
+
+#[tokio::test]
+async fn comments_off_are_parked_and_embedded_once_the_switch_turns_on() {
+    let rig = Rig::plain(false).await;
+    let card = rig.card("c", "todo", "a card", "text").await;
+    let comment = rig
+        .entry(WorkNodeKind::Comment, "c-c", &card.id, "a remark")
+        .await;
+    let (mut worker, _) = rig.worker();
+
+    until_idle(&mut worker).await;
+
+    let row = rig.queue_row(&comment.id).expect("parked");
+    assert_eq!((row.state.as_str(), row.tries), ("waiting", 0));
+    assert_eq!(row.next_try_ms, Some(BOARD_EMBED_PARKED_MS));
+    let requests = rig.requests();
+    rig.advance(limits().held_wait_ms);
+    until_idle(&mut worker).await;
+    assert_eq!(
+        rig.requests(),
+        requests,
+        "a parked comment is not read again"
+    );
+
+    rig.settings
+        .board_search_set(&search_row("embed_a", true))
+        .await
+        .expect("comments on");
+    until_idle(&mut worker).await;
+
+    assert_eq!(rig.open_vectors(&comment.id), 1);
+    assert_eq!(rig.queue_row(&comment.id), None, "settled");
+}
+
+/// A card in the private column with one comment, and a worker run until
+/// idle over them, which sends nothing.
+async fn a_private_card_with_a_comment(embed_comments: bool) -> (Rig, WorkNode, WorkNode) {
+    let rig = Rig::plain(embed_comments).await;
+    let card = rig.card("c", "secret", "a card", "text").await;
+    let comment = rig
+        .entry(WorkNodeKind::Comment, "c-c", &card.id, "a remark")
+        .await;
+    let (mut worker, _) = rig.worker();
+    let turns = until_idle(&mut worker).await;
+    assert_eq!(rig.requests(), 0, "both are held: {turns:?}");
+    untried(&rig, &card.id);
+    untried(&rig, &comment.id);
+    (rig, card, comment)
+}
+
+/// After the hold has run out, a worker that knows nothing of the first one,
+/// as after a restart or a lease handover, publishes the moved card and its
+/// comment.
+async fn a_fresh_worker_publishes(rig: &Rig, card: &WorkNode, comment: &WorkNode) {
+    rig.advance(limits().held_wait_ms);
+    let (mut fresh, _) = rig.worker();
+    let turns = until_idle(&mut fresh).await;
+    let sent = rig.sent();
+    assert!(
+        sent.contains(&"a card\n\ntext".to_owned()),
+        "{sent:?} {turns:?}"
+    );
+    assert!(sent.contains(&"a remark".to_owned()), "{sent:?} {turns:?}");
+    let moved = rig.work.node(&card.id).await.expect("card");
+    assert_eq!(rig.open_vectors(&moved.id), 1, "the card is published");
+    assert_eq!(rig.open_vectors(&comment.id), 1, "the comment is published");
+    assert_eq!(rig.queue_row(&comment.id), None, "settled");
+}
+
+#[tokio::test]
+async fn a_comment_on_a_card_moved_out_of_a_private_column_is_embedded_without_an_edit_of_the_comment()
+ {
+    let (rig, card, comment) = a_private_card_with_a_comment(true).await;
+    let version = rig.open_version(&comment.id);
+
+    rig.move_to(&card.id, "todo").await;
+
+    assert_eq!(
+        rig.open_version(&comment.id),
+        version,
+        "the move leaves the comment's own version as it was"
+    );
+    a_fresh_worker_publishes(&rig, &card, &comment).await;
+}
+
+#[tokio::test]
+async fn a_parked_comment_on_a_card_moved_out_of_a_private_column_is_embedded_once_comments_turn_on()
+ {
+    let (rig, card, comment) = a_private_card_with_a_comment(false).await;
+    let version = rig.open_version(&comment.id);
+
+    rig.move_to(&card.id, "todo").await;
+    rig.settings
+        .board_search_set(&search_row("embed_a", true))
+        .await
+        .expect("comments on");
+
+    assert_eq!(rig.open_version(&comment.id), version);
+    a_fresh_worker_publishes(&rig, &card, &comment).await;
 }
 
 #[tokio::test]

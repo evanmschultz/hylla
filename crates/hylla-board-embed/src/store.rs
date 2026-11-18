@@ -80,6 +80,24 @@ pub struct PieceFailure {
     pub max_tries: u32,
 }
 
+/// The pieces of one page that were not sent, and what becomes of each.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SetAside {
+    /// Due again `retry_in_ms` from the store's time.
+    pub held: Vec<Waiting>,
+    pub retry_in_ms: i64,
+    /// Due again only after [`Store::unpark`].
+    pub parked: Vec<Waiting>,
+    /// No longer embedded at this version: their queue rows go.
+    pub gone: Vec<Waiting>,
+}
+
+impl SetAside {
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty() && self.parked.is_empty() && self.gone.is_empty()
+    }
+}
+
 /// What one publication wrote.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Published {
@@ -146,14 +164,19 @@ pub trait Store: Send + Sync {
         failure: PieceFailure,
     ) -> Result<Fenced<()>, PortError>;
 
-    /// Holds a piece back for `retry_in_ms` without counting a try.
-    async fn defer(
+    /// Sets a page's unsent pieces aside in one write, counting no try:
+    /// held ones wait, parked ones wait for [`Store::unpark`], gone ones
+    /// leave the queue. A piece no longer waiting is left as it is.
+    async fn set_aside(
         &self,
         fence: &Fence,
         generation: &str,
-        piece: &Waiting,
-        retry_in_ms: i64,
+        aside: &SetAside,
     ) -> Result<Fenced<()>, PortError>;
+
+    /// Makes every parked piece due now, and says how many there were. With
+    /// none parked it writes nothing and takes no write lock.
+    async fn unpark(&self, fence: &Fence, generation: &str) -> Result<Fenced<u64>, PortError>;
 
     /// Pauses the provider for `retry_in_ms` and counts one failed probe.
     /// No piece's tries change.

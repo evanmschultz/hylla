@@ -20,13 +20,28 @@ pub enum TextResult {
     TooLong,
 }
 
-/// Why a request got no answer.
+/// The fixed text the worker sends alone when no real piece was answered
+/// in a turn. It is not board content. An answer proves only that the
+/// provider answers the probe, not that any board text is at fault.
+pub const PROBE_TEXT: &str = "probe";
+
+/// Why a request got no answer. The class says what the adapter saw, not
+/// who is at fault. A piece that fails alone with `ProviderWide` or
+/// `Request` may be charged a try under the worker's charge rule: that is
+/// a bounded retry policy (`max_tries` and the delays between tries), not
+/// a finding of cause. A failed piece comes back to waiting when its text
+/// or the model changes; a list to try failed pieces again is being built.
+/// `Later` pauses the provider at once: no probe, no try.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelFailure {
-    /// The provider fails for every text: no key, key refused, no credit,
-    /// service down, timeout.
+    /// The provider looks down for every text: no key, key refused, no
+    /// credit, service down, unreachable, an error status.
     ProviderWide { reason: String },
-    /// Something about this request's content.
+    /// The provider itself says to come back later: a rate limit, an
+    /// overload, or a gateway that cannot reach the provider behind it. A
+    /// tiny probe may still get through, so no probe is sent.
+    Later { reason: String },
+    /// This request's content may be at fault, a timeout included.
     Request { reason: String },
     /// The request names a generation the model is not bound to. Nothing
     /// was sent.
@@ -51,7 +66,7 @@ pub trait Model: Send + Sync {
     /// - bound the whole external request by `timeout_ms`;
     /// - be safe to drop mid-call, and end the underlying request when
     ///   dropped: the worker drops the call when its own timer ends first,
-    ///   and treats that as a provider-wide failure.
+    ///   and treats that as a request failure.
     async fn embed(
         &self,
         generation: &str,

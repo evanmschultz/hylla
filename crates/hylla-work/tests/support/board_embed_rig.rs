@@ -86,7 +86,8 @@ pub fn host(url: &str) -> Cascade {
 pub fn embed_row() -> BoardEmbedSettings {
     BoardEmbedSettings {
         lease_margin_ms: 5_000,
-        request_timeout_ms: 60_000,
+        // The most the shipped lease less this margin can give a call.
+        request_timeout_ms: 55_000,
         batch_pieces: 32,
         first_delay_ms: 2_000,
         max_delay_ms: 600_000,

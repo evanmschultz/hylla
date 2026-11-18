@@ -9,6 +9,7 @@ use hylla_board_embed::{Declared, PieceNow, Pieces, Settings, Turn};
 use hylla_settings::{
     BoardCatchupSettings, BoardEmbedSettings, shipped_board_catchup, shipped_board_embed,
 };
+use hylla_storage_sqlite::BOARD_EMBED_PARKED_MS;
 use hylla_work::board_embed::worker_settings;
 use hylla_work::{AttachPolicy, AttachmentFile, NewWorkNode, WorkEdgeKind, WorkNodeKind};
 use rig::{
@@ -113,9 +114,9 @@ async fn with_comments_off_comments_wait_and_cards_are_embedded() {
     assert_eq!(rig.sent(), vec!["a card\n\ntext".to_owned()]);
     assert_eq!(rig.open_vectors(&card.id), 1);
     assert_eq!(rig.open_vectors(&comment.id), 0);
-    let row = rig.queue_row(&comment.id).expect("held");
+    let row = rig.queue_row(&comment.id).expect("parked");
     assert_eq!((row.state.as_str(), row.tries), ("waiting", 0));
-    assert_eq!(row.next_try_ms, Some(START_MS + limits().held_wait_ms));
+    assert_eq!(row.next_try_ms, Some(BOARD_EMBED_PARKED_MS));
 }
 
 #[tokio::test]
@@ -293,6 +294,32 @@ fn the_worker_settings_are_the_declared_values() {
     );
     let shipped = shipped_board_embed().expect("shipped");
     worker_settings(&catchup, &shipped).expect("the two shipped rows fit each other");
+}
+
+#[test]
+fn a_request_timeout_the_lease_cannot_give_in_full_is_refused_naming_the_three_values() {
+    let catchup = shipped_board_catchup().expect("shipped");
+    let good = embed_row();
+    let room = catchup.lease_ms - good.lease_margin_ms;
+    let too_long = BoardEmbedSettings {
+        request_timeout_ms: room + 1,
+        ..good
+    };
+
+    let error = worker_settings(&catchup, &too_long).expect_err("refused");
+
+    assert_eq!(error.field, "request_timeout_ms");
+    let message = error.to_string();
+    for value in [room + 1, catchup.lease_ms, good.lease_margin_ms] {
+        assert!(message.contains(&value.to_string()), "{message}");
+    }
+    let fits = BoardEmbedSettings {
+        request_timeout_ms: room,
+        ..good
+    };
+    worker_settings(&catchup, &fits).expect("a timeout that just fits");
+    let shipped = shipped_board_embed().expect("shipped");
+    worker_settings(&catchup, &shipped).expect("the seeded rows pass");
 }
 
 #[test]

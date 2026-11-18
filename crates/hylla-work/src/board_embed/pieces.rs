@@ -202,20 +202,26 @@ impl BoardPieces {
     }
 
     /// A thread entry's text, ruled by the column of the card it hangs on.
+    /// An entry whose card is not found is held, not gone: no queue trigger
+    /// watches the edge to its card, so a row dropped now never comes back.
+    /// A comment while the switch for comments is off is parked, checked
+    /// before the card's reads: only that setting releases it.
     async fn entry(&self, node: &WorkNode, field: MatchField) -> Result<Text, PortError> {
         if node.is_board_change() {
             return Ok(Text::Gone);
         }
+        if field == MatchField::Comment && !self.declaration.embed_comments().await? {
+            return Ok(Text::Parked("comments are not embedded".to_owned()));
+        }
         let Some(card) = self.card_of(&node.id).await? else {
-            return Ok(Text::Gone);
+            return Ok(Text::Held("its card is not found".to_owned()));
         };
         if let Some(reason) = self.card_holds(&card).await? {
             return Ok(Text::Held(reason));
         }
-        let comments = self.declaration.embed_comments().await?;
-        Ok(match text_piece(0, field, node).embedded(comments) {
+        Ok(match text_piece(0, field, node).embedded(true) {
             Some(text) => Text::Send(text.to_owned()),
-            None => Text::Held("comments are not embedded".to_owned()),
+            None => Text::Held("it has no text to embed".to_owned()),
         })
     }
 
@@ -241,8 +247,11 @@ impl BoardPieces {
 
 /// What one piece may send.
 enum Text {
+    /// Its queue row goes: what the queue's triggers own, a non-text kind
+    /// or a card search embeds none of.
     Gone,
     Held(String),
+    Parked(String),
     Send(String),
 }
 
@@ -286,10 +295,11 @@ impl Pieces for BoardPieces {
     /// or the column a decision not yet written moves that card to, is
     /// private or undeclared. An entry on a run's step is held when the
     /// step's body, its column, is private or undeclared; an entry on a
-    /// card with no column that is no step is held. Text is also held when
-    /// the switch for comments is off; when board embedding is off; or when
-    /// the declared model is not the one this turn bound. A decision that
-    /// cannot be read is an error, and the worker then sends nothing.
+    /// card with no column that is no step is held, and so is an entry
+    /// whose card is not found. A comment is parked while the switch for
+    /// comments is off. Text is also held when board embedding is off, or
+    /// when the declared model is not the one this turn bound. A decision
+    /// that cannot be read is an error, and the worker then sends nothing.
     async fn read(&self, node_id: &NodeId, version_start: Snapshot) -> Result<PieceNow, PortError> {
         let row = match self
             .graph
@@ -308,6 +318,7 @@ impl Pieces for BoardPieces {
         Ok(match self.text(&node).await? {
             Text::Gone => PieceNow::Gone,
             Text::Held(reason) => PieceNow::Held { reason },
+            Text::Parked(reason) => PieceNow::Parked { reason },
             Text::Send(text) => match self.declaration_holds().await? {
                 Some(reason) => PieceNow::Held { reason },
                 None => PieceNow::Allowed {
@@ -316,5 +327,11 @@ impl Pieces for BoardPieces {
                 },
             },
         })
+    }
+
+    /// Comments are the only parked pieces; the switch that parks them is
+    /// read fresh.
+    async fn parked_lifted(&self) -> Result<bool, PortError> {
+        self.declaration.embed_comments().await
     }
 }

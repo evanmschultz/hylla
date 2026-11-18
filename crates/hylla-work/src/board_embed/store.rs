@@ -4,14 +4,14 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use hylla_board_embed::{
-    Fence, Fenced, Page, Phase, PieceFailure, PieceResult, PortError, Published, Refused, Store,
-    StoreState, TextResult, Waiting,
+    Fence, Fenced, Page, Phase, PieceFailure, PieceResult, PortError, Published, Refused, SetAside,
+    Store, StoreState, TextResult, Waiting,
 };
 use hylla_model::Scope;
 use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite};
 use hylla_storage_sqlite::{
     BoardEmbedClock, BoardEmbedFence, BoardEmbedPhase, BoardEmbedPieceFailure, BoardEmbedRefused,
-    BoardEmbedResult, SqliteError, SqliteStorage,
+    BoardEmbedResult, BoardEmbedSetAside, SqliteError, SqliteStorage,
 };
 use tokio::sync::OnceCell;
 
@@ -294,26 +294,43 @@ impl Store for BoardStore {
         Ok(fenced(marked)?.map(|_| ()))
     }
 
-    async fn defer(
+    async fn set_aside(
         &self,
         fence: &Fence,
         generation: &str,
-        piece: &Waiting,
-        retry_in_ms: i64,
+        aside: &SetAside,
     ) -> Result<Fenced<()>, PortError> {
-        let deferred = self
+        let keys = |pieces: &[Waiting]| -> Vec<_> {
+            pieces
+                .iter()
+                .map(|piece| (piece.node_id.clone(), piece.version_start))
+                .collect()
+        };
+        let aside = BoardEmbedSetAside {
+            held: keys(&aside.held),
+            retry_in_ms: aside.retry_in_ms,
+            parked: keys(&aside.parked),
+            gone: keys(&aside.gone),
+        };
+        let set = self
             .file
-            .board_embed_defer(
+            .board_embed_set_aside(
                 &self.scope,
                 &to_store(fence),
                 &self.clock,
                 generation,
-                &piece.node_id,
-                piece.version_start,
-                retry_in_ms,
+                &aside,
             )
             .await;
-        Ok(fenced(deferred)?.map(|_| ()))
+        Ok(fenced(set)?.map(|_| ()))
+    }
+
+    async fn unpark(&self, fence: &Fence, generation: &str) -> Result<Fenced<u64>, PortError> {
+        let woken = self
+            .file
+            .board_embed_unpark(&self.scope, &to_store(fence), &self.clock, generation)
+            .await;
+        fenced(woken)
     }
 
     async fn provider_failed(

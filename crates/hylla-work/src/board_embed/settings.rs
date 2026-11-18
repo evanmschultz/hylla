@@ -9,11 +9,14 @@ use hylla_settings::{BoardCatchupSettings, BoardEmbedSettings};
 #[error("board embedding setting `{field}` {reason}")]
 pub struct EmbedSettingsError {
     pub field: &'static str,
-    pub reason: &'static str,
+    pub reason: String,
 }
 
-fn refuse(field: &'static str, reason: &'static str) -> EmbedSettingsError {
-    EmbedSettingsError { field, reason }
+fn refuse(field: &'static str, reason: impl Into<String>) -> EmbedSettingsError {
+    EmbedSettingsError {
+        field,
+        reason: reason.into(),
+    }
 }
 
 fn millis(field: &'static str, value: u64) -> Result<i64, EmbedSettingsError> {
@@ -30,8 +33,10 @@ fn count(field: &'static str, value: u64) -> Result<u32, EmbedSettingsError> {
 /// fill. Every other limit and wait comes from `board.embed`.
 ///
 /// # Errors
-/// A value no worker can run with, naming its field. The lease margin is
-/// checked here because the lease it must fit inside is in the other row.
+/// A value no worker can run with, naming its field. The lease margin and
+/// the request timeout are checked here because the lease they must fit
+/// inside is in the other row: a call must get its full timeout inside the
+/// lease less the margin.
 pub fn worker_settings(
     catchup: &BoardCatchupSettings,
     embed: &BoardEmbedSettings,
@@ -70,6 +75,15 @@ pub fn worker_settings(
     }
     if lease_margin_ms >= lease_ms {
         return Err(refuse("lease_margin_ms", "must be less than lease_ms"));
+    }
+    if lease_ms - lease_margin_ms < request_timeout_ms {
+        return Err(refuse(
+            "request_timeout_ms",
+            format!(
+                "({request_timeout_ms}) must fit in lease_ms ({lease_ms}) less \
+                 lease_margin_ms ({lease_margin_ms})"
+            ),
+        ));
     }
     if first_delay_ms > max_delay_ms {
         return Err(refuse(

@@ -7,7 +7,7 @@ use std::task::Poll;
 use hylla_model::HashHex;
 
 use super::{Step, Worker};
-use crate::model::{Model, ModelFailure, TextResult};
+use crate::model::{Model, ModelFailure, PROBE_TEXT, TextResult};
 use crate::pieces::Pieces;
 use crate::store::{PieceFailure, Store, Waiting};
 use crate::timer::Timer;
@@ -26,17 +26,22 @@ pub(super) struct Candidate {
 #[derive(Default)]
 pub(super) struct Answers {
     pub(super) results: Vec<(Candidate, TextResult)>,
-    /// Pieces the model refused on their own.
+    /// Pieces charged a failed try.
     pub(super) failed: u64,
     /// Pieces taken out before a request: their text changed or could not
     /// be read.
     pub(super) withdrawn: u64,
     /// Pieces taken out before a request because policy now holds them.
     pub(super) held: Vec<Waiting>,
+    /// Pieces taken out before a request because a setting now parks them.
+    pub(super) parked: Vec<Waiting>,
     /// Pieces taken out before a request because they are gone.
     pub(super) gone: Vec<Waiting>,
     /// Whether any request reached the model.
     pub(super) called: bool,
+    /// The turn's early end, when it still lets `results` be stored: the
+    /// provider paused or the lease had no room left.
+    pub(super) stop: Option<Turn>,
 }
 
 type Answer = Result<Vec<TextResult>, ModelFailure>;
@@ -45,10 +50,41 @@ type Answer = Result<Vec<TextResult>, ModelFailure>;
 /// before the turn gives the request up.
 const ROUNDS: u32 = 2;
 
+/// Pieces that may fail alone, with no real piece answered, before the turn
+/// sends no more of its batch.
+const EARLY_STOP: usize = 2;
+
+/// How many request timeouts the pieces sent alone in one turn may take
+/// before no further piece is sent alone that turn.
+const ALONE_TIMEOUTS: i64 = 3;
+
+/// The pause reason when the probe is answered and board text is not.
+const PROBE_ONLY: &str = "the provider answers the probe but not board text";
+
+/// What the pieces sent alone in one turn showed.
+#[derive(Default)]
+struct Alone {
+    /// Pieces that failed alone, in the order sent, with the reason.
+    suspects: Vec<(Candidate, String)>,
+    /// Real pieces the provider answered with a vector. A text too long is
+    /// not counted: that answer may not have come from the provider.
+    answered: u32,
+    /// The early stop or the time cap left pieces of the batch unsent.
+    unsent: bool,
+}
+
 impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
-    /// Sends one batch. A provider-wide failure pauses the provider and ends
-    /// the turn. A refused batch of several is sent again one piece at a
-    /// time, so only the piece at fault counts a try.
+    /// Sends one batch. A failed batch of several is sent again one piece at
+    /// a time; a batch of one is its own piece sent alone. What a piece
+    /// that fails alone is charged follows the charge rule in
+    /// [`Self::one_by_one`]. A batch that fails provider-wide is followed by
+    /// the probe first, so a provider down for every text pauses before any
+    /// piece is sent alone. A provider that says to come back later pauses
+    /// at once, with no probe and no try.
+    ///
+    /// When the provider pauses or the lease has no room, the answers
+    /// already paid for are kept with the turn's end in `stop`, so the
+    /// caller can still store them.
     pub(super) async fn ask_model(
         &mut self,
         generation: &str,
@@ -56,27 +92,107 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
         probes_failed: u64,
     ) -> Step<Answers> {
         let mut answers = Answers::default();
-        let Some((batch, answer)) = self.send(generation, batch, &mut answers).await? else {
-            return Ok(answers);
-        };
-        match answer {
-            Ok(results) => answers.results = batch.into_iter().zip(results).collect(),
-            Err(ModelFailure::ProviderWide { reason }) => {
-                return Err(self.provider_down(generation, reason, probes_failed).await);
-            }
-            Err(ModelFailure::OtherModel) => return Err(self.model_changed()),
-            Err(ModelFailure::Request { reason }) if batch.len() == 1 => {
-                self.piece_failed(generation, &batch[0], reason).await?;
-                answers.failed = 1;
-            }
-            Err(ModelFailure::Request { .. }) => {
-                self.one_by_one(generation, batch, probes_failed, &mut answers)
-                    .await?;
-            }
+        match self
+            .ask(generation, batch, probes_failed, &mut answers)
+            .await
+        {
+            Ok(()) => {}
+            Err(stop @ (Turn::Paused { .. } | Turn::NoRoom)) => answers.stop = Some(stop),
+            Err(turn) => return Err(turn),
         }
         Ok(answers)
     }
 
+    async fn ask(
+        &mut self,
+        generation: &str,
+        batch: Vec<Candidate>,
+        probes_failed: u64,
+        answers: &mut Answers,
+    ) -> Step<()> {
+        let Some((batch, answer)) = self.send(generation, batch, answers).await? else {
+            return Ok(());
+        };
+        let (reason, wide) = match answer {
+            Ok(results) => {
+                answers.results = batch.into_iter().zip(results).collect();
+                return Ok(());
+            }
+            Err(ModelFailure::OtherModel) => return Err(self.model_changed()),
+            Err(ModelFailure::Later { reason }) => {
+                return Err(self.provider_down(generation, reason, probes_failed).await);
+            }
+            Err(ModelFailure::ProviderWide { reason }) => (reason, true),
+            Err(ModelFailure::Request { reason }) => (reason, false),
+        };
+        if batch.len() == 1 {
+            let alone = Alone {
+                suspects: batch.into_iter().zip([reason]).collect(),
+                ..Alone::default()
+            };
+            return self.charge(generation, alone, probes_failed, answers).await;
+        }
+        if wide && let Err(down) = self.provider_works(generation, answers).await? {
+            return Err(self.provider_down(generation, down, probes_failed).await);
+        }
+        self.one_by_one(generation, batch, probes_failed, answers)
+            .await
+    }
+
+    /// Sends each piece of a failed batch alone, then charges by this rule.
+    ///
+    /// A piece that fails alone, as a request or provider-wide, is a
+    /// suspect: it is not charged at once. Once two pieces have failed alone
+    /// and no real piece has been answered, the rest of the batch is not
+    /// sent this turn and stays as it was. When the loop ends:
+    /// - one real piece or more was answered alone: every suspect is
+    ///   charged a try, with the piece delay, and no probe is sent;
+    /// - none was: the probe is sent. A probe that fails, or says to come
+    ///   back later, pauses the provider and charges nothing. A probe that
+    ///   is answered charges the first suspect only, and its next try waits
+    ///   the provider's largest delay. When another suspect or an unsent
+    ///   piece is left uncharged, the turn then pauses the provider with
+    ///   [`PROBE_ONLY`]; that pause counts as a failed probe, so such turns
+    ///   in a row wait longer each time.
+    ///
+    /// The probe proves only that the provider answers the probe. One real
+    /// answer proves only that one request worked. Neither proves a text is
+    /// at fault: a charge is a bounded retry policy, not a finding of cause.
+    /// The bound is `max_tries` and the delays between tries. A piece that
+    /// reaches `max_tries` is failed; it comes back to waiting when its text
+    /// or the model changes, and a list to try failed pieces again is being
+    /// built.
+    ///
+    /// The time cap. The phase of pieces sent alone starts just before the
+    /// first one is sent, on [`Timer::elapsed_ms`], so a wall clock that
+    /// steps back does not lengthen it; nothing resets that start. Once
+    /// more than `ALONE_TIMEOUTS` request timeouts have passed since then,
+    /// no further piece is sent alone this turn, and the rest stay untried,
+    /// as after the early stop. The cap is elapsed time, whatever the
+    /// answers were: answered, refused, too long and timed-out requests all
+    /// use it up. It stops a request from starting and never shortens one,
+    /// since a shorter timeout would charge good text. So the requests of
+    /// this phase end at most `ALONE_TIMEOUTS + 1` request timeouts after it
+    /// began, besides the store work and policy check before the last one.
+    /// The answers already obtained are stored as usual, and an unsent piece
+    /// is not charged.
+    ///
+    /// Bounds per turn, for a batch of `n`: with a real answer, at most
+    /// `n + 2` calls (the batch, a probe after a provider-wide batch, each
+    /// piece alone); with none, at most five (the batch, that probe, two
+    /// pieces that fail alone, the probe) besides pieces answered too long,
+    /// and at most one piece charged. Probes are outside the time cap: a
+    /// turn sends at most two, one after a provider-wide batch and one
+    /// before a charge with no real answer, and each lasts at most one
+    /// request timeout. So a turn's request time is at most the first batch,
+    /// the two probes and the phase above: seven request timeouts, 210 s at
+    /// the seeded 30 s. That bounds request time only, not store work or
+    /// publication, which come on top.
+    ///
+    /// At the seeded settings (five tries, a largest delay of 600 s), a
+    /// piece charged only on the probe path is failed no sooner than 40
+    /// minutes after its first charge, since its charges are at least the
+    /// largest delay apart.
     async fn one_by_one(
         &mut self,
         generation: &str,
@@ -84,7 +200,20 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
         probes_failed: u64,
         answers: &mut Answers,
     ) -> Step<()> {
+        let mut alone = Alone::default();
+        let budget_ms = self
+            .settings
+            .request_timeout_ms
+            .saturating_mul(ALONE_TIMEOUTS);
+        let mut started_ms = None;
         for piece in batch {
+            let now_ms = self.timer.elapsed_ms();
+            let start_ms = *started_ms.get_or_insert(now_ms);
+            let early = alone.answered == 0 && alone.suspects.len() >= EARLY_STOP;
+            if early || now_ms.saturating_sub(start_ms) > budget_ms {
+                alone.unsent = true;
+                break;
+            }
             let sent = self.send(generation, vec![piece], answers).await?;
             let Some((mut sent, answer)) = sent else {
                 continue;
@@ -93,22 +222,84 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
             match answer {
                 Ok(mut results) => {
                     let result = results.swap_remove(0);
+                    if matches!(result, TextResult::Vector(_)) {
+                        alone.answered += 1;
+                    }
                     answers.results.push((piece, result));
                 }
-                Err(ModelFailure::ProviderWide { reason }) => {
+                Err(ModelFailure::OtherModel) => return Err(self.model_changed()),
+                Err(ModelFailure::Later { reason }) => {
                     return Err(self.provider_down(generation, reason, probes_failed).await);
                 }
-                Err(ModelFailure::OtherModel) => return Err(self.model_changed()),
-                Err(ModelFailure::Request { reason }) => {
-                    self.piece_failed(generation, &piece, reason).await?;
-                    answers.failed += 1;
+                Err(ModelFailure::ProviderWide { reason } | ModelFailure::Request { reason }) => {
+                    alone.suspects.push((piece, reason));
                 }
             }
+        }
+        self.charge(generation, alone, probes_failed, answers).await
+    }
+
+    /// Charges the suspects of one turn by the rule on [`Self::one_by_one`].
+    async fn charge(
+        &mut self,
+        generation: &str,
+        alone: Alone,
+        probes_failed: u64,
+        answers: &mut Answers,
+    ) -> Step<()> {
+        if alone.answered > 0 {
+            for (piece, reason) in alone.suspects {
+                let wait_ms = self.backoff.piece_delay_ms(piece.waiting.tries);
+                self.piece_failed(generation, &piece, reason, wait_ms)
+                    .await?;
+                answers.failed += 1;
+            }
+            return Ok(());
+        }
+        let mut suspects = alone.suspects.into_iter();
+        let Some((first, reason)) = suspects.next() else {
+            return Ok(());
+        };
+        if let Err(down) = self.provider_works(generation, answers).await? {
+            return Err(self.provider_down(generation, down, probes_failed).await);
+        }
+        let wait_ms = self.backoff.largest_delay_ms();
+        self.piece_failed(generation, &first, reason, wait_ms)
+            .await?;
+        answers.failed += 1;
+        if suspects.next().is_some() || alone.unsent {
+            let reason = PROBE_ONLY.to_owned();
+            return Err(self.provider_down(generation, reason, probes_failed).await);
         }
         Ok(())
     }
 
-    /// One model call. Each round renews a lease with no room left, then
+    /// Sends the fixed probe text alone. It is not board content, so policy
+    /// does not check it. `Ok` inside means the provider answered the probe,
+    /// and nothing more; `Err` inside holds the reason the probe failed,
+    /// a provider that says to come back later included.
+    async fn provider_works(
+        &mut self,
+        generation: &str,
+        answers: &mut Answers,
+    ) -> Step<Result<(), String>> {
+        self.make_room().await?;
+        let timeout_ms = self.timeout_now()?.ok_or(Turn::NoRoom)?;
+        answers.called = true;
+        let probe = vec![PROBE_TEXT.to_owned()];
+        match self.embed_within(generation, probe, timeout_ms).await {
+            Ok(_) => Ok(Ok(())),
+            Err(ModelFailure::OtherModel) => Err(self.model_changed()),
+            Err(
+                ModelFailure::ProviderWide { reason }
+                | ModelFailure::Later { reason }
+                | ModelFailure::Request { reason },
+            ) => Ok(Err(reason)),
+        }
+    }
+
+    /// One model call. Each round renews a lease with less room left than
+    /// the request timeout, then
     /// policy clears the request as the last await before the call; `None`
     /// when it left nothing to send. The timeout is the lease's time left,
     /// less the margin, measured after that check. When the check used the
@@ -178,7 +369,7 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
                 return Poll::Ready(answer);
             }
             if timer.as_mut().poll(cx).is_ready() {
-                return Poll::Ready(Err(ModelFailure::ProviderWide {
+                return Poll::Ready(Err(ModelFailure::Request {
                     reason: format!("the model did not answer in {timeout_ms} ms"),
                 }));
             }
@@ -194,7 +385,8 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
         Turn::ModelChanged
     }
 
-    /// Pauses the provider. The text was not at fault, so no try is counted.
+    /// Pauses the provider and counts one failed probe, so the wait grows
+    /// with each pause in a row. It charges no piece.
     async fn provider_down(
         &mut self,
         generation: &str,
@@ -216,18 +408,20 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
         }
     }
 
+    /// Charges one try; the piece is due again `retry_in_ms` from now.
     async fn piece_failed(
         &mut self,
         generation: &str,
         piece: &Candidate,
         error: String,
+        retry_in_ms: i64,
     ) -> Step<()> {
         let failure = PieceFailure {
             node_id: piece.waiting.node_id.clone(),
             version_start: piece.waiting.version_start,
             fingerprint: piece.fingerprint.clone(),
             error,
-            retry_in_ms: self.backoff.piece_delay_ms(piece.waiting.tries),
+            retry_in_ms,
             max_tries: self.settings.max_tries,
         };
         let fence = self.fence_now()?;

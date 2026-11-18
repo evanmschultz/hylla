@@ -5,12 +5,66 @@ mod board_embed_support;
 
 use std::sync::atomic::Ordering;
 
+use std::num::NonZeroU32;
+use std::time::Duration;
+
 use board_embed_support::*;
 use hylla_storage_sqlite::{
-    BoardEmbedClock, BoardEmbedFence, BoardEmbedRefused, BoardEmbedResult, SqliteStorage,
+    BOARD_EMBED_PARKED_MS, BoardEmbedClock, BoardEmbedFence, BoardEmbedRefused, BoardEmbedResult,
+    BoardEmbedSetAside, BoardEmbedSetAsideCounts, SqliteStorage, WriteContention,
 };
 use hylla_test_support::board_format::BOARD_FORMATS;
+use hylla_test_support::lock::HeldWriteLock;
 use rusqlite::Connection;
+
+fn keys(pieces: &[(&str, i64)]) -> Vec<(hylla_model::NodeId, hylla_model::Snapshot)> {
+    pieces
+        .iter()
+        .map(|(key, write)| (node_id(key), at(*write)))
+        .collect()
+}
+
+/// Sets aside: `held` for `retry_in_ms`, `parked`, and `gone`.
+async fn set_aside(
+    store: &SqliteStorage,
+    fence: &BoardEmbedFence,
+    model: &str,
+    held: &[(&str, i64)],
+    retry_in_ms: i64,
+    parked: &[(&str, i64)],
+    gone: &[(&str, i64)],
+) -> BoardEmbedResult<BoardEmbedSetAsideCounts> {
+    let aside = BoardEmbedSetAside {
+        held: keys(held),
+        retry_in_ms,
+        parked: keys(parked),
+        gone: keys(gone),
+    };
+    store
+        .board_embed_set_aside(&scope(), fence, &fixed(NOW), model, &aside)
+        .await
+        .expect("set aside")
+}
+
+async fn unpark(
+    store: &SqliteStorage,
+    fence: &BoardEmbedFence,
+) -> Result<BoardEmbedResult<u64>, hylla_storage_sqlite::SqliteError> {
+    store
+        .board_embed_unpark(&scope(), fence, &fixed(NOW), MODEL)
+        .await
+}
+
+/// A policy that neither waits nor retries: a lock met fails at once.
+fn no_wait() -> WriteContention {
+    WriteContention::new(
+        Duration::ZERO,
+        NonZeroU32::MIN,
+        Duration::ZERO,
+        Duration::ZERO,
+    )
+    .expect("no-wait policy")
+}
 
 /// Defers the piece of `key` at `write` by `retry_in_ms` under `model`.
 async fn defer(
@@ -224,5 +278,207 @@ async fn a_defer_counts_from_the_clock_the_write_reads() {
             Ok(true)
         );
         assert_eq!(row(&conn, "a").3, Some(i64::MAX), "{format:?}: saturates");
+    }
+}
+
+#[tokio::test]
+async fn a_set_aside_parks_defers_and_deletes_in_one_transaction() {
+    for format in BOARD_FORMATS {
+        let dir = tempfile::tempdir().expect("dir");
+        let (store, path) = board(&dir, format).await;
+        let conn = raw(&path);
+        insert(&conn, "a", "work.card", 1, CARD);
+        insert(&conn, "b", "work.comment", 2, TEXT);
+        insert(&conn, "c", "work.card", 3, CARD);
+        insert(&conn, "d", "work.card", 4, CARD);
+        let fence = ready(&store, "w").await;
+        let before = dump(&conn);
+
+        let refused = set_aside(
+            &store,
+            &fence,
+            "model-two",
+            &[("a", 1)],
+            50,
+            &[("b", 2)],
+            &[("c", 3)],
+        )
+        .await;
+        assert_eq!(
+            refused,
+            Err(BoardEmbedRefused::WrongGeneration),
+            "{format:?}"
+        );
+        assert_eq!(dump(&conn), before, "{format:?}: a refusal writes nothing");
+
+        let counts = set_aside(
+            &store,
+            &fence,
+            MODEL,
+            &[("a", 1)],
+            50,
+            &[("b", 2)],
+            &[("c", 3)],
+        )
+        .await;
+
+        assert_eq!(
+            counts,
+            Ok(BoardEmbedSetAsideCounts {
+                held: 1,
+                parked: 1,
+                gone: 1
+            }),
+            "{format:?}"
+        );
+        assert_eq!(
+            row(&conn, "a"),
+            ("waiting".into(), 0, None, Some(NOW + 50)),
+            "{format:?}"
+        );
+        assert_eq!(
+            row(&conn, "b"),
+            ("waiting".into(), 0, None, Some(BOARD_EMBED_PARKED_MS)),
+            "{format:?}"
+        );
+        assert_eq!(queue_rows(&conn), 3, "{format:?}: c's row is gone");
+        assert_eq!(page(&store, NOW).await, [(id("d"), 0)], "{format:?}");
+        assert_eq!(
+            page(&store, NOW + 50).await,
+            [(id("d"), 0), (id("a"), 0)],
+            "{format:?}: the parked row is never due"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_set_aside_leaves_rows_that_are_not_waiting() {
+    for format in BOARD_FORMATS {
+        let dir = tempfile::tempdir().expect("dir");
+        let (store, path) = board(&dir, format).await;
+        let conn = raw(&path);
+        insert(&conn, "a", "work.card", 1, CARD);
+        insert(&conn, "b", "work.comment", 2, TEXT);
+        let fence = ready(&store, "w").await;
+        let set = |state, key| set_queue_state(&conn, state, key);
+        assert_eq!(set("failed", "a") + set("too_long", "b"), 2, "control");
+        let before = dump(&conn);
+
+        let counts = set_aside(&store, &fence, MODEL, &[], 50, &[("a", 1)], &[("b", 2)]).await;
+
+        assert_eq!(
+            counts,
+            Ok(BoardEmbedSetAsideCounts::default()),
+            "{format:?}"
+        );
+        assert_eq!(dump(&conn), before, "{format:?}: nothing written");
+    }
+}
+
+#[tokio::test]
+async fn unpark_makes_parked_rows_due_and_leaves_timed_rows() {
+    for format in BOARD_FORMATS {
+        let dir = tempfile::tempdir().expect("dir");
+        let (store, path) = board(&dir, format).await;
+        let conn = raw(&path);
+        insert(&conn, "a", "work.card", 1, CARD);
+        insert(&conn, "b", "work.comment", 2, TEXT);
+        insert(&conn, "c", "work.comment", 3, TEXT);
+        let fence = ready(&store, "w").await;
+        done(
+            set_aside(
+                &store,
+                &fence,
+                MODEL,
+                &[("a", 1)],
+                50,
+                &[("b", 2), ("c", 3)],
+                &[],
+            )
+            .await,
+        );
+        assert_eq!(page(&store, NOW).await, [], "control: nothing due");
+
+        let woken = unpark(&store, &fence).await.expect("unpark");
+
+        assert_eq!(woken, Ok(2), "{format:?}");
+        assert_eq!(row(&conn, "b").3, None, "{format:?}");
+        assert_eq!(row(&conn, "c").3, None, "{format:?}");
+        assert_eq!(row(&conn, "a").3, Some(NOW + 50), "{format:?}: still timed");
+        assert_eq!(
+            page(&store, NOW).await,
+            [(id("b"), 0), (id("c"), 0)],
+            "{format:?}"
+        );
+        let before = dump(&conn);
+        assert_eq!(
+            unpark(&store, &fence).await.expect("again"),
+            Ok(0),
+            "{format:?}"
+        );
+        assert_eq!(dump(&conn), before, "{format:?}: nothing left to wake");
+    }
+}
+
+/// Asked on every turn, so with nothing parked it must not touch the write
+/// lock: a rival's held lock neither delays it nor fails it.
+#[tokio::test]
+async fn an_unpark_with_nothing_parked_takes_no_write_lock() {
+    for format in BOARD_FORMATS {
+        let dir = tempfile::tempdir().expect("dir");
+        let (store, path) = board(&dir, format).await;
+        let conn = raw(&path);
+        insert(&conn, "a", "work.card", 1, CARD);
+        insert(&conn, "b", "work.comment", 2, TEXT);
+        let fence = ready(&store, "w").await;
+        done(set_aside(&store, &fence, MODEL, &[("a", 1)], 50, &[], &[]).await);
+        store
+            .configure_write_contention(no_wait())
+            .await
+            .expect("declare contention");
+
+        let lock = HeldWriteLock::take(&path);
+        let nothing = unpark(&store, &fence).await;
+        lock.release();
+
+        assert_eq!(nothing.expect("no lock needed"), Ok(0), "{format:?}");
+
+        // Control: with a row parked, the wake-up writes, so the held lock
+        // refuses it.
+        done(set_aside(&store, &fence, MODEL, &[], 0, &[("b", 2)], &[]).await);
+        let lock = HeldWriteLock::take(&path);
+        let parked = unpark(&store, &fence).await;
+        lock.release();
+        assert!(parked.is_err(), "{format:?}: control: {parked:?}");
+        assert_eq!(
+            unpark(&store, &fence).await.expect("unpark"),
+            Ok(1),
+            "{format:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unpark_of_another_model_is_refused_and_writes_nothing() {
+    for format in BOARD_FORMATS {
+        let dir = tempfile::tempdir().expect("dir");
+        let (store, path) = board(&dir, format).await;
+        let conn = raw(&path);
+        insert(&conn, "b", "work.comment", 2, TEXT);
+        let fence = ready(&store, "w").await;
+        done(set_aside(&store, &fence, MODEL, &[], 0, &[("b", 2)], &[]).await);
+        let before = dump(&conn);
+
+        let refused = store
+            .board_embed_unpark(&scope(), &fence, &fixed(NOW), "model-two")
+            .await
+            .expect("unpark");
+
+        assert_eq!(
+            refused,
+            Err(BoardEmbedRefused::WrongGeneration),
+            "{format:?}"
+        );
+        assert_eq!(dump(&conn), before, "{format:?}: nothing written");
     }
 }

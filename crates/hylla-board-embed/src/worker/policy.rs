@@ -14,8 +14,8 @@ const REPEATS: u32 = 3;
 impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
     /// Keeps the pieces of one request that policy still allows. The
     /// revision read here is the last await before the model call. A piece
-    /// read under an older revision is read again: one now held or gone is
-    /// set aside to be deferred, one with other text or that cannot be read
+    /// read under an older revision is read again: one now held, parked or
+    /// gone is set aside, one with other text or that cannot be read
     /// is withdrawn, the rest take the new revision. If the revision still
     /// moves after three repeats, nothing is sent and the turn waits. A
     /// revision that cannot be read sends nothing and ends the turn.
@@ -67,6 +67,7 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
                     kept.push(piece);
                 }
                 Ok(PieceNow::Held { .. }) => answers.held.push(piece.waiting),
+                Ok(PieceNow::Parked { .. }) => answers.parked.push(piece.waiting),
                 Ok(PieceNow::Gone) => answers.gone.push(piece.waiting),
                 Ok(PieceNow::Allowed { .. }) | Err(_) => answers.withdrawn += 1,
             }

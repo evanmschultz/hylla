@@ -11,6 +11,10 @@ pub enum Turn {
     NoLease,
     /// The provider has no key; the lease was given up.
     NoKey { wait_ms: i64 },
+    /// The model could not be readied for another reason; the lease was
+    /// given up, and no claim is made for the same model before the wait
+    /// a missing key has.
+    Unusable { reason: String },
     /// The declared model's width differs; nothing is embedded.
     Stopped { reason: String },
     /// The provider is paused until its next probe.
@@ -32,7 +36,7 @@ pub enum Turn {
         /// Pieces whose text changed, or could not be read, after policy
         /// moved; nothing was stored for them.
         withdrawn: u64,
-        /// Pieces the model refused on their own.
+        /// Pieces charged a failed try.
         failed: u64,
     },
     /// Policy kept moving right before a request; nothing more was sent.
@@ -69,6 +73,7 @@ impl Turn {
             Self::Off
             | Self::NoLease
             | Self::Stopped { .. }
+            | Self::Unusable { .. }
             | Self::NothingSent { .. }
             | Self::Published { .. }
             | Self::PolicyMoving

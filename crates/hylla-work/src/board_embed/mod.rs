@@ -1,17 +1,18 @@
 //! The board embedding worker's adapters: its four ports over the board
 //! file, the settings, the declared model and one shared clock.
 //!
-//! Nothing here starts a worker. A host builds one with
-//! [`board_embed_worker`] and runs it.
+//! A host starts a worker on its own task with [`spawn_board_embed`], or
+//! builds one with [`board_embed_worker`] and runs it itself.
 
 mod declaration;
 mod model;
 mod pieces;
+mod run;
 mod settings;
 mod store;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use hylla_board_embed::{Settings, Timer, Worker};
@@ -21,21 +22,30 @@ use hylla_storage_sqlite::BoardEmbedClock;
 pub use declaration::{CascadeSource, CurrentCascade};
 pub use model::{BoardModel, DeclaredEmbedders, EmbedderSource, RequestCounts, failure_class};
 pub use pieces::BoardPieces;
+pub use run::{
+    BoardEmbedStartError, BoardEmbedTask, run_board_embed, spawn_board_embed, wall_clock,
+};
 pub use settings::{EmbedSettingsError, worker_settings};
 pub use store::BoardStore;
 
 use crate::{WorkError, WorkGraph};
 
 /// The worker's time: the clock the store reads, so the lease the store
-/// grants and the time the worker measures it by are one.
+/// grants and the time the worker measures it by are one. Durations are
+/// measured from `started`, which never goes back.
 pub struct BoardTimer {
     clock: BoardEmbedClock,
+    started: Instant,
 }
 
 #[async_trait]
 impl Timer for BoardTimer {
     fn now_ms(&self) -> i64 {
         (self.clock)()
+    }
+
+    fn elapsed_ms(&self) -> i64 {
+        i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX)
     }
 
     async fn sleep(&self, ms: i64) {
@@ -73,7 +83,10 @@ impl<E: EmbedderSource> BoardEmbedPorts<E> {
             store: BoardStore::new(Arc::clone(&graph), file, Arc::clone(&clock), cascades),
             pieces: BoardPieces::new(graph, declaration.clone()),
             model: BoardModel::new(declaration, embedders),
-            timer: BoardTimer { clock },
+            timer: BoardTimer {
+                clock,
+                started: Instant::now(),
+            },
         })
     }
 }

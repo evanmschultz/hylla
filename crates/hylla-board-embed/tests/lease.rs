@@ -235,25 +235,23 @@ async fn the_model_timeout_ends_inside_the_lease_and_a_lease_near_its_end_is_ren
     rig.log.clear();
     rig.model.row().takes_ms = 21_000;
     // The lease claimed at 1000 ends at 61000; at 36000 25000 are left,
-    // more than the renew point, so the turn starts without renewing.
+    // more than the renew point, so the turn starts without renewing. Less
+    // the margin, that leaves less than the request timeout, so the lease
+    // is renewed before the first call.
     rig.timer.advance(35_000);
 
     worker.turn().await;
 
     assert_calls_end_inside_the_lease(&rig);
-    assert_eq!(timeouts(&rig), vec![20_000, 30_000, 30_000]);
+    // The batch, then each piece alone; "b" is answered, so no probe.
+    assert_eq!(timeouts(&rig), vec![30_000; 3]);
     let entries = rig.log.entries();
     let renew = entries
         .iter()
         .position(|e| e == "store.renew(")
         .expect("renew");
-    let embeds: Vec<usize> = entries
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| *e == "model.embed")
-        .map(|(i, _)| i)
-        .collect();
-    assert!(embeds[0] < renew && renew < embeds[1], "{entries:?}");
+    let embed = after(&entries, "model.embed", 0);
+    assert!(renew < embed, "{entries:?}");
 }
 
 #[tokio::test]
@@ -401,6 +399,31 @@ async fn a_policy_check_that_uses_up_every_renewed_lease_sends_nothing_and_the_t
 }
 
 #[tokio::test]
+async fn a_piece_retried_after_a_timed_out_batch_gets_the_full_request_timeout() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    rig.piece("b", 2);
+    let model = rig.model.clone();
+    rig.model.on_call(move || {
+        let mut row = model.row();
+        row.hangs = row
+            .calls
+            .last()
+            .is_some_and(|(texts, _)| texts.iter().any(|text| text == "a"));
+    });
+
+    rig.worker("w1").turn().await;
+
+    assert_calls_end_inside_the_lease(&rig);
+    let full = settings().request_timeout_ms;
+    let calls: Vec<(Vec<String>, i64)> = rig.model.row().calls.clone();
+    assert!(calls.len() >= 2, "{calls:?}");
+    for (texts, timeout_ms) in &calls {
+        assert_eq!(*timeout_ms, full, "{texts:?} in {calls:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_single_retry_after_a_refused_batch_gets_no_more_time_than_the_lease_has_left() {
     let rig = Rig::new();
     rig.piece("a", 1);
@@ -413,6 +436,7 @@ async fn a_single_retry_after_a_refused_batch_gets_no_more_time_than_the_lease_h
     rig.worker("w1").turn().await;
 
     assert_calls_end_inside_the_lease(&rig);
+    // "a" was answered alone, so "b" is charged with no probe.
     assert_eq!(
         rig.model.texts(),
         vec![

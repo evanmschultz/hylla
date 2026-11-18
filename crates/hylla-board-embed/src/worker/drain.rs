@@ -4,17 +4,16 @@ use super::call::{Answers, Candidate};
 use super::{Step, Worker, port};
 use crate::model::{Model, TextResult};
 use crate::pieces::{PieceNow, Pieces};
-use crate::store::{PieceResult, Published, Store, StoreState, Waiting};
+use crate::store::{PieceResult, Published, SetAside, Store, StoreState, Waiting};
 use crate::timer::Timer;
 use crate::turn::Turn;
 
 /// A page as policy sorted it.
-#[derive(Default)]
 struct Sorted {
     allowed: Vec<Candidate>,
-    held: Vec<Waiting>,
-    /// Deferred like held pieces: a row left behind must not fill every page.
-    gone: Vec<Waiting>,
+    /// Gone pieces lose their queue rows, so a row left behind never fills
+    /// a page.
+    aside: SetAside,
 }
 
 fn count(n: usize) -> u64 {
@@ -37,15 +36,34 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
             self.ask_model(generation, allowed, state.provider_failures)
                 .await?
         };
-        sorted.held.append(&mut answers.held);
-        sorted.gone.append(&mut answers.gone);
-        let held = count(sorted.held.len());
-        let gone = count(sorted.gone.len());
+        let aside = &mut sorted.aside;
+        aside.held.append(&mut answers.held);
+        aside.parked.append(&mut answers.parked);
+        aside.gone.append(&mut answers.gone);
+        let held = count(aside.held.len() + aside.parked.len());
+        let gone = count(aside.gone.len());
+        // A pause or a lease with no room still leaves the fence and the
+        // model bound, so what was answered is stored, checked as always.
+        // A lost fence, a changed model or moving policy ends the turn in
+        // `ask_model` and stores nothing: the store would refuse the write,
+        // or the answers may belong to a model or a permission that no
+        // longer holds.
+        if let Some(stop) = answers.stop.take() {
+            let results = std::mem::take(&mut answers.results);
+            if !results.is_empty() {
+                let (results, _) = self.recheck(results).await?;
+                self.publish(generation, results).await?;
+            }
+            self.set_aside(generation, &sorted.aside).await?;
+            return Ok(stop);
+        }
         if !answers.called {
-            self.defer_unsent(generation, &sorted).await?;
+            self.set_aside(generation, &sorted.aside).await?;
             return Ok(Turn::NothingSent { held, gone });
         }
-        // Every call got an answer, so the provider works again.
+        // The turn ended without a pause, so the provider's pause and its
+        // count of failed probes are cleared. A turn that ends in a pause
+        // counts one failed probe instead, whether or not it published.
         if state.provider_failure.is_some() {
             let fence = self.fence_now()?;
             let recovered = self.store.provider_recovered(&fence, generation).await;
@@ -53,14 +71,8 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
         }
         let results = std::mem::take(&mut answers.results);
         let (results, withdrawn) = self.recheck(results).await?;
-        let published = if results.is_empty() {
-            Published::default()
-        } else {
-            let fence = self.fence_now()?;
-            let answer = self.store.publish(&fence, generation, results).await;
-            self.settle(answer)?
-        };
-        self.defer_unsent(generation, &sorted).await?;
+        let published = self.publish(generation, results).await?;
+        self.set_aside(generation, &sorted.aside).await?;
         Ok(Turn::Published {
             embedded: published.embedded,
             too_long: published.too_long,
@@ -76,7 +88,13 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
     /// Reads every piece's permission under `revision`, read just before.
     /// One failed read and nothing is sent.
     async fn read_page(&self, page: Vec<Waiting>, revision: u64) -> Step<Sorted> {
-        let mut sorted = Sorted::default();
+        let mut sorted = Sorted {
+            allowed: Vec::new(),
+            aside: SetAside {
+                retry_in_ms: self.settings.held_wait_ms,
+                ..SetAside::default()
+            },
+        };
         for waiting in page {
             let now = self
                 .pieces
@@ -84,8 +102,9 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
                 .await
                 .map_err(port)?;
             match now {
-                PieceNow::Gone => sorted.gone.push(waiting),
-                PieceNow::Held { .. } => sorted.held.push(waiting),
+                PieceNow::Gone => sorted.aside.gone.push(waiting),
+                PieceNow::Held { .. } => sorted.aside.held.push(waiting),
+                PieceNow::Parked { .. } => sorted.aside.parked.push(waiting),
                 PieceNow::Allowed { text, fingerprint } => sorted.allowed.push(Candidate {
                     waiting,
                     text,
@@ -97,18 +116,25 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
         Ok(sorted)
     }
 
-    /// Holds back the pieces policy held or read as gone, without counting
-    /// a try. Deferring a row no longer queued does nothing.
-    async fn defer_unsent(&mut self, generation: &str, sorted: &Sorted) -> Step<()> {
-        for piece in sorted.held.iter().chain(&sorted.gone) {
-            let fence = self.fence_now()?;
-            let answer = self
-                .store
-                .defer(&fence, generation, piece, self.settings.held_wait_ms)
-                .await;
-            self.settle(answer)?;
+    /// Stores the results in one fenced write; none, no write.
+    async fn publish(&mut self, generation: &str, results: Vec<PieceResult>) -> Step<Published> {
+        if results.is_empty() {
+            return Ok(Published::default());
         }
-        Ok(())
+        let fence = self.fence_now()?;
+        let answer = self.store.publish(&fence, generation, results).await;
+        self.settle(answer)
+    }
+
+    /// Sets the unsent pieces of the page aside in one store write, without
+    /// counting a try; none, no write.
+    async fn set_aside(&mut self, generation: &str, aside: &SetAside) -> Step<()> {
+        if aside.is_empty() {
+            return Ok(());
+        }
+        let fence = self.fence_now()?;
+        let answer = self.store.set_aside(&fence, generation, aside).await;
+        self.settle(answer)
     }
 
     /// Keeps the results policy still allows. A piece whose revision, the

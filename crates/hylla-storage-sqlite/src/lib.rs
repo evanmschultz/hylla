@@ -42,7 +42,10 @@ mod text;
 pub mod vector;
 mod work_embedding_jobs;
 pub use board_embed_generation::{BoardEmbedClosePage, BoardEmbedFillPage, BoardEmbedGeneration};
-pub use board_embed_publish::{BoardEmbedPieceFailure, BoardEmbedPublished};
+pub use board_embed_publish::{
+    BOARD_EMBED_PARKED_MS, BoardEmbedPieceFailure, BoardEmbedPublished, BoardEmbedSetAside,
+    BoardEmbedSetAsideCounts,
+};
 pub use board_embed_queue::{BoardEmbedCounts, BoardEmbedWaiting};
 pub use board_embed_state::{
     BoardEmbedClock, BoardEmbedFence, BoardEmbedFenceLost, BoardEmbedPhase, BoardEmbedRefused,

@@ -1,20 +1,28 @@
 //! The board embedding driver when the board, the settings or the lease
 //! move under a turn: a card going private before a send, text edited
-//! before a publish, a change of model, and two workers on one board.
+//! before a publish, a change of model, two workers on one board, and a
+//! running worker stopped by its host.
 
 #[path = "support/board_embed_rig.rs"]
 mod rig;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use hylla_board_embed::{
     Declared, Model, ModelFailure, PieceNow, Pieces, PortError, Prepared, TextResult, Turn, Worker,
 };
 use hylla_model::{NodeId, Snapshot};
-use hylla_work::WorkNodeKind;
-use rig::{Rig, bytes_of, orch, search_row, until_idle, vector_of, worker_config};
+use hylla_settings::{BoardEmbedSettings, SettingsDb, shipped_board_embed};
+use hylla_work::board_embed::{BoardEmbedStartError, DeclaredEmbedders, run_board_embed};
+use hylla_work::{WorkGraph, WorkNodeKind};
+use rig::{
+    DIM, Provider, Rig, bytes_of, embed_row, orch, raw, search_row, until_idle, vector_of, vectors,
+    worker_config,
+};
+use tokio::sync::oneshot;
 
 /// Moves a card into the private column on the second revision read: the
 /// first is the page read's, the second the check right before the send.
@@ -40,6 +48,10 @@ impl<P: Pieces> Pieces for GoesPrivate<P> {
 
     async fn read(&self, node_id: &NodeId, version: Snapshot) -> Result<PieceNow, PortError> {
         self.inner.read(node_id, version).await
+    }
+
+    async fn parked_lifted(&self) -> Result<bool, PortError> {
+        self.inner.parked_lifted().await
     }
 }
 
@@ -236,4 +248,266 @@ async fn two_workers_share_one_lease_and_the_second_finishes_when_it_ends() {
         assert_eq!(rig.open_vectors(&card.id), 1, "one open vector each");
     }
     assert_eq!(rig.queued(), 0);
+}
+
+/// Switches the declared model in the settings file once the model has
+/// answered for the old one.
+struct SwitchesModelAfterAnswer<M> {
+    inner: M,
+    settings: SettingsDb,
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl<M: Model> Model for SwitchesModelAfterAnswer<M> {
+    async fn prepare(&self, generation: &str) -> Result<Prepared, PortError> {
+        self.inner.prepare(generation).await
+    }
+
+    async fn embed(
+        &self,
+        generation: &str,
+        texts: Vec<String>,
+        timeout_ms: i64,
+    ) -> Result<Vec<TextResult>, ModelFailure> {
+        let answer = self.inner.embed(generation, texts, timeout_ms).await;
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            self.settings
+                .board_search_set(&search_row("embed_b", true))
+                .await
+                .expect("another model");
+        }
+        answer
+    }
+}
+
+#[tokio::test]
+async fn a_model_changed_in_the_settings_after_the_answer_stores_no_old_vector_and_the_queue_finishes()
+ {
+    let rig = Rig::plain(true).await;
+    let card = rig.card("c", "todo", "title", "body").await;
+    let ports = rig.ports();
+    let model = SwitchesModelAfterAnswer {
+        inner: ports.model,
+        settings: rig.settings.clone(),
+        calls: AtomicUsize::new(0),
+    };
+    let mut worker = Worker::new(
+        ports.store,
+        ports.pieces,
+        model,
+        ports.timer,
+        worker_config(),
+        "owner-a",
+    );
+
+    let turns = until_idle(&mut worker).await;
+
+    let models: Vec<String> = rig
+        .calls
+        .lock()
+        .expect("log")
+        .iter()
+        .map(|call| call.model.clone())
+        .collect();
+    assert_eq!(models, vec!["fixture-a", "fixture-b"], "{turns:?}");
+    assert!(
+        turns.iter().any(|turn| matches!(
+            turn,
+            Turn::Published {
+                embedded: 0,
+                withdrawn: 1,
+                ..
+            }
+        )),
+        "the old model's answer was withdrawn: {turns:?}"
+    );
+    assert_eq!(
+        rig.open_vector_bytes(),
+        vec![(
+            card.id.as_str().to_owned(),
+            bytes_of(&vector_of("fixture-b", "title\n\nbody"))
+        )],
+        "the open vector is the new model's"
+    );
+    assert_eq!(vectors_made(&rig, &card.id), 1, "no old vector was stored");
+    assert_eq!(rig.queued(), 0);
+}
+
+/// Every content vector of `id`, closed ones too.
+fn vectors_made(rig: &Rig, id: &NodeId) -> i64 {
+    raw(&rig.path)
+        .query_row(
+            "SELECT count(*) FROM node_embeddings WHERE node_id = ?1 AND facet = 'content'",
+            [id.as_str()],
+            |row| row.get(0),
+        )
+        .expect("vectors")
+}
+
+/// The lease's owner, or `None` while it is free or before its first claim
+/// has made the state row.
+fn owner(rig: &Rig) -> Option<String> {
+    raw(&rig.path)
+        .query_row("SELECT max(owner) FROM board_embed_state", [], |row| {
+            row.get(0)
+        })
+        .expect("owner")
+}
+
+/// How many claims the lease has had.
+fn epoch(rig: &Rig) -> i64 {
+    raw(&rig.path)
+        .query_row(
+            "SELECT coalesce(max(epoch), 0) FROM board_embed_state",
+            [],
+            |row| row.get(0),
+        )
+        .expect("epoch")
+}
+
+/// Short waits, so a running worker turns fast; small batches, so a queue
+/// takes several turns.
+async fn turn_fast(rig: &Rig) {
+    rig.settings
+        .board_embed_set(&BoardEmbedSettings {
+            idle_wait_ms: 10,
+            no_key_wait_ms: 10,
+            batch_pieces: 2,
+            ..embed_row()
+        })
+        .await
+        .expect("board.embed");
+}
+
+/// Waits until `probe` gives a value.
+async fn eventually<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
+    for _ in 0..1_000 {
+        if let Some(value) = probe() {
+            return value;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("{what} did not happen within 5 s");
+}
+
+/// A worker its host runs on a task of its own.
+struct Running {
+    stop: oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<Result<(), BoardEmbedStartError>>,
+}
+
+impl Running {
+    fn start(rig: &Rig, work: Arc<WorkGraph>) -> Self {
+        let (stop, stopped) = oneshot::channel::<()>();
+        let task = tokio::spawn(run_board_embed(
+            work,
+            rig.settings.clone(),
+            rig.cascades(),
+            DeclaredEmbedders,
+            rig.clock(),
+            async move {
+                let _ = stopped.await;
+            },
+        ));
+        Self { stop, task }
+    }
+
+    async fn stop(self) -> Result<(), BoardEmbedStartError> {
+        self.stop.send(()).expect("the worker still runs");
+        self.task.await.expect("the worker's task")
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_running_workers_publish_each_piece_once_across_a_stop() {
+    let rig = Rig::plain(true).await;
+    turn_fast(&rig).await;
+    let mut cards = Vec::new();
+    for i in 0..6 {
+        cards.push(
+            rig.card(&format!("c{i}"), "todo", "t", &format!("body {i}"))
+                .await,
+        );
+    }
+
+    let first = Running::start(&rig, Arc::clone(&rig.work));
+    let first_owner = eventually("the first claim", || owner(&rig)).await;
+    let other = WorkGraph::open_at(&rig.path, &rig.host)
+        .await
+        .expect("a second handle on the board");
+    let second = Running::start(&rig, Arc::new(other));
+    first.stop().await.expect("the first stops");
+    let second_owner = eventually("the second claim", || {
+        owner(&rig).filter(|owner| *owner != first_owner)
+    })
+    .await;
+    eventually("every piece embedded", || {
+        (rig.queued() == 0 && cards.iter().all(|card| rig.open_vectors(&card.id) == 1))
+            .then_some(())
+    })
+    .await;
+    second.stop().await.expect("the second stops");
+
+    assert_ne!(second_owner, first_owner);
+    // A request the stop cut short may be sent again by the next holder;
+    // what is stored is each piece's one vector.
+    for card in &cards {
+        assert_eq!(rig.open_vectors(&card.id), 1, "one open vector each");
+        assert_eq!(vectors_made(&rig, &card.id), 1, "each piece published once");
+    }
+    assert_eq!(rig.state_row().3, None, "the lease is given up");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_releases_the_lease() {
+    let rig = Rig::plain(true).await;
+    turn_fast(&rig).await;
+    rig.card("c", "todo", "t", "body").await;
+    let running = Running::start(&rig, Arc::clone(&rig.work));
+    eventually("the claim", || owner(&rig)).await;
+
+    running.stop().await.expect("the worker stops");
+
+    // The rig's clock does not move, so a lease not given up would still
+    // hold.
+    assert_eq!(rig.state_row().3, None, "the lease is given up");
+    let (mut next, _) = rig.worker();
+    assert_ne!(
+        next.turn().await,
+        Turn::NoLease,
+        "the next worker claims at once"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_key_does_not_fail_the_start() {
+    let rig = Rig::new(
+        "embed_keyed",
+        true,
+        Some(DIM),
+        Provider::Answer(Box::new(vectors)),
+    )
+    .await;
+    rig.card("c", "todo", "t", "body").await;
+    assert_eq!(
+        rig.settings.board_embed().await.expect("board.embed"),
+        None,
+        "no row before the start"
+    );
+    let running = Running::start(&rig, Arc::clone(&rig.work));
+    eventually("a claim given back for the missing key", || {
+        (epoch(&rig) > 0 && rig.state_row().3.is_none()).then_some(())
+    })
+    .await;
+
+    running.stop().await.expect("a missing key is no failure");
+
+    assert_eq!(rig.requests(), 0, "nothing was sent");
+    assert_eq!(rig.state_row().3, None);
+    assert_eq!(
+        rig.settings.board_embed().await.expect("board.embed"),
+        Some(shipped_board_embed().expect("shipped")),
+        "the start seeded the shipped row"
+    );
 }

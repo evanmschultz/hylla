@@ -36,8 +36,18 @@ pub struct Worker<S, P, M, T> {
     fence: Option<Fence>,
     /// The generation the model is prepared for under the held lease.
     prepared: Option<String>,
-    /// After a missing key, no claim before this time.
-    no_claim_before_ms: Option<i64>,
+    /// After the model could not be readied, no claim for it before a time.
+    no_claim: Option<NoClaim>,
+}
+
+/// The model of `generation` could not be readied: no claim for it before
+/// `until_ms`. A newly declared model is claimed at once.
+struct NoClaim {
+    generation: String,
+    until_ms: i64,
+    /// The message a model that failed to prepare gave; `None` for a
+    /// missing key.
+    failed: Option<String>,
 }
 
 impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
@@ -60,7 +70,7 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
             owner: owner.into(),
             fence: None,
             prepared: None,
-            no_claim_before_ms: None,
+            no_claim: None,
         }
     }
 
@@ -123,7 +133,7 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
             }
             Declared::Usable { generation } => generation,
         };
-        let fence = self.hold_lease().await?;
+        let fence = self.hold_lease(&generation).await?;
         self.bind_model(&generation).await?;
         let state = self.store.state().await.map_err(port)?;
         if let Some(paused) = self.paused(&state) {
@@ -153,6 +163,7 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
             }
             Phase::Idle => None,
         };
+        self.wake_parked(&generation).await?;
         let page = self
             .store
             .queue_page(self.settings.batch_pieces)
@@ -167,6 +178,19 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
             });
         }
         self.drain(&generation, page, &state).await
+    }
+
+    /// Makes parked pieces due again while their setting lets them be read.
+    /// Asked on every leased turn and kept nowhere, so a lease that moved
+    /// between workers, or a restart, loses no wake-up. With nothing parked
+    /// the store writes nothing.
+    async fn wake_parked(&mut self, generation: &str) -> Step<()> {
+        if !self.pieces.parked_lifted().await.map_err(port)? {
+            return Ok(());
+        }
+        let fence = self.fence_now()?;
+        let woken = self.store.unpark(&fence, generation).await;
+        self.settle(woken).map(drop)
     }
 
     /// A stored provider pause whose probe time has not come. It holds for
