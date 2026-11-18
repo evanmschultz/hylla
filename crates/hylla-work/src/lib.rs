@@ -2960,6 +2960,68 @@ pub struct WorkGraph {
     board: tokio::sync::Mutex<Option<BoardHead>>,
     /// The stored shape of the board file, as its storage reported at open.
     format: BoardFormat,
+    /// Edge kinds a read met that this build does not know, shared with
+    /// every view this graph builds.
+    unknown_edge_kinds: Arc<UnknownEdgeKinds>,
+}
+
+/// Edge kinds a read met that this build does not know, each held once with
+/// whether a host was told of it yet. A later build may write a kind this one
+/// does not know; a read skips such an edge and notes its kind here.
+#[derive(Default)]
+struct UnknownEdgeKinds(std::sync::Mutex<BTreeMap<String, bool>>);
+
+impl UnknownEdgeKinds {
+    fn note(&self, kind: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(kind.to_owned())
+            .or_insert(false);
+    }
+
+    fn take_unreported(&self) -> Vec<String> {
+        let mut met = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        met.iter_mut()
+            .filter(|(_, told)| !**told)
+            .map(|(kind, told)| {
+                *told = true;
+                kind.clone()
+            })
+            .collect()
+    }
+}
+
+/// `rows` as typed edges. An edge of a kind this build does not know is left
+/// out and its kind noted in `unknown`, so a board a later build wrote still
+/// reads. An edge with no kind is corrupt.
+fn decode_edges<'a>(
+    rows: impl IntoIterator<Item = &'a Edge>,
+    unknown: &UnknownEdgeKinds,
+) -> Result<Vec<WorkEdge>, WorkError> {
+    let mut edges = Vec::new();
+    for e in rows {
+        let text = e
+            .relation_kind
+            .as_deref()
+            .filter(|text| !text.is_empty())
+            .ok_or_else(|| WorkError::Corrupt {
+                id: e.from.clone(),
+                reason: format!("unknown edge kind {:?}", e.relation_kind),
+            })?;
+        match WorkEdgeKind::from_token(text) {
+            Some(kind) => edges.push(WorkEdge {
+                from: e.from.clone(),
+                kind,
+                to: e.to.clone(),
+            }),
+            None => unknown.note(text),
+        }
+    }
+    Ok(edges)
 }
 
 impl WorkGraph {
@@ -3081,6 +3143,14 @@ impl WorkGraph {
         self.file
             .as_ref()
             .and_then(|store| store.embedding_sweep_warning())
+    }
+
+    /// The edge kinds this build does not know that a read of this graph, or
+    /// of a view it built, met since the last call, each returned once. Such
+    /// an edge was skipped; a host logs each kind so the skip is seen.
+    #[must_use]
+    pub fn take_unknown_edge_kinds(&self) -> Vec<String> {
+        self.unknown_edge_kinds.take_unreported()
     }
 
     /// The lock policy this graph's `work.db` was opened under, `None` when
@@ -3218,6 +3288,7 @@ impl WorkGraph {
             receipt_projection_failure: Arc::clone(&self.receipt_projection_failure),
             addressed_projection_failure: Arc::clone(&self.addressed_projection_failure),
             board: tokio::sync::Mutex::new(None),
+            unknown_edge_kinds: Arc::clone(&self.unknown_edge_kinds),
         })
     }
 
@@ -3292,6 +3363,7 @@ impl WorkGraph {
             receipt_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
             addressed_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
             board: tokio::sync::Mutex::new(None),
+            unknown_edge_kinds: Arc::default(),
         };
         match graph.format {
             BoardFormat::Legacy => graph.refresh_legacy_projections().await?,
@@ -5390,6 +5462,9 @@ impl WorkGraph {
             if outside.iter().any(joined) {
                 return Err(thread_changed(expected));
             }
+            // Every other edge from outside refuses, a kind this build does not
+            // know included: skipping it would close the card and leave that
+            // edge pointing at nothing.
             let mut by: Vec<NodeId> = outside.into_iter().map(|e| e.from).collect();
             if !by.is_empty() {
                 by.sort();
@@ -6947,10 +7022,12 @@ impl WorkGraph {
             .collect()
     }
 
-    /// Reads a node's outgoing edges at HEAD.
+    /// Reads a node's outgoing edges at HEAD. An edge of a kind this build
+    /// does not know is skipped and its kind noted for
+    /// [`take_unknown_edge_kinds`](Self::take_unknown_edge_kinds).
     ///
     /// # Errors
-    /// Malformed edge row or storage failure.
+    /// An edge with no kind, or storage failure.
     pub async fn edges_from(&self, id: &NodeId) -> Result<Vec<WorkEdge>, WorkError> {
         let rows: Vec<Edge> = self
             .storage
@@ -6961,23 +7038,7 @@ impl WorkGraph {
             })
             .try_collect()
             .await?;
-        rows.into_iter()
-            .map(|e| {
-                let kind = e
-                    .relation_kind
-                    .as_deref()
-                    .and_then(WorkEdgeKind::from_token)
-                    .ok_or_else(|| WorkError::Corrupt {
-                        id: e.from.clone(),
-                        reason: format!("unknown edge kind {:?}", e.relation_kind),
-                    })?;
-                Ok(WorkEdge {
-                    from: e.from,
-                    kind,
-                    to: e.to,
-                })
-            })
-            .collect()
+        decode_edges(&rows, &self.unknown_edge_kinds)
     }
 
     /// Whether `node` is `card` or hangs on it: a comment, question or outcome

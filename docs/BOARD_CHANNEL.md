@@ -116,7 +116,7 @@ One `kind` per item:
   - `not-addressed`: the item is not addressed to this serve's name;
   - `card-outside-pin`: a pinned serve, and another card.
 
-`hylla_card_ack` is how Hylla knows an agent saw an item (DL-439 item 6). It is
+`hylla_card_ack` is how Hylla knows an agent saw an item. It is
 open to a better mechanism, and it will change if MCP or Claude Code channels
 come to report it for us.
 
@@ -302,11 +302,11 @@ The item's details say "Not delivered yet", "Delivered, not yet received" or "Re
 
 Why not stop at `delivered`: Claude Code drops events from a channel it has
 not approved, and Hylla cannot see that. Stopping there would lose the item
-for good (DL-555 item 1).
+for good.
 
 ## Limits
 
-- Not built yet (DL-555 item 2), still owed by DL-439 item 7:
+- Not built yet, still owed:
   - a notice to the person and the orchestrator when an item stays
     unreceived past a declared time;
   - a "failed delivery" state;
