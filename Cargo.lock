@@ -6402,6 +6402,7 @@ dependencies = [
  "hylla-agent-launch",
  "hylla-config",
  "hylla-runtime",
+ "hylla-test-support",
  "hylla-work",
  "libc",
  "rusqlite",
