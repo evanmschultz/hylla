@@ -218,7 +218,7 @@ where
     #[error(transparent)]
     TypeDoesNotCover(#[from] crate::unparseable::TypeDoesNotCover),
     /// The ingest would split at a size its declared artifact type does not
-    /// declare (DL-395 item 3). Raised before the walk and every write.
+    /// declare. Raised before the walk and every write.
     #[error(transparent)]
     TypeSplitMismatch(#[from] crate::unparseable::TypeSplitMismatch),
     /// Files a text route reached cannot be built as that route: not UTF-8, a
@@ -256,7 +256,7 @@ where
         /// The artifact's currently-recorded `latest_version`.
         current: i64,
     },
-    /// THE CLASS (DL-66 ruling 1 / M-D1b ruling 2): the ingest `version`
+    /// The ingest `version`
     /// snapshot is NOT COMMITTED — a committed snapshot is a NON-NEGATIVE
     /// integer multiple of [`Snapshot::SCALE`] (`value >= 0 && value % SCALE
     /// == 0`). This variant covers BOTH non-committed shapes: a working
@@ -400,7 +400,7 @@ where
     MissingEmbeddingDeclaration {
         /// Nodes reporting [`hylla_model::EmbeddingEligibility::Eligible`] in
         /// the rejected candidate or, when none do, nodes carrying a summary
-        /// forward — a summary is always embedded (DL-320 item 3).
+        /// forward — a summary is always embedded.
         eligible_nodes: usize,
     },
     /// The ingest was declared structural-only AND given a content-embedding
@@ -426,7 +426,7 @@ where
     /// written.
     #[error("content embedding failed; nothing was written: {source}")]
     EmbeddingAfterReconcile {
-        /// Always empty: ingest never sweeps working rows (SPEC INV-077).
+        /// Always empty: ingest never sweeps working rows.
         /// BOXED: inline this variant is the enum's size floor (160 B), which
         /// every `Result<_, IngestError>` in the crate would pay on its Ok path
         /// (`clippy::result_large_err`).
@@ -455,7 +455,7 @@ where
     /// candidate structural/vector/head state landed.
     #[error("ingest cancelled before the batch was applied; nothing was written")]
     CancelledAfterReconcile {
-        /// Always empty: ingest never sweeps working rows (SPEC INV-077).
+        /// Always empty: ingest never sweeps working rows.
         reconcile: hylla_storage::ReconcileReport,
     },
     /// The repo's git work tree is DIRTY (uncommitted/untracked changes) and
@@ -836,7 +836,7 @@ where
         }
     }
 
-    /// Declares this ingest STRUCTURAL-ONLY (DL-320 item 4, DL-328): nodes and
+    /// Declares this ingest STRUCTURAL-ONLY: nodes and
     /// edges only, no content embedding and no summary. Eligible content that
     /// would otherwise refuse for want of an embedding declaration is published
     /// vector-less, and every node it writes, plus the artifact's metadata,
@@ -851,7 +851,7 @@ where
         self
     }
 
-    /// This ingest's plain-text declaration (DL-386 item 1). With it, a file
+    /// This ingest's plain-text declaration. With it, a file
     /// Hylla has no parser for is split as plain text at the declared split
     /// size, every such node is labelled, and the report warns loudly;
     /// without it (the default) such a file refuses the whole ingest.
@@ -1409,7 +1409,7 @@ where
             return Err(IngestError::Cancelled);
         }
 
-        // THE CLASS (DL-66 ruling 1 / M-D1b rulings 1+2): validate snapshot
+        // Validate snapshot
         // COMMITTEDNESS UP FRONT. `Storage::apply` ALREADY refuses a
         // WORKING-band write (`reject_working_band`, pre-txn at apply.rs), so
         // this guard is NOT the thing that prevents rows landing on the working
@@ -1639,7 +1639,7 @@ where
             plain_text: None,
         };
         let walked = walk.files;
-        // Parse-or-refuse (SPEC INV-218), FIRST among the walk's refusals: no
+        // Parse-or-refuse, FIRST among the walk's refusals: no
         // declaration can make these files parse, so a user fixing a type or a
         // prompt set first would only meet this after. A paged document with no
         // reader is unparseable here, never skipped.
@@ -1728,8 +1728,8 @@ where
         let surfaces = self.walk_surfaces(repo, &source, &artifact, version)?;
         if let Some(cover) = &self.artifact_type {
             // The plain-text opt-in is itself this call's declaration for the
-            // files it reaches, so it is honoured under any type (DL-410
-            // item 5); every other kind must be one the type covers.
+            // files it reaches, so it is honoured under any type;
+            // every other kind must be one the type covers.
             cover.check(
                 walked
                     .iter()
@@ -1740,7 +1740,7 @@ where
         }
         phase.finish(walked.len());
 
-        // Ingest never sweeps working rows (SPEC INV-077): the check above has no
+        // Ingest never sweeps working rows: the check above has no
         // lock, so an edit can still land before the candidate applies, and a
         // sweep here would destroy it. The candidate-apply transaction re-checks
         // under its write lock and refuses instead. Nothing is reconciled, so the
@@ -2084,8 +2084,8 @@ where
             files_ingested += 1;
         }
 
-        // Cross-file edges come from a language server and from nowhere else
-        // (DL-348 item 1). A walked code language with no server therefore gets
+        // Cross-file edges come from a language server and from nowhere else.
+        // A walked code language with no server therefore gets
         // its nodes and NO cross-file edge — and the gap is NAMED here rather
         // than left for a reader to mistake for "this file depends on nothing".
         // INFO, not WARN: the report field is the surface a caller acts on, and
@@ -2157,13 +2157,13 @@ where
         // Content is stored ONCE, and this runs BEFORE the split: a container
         // that reached the split still carrying its bytes would hand them to
         // pieces, and a piece that gained no child would then keep bytes a
-        // child of another piece already holds (DL-348 item 7). Stripped first,
+        // child of another piece already holds. Stripped first,
         // such a unit splits as a locator-only one instead.
         crate::builder::code::strip_container_content(&mut nodes, &edges);
 
         // Split size IS node parsing size, so this is the last point an edge
         // can be re-pointed: past the ChangeSet an edge would name an id the
-        // split removed (DL-319, DL-320).
+        // split removed.
         //
         // ONE source, the content-embedding runtime, because that is the only
         // constructor that checks a size against the model's cap. A second
@@ -2244,7 +2244,7 @@ where
             }
             // The user declared a size and the system acted on it, so the
             // report says so: a unit that silently became eleven nodes is the
-            // class NO SILENT CAPS exists for (SPEC §1.1.22).
+            // class NO SILENT CAPS exists for.
             content_splits = ContentSplitReport {
                 limit_chars: Some(size.chars()),
                 units: split.units,
@@ -2296,8 +2296,8 @@ where
         // here also precedes the same-candidate checkpoint replay: a vectorless
         // candidate carrying eligible content must not replay either.
         //
-        // A DECLARED structural-only ingest is the one exception (DL-320 item
-        // 4): its nodes publish vector-less and every one says so. Labelled
+        // A DECLARED structural-only ingest is the one exception:
+        // its nodes publish vector-less and every one says so. Labelled
         // here, after the last node is built and before the request digest, so
         // a checkpoint authenticates the labels it publishes.
         if self.structural_only {
@@ -2398,7 +2398,7 @@ where
             phase.finish(scopes.len());
             // The servers' warm-up runs inside the calls pass: each server is
             // asked as soon as it has loaded its project, so a slow one never
-            // holds back the rest (DL-603 item 2). The wall time until the
+            // holds back the rest. The wall time until the
             // last one was ready is the warm-up; the rest is the pass's own.
             trace.check()?;
             lease.sessions().set_trace(trace.sink("lsp.calls"));
@@ -2491,7 +2491,7 @@ where
                 );
             }
             // Warn, per file: each is an import whose target is unknown, most
-            // often a package the server cannot find (DL-567).
+            // often a package the server cannot find.
             if !imports.unresolved.is_empty() {
                 let mut per_file: BTreeMap<&Utf8Path, Vec<&str>> = BTreeMap::new();
                 for unresolved in &imports.unresolved {
@@ -3201,7 +3201,7 @@ impl Drop for PhaseClock<'_> {
 /// Language-server time is reported apart from the structural work: a cold
 /// server's start and warm-up is the server loading its own project, not
 /// Hylla building the graph, and a total that hid it in one number would make
-/// neither honest (DL-498 item 1).
+/// neither honest.
 #[derive(Default)]
 struct Timings(std::sync::Mutex<Vec<(&'static str, u64)>>);
 
@@ -3278,7 +3278,7 @@ struct LeftOut {
 }
 
 /// Whether a published node carries, or owes, a vector: a summary is always
-/// embedded (DL-320 item 3), and eligible content an embedding ingest wrote was
+/// embedded, and eligible content an embedding ingest wrote was
 /// embedded or refused. Only a node a structural-only ingest wrote owes none.
 fn carries_vectors(node: &hylla_model::Node) -> bool {
     let summarized = node.enrichment.as_ref().is_some_and(|e| {
@@ -3293,7 +3293,7 @@ fn carries_vectors(node: &hylla_model::Node) -> bool {
 }
 
 /// The split label the artifact's metadata carries after this ingest: the
-/// plain-text split's when it took one, else none (DL-386 item 2).
+/// plain-text split's when it took one, else none.
 fn artifact_label(left_out: &LeftOut) -> Option<hylla_model::SplitLabel> {
     left_out
         .plain_text
@@ -4567,7 +4567,7 @@ mod tests {
     }
 
     /// Ingest and its language servers both read the declared branch's
-    /// objects (DL-346 item 1), so a tracked file edited on disk changes
+    /// objects, so a tracked file edited on disk changes
     /// nothing the graph holds: under `allow_dirty` the edit is admitted and
     /// the graph carries the committed bytes, never the edit.
     #[tokio::test]
@@ -5038,7 +5038,7 @@ mod tests {
         std::fs::read(&path).unwrap_or_else(|e| panic!("read fixture {path}: {e}"))
     }
 
-    /// DL-387 item 3 end to end: `yarn.lock`, `go.sum` and `poetry.lock`
+    /// End to end: `yarn.lock`, `go.sum` and `poetry.lock`
     /// become dependency data, and each file the declared skip list drops is
     /// named in the report beside the list that dropped it.
     #[tokio::test]
@@ -5369,8 +5369,8 @@ mod tests {
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
             .expect("a candidate with nothing embeddable stays publishable");
-        // Two nodes: the file node, plus the artifact node every ingest mints
-        // (DL-348 item 2). Both are contentless here, so neither is eligible.
+        // Two nodes: the file node, plus the artifact node every ingest mints.
+        // Both are contentless here, so neither is eligible.
         assert_eq!(report.files_ingested, 1, "{report:?}");
         assert_eq!(report.nodes_written, 2, "{report:?}");
         assert!(report.embedding.is_vectorless(), "{report:?}");
@@ -5414,7 +5414,7 @@ mod tests {
             .collect()
     }
 
-    /// DL-320 item 4: a DECLARED structural-only ingest publishes the eligible
+    /// A DECLARED structural-only ingest publishes the eligible
     /// content the undeclared path refuses (the control above), with no vector,
     /// and every node, the artifact metadata and the report say so. A second
     /// structural-only ingest over its own graph is allowed.
@@ -6889,8 +6889,8 @@ while True:
             .expect("commit");
     }
 
-    /// A server kept warm across a commit answers from the new head (DL-603
-    /// item 1): the file it had open from the first ingest is told its new
+    /// A server kept warm across a commit answers from the new head:
+    /// the file it had open from the first ingest is told its new
     /// bytes before anything is asked. `lib.rs` is asked first and calls into
     /// `z.rs`, which the commit changed by adding a function above the callee;
     /// a server still holding the old `z.rs` places the call on that new
@@ -7299,7 +7299,7 @@ while True:
 
     /// A server that answers, but places every imported name from a package
     /// inside the file using it, cannot find those packages. The ingest is
-    /// never refused for it (DL-567): it publishes WITHOUT waiting out the
+    /// never refused for it: it publishes WITHOUT waiting out the
     /// declared ready deadline, and names each such use, per file, in its
     /// report.
     #[tokio::test(flavor = "multi_thread")]
@@ -7976,7 +7976,7 @@ while True:
 
         // One file changed. Its rows are written, and so are the rows of the
         // crate root that holds the module above it — a dependant of the
-        // change (DL-217, DL-348 item 3), restated with its whole file — and
+        // change, restated with its whole file — and
         // the artifact above both. Every row of a file holding no dependant
         // keeps the window it opened at snapshot 1.
         commit(&edited_shapes);
@@ -8165,8 +8165,8 @@ while True:
     /// `f` and `k` call `g`, each from a file of its own; `lone` calls nothing.
     /// `g` changes and no byte of `f`, `k` or `lone` does. `f`, summarised,
     /// and `k`, never summarised, are both dependants of a change: each is
-    /// written again with a new row (DL-217), `f` without the summary it no
-    /// longer earns (DL-348 item 3), so it is offered for one again. `lone`
+    /// written again with a new row, `f` without the summary it no
+    /// longer earns, so it is offered for one again. `lone`
     /// and its file are kept.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_dependant_of_a_changed_node_is_restated_and_owes_a_new_summary() {
@@ -8434,7 +8434,7 @@ while True:
     /// size: EVERY piece holding a call gets the `calls` edge, not just the
     /// head the server was queried at. Pieces that depended on nothing would
     /// compute dependency level 0 and never re-summarise when the callee
-    /// changed (DL-348 items 2, 3).
+    /// changed.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_split_unit_gets_calls_edges_on_every_piece_that_holds_a_call() {
         let calls_per_line: String = (0..12)
@@ -8563,7 +8563,7 @@ while True:
     /// that use, the server answers about the other `wide`, whose own callees
     /// are sited in that other file — and an edge built from that answer is one
     /// the piece does not make. A wrong edge mis-levels a node and
-    /// re-summarises the wrong thing (DL-348 items 2, 3).
+    /// re-summarises the wrong thing.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_piece_naming_a_symbol_it_does_not_declare_builds_no_call_edge() {
         let padding: String = (0..12).map(|_| "    total += 1.0;\n".to_owned()).collect();
@@ -8678,7 +8678,7 @@ while True:
     /// piece holding a call can be narrower than the inner piece holding the
     /// same call. The call is the inner one's, which only the containment
     /// relation can say — width reads the outer piece as innermost and leaves
-    /// the inner one depending on nothing (DL-348 items 2, 3).
+    /// the inner one depending on nothing.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_call_in_a_nested_piece_narrower_than_no_outer_piece_is_the_nested_one_s() {
         // Uneven line lengths and several call sites: both tilings are greedy
@@ -8849,7 +8849,7 @@ while True:
     /// function's cuts; the function piece holding its name is then narrower
     /// than the class, so only containment says which is innermost. Width hands
     /// the interface dependency to the function and leaves the class depending
-    /// on nothing (DL-348 items 2, 3).
+    /// on nothing.
     ///
     /// TypeScript, because rust-analyzer reports no implementation declared
     /// inside a function body, so a Rust fixture never reaches this placement.
@@ -9002,7 +9002,7 @@ while True:
     /// path, inside the workspace the server was opened at. That workspace is
     /// per run and per machine, so the call recorded on the caller must name the
     /// module relative to the artifact root: two ingests of the same bytes
-    /// under two different workspace bases store the same calls (DL-348 item 4).
+    /// under two different workspace bases store the same calls.
     #[tokio::test(flavor = "multi_thread")]
     async fn external_calls_name_in_tree_callees_relative_to_the_artifact_root() {
         let dir = TempDir::new().expect("tempdir");
@@ -10621,7 +10621,7 @@ while True:
 
     /// The plain-text opt-in is its own declaration: a type that does not
     /// name `plain-text` still takes the files it reaches, while every other
-    /// kind the type does not cover still refuses (DL-410 item 5).
+    /// kind the type does not cover still refuses.
     #[tokio::test]
     async fn the_plain_text_opt_in_is_honoured_under_any_type() {
         let paper = || ArtifactTypeCover {
@@ -10688,8 +10688,7 @@ while True:
     /// A paper ingested with a declared split size: every page's text lands in
     /// `doc.Chunk` leaves no larger than the size, the leaves read back in
     /// order as the page byte for byte, and no byte is stored twice — neither
-    /// between neighbouring chunks nor on the page itself (DL-319, DL-386
-    /// item 3, DL-348 item 7).
+    /// between neighbouring chunks nor on the page itself.
     #[tokio::test]
     async fn a_paper_chunks_at_the_declared_size_with_every_byte_stored_once() {
         const SIZE: usize = 120;
@@ -10977,7 +10976,7 @@ while True:
 
     /// With no opt-in, a text file Hylla has no parser for refuses the whole
     /// ingest before any write, and the refusal names the declaration that
-    /// would split it instead (DL-383 item 3, DL-386 item 1).
+    /// would split it instead.
     #[tokio::test]
     async fn a_text_file_without_the_opt_in_refuses_naming_the_flag() {
         let repo = repo_with(&[("README.md", "# Doc\n\nBody.\n"), ("notes.txt", NOTES)]);
@@ -11007,7 +11006,7 @@ while True:
     /// With the opt-in, every text file with no parser is split at the declared
     /// size into labelled pieces that tile it byte for byte and are embedded,
     /// the report warns loudly and names the splitter version and size, and a
-    /// `.jsonl` file lands one record per line (DL-386 items 1, 2, 4).
+    /// `.jsonl` file lands one record per line.
     #[tokio::test]
     async fn the_opt_in_splits_labels_embeds_and_warns() {
         const SIZE: usize = 40;
@@ -11108,7 +11107,7 @@ while True:
         }
 
         // The label is a field on every plain-text node as storage returns
-        // it, and on the artifact; no other node carries one (DL-386 item 2).
+        // it, and on the artifact; no other node carries one.
         let label = hylla_model::SplitLabel {
             label: "plain-text".into(),
             splitter_version: crate::split::SPLITTER_VERSION,
@@ -11128,7 +11127,7 @@ while True:
     }
 
     /// An env template ingests by its own declared rule with no opt-in, one
-    /// entry per variable, beside a `.env` that is never read (DL-386 item 4).
+    /// entry per variable, beside a `.env` that is never read.
     /// And the artifact's label follows the latest ingest: one that splits
     /// nothing as plain text clears it.
     #[tokio::test]
@@ -11356,7 +11355,7 @@ while True:
     }
 
     /// Every `*.env` file is left out like `.env`, in any case spelling and
-    /// under the plain-text opt-in (DL-408): the ingest goes on, no node
+    /// under the plain-text opt-in: the ingest goes on, no node
     /// carries its bytes, and the report names each one as never ingested.
     #[tokio::test]
     async fn the_opt_in_never_ingests_an_env_file() {
@@ -11414,7 +11413,7 @@ while True:
         );
     }
 
-    /// DL-408 covers every route, the surface readers included: a
+    /// The env-file rule covers every route, the surface readers included: a
     /// `Dockerfile.<suffix>` name whose suffix is `env` is still a `*.env`
     /// file, so no node may carry it, and the report's "never ingested" must
     /// be true of the graph.
@@ -11542,7 +11541,7 @@ while True:
     /// An env file named as the ingest root is never read either: its path
     /// relative to itself is empty, so a name check on the walked path alone
     /// cannot see it, and under the plain-text opt-in its bytes would reach
-    /// the embedding provider before anything refuses (DL-408).
+    /// the embedding provider before anything refuses.
     #[tokio::test]
     async fn an_env_file_given_as_the_ingest_root_is_never_read() {
         let repo = repo_with(&[(".env.local", "API_KEY=secret\n")]);

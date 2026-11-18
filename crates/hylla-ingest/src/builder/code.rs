@@ -4,7 +4,7 @@
 //! handling [`registry`] provides. NO cross-file edge is minted here or anywhere
 //! else in this crate from source text: cross-file edges come from a language
 //! server (`crate::lsp`), and a language with no server gets none rather than a
-//! guessed one (DL-348 item 1).
+//! guessed one.
 //!
 //! ## Identity: two independent anchor signals, not one
 //!
@@ -409,7 +409,7 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
             ));
         }
 
-        // Tier-2 analysis-substrate sites (DL-45 / SPEC §6.7.8). One node per
+        // Tier-2 analysis-substrate sites. One node per
         // bage `tier2_sites` site, kind `code.<Family>` (canonical taxonomy;
         // eligibility reads it as the declared snake_case family, which the
         // shipped unit rules class `graph_only`), contained by its innermost
@@ -853,11 +853,11 @@ async fn prior_slots<R: NodeLookup>(
 /// container spanning two files.
 ///
 /// Its kind sits OUTSIDE the `code.` namespace because a code node is a
-/// language unit and a file is not one in any language (DL-348 item 2).
+/// language unit and a file is not one in any language.
 ///
 /// `content` is the whole-file source text, but survives [`strip_container_content`]
 /// only when the file has no pieces — a file WITH pieces holds its bytes in
-/// them and addresses its own region through `locator` (DL-348 item 7).
+/// them and addresses its own region through `locator`.
 /// Both are `None` iff the file is not valid UTF-8 (see
 /// [`crate::parser::ParsedFile::content`]).
 fn file_node(
@@ -888,8 +888,7 @@ fn file_node(
 }
 
 /// Builds one declaration node. `content` = the EXACT source slice of the
-/// block's locator byte range (`ParsedBlock::content`, SPEC §6.2
-/// content-duplication, DL-45 FULL conformance) — identity still keys on
+/// block's locator byte range (`ParsedBlock::content`) — identity still keys on
 /// the locator's `region_hash`, not on this field, so populating it does not
 /// disturb the two-pass content-match/ordinal-fallback resolution.
 fn decl_node(
@@ -1004,7 +1003,7 @@ fn innermost_enclosing_block(blocks: &[ParsedBlock], site: &ParsedSite) -> Optio
 /// found no named child (a bare `return;`) so `Node::validate` never rejects
 /// an empty name. It carries NO content: a site is a MARKER on bytes a piece
 /// already holds, and its locator is how it points at them — copying them here
-/// would store the same bytes twice (DL-348 item 7). No slot anchor: identity
+/// would store the same bytes twice. No slot anchor: identity
 /// is disposable, keyed only on the deterministic id built by the caller.
 fn tier2_node(
     id: &NodeId,
@@ -1061,7 +1060,7 @@ pub(crate) fn contains_edge(
 
 /// Drops the `content` of every node the spanned `contains` edges make a
 /// CONTAINER: its bytes live in the pieces below it, which tile it exactly, so
-/// keeping a copy here would store them twice (DL-348 item 7).
+/// keeping a copy here would store them twice.
 ///
 /// A container is not left without a way to reach its bytes — it keeps the
 /// `contains` edges that address them, and its own `locator`.
@@ -1185,7 +1184,7 @@ fn rename_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> 
     Edge {
         from: from.clone(),
         to: to.clone(),
-        // Rename-alias edges (§6.9) carry the `renamed-to` verb; the three
+        // Rename-alias edges carry the `renamed-to` verb; the three
         // structural families offer no dedicated alias family, so they ride
         // the open-enumeration `depends_on` verb slot.
         edge_family: EdgeFamily::DependsOn,

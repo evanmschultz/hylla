@@ -314,8 +314,8 @@ impl SettingsDb {
         Ok(affected > 0)
     }
 
-    /// Lists trust decisions ordered by path (drain / reported-truncation per
-    /// SPEC §1.1.22).
+    /// Lists trust decisions ordered by path. Drains by default; an explicit
+    /// limit truncates and reports it (no silent caps).
     ///
     /// # Errors
     /// Reconstruction or driver failures.
@@ -1166,8 +1166,7 @@ mod tests {
         );
     }
 
-    /// List drains fully by default; an explicit limit truncates and reports it
-    /// (SPEC §1.1.22).
+    /// List drains fully by default; an explicit limit truncates and reports it.
     #[tokio::test]
     async fn list_drain_vs_limit_truncation() {
         let db = SettingsDb::open_in_memory().await.expect("open");

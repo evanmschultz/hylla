@@ -1089,6 +1089,7 @@ async fn board_batch_items_carry_links() {
                 parent_card_key: None,
                 to: Vec::new(),
                 links: lines(1, 1),
+                ask: None,
             },
             BoardBatchItem::Comment {
                 card_key: "made".into(),
@@ -1350,6 +1351,7 @@ async fn a_batch_stopped_midway_leaves_no_copy_for_the_items_never_attempted() {
             parent_card_key: None,
             to: Vec::new(),
             links: Vec::new(),
+            ask: None,
         },
         batch_comment(third),
     ];

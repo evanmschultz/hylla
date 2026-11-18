@@ -57,6 +57,7 @@ fn move_to(key: &str, column: &str, position: u32) -> CardMoveParams {
         author: ORCH.to_owned(),
         column: column.to_owned(),
         position: Some(position),
+        ask: None,
     }
 }
 
@@ -142,7 +143,10 @@ async fn the_named_tools_write_nothing() {
     );
 }
 
-// Both declared here, not in `card.rs`, which may not grow.
+// All declared here, not in `card.rs`, which may not grow.
+#[path = "card_ask_flag_tests.rs"]
+mod ask_flag_tests;
+
 #[path = "card_needs_you_carry_tests.rs"]
 mod needs_you_carry_tests;
 

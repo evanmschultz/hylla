@@ -133,6 +133,152 @@ impl fmt::Display for EnvVarNameRefusal {
     }
 }
 
+/// Why a `request_extra` declaration looks like it carries a credential.
+///
+/// It holds no value from the declaration. A field NAME is kept only after it
+/// matched the closed list of credential field names, so it is a word from
+/// that list, not a secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestExtraCredential {
+    /// An object key names a credential, as the operator spelled it.
+    FieldName(String),
+    /// A string value starts with `Bearer ` in any case, after leading space.
+    BearerValue,
+    /// A string value starts with `sk-` in any case, after leading space.
+    SkValue,
+}
+
+impl fmt::Display for RequestExtraCredential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::FieldName(name) => write!(f, "has a field `{name}`, which names a credential"),
+            Self::BearerValue => f.write_str("has a string value that starts with `Bearer `"),
+            Self::SkValue => f.write_str("has a string value that starts with `sk-`"),
+        }
+    }
+}
+
+/// Object keys a `request_extra` may not carry. Compared after lowercasing and
+/// removing `-`, `_`, `.` and whitespace, as a whole name, so `max_tokens`
+/// stays allowed.
+const CREDENTIAL_FIELD_NAMES: &[&str] = &[
+    "apikey",
+    "key",
+    "authorization",
+    "auth",
+    "token",
+    "accesstoken",
+    "secret",
+    "clientsecret",
+    "password",
+    "bearer",
+    "credential",
+    "credentials",
+    "xapikey",
+    // Common provider and OAuth spellings of the same thing.
+    "authtoken",
+    "apitoken",
+    "bearertoken",
+    "refreshtoken",
+    "idtoken",
+    "sessiontoken",
+    "xauthtoken",
+    "accesskey",
+    "secretkey",
+    "secretaccesskey",
+    "privatekey",
+    "apisecret",
+    "openaiapikey",
+    "xgoogapikey",
+    "ocpapimsubscriptionkey",
+];
+
+/// Whether an object key names a credential in [`CREDENTIAL_FIELD_NAMES`].
+fn is_credential_field_name(name: &str) -> bool {
+    let normal: String = name
+        .chars()
+        .filter(|c| !matches!(c, '-' | '_' | '.') && !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect();
+    CREDENTIAL_FIELD_NAMES.contains(&normal.as_str())
+}
+
+/// One JSON value as written, keeping EVERY key of an object.
+///
+/// A parse into `serde_json::Value` keeps only the last of a repeated key. That
+/// would hide an earlier credential from the screen while the stored text still
+/// holds it.
+enum ExtraNode {
+    Object(Vec<(String, ExtraNode)>),
+    Array(Vec<ExtraNode>),
+    Text(String),
+    Other,
+}
+
+impl<'de> Deserialize<'de> for ExtraNode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(ExtraNodeVisitor)
+    }
+}
+
+struct ExtraNodeVisitor;
+
+impl<'de> serde::de::Visitor<'de> for ExtraNodeVisitor {
+    type Value = ExtraNode;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<ExtraNode, E> {
+        Ok(ExtraNode::Other)
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<ExtraNode, E> {
+        Ok(ExtraNode::Other)
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<ExtraNode, E> {
+        Ok(ExtraNode::Other)
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<ExtraNode, E> {
+        Ok(ExtraNode::Other)
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<ExtraNode, E> {
+        Ok(ExtraNode::Other)
+    }
+
+    fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<ExtraNode, E> {
+        Ok(ExtraNode::Text(text.to_owned()))
+    }
+
+    fn visit_string<E: serde::de::Error>(self, text: String) -> Result<ExtraNode, E> {
+        Ok(ExtraNode::Text(text))
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<ExtraNode, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element()? {
+            items.push(item);
+        }
+        Ok(ExtraNode::Array(items))
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<ExtraNode, A::Error> {
+        let mut entries = Vec::new();
+        while let Some(entry) = map.next_entry::<String, ExtraNode>()? {
+            entries.push(entry);
+        }
+        Ok(ExtraNode::Object(entries))
+    }
+}
+
+/// How many times the screen opens JSON held inside a JSON string. It bounds
+/// the work on hostile text; one level is the plain mistake.
+const MAX_EMBEDDED_JSON_DEPTH: u8 = 4;
+
 /// Canonical environment-variable NAME, never its value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EnvVarName(String);
@@ -306,6 +452,10 @@ pub struct ProviderConfig {
     /// Carries what one provider needs and Hylla must not know, such as
     /// OpenRouter's `provider` routing object and `reasoning` budget. Absent
     /// means the body carries nothing extra.
+    ///
+    /// Hylla stores no key, so [`screen_request_extra`] refuses a credential
+    /// here. No screen finds every key in free JSON; it refuses the plain
+    /// mistakes.
     pub request_extra: Option<Resolved<String>>,
 }
 
@@ -359,6 +509,11 @@ pub struct ProviderSetting {
     pub response_format: Option<String>,
     /// DECLARED extra request-body fields as the operator's own JSON object
     /// text, carried verbatim. Absent = nothing extra is sent.
+    ///
+    /// Hylla stores no key, so [`Self::validate`] refuses a field that names a
+    /// credential, or a `Bearer ` or `sk-` value, at any depth. No screen finds
+    /// every key in free JSON; it refuses the plain mistakes. A free map, such
+    /// as a `metadata` object, cannot use a listed name such as `key` either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_extra: Option<String>,
 }
@@ -443,6 +598,7 @@ impl ProviderSetting {
                 provider: provider.as_str().to_owned(),
                 reason,
             })?;
+            screen_request_extra(&provider, declared)?;
         }
         Ok(())
     }
@@ -513,6 +669,70 @@ fn json_object_shape(declared: &str) -> Result<(), String> {
     } else {
         Err("must be a JSON object".to_owned())
     }
+}
+
+/// Refuses a `request_extra` that carries a credential, at any depth.
+///
+/// Hylla stores no key. This refuses an object key that names a credential
+/// (compared after lowercasing and removing `-`, `_`, `.` and whitespace, as a
+/// whole name) and a string value that starts with `Bearer ` or `sk-` in any
+/// case, after leading space. It reads every copy of a repeated key, and JSON
+/// held inside a string up to four levels deep. No screen
+/// finds every key in free JSON; this one refuses the plain mistakes.
+///
+/// Text that is not JSON passes here: the settings surface refuses its shape
+/// first, and the wire adapter refuses it before any request.
+///
+/// # Errors
+/// [`ConfigError::CredentialInRequestExtra`], naming the provider and never a
+/// value.
+pub fn screen_request_extra(provider: &ProviderRef, declared: &str) -> Result<(), ConfigError> {
+    let Ok(parsed) = serde_json::from_str::<ExtraNode>(declared) else {
+        return Ok(());
+    };
+    let refuse = |reason| ConfigError::CredentialInRequestExtra {
+        provider: provider.as_str().to_owned(),
+        reason,
+    };
+    // A stack, not recursion, so a deep declaration cannot exhaust the stack.
+    // Each entry carries how many string-held JSON levels it sits under.
+    let mut pending = vec![(parsed, 0_u8)];
+    while let Some((node, embedded)) = pending.pop() {
+        match node {
+            ExtraNode::Object(entries) => {
+                for (name, inner) in entries {
+                    if is_credential_field_name(&name) {
+                        return Err(refuse(RequestExtraCredential::FieldName(name)));
+                    }
+                    pending.push((inner, embedded));
+                }
+            }
+            ExtraNode::Array(items) => {
+                pending.extend(items.into_iter().map(|item| (item, embedded)));
+            }
+            ExtraNode::Text(text) => {
+                let head = text.trim_start();
+                let starts = |prefix: &str| {
+                    head.get(..prefix.len())
+                        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+                };
+                if starts("bearer ") {
+                    return Err(refuse(RequestExtraCredential::BearerValue));
+                }
+                if starts("sk-") {
+                    return Err(refuse(RequestExtraCredential::SkValue));
+                }
+                if embedded < MAX_EMBEDDED_JSON_DEPTH
+                    && (head.starts_with('{') || head.starts_with('['))
+                    && let Ok(inner) = serde_json::from_str::<ExtraNode>(head)
+                {
+                    pending.push((inner, embedded + 1));
+                }
+            }
+            ExtraNode::Other => {}
+        }
+    }
+    Ok(())
 }
 
 /// Splits a resolved `<provider>/<wire-model>` identifier, fail-loud.
@@ -589,6 +809,17 @@ pub fn resolve_provider(
     let connect_timeout_ms: Resolved<NonZeroU64> =
         cascade.resolve(&format!("{root}.connect_timeout_ms"))?;
 
+    // Resolved before `request_extra`, so a bad declaration of each is reported
+    // in field order.
+    let response_format: Option<Resolved<String>> =
+        cascade.resolve_optional(&format!("{root}.response_format"))?;
+    // A config file or env layer gets the same refusal as the settings surface.
+    let request_extra: Option<Resolved<String>> =
+        cascade.resolve_optional(&format!("{root}.request_extra"))?;
+    if let Some(declared) = &request_extra {
+        screen_request_extra(provider, &declared.value)?;
+    }
+
     Ok(ProviderConfig {
         provider: provider.clone(),
         base_url,
@@ -599,8 +830,8 @@ pub fn resolve_provider(
         key_env_var,
         timeout_ms,
         connect_timeout_ms,
-        response_format: cascade.resolve_optional(&format!("{root}.response_format"))?,
-        request_extra: cascade.resolve_optional(&format!("{root}.request_extra"))?,
+        response_format,
+        request_extra,
     })
 }
 
@@ -975,6 +1206,266 @@ mod tests {
                 .request_extra
                 .is_none()
         );
+    }
+
+    /// A made-up value no refusal may render.
+    const PASTED: &str = "made-up-value-71c4e9";
+
+    /// The settings surface's refusal of `declared`, checked to render no part
+    /// of [`PASTED`] in Display or Debug.
+    fn refused_extra(declared: &str) -> ConfigError {
+        let mut setting = openrouter();
+        setting.request_extra = Some(declared.to_owned());
+        let err = setting
+            .validate("openrouter")
+            .expect_err("a credential in request_extra must be refused");
+        assert_renders_no_value(&err, declared);
+        err
+    }
+
+    fn assert_renders_no_value(err: &ConfigError, declared: &str) {
+        for rendered in [format!("{err}"), format!("{err:?}")] {
+            assert!(
+                !rendered.contains("71c4e9"),
+                "{declared}: the refusal rendered the value: {rendered}"
+            );
+        }
+    }
+
+    /// Each credential field name, in mixed case and with `-` or `_`, refused at
+    /// the top level, nested in an object and inside an array, naming the field.
+    #[test]
+    fn a_credential_field_name_in_request_extra_is_refused_at_any_depth() {
+        // Spelling and the listed name it normalizes to.
+        let spellings = [
+            ("Api_Key", "apikey"),
+            ("api-key", "apikey"),
+            ("KEY", "key"),
+            ("Authorization", "authorization"),
+            ("AUTH", "auth"),
+            ("Token", "token"),
+            ("access_token", "accesstoken"),
+            ("Access-Token", "accesstoken"),
+            ("SECRET", "secret"),
+            ("client_secret", "clientsecret"),
+            ("Client-Secret", "clientsecret"),
+            ("PassWord", "password"),
+            ("Bearer", "bearer"),
+            ("Credential", "credential"),
+            ("CREDENTIALS", "credentials"),
+            ("X-Api-Key", "xapikey"),
+            ("x_API_key", "xapikey"),
+            ("api key", "apikey"),
+            ("api.key", "apikey"),
+            ("Auth_Token", "authtoken"),
+            ("api-token", "apitoken"),
+            ("Bearer_Token", "bearertoken"),
+            ("refresh_token", "refreshtoken"),
+            ("ID-Token", "idtoken"),
+            ("session_token", "sessiontoken"),
+            ("X-Auth-Token", "xauthtoken"),
+            ("Access_Key", "accesskey"),
+            ("secret-key", "secretkey"),
+            ("Secret_Access_Key", "secretaccesskey"),
+            ("PRIVATE_KEY", "privatekey"),
+            ("api_secret", "apisecret"),
+            ("OPENAI_API_KEY", "openaiapikey"),
+            ("x-goog-api-key", "xgoogapikey"),
+            ("Ocp-Apim-Subscription-Key", "ocpapimsubscriptionkey"),
+        ];
+        let mut covered: Vec<&str> = spellings.iter().map(|(_, n)| *n).collect();
+        covered.sort_unstable();
+        covered.dedup();
+        let mut listed = vec![
+            "apikey",
+            "key",
+            "authorization",
+            "auth",
+            "token",
+            "accesstoken",
+            "secret",
+            "clientsecret",
+            "password",
+            "bearer",
+            "credential",
+            "credentials",
+            "xapikey",
+            "authtoken",
+            "apitoken",
+            "bearertoken",
+            "refreshtoken",
+            "idtoken",
+            "sessiontoken",
+            "xauthtoken",
+            "accesskey",
+            "secretkey",
+            "secretaccesskey",
+            "privatekey",
+            "apisecret",
+            "openaiapikey",
+            "xgoogapikey",
+            "ocpapimsubscriptionkey",
+        ];
+        listed.sort_unstable();
+        assert_eq!(covered, listed, "every listed name has a spelling here");
+
+        for (name, _) in spellings {
+            for declared in [
+                format!(r#"{{"{name}":"{PASTED}"}}"#),
+                format!(r#"{{"provider":{{"{name}":"{PASTED}"}}}}"#),
+                format!(r#"{{"provider":[1,{{"{name}":"{PASTED}"}}]}}"#),
+            ] {
+                let err = refused_extra(&declared);
+                assert!(
+                    matches!(&err, ConfigError::CredentialInRequestExtra {
+                        provider,
+                        reason: RequestExtraCredential::FieldName(field),
+                    } if provider == "openrouter" && field == name),
+                    "{declared}: {err:?}"
+                );
+                assert!(format!("{err}").contains("request_extra"), "{err}");
+            }
+        }
+    }
+
+    /// A `Bearer ` value in any case and an `sk-` value, refused at depth.
+    #[test]
+    fn a_bearer_or_sk_value_in_request_extra_is_refused_at_depth() {
+        let cases = [
+            (format!(r#"{{"h":"Bearer {PASTED}"}}"#), true),
+            (format!(r#"{{"p":{{"h":["bEaReR {PASTED}"]}}}}"#), true),
+            (
+                format!(r#"{{"p":[{{"q":[{{"h":"BEARER {PASTED}"}}]}}]}}"#),
+                true,
+            ),
+            (format!(r#"{{"h":"sk-{PASTED}"}}"#), false),
+            (format!(r#"{{"p":{{"h":["sk-{PASTED}"]}}}}"#), false),
+            (
+                format!(r#"{{"p":[{{"q":[{{"h":"sk-{PASTED}"}}]}}]}}"#),
+                false,
+            ),
+            (format!(r#"{{"p":{{"h":" Bearer {PASTED}"}}}}"#), true),
+            (format!(r#"{{"p":{{"h":"SK-{PASTED}"}}}}"#), false),
+            (format!(r#"{{"p":["\t sk-{PASTED}"]}}"#), false),
+        ];
+        for (declared, bearer) in cases {
+            let err = refused_extra(&declared);
+            let want = if bearer {
+                RequestExtraCredential::BearerValue
+            } else {
+                RequestExtraCredential::SkValue
+            };
+            assert!(
+                matches!(&err, ConfigError::CredentialInRequestExtra { provider, reason }
+                    if provider == "openrouter" && *reason == want),
+                "{declared}: {err:?}"
+            );
+        }
+    }
+
+    /// A credential hidden by a repeated key, or held as JSON inside a string,
+    /// is refused at the settings surface and on the resolve path.
+    #[test]
+    fn a_credential_behind_a_repeated_key_or_inside_a_json_string_is_refused() {
+        let provider = ProviderRef::parse("p").unwrap();
+        let base = r#"
+            [providers.p]
+            base_url = "https://example.test/v1"
+            auth_mode = "none"
+            timeout_ms = 30000
+            connect_timeout_ms = 5000
+            "#;
+        for declared in [
+            format!(
+                r#"{{"provider":{{"api_key":"{PASTED}"}},"provider":{{"only":["together"]}}}}"#
+            ),
+            format!(r#"{{"p":{{"h":"sk-{PASTED}"}},"p":{{}}}}"#),
+            format!(r#"{{"headers":"{{\"Authorization\":\"{PASTED}\"}}"}}"#),
+            format!(r#"{{"h":"[{{\"token\":\"{PASTED}\"}}]"}}"#),
+            format!(r#"{{"h":"{{\"h\":\"{{\\\"api_key\\\":\\\"{PASTED}\\\"}}\"}}"}}"#),
+        ] {
+            let err = refused_extra(&declared);
+            assert!(
+                matches!(&err, ConfigError::CredentialInRequestExtra { provider, .. }
+                    if provider == "openrouter"),
+                "{declared}: {err:?}"
+            );
+
+            let from_toml = cascade(&format!("{base}request_extra = '{declared}'\n"));
+            let err = resolve_provider(&from_toml, &provider)
+                .expect_err("a config file credential must be refused");
+            assert!(
+                matches!(&err, ConfigError::CredentialInRequestExtra { provider, .. }
+                    if provider == "p"),
+                "{declared}: {err:?}"
+            );
+            assert_renders_no_value(&err, &declared);
+        }
+    }
+
+    /// Names that only contain a listed word, and the shapes `request_extra`
+    /// exists for, still pass.
+    #[test]
+    fn ordinary_request_extra_fields_are_accepted() {
+        for declared in [
+            r#"{"max_tokens":1024}"#,
+            r#"{"tokenizer":"made-up-tokenizer"}"#,
+            r#"{"provider":{"max_tokens":1,"tokenizer":"t","note":"skip-me"}}"#,
+            r#"{"note":"{\"max_tokens\":1}","note":"[\"tokenizer\"]"}"#,
+            OPENROUTER_PIN,
+            "{}",
+        ] {
+            let mut setting = openrouter();
+            setting.request_extra = Some(declared.to_owned());
+            setting
+                .validate("openrouter")
+                .unwrap_or_else(|err| panic!("{declared} must pass: {err:?}"));
+        }
+    }
+
+    /// The resolve path refuses the same input from a config file and from a
+    /// settings row that never went through `validate`.
+    #[test]
+    fn the_resolve_path_refuses_a_credential_in_request_extra() {
+        let provider = ProviderRef::parse("p").unwrap();
+        let base = r#"
+            [providers.p]
+            base_url = "https://example.test/v1"
+            auth_mode = "none"
+            timeout_ms = 30000
+            connect_timeout_ms = 5000
+            "#;
+        for declared in [
+            format!(r#"{{"provider":{{"Api-Key":"{PASTED}"}}}}"#),
+            format!(r#"{{"p":["Bearer {PASTED}"]}}"#),
+            format!(r#"{{"p":["sk-{PASTED}"]}}"#),
+        ] {
+            let from_toml = cascade(&format!("{base}request_extra = '{declared}'\n"));
+            let err = resolve_provider(&from_toml, &provider)
+                .expect_err("a config file credential must be refused");
+            assert!(
+                matches!(&err, ConfigError::CredentialInRequestExtra { provider, .. }
+                    if provider == "p"),
+                "{declared}: {err:?}"
+            );
+            assert_renders_no_value(&err, &declared);
+
+            let mut row = openrouter();
+            row.request_extra = Some(declared.clone());
+            let mut from_row = Cascade::new();
+            from_row.push(Layer::from_settings_rows(std::iter::once((
+                "providers.openrouter".to_owned(),
+                row.to_layer_pairs("openrouter").expect("projects"),
+            ))));
+            let err = resolve_provider(&from_row, &ProviderRef::parse("openrouter").unwrap())
+                .expect_err("a stored row credential must be refused");
+            assert!(
+                matches!(&err, ConfigError::CredentialInRequestExtra { provider, .. }
+                    if provider == "openrouter"),
+                "{declared}: {err:?}"
+            );
+            assert_renders_no_value(&err, &declared);
+        }
     }
 
     /// `auth_mode = "none"` emits NO key leaf, so the round trip does not trip

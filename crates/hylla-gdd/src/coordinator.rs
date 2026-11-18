@@ -40,14 +40,13 @@ pub enum CoordinatorError {
     /// live content no longer matches what the edit was anchored against
     /// (a stale offset whose content also changed, or ambiguous byte-
     /// identical twins). A hard reject: no file is touched, the caller must
-    /// re-resolve the node and retry, bage never guesses a location
-    /// (SPEC §8.3/§8.4).
+    /// re-resolve the node and retry, bage never guesses a location.
     #[error("region_hash conflict for {path:?}: {reason}")]
     RegionConflict { path: String, reason: String },
     /// A destructive whole-file op (delete/move) was gated by an
     /// `expected_raw_hash` that no longer matches the live bytes — bage
     /// refuses to discard or relocate content the caller did not see. A hard
-    /// reject: nothing is unlinked/moved (SPEC §8.1 drift anchor).
+    /// reject: nothing is unlinked/moved.
     #[error("raw_hash drift for {path:?}: live bytes no longer match expected")]
     Drift { path: String },
     /// A `create_file` (or a `move_file` destination) target already exists —
@@ -59,8 +58,8 @@ pub enum CoordinatorError {
     /// operate on, distinct from a drift reject.
     #[error("target does not exist: {path:?}")]
     NotFound { path: String },
-    /// The op names an env file: `.env`, any `*.env` or any `.env.*`
-    /// (DL-405, DL-408). Its bytes may be secrets, and a GDD write folds what
+    /// The op names an env file: `.env`, any `*.env` or any `.env.*`.
+    /// Its bytes may be secrets, and a GDD write folds what
     /// it writes into the graph, so no leg creates, edits, moves or deletes
     /// one. Refused before any write: nothing is touched. `.env.example` is
     /// not barred.
@@ -141,11 +140,11 @@ pub enum CoordinatorError {
 /// read-back is hash-checked against the `EditResult`'s own
 /// `new_file_raw_hash`, so `post_bytes` is guaranteed to be exactly the file
 /// state the result describes — the grounding
-/// `hylla_gdd::reingest_intersection_changeset` requires (SPEC §6.7.5:1623
-/// re-ingest from live post-edit bytes).
+/// `hylla_gdd::reingest_intersection_changeset` requires (it re-ingests
+/// from live post-edit bytes).
 #[derive(Debug)]
 pub struct AppliedEdit {
-    /// bage's write-back contract for the landed edit (SPEC §8.2).
+    /// bage's write-back contract for the landed edit.
     pub result: EditResult,
     /// The live post-edit file bytes, verified against
     /// `result.new_file_raw_hash`.
@@ -198,7 +197,7 @@ fn session_over(wal_dir: PathBuf) -> Session {
     Session::new(Box::new(Adapter::new()), Box::new(XxHasher), wal_dir)
 }
 
-/// Refuses the op when any path it touches is an env file (DL-405, DL-408). Every
+/// Refuses the op when any path it touches is an env file. Every
 /// write op calls this first, so the refusal precedes bage's WAL, its lock
 /// and the disk.
 fn refuse_env(paths: &[&str]) -> Result<(), CoordinatorError> {
@@ -236,8 +235,8 @@ fn left_list(left: &[LeftPath]) -> String {
 /// serialization work — bage's per-file lock map lives inside the `Session`,
 /// so two edits to the same file serialize ONLY when they go through the
 /// SAME `Session` instance (a fresh per-call `Session` would carry its own
-/// empty lock map and let concurrent same-file writers interleave, SPEC
-/// §6.7.6.1). The resolver is NOT owned — it is passed per [`Self::apply_edit`]
+/// empty lock map and let concurrent same-file writers interleave).
+/// The resolver is NOT owned — it is passed per [`Self::apply_edit`]
 /// call, since the node→locator lookup is request-scoped (the caller already
 /// holds the node it fetched) while the WAL-backed `Session` is not.
 pub struct Coordinator {
@@ -277,7 +276,7 @@ impl Coordinator {
         })
     }
 
-    /// Startup crash-recovery (G2, SPEC §6.7.6 step 5): replays every WAL
+    /// Startup crash-recovery (G2): replays every WAL
     /// intent a prior process left, keeping landed changes, undoing unfinished
     /// ones, and clearing the WAL so no intent replays twice. A no-op on an
     /// empty or absent WAL home, so it is safe to call once before serving.
@@ -333,7 +332,7 @@ impl Coordinator {
     /// re-resolves under this `Session`'s per-file lock, so a concurrent
     /// same-file writer that raced this one either serializes behind it or,
     /// if the winner already rewrote the region, hard-rejects here — never a
-    /// silent interleave (SPEC §6.7.6.1). bage undoes a failed commit and
+    /// silent interleave. bage undoes a failed commit and
     /// clears its intent; [`CoordinatorError::LandedWalNotCleared`] means the
     /// edit is durable, and [`CoordinatorError::LeftBehind`] names what the
     /// undo could not finish.
@@ -390,7 +389,7 @@ impl Coordinator {
     /// Whole-file legs need no `NodeId` resolve — bage's `create_file` is
     /// self-contained (its own per-file lock + WAL, no `prepare`/`commit`
     /// pair), so this bypasses the resolver entirely. A pre-existing path is a
-    /// hard [`CoordinatorError::Exists`] reject (no clobber, SPEC §8.1); a
+    /// hard [`CoordinatorError::Exists`] reject (no clobber); a
     /// format/lint/parse-floor failure over `content` rejects with nothing
     /// written. [`CoordinatorError::LandedWalNotCleared`] means the file was
     /// created; [`CoordinatorError::LeftBehind`] names what the undo left.
@@ -573,7 +572,7 @@ mod tests {
         );
     }
 
-    /// G2 crash-recovery (SPEC §6.7.6 step 5): a process that crashes AFTER a
+    /// G2 crash-recovery: a process that crashes AFTER a
     /// prepare recorded its WAL intent but BEFORE the matching commit leaves a
     /// dangling intent in the durable WAL home. On restart a fresh
     /// `Coordinator` over the SAME home `recover()`s it: the source file
@@ -1018,7 +1017,7 @@ mod tests {
         );
     }
 
-    /// No op writes a `.env` (DL-405), in any case spelling, and each refusal
+    /// No op writes a `.env`, in any case spelling, and each refusal
     /// leaves the disk and the WAL as found. `.env.example` is written.
     #[test]
     fn every_write_op_refuses_a_env_path_and_touches_nothing() {
@@ -1091,7 +1090,7 @@ mod tests {
         assert_eq!(read(&template), "KEY=\n");
     }
 
-    /// DL-408: a file ending in `.env` holds the same secrets as `.env`, so
+    /// A file ending in `.env` holds the same secrets as `.env`, so
     /// no GDD write may create one; `.env.example` stays writable.
     #[test]
     fn dl408_every_star_env_file_is_refused_before_any_write() {

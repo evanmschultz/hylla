@@ -17,7 +17,7 @@
 //! the one embedding route every surface embeds by, never compiled; the provider-key parser
 //! refuses the root's own name, so it can never shadow the root.
 //!
-//! A server starts whatever the embedding declaration's state (DL-627): it names what is off at
+//! A server starts whatever the embedding declaration's state: it names what is off at
 //! its own start and refuses each embedding feature when it is used. So neither a route that does
 //! not resolve nor a variable this process does not hold stops a run or a spawn; the run passes
 //! the variables that exist.

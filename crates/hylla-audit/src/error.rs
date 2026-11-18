@@ -201,7 +201,7 @@ pub enum AuditError {
     /// An [`crate::AdmissionRecord`] scope column arrived blank. The schema's
     /// `NOT NULL` cannot see an empty string, and a capability scoped to `""`
     /// pins nothing. Refused before any write, never stored and never defaulted
-    /// (HYLLA §1 forbids inventing a `'main'` nobody granted). What admit
+    /// (a `'main'` default would invent a scope nobody granted). What admit
     /// compares and on which arm: crates/hylla-runtime/src/admission.rs,
     /// `admit`'s docstring.
     #[error("admission scope column {column} must be non-empty (an empty scope pins nothing)")]
@@ -214,6 +214,58 @@ pub enum AuditError {
     /// could never be found by the definition it audits. Refused before any write.
     #[error("a workflow audit report must name its workflow definition")]
     EmptyWorkflowId,
+
+    /// A model call named a blank value where one is required: its `call_id`,
+    /// `label`, `provider`, `model`, `endpoint` or a digest, or an identity
+    /// given as `Some` but blank. Refused before any write.
+    #[error("model call {call_id:?}: {field} must be non-blank")]
+    BlankModelCallField {
+        /// The call, as given (may itself be the blank value).
+        call_id: String,
+        /// Which field was blank.
+        field: String,
+    },
+
+    /// A model call's values break the record's contract: a negative count, an
+    /// end before the start, a cost that is not a finite non-negative number, a
+    /// finish that names no outcome, or a response body without its digest.
+    /// Refused before any write.
+    #[error("invalid model call {call_id}: {reason}")]
+    InvalidModelCall {
+        /// The call being written.
+        call_id: String,
+        /// Stable, actionable contract violation.
+        reason: String,
+    },
+
+    /// A finish named a call that was never begun.
+    #[error("model call {call_id} was never begun")]
+    ModelCallNotFound {
+        /// The missing call.
+        call_id: String,
+    },
+
+    /// A replayed begin or finish carried content that differs from what is
+    /// stored under the same `call_id`. The stored row is left untouched.
+    #[error("model call {call_id}: the replayed {step} differs from the stored one in {fields:?}")]
+    ModelCallDivergence {
+        /// The colliding call.
+        call_id: String,
+        /// `begin` or `finish`.
+        step: &'static str,
+        /// Every field whose stored value differs from the replay. Boxed so
+        /// the error stays small for every caller that returns it.
+        fields: Box<[String]>,
+    },
+
+    /// A model-call retention policy that cannot be applied: a window under
+    /// one millisecond, or a delete window not longer than the compact window.
+    /// Refused before any write; no `gc_log` row is written.
+    #[error("invalid model call retention: {reason}")]
+    InvalidModelCallRetention {
+        /// Stable, actionable contract violation.
+        reason: String,
+    },
 
     /// An underlying storage-driver failure (SQL, IO, or a constraint violation
     /// — e.g. a duplicate `run_id` PK on a re-`promote`, or a `pct` CHECK

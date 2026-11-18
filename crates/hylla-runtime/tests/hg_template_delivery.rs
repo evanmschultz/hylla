@@ -123,7 +123,7 @@ fn declared_route(deny_set_ref: String) -> AgentRouteRow {
     AgentRouteRow {
         agent_type: AGENT_TYPE.to_string(),
         kind: "omp".to_string(),
-        profile_name: PROFILE.to_string(),
+        profile_name: Some(PROFILE.to_string()),
         model: "hg-p2-model".to_string(),
         base_policy_ref: "enrichment".to_string(),
         upstream_command: "hylla".to_string(),
@@ -132,6 +132,7 @@ fn declared_route(deny_set_ref: String) -> AgentRouteRow {
         updated_at: OffsetDateTime::UNIX_EPOCH,
         deny_set_ref: Some(deny_set_ref),
         effort: None,
+        max_turns: None,
     }
 }
 

@@ -2,6 +2,7 @@
 //!
 //! Scaffold stub — the wave-2 build fills this crate.
 
+pub mod ask_again;
 pub mod builder;
 pub mod cancel;
 pub mod carryover;

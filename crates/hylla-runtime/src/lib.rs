@@ -24,6 +24,18 @@
 
 pub mod admission;
 
+/// Agent end: an ended agent's record is ended, then its unfinished duties are marked.
+pub mod agent_end;
+
+/// Core host: the functions the core calls at its start and on each tick, and a host for tests.
+pub mod core_host;
+
+/// End decision: whether Hylla may end an agent by itself, from facts the caller passes in.
+pub mod end_decision;
+
+/// Start folder: the folder an agent starts in, made or given, holding only its chosen files.
+pub mod start_folder;
+
 /// The gate every spawned agent's MCP entry launches runs inside the host's own Hylla binary.
 /// Re-exported so a host names its program and answers the gate argv without a harness edge.
 pub use hylla_harness::{
@@ -62,7 +74,7 @@ pub mod serve_binding;
 pub mod step;
 
 /// One-node dispatch: Hylla reads the ready feed and each node's context, and hands each agent
-/// ONE node with its grounding in its prompt and a write pinned to that node (DL-387 item 1).
+/// ONE node with its grounding in its prompt and a write pinned to that node.
 mod node_dispatch;
 
 /// Run audit: a finished run's agents → the deterministic audit report, recorded in `audit.db`.
@@ -114,7 +126,7 @@ pub mod run {
     /// Injects the DECLARED api-key variable's value into a LOCAL CLONE, at spawn time.
     ///
     /// WHY A CLONE: the value must reach `profile.env` for the adapter's api-key gate and reach
-    /// nothing else. A settings-sourced row carries an EMPTY `env` because DL-164 refuses a
+    /// nothing else. A settings-sourced row carries an EMPTY `env` because settings refuses a
     /// declared VALUE at persist; resolving onto a caller-owned clone keeps that refusal intact —
     /// the resolved map is spawn-scoped and no write path can see it.
     ///
@@ -212,8 +224,8 @@ pub mod run {
         }
     }
 
-    /// The proof `hylla-workflow` mints a [`RunSpec`] from. This impl is the seam DL-283 asks
-    /// for: `hylla-workflow` cannot depend on this crate, so the unforgeable half stays here and
+    /// The proof `hylla-workflow` mints a [`RunSpec`] from. This impl is the seam:
+    /// `hylla-workflow` cannot depend on this crate, so the unforgeable half stays here and
     /// only the accessor obligation crosses.
     ///
     /// Every value is read off the admission record, so a run cannot execute at a scope its
@@ -1373,7 +1385,7 @@ pub mod run {
                 .await
                 .expect("re-read omp row")
                 .expect("omp row persists");
-            assert!(stored.env.is_empty(), "DL-164: settings.db stores no value");
+            assert!(stored.env.is_empty(), "settings.db stores no value");
             crate::routes::to_harness_profile(&stored).expect("row lowers")
         }
 
@@ -1691,8 +1703,8 @@ pub mod run {
 /// Typed failure of resolving a declaration into a run.
 ///
 /// Transparent-only: each variant carries the ORIGINATING crate's error unchanged so callers
-/// branch on the real cause (§8) instead of a re-worded string. Adding a variant that describes
-/// a *policy* outcome rather than a *mechanism* failure would breach §1.
+/// branch on the real cause instead of a re-worded string. Adding a variant that describes a
+/// *policy* outcome rather than a *mechanism* failure would compile policy in, which is forbidden.
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
     /// Reading the persisted declaration (workflow def, harness tuple, prompt) failed.
@@ -1708,7 +1720,7 @@ pub enum RuntimeError {
     /// `Result` the crate returns.
     #[error(transparent)]
     Projection(Box<crate::work_projection::ProjectionError>),
-    /// Recording the run's tool-call lifecycle to `audit.db` failed (§14.5).
+    /// Recording the run's tool-call lifecycle to `audit.db` failed.
     #[error(transparent)]
     Audit(#[from] hylla_audit::AuditError),
     /// A declared harness tuple failed the harness's own structural `validate()`.
@@ -1733,8 +1745,8 @@ pub enum RuntimeError {
         name: String,
     },
     /// A route persists no `deny_set_ref`, so which builtin tools its agent loses was never
-    /// declared. Refused, never defaulted: substituting a compiled list is the hardcode-nothing
-    /// violation DL-304 item 1 removed, and substituting an EMPTY one hands the agent a full
+    /// declared. Refused, never defaulted: substituting a compiled list breaks the hardcode-nothing
+    /// rule, and substituting an EMPTY one hands the agent a full
     /// shell.
     #[error("route {agent_type:?}: no deny_set_ref declared; name a deny set")]
     MissingDenySetRef {
@@ -1869,9 +1881,9 @@ pub enum RuntimeError {
     },
     /// A persisted route has no caller-supplied [`crate::routes::SpawnInputs`]. The six spawn-scoped
     /// fields are deliberately absent from the row, so a route resolved without them could only be
-    /// completed by synthesizing prompt text, identity and credentials — compiled-in policy §1
-    /// forbids, and a silently half-populated route would spawn an agent under a declaration nobody
-    /// wrote. Carries the route key, which is a row key and not caller content.
+    /// completed by synthesizing prompt text, identity and credentials — compiled-in policy,
+    /// which is forbidden — and a silently half-populated route would spawn an agent under a
+    /// declaration nobody wrote. Carries the route key, which is a row key and not caller content.
     #[error("route {agent_type:?}: no spawn inputs supplied for the declared route")]
     MissingSpawnInputs {
         /// `agent_routes` primary key the caller supplied nothing for.
@@ -1921,7 +1933,7 @@ pub enum RuntimeError {
     },
     /// Declared `api_base_url` is not a URL. The REJECTED VALUE IS NEVER CARRIED: a base URL may
     /// legally embed credentials (`https://user:pass@host`), so echoing it through `Display`/
-    /// `Debug` leaks a secret — the DL-169 class D2-α closed by naming VARIABLES, never values.
+    /// `Debug` leaks a secret. Errors name VARIABLES, never values.
     /// `url::ParseError` describes the structural fault only, so it is safe as `#[source]`.
     #[error("harness profile {name:?}: api_base_url is not a valid URL")]
     InvalidBaseUrl {
@@ -1966,12 +1978,12 @@ pub enum RuntimeError {
         gate: String,
     },
     /// Probing a declared upstream for its live tool definitions failed. Carries the declared
-    /// PROGRAM only — never `env`, whose values are secrets (DL-164) — plus the typed stage that
+    /// PROGRAM only — never `env`, whose values are secrets — plus the typed stage that
     /// broke, so an operator sees whether the server was missing, silent, or malformed.
     #[error("upstream probe {command:?} failed{}", host_hint(.command, .fault))]
     UpstreamProbe {
         /// The declared executable that was probed. `argv` is stored as declared and never
-        /// content-screened (DL-289), so the program name is safe to render.
+        /// content-screened, so the program name is safe to render.
         command: String,
         /// The mechanism stage that failed; callers branch on it, never on a message.
         #[source]

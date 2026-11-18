@@ -458,7 +458,7 @@ impl fmt::Debug for PreparedEmbeddingBatch {
     }
 }
 
-/// Content-phase fallback actions that survived the §6.3.2.3 policy matrix.
+/// Content-phase fallback actions that survived the policy matrix.
 ///
 /// Raw content may be split or terminally rejected; `resummarize` is rejected
 /// at policy validation rather than silently coerced during lowering.
@@ -513,8 +513,8 @@ pub fn validate_content_fallback(
 ///
 /// TIMEOUT BOUNDING IS TYPE-LEVEL, NOT GREP-LEVEL: the field is a
 /// [`BoundedEmbedder`], whose ctor is crate-private to `hylla-llm`, so an
-/// unbounded `Arc<dyn Embedder>` has NO path into this carrier (HYLLA §8 —
-/// outbound HTTP always sets `timeout` + `connect_timeout`). An allowlist scan
+/// unbounded `Arc<dyn Embedder>` has NO path into this carrier (outbound
+/// HTTP always sets `timeout` + `connect_timeout`). An allowlist scan
 /// is one-shot and evadable; the compiler is neither.
 ///
 /// `Clone` because one resolved runtime is handed to several ingest call sites

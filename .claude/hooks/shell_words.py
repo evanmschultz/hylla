@@ -1163,3 +1163,131 @@ def _segment_tokens(segment: str):
     if tokens is not None and _has_unquoted_paren(segment):
         tokens = _word_break(tokens)
     return tokens
+
+
+# Stands where a here-document's delimiter stood; the body is kept aside under its number.
+HEREDOC_MARK = re.compile("\x02HD(\\d+)\x02")
+
+_DELIM_END = frozenset(" \t\n;|&<>()")
+
+
+def _cut_heredocs(text: str, bodies: dict) -> str:
+    """`text` with every here-document body taken out, its delimiter word replaced by a numbered
+    mark, and the body kept in `bodies`. Bash reads a body from the lines after its operator, so a
+    body line is input to the command that holds the operator, never a command of this line. The
+    operator is read wherever the shell reads it, inside `$(...)` too, even when double quotes
+    surround the substitution; inside quotes it is text."""
+    out, pending, stack = [], [], []
+    i, n, quote, depth = 0, len(text), "", 0
+    while i < n:
+        c = text[i]
+        if quote == "'":
+            out.append(c)
+            quote = "" if c == "'" else quote
+            i += 1
+            continue
+        if c == "\\":
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        if text.startswith("$(", i):
+            stack.append((quote, depth))
+            quote, depth = "", 0
+            out.append("$(")
+            i += 2
+            continue
+        if quote == '"':
+            quote = "" if c == '"' else quote
+            out.append(c)
+            i += 1
+            continue
+        if text.startswith("$'", i):
+            j = i + 2
+            while j < n and text[j] != "'":
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:j + 1])
+            i = j + 1
+            continue
+        if text.startswith("<<<", i):
+            # A here-STRING: its word stays on the line, where it is read like any other.
+            out.append("<<<")
+            i += 3
+            continue
+        if c in "'\"":
+            quote = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            if depth == 0 and stack:
+                quote, depth = stack.pop()
+                out.append(c)
+                i += 1
+                continue
+            depth = max(0, depth - 1)
+        elif text.startswith("<<", i) and not text.startswith("<<<", i):
+            j = i + 2 + (text[i + 2:i + 3] == "-")
+            k = j
+            while k < n and text[k] in " \t":
+                k += 1
+            out.append(text[i:k])
+            mark = HEREDOC_MARK.match(text, k)
+            if mark:
+                out.append(mark.group(0))
+                i = mark.end()
+                continue
+            word, quoted, m = [], False, k
+            while m < n and text[m] not in _DELIM_END:
+                ch = text[m]
+                if ch in "'\"":
+                    end = text.find(ch, m + 1)
+                    end = n if end < 0 else end
+                    word.append(text[m + 1:end])
+                    quoted, m = True, end + 1
+                elif ch == "\\":
+                    word.append(text[m + 1:m + 2])
+                    quoted, m = True, m + 2
+                else:
+                    word.append(ch)
+                    m += 1
+            num = len(bodies)
+            bodies[num] = (quoted, "")
+            pending.append((num, "".join(word), text[i + 2:i + 3] == "-", quoted))
+            out.append(f"\x02HD{num}\x02")
+            i = m
+            continue
+        elif c == "\n" and pending:
+            out.append(c)
+            i += 1
+            for num, delim, dash, quoted in pending:
+                lines = []
+                while i < n:
+                    end = text.find("\n", i)
+                    line = text[i:] if end < 0 else text[i:end]
+                    i = n if end < 0 else end + 1
+                    if (line.lstrip("\t") if dash else line) == delim:
+                        break
+                    lines.append(line)
+                bodies[num] = (quoted, "\n".join(lines))
+            pending = []
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _body_substitutions(body: str) -> list[str]:
+    """The `$(...)` and backtick bodies an UNQUOTED here-document runs. Quotes mean nothing in a
+    body, so an apostrophe does not hide what follows it."""
+    out, i, n = [], 0, len(body)
+    while i < n:
+        if body[i] == "\\":
+            i += 2
+        elif body.startswith("$(", i):
+            sub, i = _substitution_body(body, i + 2)
+            out.append(sub)
+        elif body[i] == "`":
+            sub, i = _backtick_body(body, i + 1)
+            out.append(sub)
+        else:
+            i += 1
+    return out
