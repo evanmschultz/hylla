@@ -92,13 +92,29 @@
 //! proving it runs on the path that reaches the close. Tightening it to the
 //! shared call chain wants a real CFG, which this recogniser is not.
 //!
-//! DECLARED EXCLUSIONS — the first eight were BUILT against this guard and
+//! A NAMED STRING CONST IS READ AS ITS LITERALS. A `const NAME: &str` defined
+//! at module level in this crate's `src`, outside `#[cfg(test)]`, and named in
+//! a function body counts as written in that body: its one literal, or each
+//! string-literal piece of its `concat!` on its own, never joined. `module::NAME`
+//! takes the const of the file `module.rs` (or `module/mod.rs`) only. A bare
+//! `NAME` takes the const of its own file; when that file defines none it takes
+//! EVERY const of that name in the crate — a DECLARED WIDENING, two-sided like
+//! the one for function names above. THE NAME COUNTS WHEREVER IT STANDS IN THE
+//! BODY, run or not, exactly as a literal written there does: a const named in
+//! an unused expression still adds its text to that body.
+//! Excluded by name: a `static`; a const
+//! reached through a `use ... as` rename, or through `self::`, `super::` or
+//! `crate::` standing directly before it; a const defined in another crate, in
+//! an inline `mod` block or in an `impl`; a const whose text is built by a
+//! function, by a non-`concat!` macro or from another const; and two files with
+//! one stem in different directories, which are one module here.
+//!
+//! DECLARED EXCLUSIONS — the first seven were BUILT against this guard and
 //! observed to pass it, not guessed. The same unswept committed closer evades
 //! when its SQL comes from `format!`, from `String::push_str`, from `+`
-//! concatenation, from a `const` in another module, from a macro expansion
-//! (`concat!`), from a `&str` assembled at run time, from `execute_batch` over
-//! a runtime string, or from a function further than [`REACH_DEPTH`] hops from
-//! the commit.
+//! concatenation, from a macro expansion (`concat!`), from a `&str` assembled
+//! at run time, from `execute_batch` over a runtime string, or from a function
+//! further than [`REACH_DEPTH`] hops from the commit.
 //!
 //! TWO MORE ARE LITERAL SPELLINGS, both zero-instance here. [`normalise`]
 //! COLLAPSES runs of whitespace but cannot INSERT any, so spacing around `=` is
@@ -405,9 +421,16 @@ fn brace_end(code: &[u8], open: usize) -> usize {
 
 struct Fun {
     file: String,
+    /// The module its file defines ([`module_of`]).
+    module: String,
     name: String,
     line: usize,
+    /// The body's own literals; [`attribute_consts`] adds those of the string
+    /// consts the body names.
     literals: Vec<String>,
+    /// Every identifier in the body with the path segment standing before it,
+    /// if any: the candidates for a use of a string const.
+    names: BTreeSet<(Option<String>, String)>,
     calls: BTreeSet<String>,
     opens_tx: bool,
     commit_at: Option<usize>,
@@ -437,9 +460,195 @@ fn find_at(code: &[u8], needle: &[u8], from: usize, to: usize) -> Option<usize> 
     (from..=to - needle.len()).find(|&k| &code[k..k + needle.len()] == needle)
 }
 
-fn parse_file(path: &Path) -> Vec<Fun> {
-    let src = std::fs::read_to_string(path).expect("read source file");
-    let mut masked = mask(&src);
+/// A module-level `const NAME: &str` with the literals of its initialiser, each
+/// normalised as a function body's own literals are.
+struct StrConst {
+    module: String,
+    name: String,
+    literals: Vec<String>,
+}
+
+/// The module a file defines: its stem, or its directory's name for `mod.rs`.
+fn module_of(path: &Path) -> String {
+    let stem = path.file_stem().expect("file stem");
+    let module = if stem == "mod" {
+        path.parent().and_then(Path::file_name).unwrap_or(stem)
+    } else {
+        stem
+    };
+    module.to_string_lossy().into_owned()
+}
+
+/// The path segment standing before the `::` that leads to the identifier at
+/// `at`; `None` for a bare identifier. A segment that is not an identifier
+/// (`<T as Trait>::NAME`) reads as empty and names no module.
+fn path_qualifier(code: &[u8], at: usize) -> Option<String> {
+    let mut j = at;
+    while j > 0 && code[j - 1].is_ascii_whitespace() {
+        j -= 1;
+    }
+    if j < 2 || &code[j - 2..j] != b"::" {
+        return None;
+    }
+    j -= 2;
+    while j > 0 && code[j - 1].is_ascii_whitespace() {
+        j -= 1;
+    }
+    let end = j;
+    while j > 0 && ident_byte(code[j - 1]) {
+        j -= 1;
+    }
+    Some(String::from_utf8_lossy(&code[j..end]).into_owned())
+}
+
+/// The string const whose `const` keyword starts at `at`, and the index one
+/// past its `;`.
+///
+/// The type is `&str` or `&'static str`. The initialiser is one string literal
+/// or a `concat!`, whose string-literal pieces are each taken on their own —
+/// what a function body holding the same `concat!` yields. A const of another
+/// type, and one initialised by a call, another macro or another const, is
+/// `None`. `static` is another keyword and never reaches here.
+fn str_const_at(module: &str, src: &str, masked: &Masked, at: usize) -> Option<(StrConst, usize)> {
+    let code = &masked.code;
+    let n = code.len();
+    let keyword = b"const";
+    if !code[at..].starts_with(keyword) || (at > 0 && ident_byte(code[at - 1])) {
+        return None;
+    }
+    let mut j = at + keyword.len();
+    if j >= n || !code[j].is_ascii_whitespace() {
+        return None;
+    }
+    while j < n && code[j].is_ascii_whitespace() {
+        j += 1;
+    }
+    let name_start = j;
+    while j < n && ident_byte(code[j]) {
+        j += 1;
+    }
+    let name_end = j;
+    while j < n && code[j].is_ascii_whitespace() {
+        j += 1;
+    }
+    if name_start == name_end || j >= n || code[j] != b':' {
+        return None;
+    }
+    let type_start = j + 1;
+    while j < n && !matches!(code[j], b'=' | b';' | b'{' | b'}') {
+        j += 1;
+    }
+    if j >= n || code[j] != b'=' {
+        return None;
+    }
+    let ty: Vec<u8> = code[type_start..j]
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if ty != b"&str" && ty != b"&'staticstr" {
+        return None;
+    }
+    let init_start = j + 1;
+    while j < n && code[j] != b';' {
+        j += 1;
+    }
+    // Literals are blanked in `code`, so a lone literal leaves nothing behind.
+    let init = code[init_start..j].trim_ascii();
+    let literals: Vec<String> = masked
+        .literals
+        .iter()
+        .filter(|(s, e)| *s >= init_start && *e <= j)
+        .map(|(s, e)| normalise(&src[*s..*e]))
+        .collect();
+    let single = init.is_empty() && literals.len() == 1;
+    let concat = init
+        .strip_prefix(b"concat")
+        .and_then(|rest| rest.trim_ascii_start().strip_prefix(b"!"))
+        .is_some_and(|rest| rest.trim_ascii_start().starts_with(b"("));
+    if !single && !concat {
+        return None;
+    }
+    let found = StrConst {
+        module: module.to_owned(),
+        name: String::from_utf8_lossy(&code[name_start..name_end]).into_owned(),
+        literals,
+    };
+    Some((found, (j + 1).min(n)))
+}
+
+/// Every string const at brace depth 0 of one file. `masked.code` already has
+/// its `#[cfg(test)]` items blanked, and a const inside a function body sits at
+/// depth 1 or deeper: that body holds its literal already.
+fn str_consts(module: &str, src: &str, masked: &Masked) -> Vec<StrConst> {
+    let code = &masked.code;
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < code.len() {
+        let found = if depth == 0 {
+            str_const_at(module, src, masked, i)
+        } else {
+            None
+        };
+        if let Some((found, end)) = found {
+            out.push(found);
+            i = end;
+            continue;
+        }
+        match code[i] {
+            b'{' => depth += 1,
+            b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Adds to every function the literals of the string consts its body names, so
+/// the predicates below read them as written in that body.
+///
+/// `module::NAME` takes the const of that module only. A bare `NAME` takes the
+/// const of the function's own module, and every const of that name when its
+/// module defines none.
+fn attribute_consts(funs: &mut [Fun], consts: &[StrConst]) {
+    let mut by_name: BTreeMap<&str, Vec<&StrConst>> = BTreeMap::new();
+    for found in consts {
+        by_name.entry(found.name.as_str()).or_default().push(found);
+    }
+    for fun in funs {
+        for (qualifier, name) in &fun.names {
+            let Some(named) = by_name.get(name.as_str()) else {
+                continue;
+            };
+            let home = qualifier.as_deref().unwrap_or(&fun.module);
+            let at_home = named.iter().any(|c| c.module == home);
+            for found in named {
+                if found.module == home || (qualifier.is_none() && !at_home) {
+                    fun.literals.extend(found.literals.iter().cloned());
+                }
+            }
+        }
+    }
+}
+
+/// Every function of the given sources, each holding its own literals and those
+/// of the string consts it names.
+fn parse_sources<'a>(files: impl IntoIterator<Item = (&'a Path, &'a str)>) -> Vec<Fun> {
+    let mut funs = Vec::new();
+    let mut consts = Vec::new();
+    for (path, src) in files {
+        let (file_funs, file_consts) = parse_source(path, src);
+        funs.extend(file_funs);
+        consts.extend(file_consts);
+    }
+    attribute_consts(&mut funs, &consts);
+    funs
+}
+
+fn parse_source(path: &Path, src: &str) -> (Vec<Fun>, Vec<StrConst>) {
+    let mut masked = mask(src);
     strip_cfg_test(&mut masked.code);
     let code = &masked.code;
     let n = code.len();
@@ -448,6 +657,7 @@ fn parse_file(path: &Path) -> Vec<Fun> {
         .expect("file name")
         .to_string_lossy()
         .into_owned();
+    let module = module_of(path);
     let mut out = Vec::new();
     let mut i = 0usize;
     while i + 2 < n {
@@ -490,6 +700,10 @@ fn parse_file(path: &Path) -> Vec<Fun> {
             .map(|(s, e)| normalise(&src[*s..*e]))
             .collect();
         let mut calls = BTreeSet::new();
+        let mut names = BTreeSet::new();
+        // Where the last `const` keyword ended. The identifier right after it
+        // is a const DEFINED in this body, not a use of one.
+        let mut const_end: Option<usize> = None;
         let mut p = k;
         while p < end {
             if ident_byte(code[p]) && (p == 0 || !ident_byte(code[p - 1])) {
@@ -501,8 +715,15 @@ fn parse_file(path: &Path) -> Vec<Fun> {
                 while r < end && code[r].is_ascii_whitespace() {
                     r += 1;
                 }
+                let word = String::from_utf8_lossy(&code[p..q]).into_owned();
                 if r < end && code[r] == b'(' {
-                    calls.insert(String::from_utf8_lossy(&code[p..q]).into_owned());
+                    calls.insert(word.clone());
+                }
+                let defined_here =
+                    const_end.is_some_and(|e| code[e..p].iter().all(u8::is_ascii_whitespace));
+                const_end = (word == "const").then_some(q);
+                if !defined_here {
+                    names.insert((path_qualifier(code, p), word));
                 }
                 p = q;
             } else {
@@ -511,9 +732,11 @@ fn parse_file(path: &Path) -> Vec<Fun> {
         }
         out.push(Fun {
             file: file.clone(),
+            module: module.clone(),
             name,
-            line: line_of(&src, i),
+            line: line_of(src, i),
             literals,
+            names,
             calls,
             opens_tx: find_at(code, b"transaction_with_behavior", k, end).is_some(),
             commit_at: find_at(code, b".commit()", k, end),
@@ -521,7 +744,8 @@ fn parse_file(path: &Path) -> Vec<Fun> {
         });
         i = k;
     }
-    out
+    let consts = str_consts(&module, src, &masked);
+    (out, consts)
 }
 
 /// The `SET` list, cut at the TOP-LEVEL `WHERE` — depth 0 outside parentheses
@@ -647,6 +871,15 @@ fn working_inplace_advance(lit: &str) -> bool {
     set_list.split(',').skip(1).any(|a| a.contains('='))
 }
 
+/// A function whose literal set holds an admitted committed close and no
+/// accounting for the embedding windows of the rows it moves.
+fn is_closer(fun: &Fun) -> bool {
+    let lits = &fun.literals;
+    lits.iter()
+        .any(|l| admitted_close(l) && !working_residue_purge(l))
+        && !lits.iter().any(|l| accounts_for_embedding_windows(l))
+}
+
 fn reachable(funs: &[Fun], by_name: &BTreeMap<String, Vec<usize>>, root: usize) -> BTreeSet<usize> {
     let mut seen = BTreeSet::from([root]);
     let mut queue = VecDeque::from([(root, 0usize)]);
@@ -750,6 +983,169 @@ fn carve_out_predicates_separate_the_shapes_they_exist_to_separate() {
     assert!(admitted_close(&null_prefixed_column));
 }
 
+fn fun_named<'a>(funs: &'a [Fun], name: &str) -> &'a Fun {
+    funs.iter()
+        .find(|f| f.name == name)
+        .expect("function parsed")
+}
+
+/// Positive control on the const resolution. A body that only NAMES a string
+/// const holds no literal of its own, so a resolver that stops collecting or
+/// stops attributing reports a clean tree; it fails here instead.
+#[test]
+fn a_body_naming_a_string_const_holds_its_literals() {
+    let rows = r#"
+const CLOSE_SQL: &str = "UPDATE nodes SET version_end = ?1 WHERE node_id = ?2";
+pub(crate) const REOPEN_SQL: &'static str =
+    "UPDATE nodes SET version_end = NULL WHERE node_id = ?1";
+pub const CLOSE_OPEN_SQL: &str = concat!(
+    "UPDATE nodes SET version_end = ?1
+      WHERE node_id = ?2 AND ",
+    window_open!(),
+    r" RETURNING node_id"
+);
+static STATIC_SQL: &str = "DELETE FROM nodes WHERE node_id = ?1";
+#[cfg(test)]
+const TEST_ONLY_SQL: &str = "DELETE FROM nodes WHERE node_id = ?1";
+const BUILT_SQL: &str = built("DELETE FROM nodes WHERE node_id = ?1");
+const OTHER_MACRO_SQL: &str = other!("DELETE FROM nodes WHERE node_id = ?1");
+const BYTES_SQL: &[u8] = b"DELETE FROM nodes WHERE node_id = ?1";
+
+fn closes(tx: &Tx) {
+    tx.execute(CLOSE_SQL, ());
+}
+fn reopens(tx: &Tx) {
+    tx.execute(REOPEN_SQL, ());
+}
+fn closes_by_concat(tx: &Tx) {
+    tx.execute(CLOSE_OPEN_SQL, ());
+}
+fn only_mentions(tx: &Tx) {
+    // CLOSE_SQL is what the caller runs.
+    tx.execute("CLOSE_SQL", ());
+}
+fn defines_its_own() {
+    const CLOSE_SQL: &str = "SELECT 1";
+}
+fn names_what_is_not_collected(tx: &Tx) {
+    tx.execute(STATIC_SQL, ());
+    tx.execute(TEST_ONLY_SQL, ());
+    tx.execute(BUILT_SQL, ());
+    tx.execute(OTHER_MACRO_SQL, ());
+    tx.execute(BYTES_SQL, ());
+}
+"#;
+    let funs = parse_sources([(Path::new("rows.rs"), rows)]);
+
+    assert!(is_closer(fun_named(&funs, "closes")));
+    let reopens = fun_named(&funs, "reopens");
+    assert_eq!(
+        reopens.literals,
+        ["update nodes set version_end = null where node_id = ?1"],
+        "a `&'static str` const is collected like a `&str` one"
+    );
+    assert!(!is_closer(reopens), "a named reopen stays a reopen");
+
+    // Piece by piece: the first piece is admitted although the `concat!` goes
+    // on, and the pieces are never joined into one literal.
+    let by_concat = fun_named(&funs, "closes_by_concat");
+    let close_piece = "update nodes set version_end = ?1 where node_id = ?2 and";
+    assert_eq!(by_concat.literals, [close_piece, "returning node_id"]);
+    assert!(is_closer(by_concat));
+
+    assert_eq!(
+        fun_named(&funs, "only_mentions").literals,
+        ["close_sql"],
+        "a const named in a comment or in a string is not used"
+    );
+    assert_eq!(
+        fun_named(&funs, "defines_its_own").literals,
+        ["select 1"],
+        "a const defined in a body is that body's literal, not a use of a homonym"
+    );
+    assert!(
+        fun_named(&funs, "names_what_is_not_collected")
+            .literals
+            .is_empty(),
+        "a static, a `#[cfg(test)]` const, a const built by a call or by another macro, and a \
+         const of another type are not collected"
+    );
+}
+
+/// `node_rows` and `edge_rows` spell their statements under the same names, so
+/// a qualified name that pulled in the homonym would hand an edge writer a
+/// `nodes` close, or hide one behind an edge statement.
+#[test]
+fn a_qualified_const_takes_its_own_module_and_never_a_homonym() {
+    let nodes = r#"
+pub(crate) const X_SQL: &str = "UPDATE nodes SET version_end = ?1 WHERE node_id = ?2";
+"#;
+    let edges = r#"
+pub(crate) const X_SQL: &str = "UPDATE edges SET version_end = ?1 WHERE from_id = ?2";
+fn own(tx: &Tx) {
+    tx.execute(X_SQL, ());
+}
+"#;
+    let nested = r#"
+pub(crate) const Y_SQL: &str = "DELETE FROM nodes WHERE node_id = ?1";
+"#;
+    let callers = r#"
+fn takes_nodes(tx: &Tx) {
+    tx.execute(a::X_SQL, ());
+}
+fn takes_edges(tx: &Tx) {
+    tx.execute(crate::b::X_SQL, ());
+}
+fn takes_nested(tx: &Tx) {
+    tx.execute(d::Y_SQL, ());
+}
+fn takes_either(tx: &Tx) {
+    tx.execute(X_SQL, ());
+}
+fn takes_none(tx: &Tx) {
+    tx.execute(c::X_SQL, ());
+    tx.execute(d::X_SQL, ());
+}
+"#;
+    let funs = parse_sources([
+        (Path::new("a.rs"), nodes),
+        (Path::new("b.rs"), edges),
+        (Path::new("d/mod.rs"), nested),
+        (Path::new("c.rs"), callers),
+    ]);
+    let node_close = "update nodes set version_end = ?1 where node_id = ?2";
+    let edge_close = "update edges set version_end = ?1 where from_id = ?2";
+
+    let takes_nodes = fun_named(&funs, "takes_nodes");
+    assert_eq!(takes_nodes.literals, [node_close]);
+    assert!(is_closer(takes_nodes));
+    let takes_edges = fun_named(&funs, "takes_edges");
+    assert_eq!(takes_edges.literals, [edge_close]);
+    assert!(
+        !is_closer(takes_edges),
+        "an edge close named through its module is no `nodes` close"
+    );
+
+    assert_eq!(
+        fun_named(&funs, "own").literals,
+        [edge_close],
+        "a bare name takes the const of its own file"
+    );
+    assert_eq!(
+        fun_named(&funs, "takes_either").literals,
+        [node_close, edge_close],
+        "a bare name the file does not define takes every const of that name"
+    );
+    assert!(
+        is_closer(fun_named(&funs, "takes_nested")),
+        "`mod.rs` defines the module its directory names"
+    );
+    assert!(
+        fun_named(&funs, "takes_none").literals.is_empty(),
+        "a module that does not define the name gives nothing"
+    );
+}
+
 #[test]
 fn every_committed_node_window_closer_is_swept_before_its_commit() {
     let mut paths = Vec::new();
@@ -757,7 +1153,12 @@ fn every_committed_node_window_closer_is_swept_before_its_commit() {
     paths.sort();
     assert!(paths.len() > 5, "src walk found too few files: {paths:?}");
 
-    let funs: Vec<Fun> = paths.iter().flat_map(|p| parse_file(p)).collect();
+    let sources: Vec<String> = paths
+        .iter()
+        .map(|p| std::fs::read_to_string(p).expect("read source file"))
+        .collect();
+    let files = paths.iter().map(PathBuf::as_path);
+    let funs = parse_sources(files.zip(sources.iter().map(String::as_str)));
     let mut by_name: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (idx, f) in funs.iter().enumerate() {
         by_name.entry(f.name.clone()).or_default().push(idx);
@@ -776,18 +1177,18 @@ fn every_committed_node_window_closer_is_swept_before_its_commit() {
         let reach = reachable(&funs, &by_name, idx);
         let closers: Vec<String> = reach
             .iter()
-            .filter(|r| {
-                let lits = &funs[**r].literals;
-                lits.iter()
-                    .any(|l| admitted_close(l) && !working_residue_purge(l))
-                    && !lits.iter().any(|l| accounts_for_embedding_windows(l))
-            })
+            .filter(|r| is_closer(&funs[**r]))
             .map(|r| format!("{}:{} {}", funs[*r].file, funs[*r].line, funs[*r].name))
             .collect();
         if closers.is_empty() {
             continue;
         }
         owners_checked.push(format!("{}:{} {}", owner.file, owner.line, owner.name));
+        // Printed so two runs can be compared owner by owner, not by a count.
+        eprintln!(
+            "owner {} {} reaches closers {closers:?}",
+            owner.file, owner.name
+        );
         if reach
             .iter()
             .any(|r| funs[*r].literals.iter().any(|l| working_inplace_advance(l)))
@@ -795,6 +1196,7 @@ fn every_committed_node_window_closer_is_swept_before_its_commit() {
             continue;
         }
         owners_enforced.push(format!("{}:{} {}", owner.file, owner.line, owner.name));
+        eprintln!("owner {} {} must be swept", owner.file, owner.name);
         let swept = reach.iter().any(|r| match funs[*r].sweep_at {
             Some(at) => *r != idx || at < commit_at,
             None => false,
