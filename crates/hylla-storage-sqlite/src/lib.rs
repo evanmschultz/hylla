@@ -18,6 +18,7 @@ pub mod artifact_mutation;
 #[cfg(test)]
 mod baseline_tests;
 mod board_embed_generation;
+mod board_embed_guard;
 mod board_embed_publish;
 mod board_embed_queue;
 mod board_embed_state;

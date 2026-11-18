@@ -132,15 +132,17 @@ pub(crate) fn triggers_current(conn: &Connection) -> Result<bool, SqliteError> {
     Ok(true)
 }
 
-/// Makes the queue and the worker's state table on a board file. A file that
-/// has both tables, the due index and every trigger as written takes no lock
-/// and no write. Otherwise one immediate transaction creates what is missing
-/// and remakes the index or a trigger whose text differs.
+/// Makes the queue, the worker's state table and, on a file with vectors,
+/// the worker's guard on a board file. A file that has both tables, the due
+/// index, every trigger as written and the guard in place takes no lock and
+/// no write. Otherwise one immediate transaction creates what is missing and
+/// remakes the index or a trigger whose text differs.
 pub(crate) fn ensure_board_embed_queue(conn: &mut Connection) -> Result<(), SqliteError> {
     if objects_present(conn)?
         && crate::board_embed_state::table_present(conn)?
         && due_index_current(conn)?
         && triggers_current(conn)?
+        && crate::board_embed_guard::guard_in_place(conn)?
     {
         return Ok(());
     }
@@ -157,6 +159,7 @@ pub(crate) fn ensure_board_embed_queue(conn: &mut Connection) -> Result<(), Sqli
             tx.execute_batch(&format!("DROP TRIGGER IF EXISTS {name}; {wanted};"))?;
         }
     }
+    crate::board_embed_guard::ensure_guard(&tx)?;
     tx.commit()?;
     Ok(())
 }

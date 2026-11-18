@@ -74,7 +74,7 @@ pub(crate) fn vectors_present(conn: &Connection) -> Result<bool, SqliteError> {
 
 /// `'work.card','work.comment',...`: every board text kind, files and run
 /// steps included, so no vector of an earlier model is left among them.
-fn kinds() -> String {
+pub(crate) fn kinds() -> String {
     BOARD_TEXT_KINDS
         .iter()
         .map(|kind| format!("'{kind}'"))
@@ -129,6 +129,7 @@ fn close_page(
     {
         return Ok(Err(refused));
     }
+    crate::board_embed_guard::ensure_guard(tx)?;
     let budget = i64::from(limit);
     let scope = (key.kind, &key.artifact, &key.branch);
     let vectors = if vectors_present(tx)? {
@@ -217,6 +218,7 @@ fn fill_page(
     if !crate::board_embed_queue::triggers_current(tx)? {
         return Ok(Err(BoardEmbedRefused::QueueTriggersMissing));
     }
+    crate::board_embed_guard::ensure_guard(tx)?;
     let scope = (key.kind, &key.artifact, &key.branch);
     let (node, version): (Option<String>, Option<i64>) = tx.query_row(
         "SELECT fill_node_id, fill_version_start FROM board_embed_state
@@ -300,6 +302,9 @@ impl SqliteStorage {
     ) -> Result<BoardEmbedResult<BoardEmbedGeneration>, SqliteError> {
         let generation = generation.to_owned();
         self.board_embed_fenced(scope, fence, clock, move |tx, key, held, _| {
+            // In place before the close, so no unfenced vector of the old
+            // model can land behind it.
+            crate::board_embed_guard::ensure_guard(tx)?;
             if held.generation.as_deref() == Some(generation.as_str()) {
                 return Ok(Ok(BoardEmbedGeneration::Unchanged));
             }

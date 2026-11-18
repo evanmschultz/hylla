@@ -391,6 +391,7 @@ impl SqliteStorage {
 
         // After every rebuild above, which drops the table's triggers with it.
         conn.execute_batch(&crate::schema::snapshot_trigger_sql("node_embeddings"))?;
+        crate::board_embed_guard::ensure_guard_at_open(conn)?;
         Ok(())
     }
 

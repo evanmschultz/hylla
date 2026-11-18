@@ -7,7 +7,8 @@
 //! sets such rows aside as changed: their newer text has its own queue row.
 //! It takes only the content of a piece that waits in the queue; any other
 //! write is set aside, so no vector or queue row is made for a node the
-//! queue does not hold.
+//! queue does not hold. It is the one writer the file's guard lets store a
+//! board content vector in a claimed scope (`crate::board_embed_guard`).
 
 use hylla_model::{HashHex, Locator, NodeId, Scope, Snapshot};
 use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite};
@@ -335,7 +336,10 @@ impl SqliteStorage {
             let mut report = hylla_storage::EmbeddingApplyReport::default();
             if !kept.is_empty() {
                 this.prevalidate_embedding_outcomes(tx, &kept)?;
-                report = this.write_prevalidated_embedding_outcomes(tx, &owned_scope, &kept)?;
+                crate::board_embed_guard::ensure_guard(tx)?;
+                report = crate::board_embed_guard::with_pass(tx, key, || {
+                    this.write_prevalidated_embedding_outcomes(tx, &owned_scope, &kept)
+                })?;
                 if let Some(artifact) = artifact {
                     bump_mutation_epoch(tx, artifact)?;
                 }
