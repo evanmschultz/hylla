@@ -1,7 +1,7 @@
 //! `hylla capability mint <workflow-id>` — the ONE surface that mints the token
 //! `hylla workflow run --capability` already demands.
 //!
-//! CLI-ONLY BY RULING (DL-186): unforgeability rests on the tool allowlist, so a
+//! CLI-ONLY BY RULING: unforgeability rests on the tool allowlist, so a
 //! mint reachable from MCP or a workflow node would dissolve the model.
 //!
 //! SECRET DISCIPLINE: the token is PRINTED and returned; only its hash crosses into
