@@ -48,8 +48,8 @@ pub use archive_purge::{
 pub use assignment::{Assignment, AssignmentError, AssignmentRecord, AssignmentSet, HolderEnded};
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
 pub use board::{
-    Board, BoardColumns, BoardControlError, CardPatch, ColumnChange, MoveOutcome, OpenLink,
-    RecipientsSet, board_columns, board_order, check_entry_label, taken_off,
+    Board, BoardColumns, BoardControlError, BoardDeletion, CardPatch, ColumnChange, MoveOutcome,
+    OpenLink, RecipientsSet, board_columns, board_order, check_entry_label, taken_off,
 };
 pub use card_duties::{CardDuties, CardDuty};
 pub use declared::{
@@ -1605,9 +1605,15 @@ pub struct CardDeletion {
     /// The snapshot every window closed at; a read pinned before it still
     /// sees them.
     pub closed_at: Snapshot,
-    /// Every assignment naming the card: not closed, because each duty outlives
-    /// its card until someone closes it, and named so the delete says so.
+    /// The card's duties the delete did not settle, so it says so: every one when the
+    /// queue's step after the delete did not run, else only the rows that step
+    /// could not read. A duty is a record of work, so it is never closed with its
+    /// card.
     pub assignments_left: Vec<NodeId>,
+    /// The card's duties the queue's step after the delete ended, by a new version
+    /// in the queue's finished state, in id order. [`crate::Board::delete_card`]
+    /// takes that step; [`WorkGraph::delete_card`] alone leaves this empty.
+    pub duties_ended: Vec<NodeId>,
 }
 
 /// A work edge as read back.
@@ -5242,6 +5248,9 @@ impl WorkGraph {
     /// the read of the thread and the write refuses the delete as
     /// [`WorkError::Drift`] rather than being left open on a closed card.
     ///
+    /// The card's duties stay open and are named in
+    /// [`CardDeletion::assignments_left`]; [`crate::Board::delete_card`] ends them.
+    ///
     /// # Errors
     /// [`WorkError::WrongKind`], [`WorkError::NotABoardCard`],
     /// [`WorkError::StillReferenced`], [`WorkError::Drift`], or storage failure.
@@ -5512,6 +5521,7 @@ impl WorkGraph {
             edges_closed,
             closed_at,
             assignments_left: assignments,
+            duties_ended: Vec::new(),
         })
     }
 

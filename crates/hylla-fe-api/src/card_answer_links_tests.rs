@@ -956,9 +956,10 @@ async fn a_failed_push_of_a_decision_reaches_the_next_decisions_reply() {
     s.runner.caught_up().await;
 }
 
-/// The person's delete says which duties it left, since it closes none of them.
+/// The person's delete ends the duties on the card, keeps each in the queue's
+/// finished state, and names them.
 #[tokio::test]
-async fn the_persons_delete_names_the_duties_it_left() {
+async fn the_persons_delete_ends_the_duties_on_its_card_and_names_them() {
     let s = scene().await;
     s.settings
         .seed_default_board_queue()
@@ -966,15 +967,35 @@ async fn the_persons_delete_names_the_duties_it_left() {
         .expect("the queue");
     let row = s.work_on("doomed", "backlog", "b-one", None).await;
     let card = s.work.node(&row.record.card).await.expect("the card");
-    let outcome = crate::work_board::kanban_card_delete(
+    let outcome = crate::work_board::kanban_card_delete_settled(
         &s.work,
+        &s.settings,
         card.id.as_str(),
         &card.uuid.to_string(),
         &[],
     )
     .await
     .expect("deleted");
-    assert_eq!(outcome.assignments_left, [row.id.to_string()]);
+    assert_eq!(outcome.queue_push_failed, None);
+    assert_eq!(outcome.duties_ended, [row.id.to_string()]);
+    assert!(outcome.assignments_left.is_empty(), "{outcome:?}");
+    let kept = s
+        .work
+        .assignment(&row.record.card, row.record.duty.as_deref())
+        .await
+        .expect("read")
+        .expect("kept");
+    let queue = s
+        .settings
+        .board_queue()
+        .await
+        .expect("read")
+        .expect("declared");
+    assert_eq!(
+        queue.state(&kept.record.state).map(|state| state.means),
+        Some(hylla_settings::QueueStateMeans::Finished),
+        "{kept:?}"
+    );
     s.runner.caught_up().await;
 }
 
@@ -1051,6 +1072,12 @@ async fn the_persons_delete_reaches_the_queue_and_says_when_it_could_not() {
         .expect("write the row");
     let outcome = delete(&doomed.record.card).await;
     assert!(outcome.queue_push_failed.is_some(), "{outcome:?}");
+    assert_eq!(
+        outcome.assignments_left,
+        [doomed.id.to_string()],
+        "still open"
+    );
+    assert!(outcome.duties_ended.is_empty(), "{outcome:?}");
     s.runner.caught_up().await;
 }
 
