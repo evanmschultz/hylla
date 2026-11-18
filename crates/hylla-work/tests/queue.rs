@@ -3811,7 +3811,7 @@ async fn a_board_move_pushes_what_it_released() {
 }
 
 /// A handover's line is thread activity, so a placed card it lands on leaves its
-/// place for the top of its column, as any comment moves it (DL-616 item 1). The
+/// place for the top of its column, as any comment moves it. The
 /// row alone moves nothing, and every other placed card keeps its place.
 #[tokio::test]
 async fn a_handover_moves_a_placed_card_and_no_neighbour() {
