@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
+use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
 use hylla_settings::{BoardNames, QueueStateMeans, SettingsDb, shipped_board_queue};
 use hylla_work::{
     AssignmentSet, Author, DeclaredColumns, NewCard, QueueRules, Reader, Sight, WorkGraph,
@@ -136,4 +137,75 @@ async fn card_duties_the_persons_card_read_returns_them() {
         "control: no card"
     );
     assert_eq!(gone.duties, None, "no card, no duty read");
+}
+
+/// A duty row on a card the person sees that no build can read is left out
+/// of the card's duties and counted.
+#[tokio::test]
+async fn card_duties_a_duty_row_that_cannot_be_read_is_counted() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (work, settings) = board(&dir).await;
+    let on = card(&work, "on").await;
+    let mut queue = shipped_board_queue().expect("the shipped queue");
+    queue.triggers.clear();
+    let sight = Sight::new(Reader::Agent, BTreeSet::new());
+    let names = BoardNames::default();
+    let set = |duty: &str| AssignmentSet {
+        card: on.id.clone(),
+        duty: Some(duty.to_owned()),
+        owner: Some("orch".to_owned()),
+        assignee: Some("b-an1".to_owned()),
+        rank: Some(1),
+        state: state(QueueStateMeans::Waiting),
+        blocked_by: Vec::new(),
+        scope: "the scope".to_owned(),
+        author: Author::new("orch").expect("author"),
+    };
+    let rules = QueueRules {
+        queue: &queue,
+        sight: &sight,
+        names: &names,
+    };
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let mut rows = Vec::new();
+    for duty in ["ship", "check"] {
+        rows.push(
+            work.assignment_set(set(duty), None, rules, &["b-an1".to_owned()], &limits)
+                .await
+                .expect("assigned"),
+        );
+    }
+    let read = kanban_card_now(&work, &settings, on.id.as_str())
+        .await
+        .expect("read");
+    assert_eq!(read.duties_unreadable, None, "control: every row reads");
+
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("artifact"));
+    let mut row = work
+        .storage()
+        .get_node(&scope, &rows[1].id)
+        .await
+        .expect("row");
+    let at =
+        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
+            .expect("pin");
+    row.core.content = Some("not a duty".to_owned());
+    row.version = SnapshotWindow::open(at);
+    work.storage()
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![row],
+            edges: Vec::new(),
+            evict_file_paths: Vec::new(),
+        })
+        .await
+        .expect("broken row");
+
+    let read = kanban_card_now(&work, &settings, on.id.as_str())
+        .await
+        .expect("a duty row that cannot be read does not fail the read");
+    assert_eq!(read.duties_unreadable, Some(1), "counted");
+    let duties = read.duties.expect("duties");
+    assert_eq!(duties.len(), 1, "{duties:?}");
+    assert_eq!(duties[0].duty.as_deref(), Some("ship"));
 }

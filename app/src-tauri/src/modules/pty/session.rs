@@ -1,5 +1,5 @@
 use std::io::{self, Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -95,6 +95,53 @@ pub struct Session {
     /// Where this terminal's agent stands. Each signal is reported while it
     /// is held, so one read under it falls wholly before or after a signal.
     agent: Arc<Mutex<Option<AgentNow>>>,
+    /// Counts the chunks the reader takes from the program, so a repaint can
+    /// wait for output read after its resize call.
+    pub(super) printed: Arc<Printed>,
+}
+
+/// The count a new session keeps of its program's output.
+fn printed() -> Arc<Printed> {
+    Arc::default()
+}
+
+/// How many chunks the reader has taken from the program, and a wake-up for
+/// each. A repaint reads the count just after its resize call returns and
+/// waits for it to rise, so a chunk counted before that read never ends the
+/// wait.
+#[derive(Default)]
+pub(crate) struct Printed {
+    chunks: AtomicU64,
+    told: tokio::sync::Notify,
+}
+
+impl Printed {
+    /// One more chunk, as soon as the reader has it. Wakes every waiter.
+    pub(crate) fn mark(&self) {
+        // SeqCst pairs with `past`: a waiter that reads the old count was
+        // already registered, so this wake reaches it.
+        self.chunks.fetch_add(1, Ordering::SeqCst);
+        self.told.notify_waiters();
+    }
+
+    /// The chunks taken so far.
+    pub(crate) fn count(&self) -> u64 {
+        self.chunks.load(Ordering::SeqCst)
+    }
+
+    /// Once the count is past `seen`; at once when it already is.
+    /// Cancel-safe: it holds nothing but its registration.
+    pub(crate) async fn past(&self, seen: u64) {
+        loop {
+            // Registered when made, before the count is read: a mark after
+            // that read wakes it even though it has not yet been polled.
+            let told = self.told.notified();
+            if self.count() > seen {
+                return;
+            }
+            told.await;
+        }
+    }
 }
 
 /// A turn at sizing one terminal: while it is held no other resize lands, so a
@@ -926,6 +973,7 @@ pub(super) fn ended(
         })),
         resizing: Mutex::default(),
         agent: Arc::default(),
+        printed: printed(),
     })
 }
 
@@ -1009,6 +1057,7 @@ fn start_daemon_session(
         })),
         resizing: Mutex::default(),
         agent: Arc::default(),
+        printed: printed(),
     });
     start_threads(
         id,
@@ -1150,6 +1199,7 @@ pub(super) fn spawn_command(
         })),
         resizing: Mutex::default(),
         agent: Arc::default(),
+        printed: printed(),
     });
     let exit = Exit::Child(child, reaping);
     start_threads(id, &session, host, Feed::Local(reader), exit);
@@ -1164,6 +1214,7 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
     let answered = session.answered.clone();
     let fanout = session.fanout.clone();
     let writer = session.writer.clone();
+    let printed = session.printed.clone();
 
     let pending: Arc<Pending> =
         Arc::new((Mutex::new(Vec::with_capacity(READ_BUF)), Condvar::new()));
@@ -1197,6 +1248,11 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
             let mut agent_detect = AgentDetector::new();
             let mut dropped_bytes: u64 = 0;
             let mut take = |bytes: &[u8]| {
+                // Counted as soon as its read returns, before any filtering,
+                // so a count read later holds it.
+                if !bytes.is_empty() {
+                    printed.mark();
+                }
                 if !first_byte_r.load(Ordering::Relaxed) {
                     first_byte_r.store(true, Ordering::Release);
                     log::debug!("pty first byte after {}ms", spawn_at.elapsed().as_millis());
@@ -1283,6 +1339,9 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
                 },
             };
             agent_detect.finish(|t| on_agent(t.into_signal(id)));
+            // Nothing more will be read, so a repaint waiting for output
+            // stops at its hold rather than at its limit.
+            printed.mark();
             pending_r.1.notify_one();
             if dropped_bytes > 0 {
                 log::warn!("pty backpressure: dropped {dropped_bytes} bytes (cap {MAX_PENDING})");
@@ -1561,6 +1620,7 @@ mod tests {
             sink: Default::default(),
             resizing: Mutex::default(),
             agent: Arc::default(),
+            printed: printed(),
         });
 
         assert!(
@@ -1618,6 +1678,7 @@ mod tests {
             sink: Default::default(),
             resizing: Mutex::default(),
             agent: Arc::default(),
+            printed: printed(),
         });
 
         drop_session(session);

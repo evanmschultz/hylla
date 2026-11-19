@@ -1,0 +1,307 @@
+//! The command run stores, in memory and on files, through their trait.
+//!
+//! Every time is a fixed number the test builds. Nothing here reads a clock, sleeps or starts a
+//! process. Each file test works in its own temporary folder, removed when the test ends.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use hylla_runtime::command_run::{
+    COMMAND_RUN_SCHEMA_VERSION, CommandRunRecord, CommandRunState, CommandRunStore,
+    CommandRunStoreError, FileCommandRunStore, MemoryCommandRunStore, RecordReadError,
+};
+use uuid::Uuid;
+
+fn record(state: CommandRunState, asked_at_ms: u64) -> CommandRunRecord {
+    CommandRunRecord {
+        schema_version: COMMAND_RUN_SCHEMA_VERSION,
+        run_id: Uuid::new_v4(),
+        declared_run_id: "decl-1".to_owned(),
+        declared_run_name: "workspace tests".to_owned(),
+        argv: vec!["cargo".to_owned(), "test".to_owned()],
+        folder: PathBuf::from("/work/tree"),
+        asker: "builder-a".to_owned(),
+        card: Some("card-key".to_owned()),
+        timeout_ms: 60_000,
+        env_key_names: vec!["CARGO_TARGET_DIR".to_owned()],
+        asked_at_ms,
+        started_at_ms: None,
+        ended_at_ms: None,
+        state,
+        output_path: None,
+        output_bytes: 0,
+        output_bytes_cut: 0,
+        depends_on: None,
+    }
+}
+
+fn file_store(dir: &tempfile::TempDir) -> FileCommandRunStore {
+    FileCommandRunStore::open(dir.path().join("runs")).expect("the root opens")
+}
+
+/// The same checks for both stores: they must behave alike behind the trait.
+fn keeps_puts_replaces_and_lists(store: &dyn CommandRunStore) {
+    let first = record(CommandRunState::Asked, 2_000);
+    let second = record(CommandRunState::Passed, 1_000);
+    store.put_new(&first).expect("a new run is stored");
+    store.put_new(&second).expect("a second run is stored");
+
+    assert_eq!(store.get(first.run_id).expect("reads"), Some(first.clone()));
+    assert_eq!(store.get(Uuid::new_v4()).expect("reads"), None);
+
+    let running = CommandRunRecord {
+        state: CommandRunState::Running,
+        started_at_ms: Some(3_000),
+        ..first.clone()
+    };
+    store.replace(&running).expect("a stored run is replaced");
+    assert_eq!(
+        store.get(first.run_id).expect("reads"),
+        Some(running.clone())
+    );
+
+    let listing = store.list().expect("the store lists");
+    assert!(listing.unreadable.is_empty());
+    // Oldest asked first.
+    assert_eq!(listing.records, vec![second, running]);
+}
+
+fn refuses_a_second_put_and_a_replace_of_nothing(store: &dyn CommandRunStore) {
+    let first = record(CommandRunState::Asked, 1_000);
+    store.put_new(&first).expect("a new run is stored");
+
+    let again = CommandRunRecord {
+        asker: "someone else".to_owned(),
+        ..first.clone()
+    };
+    let refused = store.put_new(&again).expect_err("the id is taken");
+    assert!(matches!(
+        refused,
+        CommandRunStoreError::AlreadyStored { run_id } if run_id == first.run_id
+    ));
+    assert_eq!(store.get(first.run_id).expect("reads"), Some(first));
+
+    let unknown = record(CommandRunState::Asked, 1_000);
+    let refused = store.replace(&unknown).expect_err("nothing to replace");
+    assert!(matches!(
+        refused,
+        CommandRunStoreError::NotStored { run_id } if run_id == unknown.run_id
+    ));
+    assert_eq!(store.get(unknown.run_id).expect("reads"), None);
+}
+
+#[test]
+fn the_memory_store_keeps_puts_replaces_and_lists() {
+    keeps_puts_replaces_and_lists(&MemoryCommandRunStore::new());
+}
+
+#[test]
+fn the_file_store_keeps_puts_replaces_and_lists() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    keeps_puts_replaces_and_lists(&file_store(&dir));
+}
+
+#[test]
+fn the_memory_store_refuses_a_second_put_and_a_replace_of_nothing() {
+    refuses_a_second_put_and_a_replace_of_nothing(&MemoryCommandRunStore::new());
+}
+
+#[test]
+fn the_file_store_refuses_a_second_put_and_a_replace_of_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    refuses_a_second_put_and_a_replace_of_nothing(&file_store(&dir));
+}
+
+#[test]
+fn a_new_file_store_on_the_same_root_reads_what_was_kept() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let kept = CommandRunRecord {
+        state: CommandRunState::Failed { code: Some(101) },
+        ended_at_ms: Some(9_000),
+        ..record(CommandRunState::Asked, 1_000)
+    };
+    file_store(&dir).put_new(&kept).expect("stored");
+
+    let reopened = file_store(&dir);
+
+    assert_eq!(
+        reopened.get(kept.run_id).expect("reads"),
+        Some(kept.clone())
+    );
+    assert_eq!(reopened.list().expect("lists").records, vec![kept]);
+}
+
+#[test]
+fn a_run_folder_holds_only_the_whole_record_after_a_replace() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = file_store(&dir);
+    let first = record(CommandRunState::Asked, 1_000);
+    store.put_new(&first).expect("stored");
+    store
+        .replace(&CommandRunRecord {
+            state: CommandRunState::Running,
+            ..first.clone()
+        })
+        .expect("replaced");
+
+    let names = folder_names(&store.run_folder(first.run_id));
+
+    assert_eq!(names, vec!["record.json".to_owned()]);
+    // The new run's folder was filled under a staging name; none is left under the root.
+    assert_eq!(
+        folder_names(store.root()),
+        vec![first.run_id.hyphenated().to_string()]
+    );
+}
+
+#[test]
+fn a_list_and_a_get_skip_a_run_folder_still_being_filled() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = file_store(&dir);
+    let filling = Uuid::new_v4();
+    let staging = store
+        .root()
+        .join(format!(".staging-{}", filling.hyphenated()));
+    fs::create_dir(&staging).expect("a folder being filled");
+
+    let listing = store.list().expect("lists");
+
+    assert!(listing.records.is_empty());
+    assert!(listing.unreadable.is_empty());
+    assert_eq!(store.get(filling).expect("reads"), None);
+}
+
+#[test]
+fn the_file_store_gives_each_run_an_output_place_in_its_own_folder() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = file_store(&dir);
+    let run_id = Uuid::new_v4();
+
+    let output = store
+        .output_path(run_id)
+        .expect("the file store keeps output");
+
+    assert_eq!(output, store.run_folder(run_id).join("output.log"));
+    assert!(output.starts_with(store.root()));
+    assert_eq!(MemoryCommandRunStore::new().output_path(run_id), None);
+}
+
+#[test]
+fn a_file_store_root_must_be_absolute() {
+    let refused = FileCommandRunStore::open("relative/runs").expect_err("relative is refused");
+    assert!(matches!(
+        refused,
+        CommandRunStoreError::RootNotAbsolute { .. }
+    ));
+}
+
+/// The three ways a run's record breaks: not JSON, an unknown schema version, and no record
+/// file in the run's folder. Each returns the folder of the broken run.
+fn break_three_runs(store: &FileCommandRunStore) -> [(Uuid, PathBuf); 3] {
+    let not_json = record(CommandRunState::Running, 1_000);
+    let unknown_version = record(CommandRunState::Running, 1_000);
+    let missing = record(CommandRunState::Running, 1_000);
+    for broken in [&not_json, &unknown_version, &missing] {
+        store.put_new(broken).expect("stored");
+    }
+    let record_file = |run_id| store.run_folder(run_id).join("record.json");
+
+    fs::write(record_file(not_json.run_id), b"{ not json").expect("overwrite");
+
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&fs::read(record_file(unknown_version.run_id)).expect("read"))
+            .expect("the store wrote JSON");
+    value["schema_version"] = serde_json::json!(99);
+    fs::write(
+        record_file(unknown_version.run_id),
+        serde_json::to_vec(&value).expect("encode"),
+    )
+    .expect("overwrite");
+
+    fs::remove_file(record_file(missing.run_id)).expect("remove");
+
+    [not_json, unknown_version, missing].map(|run| (run.run_id, store.run_folder(run.run_id)))
+}
+
+#[test]
+fn a_list_names_each_broken_record_and_returns_the_readable_ones() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = file_store(&dir);
+    let good = record(CommandRunState::Passed, 500);
+    store.put_new(&good).expect("stored");
+    let [not_json, unknown_version, missing] = break_three_runs(&store);
+    let stray = store.root().join("not-a-run-id");
+    fs::create_dir(&stray).expect("a stray folder");
+
+    let listing = store.list().expect("a broken record never stops a list");
+
+    assert_eq!(listing.records, vec![good]);
+    let reason_at = |place: &Path| {
+        listing
+            .unreadable
+            .iter()
+            .find(|run| run.place == place)
+            .map(|run| &run.reason)
+    };
+    assert_eq!(listing.unreadable.len(), 4);
+    assert!(matches!(
+        reason_at(&not_json.1),
+        Some(RecordReadError::NotJson { .. })
+    ));
+    assert!(matches!(
+        reason_at(&unknown_version.1),
+        Some(RecordReadError::UnknownSchemaVersion { found: 99 })
+    ));
+    assert!(matches!(
+        reason_at(&missing.1),
+        Some(RecordReadError::Missing)
+    ));
+    assert!(matches!(
+        reason_at(&stray),
+        Some(RecordReadError::FolderNameNotRunId)
+    ));
+}
+
+#[test]
+fn a_get_of_a_broken_record_is_a_named_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = file_store(&dir);
+    let [not_json, unknown_version, missing] = break_three_runs(&store);
+
+    for (run_id, place) in [&not_json, &unknown_version, &missing] {
+        let (named, named_place, reason) =
+            match store.get(*run_id).expect_err("a broken record is not read") {
+                CommandRunStoreError::Unreadable {
+                    run_id,
+                    place,
+                    reason,
+                } => (run_id, place, reason),
+                other => panic!("expected Unreadable, got {other:?}"),
+            };
+        assert_eq!(named, *run_id);
+        assert_eq!(&named_place, place);
+        let expected = if *run_id == not_json.0 {
+            matches!(reason, RecordReadError::NotJson { .. })
+        } else if *run_id == unknown_version.0 {
+            matches!(reason, RecordReadError::UnknownSchemaVersion { found: 99 })
+        } else {
+            matches!(reason, RecordReadError::Missing)
+        };
+        assert!(expected, "run {run_id}: unexpected reason {reason:?}");
+    }
+}
+
+fn folder_names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(folder)
+        .expect("the run folder reads")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .into_string()
+                .expect("a UTF-8 name")
+        })
+        .collect();
+    names.sort();
+    names
+}

@@ -1,5 +1,5 @@
 //! `hylla_terminal_{list,close}` — the orchestrator's view of the desktop's
-//! terminals, and ending one. Every terminal is the desktop's (DL-429); the
+//! terminals, and ending one. Every terminal is the desktop's; the
 //! desktop's Settings and the phone list and close the same ones, by the same
 //! number, through the same daemon.
 

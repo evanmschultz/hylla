@@ -1448,6 +1448,26 @@ export interface CardAnswerOutcome {
   run_status: string | null;
   /** Why what the answer released was not pushed to the agents it held. */
   queue_push_failed?: string;
+  /**
+   * The names the answer reached that nobody holds now, or that who holds
+   * them could not be checked. Absent when the core has nothing to tell.
+   */
+  not_held?: NotHeld;
+}
+
+/**
+ * The names a write reached that nobody holds now — mirror of
+ * `hylla_fe_api::NotHeld`. The write is stored either way, and kept for each
+ * name.
+ */
+export interface NotHeld {
+  /**
+   * Each such name, as the write stores it. Empty when who holds the names
+   * could not be checked.
+   */
+  names: string[];
+  /** What that means for the write, in the core's own words. */
+  note: string;
 }
 
 /**
@@ -1515,6 +1535,12 @@ export interface CardChangeOutcome {
   colour?: string | null;
   /** Why what a move, an archive or a restore released was not pushed to the agents it held. */
   queue_push_failed?: string;
+  /**
+   * The names an edit of who the card goes to added that nobody holds now,
+   * or that who holds them could not be checked. Absent when the core has
+   * nothing to tell.
+   */
+  not_held?: NotHeld;
 }
 
 /** A move preserves the card fields even when no new version is written. */
@@ -1533,6 +1559,11 @@ export interface CardWriteOutcome {
   card_id: string;
   /** How many files were attached with it. */
   attached: number;
+  /**
+   * The names it reached that nobody holds now, or that who holds them could
+   * not be checked. Absent when the core has nothing to tell.
+   */
+  not_held?: NotHeld;
 }
 
 /** What a card delete closed — mirror of `hylla_fe_api::CardDeleteOutcome`. */
@@ -1603,13 +1634,16 @@ export interface KanbanBoard {
   recipients_default?: string[];
   /**
    * Everyone the person may pick on any card, each by its current name:
-   * every session connected within the declared window, the person and the
-   * defaults. Absent from a desktop that sends none.
+   * each session an agent holds now, then the person, then the declared
+   * defaults. The core decides who is on it; a session whose agent has ended
+   * is left off until a new agent takes its name. Absent from a desktop that
+   * sends none.
    */
   participants?: string[];
   /**
-   * The sessions among `participants`, each of which the person may take
-   * off the list. Absent from a desktop that sends none.
+   * The sessions connected within the declared window, each of which the
+   * person may take off the list. A session here is not always in
+   * `participants`. Absent from a desktop that sends none.
    */
   sessions?: string[];
   /**

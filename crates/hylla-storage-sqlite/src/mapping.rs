@@ -36,7 +36,7 @@ impl SqliteStorage {
     /// writes. Nullable `version`/`scheme`/`label`/`git_hash` bind as SQL `NULL`
     /// (never coerced to `0`/`""`).
     ///
-    /// NULL-pairing (DL-25) is enforced BY CONSTRUCTION: `version` +
+    /// NULL-pairing is enforced BY CONSTRUCTION: `version` +
     /// `scheme` are bound from ONE `Option<ReleaseStamp>` — `None` ⇒ both `NULL`,
     /// `Some` ⇒ both non-NULL — so a value-without-scheme (or scheme-without-
     /// value) row cannot be written from this API at all.
@@ -46,7 +46,7 @@ impl SqliteStorage {
     /// `(artifact_id, branch, snapshot)` differs from the offered mapping;
     /// [`SqliteError::DuplicateGitHash`] if a row for `(artifact_id, branch)`
     /// already carries this non-NULL `git_hash` at a DIFFERENT snapshot
-    /// (injective hash->ordinal, DL-82(3));
+    /// (injective hash->ordinal);
     /// [`SqliteError::Backend`] on a SQLite driver failure.
     pub async fn record_snapshot_version(
         &self,
@@ -328,7 +328,7 @@ fn hydrate_snapshot_version(
 }
 
 /// Rejects values that cannot name committed snapshot↔release identity while
-/// retaining DL-71's nonnegative unscaled band-0 compatibility.
+/// retaining the nonnegative unscaled band-0 compatibility.
 fn validate_mapping_snapshot(snapshot: i64, artifact: &ArtifactRef) -> Result<(), SqliteError> {
     if snapshot < 0 || (snapshot >= Snapshot::SCALE && snapshot % Snapshot::SCALE != 0) {
         return Err(SqliteError::SnapshotVersionNotCommitted {

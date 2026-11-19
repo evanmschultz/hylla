@@ -1,5 +1,5 @@
 //! A settings change an agent asks for is a question on the board, and the
-//! person's Approve or Deny is its answer (DL-483 item 3, DL-631 item 2).
+//! person's Approve or Deny is its answer.
 //!
 //! The question carries every row the change would write and the same as a
 //! person reads it, so the record of what was asked stays on the board with
@@ -140,7 +140,7 @@ impl WorkGraph {
 /// Whom an item by `person` goes to when they pick no one: `asker` first
 /// when it is a reply, then the declared default recipients
 /// (`board.recipients`) less each in `off`, the defaults its card took off
-/// ([`crate::taken_off`], DL-694 item 1), each by its current name, once, and
+/// ([`crate::taken_off`]), each by its current name, once, and
 /// never `person`. The composer starts from the same list, so an item no one
 /// picked for reaches whom the screen showed.
 ///
@@ -314,8 +314,8 @@ pub async fn decided_column(settings: &SettingsDb) -> Result<String, WorkError> 
 /// `developer`: `settings.db` records it with `to`, applying an approval
 /// whole in the same transaction, then the answer is written to whom the
 /// recorded decision names and the request's
-/// card leaves Waiting on you for [`decided_column`] in the same write
-/// (DL-561), since it no longer waits on the person.
+/// card leaves Waiting on you for [`decided_column`] in the same write,
+/// since it no longer waits on the person.
 ///
 /// The card's body becomes the outcome ([`outcome_words`]) in that write.
 ///

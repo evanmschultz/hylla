@@ -450,6 +450,7 @@ pub async fn hylla_kanban_board(state: State<'_, HyllaState>) -> Result<KanbanBo
     kanban_board(
         state.work(),
         state.settings(),
+        Some(state.board_sessions()),
         Some(state.card_answer().developer()),
     )
     .await
@@ -462,7 +463,7 @@ pub async fn hylla_kanban_board(state: State<'_, HyllaState>) -> Result<KanbanBo
 pub async fn hylla_kanban_board_mark(
     state: State<'_, HyllaState>,
 ) -> Result<KanbanBoardMark, String> {
-    kanban_board_mark(state.work(), state.settings())
+    kanban_board_mark(state.work(), state.settings(), Some(state.board_sessions()))
         .await
         .map_err(|e| e.to_string())
 }
@@ -478,6 +479,7 @@ pub async fn hylla_kanban_board_since(
     hylla_fe_api::board_sync::kanban_board_since(
         state.work(),
         state.settings(),
+        Some(state.board_sessions()),
         Some(state.card_answer().developer()),
         &request,
     )

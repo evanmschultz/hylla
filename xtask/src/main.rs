@@ -84,9 +84,10 @@
 //!              skills from constitutions/hylla.json; `install` writes only on a typed `yes`, and
 //!              `hook` is the SessionStart hook that loads the role XTASK_ROLE names (constitution.rs)
 //!   heavy-run  --holder <name> [--wait] -- <program> [args...] | --status: run one heavy command
-//!              under the builders' turn lock in the folder `.hylla/heavy-run.toml` declares;
-//!              refuses when that file or its `lock_root` is missing or wrong; among holders
-//!              that never remove a lock they do not hold, releases only its own lock
+//!              under the first free of the builders' two turn locks in the folder
+//!              `.hylla/heavy-run.toml` declares; refuses when that file or its `lock_root` is
+//!              missing or wrong; among holders that never remove a lock they do not hold,
+//!              releases only the lock it took
 //!              (heavy_run.rs)
 //! ```
 

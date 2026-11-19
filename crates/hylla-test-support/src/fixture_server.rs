@@ -1,4 +1,4 @@
-//! The ONE openai-compat loopback WIRE fixture (SF1a / DL-190).
+//! The ONE openai-compat loopback WIRE fixture (SF1a).
 //!
 //! Lives here, not in a consumer crate, because it had already forked: two
 //! `#[cfg(test)]`-private copies inside `hylla-llm` alone
@@ -64,7 +64,7 @@ fn reason_phrase(status: u16) -> &'static str {
 /// accepts exactly one connection, and replays `status`/`body` verbatim.
 /// Returns its `http://addr` base URL.
 ///
-/// SINGLE shared substrate (DL-190) — **copying this anywhere recreates the
+/// SINGLE shared substrate — **copying this anywhere recreates the
 /// two-diverged-copies defect it was consolidated to end.**
 ///
 /// A **WIRE** fixture, NOT a model double: it never branches on request

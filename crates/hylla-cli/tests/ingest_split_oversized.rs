@@ -148,7 +148,7 @@ async fn ingest(world: &World, artifact: &str) -> anyhow::Result<()> {
 }
 
 /// Declares the size this ingest splits at on the `code` type, as a user
-/// would, so the type and the ingest name one size (DL-395 item 3).
+/// would, so the type and the ingest name one size.
 async fn declare_code_split(world: &World, chars: usize) {
     let db = settings(world).await;
     for (key, row) in &world.rows {
@@ -450,7 +450,7 @@ async fn chunk_ids_stable_under_sibling_insert() {
     );
 }
 
-/// DL-319's "per ingest" half: THIS call's size decides the pieces, and the
+/// The split size's "per ingest" half: THIS call's size decides the pieces, and the
 /// global declaration does not. Read from the rows, never from the report —
 /// the piece widths are what prove which number the walk actually used.
 #[tokio::test(flavor = "multi_thread")]
@@ -682,7 +682,7 @@ fn line_col(text: &str, byte: i64) -> (i64, i64) {
 /// Every `calls` edge out of a split unit, and no other: a later piece calling
 /// its own HEAD is a real dependency, and without it that piece depends on
 /// nothing, computes dependency level 0 and is never re-summarised when the
-/// head changes (DL-348 items 2, 3).
+/// head changes.
 ///
 /// The same name also sits in a comment and on another type's method — both
 /// SAME-FILE declarations, whose own call sites this file can place. So the
@@ -804,7 +804,7 @@ async fn every_contains_span_opens_inside_the_parent_it_hangs_from() {
             > 1,
         "every piece of the nested unit hangs from one parent piece"
     );
-    // DL-348 item 7 read off the rows: the children hold these bytes, so no
+    // Read off the rows: the children hold these bytes, so no
     // piece keeps a second copy of them.
     for piece in &wide {
         assert_eq!(

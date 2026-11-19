@@ -791,7 +791,7 @@ fn assert_comment_event(event: &Value, item: &str, text: &str) {
     );
 }
 
-/// THE NAMED TEST (DL-554 item 1). A comment the person sends through the
+/// THE NAMED TEST. A comment the person sends through the
 /// shared write core reaches the session once, is recorded as delivered, and
 /// the session's ack records it as received; a second ack writes nothing.
 #[tokio::test(flavor = "multi_thread")]
@@ -843,7 +843,7 @@ async fn a_comment_the_person_sends_reaches_the_session_once_and_its_ack_is_reco
     assert!(channel_events(&rest).is_empty(), "stray events: {rest:?}");
 }
 
-/// Two sessions, each one name (DL-438 item 5, DL-619). Bound serves are
+/// Two sessions, each one name. Bound serves are
 /// known the moment they start, so the person can send a new card to one
 /// that has never written; and an older name of a session reaches it under
 /// its current name: an item stored before the rename, and a reply the
@@ -3068,8 +3068,8 @@ impl Serve {
     }
 }
 
-/// A change the person makes to the columns is not sent as a message
-/// (DL-574 item 5): the session is told its tool list changed, and the tools
+/// A change the person makes to the columns is not sent as a message:
+/// the session is told its tool list changed, and the tools
 /// that take a column name the columns as they are now. A sentinel comment
 /// after it arrives next, so the change was said once.
 #[tokio::test(flavor = "multi_thread")]
@@ -3184,8 +3184,8 @@ async fn a_serve_that_never_starts_records_no_board_name() {
 
 /// What a session writes through the real serve stores the id its name was
 /// bound with, as does the receipt it records, and the person's comment
-/// through the desktop's write core stores the person's own id (DL-438
-/// item 5). Read straight from the rows, through a handle that looks up
+/// through the desktop's write core stores the person's own id.
+/// Read straight from the rows, through a handle that looks up
 /// nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_a_session_and_the_person_write_stores_each_writers_id() {
@@ -3242,7 +3242,7 @@ async fn what_a_session_and_the_person_write_stores_each_writers_id() {
     serve.finish();
 }
 
-/// One live session per name (DL-438 item 5): a second `hylla serve` on a
+/// One live session per name: a second `hylla serve` on a
 /// name that is connected is refused at start, naming the live one, whether
 /// it asks by the name or by an older name of it, and serves nothing. A
 /// different name still starts beside it, and the name is free again once

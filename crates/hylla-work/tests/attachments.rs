@@ -360,7 +360,7 @@ fn a_symlink_swapped_in_after_attaching_never_serves_its_target() {
     );
 }
 
-/// BREAK-STAGE RED (DL-408 widens DL-405): a file whose name ENDS in `.env`
+/// BREAK-STAGE RED: a file whose name ENDS in `.env`
 /// holds secrets as surely as `.env` does, and is refused like it.
 #[test]
 fn break_red_a_file_named_like_prod_dot_env_is_never_attached() {

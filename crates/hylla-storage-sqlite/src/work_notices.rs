@@ -39,7 +39,7 @@ pub struct WorkNoticeRow {
 
 /// The table, created on a Compact file only. The key is its one index: a
 /// read mark and a clear find a row by key, and the list reads every row.
-/// `uuid` is the row's own uuid (DL-321) and its version.
+/// `uuid` is the row's own uuid and its version.
 pub(crate) fn ensure_schema(conn: &Connection) -> Result<(), SqliteError> {
     conn.execute_batch(concat!(
         "CREATE TABLE IF NOT EXISTS work_notices (

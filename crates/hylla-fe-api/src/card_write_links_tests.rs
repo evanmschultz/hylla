@@ -1433,7 +1433,7 @@ async fn a_refused_link_leaves_nothing_behind() {
 
 /// A mention of a declared default recipient that has never bound a session
 /// or written is by an id made for them then, kept, and the one their own
-/// writes later use (DL-681 item 2: a mention has a name and an id).
+/// writes later use: a mention has a name and an id.
 #[tokio::test]
 async fn a_mention_of_a_recipient_with_no_id_yet_makes_their_one_id() {
     let w = world().await;
@@ -1553,6 +1553,7 @@ async fn a_tag_reads_with_the_name_its_person_goes_by() {
         &w.work,
         &w.settings,
         None,
+        None,
         &crate::dto::KanbanBoardSinceRequest::default(),
     )
     .await
@@ -1565,10 +1566,10 @@ async fn a_tag_reads_with_the_name_its_person_goes_by() {
     assert_eq!(light.comments[1].links, tagged, "the board's list");
 }
 
-/// The person changes who a card goes to from the screen (DL-681 item 6):
-/// each name is checked as a pick is, a line names who changed what (DL-688
-/// item 3), a card may go to no one, and a change made with the title, text
-/// or links is refused with nothing changed.
+/// The person changes who a card goes to from the screen: each name is
+/// checked as a pick is, a line names who changed what, a card may go to no
+/// one, and a change made with the title, text or links is refused with
+/// nothing changed.
 #[tokio::test]
 async fn the_person_changes_who_a_card_goes_to() {
     let w = world().await;

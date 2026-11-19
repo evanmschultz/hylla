@@ -1,4 +1,4 @@
-//! Hierarchical `NodeId` construction (SPEC §6.9).
+//! Hierarchical `NodeId` construction.
 //!
 //! Node IDs are built as
 //! `<artifact_id>@<branch>/<file-path>/<section-slug-chain>/<paragraph-index>`
@@ -29,7 +29,7 @@ impl NodeId {
         self.0.as_str()
     }
 
-    /// The `_N` piece of a unit too large to embed whole (DL-320).
+    /// The `_N` piece of a unit too large to embed whole.
     ///
     /// Suffixes the LAST segment rather than adding one: a piece is the same
     /// logical unit, not a child of it, so a consumer splitting on `/` still
@@ -71,7 +71,7 @@ impl NodeIdBuilder {
     ///
     /// Takes `impl Into<String>` rather than requiring callers to derive a
     /// slug first: file-path segments are used verbatim (they are already
-    /// the canonical disambiguator for cross-file collisions per §6.9).
+    /// the canonical disambiguator for cross-file collisions).
     pub fn segment(mut self, segment: impl Into<String>) -> Self {
         self.segments.push(segment.into());
         self

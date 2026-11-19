@@ -253,6 +253,7 @@ async fn phone_check(free_cards: usize) {
         kanban_board_since(
             &work,
             &settings,
+            None,
             Some(&person),
             &KanbanBoardSinceRequest::default(),
         ),
@@ -273,7 +274,10 @@ async fn phone_check(free_cards: usize) {
         whole.cards.len(),
     );
     let mut ask = ask_of(&whole);
-    let mut last_mark = kanban_board_mark(&work, &settings).await.unwrap().mark;
+    let mut last_mark = kanban_board_mark(&work, &settings, None)
+        .await
+        .unwrap()
+        .mark;
 
     let id = |key: &str| work.id_for(WorkNodeKind::Card, key).unwrap();
     // Two comments, a question with a follow-up, and an outcome: a thread.
@@ -322,14 +326,14 @@ async fn phone_check(free_cards: usize) {
             .unwrap()
             .rows_read();
 
-        let (mark, mark_cost) = cost(&spy, &store, kanban_board_mark(&work, &settings)).await;
+        let (mark, mark_cost) = cost(&spy, &store, kanban_board_mark(&work, &settings, None)).await;
         let mark = mark.unwrap().mark;
         assert_ne!(mark, last_mark, "round {round}: the write moves the mark");
 
         let (reply, since_cost) = cost(
             &spy,
             &store,
-            kanban_board_since(&work, &settings, Some(&person), &ask),
+            kanban_board_since(&work, &settings, None, Some(&person), &ask),
         )
         .await;
         let reply = reply.unwrap();
@@ -345,14 +349,15 @@ async fn phone_check(free_cards: usize) {
         }
         ask = ask_of(&reply);
 
-        let (quiet, quiet_cost) = cost(&spy, &store, kanban_board_mark(&work, &settings)).await;
+        let (quiet, quiet_cost) =
+            cost(&spy, &store, kanban_board_mark(&work, &settings, None)).await;
         assert_eq!(quiet.unwrap().mark, mark, "no write, no move");
         last_mark = mark;
 
         let (again, again_cost) = cost(
             &spy,
             &store,
-            kanban_board_since(&work, &settings, Some(&person), &ask),
+            kanban_board_since(&work, &settings, None, Some(&person), &ask),
         )
         .await;
         let again = again.unwrap();

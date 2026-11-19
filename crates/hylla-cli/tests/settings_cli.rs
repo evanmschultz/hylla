@@ -241,7 +241,7 @@ async fn model_and_provider_rows_are_whole_and_validated() {
     );
 }
 
-/// DL-390, DL-394 item 3: every lagom ceiling a route names is a settings row.
+/// Every lagom ceiling a route names is a settings row.
 /// A fresh root reads the shipped definition and mints nothing; `set` stores a
 /// whole document after lagom's own reader and the sealed rule accept it; `get`
 /// shows what is stored and where it came from; `reset` returns to shipped.

@@ -1,7 +1,7 @@
 //! `hylla_graph_nav` (one-call multi-hop subgraph, scope-tunneling) and
 //! `hylla_imports_find` (the import-site reverse lookup facet).
 //!
-//! `hylla_graph_nav` answers a neighbourhood question in ONE call (DL-358): the
+//! `hylla_graph_nav` answers a neighbourhood question in ONE call: the
 //! nodes AND the edges between them, out to `max_hops`, in the declared
 //! direction and edge kinds, at the pin — absent pin = latest. The walk is
 //! [`hylla_search::analytics::neighbourhood()`]; this module projects it through
@@ -228,7 +228,7 @@ pub struct ImportsFindParams {
 
 #[tool_router(router = link_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
-    /// One-call multi-hop subgraph, scope-tunneling (DL-358).
+    /// One-call multi-hop subgraph, scope-tunneling.
     #[tool(
         name = "hylla_graph_nav",
         description = "Returns the neighbourhood of a start node in one call: nodes AND the edges \
@@ -638,7 +638,7 @@ mod tests {
         );
     }
 
-    /// DL-358: one call answers an incoming-edge question, with the edges, and
+    /// One call answers an incoming-edge question, with the edges, and
     /// the node limit's cut is reported rather than silent.
     #[tokio::test]
     async fn hylla_graph_nav_returns_incoming_edges_in_one_call_and_reports_cuts() {
@@ -872,7 +872,7 @@ mod tests {
         );
     }
 
-    /// DL-257: a `graph_nav` with no pin walks the latest band. The only edge
+    /// A `graph_nav` with no pin walks the latest band. The only edge
     /// to `late` opens at band 2, so reaching it proves the walk ran at HEAD,
     /// and the band-1 pin control proves it would not have otherwise.
     #[tokio::test]

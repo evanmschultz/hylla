@@ -2,12 +2,12 @@
 //! and the orch-only `hylla_settings_query_get` / `hylla_settings_query_set`
 //! that declare its defaults.
 //!
-//! `hylla_query` is DL-359's one round trip: each part is optional and declared
+//! `hylla_query` is one round trip: each part is optional and declared
 //! in the request, every asked part is returned, and the caller weights the parts
 //! to rank. Weights, `k` and the graph bounds default to DECLARED values —
 //! shipped definitions a settings.db row overrides — and the answer lists every
 //! value it ran with and where it came from. They are declared defaults, not
-//! tuned ones: no golden query set has measured them yet (DL-374 item 4).
+//! tuned ones: no golden query set has measured them yet.
 //!
 //! The pipeline is [`hylla_search::hybrid`]. This module resolves authority and
 //! declarations, embeds the vector part's text, and projects the answer through
@@ -263,7 +263,7 @@ pub struct QuerySettingsOutput {
 
 #[tool_router(router = query_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
-    /// One composable keyword + vector + graph query (DL-359).
+    /// One composable keyword + vector + graph query.
     #[tool(
         name = "hylla_query",
         description = "One query mixing keyword, vector and graph parts; ask for any of them. \
@@ -713,7 +713,7 @@ mod tests {
         out.items.iter().map(|i| i.name.clone()).collect()
     }
 
-    /// DL-320 item 4: a vector part over an artifact labelled structural-only
+    /// A vector part over an artifact labelled structural-only
     /// is refused rather than answered empty; the keyword part alone still
     /// answers over the same artifact.
     #[tokio::test]
@@ -751,7 +751,7 @@ mod tests {
         assert_eq!(names(&out)[0], "parse_tokens");
     }
 
-    /// DL-359: keyword, vector and graph in ONE call. The text match, the
+    /// Keyword, vector and graph in ONE call. The text match, the
     /// meaning-only match and the graph neighbours all come back, each hit
     /// carrying every part's own score.
     #[tokio::test]

@@ -1,4 +1,4 @@
-//! Slug derivation for the hierarchical section-slug chain (SPEC §6.9).
+//! Slug derivation for the hierarchical section-slug chain.
 //!
 //! `derive_slug` turns a heading title into the deterministic, URL-safe
 //! fragment used as a node-ID path segment: lowercase, spaces become
@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 
-/// Derives a deterministic slug from a heading title per SPEC §6.9.
+/// Derives a deterministic slug from a heading title.
 ///
 /// Algorithm: strip every character that is neither alphanumeric nor
 /// whitespace (this removes markdown heading markers like `##` and any other
@@ -27,13 +27,13 @@ use std::collections::HashMap;
 /// content at all (e.g. `"---"` or `"!!!"`). Without this, `derive_slug`
 /// would return `""`, and [`SlugDeduper::next`] would then mint
 /// leading-hyphen segments (`""`, `"-2"`, `"-3"`, ...) for repeat
-/// occurrences — a node-ID path segment that violates the SPEC §6.9
+/// occurrences — a node-ID path segment that violates the
 /// slug-chain contract (every segment must be a non-empty, non-hyphen-led
 /// token).
 const EMPTY_TITLE_FALLBACK: &str = "section";
 
 /// This is a from-scratch reimplementation, not an import of any `ta`
-/// module (§6.6.3 absolute discipline).
+/// module.
 pub fn derive_slug(title: &str) -> String {
     let cleaned: String = title
         .chars()
@@ -125,7 +125,7 @@ mod tests {
         // A title like "---" or "!!!" strips down to "" — without a
         // fallback this would later make `SlugDeduper::next` mint
         // leading-hyphen segments ("", "-2", "-3", ...), which violates the
-        // SPEC §6.9 slug-chain contract that every segment is non-empty and
+        // slug-chain contract that every segment is non-empty and
         // not hyphen-led.
         assert_eq!(derive_slug("---"), "section");
         assert_eq!(derive_slug("!!!"), "section");

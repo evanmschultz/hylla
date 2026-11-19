@@ -1,7 +1,7 @@
 //! The shipped harness floor, pointed at a probe's stub binary.
 //!
 //! A probe that drives a workflow end to end substitutes a shell script for `claude`, and the
-//! floor's `argv_allow` vouches `claude` and its launch flags (DL-375). Hand-writing a whole deny
+//! floor's `argv_allow` vouches `claude` and its launch flags. Hand-writing a whole deny
 //! set instead would exercise a policy nobody ships; vouching a program nothing executes would
 //! leave every spawn refused at its own program name. So the shipped document is taken and exactly
 //! one field moves: the stub joins the shipped list, and every shipped flag stays vouched, so a

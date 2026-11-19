@@ -1243,3 +1243,37 @@ async fn card_duties_a_card_read_returns_them_and_a_hidden_card_returns_none() {
         );
     }
 }
+
+/// `hylla_card_get` on a card the reader sees, one of whose duty rows no build can
+/// read: the read stands, that duty is left out, and `duties_unreadable` counts it.
+#[tokio::test]
+async fn card_duties_a_duty_row_that_cannot_be_read_is_counted() {
+    let board = Board::new().await;
+    let on = board.card("visible-duty-card", "ready").await;
+    board
+        .assign(&on, Some("ship"), "b-x", Vec::new(), None)
+        .await;
+    let broken = board
+        .assign(&on, Some("check"), "b-y", Vec::new(), None)
+        .await;
+    let serve = board.serve().await;
+    let read = || CardGetParams {
+        card_id: "visible-duty-card".to_owned(),
+        include_threads: Some(false),
+        include_position: None,
+    };
+    let card = serve.run_card_get(read()).await.expect("card");
+    assert_eq!(card.duties_unreadable, None, "control: every row reads");
+
+    board.corrupt(&broken.id).await;
+    let card = serve
+        .run_card_get(read())
+        .await
+        .expect("a duty row that cannot be read does not fail the read");
+    assert_eq!(card.duties_unreadable, Some(1), "counted");
+    let duties = card.duties.as_ref().expect("a card read reads its duties");
+    assert_eq!(duties.len(), 1, "{duties:?}");
+    assert_eq!(duties[0].duty.as_deref(), Some("ship"));
+    let text = serde_json::to_string(&card).expect("json");
+    assert!(text.contains("\"duties_unreadable\":1"), "{text}");
+}

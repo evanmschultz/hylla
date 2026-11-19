@@ -1,6 +1,7 @@
 use std::io::Write;
 use std::process::Stdio;
 
+use hylla_test_support::rows::{EmbeddingRow, NodeRow, ScopeKey, Window};
 use serde_json::{Value, json};
 
 mod settings_rows;
@@ -26,18 +27,17 @@ async fn a_corrupt_work_vector_is_reported_once_on_real_serve_stderr() {
         let start = hylla_model::Snapshot::committed(1)
             .expect("snapshot")
             .value();
-        conn.execute(
-            "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
-             VALUES ('artifact', ?1, 'main', ?2, 'fn', 'broken', ?3)",
-            rusqlite::params![ARTIFACT, NODE, start],
-        ).expect("node");
+        let scope = ScopeKey::artifact(ARTIFACT, "main");
+        NodeRow::new(scope, NODE, Window::open(start))
+            .kind("fn")
+            .name("broken")
+            .insert(&conn)
+            .expect("node");
         conn.execute("UPDATE nodes SET version_end=-1 WHERE node_id=?1", [NODE])
             .expect("corrupt fixture window");
-        conn.execute(
-            "INSERT INTO node_embeddings (scope_kind, artifact_id, branch, node_id, facet,
-             embedding, version_start) VALUES ('artifact', ?1, 'main', ?2, 'content', zeroblob(32), ?3)",
-            rusqlite::params![ARTIFACT, NODE, start],
-        ).expect("vector");
+        EmbeddingRow::new(scope, NODE, "content", vec![0u8; 32], Window::open(start))
+            .insert(&conn)
+            .expect("vector");
     }
     let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", &data)

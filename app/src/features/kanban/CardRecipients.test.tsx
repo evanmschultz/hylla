@@ -324,6 +324,47 @@ describe("who a card goes to", () => {
     ).toBe(true);
   });
 
+  it.each([
+    [
+      {
+        names: ["planner"],
+        note: "nobody holds this name now; it is kept for the next agent that takes it",
+      },
+      "Now goes to lead and planner. planner: nobody holds this name now; it is kept for the next agent that takes it",
+    ],
+    [
+      {
+        names: [],
+        note: "Hylla could not check who holds these names now; the message is stored",
+      },
+      "Now goes to lead and planner. Hylla could not check who holds these names now; the message is stored",
+    ],
+  ])("says what the core told of a name added that nobody holds, %j, in its own words", async (notHeld, said) => {
+    panel(() => ({
+      card_id: CARD,
+      column: "todo",
+      version: "v8",
+      archived: false,
+      not_held: notHeld,
+    }));
+    const dialog = begin();
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "planner" }));
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    });
+    // On the card's status line, which a screen reader hears.
+    const line = screen.getByTestId("kanban-answer-status");
+    expect(line.getAttribute("role")).toBe("status");
+    await waitFor(() => expect(line.textContent).toBe(said));
+  });
+
+  it("keeps a name the card goes to shown and ticked, though the board no longer offers it", () => {
+    panel(undefined, { ...boardCard(), to: ["lead", "ended"] });
+    const dialog = begin();
+    expect(ticked(dialog, "ended")).toBe(true);
+    expect(ticked(dialog, "lead")).toBe(true);
+  });
+
   it("names the dialog and group with one visible title", () => {
     panel();
     fireEvent.click(

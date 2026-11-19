@@ -1,6 +1,6 @@
 //! A deterministic stand-in for a MODEL-driven enrichment agent, spending no tokens.
 //!
-//! DL-193 puts every summary behind a spawned harness agent, so nothing can observe a spawn end to
+//! Every summary is behind a spawned harness agent, so nothing can observe a spawn end to
 //! end without a program that behaves like one. This is that program: it reads the `.mcp.json` its
 //! run dir was seeded with, opens a real stdio MCP session against whatever upstream that file
 //! DECLARES, and drains the enrichment frontier through the shipped wire tools. It is test

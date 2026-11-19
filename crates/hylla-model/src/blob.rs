@@ -1,4 +1,4 @@
-//! `BlobRef` — the content-addressed blob-reference triple (SPEC §6.6.6).
+//! `BlobRef` — the content-addressed blob-reference triple.
 //!
 //! Binary content (original doc bytes, rendered page images) must never live
 //! in the graph itself — the same "no bytes in the graph" prohibition that

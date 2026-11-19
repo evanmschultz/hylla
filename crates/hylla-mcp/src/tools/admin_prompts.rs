@@ -503,7 +503,7 @@ mod tests {
         );
     }
 
-    /// DL-383 item 2 over the shipped layer, through MCP: a user profile joins
+    /// Over the shipped layer, through MCP: a user profile joins
     /// the shipped `default` — never copied into a row here — with the user's
     /// own component. A body the user then writes at a coordinate `default`
     /// ships a body for is refused, naming the profile and both components.
@@ -633,7 +633,7 @@ mod tests {
         );
     }
 
-    /// DL-383 item 2 through the one surface that writes bodies: a body that
+    /// Through the one surface that writes bodies: a body that
     /// would give a stored profile two bodies for one kind is refused as the
     /// caller's to fix, naming the profile, and nothing is written. The control
     /// is the same write into a component no profile joins with the holder.

@@ -19,7 +19,7 @@ use crate::work_board::{CardChangeError, KanbanBoardError, changed, declared_col
 
 /// The `work.db` write a snapshot belongs to, as the board counts writes.
 fn write_number(at: hylla_model::Snapshot) -> i64 {
-    at.value() / hylla_model::Snapshot::SCALE
+    at.band()
 }
 
 /// The limits on what `by` writes: none on the length of the person's own

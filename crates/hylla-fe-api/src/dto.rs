@@ -967,13 +967,15 @@ pub struct KanbanBoard {
     #[serde(default)]
     pub recipients_default: Vec<String>,
     /// Everyone the person may pick on any card, each by the one name it
-    /// currently goes by: every session connected within the declared
-    /// `board.sessions` window, the person, and the declared defaults. A
-    /// card's writers are pickable on that card too.
+    /// currently goes by: every session an agent holds now, the person, and
+    /// the declared defaults, as [`hylla_work::NamesOffered::offered`]. A
+    /// card's writer is pickable only when this list holds it.
     #[serde(default)]
     pub participants: Vec<String>,
-    /// The sessions among [`Self::participants`], each by its bound name:
-    /// the ones the person may remove from the board.
+    /// The sessions connected within the declared `board.sessions` window,
+    /// each by its bound name: the ones the person may remove from the
+    /// board. A session here is not always offered in
+    /// [`Self::participants`].
     #[serde(default)]
     pub sessions: Vec<String>,
     /// Older names, each mapped to the current name it means: shown as that

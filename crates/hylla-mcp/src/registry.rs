@@ -52,8 +52,8 @@ pub enum AuthorityClass {
     /// [`Self::Wm`], gated as a corpus-scope privilege.
     C,
     /// GDD WORKING-BAND write + fixed SESSION/SHADOW identity: `hylla_graph_edit`,
-    /// its four staged Mode-2 metadata legs, and the shadow-lifecycle tools
-    /// (whose read sides ride the same fixed shadow identity). Pins: artifact+
+    /// its four staged Mode-2 metadata legs, and the `hylla_gdd_*` session legs
+    /// (`hylla_gdd_read` reads on the same fixed identity). Pins: artifact+
     /// branch + working-band snapshot + a FIXED session/shadow id the agent
     /// cannot forge — writes land only in that session's working band.
     WgS,
@@ -97,7 +97,7 @@ pub enum ToolCategory {
     Concept,
     /// Deterministic skill layer.
     Skill,
-    /// GDD graph-edit + shadow lifecycle.
+    /// GDD graph-edit and its session lifecycle.
     Gdd,
     /// Privileged ingest lifecycle.
     Ingest,
@@ -837,7 +837,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // only the orchestrator's unpinned serve reads it.
     ToolSpec {
         wire_name: "hylla_card_get",
-        summary: "Reads one kanban card with its comments, questions (and answers) and outcomes. The lines recording a move, pin, style, archive, edit, re-parent or recipients change are its history, not its thread: the orchestrator reads them with hylla_card_history. A card-pinned agent reads only its pinned card: the reply's card_id is your own card's key, the one a link to your card names. The orchestrator reads any card, by its whole key or the start of exactly one key; a start several keys share is refused naming them. include_threads false leaves the comments, questions and outcomes out, keeping their counts, the card's own text and parent_card_id, and threads_omitted says so. include_position true also gives the card's position, its place in its column counted from 0; counting it reads every card in that column. Without it, pinned, saved_order_index and updated_seq still order the column, as saved_order_index says. duties lists the card's duties: who answers for each, who holds it, its state and what it waits on; a blocker you cannot see is only counted, and duties_unreadable counts duty rows that could not be read.",
+        summary: "Reads one kanban card: its own text, parent_card_id and the counts of its comments, questions (and answers) and outcomes. The comments, questions and outcomes themselves are left out unless include_threads is true, and threads_omitted says so; read one entry with hylla_board_entry_get. The lines recording a move, pin, style, archive, edit, re-parent or recipients change are its history, not its thread: the orchestrator reads them with hylla_card_history. A card-pinned agent reads only its pinned card: the reply's card_id is your own card's key, the one a link to your card names. The orchestrator reads any card, by its whole key or the start of exactly one key; a start several keys share is refused naming them. include_position true also gives the card's position, its place in its column counted from 0; counting it reads every card in that column. Without it, pinned, saved_order_index and updated_seq still order the column, as saved_order_index says. duties lists the card's duties: who answers for each, who holds it, its state and what it waits on; a blocker you cannot see is only counted, and duties_unreadable counts duty rows that could not be read.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::O,
@@ -915,7 +915,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_board_get",
-        summary: "Orch-only: lists kanban cards with their comments, questions and outcomes; the lines recording each card's moves and other changes are in hylla_card_history. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out; under card_ids it holds no on_board or archived count, because no other card is read, and naming an archived card without include_archived refuses the read. include_position true also gives each card's position, its place in its column counted from 0; counting it reads every card in those columns. Without it, pinned, saved_order_index and updated_seq still order each column, as saved_order_index says.",
+        summary: "Orch-only: lists kanban cards with the counts of their comments, questions and outcomes. The comments, questions and outcomes themselves are left out unless include_threads is true, and filtered.threads_omitted says so; read one entry with hylla_board_entry_get. The lines recording each card's moves and other changes are in hylla_card_history. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since). The filtered field counts what each filter left out; under card_ids it holds no on_board or archived count, because no other card is read, and naming an archived card without include_archived refuses the read. include_position true also gives each card's position, its place in its column counted from 0; counting it reads every card in those columns. Without it, pinned, saved_order_index and updated_seq still order each column, as saved_order_index says.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -1458,8 +1458,8 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::WgS,
         planned: false,
     },
-    // WgS and NON-mutating, like hylla_shadow_diff: a read riding the same fixed
-    // session identity as the write legs, so it stays out of the F2 gated-write
+    // `hylla_gdd_read` is WgS and NON-mutating: a read riding the same fixed
+    // session identity as the write legs, so it stays out of the gated-write
     // inventory while keeping the write family's pins.
     ToolSpec {
         wire_name: "hylla_gdd_read",
@@ -1471,46 +1471,6 @@ pub const REGISTRY: &[ToolSpec] = &[
                   disk.",
         category: ToolCategory::Gdd,
         mutating: false,
-        authority: AuthorityClass::WgS,
-        planned: false,
-    },
-    ToolSpec {
-        wire_name: "hylla_shadow_copy",
-        summary: "Creates a shadow workspace (a sibling branch) from a live artifact snapshot.",
-        category: ToolCategory::Gdd,
-        mutating: true,
-        authority: AuthorityClass::WgS,
-        planned: false,
-    },
-    // `hylla_shadow_delete` closes a whole branch, so it refuses any name
-    // outside the `shadow/` namespace, any branch an ingest recorded, and
-    // every bound spawn.
-    ToolSpec {
-        wire_name: "hylla_shadow_delete",
-        summary: "Discards a shadow branch (named shadow/…): closes every open node and edge in \
-                  it at one new committed snapshot. Reads pinned before that snapshot still see \
-                  it; the live branch is untouched. Refused for a spawn pinned to an artifact, \
-                  and for a branch an ingest recorded. Refused with nothing closed if another \
-                  write lands on the shadow during the delete; call again.",
-        category: ToolCategory::Gdd,
-        mutating: true,
-        authority: AuthorityClass::WgS,
-        planned: false,
-    },
-    ToolSpec {
-        wire_name: "hylla_shadow_diff",
-        summary: "Diffs a shadow branch's nodes against its live parent branch.",
-        category: ToolCategory::Gdd,
-        mutating: false,
-        authority: AuthorityClass::WgS,
-        planned: false,
-    },
-    ToolSpec {
-        wire_name: "hylla_shadow_merge",
-        summary: "Promotes a shadow branch's nodes/edges onto its live parent as one new \
-                  snapshot.",
-        category: ToolCategory::Gdd,
-        mutating: true,
         authority: AuthorityClass::WgS,
         planned: false,
     },
@@ -1702,8 +1662,8 @@ mod tests {
     /// disk/graph mutation. Derived FROM the registry class (not a hand-list of
     /// gated call sites), then pinned against the expected set: a NEW WgS write
     /// tool added without wiring the gate fails this LOUD (name/count mismatch),
-    /// closing the silent-authority-bypass class the shadow legs slipped through.
-    /// `hylla_shadow_diff` is WgS but NON-mutating (a read riding the shadow
+    /// closing the silent-authority-bypass class.
+    /// `hylla_gdd_read` is WgS but NON-mutating (a read riding the session
     /// identity), so it is correctly OUT of the gated write surface.
     #[test]
     fn wgs_mutating_write_surface_is_exactly_the_authority_gated_set() {
@@ -1721,9 +1681,6 @@ mod tests {
             "hylla_gdd_commit",
             "hylla_gdd_abandon",
             "hylla_gdd_resume",
-            "hylla_shadow_copy",
-            "hylla_shadow_delete",
-            "hylla_shadow_merge",
         ]
         .into_iter()
         .collect();
@@ -2075,10 +2032,6 @@ mod tests {
             ("hylla_gdd_abandon", WgS),
             ("hylla_gdd_resume", WgS),
             ("hylla_gdd_read", WgS),
-            ("hylla_shadow_copy", WgS),
-            ("hylla_shadow_delete", WgS),
-            ("hylla_shadow_diff", WgS),
-            ("hylla_shadow_merge", WgS),
             ("hylla_ingest", P),
         ];
         assert_eq!(
