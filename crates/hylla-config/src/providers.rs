@@ -81,7 +81,7 @@ pub enum ProviderAuthMode {
 
 /// The variables Hylla itself sets for a process it spawns, each with why a
 /// declaration may never name it. Matched by exact name: a person's own
-/// variable is never refused for sharing the `HYLLA_` prefix (DL-588).
+/// variable is never refused for sharing the `HYLLA_` prefix.
 pub const RESERVED_ENV_NAMES: &[(&str, &str)] = &[(
     crate::data_dir::DATA_DIR_VAR,
     "a run binds it to the state root every server it starts must open, \
