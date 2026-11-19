@@ -998,8 +998,9 @@ mod tests {
         }
     }
 
-    /// The public open upgrades a made-up file of every earlier format: a
-    /// second, plain connection then reads this build's version from the file.
+    /// The public open upgrades a made-up file of every earlier format: the
+    /// handle it returns writes a run and reads it back, and a second, plain
+    /// connection reads this build's version from the file.
     #[tokio::test]
     async fn the_public_open_upgrades_every_earlier_format() {
         for format in 0..SCHEMA_VERSION {
@@ -1016,6 +1017,32 @@ mod tests {
             let db = crate::AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
                 .await
                 .unwrap_or_else(|e| panic!("format {format}: the open failed: {e}"));
+            let written = crate::RunMeta {
+                run_id: "run-after-upgrade".to_owned(),
+                workflow_id: None,
+                agent_id: "agent".to_owned(),
+                run_kind: "enrichment".to_owned(),
+                step_key: Some("s1".to_owned()),
+                harness: "claude".to_owned(),
+                model: "opus".to_owned(),
+                started_ms: 1,
+                ended_ms: Some(1_001),
+                outcome: "ok".to_owned(),
+                usage_json: r#"{"in":10,"out":20}"#.to_owned(),
+                transcript_xxh64: "deadbeef".to_owned(),
+                applied_deny_json: None,
+                failure_detail: None,
+                workflow_run_id: None,
+                output_bytes: None,
+            };
+            db.promote(&written, &[], &[])
+                .await
+                .unwrap_or_else(|e| panic!("format {format}: a run could not be written: {e}"));
+            assert_eq!(
+                db.run("run-after-upgrade").await.expect("read the run"),
+                Some(written),
+                "format {format}: the run written through the opened handle"
+            );
             drop(db);
 
             let seen = file_conn(dir.path());

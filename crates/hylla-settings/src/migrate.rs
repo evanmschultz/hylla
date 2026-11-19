@@ -3695,10 +3695,14 @@ mod tests {
         }
     }
 
-    /// The public open upgrades a made-up file of every earlier format: a
-    /// second, plain connection then reads this build's version from the file.
+    /// The public open upgrades a made-up file of every earlier format: the
+    /// handle it returns reads a phone link saved before the newest step with
+    /// that step's value, and a second, plain connection reads this build's
+    /// version from the file.
     #[tokio::test]
     async fn the_public_open_upgrades_every_earlier_format() {
+        /// The first step makes the `settings` table.
+        const FIRST_FORMAT_WITH_SETTINGS: i64 = 1;
         let dir = tempfile::tempdir().expect("tempdir");
         let ladder_path = dir.path().join("ladder.db");
         let ladder = Connection::open(&ladder_path).await.expect("open");
@@ -3709,10 +3713,41 @@ mod tests {
                 std::fs::copy(&ladder_path, &path).expect("copy the earlier format");
             }
             let utf8 = camino::Utf8PathBuf::from_path_buf(path.clone()).expect("utf8");
+            // A phone link saved before the newest step: it lacks the repaint wait limit, and
+            // its hold is longer than any shipped wait, so the step must give the hold's value.
+            let mut saved =
+                serde_json::to_value(crate::shipped_phone_link().expect("shipped")).expect("json");
+            let tuning = saved["tuning"].as_object_mut().expect("tuning");
+            tuning.remove("repaint_wait_limit_ms").expect("the field");
+            tuning.insert("repaint_hold_ms".to_owned(), 3_600_000.into());
+            let seeded = rusqlite::Connection::open(&path)
+                .expect("a plain connection")
+                .execute(
+                    "INSERT INTO settings (key, value, updated_at) \
+                     VALUES ('phone_link', ?1, '2020-01-01T00:00:00Z')",
+                    [saved.to_string()],
+                )
+                .is_ok();
+            assert_eq!(
+                seeded,
+                format >= FIRST_FORMAT_WITH_SETTINGS,
+                "format {format}: whether the earlier file can hold a settings row"
+            );
 
             let db = crate::SettingsDb::open(&utf8)
                 .await
                 .unwrap_or_else(|e| panic!("format {format}: the open failed: {e}"));
+            let link = db.phone_link().await.unwrap_or_else(|e| {
+                panic!("format {format}: the phone link could not be read: {e}")
+            });
+            assert_eq!(
+                link.map(|link| (
+                    link.tuning.repaint_hold_ms,
+                    link.tuning.repaint_wait_limit_ms
+                )),
+                seeded.then_some((3_600_000, 3_600_000)),
+                "format {format}: the phone link read through the opened handle"
+            );
             drop(db);
 
             let seen = rusqlite::Connection::open(&path).expect("a plain connection");
