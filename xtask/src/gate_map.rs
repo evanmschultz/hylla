@@ -290,21 +290,6 @@ pub const RULES: &[Rule] = &[
         effects: &[Prose],
         why: "planning prose",
     },
-    Rule {
-        pat: Pat::File("REGRESSION_EVIDENCE.md"),
-        effects: &[Prose],
-        why: "a regression audit's evidence, which no test reads",
-    },
-    Rule {
-        pat: Pat::File("REGRESSION_EVIDENCE.index.txt"),
-        effects: &[Prose],
-        why: "a regression audit's evidence, which no test reads",
-    },
-    Rule {
-        pat: Pat::File("REGRESSION_EVIDENCE.raw.json"),
-        effects: &[Prose],
-        why: "a regression audit's evidence, which no test reads",
-    },
     // A test that depends on ignore rules writes its own `.gitignore` into a temp repository.
     Rule {
         pat: Pat::File(".gitignore"),
@@ -2647,9 +2632,6 @@ mod tests {
         for f in [
             "SECURITY.md",
             "CONNECTIONS_PARADOX_KICKOFF.md",
-            "REGRESSION_EVIDENCE.md",
-            "REGRESSION_EVIDENCE.index.txt",
-            "REGRESSION_EVIDENCE.raw.json",
             ".gitignore",
             ".worktreeinclude",
         ] {
