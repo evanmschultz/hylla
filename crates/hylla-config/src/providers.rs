@@ -1495,8 +1495,11 @@ mod tests {
 
     /// Each plain way a key lands in `response_format`: a credential field
     /// name beside the declared type, and a `Bearer ` or `sk-` value at depth.
-    fn response_formats_with_a_credential() -> [String; 3] {
+    fn response_formats_with_a_credential() -> [String; 4] {
         [
+            format!(
+                r#"{{"type":"json_schema","json_schema":{{"schema":{{"properties":{{"api_key":"{PASTED}"}}}}}}}}"#
+            ),
             format!(r#"{{"type":"json_object","api_key":"{PASTED}"}}"#),
             format!(r#"{{"type":"json_object","x":{{"y":"Bearer {PASTED}"}}}}"#),
             format!(r#"{{"type":"json_object","x":["sk-{PASTED}"]}}"#),
@@ -1524,7 +1527,9 @@ mod tests {
     }
 
     /// The resolve path refuses a credential in `response_format` from a config
-    /// file and from a settings row that never went through `validate`.
+    /// file and from a settings row that never went through `validate`. Text
+    /// that is not JSON passes this screen: the wire adapter refuses it before
+    /// any request.
     #[test]
     fn the_resolve_path_refuses_a_credential_in_response_format() {
         let provider = ProviderRef::parse("p").unwrap();
@@ -1562,6 +1567,49 @@ mod tests {
             );
             assert_renders_no_value(&err, &declared);
         }
+    }
+
+    /// A JSON schema whose property names are words from the credential list.
+    /// A property's value is an object, never a string.
+    const SCHEMA_WITH_LISTED_NAMES: &str = r#"{"type":"json_schema","json_schema":{"name":"kv","schema":{"type":"object","properties":{"key":{"type":"string"},"value":{"type":"string"},"token":{"type":"array","items":{"type":"string"}},"secret":{"type":"object","properties":{"password":{"type":"string"},"auth":{"type":"boolean"}}}}}}}"#;
+
+    /// `response_format` holds the operator's schema, whose property names are
+    /// their own words: a listed name is refused there only when its value is a
+    /// string. `request_extra` keeps refusing the name whatever its value.
+    #[test]
+    fn a_schema_property_with_a_listed_name_is_accepted_in_response_format() {
+        let mut setting = openrouter();
+        setting.response_format = Some(SCHEMA_WITH_LISTED_NAMES.to_owned());
+        setting
+            .validate("openrouter")
+            .expect("the settings surface accepts the schema");
+
+        let from_toml = cascade(&format!(
+            r#"
+            [providers.p]
+            base_url = "https://example.test/v1"
+            auth_mode = "none"
+            timeout_ms = 30000
+            connect_timeout_ms = 5000
+            response_format = '{SCHEMA_WITH_LISTED_NAMES}'
+            "#
+        ));
+        let resolved = resolve_provider(&from_toml, &ProviderRef::parse("p").unwrap())
+            .expect("the resolve path accepts the schema");
+        assert_eq!(
+            resolved.response_format.map(|r| r.value).as_deref(),
+            Some(SCHEMA_WITH_LISTED_NAMES)
+        );
+
+        let mut extra = openrouter();
+        extra.request_extra = Some(SCHEMA_WITH_LISTED_NAMES.to_owned());
+        let err = extra
+            .validate("openrouter")
+            .expect_err("request_extra keeps its rule");
+        assert!(
+            matches!(err, ConfigError::CredentialInRequestExtra { .. }),
+            "{err:?}"
+        );
     }
 
     /// `auth_mode = "none"` emits NO key leaf, so the round trip does not trip
