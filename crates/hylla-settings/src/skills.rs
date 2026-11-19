@@ -1,4 +1,4 @@
-//! The `usage_skills` repo: Hylla's harness usage-skill store (DL-88: Hylla ships harness
+//! The `usage_skills` repo: Hylla's harness usage-skill store (Hylla ships harness
 //! usage skills).
 //!
 //! WHY it exists: `hylla skill install` renders the human onboarding skill (and, later, the

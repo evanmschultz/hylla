@@ -1,6 +1,6 @@
-//! GDD edit-session identity registry (D7/D8, DL-82(5) full-equality binding).
+//! GDD edit-session identity registry (D7/D8, full-equality binding).
 //!
-//! Closes the DL-84 S2 cross-shadow-session clobber: the pre-D7 authority gate
+//! Closes the cross-shadow-session clobber: the pre-D7 authority gate
 //! only PRESENCE-checked a bound spawn's [`crate::TrustBinding`]-adjacent shadow
 //! identity, so TWO distinct session identities computing the SAME working band
 //! (identical artifact head) could each land open rows in it — the second
@@ -87,7 +87,7 @@ pub enum SessionBind {
 impl SettingsDb {
     /// Binds `(session_id, shadow_id)` to `(artifact_id, branch, band)` on the
     /// FIRST write, or verifies a later write presents the SAME identity
-    /// (DL-82(5) full equality) — and in BOTH cases ATOMICALLY claims a FRESH
+    /// (full equality) — and in BOTH cases ATOMICALLY claims a FRESH
     /// owner `generation` on the row (finding 3):
     ///
     /// - `INSERT ... ON CONFLICT DO NOTHING` is the atomic bind primitive: exactly
@@ -302,7 +302,7 @@ mod tests {
 
     /// First write BINDS; a same-identity re-write MATCHES with a FRESH generation
     /// (strictly newer than the bind's); a divergent identity CONFLICTS naming the
-    /// pinned identity (DL-84 S2 clobber reject).
+    /// pinned identity (clobber reject).
     #[tokio::test]
     async fn bind_then_match_then_conflict() {
         let db = db().await;

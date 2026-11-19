@@ -1,5 +1,5 @@
-//! The `lsp_servers` repo: the BYO Language Server registry (UNIT L1, DL-60
-//! fork 7 — settings.db is the ratified home).
+//! The `lsp_servers` repo: the BYO Language Server registry (UNIT L1 —
+//! settings.db is the ratified home).
 //!
 //! WHY it exists: code ingest builds cross-file edges from a real language
 //! server, and the GDD-IDE stack (hover/goto/format/lint) launches one too.
@@ -131,7 +131,7 @@ pub struct LspCandidate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<LspWorkspace>,
     /// This server's own limits on a code-navigation query, in place of the
-    /// session-wide `lsp.session_bounds` ones (DL-441: each server's definition
+    /// session-wide `lsp.session_bounds` ones (each server's definition
     /// carries the limit the user declares). `None` keeps the session-wide
     /// limits. Left unset when `None`, so declarations written before it
     /// existed hash as they did.
@@ -1277,8 +1277,7 @@ mod tests {
     /// server still resolves imports from the global typings cache under the
     /// user's home, so the graph would depend on what this machine holds. Each
     /// reads the checkout's installed `node_modules`, which a committed tree
-    /// lacks, so a package import resolves as the project installed it
-    /// (DL-567 item 2).
+    /// lacks, so a package import resolves as the project installed it.
     #[tokio::test]
     async fn typescript_family_declares_tsc_lsp_only() {
         let db = SettingsDb::open_in_memory().await.expect("open");
@@ -1616,8 +1615,8 @@ mod tests {
     }
 
     /// Every shipped server names the files that reshape its project, so it
-    /// can be kept warm across a commit that changes none of them (DL-603
-    /// item 1); one naming none would restart on every commit.
+    /// can be kept warm across a commit that changes none of them;
+    /// one naming none would restart on every commit.
     #[tokio::test]
     async fn every_shipped_server_names_what_restarts_it() {
         let db = SettingsDb::open_in_memory().await.expect("open");

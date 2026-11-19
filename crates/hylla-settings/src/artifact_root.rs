@@ -1,6 +1,6 @@
 //! Where an artifact@branch lives on THIS machine.
 //!
-//! Path ids and locators are relative to the artifact root (DL-348 item 4), so
+//! Path ids and locators are relative to the artifact root, so
 //! the corpus names no directory on any particular machine. Every surface that
 //! touches the FILES — GDD above all — therefore needs the anchor those
 //! relative paths resolve against, and settings.db is where machine-local state
