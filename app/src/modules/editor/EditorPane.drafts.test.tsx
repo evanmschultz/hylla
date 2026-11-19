@@ -260,6 +260,80 @@ describe("on the desktop, a file with unsaved changes at a quit", () => {
     expect(readDraft(NOTES)?.content).toBe("typed on disk\n");
   });
 
+  it("keeps newer typing and the unanswered older copy through quit and reopen", async () => {
+    files[NOTES] = "on disk\n";
+    const store = new MemoryRecoveryStore();
+    const seed = new DeviceDrafts(store);
+    installDeviceDrafts(seed);
+    await seed.load();
+    writeDraft(NOTES, "older unsaved words\n", baseOf("earlier disk\n"));
+    expect(await seed.flush()).toEqual([]);
+
+    const load = store.recoveryLoad.bind(store);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const loader = vi.spyOn(store, "recoveryLoad").mockImplementation(async () => {
+      await held;
+      return load();
+    });
+    const firstDrafts = new DeviceDrafts(store);
+    installDeviceDrafts(firstDrafts);
+    const loading = firstDrafts.load();
+    try {
+      const first = open();
+      await waitFor(() => expect(shown(first.container)).toBe("on disk"));
+      const content = first.container.querySelector<HTMLElement>(".cm-content");
+      if (content === null) throw new Error("the editor did not mount");
+      const view = EditorView.findFromDOM(content);
+      if (!view) throw new Error("no editor view");
+      act(() => {
+        view.dispatch({
+          changes: { from: 0, insert: "newer typing: " },
+          userEvent: "input",
+        });
+      });
+      await waitFor(() =>
+        expect(shown(first.container)).toBe("newer typing: on disk"),
+      );
+      await act(async () => {
+        release();
+        await loading;
+      });
+      const pending = await offer();
+      expect(within(pending).getByRole("button", { name: "Restore" })).toBeTruthy();
+      expect(within(pending).getByText(
+        "You typed here since. Restore replaces what you typed.",
+      )).toBeTruthy();
+      await act(async () => {
+        expect(await flushDrafts()).toEqual([]);
+      });
+      first.unmount();
+      loader.mockRestore();
+
+      const reopenedDrafts = new DeviceDrafts(store);
+      installDeviceDrafts(reopenedDrafts);
+      await reopenedDrafts.load();
+      const second = open();
+      await waitFor(() =>
+        expect(shown(second.container)).toBe("newer typing: on disk"),
+      );
+      fireEvent.click(await screen.findByRole("button", {
+        name: "Restore kept copy",
+      }));
+      await waitFor(() =>
+        expect(shown(second.container)).toBe("older unsaved words"),
+      );
+      expect(files[NOTES]).toBe("on disk\n");
+      expect(asked).toEqual([]);
+    } finally {
+      release();
+      await loading;
+      loader.mockRestore();
+    }
+  });
+
   it("with the file changed on disk since, offers the kept text and puts nothing into the file unasked", async () => {
     files[NOTES] = "changed by another program\n";
     writeDraft(NOTES, "typed on disk\n", baseOf("on disk\n"));
