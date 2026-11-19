@@ -12,7 +12,7 @@ mod serve_embed;
 mod settings_approval;
 mod settings_rows;
 
-use serve_embed::{DUMMY_TOKEN, Env, KEY_VAR, ORCH};
+use serve_embed::{DUMMY_TOKEN, Env, KEY_VAR, ORCH, card_embedded_by_a_serve};
 
 const ARTIFACT: &str = "github.com/hylla-io/embed-refusal";
 
@@ -228,9 +228,11 @@ fn a_vector_or_mixed_board_search_refuses_naming_the_variable() {
         json!({"query": "herons"}),
     );
     assert_eq!(found["cards"][0]["card_id"], json!("heron"), "{found}");
-    // Control: with the key present, vector board search serves.
+    // Control: with the key present, the serve's embed worker embeds the
+    // card and vector board search serves.
     // In the backlog: the person's yes to turning it on is a card too, and
     // the fixture model scores every text alike.
+    card_embedded_by_a_serve(&env.data_dir, "heron");
     let vector = serve_embed::ok(
         &env.data_dir,
         Some(DUMMY_TOKEN),

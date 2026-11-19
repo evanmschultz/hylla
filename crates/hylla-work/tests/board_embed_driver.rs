@@ -11,7 +11,10 @@ use hylla_settings::{
 };
 use hylla_storage_sqlite::BOARD_EMBED_PARKED_MS;
 use hylla_work::board_embed::worker_settings;
-use hylla_work::{AttachPolicy, AttachmentFile, NewWorkNode, WorkEdgeKind, WorkNodeKind};
+use hylla_work::{
+    AttachPolicy, AttachmentFile, BoardEmbedder, BoardQuery, BoardSearch, BoardSearchPage,
+    BoardVectors, MatchVia, NewWorkNode, WorkEdgeKind, WorkNodeKind,
+};
 use rig::{
     DIM, Provider, Rig, START_MS, WIDE, bytes_of, embed_row, limits, orch, until_idle, vector_of,
 };
@@ -97,6 +100,55 @@ async fn a_private_card_and_its_comment_are_never_sent_and_wait_untried() {
         assert_eq!(row.state, "waiting");
         assert_eq!(row.tries, 0, "holding back is not a try");
         assert_eq!(row.next_try_ms, Some(START_MS + limits().held_wait_ms));
+    }
+}
+
+/// A search by meaning in each read, the narrow one and the whole one,
+/// through the model the worker embeds with.
+async fn by_meaning(rig: &Rig, text: &str) -> Vec<BoardSearchPage> {
+    let model = BoardEmbedder::resolve(&rig.host, "embed_a").expect("declared model");
+    let vectors = BoardVectors::reading(&rig.work, &rig.host, model, -1.0)
+        .await
+        .expect("vectors");
+    let req = BoardSearch {
+        query: Some(BoardQuery::Vector(text.to_owned())),
+        ..BoardSearch::default()
+    };
+    vec![
+        rig.work
+            .search_board(&req, Some(&vectors))
+            .await
+            .expect("narrow read"),
+        rig.work
+            .search_board_whole_read_by_meaning(&req, Some(&vectors), None)
+            .await
+            .expect("whole read"),
+    ]
+}
+
+#[tokio::test]
+async fn a_write_is_found_by_meaning_after_the_worker_runs_and_not_before() {
+    let rig = Rig::plain(true).await;
+    let card = rig
+        .card("heron", "todo", "heron migration", "the birds fly south")
+        .await;
+    let query = "heron birds south";
+
+    for page in by_meaning(&rig, query).await {
+        assert!(page.cards.is_empty(), "no vector yet: {:?}", page.cards);
+        assert_eq!(page.report.not_embedded_yet, 1, "{:?}", page.report);
+    }
+    assert_eq!(rig.all_open_vectors(), 0, "a search writes no vector");
+
+    let (mut worker, _) = rig.worker();
+    until_idle(&mut worker).await;
+
+    assert_eq!(rig.open_vectors(&card.id), 1);
+    for page in by_meaning(&rig, query).await {
+        let hit = page.cards.first().expect("the card is found");
+        assert_eq!(hit.key, "heron", "{:?}", page.cards);
+        assert_eq!(hit.reasons[0].via, MatchVia::Vector, "{:?}", hit.reasons);
+        assert_eq!(page.report.not_embedded_yet, 0, "{:?}", page.report);
     }
 }
 

@@ -981,8 +981,8 @@ pub const REGISTRY: &[ToolSpec] = &[
                   the board's vector index is made when the person approves, before the setting \
                   is applied, and a model gone by then applies nothing. Off by default. \
                   embed_comments also embeds comments for vector and mixed search; omitted, it \
-                  keeps the stored value (off when none is stored). The next such search \
-                  embeds any comment not embedded yet.",
+                  keeps the stored value (off when none is stored). The board's embed worker \
+                  embeds any comment not embedded yet; a search embeds only its query.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,

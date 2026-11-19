@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use futures::TryStreamExt;
 use hylla_model::{EdgeQuery, NodeId, NodeQuery};
 use hylla_test_support::fixture_server::{
-    EmbeddingsCall, EmbeddingsReply, bag_of_words_vector, spawn_embeddings_server,
+    EmbeddingsReply, bag_of_words_vector, spawn_embeddings_server,
 };
 
 use super::*;
@@ -327,24 +327,6 @@ fn verify_embedding_rows(dir: &tempfile::TempDir, manifest: &Manifest, populated
     );
 }
 
-fn verify_calls(calls: &[EmbeddingsCall], manifest: &Manifest) {
-    assert_eq!(calls.len(), 1 + manifest.len().div_ceil(BATCH_ITEMS));
-    assert_eq!(calls[0].inputs, vec![QUERY]);
-    assert!(calls.iter().all(|c| c.model == FIXTURE_MODEL));
-    assert!(calls[1..].iter().all(|c| c.inputs.len() == BATCH_ITEMS));
-    let sent: Vec<_> = calls[1..]
-        .iter()
-        .flat_map(|c| c.inputs.iter().cloned())
-        .collect();
-    let expected: BTreeSet<_> = manifest.values().map(|(_, _, text)| text.clone()).collect();
-    assert_eq!(sent.len(), manifest.len());
-    assert_eq!(
-        sent.into_iter().collect::<BTreeSet<_>>(),
-        expected,
-        "every independently declared piece sent exactly once"
-    );
-}
-
 #[derive(Clone, Copy, Debug)]
 enum TimingMode {
     Keyword,
@@ -411,7 +393,7 @@ async fn immediate_provider_cold_and_warm_distributions_at_30_and_3000_cards() {
     const WARM_SAMPLES: usize = 20;
     const MODES: [TimingMode; 3] = [TimingMode::Keyword, TimingMode::Vector, TimingMode::Mixed];
     eprintln!(
-        "immediate-provider limits: model={FIXTURE_MODEL} dim={DIM} threshold={KEEP_ALL} batch_items={BATCH_ITEMS} max_input_tokens=8192 max_batch_tokens=100000 request_timeout_ms={REQUEST_TIMEOUT_MS} connect_timeout_ms={REQUEST_TIMEOUT_MS}; synthetic deterministic bag-of-words loopback, no deliberate delay, no auth/paid/live/private provider; all timings exclude fixture setup, query construction, request-log reads and verification; warm modes share one unchanged fully embedded database per size; keyword warm precedes embedding; cold means fresh database/vector cache, not OS/process cache; not remote-provider latency, model quality, a reliable population-tail estimate, production deadline acceptance or a default recommendation"
+        "immediate-provider limits: model={FIXTURE_MODEL} dim={DIM} threshold={KEEP_ALL} batch_items={BATCH_ITEMS} max_input_tokens=8192 max_batch_tokens=100000 request_timeout_ms={REQUEST_TIMEOUT_MS} connect_timeout_ms={REQUEST_TIMEOUT_MS}; synthetic deterministic bag-of-words loopback, no deliberate delay, no auth/paid/live/private provider; all timings exclude fixture setup, query construction, request-log reads and verification; warm modes share one unchanged fully embedded database per size; keyword warm precedes storing vectors; cold means a fresh database with no piece embedded, so a search sends its query alone, not OS/process cache; not remote-provider latency, model quality, a reliable population-tail estimate, production deadline acceptance or a default recommendation"
     );
     for cards in [30_usize, 3_000] {
         let pieces = cards * 5;
@@ -522,14 +504,30 @@ async fn immediate_provider_cold_and_warm_distributions_at_30_and_3000_cards() {
                     .expect("cold measurement");
                 let elapsed = start.elapsed();
                 let requests = calls.lock().expect("request log").len();
-                cold_mode.verify(&cold, &manifest);
-                assert_eq!(cold.report.embedded_now, pieces);
-                verify_embedding_rows(&dir, &manifest, true);
-                verify_calls(&calls.lock().expect("request log"), &manifest);
+                // A search embeds its query alone: with no piece embedded,
+                // meaning ranks nothing and every piece waits.
+                if matches!(cold_mode, TimingMode::Vector) {
+                    assert!(cold.cards.is_empty(), "nothing is embedded to rank");
+                    assert_eq!(cold.matched, 0);
+                } else {
+                    verify_mode_page(&cold, &manifest, true, false);
+                }
+                assert_eq!(cold.report.embedded_now, 0);
+                assert_eq!(cold.report.not_embedded_yet, pieces);
+                verify_embedding_rows(&dir, &manifest, false);
+                {
+                    let log = calls.lock().expect("request log");
+                    assert_eq!(requests, 1, "a cold search sends its query alone");
+                    assert_eq!(log[0].inputs, vec![QUERY]);
+                    assert_eq!(log[0].model, FIXTURE_MODEL);
+                }
                 cold_samples[mode_index].record(elapsed, requests);
 
                 // Both vector modes read the same fully embedded, unchanged graph.
                 if shared_warm_fixture {
+                    let ids: Vec<&NodeId> = manifest.keys().collect();
+                    store_vectors(&work, &vectors, &ids).await;
+                    verify_embedding_rows(&dir, &manifest, true);
                     for _ in 0..WARM_SAMPLES {
                         for (index, mode) in MODES.iter().copied().enumerate().skip(1) {
                             let query = mode.query();
@@ -563,8 +561,10 @@ async fn immediate_provider_cold_and_warm_distributions_at_30_and_3000_cards() {
     }
 }
 
+/// A slow provider costs a mixed search one query call, whether no piece has
+/// a vector yet or every piece has one: the search never embeds the board.
 #[tokio::test]
-async fn delayed_successful_batches_outlive_fixture_budget_then_mixed_is_query_only() {
+async fn a_delayed_provider_costs_a_mixed_search_one_query_call_cold_or_warm() {
     let dir = tempfile::tempdir().expect("fresh timing database");
     let work = open(&dir).await;
     let manifest = populate(&work).await;
@@ -598,110 +598,47 @@ async fn delayed_successful_batches_outlive_fixture_budget_then_mixed_is_query_o
 
     // Await the real operation: an outer watchdog would measure its own cancellation.
     let start = Instant::now();
-    let page = work
+    let cold = work
         .search_board(&mixed(), Some(&vectors))
         .await
-        .expect("all requests succeed");
-    let elapsed = start.elapsed();
-    verify_page(&page, &manifest, false);
+        .expect("cold mixed");
+    let cold_elapsed = start.elapsed();
+    // No piece has a vector, so only the keyword leg ranks and every piece waits.
+    verify_mode_page(&cold, &manifest, true, false);
+    assert_eq!(cold.report.embedded_now, 0);
+    assert_eq!(cold.report.not_embedded_yet, PIECES);
+    verify_embedding_rows(&dir, &manifest, false);
+    {
+        let log = calls.lock().expect("request log");
+        assert_eq!(log.len(), 1, "a cold search sends its query alone");
+        assert_eq!(log[0].inputs, vec![QUERY]);
+    }
+
+    let ids: Vec<&NodeId> = manifest.keys().collect();
+    store_vectors(&work, &vectors, &ids).await;
     verify_embedding_rows(&dir, &manifest, true);
-    assert_eq!(page.report.embedded_now, PIECES);
-    verify_calls(&calls.lock().expect("request log"), &manifest);
+
+    let start = Instant::now();
+    let warm = work
+        .search_board(&mixed(), Some(&vectors))
+        .await
+        .expect("warm mixed");
+    let warm_elapsed = start.elapsed();
+    verify_page(&warm, &manifest, false);
+    assert_eq!(warm.report.embedded_now, 0);
+    assert_eq!(warm.report.not_embedded_yet, 0);
+    verify_embedding_rows(&dir, &manifest, true);
+    let log = calls.lock().expect("request log");
+    assert_eq!(log.len(), 2, "a warm search sends its query alone");
+    assert_eq!(log[1].inputs, vec![QUERY]);
     let durations = delays.lock().expect("delay log").clone();
     eprintln!(
-        "timing characterization: cards={CARDS} pieces={PIECES} elapsed={elapsed:?} observation_budget={OBSERVATION_BUDGET:?} requests={} provider_delays={durations:?}",
+        "timing characterization: cards={CARDS} pieces={PIECES} cold={cold_elapsed:?} warm={warm_elapsed:?} observation_budget={OBSERVATION_BUDGET:?} requests={} provider_delays={durations:?}",
         durations.len()
     );
     assert!(
         durations
             .iter()
             .all(|d| *d < Duration::from_millis(REQUEST_TIMEOUT_MS))
-    );
-    assert!(
-        elapsed > OBSERVATION_BUDGET,
-        "successful individual requests can exceed the fixture observation budget in aggregate"
-    );
-
-    let before = calls.lock().expect("request log").len();
-    let warm = work
-        .search_board(&mixed(), Some(&vectors))
-        .await
-        .expect("warm mixed");
-    verify_page(&warm, &manifest, false);
-    verify_embedding_rows(&dir, &manifest, true);
-    assert_eq!(warm.report.embedded_now, 0);
-    let log = calls.lock().expect("request log");
-    assert_eq!(log.len(), before + 1);
-    assert_eq!(log.last().expect("query request").inputs, vec![QUERY]);
-}
-
-#[tokio::test]
-async fn failed_cold_batch_retries_all_pieces_then_mixed_becomes_query_only() {
-    let dir = tempfile::tempdir().expect("fresh retry database");
-    let work = open(&dir).await;
-    let manifest = populate(&work).await;
-    verify_manifest(&work, &manifest).await;
-    let (url, calls) = spawn_embeddings_server(|call| {
-        if call.call == 3 {
-            EmbeddingsReply::Status(
-                503,
-                r#"{"error":{"message":"fixture one-shot failure"}}"#.to_owned(),
-            )
-        } else {
-            EmbeddingsReply::Vectors(
-                call.inputs
-                    .iter()
-                    .map(|text| bag_of_words_vector(text, DIM as usize))
-                    .collect(),
-            )
-        }
-    });
-    // Every piece is retried, comments included.
-    let vectors = BoardVectors::open(&work, &cascade(), model(&url), KEEP_ALL)
-        .await
-        .expect("vectors")
-        .embedding_comments(true);
-    let error = work
-        .search_board(&mixed(), Some(&vectors))
-        .await
-        .expect_err("third request fails");
-    assert!(matches!(error, WorkError::Embedding { .. }), "{error:?}");
-    assert_eq!(calls.lock().expect("request log").len(), 3);
-    verify_embedding_rows(&dir, &manifest, false);
-
-    let retry = work
-        .search_board(&mixed(), Some(&vectors))
-        .await
-        .expect("retry cold search");
-    verify_embedding_rows(&dir, &manifest, true);
-    verify_page(&retry, &manifest, false);
-    assert_eq!(
-        retry.report.embedded_now, PIECES,
-        "failed attempt published no partial cache"
-    );
-    {
-        let log = calls.lock().expect("request log");
-        verify_calls(&log[3..], &manifest);
-        assert_eq!(
-            log[1].inputs.len(),
-            BATCH_ITEMS,
-            "successful batch before failure"
-        );
-        assert_eq!(log[2].inputs.len(), BATCH_ITEMS, "failed batch");
-    }
-    let before = calls.lock().expect("request log").len();
-    let warm = work
-        .search_board(&mixed(), Some(&vectors))
-        .await
-        .expect("warm after retry");
-    verify_page(&warm, &manifest, false);
-    verify_embedding_rows(&dir, &manifest, true);
-    assert_eq!(warm.report.embedded_now, 0);
-    let log = calls.lock().expect("request log");
-    assert_eq!(log.len(), before + 1);
-    assert_eq!(log.last().expect("query request").inputs, vec![QUERY]);
-    eprintln!(
-        "retry characterization: cards={CARDS} pieces={PIECES} requests={} (failed=3 retry=7 warm=1)",
-        log.len()
     );
 }

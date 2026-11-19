@@ -58,9 +58,13 @@ async fn settings(embeddings_on: bool) -> SettingsDb {
     db
 }
 
-/// Successful provider calls still consume the whole search's declared budget.
+/// A provider slow to answer the query consumes the whole search's declared
+/// budget: the search is refused at its deadline, and the same answer within
+/// a larger budget comes back. The search sends the query alone.
 #[tokio::test]
-async fn declared_search_deadline_bounds_successful_embedding_batches() {
+async fn declared_search_deadline_bounds_the_query_embed() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
     use hylla_test_support::fixture_server::{
@@ -70,7 +74,7 @@ async fn declared_search_deadline_bounds_successful_embedding_batches() {
 
     const CARDS: usize = 6;
     const DIM: usize = 16;
-    const DELAY_MS: u64 = 60;
+    const DELAY_MS: u64 = 400;
     const REQUEST_TIMEOUT_MS: u64 = 2_000;
     const DEADLINE_MS: u64 = 250;
     const CONTROL_MS: u64 = 5_000;
@@ -109,7 +113,11 @@ async fn declared_search_deadline_bounds_successful_embedding_batches() {
         })
         .await
         .expect("explicit search budget");
-        let (url, calls) = spawn_embeddings_server(|call| {
+        // Counted on arrival: the log is written only after the delayed reply.
+        let arrived = Arc::new(AtomicUsize::new(0));
+        let arriving = Arc::clone(&arrived);
+        let (url, calls) = spawn_embeddings_server(move |call| {
+            arriving.fetch_add(1, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(DELAY_MS));
             EmbeddingsReply::Vectors(
                 call.inputs
@@ -147,38 +155,36 @@ async fn declared_search_deadline_bounds_successful_embedding_batches() {
         let elapsed = started.elapsed();
         eprintln!("declared search deadline: budget_ms={budget_ms} elapsed={elapsed:?}");
         if budget_ms == CONTROL_MS {
-            let answer =
-                result.expect("sufficient declared budget accepts delayed successful batches");
-            assert_eq!(answer.cards.len(), CARDS);
-            assert_eq!(answer.matched, CARDS);
-            assert!(!answer.truncated);
+            let answer = result.expect("sufficient declared budget accepts a delayed query");
+            assert!(answer.cards.is_empty(), "no piece holds a vector yet");
+            assert_eq!(answer.filtered.not_embedded_yet, CARDS);
             let log = calls.lock().expect("HTTP request log");
-            assert_eq!(log.len(), CARDS + 1, "one query and six one-item batches");
-            assert!(log.iter().all(|call| call.inputs.len() == 1));
+            assert_eq!(log.len(), 1, "the query alone");
             assert_eq!(log[0].inputs, vec!["plover"]);
             assert!(
                 elapsed > Duration::from_millis(DEADLINE_MS),
                 "control must exercise a search longer than the rejected fixture budget"
             );
         } else {
-            let error = result.expect_err("search_deadline_ms must bound the whole search, even when every HTTP request succeeds");
+            let error = result.expect_err("search_deadline_ms must bound the whole search, even when the HTTP request succeeds");
             let rendered = error.to_string();
             assert!(rendered.contains("search_deadline_ms"), "{rendered}");
             assert!(rendered.to_lowercase().contains("elapsed"), "{rendered}");
-            assert!(
-                !calls.lock().expect("HTTP request log").is_empty(),
+            assert_eq!(
+                arrived.load(Ordering::SeqCst),
+                1,
                 "the deadline case must reach the successful external HTTP boundary"
             );
         }
     }
 }
 
-/// Comments are embedded for meaning search only when `board.search` says so.
-/// The shipped default leaves them out: the card is embedded, the comment
-/// text is never sent to the model, and keyword still finds the comment. With
-/// `embed_comments` on, the same search embeds the comment too.
+/// Comments score by meaning only when `board.search` says so. The shipped
+/// default leaves them out: only the card waits for a vector, and keyword
+/// still finds the comment. With `embed_comments` on, the comment waits too.
+/// Either way the search sends the model its query alone.
 #[tokio::test]
-async fn a_declared_search_embeds_comments_only_when_the_setting_turns_them_on() {
+async fn a_declared_search_counts_comments_only_when_the_setting_turns_them_on() {
     use hylla_test_support::fixture_server::{
         EmbeddingsReply, bag_of_words_vector, spawn_embeddings_server,
     };
@@ -265,14 +271,14 @@ async fn a_declared_search_embeds_comments_only_when_the_setting_turns_them_on()
             .collect();
         let on = embed_comments == Some(true);
         assert_eq!(
-            answer.filtered.embedded_now,
+            answer.filtered.not_embedded_yet,
             if on { 2 } else { 1 },
             "{embed_comments:?}: the card, and the comment only when on"
         );
         assert_eq!(
-            sent.iter().any(|text| text == COMMENT),
-            on,
-            "{embed_comments:?}: {sent:?}"
+            sent,
+            vec!["albatross"],
+            "{embed_comments:?}: the query alone"
         );
         assert!(
             answer.filtered.not_embedded.is_empty(),
@@ -289,10 +295,9 @@ async fn a_declared_search_embeds_comments_only_when_the_setting_turns_them_on()
             reasons.contains(&(MatchVia::Keyword, MatchField::Comment)),
             "{embed_comments:?}: keyword still finds the comment: {reasons:?}"
         );
-        assert_eq!(
-            reasons.contains(&(MatchVia::Vector, MatchField::Comment)),
-            on,
-            "{embed_comments:?}: {reasons:?}"
+        assert!(
+            reasons.iter().all(|(via, _)| *via == MatchVia::Keyword),
+            "{embed_comments:?}: nothing holds a vector yet: {reasons:?}"
         );
     }
 }
@@ -477,7 +482,7 @@ async fn embeddings_on_without_model_declarations_offers_keyword_and_says_why() 
 }
 
 /// A `board.search` row that cannot be read: keyword search reads past it and
-/// offers keyword alone, and vector and mixed refuse naming the row (DL-627).
+/// offers keyword alone, and vector and mixed refuse naming the row.
 #[tokio::test]
 async fn an_unreadable_setting_row_leaves_keyword_search_and_refuses_the_rest_naming_it() {
     let dir = tempfile::tempdir().expect("tempdir");

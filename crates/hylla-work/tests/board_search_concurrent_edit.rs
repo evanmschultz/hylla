@@ -1,7 +1,8 @@
 //! A search is a read: a card edited or deleted while a search by meaning
-//! embeds it never fails the search. Real SQLite `work.db`, the declared
-//! board search route the MCP tool calls, and a loopback provider that holds
-//! the card's embedding request until the change has landed.
+//! waits on the model for its query never fails the search. Real SQLite
+//! `work.db`, the declared board search route the MCP tool calls, and a
+//! loopback provider that holds the query's embedding request until the change
+//! has landed.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,15 +14,14 @@ use hylla_test_support::fixture_server::{
     BagOfWordsServer, EmbedHold, spawn_bag_of_words_embeddings_server_holding,
 };
 use hylla_work::{
-    Author, Board, BoardSearchAnswer, BoardSearchRequest, DeclaredColumns, MatchVia, NewCard,
-    SearchMode, WorkGraph, WorkLimits, WorkNode, ready_declared_board_search,
-    search_board_as_declared,
+    Author, Board, BoardSearchAnswer, BoardSearchRequest, DeclaredColumns, NewCard, SearchMode,
+    WorkGraph, WorkLimits, WorkNode, ready_declared_board_search, search_board_as_declared,
 };
 
 const DIM: u32 = 16;
 
-/// The word only the card being changed carries, so the provider holds that
-/// card's embedding request and no other.
+/// The word the held search's query and the card being changed carry, so the
+/// provider holds that query's embedding request and no other.
 const HELD: &str = "heldpiece";
 
 /// Past this the search or the hold is stuck, whatever it says after.
@@ -57,8 +57,8 @@ struct World {
     changing: WorkNode,
 }
 
-/// Two plover cards with meaning search on and its index made, neither
-/// embedded yet; the provider holds the `changing` card's request.
+/// Two plover cards with meaning search on and its index made; the provider
+/// holds the first request that carries [`HELD`].
 async fn world() -> World {
     let hold = EmbedHold::on(HELD);
     let fixture = spawn_bag_of_words_embeddings_server_holding(
@@ -143,8 +143,9 @@ async fn search(w: &World) -> BoardSearchAnswer {
     .expect("search")
 }
 
-/// Starts a search, waits until the provider holds the changing card's text,
-/// runs `change`, then lets the provider answer; returns the search's answer.
+/// Starts a search whose query carries [`HELD`], waits until the provider
+/// holds that query, runs `change`, then lets the provider answer; returns the
+/// search's answer.
 async fn search_across<F>(w: &World, change: F) -> BoardSearchAnswer
 where
     F: AsyncFnOnce(&World),
@@ -153,7 +154,8 @@ where
         let (work, settings, cascade) =
             (Arc::clone(&w.work), w.settings.clone(), w.cascade.clone());
         tokio::spawn(async move {
-            search_board_as_declared(&work, Some(&settings), Some(&cascade), mixed("plover")).await
+            let held = mixed(&format!("plover {HELD}"));
+            search_board_as_declared(&work, Some(&settings), Some(&cascade), held).await
         })
     };
     let waiting = Arc::clone(&w.hold);
@@ -161,7 +163,7 @@ where
         tokio::task::spawn_blocking(move || waiting.wait_held(GIVE_UP))
             .await
             .expect("hold wait"),
-        "precondition: the search sent the changing card's text to the model"
+        "precondition: the search sent its query to the model"
     );
     change(w).await;
     w.hold.release();
@@ -179,11 +181,10 @@ fn sorted_keys(answer: &BoardSearchAnswer) -> Vec<&str> {
 }
 
 /// The card is edited after the search read the board and while the provider
-/// embeds the card's old text. The search answers with both cards, ranks the
-/// edited one by the text it read, names it, and saves no vector for that
-/// stale text; the next search embeds the card's new text.
+/// embeds the query. The search answers with both cards, as the board it read
+/// holds them, and embeds no card's text.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_card_edited_while_a_search_embeds_it_never_fails_the_search() {
+async fn a_card_edited_while_a_search_waits_on_its_query_never_fails_the_search() {
     let w = world().await;
     let answer = search_across(&w, async |w: &World| {
         let limits = WorkLimits::resolve(&w.cascade).expect("limits");
@@ -205,40 +206,20 @@ async fn a_card_edited_while_a_search_embeds_it_never_fails_the_search() {
         "{:?}",
         answer.cards
     );
-    assert_eq!(
-        answer.filtered.changed_while_embedding,
-        vec![w.changing.id.clone()],
-        "the edited card is named: ranked by the text this search read"
-    );
-    let changing = answer
-        .cards
-        .iter()
-        .find(|c| c.key == "changing")
-        .expect("the edited card is returned");
-    assert!(
-        changing
-            .reasons
-            .iter()
-            .any(|r| r.via == MatchVia::Vector && r.node == w.changing.id),
-        "the edited card keeps its meaning score, made from the text this search read: {:?}",
-        changing.reasons
-    );
+    assert_eq!(answer.filtered.embedded_now, 0, "{:?}", answer.filtered);
+    assert!(answer.filtered.changed_while_embedding.is_empty());
 
-    // The stale vector was never saved, and the steady card's was: the next
-    // search embeds the card's new text and nothing else: the edit's own
-    // thread line is a change line, which is never embedded.
+    // No vector was stored by either search: both cards still wait.
     let after = search(&w).await;
-    assert_eq!(after.filtered.embedded_now, 1, "{:?}", after.filtered);
-    assert!(after.filtered.changed_while_embedding.is_empty());
-    let again = search(&w).await;
-    assert_eq!(again.filtered.embedded_now, 0, "{:?}", again.filtered);
+    assert_eq!(sorted_keys(&after), ["changing", "steady"]);
+    assert_eq!(after.filtered.not_embedded_yet, 2, "{:?}", after.filtered);
 }
 
-/// The card is deleted while the provider embeds it. The search answers with
-/// the board it read, the deleted card in it and named; no vector is saved
-/// for it, and the next search no longer has it.
+/// The card is deleted while the provider embeds the query. The search
+/// answers with the board it read, the deleted card in it, and the next search
+/// no longer has it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_card_deleted_while_a_search_embeds_it_never_fails_the_search() {
+async fn a_card_deleted_while_a_search_waits_on_its_query_never_fails_the_search() {
     let w = world().await;
     let answer = search_across(&w, async |w: &World| {
         w.work
@@ -253,13 +234,9 @@ async fn a_card_deleted_while_a_search_embeds_it_never_fails_the_search() {
         "{:?}",
         answer.cards
     );
-    assert_eq!(
-        answer.filtered.changed_while_embedding,
-        vec![w.changing.id.clone()],
-        "the deleted card is named"
-    );
+    assert_eq!(answer.filtered.embedded_now, 0, "{:?}", answer.filtered);
 
     let after = search(&w).await;
     assert_eq!(sorted_keys(&after), ["steady"], "{:?}", after.cards);
-    assert_eq!(after.filtered.embedded_now, 0, "{:?}", after.filtered);
+    assert_eq!(after.filtered.not_embedded_yet, 1, "{:?}", after.filtered);
 }

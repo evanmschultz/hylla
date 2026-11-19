@@ -352,7 +352,7 @@ pub async fn search_board_as_declared(
 
 /// [`search_board_as_declared`] reading none of the cards in `withheld`'s
 /// columns: what an agent searches, since the person's own columns are not
-/// theirs to see (DL-574 item 3).
+/// theirs to see.
 ///
 /// # Errors
 /// As [`search_board_as_declared`].
@@ -393,7 +393,7 @@ async fn search_board_reading(
     let mode = req.mode.unwrap_or(SearchMode::Keyword);
     // A row that cannot be read is the board embedding declaration's fault,
     // so keyword search, which needs none, reads past it as undeclared, and
-    // every other mode refuses naming it (DL-627).
+    // every other mode refuses naming it.
     let setting = match board_search_setting(settings).await {
         Ok(setting) => setting,
         Err(BoardSearchRefusal::Settings(e))
@@ -757,6 +757,35 @@ mod cascade_search_cost {
             let vectors = BoardVectors::open(&work, &declared, model, -1.0)
                 .await
                 .unwrap();
+            // Every card's vector, as the board's embed worker stores it: the
+            // fixture's own vector of the card's text.
+            let head = work.head().await.unwrap();
+            let writes = head
+                .ids_of(crate::WorkNodeKind::Card)
+                .into_iter()
+                .map(|id| {
+                    let row = head.row_of(&id).unwrap();
+                    let node = head.node(&id).unwrap();
+                    let text = crate::search::joined(node.title.as_deref(), &node.body);
+                    hylla_storage::EmbeddingWrite {
+                        node_id: id,
+                        facet: hylla_model::EmbeddingFacet::Content,
+                        expected_version_start: row.version.version_start,
+                        expected_content_fingerprint: row.core.content_fingerprint(),
+                        outcome: hylla_storage::EmbeddingOutcome::Embedded(bag_of_words_vector(
+                            &text, 16,
+                        )),
+                    }
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(writes.len(), CARDS);
+            hylla_search::vector::apply_embedding_outcomes(
+                vectors.graph().storage().as_ref(),
+                &work.scope,
+                writes,
+            )
+            .await
+            .expect("real card vectors");
             let warmup = work
                 .search_board(
                     &BoardSearch {
@@ -766,8 +795,9 @@ mod cascade_search_cost {
                     Some(&vectors),
                 )
                 .await
-                .expect("untimed publication of real card vectors");
-            assert_eq!(warmup.report.embedded_now, CARDS);
+                .expect("a search over the stored card vectors");
+            assert_eq!(warmup.report.not_embedded_yet, 0);
+            assert_eq!(warmup.matched, CARDS);
             let mut historical = Vec::with_capacity(statuses + CARDS);
             // Operational noise must not replace the real card-vector warmup.
             // These status-shaped rows are synthetic, including the current cards.
@@ -886,6 +916,7 @@ mod cascade_search_cost {
                         assert!(!answer.truncated);
                         assert!(answer.next_cursor.is_none());
                         assert_eq!(answer.filtered.embedded_now, 0);
+                        assert_eq!(answer.filtered.not_embedded_yet, 0);
                         pair.push((refresh, elapsed, queries, answer));
                     }
                     pair.sort_by_key(|sample| !sample.0);

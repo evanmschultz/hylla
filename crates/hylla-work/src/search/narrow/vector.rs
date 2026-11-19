@@ -1,27 +1,27 @@
 //! The meaning leg of a narrow board search. Which pieces of text the board
 //! holds is read from each card's thread edges, never from their rows; the
-//! exact vector scan gives every stored vector its score; and only a piece with
-//! no vector yet has its row read, for its text and whether the model refused
-//! it. So past the scan, which reads every vector in the board's scope, a search
-//! costs the board's cards and thread edges, and the rows of what it embeds.
+//! exact vector scan gives every stored vector its score; and only a piece on
+//! a kept card with no vector yet has its row read, for whether the model
+//! refused it. So past the scan, which reads every vector in the board's
+//! scope, a search costs the board's cards and thread edges, and the rows of
+//! the kept pieces that hold no vector. Such a piece is counted, never
+//! embedded: the search embeds its query alone.
 //!
-//! With `embed_comments` on, every comment's row is read as well, since only
-//! the row says whether a comment is a board-change line, which is never
-//! embedded nor scored.
+//! With `embed_comments` on, the row of every comment on a kept card is read
+//! as well, since only the row says whether a comment is a board-change line,
+//! which is never embedded nor scored.
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 
 use futures::TryStreamExt;
-use hylla_llm::EmbedOutcome;
-use hylla_model::{Edge, EmbeddingFacet, NodeId, Snapshot, VectorSearchMode};
-use hylla_storage::{EmbeddingOutcome, EmbeddingWrite, StorageError};
+use hylla_model::{Edge, NodeId, Snapshot, VectorSearchMode};
+use hylla_storage::StorageError;
 
 use super::Narrow;
 use crate::embed::BoardVectors;
 use crate::search::{
     BoardSearchReport, CardKind, Found, MatchField, MatchReason, MatchVia, Ranked, checked_scan,
-    joined,
 };
 use crate::{WorkEdgeKind, WorkError, WorkGraph, WorkNodeKind};
 
@@ -40,32 +40,21 @@ struct Pieces {
 }
 
 impl WorkGraph {
-    /// Vector ranking as the whole board read ranks it: embeds what is missing,
-    /// then scores every vector in this board's scope exactly, through the
-    /// corpus vector search.
+    /// Vector ranking as the whole board read ranks it: embeds the query, then
+    /// scores every vector in this board's scope exactly, through the corpus
+    /// vector search. A kept piece with no vector is counted as that read
+    /// counts it: in `not_embedded` when the model's cap refused it, otherwise
+    /// in `not_embedded_yet`, whether it waits for the embed worker, is held
+    /// by policy or failed.
     pub(super) async fn narrow_vector(
         &self,
         narrow: &mut Narrow<'_>,
         vectors: &BoardVectors,
         text: &str,
         report: &mut BoardSearchReport,
-        writes: &mut Vec<EmbeddingWrite>,
     ) -> Result<Ranked, WorkError> {
         let store = vectors.graph().storage().as_ref();
-        let query = match vectors.embedder().embed(&[text]).await?.pop() {
-            Some(EmbedOutcome::Embedded(v)) => v,
-            Some(EmbedOutcome::TooLong { tokens, cap }) => {
-                return Err(WorkError::QueryTooLong { tokens, cap });
-            }
-            None => {
-                return Err(WorkError::Embedding {
-                    model: vectors.embedder().model_id().to_owned(),
-                    source: hylla_llm::LlmError::Transport(
-                        "the model returned no vector for the query".to_owned(),
-                    ),
-                });
-            }
-        };
+        let query = vectors.embed_query(text).await?;
         // Every vector in scope is returned: a card's nearest piece can be any
         // of them. With no count of the board's rows read, the slots are the
         // most the scan can name, so no scan fills them.
@@ -91,77 +80,40 @@ impl WorkGraph {
         // The board's own record is never embedded, nor scored through a vector
         // stored for it. With comments off no comment is a piece to ask about.
         // With comments on, every comment's row is read to learn whether it is a
-        // board-change line.
+        // board-change line. Only pieces on kept cards are read: a piece on a
+        // dropped card neither ranks nor counts, whatever its row says.
         let have: HashSet<NodeId> = hits.iter().map(|h| h.id.clone()).collect();
         let mut wanted: Vec<NodeId> = meant
-            .keys()
-            .filter(|id| !have.contains(*id) || (comments && is_comment(id)))
-            .cloned()
+            .iter()
+            .filter(|(id, piece)| {
+                narrow.board.cards[piece.card].kept
+                    && (!have.contains(*id) || (comments && is_comment(id)))
+            })
+            .map(|(id, _)| id.clone())
             .collect();
         wanted.sort_by(|a, b| a.as_str().cmp(b.as_str()));
         let rows = self.rows_at(&wanted, narrow.at).await?;
         narrow.rows_read += rows.len();
-        let mut missing: Vec<(NodeId, String)> = Vec::new();
-        for id in &wanted {
-            let row = rows.get(id).ok_or_else(|| {
+        let row_of = |id: &NodeId| {
+            rows.get(id).ok_or_else(|| {
                 WorkError::Storage(StorageError::NodeNotFound {
                     scope: self.scope.clone(),
                     id: id.clone(),
                 })
-            })?;
-            let node = crate::decode(row)?;
+            })
+        };
+        for id in &wanted {
             // A board-change line is never embedded nor scored.
-            if node.is_board_change() {
+            if crate::decode(row_of(id)?)?.is_board_change() {
                 meant.remove(id);
-                continue;
             }
-            if have.contains(id) || row.core.embedding_rejected {
-                continue;
-            }
-            missing.push((id.clone(), joined(node.title.as_deref(), &node.body)));
-        }
-        let mut scored: Vec<(NodeId, f32)> = hits.into_iter().map(|h| (h.id, h.score)).collect();
-        if !missing.is_empty() {
-            let texts: Vec<&str> = missing.iter().map(|(_, t)| t.as_str()).collect();
-            let outcomes = vectors.embedder().embed(&texts).await?;
-            writes.reserve(outcomes.len());
-            let mut in_hand: Vec<(NodeId, f32)> = Vec::new();
-            for ((id, _), outcome) in missing.iter().zip(outcomes) {
-                let row = rows.get(id).ok_or_else(|| {
-                    WorkError::Storage(StorageError::NodeNotFound {
-                        scope: self.scope.clone(),
-                        id: id.clone(),
-                    })
-                })?;
-                writes.push(EmbeddingWrite {
-                    node_id: id.clone(),
-                    facet: EmbeddingFacet::Content,
-                    expected_version_start: row.version.version_start,
-                    expected_content_fingerprint: row.core.content_fingerprint(),
-                    outcome: match outcome {
-                        EmbedOutcome::Embedded(v) => {
-                            report.embedded_now += 1;
-                            // Scored by the index's own formula, so the score
-                            // is the one the scan gives once saved.
-                            let score = hylla_storage_sqlite::vector_score(&query, &v)
-                                .map_err(|e| WorkError::Storage(e.into()))?;
-                            in_hand.push((id.clone(), score));
-                            EmbeddingOutcome::Embedded(v)
-                        }
-                        EmbedOutcome::TooLong { .. } => EmbeddingOutcome::RejectedOverCap,
-                    },
-                });
-            }
-            // Rank the pinned text before publication. A later concurrent edit
-            // must not replace this search's score with its new vector.
-            scored.extend(in_hand);
         }
 
         // A hit on no embeddable piece is passed over when a row of it is open at
         // the pin, and counted as newer than this view when none is.
-        let unplaced: Vec<NodeId> = scored
+        let unplaced: Vec<NodeId> = hits
             .iter()
-            .map(|(id, _)| id)
+            .map(|hit| &hit.id)
             .filter(|id| !meant.contains_key(*id) && !known.contains(*id))
             .cloned()
             .collect();
@@ -169,8 +121,11 @@ impl WorkGraph {
         narrow.rows_read += present.len();
         let mut ranked = Ranked::default();
         let mut embedded: HashSet<NodeId> = HashSet::new();
-        for (id, score) in scored {
-            let found = Found { id, score };
+        for hit in hits {
+            let found = Found {
+                id: hit.id,
+                score: hit.score,
+            };
             let Some(piece) = meant.get(&found.id) else {
                 if !known.contains(&found.id) && !present.contains_key(&found.id) {
                     report.newer_than_view += 1;
@@ -203,11 +158,18 @@ impl WorkGraph {
                 );
             }
         }
-        let mut refused: Vec<NodeId> = meant
-            .iter()
-            .filter(|(id, piece)| narrow.board.cards[piece.card].kept && !embedded.contains(*id))
-            .map(|(id, _)| id.clone())
-            .collect();
+        // A piece with no vector had no hit, so its row was read above.
+        let mut refused: Vec<NodeId> = Vec::new();
+        for (id, piece) in &meant {
+            if !narrow.board.cards[piece.card].kept || embedded.contains(id) {
+                continue;
+            }
+            if row_of(id)?.core.embedding_rejected {
+                refused.push(id.clone());
+            } else {
+                report.not_embedded_yet += 1;
+            }
+        }
         refused.sort_by(|a, b| a.as_str().cmp(b.as_str()));
         report.not_embedded = refused;
         let floor = vectors.min_similarity();

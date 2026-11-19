@@ -6,9 +6,11 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+mod serve_embed;
 mod settings_approval;
 mod settings_rows;
 
@@ -302,6 +304,10 @@ fn turning_embeddings_on_offers_and_serves_vector_and_mixed() {
         vec!["keyword", "vector", "mixed"]
     );
 
+    // A search embeds its query alone, so the serve's embed worker stores the
+    // card's vector first.
+    serve_embed::card_embedded_by_a_serve(dir, "heron");
+
     // In the backlog: the person's yes to turning it on is a card too, in the
     // column that waits on them, and the fixture model scores every text alike.
     let vector = ok(
@@ -314,12 +320,8 @@ fn turning_embeddings_on_offers_and_serves_vector_and_mixed() {
     let vector = &vector["result"]["structuredContent"];
     assert_eq!(vector["cards"][0]["card_id"], json!("heron"), "{vector}");
     assert_eq!(vector["matched"], json!(1), "{vector}");
-    // The first meaning search embeds what was not yet embedded; the next
-    // embeds nothing.
-    assert!(
-        vector["filtered"]["embedded_now"].as_u64() >= Some(1),
-        "{vector}"
-    );
+    assert_eq!(vector["filtered"]["not_embedded_yet"], json!(0), "{vector}");
+    assert_eq!(vector["filtered"]["embedded_now"], json!(0), "{vector}");
 
     let mixed = ok(
         dir,
@@ -330,15 +332,138 @@ fn turning_embeddings_on_offers_and_serves_vector_and_mixed() {
     );
     let mixed = &mixed["result"]["structuredContent"];
     assert_eq!(mixed["filtered"]["embedded_now"], json!(0), "{mixed}");
+    assert_eq!(mixed["cards"][0]["card_id"], json!("heron"), "{mixed}");
     let vias: Vec<&str> = mixed["cards"][0]["reasons"]
         .as_array()
         .expect("reasons")
         .iter()
         .filter_map(|r| r["via"].as_str())
         .collect();
+    assert_eq!(mixed["filtered"]["not_embedded_yet"], json!(0), "{mixed}");
     assert!(
         vias.contains(&"keyword") && vias.contains(&"vector"),
         "{mixed}"
+    );
+}
+
+/// How long the card-pinned serve is held open. The unpinned serve that
+/// follows must store the card's vector in less, or the wait proved nothing.
+const PINNED_WAIT: Duration = Duration::from_secs(5);
+
+/// Rows in `work.db`'s `board_embed_state`: a worker's first claim writes one.
+fn board_embed_state_rows(data_dir: &Path) -> i64 {
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let conn = rusqlite::Connection::open_with_flags(data_dir.join("work.db"), flags)
+        .expect("open work.db");
+    let tables: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'board_embed_state'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("read the schema");
+    if tables == 0 {
+        return 0;
+    }
+    conn.query_row("SELECT count(*) FROM board_embed_state", [], |row| {
+        row.get(0)
+    })
+    .expect("count state rows")
+}
+
+/// Holds a serve pinned to `card` open for [`PINNED_WAIT`], with the key set,
+/// and returns its answer to `tools/list`, which shows it served.
+fn hold_a_pinned_serve(data_dir: &Path, card: &str) -> Value {
+    let mut child = settings_rows::hylla(data_dir)
+        .args(["serve", "--card-id", card, "--agent-id", "builder-pinned"])
+        .env(serve_embed::KEY_VAR, serve_embed::DUMMY_TOKEN)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn a pinned hylla serve");
+    let mut stdin = child.stdin.take().expect("stdin");
+    for message in [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "board-search-test", "version": "0.1.0"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+    ] {
+        writeln!(stdin, "{message}").expect("write to the pinned serve");
+    }
+    std::thread::sleep(PINNED_WAIT);
+    drop(stdin);
+    let output = child.wait_with_output().expect("wait for the pinned serve");
+    let stdout = String::from_utf8(output.stdout).expect("utf8");
+    stdout
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v.get("id") == Some(&json!(2)))
+        .unwrap_or_else(|| {
+            panic!(
+                "the pinned serve did not serve; exit {:?}\nstderr: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            )
+        })
+}
+
+/// A card-pinned serve is a short-lived agent's: it starts no board embed
+/// worker, so it neither embeds a waiting card nor claims the lease, which
+/// would arm the vector guard for the scope. An unpinned serve then embeds
+/// the same card in less than the wait.
+#[test]
+fn a_card_pinned_serve_starts_no_board_embed_worker() {
+    let env = env();
+    let base = hylla_test_support::fixture_server::spawn_echo_embeddings_server(8);
+    settings_rows::settings_set(
+        &env.data_dir,
+        "models.embed_board",
+        &json!({"model": "boardkey/fixture-embed", "embedding_dim": 8,
+            "max_input_tokens": 8192, "tokenizer": "cl100k_base"})
+        .to_string(),
+    );
+    settings_rows::settings_set(
+        &env.data_dir,
+        "providers.boardkey",
+        &json!({"base_url": format!("{base}/v1"), "auth_mode": "api_key",
+            "key_env_var": serve_embed::KEY_VAR, "timeout_ms": 5000,
+            "connect_timeout_ms": 2000})
+        .to_string(),
+    );
+    let dir = env.data_dir.as_path();
+    ok(dir, create("heron", "count the herons at dawn"));
+    let (asked, _) = serve_embed::one(
+        dir,
+        Some(serve_embed::DUMMY_TOKEN),
+        "hylla_settings_board_search_set",
+        json!({"embeddings": true, "embedding_model": "embed_board",
+            "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0,
+            "search_deadline_ms": 30_000}),
+    );
+    settings_approval::approve(dir, &asked);
+
+    let listed = hold_a_pinned_serve(dir, "heron");
+
+    assert!(listed.get("error").is_none(), "{listed}");
+    assert_eq!(
+        serve_embed::open_card_vectors(dir, "heron"),
+        0,
+        "the pinned serve stored a vector"
+    );
+    assert_eq!(
+        board_embed_state_rows(dir),
+        0,
+        "the pinned serve claimed the lease"
+    );
+
+    let started = Instant::now();
+    serve_embed::card_embedded_by_a_serve(dir, "heron");
+    let took = started.elapsed();
+    assert!(
+        took < PINNED_WAIT,
+        "the unpinned serve took {took:?}, not less than the pinned wait {PINNED_WAIT:?}"
     );
 }
 
@@ -378,6 +503,9 @@ fn real_model_meaning_search_returns_only_cards_above_the_declared_threshold() {
         create("garden", "Water the tomatoes and weed the beds"),
     );
     settings_approval::approve(dir, &turn_on_embeddings(dir));
+    // Meaning ranks only what the board's embed worker has embedded.
+    serve_embed::card_embedded_by_a_serve(dir, "ship");
+    serve_embed::card_embedded_by_a_serve(dir, "garden");
 
     // Words: the keyword leg, the last word typed as a beginning.
     let words = ok(dir, ("hylla_board_search", json!({"query": "tomat"})));
@@ -395,6 +523,11 @@ fn real_model_meaning_search_returns_only_cards_above_the_declared_threshold() {
         ),
     );
     let meaning = &meaning["result"]["structuredContent"];
+    assert_eq!(
+        meaning["filtered"]["not_embedded_yet"],
+        json!(0),
+        "{meaning}"
+    );
     let keys: Vec<&str> = meaning["cards"]
         .as_array()
         .expect("cards")
@@ -407,7 +540,7 @@ fn real_model_meaning_search_returns_only_cards_above_the_declared_threshold() {
         json!(1),
         "{meaning}"
     );
-    assert_eq!(meaning["filtered"]["embedded_now"], json!(2), "{meaning}");
+    assert_eq!(meaning["filtered"]["embedded_now"], json!(0), "{meaning}");
     let score = meaning["cards"][0]["score"].as_f64().expect("score");
     assert!(score >= 0.3, "{meaning}");
 }

@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use futures::TryStreamExt;
 use hylla_model::{Edge, Node, NodeId, NodeQuery, SearchHit, Snapshot, SnapshotPredicate};
 use hylla_settings::SettingsDb;
-use hylla_storage::{EmbeddingWrite, StorageError};
+use hylla_storage::StorageError;
 
 use super::{
     Asked, Board, BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, Card, CardKind,
@@ -118,8 +118,7 @@ struct Narrow<'a> {
 
 impl WorkGraph {
     /// A search with no query, or with `query`, answered exactly as the whole
-    /// board read answers it, from the rows it names alone; a search by meaning
-    /// also returns the vectors it made, for the caller to save.
+    /// board read answers it, from the rows it names alone.
     pub(super) async fn stage_narrow(
         &self,
         req: &BoardSearch,
@@ -127,7 +126,7 @@ impl WorkGraph {
         vectors: Option<&BoardVectors>,
         settings: Option<&SettingsDb>,
         after: Option<(i64, usize)>,
-    ) -> Result<(BoardSearchPage, Vec<EmbeddingWrite>), WorkError> {
+    ) -> Result<BoardSearchPage, WorkError> {
         // The latest write is the pin of every read below, and the mark a
         // cursor carries, so a board changed since refuses it.
         let at = self.high_water().await?;
@@ -172,7 +171,6 @@ impl WorkGraph {
         };
         self.read_cards(&mut narrow, &ahead, waiting.as_ref(), &mut report)
             .await?;
-        let mut writes = Vec::new();
         // A page of a keyword search is read from the index where the file
         // lists its words; any other search reads each hit's row.
         let listed = match (query, req.limit) {
@@ -191,13 +189,13 @@ impl WorkGraph {
                         Some(self.narrow_keyword(&mut narrow, text, &mut report).await?)
                     }
                     (Some(BoardQuery::Vector(text)), Some(vectors)) => Some(
-                        self.narrow_vector(&mut narrow, vectors, text, &mut report, &mut writes)
+                        self.narrow_vector(&mut narrow, vectors, text, &mut report)
                             .await?,
                     ),
                     (Some(BoardQuery::Mixed { text, weights }), Some(vectors)) => {
                         let keyword = self.narrow_keyword(&mut narrow, text, &mut report).await?;
                         let vector = self
-                            .narrow_vector(&mut narrow, vectors, text, &mut report, &mut writes)
+                            .narrow_vector(&mut narrow, vectors, text, &mut report)
                             .await?;
                         Some(fuse(&narrow.board, keyword, vector, weights)?)
                     }
@@ -222,7 +220,7 @@ impl WorkGraph {
             .into_iter()
             .map(|(idx, score, reasons)| hit(&narrow.board.cards[idx], score, reasons))
             .collect();
-        Ok((page_of(at, cards, total, end, report), writes))
+        Ok(page_of(at, cards, total, end, report))
     }
 
     /// Every card at the pin from where it sits, in id order, with every
