@@ -1,6 +1,6 @@
 //! The developer starts a DECLARED workflow from the host's own surface.
 //!
-//! AUTHORITY IS UNCHANGED HERE. The capability is PRESENTED, never minted: DL-186 keeps minting on
+//! AUTHORITY IS UNCHANGED HERE. The capability is PRESENTED, never minted: minting stays on
 //! the CLI, because T1's unforgeability rests on a spawned agent having no tool that reaches the
 //! minting surface. A mint on an HTTP port would be reachable by anything on the machine that can
 //! make a request, so this module offers none and a host must not add one beside it.

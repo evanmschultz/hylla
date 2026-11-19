@@ -33,10 +33,10 @@ async fn same_as_whole(
 ) {
     let whole = WorkGraph::from_storage(store.clone()).await.unwrap();
     let person = author("developer");
-    let held_changes = kanban_board_since(work, settings, Some(&person), ask)
+    let held_changes = kanban_board_since(work, settings, None, Some(&person), ask)
         .await
         .unwrap();
-    let whole_changes = kanban_board_since(&whole, settings, Some(&person), ask)
+    let whole_changes = kanban_board_since(&whole, settings, None, Some(&person), ask)
         .await
         .unwrap();
     assert_eq!(
@@ -45,17 +45,21 @@ async fn same_as_whole(
     );
     let first = KanbanBoardSinceRequest::default();
     assert_eq!(
-        kanban_board_since(work, settings, Some(&person), &first)
+        kanban_board_since(work, settings, None, Some(&person), &first)
             .await
             .unwrap(),
-        kanban_board_since(&whole, settings, Some(&person), &first)
+        kanban_board_since(&whole, settings, None, Some(&person), &first)
             .await
             .unwrap(),
         "{step}: the whole board a new reader gets"
     );
     assert_eq!(
-        kanban_board(work, settings, Some(&person)).await.unwrap(),
-        kanban_board(&whole, settings, Some(&person)).await.unwrap(),
+        kanban_board(work, settings, None, Some(&person))
+            .await
+            .unwrap(),
+        kanban_board(&whole, settings, None, Some(&person))
+            .await
+            .unwrap(),
         "{step}: the board"
     );
     // Every card ever made, deleted ones too: a deleted card reads empty.
@@ -335,7 +339,7 @@ async fn a_comment_landing_during_a_move_arrives_whole_on_the_next_read() {
             .map(|c| c.comments.len())
             .expect("the card is on the board")
     };
-    let first = comments(&kanban_board(&work, &settings, None).await.unwrap());
+    let first = comments(&kanban_board(&work, &settings, None, None).await.unwrap());
 
     // A write before the read, so the read moves the held board forward and
     // the comment lands between that move's node and edge reads.
@@ -366,13 +370,13 @@ async fn a_comment_landing_during_a_move_arrives_whole_on_the_next_read() {
             .await
             .expect("racing comment");
     }));
-    let during = kanban_board(&work, &settings, None).await.unwrap();
+    let during = kanban_board(&work, &settings, None, None).await.unwrap();
     assert_eq!(
         comments(&during),
         first,
         "the read pinned before the comment leaves it out"
     );
-    let after = kanban_board(&work, &settings, None).await.unwrap();
+    let after = kanban_board(&work, &settings, None, None).await.unwrap();
     assert_eq!(comments(&after), first + 1, "the next read has it");
     let whole = WorkGraph::from_storage(Arc::new(
         SqliteStorage::open_local(dir.path().join("work.db"))
@@ -383,7 +387,7 @@ async fn a_comment_landing_during_a_move_arrives_whole_on_the_next_read() {
     .unwrap();
     assert_eq!(
         after,
-        kanban_board(&whole, &settings, None).await.unwrap(),
+        kanban_board(&whole, &settings, None, None).await.unwrap(),
         "the next read is the board read whole"
     );
 }
@@ -501,7 +505,7 @@ async fn a_work_db_behind_the_held_mark_is_read_whole_again() {
     let work = WorkGraph::from_storage(swap.clone()).await.unwrap();
     let settings = seeded_settings().await;
     assert_eq!(
-        kanban_board(&work, &settings, None)
+        kanban_board(&work, &settings, None, None)
             .await
             .unwrap()
             .free_cards
@@ -513,10 +517,10 @@ async fn a_work_db_behind_the_held_mark_is_read_whole_again() {
     let copy = Arc::new(Swappable::new(store.clone()));
     copy.mark_at(earlier);
     let whole = WorkGraph::from_storage(copy).await.unwrap();
-    let swapped = kanban_board(&work, &settings, None).await.unwrap();
+    let swapped = kanban_board(&work, &settings, None, None).await.unwrap();
     assert_eq!(
         swapped,
-        kanban_board(&whole, &settings, None).await.unwrap(),
+        kanban_board(&whole, &settings, None, None).await.unwrap(),
         "the board read is the store now in place"
     );
     assert_eq!(swapped.free_cards.len(), 3);
@@ -549,7 +553,7 @@ async fn another_store_ahead_of_the_held_mark_is_read_whole_again() {
     let work = WorkGraph::from_storage(swap.clone()).await.unwrap();
     let settings = seeded_settings().await;
     assert_eq!(
-        kanban_board(&work, &settings, None)
+        kanban_board(&work, &settings, None, None)
             .await
             .unwrap()
             .free_cards
@@ -558,8 +562,10 @@ async fn another_store_ahead_of_the_held_mark_is_read_whole_again() {
     );
     swap.put(other.clone());
     assert_eq!(
-        kanban_board(&work, &settings, None).await.unwrap(),
-        kanban_board(&other_work, &settings, None).await.unwrap(),
+        kanban_board(&work, &settings, None, None).await.unwrap(),
+        kanban_board(&other_work, &settings, None, None)
+            .await
+            .unwrap(),
         "another store's board, not the held one moved forward"
     );
 }

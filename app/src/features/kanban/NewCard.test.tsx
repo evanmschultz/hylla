@@ -154,6 +154,7 @@ describe("a new card", () => {
       expect(onCreated).toHaveBeenCalledWith(
         "Fix the login",
         "hylla.work@main/card/new",
+        undefined,
       ),
     );
     // The file was saved for this card, under the key it is made with: one
@@ -384,6 +385,7 @@ describe("a new card", () => {
       expect(onCreated).toHaveBeenCalledWith(
         "An idea",
         "hylla.work@main/card/new",
+        undefined,
       ),
     );
   });
@@ -680,5 +682,38 @@ describe("a new card", () => {
     expect(screen.queryByRole("button", { name: /back/i })).toBeNull();
     fireEvent.keyDown(screen.getByLabelText("Title"), { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a new card that reaches a name nobody holds", () => {
+  // The core's two notes, as `hylla_work::NOT_HELD_NOTE` and
+  // `hylla_work::NOT_READ_NOTE` say them.
+  const NOT_HELD =
+    "nobody holds this name now; it is kept for the next agent that takes it";
+  const NOT_READ =
+    "Hylla could not check who holds these names now; the message is stored";
+
+  it.each([
+    { names: ["reviewer"], note: NOT_HELD },
+    { names: [], note: NOT_READ },
+  ])("hands what the core told, %j, to the board with the card made", async (notHeld) => {
+    const d = desk(() => ({
+      node_id: "hylla.work@main/card/new",
+      card_id: "hylla.work@main/card/new",
+      attached: 0,
+      not_held: notHeld,
+    }));
+    const { form, onCreated } = open(d.client);
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "Ask the reviewer" },
+    });
+    fireEvent.click(within(form).getByRole("button", { name: "Create card" }));
+    await waitFor(() =>
+      expect(onCreated).toHaveBeenCalledWith(
+        "Ask the reviewer",
+        "hylla.work@main/card/new",
+        notHeld,
+      ),
+    );
   });
 });

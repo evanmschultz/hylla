@@ -977,7 +977,10 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     );
     const answer = await wd
       .until("the person's saved answer", async () => {
-        const card = workWrite("hylla_card_get", { card_id: key }) as {
+        const card = workWrite("hylla_card_get", {
+          card_id: key,
+          include_threads: true,
+        }) as {
           questions: {
             node_id: string;
             answers: { node_id: string; body: string }[];
@@ -996,7 +999,7 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
           form,
         );
         throw new Error(
-          `${String(e)}: ${JSON.stringify(state)}; card ${JSON.stringify(workWrite("hylla_card_get", { card_id: key }))}`,
+          `${String(e)}: ${JSON.stringify(state)}; card ${JSON.stringify(workWrite("hylla_card_get", { card_id: key, include_threads: true }))}`,
         );
       });
     workWrite("hylla_board_column_change", {

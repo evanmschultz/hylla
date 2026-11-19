@@ -308,6 +308,33 @@ describe("marking up a file from a card on the phone", () => {
     expect((sent?.request as { key: string }).key).toBe(id);
   });
 
+  // The core's own words, as `hylla_work::NOT_HELD_NOTE` says them.
+  it("says what the core told about a name nobody holds", async () => {
+    vi.stubEnv("MODE", "mobile");
+    const note =
+      "nobody holds this name now; it is kept for the next agent that takes it";
+    const d = desk(() => ({
+      node_id: "hylla.work@main/comment/marked",
+      card_id: CARD,
+      attached: 1,
+      not_held: { names: ["lead"], note },
+    }));
+    d.phone.viewer = () => [{ name: "shot-markup.png", bytes: INKED }];
+    open(d, [file("shot.png", "image/png")]);
+    await markUp("shot.png");
+    const sheet = await screen.findByTestId("markup-sheet");
+    fireEvent.change(within(sheet).getByRole("textbox"), {
+      target: { value: "Fix this" },
+    });
+    fireEvent.click(within(sheet).getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(screen.queryByTestId("markup-sheet")).toBeNull(),
+    );
+    const status = screen.getByTestId("kanban-answer-status");
+    expect(status.getAttribute("role")).toBe("status");
+    expect(status.textContent).toBe(`Marked copy sent. lead: ${note}`);
+  });
+
   // Wrong fix: the words left out of the compare, the bug a comment had.
   it("takes a new key for changed words, and the same key for the same words", async () => {
     vi.stubEnv("MODE", "mobile");

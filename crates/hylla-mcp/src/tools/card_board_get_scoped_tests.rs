@@ -193,11 +193,11 @@ struct PageReads {
 
 async fn page_reads(cards: usize, format: BoardFormat) -> PageReads {
     let (_dir, server) = sized_board(cards, format).await;
-    let threads = measure(&server, || page(None)).await;
-    let bare = measure(&server, || page(Some(false))).await;
+    let threads = measure(&server, || page(Some(true))).await;
+    let bare = measure(&server, || page(None)).await;
     let column = measure(&server, || BoardGetParams {
         columns: Some(vec!["running".to_owned()]),
-        ..page(None)
+        ..page(Some(true))
     })
     .await;
     println!(
@@ -320,7 +320,7 @@ async fn an_unlimited_board_read_is_measured() {
     for format in BOARD_FORMATS {
         for cards in [500, 3_500] {
             let (_dir, server) = sized_board(cards, format).await;
-            for (what, include_threads) in [("threads", None), ("no threads", Some(false))] {
+            for (what, include_threads) in [("threads", Some(true)), ("no threads", None)] {
                 let params = || BoardGetParams {
                     include_threads,
                     ..BoardGetParams::default()
@@ -392,13 +392,13 @@ async fn a_read_of_much_of_the_board_costs_no_more_than_the_whole_graph_read() {
             .expect("cards");
         // (what, limit, include_threads, changed_since)
         let reads: [WideRead; 4] = [
-            ("no limit", None, None, None),
-            ("no limit, no threads", None, Some(false), None),
-            ("changed since 0", None, None, Some(0)),
+            ("no limit", None, Some(true), None),
+            ("no limit, no threads", None, None, None),
+            ("changed since 0", None, Some(true), Some(0)),
             (
                 "changed since the latest write, a page",
                 Some(20),
-                None,
+                Some(true),
                 Some(latest),
             ),
         ];

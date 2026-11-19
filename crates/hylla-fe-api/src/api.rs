@@ -286,8 +286,8 @@ fn checked_scope(scope: &Scope) -> Result<(), FeError> {
 /// current max committed band, or `committed(1)` for a first ingest. MIRRORS
 /// `hylla-cli`'s `cmd::ingest::next_committed_snapshot` (V6 reference): ingest-
 /// count semantics so no fe-api ingest writes the raw sub-`SCALE` band-0
-/// snapshot a GDD edit / reconcile sweep would treat as working-band residue
-/// (DL-18). Fail-loud on any storage read error or band overflow.
+/// snapshot a GDD edit / reconcile sweep would treat as working-band residue.
+/// Fail-loud on any storage read error or band overflow.
 async fn next_committed_snapshot(
     storage: &dyn Storage,
     artifact: &ArtifactRef,
@@ -416,7 +416,7 @@ fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
 
 /// Projects one completed `hylla_ingest::IngestReport` onto the FE wire.
 ///
-/// `embedded` is the DL-161 vector-less receipt read straight off
+/// `embedded` is the vector-less receipt read straight off
 /// `report.embedding.embedded()` — NO new report type, and the
 /// `Vectorless`/`Unknown` → `None` collapse is the SOURCE's, not this
 /// projection's. Three-state semantics: [`IngestSummary::embedded`].
@@ -500,7 +500,7 @@ pub trait LanguageServerSource: Send + Sync {
 }
 
 /// Where a host records the checkout an ingested artifact's root-relative path
-/// ids resolve against (DL-348 item 4).
+/// ids resolve against.
 ///
 /// A port rather than a direct settings edge, for the same reason
 /// [`LanguageServerSource`] is one: this is the FE CONTRACT crate, and the host
@@ -519,7 +519,7 @@ pub trait ArtifactRootSink: Send + Sync {
 }
 
 /// The gate every ingest host owes: the profile this artifact is summarized
-/// under must be able to serve it BEFORE a node is published (DL-253).
+/// under must be able to serve it BEFORE a node is published.
 ///
 /// A port for the same reason [`LanguageServerSource`] is one — this is the FE
 /// CONTRACT crate and the host owns the store. What it must NOT be is a second
@@ -873,8 +873,8 @@ pub struct LiveFeApi {
     storage: Arc<dyn Storage>,
     content_embedding: ContentEmbedding,
     weights: hylla_search::BlendWeights,
-    /// The host's declared vector-retrieval mode; absent declaration is EXACT
-    /// (DL-345 item 6), never silently traded for speed.
+    /// The host's declared vector-retrieval mode; absent declaration is EXACT,
+    /// never silently traded for speed.
     vector_search: VectorSearchMode,
     language_servers: Option<Arc<dyn LanguageServerSource>>,
     /// Where an ingest records the checkout its path ids are relative to. A host
@@ -984,7 +984,7 @@ impl LiveFeApi {
     }
 
     /// Takes the store an ingest records its artifact root in — the checkout
-    /// root-relative path ids resolve against on THIS machine (DL-348 item 4).
+    /// root-relative path ids resolve against on THIS machine.
     ///
     /// Every GDD disk leg reads it and refuses without it, so a host serving GDD
     /// that omits this sink ingests artifacts nothing can then edit.
@@ -1025,7 +1025,7 @@ impl LiveFeApi {
     /// fails with THAT cause, never with the missing-declaration reject
     /// [`LiveFeApi::new`] alone produces.
     ///
-    /// Undeclared, an ingest carrying eligible content is refused (DL-161) —
+    /// Undeclared, an ingest carrying eligible content is refused —
     /// this is how a host stops being refused, never how it suppresses the
     /// refusal.
     ///
@@ -1055,7 +1055,7 @@ impl LiveFeApi {
     /// `hylla_config::resolve_vector_search` outcome the MCP server reads.
     ///
     /// Without it this host searches EXACT — the absent-declaration rule
-    /// DL-345 item 6 fixes on the type itself, never a speed trade nobody
+    /// fixed on the type itself, never a speed trade nobody
     /// asked for. Resolution stays with the HOST: this contract crate owns no
     /// second reading of the cascade, exactly as with the blend weights.
     #[must_use]
@@ -1286,7 +1286,7 @@ impl LiveFeApi {
             Some(lock) => Some(lock.lock().await),
             None => None,
         };
-        // The checkout these path ids are relative to (DL-348 item 4). CANONICAL,
+        // The checkout these path ids are relative to. CANONICAL,
         // so it is the same string the GDD trust gate resolves a target to.
         // Nothing else on the machine can supply it: the corpus deliberately
         // holds no absolute path.
@@ -3407,7 +3407,7 @@ mod tests {
         assert_eq!(summary.files_ingested, 1);
         assert!(summary.nodes_written > 0);
 
-        // DL-18: the snapshot is auto-derived at the COMMITTED band (never the
+        // The snapshot is auto-derived at the COMMITTED band (never the
         // caller's raw `version`), so the artifact head + every node row land on
         // the committed(1) boundary (`% SCALE == 0`), not a sub-`SCALE` band-0
         // value a later GDD edit / reconcile sweep would destroy.
@@ -3858,7 +3858,7 @@ mod tests {
 
     /// An open GDD edit session refuses the desktop and devserver ingest with
     /// the pipeline's own typed object, answered as a 409 whose body carries it
-    /// as data, and the edit stays open (DL-234).
+    /// as data, and the edit stays open.
     #[tokio::test]
     async fn ingest_over_an_open_edit_session_is_a_conflict_carrying_the_session() {
         let storage = embedding_store().await;
@@ -5842,7 +5842,7 @@ mod tests {
         assert!(page.items[1].score < page.items[0].score);
     }
 
-    /// DL-320 item 4: vector mode over an artifact labelled structural-only
+    /// Vector mode over an artifact labelled structural-only
     /// refuses as a 400 naming it, instead of answering empty as if nothing
     /// matched. The control is the SAME artifact answering before the label,
     /// and keyword search still serving it after.
@@ -5918,7 +5918,7 @@ mod tests {
         assert!(!keyword.items.is_empty(), "keyword found nothing");
     }
 
-    /// DL-320 item 4, NO SILENT CAPS: an UNSCOPED vector search over a corpus
+    /// NO SILENT CAPS: an UNSCOPED vector search over a corpus
     /// holding a structural-only artifact would answer from the embedded ones
     /// and silently leave that artifact out. It refuses instead, naming only
     /// the labelled artifact. The control is the same unscoped request
@@ -6034,7 +6034,7 @@ mod tests {
         );
     }
 
-    /// DL-161 EXEMPTION, read from rows: a zero-eligible ingest SUCCEEDS with a
+    /// Zero-eligible EXEMPTION, read from rows: a zero-eligible ingest SUCCEEDS with a
     /// declared runtime and mints no vector. Over-rejection breaks the invariant
     /// exactly as badly as under-rejection, and a phantom row would break the
     /// count.
@@ -6078,10 +6078,10 @@ mod tests {
         );
     }
 
-    /// RECEIPT + WIRE CONTRACT (DL-161): `IngestSummary.embedded` is exactly
+    /// RECEIPT + WIRE CONTRACT: `IngestSummary.embedded` is exactly
     /// `IngestReport::embedding.embedded()`, all THREE states, and serializes
     /// under the key `embedded`. Both halves are load-bearing: `Some(0)` is the
-    /// DL-161 zero-eligible EXEMPTION and must stay a PASS, and the FE mirrors
+    /// zero-eligible EXEMPTION and must stay a PASS, and the FE mirrors
     /// this DTO (`app/src/lib/hylla/types.ts`) so a key rename breaks it
     /// silently.
     #[test]
@@ -6143,7 +6143,7 @@ mod tests {
         };
         assert_eq!(ingest_summary(report).embedded, Some(3));
 
-        // DL-161 EXEMPTION: configured pass, ZERO eligible content => Some(0).
+        // Zero-eligible EXEMPTION: configured pass, ZERO eligible content => Some(0).
         let report = hylla_ingest::IngestReport {
             embedding: serde_json::from_value(serde_json::json!({
                 "type": "completed",

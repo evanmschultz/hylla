@@ -1,7 +1,7 @@
 /**
- * Changing who a card itself goes to, after it is made (DL-681 item 6). The
+ * Changing who a card itself goes to, after it is made. The
  * names ticked are sent as one change, `to` alone; the desktop records it
- * with a line in the card's thread naming who did it (DL-688 item 3). A name
+ * with a line in the card's thread naming who did it. A name
  * added is told once, by the card; a name taken off hears nothing more.
  */
 

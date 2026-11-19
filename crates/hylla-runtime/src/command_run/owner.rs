@@ -1,0 +1,617 @@
+//! The owner of command runs: the state machine every step of a run goes through.
+//!
+//! It is pure: it reads no clock and starts no process. Every time is passed in. The steps are
+//! ask (a new run, Asked), started (Asked to Running), start failed (Asked to Failed with no
+//! code, when the process never started) and ended (Running to a final state). Any other step is
+//! refused and changes nothing, and a final state never changes again.
+//!
+//! The owner is the only writer of its store. It holds each folder that has a run Asked or
+//! Running: the runs it asked, and the live runs it read from the store at its first ask or its
+//! start-up pass. So the one-run-per-folder rule reads the whole store once, not on every ask. A
+//! spawner drives `started`, `start_failed` and `ended`, and writes the output to the record's
+//! output path.
+//!
+//! Folders are compared as written: `.` parts, repeated separators and a trailing separator are
+//! dropped, and no link or `..` is resolved. So two spellings of one folder through a link or a
+//! `..` count as two folders.
+//!
+//! The declared run's `folder_rule` is not read here: the ask names the folder.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use hylla_config::ConfigError;
+use hylla_config::providers::EnvVarName;
+use hylla_settings::DeclaredRunRow;
+use uuid::Uuid;
+
+use super::record::{COMMAND_RUN_SCHEMA_VERSION, CommandRunRecord, CommandRunState};
+use super::store::{CommandRunStore, CommandRunStoreError, UnreadableRun};
+use crate::core_host::CoreRegistry;
+
+/// The longest timeout a run may ask for.
+pub const COMMAND_RUN_TIMEOUT_CEILING: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The piece name the start-up pass registers under.
+pub const COMMAND_RUN_PIECE: &str = "command-runs";
+
+/// Where a refused environment key name was declared, as a refusal names it. It is a config-key
+/// shaped label, never the refused name.
+const ENV_KEYS_DECLARED_BY: &str = "command_run";
+
+/// What an asker gives for a new run.
+#[derive(Debug, Clone, Copy)]
+pub struct CommandRunAsk<'a> {
+    /// The declared run to run. Its argv is taken as stored.
+    pub declared: &'a DeclaredRunRow,
+    /// The absolute folder the run works in.
+    pub folder: &'a Path,
+    /// The name of the agent or person who asks.
+    pub asker: &'a str,
+    /// The card the run is asked for, if any.
+    pub card: Option<&'a str>,
+    /// How long the run may take: at least one millisecond, at most
+    /// [`COMMAND_RUN_TIMEOUT_CEILING`].
+    pub timeout: Duration,
+    /// The names of the environment keys passed to the run. Never a value: each must pass
+    /// [`EnvVarName::parse`].
+    pub env_key_names: &'a [String],
+}
+
+/// How a running run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandRunOutcome {
+    /// Exit code 0.
+    Passed,
+    /// Another exit code, or `None` when a signal ended the process.
+    Failed {
+        /// The exit code, or `None` for a signal.
+        code: Option<i32>,
+    },
+    /// It ran past its timeout and was ended.
+    TimedOut,
+    /// Someone stopped it.
+    Stopped,
+}
+
+impl From<CommandRunOutcome> for CommandRunState {
+    fn from(outcome: CommandRunOutcome) -> Self {
+        match outcome {
+            CommandRunOutcome::Passed => Self::Passed,
+            CommandRunOutcome::Failed { code } => Self::Failed { code },
+            CommandRunOutcome::TimedOut => Self::TimedOut,
+            CommandRunOutcome::Stopped => Self::Stopped,
+        }
+    }
+}
+
+/// How much output an ended run left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CommandRunOutput {
+    /// How many output bytes were kept.
+    pub bytes: u64,
+    /// How many output bytes were cut and not kept.
+    pub bytes_cut: u64,
+}
+
+/// A step after ask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandRunStep {
+    /// Asked to Running.
+    Start,
+    /// Asked to Failed with no code: the process never started.
+    StartFailed,
+    /// Running to a final state.
+    End,
+}
+
+/// Why the owner refused or failed. A refusal changes nothing.
+#[derive(Debug, thiserror::Error)]
+pub enum CommandRunError {
+    /// The folder is not an absolute path.
+    #[error("the folder {} is not absolute", .folder.display())]
+    FolderNotAbsolute {
+        /// The folder given.
+        folder: PathBuf,
+    },
+    /// The folder is not valid UTF-8, so its record cannot hold it.
+    #[error("the folder {} is not valid UTF-8", .folder.display())]
+    FolderNotText {
+        /// The folder given.
+        folder: PathBuf,
+    },
+    /// The asker is empty or only white space, so the record could not say who asked.
+    #[error("the asker is blank")]
+    AskerBlank,
+    /// The timeout is shorter than one millisecond.
+    #[error("the timeout is zero")]
+    TimeoutZero,
+    /// The timeout is over the ceiling.
+    #[error("the timeout {timeout:?} is over the ceiling {ceiling:?}")]
+    TimeoutOverCeiling {
+        /// The timeout given.
+        timeout: Duration,
+        /// The ceiling.
+        ceiling: Duration,
+    },
+    /// An environment key name fails the crate's one name rule ([`EnvVarName::parse`]), so it may
+    /// be a pasted value. The name itself is never repeated here.
+    #[error("environment key name number {index} is refused: {source}")]
+    EnvKeyNameInvalid {
+        /// Its place in the list, from 0.
+        index: usize,
+        /// The rule that refused it, holding no part of the name.
+        #[source]
+        source: ConfigError,
+    },
+    /// Another run in the same folder is Asked or Running.
+    #[error("run {run_id} is already asked or running in {}", .folder.display())]
+    FolderBusy {
+        /// The folder.
+        folder: PathBuf,
+        /// The run that holds it.
+        run_id: Uuid,
+    },
+    /// A time passed in lies before the Unix epoch or past what milliseconds in a `u64` hold.
+    #[error("the time given cannot be stored in milliseconds since the Unix epoch")]
+    TimeOutOfRange,
+    /// No run with this id is stored.
+    #[error("run {run_id} is not stored")]
+    NotFound {
+        /// The run id.
+        run_id: Uuid,
+    },
+    /// The step does not go from the run's state.
+    #[error("run {run_id} is {}: the {step:?} step does not go from there", .state.name())]
+    StepRefused {
+        /// The run id.
+        run_id: Uuid,
+        /// The state the run is in, unchanged.
+        state: CommandRunState,
+        /// The step refused.
+        step: CommandRunStep,
+    },
+    /// The store failed.
+    #[error(transparent)]
+    Store(#[from] CommandRunStoreError),
+}
+
+/// What the start-up pass did.
+#[derive(Debug, Default)]
+pub struct StartUpPass {
+    /// Each run marked Lost, as now stored.
+    pub marked_lost: Vec<CommandRunRecord>,
+    /// Each live run the store failed to mark Lost. It still holds its folder, and the pass went
+    /// on past it.
+    pub not_marked: Vec<NotMarkedRun>,
+    /// Each run whose record could not be read. The pass went on past them.
+    pub unreadable: Vec<UnreadableRun>,
+}
+
+/// A live run the start-up pass could not mark Lost, and why.
+#[derive(Debug)]
+pub struct NotMarkedRun {
+    /// The run's id.
+    pub run_id: Uuid,
+    /// The store's failure to write it.
+    pub reason: CommandRunStoreError,
+}
+
+/// Why the registered start-up pass failed.
+#[derive(Debug, thiserror::Error)]
+pub enum StartUpPassError {
+    /// The pass itself failed.
+    #[error(transparent)]
+    Pass(#[from] CommandRunError),
+    /// The blocking thread the pass ran on did not finish.
+    #[error("the start-up pass did not finish: {0}")]
+    Join(#[from] tokio::task::JoinError),
+}
+
+/// A run Asked or Running that holds its folder.
+#[derive(Debug, Clone, Copy)]
+struct Hold {
+    run_id: Uuid,
+    /// This owner asked it, so its process is not lost and the start-up pass leaves it.
+    asked_here: bool,
+}
+
+/// The folders held by a run Asked or Running.
+#[derive(Debug, Default)]
+struct Holds {
+    /// Whether the live runs already in the store were read in.
+    loaded: bool,
+    by_folder: HashMap<PathBuf, Hold>,
+}
+
+impl Holds {
+    /// Holds the folder of each live record whose folder is not held yet. A second live record
+    /// in a held folder is not held: a rare edge. Fix once the feature is built; card
+    /// edge-two-live-run-records-in-one-folder-only-the-first-holds-it-2026-11-17.
+    fn hold_live(&mut self, records: &[CommandRunRecord]) {
+        for record in records.iter().filter(|record| !record.state.is_final()) {
+            self.by_folder.entry(record.folder.clone()).or_insert(Hold {
+                run_id: record.run_id,
+                asked_here: false,
+            });
+        }
+        self.loaded = true;
+    }
+
+    /// Frees the record's folder when this run holds it.
+    fn release(&mut self, record: &CommandRunRecord) {
+        if self
+            .by_folder
+            .get(&record.folder)
+            .is_some_and(|hold| hold.run_id == record.run_id)
+        {
+            self.by_folder.remove(&record.folder);
+        }
+    }
+
+    fn asked_here(&self, record: &CommandRunRecord) -> bool {
+        self.by_folder
+            .get(&record.folder)
+            .is_some_and(|hold| hold.run_id == record.run_id && hold.asked_here)
+    }
+}
+
+/// The owner of command runs over a store.
+pub struct CommandRunOwner<S> {
+    store: S,
+    /// Each folder held by a run Asked or Running. The lock also makes each step one read and one
+    /// write that no other step comes between.
+    holds: Mutex<Holds>,
+}
+
+impl<S: CommandRunStore> CommandRunOwner<S> {
+    /// An owner over `store`. It reads the live runs already stored at its first ask or its
+    /// start-up pass, whichever comes first.
+    pub fn new(store: S) -> Self {
+        Self {
+            store,
+            holds: Mutex::new(Holds::default()),
+        }
+    }
+
+    /// The store the owner writes.
+    pub fn store(&self) -> &S {
+        &self.store
+    }
+
+    /// Asks for a new run. The record is stored in state Asked and returned.
+    ///
+    /// The argv is the declared run's, as stored. The folder is kept with `.` parts, repeated
+    /// separators and a trailing separator dropped; it is compared as written, with no link or
+    /// `..` resolved.
+    ///
+    /// # Errors
+    /// [`CommandRunError::FolderNotAbsolute`], [`CommandRunError::FolderNotText`],
+    /// [`CommandRunError::AskerBlank`], [`CommandRunError::TimeoutZero`],
+    /// [`CommandRunError::TimeoutOverCeiling`], [`CommandRunError::EnvKeyNameInvalid`],
+    /// [`CommandRunError::TimeOutOfRange`],
+    /// [`CommandRunError::FolderBusy`] with the run that holds the folder, or a store failure.
+    pub fn ask(
+        &self,
+        ask: &CommandRunAsk<'_>,
+        now: SystemTime,
+    ) -> Result<CommandRunRecord, CommandRunError> {
+        if !ask.folder.is_absolute() {
+            return Err(CommandRunError::FolderNotAbsolute {
+                folder: ask.folder.to_path_buf(),
+            });
+        }
+        if ask.folder.to_str().is_none() {
+            return Err(CommandRunError::FolderNotText {
+                folder: ask.folder.to_path_buf(),
+            });
+        }
+        let folder: PathBuf = ask.folder.components().collect();
+        if ask.asker.trim().is_empty() {
+            return Err(CommandRunError::AskerBlank);
+        }
+        let timeout_ms = timeout_ms(ask.timeout)?;
+        for (index, name) in ask.env_key_names.iter().enumerate() {
+            EnvVarName::parse(ENV_KEYS_DECLARED_BY, name.clone())
+                .map_err(|source| CommandRunError::EnvKeyNameInvalid { index, source })?;
+        }
+        let asked_at_ms = millis(now)?;
+
+        let mut holds = self.lock();
+        if !holds.loaded {
+            let listing = self.store.list()?;
+            holds.hold_live(&listing.records);
+        }
+        if let Some(hold) = holds.by_folder.get(&folder) {
+            return Err(CommandRunError::FolderBusy {
+                folder,
+                run_id: hold.run_id,
+            });
+        }
+        let run_id = Uuid::new_v4();
+        let record = CommandRunRecord {
+            schema_version: COMMAND_RUN_SCHEMA_VERSION,
+            run_id,
+            declared_run_id: ask.declared.id.clone(),
+            declared_run_name: ask.declared.declaration.name.clone(),
+            argv: ask.declared.declaration.argv.clone(),
+            folder: folder.clone(),
+            asker: ask.asker.to_owned(),
+            card: ask.card.map(str::to_owned),
+            timeout_ms,
+            env_key_names: ask.env_key_names.to_vec(),
+            asked_at_ms,
+            started_at_ms: None,
+            ended_at_ms: None,
+            state: CommandRunState::Asked,
+            output_path: self.store.output_path(run_id),
+            output_bytes: 0,
+            output_bytes_cut: 0,
+            depends_on: None,
+        };
+        self.store.put_new(&record)?;
+        holds.by_folder.insert(
+            folder,
+            Hold {
+                run_id,
+                asked_here: true,
+            },
+        );
+        Ok(record)
+    }
+
+    /// Marks the run's process started: Asked to Running.
+    ///
+    /// # Errors
+    /// [`CommandRunError::NotFound`], [`CommandRunError::StepRefused`] from any state but
+    /// Asked, [`CommandRunError::TimeOutOfRange`], or a store failure.
+    pub fn started(
+        &self,
+        run_id: Uuid,
+        now: SystemTime,
+    ) -> Result<CommandRunRecord, CommandRunError> {
+        let started_at_ms = millis(now)?;
+        let mut holds = self.lock();
+        let mut record = self.stored(run_id, &mut holds)?;
+        if record.state != CommandRunState::Asked {
+            return Err(CommandRunError::StepRefused {
+                run_id,
+                state: record.state,
+                step: CommandRunStep::Start,
+            });
+        }
+        record.state = CommandRunState::Running;
+        record.started_at_ms = Some(started_at_ms);
+        self.store.replace(&record)?;
+        Ok(record)
+    }
+
+    /// Marks that the run's process never started: Asked to Failed with no exit code, ended at
+    /// `now`. The run frees its folder.
+    ///
+    /// # Errors
+    /// [`CommandRunError::NotFound`], [`CommandRunError::StepRefused`] from any state but
+    /// Asked, [`CommandRunError::TimeOutOfRange`], or a store failure.
+    pub fn start_failed(
+        &self,
+        run_id: Uuid,
+        now: SystemTime,
+    ) -> Result<CommandRunRecord, CommandRunError> {
+        let ended_at_ms = millis(now)?;
+        let mut holds = self.lock();
+        let mut record = self.stored(run_id, &mut holds)?;
+        if record.state != CommandRunState::Asked {
+            return Err(CommandRunError::StepRefused {
+                run_id,
+                state: record.state,
+                step: CommandRunStep::StartFailed,
+            });
+        }
+        record.state = CommandRunState::Failed { code: None };
+        record.ended_at_ms = Some(ended_at_ms);
+        self.store.replace(&record)?;
+        holds.release(&record);
+        Ok(record)
+    }
+
+    /// Marks the run ended: Running to the final state `outcome` names, with its output's size.
+    ///
+    /// # Errors
+    /// [`CommandRunError::NotFound`], [`CommandRunError::StepRefused`] from any state but
+    /// Running, [`CommandRunError::TimeOutOfRange`], or a store failure.
+    pub fn ended(
+        &self,
+        run_id: Uuid,
+        outcome: CommandRunOutcome,
+        output: CommandRunOutput,
+        now: SystemTime,
+    ) -> Result<CommandRunRecord, CommandRunError> {
+        let ended_at_ms = millis(now)?;
+        let mut holds = self.lock();
+        let mut record = self.stored(run_id, &mut holds)?;
+        if record.state != CommandRunState::Running {
+            return Err(CommandRunError::StepRefused {
+                run_id,
+                state: record.state,
+                step: CommandRunStep::End,
+            });
+        }
+        record.state = outcome.into();
+        record.ended_at_ms = Some(ended_at_ms);
+        record.output_bytes = output.bytes;
+        record.output_bytes_cut = output.bytes_cut;
+        self.store.replace(&record)?;
+        holds.release(&record);
+        Ok(record)
+    }
+
+    /// The record of `run_id`, whoever asked for it, or `None` when no such run is stored.
+    ///
+    /// # Errors
+    /// A store failure, or [`CommandRunStoreError::Unreadable`] for a broken record.
+    pub fn get(&self, run_id: Uuid) -> Result<Option<CommandRunRecord>, CommandRunError> {
+        Ok(self.store.get(run_id)?)
+    }
+
+    /// The start-up pass: every run still Asked or Running becomes Lost, ended at `now`, since
+    /// its process died with the host that owned it. A run this owner asked is left alone. A
+    /// broken record is named in the result and does not stop the pass. A live run the store
+    /// fails to mark is named in the result, still holds its folder, and does not stop the pass
+    /// either; a later pass tries it again. A second pass marks nothing new.
+    ///
+    /// # Errors
+    /// [`CommandRunError::TimeOutOfRange`], or a failure of the store's list.
+    pub fn mark_lost_at_start(&self, now: SystemTime) -> Result<StartUpPass, CommandRunError> {
+        let ended_at_ms = millis(now)?;
+        let mut holds = self.lock();
+        let listing = self.store.list()?;
+        holds.hold_live(&listing.records);
+        let mut marked_lost = Vec::new();
+        let mut not_marked = Vec::new();
+        for mut record in listing.records {
+            if record.state.is_final() {
+                holds.release(&record);
+                continue;
+            }
+            if holds.asked_here(&record) {
+                continue;
+            }
+            record.state = CommandRunState::Lost;
+            record.ended_at_ms = Some(ended_at_ms);
+            match self.store.replace(&record) {
+                Ok(()) => {
+                    holds.release(&record);
+                    marked_lost.push(record);
+                }
+                Err(reason) => not_marked.push(NotMarkedRun {
+                    run_id: record.run_id,
+                    reason,
+                }),
+            }
+        }
+        Ok(StartUpPass {
+            marked_lost,
+            not_marked,
+            unreadable: listing.unreadable,
+        })
+    }
+
+    /// The stored record of `run_id`. A final one frees its folder, so a step whose write landed
+    /// but then reported a failure does not hold the folder until a restart.
+    fn stored(&self, run_id: Uuid, holds: &mut Holds) -> Result<CommandRunRecord, CommandRunError> {
+        let record = self
+            .store
+            .get(run_id)?
+            .ok_or(CommandRunError::NotFound { run_id })?;
+        if record.state.is_final() {
+            holds.release(&record);
+        }
+        Ok(record)
+    }
+
+    /// A panic part way through a step leaves at most one written record, so the holds are still
+    /// usable after a poisoned lock.
+    fn lock(&self) -> MutexGuard<'_, Holds> {
+        self.holds.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Puts the owner's start-up pass on `registry` under [`COMMAND_RUN_PIECE`]. The pass runs on a
+/// blocking thread, since the store is sync. It wants no wake time.
+pub fn register_command_runs<S>(registry: &mut CoreRegistry, owner: Arc<CommandRunOwner<S>>)
+where
+    S: CommandRunStore + 'static,
+{
+    registry.on_start(COMMAND_RUN_PIECE, move |now| {
+        let owner = Arc::clone(&owner);
+        async move {
+            tokio::task::spawn_blocking(move || owner.mark_lost_at_start(now)).await??;
+            Ok::<_, StartUpPassError>(None)
+        }
+    });
+}
+
+fn timeout_ms(timeout: Duration) -> Result<u64, CommandRunError> {
+    if timeout > COMMAND_RUN_TIMEOUT_CEILING {
+        return Err(CommandRunError::TimeoutOverCeiling {
+            timeout,
+            ceiling: COMMAND_RUN_TIMEOUT_CEILING,
+        });
+    }
+    // At most the ceiling, so the milliseconds always fit in a u64.
+    let ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+    if ms == 0 {
+        return Err(CommandRunError::TimeoutZero);
+    }
+    Ok(ms)
+}
+
+fn millis(time: SystemTime) -> Result<u64, CommandRunError> {
+    let since = time
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| CommandRunError::TimeOutOfRange)?;
+    u64::try_from(since.as_millis()).map_err(|_| CommandRunError::TimeOutOfRange)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_outcome_becomes_its_final_state() {
+        let pairs = [
+            (CommandRunOutcome::Passed, CommandRunState::Passed),
+            (
+                CommandRunOutcome::Failed { code: Some(3) },
+                CommandRunState::Failed { code: Some(3) },
+            ),
+            (
+                CommandRunOutcome::Failed { code: None },
+                CommandRunState::Failed { code: None },
+            ),
+            (CommandRunOutcome::TimedOut, CommandRunState::TimedOut),
+            (CommandRunOutcome::Stopped, CommandRunState::Stopped),
+        ];
+        for (outcome, state) in pairs {
+            let ended: CommandRunState = outcome.into();
+            assert_eq!(ended, state);
+            assert!(ended.is_final());
+        }
+    }
+
+    #[test]
+    fn the_timeout_is_one_millisecond_to_the_ceiling() {
+        assert!(matches!(
+            timeout_ms(Duration::ZERO),
+            Err(CommandRunError::TimeoutZero)
+        ));
+        assert!(matches!(
+            timeout_ms(Duration::from_micros(999)),
+            Err(CommandRunError::TimeoutZero)
+        ));
+        assert_eq!(timeout_ms(Duration::from_millis(1)).ok(), Some(1));
+        assert_eq!(
+            timeout_ms(COMMAND_RUN_TIMEOUT_CEILING).ok(),
+            Some(86_400_000)
+        );
+        assert!(matches!(
+            timeout_ms(COMMAND_RUN_TIMEOUT_CEILING + Duration::from_millis(1)),
+            Err(CommandRunError::TimeoutOverCeiling { .. })
+        ));
+    }
+
+    #[test]
+    fn a_time_before_the_epoch_is_refused() {
+        let before = UNIX_EPOCH - Duration::from_secs(1);
+        assert!(matches!(
+            millis(before),
+            Err(CommandRunError::TimeOutOfRange)
+        ));
+        assert_eq!(
+            millis(UNIX_EPOCH + Duration::from_millis(1_500)).ok(),
+            Some(1_500)
+        );
+    }
+}

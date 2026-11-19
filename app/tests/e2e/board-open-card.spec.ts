@@ -304,7 +304,10 @@ async function bothHeld(card: OwnCard, reads: HeldReads): Promise<number> {
 
 /** The card's key, version and every entry on it, read as an orchestrator. */
 function threadOf(key: string): { version: string; thread: string[] } {
-  const read = workWrite("hylla_card_get", { card_id: key }) as {
+  const read = workWrite("hylla_card_get", {
+    card_id: key,
+    include_threads: true,
+  }) as {
     version: string;
     comments: { node_id: string }[];
     outcomes: { node_id: string }[];
