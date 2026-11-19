@@ -2,9 +2,9 @@
 //!
 //! A store states each upgrade as a pair: a probe that only reads and says
 //! whether the file needs the upgrade, and an apply that writes. The apply
-//! takes an [`UpgradeLeave`], and in a shipped build only [`guarded`] makes
-//! one, so a function that asks for it runs only inside a [`guarded`] call,
-//! after that call's probe. The leave does not prove which probe ran: a store
+//! takes an [`UpgradeLeave`], and in a build without the `raw` feature only
+//! [`guarded`] makes one, so a function that asks for it runs only inside a
+//! [`guarded`] call, after that call's probe. The leave does not prove which probe ran: a store
 //! passes its own.
 
 use std::ops::Deref;
@@ -31,7 +31,8 @@ pub struct UpgradeLeave {
 
 impl UpgradeLeave {
     /// A leave for a test that runs one step alone, on a file it made itself.
-    /// A shipped build has no caller for it, so it does not exist there.
+    /// It exists only in this crate's tests and in a build with the `raw`
+    /// feature, which only dev-dependencies switch on.
     #[cfg(any(test, feature = "raw"))]
     #[doc(hidden)]
     #[must_use]

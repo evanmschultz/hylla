@@ -998,6 +998,35 @@ mod tests {
         }
     }
 
+    /// The public open upgrades a made-up file of every earlier format: a
+    /// second, plain connection then reads this build's version from the file.
+    #[tokio::test]
+    async fn the_public_open_upgrades_every_earlier_format() {
+        for format in 0..SCHEMA_VERSION {
+            let dir = tempfile::tempdir().expect("tempdir");
+            {
+                let mut conn = file_conn(dir.path());
+                apply_to(&mut conn, format, &UpgradeLeave::for_test())
+                    .expect("make the earlier format");
+                assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), format);
+            }
+            let path =
+                camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8");
+
+            let db = crate::AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+                .await
+                .unwrap_or_else(|e| panic!("format {format}: the open failed: {e}"));
+            drop(db);
+
+            let seen = file_conn(dir.path());
+            assert_eq!(
+                scalar_i64(&seen, "PRAGMA user_version"),
+                SCHEMA_VERSION,
+                "format {format}: the open left the file at an earlier format"
+            );
+        }
+    }
+
     /// A fresh file lands on the current schema, and the new lineage table is
     /// real (queryable), not merely stamped.
     #[test]

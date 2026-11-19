@@ -3695,6 +3695,39 @@ mod tests {
         }
     }
 
+    /// The public open upgrades a made-up file of every earlier format: a
+    /// second, plain connection then reads this build's version from the file.
+    #[tokio::test]
+    async fn the_public_open_upgrades_every_earlier_format() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ladder_path = dir.path().join("ladder.db");
+        let ladder = Connection::open(&ladder_path).await.expect("open");
+        for format in 0..SCHEMA_VERSION {
+            // The ladder file is at `format` and idle, so its bytes are a whole file.
+            let path = dir.path().join(format!("format-{format}.db"));
+            if ladder_path.exists() {
+                std::fs::copy(&ladder_path, &path).expect("copy the earlier format");
+            }
+            let utf8 = camino::Utf8PathBuf::from_path_buf(path.clone()).expect("utf8");
+
+            let db = crate::SettingsDb::open(&utf8)
+                .await
+                .unwrap_or_else(|e| panic!("format {format}: the open failed: {e}"));
+            drop(db);
+
+            let seen = rusqlite::Connection::open(&path).expect("a plain connection");
+            let version: i64 = seen
+                .query_row("PRAGMA user_version", (), |row| row.get(0))
+                .expect("the version");
+            assert_eq!(
+                version, SCHEMA_VERSION,
+                "format {format}: the open left the file at an earlier format"
+            );
+
+            advance(&ladder, format).await.expect("the next format");
+        }
+    }
+
     #[tokio::test]
     async fn board_comment_timeout_upgrade_preserves_edits_and_invalid_values() {
         for (before, expected) in [
