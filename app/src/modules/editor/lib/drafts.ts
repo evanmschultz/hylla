@@ -194,6 +194,11 @@ type DraftOptions = {
 export type EditorDraft = {
   /** A kept draft awaiting the user's restore/discard choice. */
   offer: Draft | null;
+  /**
+   * The offer waits over unsaved typing: Restore would replace it, and it is
+   * not kept on the device until the person picks.
+   */
+  typedSince: boolean;
   note: (content: string) => void;
   restore: () => void;
   discard: () => void;
@@ -300,17 +305,20 @@ export function useEditorDraft({
 
   useEffect(() => {
     if (!enabled || !open || !(ready || failed)) return;
-    const draft = readDraft(path);
+    let draft = readDraft(path);
     // An offer made while the file could not be read ends once it reads
     // back as the draft's own text.
     if (draft && ready && draft.content === diskRef.current) {
       clearDraft(path);
-      setOffer(null);
-      return;
+      draft = null;
     }
     setTypedFirst(bufferRef.current !== null);
+    offerRef.current = draft;
     setOffer(draft);
-  }, [enabled, open, ready, failed, path]);
+    // Edits typed while the store was shut are kept now, unless older ones
+    // wait for the person's choice; they are written only after it.
+    if (draft === null) flush();
+  }, [enabled, open, ready, failed, path, flush]);
 
   // The kept text goes back as unsaved changes and stays kept: only a save or
   // a revert drops it. The boot notice stays up for the other files it names.
@@ -381,11 +389,20 @@ export function useEditorDraft({
     offerRef.current = null;
     setOffer(null);
     retireNotice();
-    clearDraft(pathRef.current);
-  }, []);
+    // Edits typed while the offer waited take the older ones' place.
+    if (bufferRef.current === null) clearDraft(pathRef.current);
+    else flush();
+  }, [flush]);
 
   // A draft on its way back into the file is no question to show.
-  return { offer: restoring ? null : offer, note, restore, discard };
+  // `dirty`, not the noted buffer: typing undone or saved is not at stake.
+  return {
+    offer: restoring ? null : offer,
+    typedSince: !restoring && offer !== null && dirty,
+    note,
+    restore,
+    discard,
+  };
 }
 
 /**

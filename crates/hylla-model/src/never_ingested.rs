@@ -1,5 +1,5 @@
 //! The file names no Hylla route may read into the graph or write through
-//! GDD (DL-386 item 4, DL-405, DL-408): `.env`, every `*.env` and every
+//! GDD: `.env`, every `*.env` and every
 //! `.env.*` file may hold secrets, and once their bytes are a node they are in
 //! every search, summary and export. `.env.example` is the one exception.
 //!
@@ -17,7 +17,7 @@ pub const NEVER_INGESTED_NAME: &str = ".env";
 const ENV_PREFIX: &str = ".env.";
 
 /// The one env-named file that is read: a template carries the variable names
-/// a project reads and none of their values (DL-386 item 4).
+/// a project reads and none of their values.
 pub const ENV_TEMPLATE_NAME: &str = ".env.example";
 
 /// `true` when `path`'s final component is an env file: `.env`, a name ending

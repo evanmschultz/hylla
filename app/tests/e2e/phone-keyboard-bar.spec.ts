@@ -21,7 +21,12 @@ import {
 import { ownedLongCard } from "./owned-long-card";
 import { expect, test } from "./strict-page";
 import { installTauriShellBridge, KANBAN_ROUTES } from "./tauri-shell-bridge";
-import { workWrite, workWrites } from "./work-writes";
+import {
+  connectSession,
+  settingsSet,
+  workWrite,
+  workWrites,
+} from "./work-writes";
 
 /**
  * EVERY TEXT SCREEN OF THE PHONE HAS HYLLA'S BAR ABOVE THE KEYBOARD. iOS's
@@ -766,6 +771,41 @@ test("card, sideways 874x402, keyboard down: the folded To and the delivery line
 }, info) => {
   phoneAndTabletOnly(info);
   const key = `e2e-bar-names-${info.project.name}-${Date.now().toString(36)}`;
+  // The list offers only the names an agent holds now, and a name is held by
+  // one session at a time: this case holds a name of its own, as long as
+  // `builder`, before the card is opened.
+  let h = 0;
+  for (const c of key) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  const builder = `bu${Array.from({ length: 5 }, (_, i) =>
+    String.fromCharCode(97 + (Math.floor(h / 26 ** i) % 26)),
+  ).join("")}`;
+  settingsSet("board.channel", { poll_interval_ms: 200 });
+  const session = await connectSession(builder);
+  let ended = false;
+  const end = async () => {
+    if (ended) return;
+    ended = true;
+    await session.end();
+  };
+  try {
+    await namesCase(page, info, key, builder, end);
+  } finally {
+    await end();
+  }
+});
+
+/**
+ * The case above, once `builder` is held. `end` ends that session: it is
+ * ended once picked, so no session marks the comment delivered while its
+ * line is read.
+ */
+async function namesCase(
+  page: Page,
+  info: TestInfo,
+  key: string,
+  builder: string,
+  end: () => Promise<void>,
+): Promise<void> {
   const card = workWrite("hylla_card_create", {
     card_id: key,
     author: "e2e-orchestrator",
@@ -777,10 +817,10 @@ test("card, sideways 874x402, keyboard down: the folded To and the delivery line
     [
       [
         "hylla_card_comment",
-        { card_id: key, agent_id: "builder", body: "A comment above." },
+        { card_id: key, agent_id: builder, body: "A comment above." },
       ],
     ],
-    { cardKey: key, agentId: "builder" },
+    { cardKey: key, agentId: builder },
   );
   await page.setViewportSize({ width: 874, height: 402 });
   await page.addInitScript(fakeKeyboard);
@@ -830,13 +870,13 @@ test("card, sideways 874x402, keyboard down: the folded To and the delivery line
     (await line.getAttribute("data-recipients")) ?? "[]",
   ) as string[];
   for (const name of first) await tick(name).click();
-  await tick("builder").click();
+  await tick(builder).click();
   for (const name of first) await tick(name).click();
   await mark(page, "list shut");
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   await box.blur();
-  const names = ["builder", ...first];
+  const names = [builder, ...first];
   const expectedWords = `To ${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
   await expect(line.locator("[data-composer-to-words]")).toHaveText(
     expectedWords,
@@ -867,6 +907,8 @@ test("card, sideways 874x402, keyboard down: the folded To and the delivery line
   });
   expect.soft(label.width, JSON.stringify(label)).toBeGreaterThan(40);
 
+  // Picked, it stays picked; ended now, its session marks nothing delivered.
+  await end();
   await box.click();
   await page.keyboard.press("Control+Enter");
   await expect(detail.getByText("Comment saved.")).toBeVisible({
@@ -877,7 +919,7 @@ test("card, sideways 874x402, keyboard down: the folded To and the delivery line
     .filter({ hasText: "To both" })
     .locator("[data-delivery-state]");
   await expect(delivery).toHaveText(
-    `Not delivered to builder and ${first.length} more`,
+    `Not delivered to ${builder} and ${first.length} more`,
     { timeout: 30_000 },
   );
   await delivery.scrollIntoViewIfNeeded();
@@ -930,7 +972,7 @@ test("card, sideways 874x402, keyboard down: the folded To and the delivery line
   expect(new Set(shape.lefts).size, JSON.stringify(shape)).toBe(1);
   // Nothing settled a frame late on the way.
   expect(await loopsSeen(page), "ResizeObserver loops, by step").toEqual([]);
-});
+}
 
 /**
  * A pinned box at rest, the keyboard down: whether Send's row is above the

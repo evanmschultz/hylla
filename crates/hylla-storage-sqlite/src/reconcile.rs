@@ -1,7 +1,7 @@
 //! `SqliteStorage::reconcile_working_band` — a sweep that removes every GDD
 //! working-band row and restores committed HEAD.
 //!
-//! **Ingest never calls it (DL-234).** No row records whether its
+//! **Ingest never calls it.** No row records whether its
 //! session is alive, so the sweep cannot tell a crashed session's residue from
 //! an agent's open edit. Ingest refuses on working rows instead; an explicit
 //! discard is [`SqliteStorage::abandon_working_band`].
@@ -15,7 +15,7 @@
 //! - CLOSED working residue (`version_start % SCALE != 0`, closed), and
 //! - a COMMITTED row closed INTO the working band — `version_start` on a
 //!   committed boundary (`% SCALE == 0`) OR a legacy band-0 RAW value
-//!   (`< SCALE`), the COMPLEMENT of `is_gdd_working_band` (DL-72 ruling 1), with
+//!   (`< SCALE`), the COMPLEMENT of `is_gdd_working_band`, with
 //!   `version_end` a band-`>= 1` working close — the pre-edit original, now
 //!   invisible at HEAD.
 //!
@@ -32,7 +32,7 @@
 //! it), and any edge-only band stranded AHEAD of head is unioned into
 //! [`ReconcileReport::bands_ahead`] so no fail-loud signal is silently dropped.
 //!
-//! EDGES ALSO GET A COMMITTED-REOPEN ARM (DL-76 ruling 3): a Structural-CAS+evict
+//! EDGES ALSO GET A COMMITTED-REOPEN ARM: a Structural-CAS+evict
 //! crash sweep can close a COMMITTED incident edge INTO the working band (its
 //! `version_end` stamped at the working `batch_version` when a node it anchors is
 //! evicted mid-session). Such an edge is committed (its `version_start` is a
@@ -56,6 +56,9 @@ use hylla_model::{ArtifactRef, ChangeSetError, NodeError, Scope, Snapshot};
 use hylla_storage::{AbandonReport, ReconcileReport};
 use rusqlite::TransactionBehavior;
 
+use crate::edge_rows::{DELETE_WORKING_EDGES_SQL, REOPEN_EDGE_GUARDED_SQL};
+use crate::node_rows::{DELETE_WORKING_NODES_SQL, REOPEN_GUARDED_SQL};
+use crate::window::{window_closed, window_open};
 use crate::{
     SqliteError, SqliteStorage,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
@@ -63,7 +66,7 @@ use crate::{
     scope_columns,
 };
 
-// REOPEN-GUARD conflict predicate (DL-73 ruling 3), spelled identically inside
+// REOPEN-GUARD conflict predicate, spelled identically inside
 // the anomaly SELECT ([`REOPEN_ANOMALY_SQL`]) and the guarded reopen UPDATE
 // ([`REOPEN_GUARDED_SQL`]) so the two can NEVER disagree about which candidates
 // are safe. A candidate = a committed row a first-edit closed INTO a working band
@@ -75,14 +78,14 @@ use crate::{
 // committed successor superseded it); or a COMMITTED `version_end` boundary
 // STRICTLY AFTER the candidate's (the identity was committed-CLOSED/deleted later
 // — the executed P8 shape). "COMMITTED" on EVERY later-truth arm takes the SAME
-// DL-72 r1 COMPLEMENT of `is_gdd_working_band` the candidate arm uses
+// COMPLEMENT of `is_gdd_working_band` the candidate arm uses
 // (`% SCALE = 0 OR < SCALE`, START and END) — a LATER RAW committed window
 // (`Snapshot::new(5..7)`, both endpoints `< SCALE`, e.g. the MCP/fe-api delete
 // path) is committed truth just as much as a scaled boundary is, so it must block
 // reopen too. Pre-fix the later arms matched `% SCALE = 0`-only boundaries while
 // the candidate arm accepted raw rows, so a later RAW deletion was INVISIBLE and
 // reconcile silently RESURRECTED a committed-deleted identity (the executed
-// PROBE-R shape, DL-76 ruling 1). The correlated `later` self-join excludes the
+// PROBE-R shape). The correlated `later` self-join excludes the
 // candidate itself on every arm (its own `version_end` is a mid-band working
 // close, never a committed boundary; the successor arms use STRICT `>`), so a
 // lone stranded first-edit close is always reopenable. Both consts take params
@@ -90,7 +93,7 @@ use crate::{
 //
 // The EDGE reopen leg ([`REOPEN_EDGE_ANOMALY_SQL`]/[`REOPEN_EDGE_GUARDED_SQL`])
 // mirrors this predicate arm-for-arm on the edge identity
-// `(from_id, to_id, edge_family, relation_kind)` (DL-76 ruling 3): a committed
+// `(from_id, to_id, edge_family, relation_kind)`: a committed
 // incident edge a Structural-CAS+evict crash sweep closed INTO the working band
 // (`version_end` at `batch_version`) is now reopened to HEAD too — before, the
 // edge leg was assumed mint-only and a swept committed edge was ERASED from HEAD
@@ -99,46 +102,31 @@ use crate::{
 /// Selects the DISTINCT `node_id`s of reopen candidates with conflicting later
 /// committed truth — the fail-loud anomaly set reconcile/abandon report instead
 /// of resurrecting. Ordered for a deterministic report.
-const REOPEN_ANOMALY_SQL: &str = "SELECT DISTINCT c.node_id FROM nodes AS c
+const REOPEN_ANOMALY_SQL: &str = concat!(
+    "SELECT DISTINCT c.node_id FROM nodes AS c
      WHERE c.scope_kind = ?1 AND c.artifact_id = ?2 AND c.branch = ?3
        AND (c.version_start % ?4 = 0 OR c.version_start < ?4)
-       AND c.version_end IS NOT NULL AND c.version_end >= ?4 AND c.version_end % ?4 != 0
+       AND ",
+    window_closed!("c."),
+    " AND c.version_end >= ?4 AND c.version_end % ?4 != 0
        AND EXISTS (
            SELECT 1 FROM nodes AS later
             WHERE later.scope_kind = ?1 AND later.artifact_id = ?2 AND later.branch = ?3
               AND later.node_id = c.node_id
               AND (
-                  (later.version_end IS NULL AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
+                  (",
+    window_open!("later."),
+    " AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
                   OR ((later.version_start % ?4 = 0 OR later.version_start < ?4) AND later.version_start > c.version_start)
-                  OR (later.version_end IS NOT NULL AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > c.version_start)
+                  OR (",
+    window_closed!("later."),
+    " AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > c.version_start)
               )
        )
-     ORDER BY c.node_id";
+     ORDER BY c.node_id"
+);
 
-/// Re-opens first-edit-closed committed originals to HEAD, guarded by `NOT
-/// EXISTS` of the conflict predicate so a candidate with conflicting later
-/// committed truth is LEFT CLOSED (reported as an anomaly, never silently
-/// resurrected — the executed P8 fix). The UPDATE target is UNALIASED (SQLite
-/// does not reliably support aliasing an UPDATE target); the correlated `later`
-/// subquery references the outer row by the bare table name `nodes`, matching
-/// [`REOPEN_ANOMALY_SQL`]'s `c`-aliased predicate arm-for-arm.
-const REOPEN_GUARDED_SQL: &str = "UPDATE nodes SET version_end = NULL
-     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-       AND (version_start % ?4 = 0 OR version_start < ?4)
-       AND version_end IS NOT NULL AND version_end >= ?4 AND version_end % ?4 != 0
-       AND NOT EXISTS (
-           SELECT 1 FROM nodes AS later
-            WHERE later.scope_kind = ?1 AND later.artifact_id = ?2 AND later.branch = ?3
-              AND later.node_id = nodes.node_id
-              AND (
-                  (later.version_end IS NULL AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
-                  OR ((later.version_start % ?4 = 0 OR later.version_start < ?4) AND later.version_start > nodes.version_start)
-                  OR (later.version_end IS NOT NULL AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > nodes.version_start)
-              )
-       )
-     RETURNING 1";
-
-/// EDGE counterpart of [`REOPEN_ANOMALY_SQL`] (DL-76 ruling 3): the DISTINCT edge
+/// EDGE counterpart of [`REOPEN_ANOMALY_SQL`]: the DISTINCT edge
 /// identities whose committed original was closed INTO a working band yet hold
 /// CONFLICTING LATER COMMITTED TRUTH — reported as an anomaly, never resurrected.
 /// Same complement predicate as the node arms, keyed on the edge identity tuple
@@ -146,59 +134,30 @@ const REOPEN_GUARDED_SQL: &str = "UPDATE nodes SET version_end = NULL
 /// `from_id` (the edge leg's stand-in identity in the node-keyed
 /// [`ReconcileReport::reopen_anomalies`] vec — see the fold note at the call
 /// site). Params `(scope_kind, artifact_id, branch, SCALE)`.
-const REOPEN_EDGE_ANOMALY_SQL: &str = "SELECT DISTINCT c.from_id FROM edges AS c
+const REOPEN_EDGE_ANOMALY_SQL: &str = concat!(
+    "SELECT DISTINCT c.from_id FROM edges AS c
      WHERE c.scope_kind = ?1 AND c.artifact_id = ?2 AND c.branch = ?3
        AND (c.version_start % ?4 = 0 OR c.version_start < ?4)
-       AND c.version_end IS NOT NULL AND c.version_end >= ?4 AND c.version_end % ?4 != 0
+       AND ",
+    window_closed!("c."),
+    " AND c.version_end >= ?4 AND c.version_end % ?4 != 0
        AND EXISTS (
            SELECT 1 FROM edges AS later
             WHERE later.scope_kind = ?1 AND later.artifact_id = ?2 AND later.branch = ?3
               AND later.from_id = c.from_id AND later.to_id = c.to_id
               AND later.edge_family = c.edge_family AND later.relation_kind = c.relation_kind
               AND (
-                  (later.version_end IS NULL AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
+                  (",
+    window_open!("later."),
+    " AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
                   OR ((later.version_start % ?4 = 0 OR later.version_start < ?4) AND later.version_start > c.version_start)
-                  OR (later.version_end IS NOT NULL AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > c.version_start)
+                  OR (",
+    window_closed!("later."),
+    " AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > c.version_start)
               )
        )
-     ORDER BY c.from_id";
-
-/// EDGE counterpart of [`REOPEN_GUARDED_SQL`] (DL-76 ruling 3): re-opens a
-/// committed incident edge a Structural-CAS+evict crash sweep closed into the
-/// working band (`version_end` at the working `batch_version`), guarded by the
-/// SAME `NOT EXISTS` conflict predicate so a committed-DELETED edge is never
-/// resurrected. UNALIASED UPDATE target (SQLite); the correlated `later` subquery
-/// references the outer row by the bare table name `edges`. Params
-/// `(scope_kind, artifact_id, branch, SCALE)`.
-const REOPEN_EDGE_GUARDED_SQL: &str = "UPDATE edges SET version_end = NULL
-     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-       AND (version_start % ?4 = 0 OR version_start < ?4)
-       AND version_end IS NOT NULL AND version_end >= ?4 AND version_end % ?4 != 0
-       AND NOT EXISTS (
-           SELECT 1 FROM edges AS later
-            WHERE later.scope_kind = ?1 AND later.artifact_id = ?2 AND later.branch = ?3
-              AND later.from_id = edges.from_id AND later.to_id = edges.to_id
-              AND later.edge_family = edges.edge_family AND later.relation_kind = edges.relation_kind
-              AND (
-                  (later.version_end IS NULL AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
-                  OR ((later.version_start % ?4 = 0 OR later.version_start < ?4) AND later.version_start > edges.version_start)
-                  OR (later.version_end IS NOT NULL AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > edges.version_start)
-              )
-       )
-     RETURNING 1";
-
-/// Deletes every GDD working node row of one scope, open or closed. Params
-/// `(scope_kind, artifact_id, branch, SCALE)`.
-const DELETE_WORKING_NODES_SQL: &str = "DELETE FROM nodes
-     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-       AND version_start >= ?4 AND version_start % ?4 != 0
-     RETURNING 1";
-
-/// EDGE counterpart of [`DELETE_WORKING_NODES_SQL`].
-const DELETE_WORKING_EDGES_SQL: &str = "DELETE FROM edges
-     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-       AND version_start >= ?4 AND version_start % ?4 != 0
-     RETURNING 1";
+     ORDER BY c.from_id"
+);
 
 impl SqliteStorage {
     /// Sweeps stranded working-band rows for `r`, restoring committed HEAD and
@@ -209,7 +168,7 @@ impl SqliteStorage {
     /// first ingest) — used only to flag rows stranded in a band strictly ABOVE
     /// the `max(head_band, 1)` BASELINE ([`ReconcileReport::bands_ahead`], the
     /// `apply`/`upsert_artifact` non-atomicity signature). The baseline clamp
-    /// (DL-72 ruling 4) keeps a ratified band-0-corpus session — working band 1
+    /// keeps a ratified band-0-corpus session — working band 1
     /// over committed head 0 — from being a FALSE anomaly. A working row's band
     /// is `version_start / SCALE`
     /// (integer division). A GDD working row is one OFF a committed `SCALE`
@@ -250,7 +209,7 @@ impl SqliteStorage {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 reject_applied_checkpoint(&tx, r, "reconcile_working_band")?;
 
-                // BAND-AHEAD BASELINE (DL-72 ruling 4 + DL-73 ruling 1 unified source):
+                // BAND-AHEAD BASELINE (unified source):
                 // compare against `max(head_committed, head_band, 1)`. The band-ahead
                 // signal reads the SAME authoritative in-txn head source as first-edit
                 // derive + promote's forward guard ([`artifact_head_committed_band`]) so
@@ -279,13 +238,13 @@ impl SqliteStorage {
                 //   still flagged;
                 // - `version_end / SCALE` for a COMMITTED row closed INTO a working band
                 //   ahead of head (a "close-only" stranded band whose open successor was
-                //   lost) — DL-70 ruling 4: the reopen leg below would SILENTLY REPAIR
+                //   lost) — the reopen leg below would SILENTLY REPAIR
                 //   that band's HEAD, so it must surface here instead of vanishing.
                 // NO SILENT CAP: the band-ahead signal is table- and endpoint-agnostic.
                 // `SELECT DISTINCT` over the union dedups a band seen more than once.
                 let mut bands_ahead = Vec::new();
                 {
-                    let mut stmt = tx.prepare(
+                    let mut stmt = tx.prepare(concat!(
                         "SELECT DISTINCT band FROM (
                          SELECT version_start / ?1 AS band FROM nodes
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
@@ -299,18 +258,22 @@ impl SqliteStorage {
                          UNION
                          SELECT version_end / ?1 AS band FROM nodes
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND version_end IS NOT NULL
+                            AND ",
+                        window_closed!(),
+                        "
                             AND version_end >= ?1 AND version_end % ?1 != 0
                             AND version_end / ?1 > ?5
                          UNION
                          SELECT version_end / ?1 AS band FROM edges
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND version_end IS NOT NULL
+                            AND ",
+                        window_closed!(),
+                        "
                             AND version_end >= ?1 AND version_end % ?1 != 0
                             AND version_end / ?1 > ?5
                      )
-                     ORDER BY band",
-                    )?;
+                     ORDER BY band"
+                    ))?;
                     let mut rows =
                         stmt.query((scale, scope_kind, artifact_id, branch, baseline))?;
                     while let Some(row) = rows.next()? {
@@ -318,7 +281,7 @@ impl SqliteStorage {
                     }
                 }
 
-                // REOPEN GUARD (DL-73 ruling 3): a first-edit-closed committed original is
+                // REOPEN GUARD: a first-edit-closed committed original is
                 // reopened to HEAD ONLY when the identity has NO open row AND NO LATER
                 // committed window. A conflicting later truth — a committed successor /
                 // committed close AHEAD of the candidate, or an already-open committed
@@ -335,7 +298,7 @@ impl SqliteStorage {
                         reopen_anomalies.push(row.get::<_, String>(0)?);
                     }
                 }
-                // EDGE reopen anomalies (DL-76 ruling 3): committed edges closed into the
+                // EDGE reopen anomalies: committed edges closed into the
                 // working band whose identity holds conflicting later committed truth —
                 // reported (by `from_id`) in the SAME node-keyed vec, never resurrected.
                 {
@@ -346,7 +309,7 @@ impl SqliteStorage {
                     }
                 }
 
-                // RE-OPEN committed rows closed INTO a working band (DL-72 ruling 1
+                // RE-OPEN committed rows closed INTO a working band (with the
                 // band-0 extension): `version_start` on a committed boundary
                 // (`% SCALE = 0`) OR a legacy band-0 RAW committed value (`< SCALE`) —
                 // the COMPLEMENT of `is_gdd_working_band`, so a band-0 original a
@@ -357,7 +320,7 @@ impl SqliteStorage {
                 // sub-`SCALE` window closes (MCP/fe-api time-travel history, both
                 // endpoints `< SCALE`) intact, so the band-0-`version_start` arm reopens
                 // ONLY rows closed INTO a real working band, never raw→raw history. The
-                // `NOT EXISTS` clause (DL-73 ruling 3) skips a candidate whose identity has
+                // `NOT EXISTS` clause skips a candidate whose identity has
                 // conflicting later committed truth — those surface in `reopen_anomalies`
                 // above instead of being silently resurrected.
                 let committed_nodes_reopened = returned_rows(
@@ -365,7 +328,7 @@ impl SqliteStorage {
                     REOPEN_GUARDED_SQL,
                     (scope_kind, artifact_id, branch, scale),
                 )?;
-                // RE-OPEN committed EDGES closed INTO a working band (DL-76 ruling 3): the
+                // RE-OPEN committed EDGES closed INTO a working band: the
                 // Structural-CAS+evict crash sweep can close a committed incident edge at
                 // the working `batch_version`; mirror the node reopen so the edge returns
                 // to HEAD instead of being permanently erased. Same `NOT EXISTS` guard, so
@@ -418,11 +381,11 @@ impl SqliteStorage {
                     // cross-crate port type); both are reported, never dropped.
                     working_rows_removed: working_nodes_removed + working_edges_removed,
                     // NO SILENT CAP: node + edge reopens folded into the shared int-domain
-                    // field (DL-76 ruling 3 adds the edge leg; a per-table split needs a new
+                    // field (the edge leg is folded in; a per-table split needs a new
                     // field on the cross-crate port type). Both are reported, never dropped.
                     committed_rows_reopened: committed_nodes_reopened + committed_edges_reopened,
                     bands_ahead,
-                    // DL-73 ruling 3 + DL-76 ruling 3: node identities (by `node_id`) AND
+                    // Node identities (by `node_id`) AND
                     // edge identities (by `from_id`) whose first-edit-closed original was
                     // NOT reopened because conflicting later committed truth exists — a
                     // fail-loud anomaly, never a silent repair.
@@ -445,7 +408,7 @@ impl SqliteStorage {
     ///   (`version_start` on a committed boundary, `version_end` a band-`>= 1`
     ///   working snapshot) — restores the pre-edit original to HEAD so the
     ///   discard leaves no gap. RE-OPEN committed EDGES closed into the band too
-    ///   (DL-76 ruling 3 — a Structural-CAS+evict crash sweep can close a committed
+    ///   (a Structural-CAS+evict crash sweep can close a committed
     ///   incident edge at the working `batch_version`), same `NOT EXISTS` guard.
     /// - DELETE every working NODE row (open edits + closed residue).
     /// - DELETE every working EDGE row (open + closed).
@@ -480,8 +443,8 @@ impl SqliteStorage {
                 reject_applied_checkpoint(&tx, r, "abandon_working_band")?;
 
                 // Restore committed HEAD: re-open the first-edit-closed originals (same
-                // predicate + REOPEN GUARD as reconcile's leg, DL-72 ruling 1 band-0
-                // extension + DL-73 ruling 3 — `version_start` on a committed boundary OR
+                // predicate + REOPEN GUARD as reconcile's leg, with the band-0
+                // extension — `version_start` on a committed boundary OR
                 // a band-0 RAW value `< SCALE`, `version_end` a band-`>= 1` working close
                 // guarded by `>= SCALE`, AND no conflicting later committed truth). A
                 // candidate with conflicting later truth is NOT reopened (would resurrect
@@ -495,7 +458,7 @@ impl SqliteStorage {
                         reopen_anomalies.push(row.get::<_, String>(0)?);
                     }
                 }
-                // EDGE reopen anomalies (DL-76 ruling 3): committed edges closed into the
+                // EDGE reopen anomalies: committed edges closed into the
                 // working band with conflicting later truth — reported by `from_id` in the
                 // shared vec, never resurrected.
                 {
@@ -510,7 +473,7 @@ impl SqliteStorage {
                     REOPEN_GUARDED_SQL,
                     (scope_kind, artifact_id, branch, scale),
                 )?;
-                // Mirror the reconcile edge-reopen leg (DL-76 ruling 3): restore a committed
+                // Mirror the reconcile edge-reopen leg: restore a committed
                 // edge a crash sweep closed into the working band, guarded so a
                 // committed-deleted edge is never resurrected.
                 let committed_edges_reopened = returned_rows(
@@ -550,9 +513,9 @@ impl SqliteStorage {
                     nodes_removed,
                     edges_removed,
                     // NO SILENT CAP: node + edge reopens folded into the shared int-domain
-                    // field (DL-76 ruling 3 adds the edge leg); both reported, never dropped.
+                    // field (the edge leg is folded in); both reported, never dropped.
                     committed_rows_reopened: committed_nodes_reopened + committed_edges_reopened,
-                    // DL-73 ruling 3 + DL-76 ruling 3: node (by `node_id`) AND edge (by
+                    // Node (by `node_id`) AND edge (by
                     // `from_id`) originals NOT reopened due to conflicting later committed
                     // truth — fail-loud, never silently resurrected.
                     reopen_anomalies,
@@ -569,6 +532,7 @@ mod tests {
         NodeId, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
     };
     use hylla_storage::WorkingAdvance;
+    use hylla_test_support::rows::{NodeRow, ScopeKey, Window};
     use pretty_assertions::assert_eq;
 
     use crate::SqliteStorage;
@@ -931,7 +895,7 @@ mod tests {
         );
     }
 
-    /// B0-FE-ABANDON (DL-72 ruling 1): a legacy band-0 RAW committed row
+    /// B0-FE-ABANDON: a legacy band-0 RAW committed row
     /// (`Snapshot::new(7)`) first-edited then ABANDONED — the reopen predicate's
     /// complement arm (`version_start < SCALE`) reopens the band-0 original, so
     /// committed HEAD is RESTORED (`committed_rows_reopened == 1`). Pre-fix the
@@ -984,7 +948,7 @@ mod tests {
         );
     }
 
-    /// B0-FE-RECONCILE (DL-72 rulings 1 + 4): the same band-0 first-edit swept via
+    /// B0-FE-RECONCILE: the same band-0 first-edit swept via
     /// reconcile at head band 0. The reopen complement restores committed HEAD,
     /// AND the band-ahead baseline `max(head, 1)` treats the successor's band 1 as
     /// NORMAL band-0-corpus session residue, NOT an anomaly (`bands_ahead` empty).
@@ -1028,7 +992,7 @@ mod tests {
         assert_eq!(head.core.name.as_str(), "legacy");
     }
 
-    /// DL-72 ruling 4 discriminator (item 4): a ratified band-0-corpus session (a
+    /// Discriminator: a ratified band-0-corpus session (a
     /// plain `working(1,seq)` row over committed head band 0) is NOT a band-ahead
     /// anomaly — the baseline is `max(head_band, 1)`, so band 1 is not `>`
     /// baseline. Pre-fix (`> head_band` with head 0) flagged band 1, a FALSE
@@ -1061,7 +1025,7 @@ mod tests {
         );
     }
 
-    /// DL-70 ruling 4 discriminator (item 4): a committed row closed INTO a band
+    /// Discriminator: a committed row closed INTO a band
     /// AHEAD of head with NO open working successor (a "close-only" stranded
     /// band, e.g. the successor row was lost) is flagged via the `version_END`
     /// scan. Pre-fix `bands_ahead` scanned `version_start` only, so this band
@@ -1133,21 +1097,22 @@ mod tests {
                 Snapshot::committed(3).unwrap().value(),
             ),
         ] {
+            let (aid, br, id) = (aid.to_owned(), br.to_owned(), id.as_str().to_owned());
             store
                 .conn
-                .execute(
-                    "INSERT INTO nodes
-                        (scope_kind, artifact_id, branch, node_id, kind, name,
-                         version_start, version_end)
-                     VALUES (?1, ?2, ?3, ?4, 'code.Function', 'del', ?5, ?6)",
-                    (sk, aid, br, id.as_str(), vs, ve),
-                )
+                .with_conn_once(move |conn| {
+                    NodeRow::new(ScopeKey::raw(sk, &aid, &br), &id, Window::closed(vs, ve))
+                        .kind("code.Function")
+                        .name("del")
+                        .insert(conn)?;
+                    Ok(())
+                })
                 .await
                 .expect("seed residue row");
         }
     }
 
-    /// P8 (DL-73 ruling 3): reconcile must NOT resurrect a COMMITTED-DELETED
+    /// P8: reconcile must NOT resurrect a COMMITTED-DELETED
     /// identity. A stale mid-band first-edit close LOOKS reopenable, but the
     /// identity holds LATER committed truth (a committed close at c3), so the
     /// blanket reopen (pre-fix) would revive the deleted node at HEAD. The guard
@@ -1195,7 +1160,7 @@ mod tests {
     }
 
     /// P8 mirror for the explicit ABANDON path: the same guard + anomaly field
-    /// (DL-73 ruling 3) — a committed-deleted identity is not resurrected on
+    /// — a committed-deleted identity is not resurrected on
     /// abandon either, and the anomaly surfaces in [`AbandonReport`].
     #[tokio::test]
     async fn p8_committed_deletion_not_resurrected_abandon() {
@@ -1218,13 +1183,13 @@ mod tests {
         assert!(matches!(err, crate::SqliteError::NodeNotFound { .. }));
     }
 
-    /// PROBE-R (DL-76 ruling 1, the executed silent-resurrection kill): a candidate
+    /// PROBE-R (the executed silent-resurrection kill): a candidate
     /// closed into the working band off a RAW band-0 committed original, whose
     /// identity ALSO holds a LATER RAW committed deletion window (`[raw(5),raw(7))`,
     /// both endpoints `< SCALE`). Pre-fix the reopen-guard later-truth arms matched
     /// `% SCALE = 0` boundaries ONLY while the candidate arm accepted raw rows, so
     /// the later RAW deletion was INVISIBLE → reconcile silently RESURRECTED the
-    /// committed-deleted identity (`reopened == 1`). The DL-72 r1 COMPLEMENT on the
+    /// committed-deleted identity (`reopened == 1`). The COMPLEMENT on the
     /// later arms (`% SCALE = 0 OR < SCALE`) makes the raw deletion block reopen and
     /// record the anomaly; the identity STAYS deleted. Public-API candidate (apply
     /// raw(1) → advance-Close first edit); the later window = a raw on-disk fixture.
@@ -1256,15 +1221,16 @@ mod tests {
         //    fixture, never a behavioral mock.
         let scope = Scope::Artifact(a.clone());
         let (sk, aid, br) = crate::scope_columns(&scope);
+        let (aid, br, node_id) = (aid.to_owned(), br.to_owned(), id.as_str().to_owned());
         store
             .conn
-            .execute(
-                "INSERT INTO nodes
-                    (scope_kind, artifact_id, branch, node_id, kind, name,
-                     version_start, version_end)
-                 VALUES (?1, ?2, ?3, ?4, 'code.Function', 'del', 5, 7)",
-                (sk, aid, br, id.as_str()),
-            )
+            .with_conn_once(move |conn| {
+                NodeRow::new(ScopeKey::raw(sk, &aid, &br), &node_id, Window::closed(5, 7))
+                    .kind("code.Function")
+                    .name("del")
+                    .insert(conn)?;
+                Ok(())
+            })
             .await
             .expect("seed later raw deletion window");
 
@@ -1321,7 +1287,7 @@ mod tests {
         (row.get(0).expect("total"), row.get(1).expect("open"))
     }
 
-    /// DL-76 ruling 3 (reconcile leg): a committed incident EDGE a Structural-CAS+
+    /// Reconcile leg: a committed incident EDGE a Structural-CAS+
     /// evict crash sweep closed INTO the working band (`version_start` committed(1),
     /// `version_end` working(1,1), no later truth) is REOPENED to HEAD, exactly like
     /// a node — the crash sweep no longer permanently ERASES edges. Pre-fix the edge
@@ -1364,7 +1330,7 @@ mod tests {
         );
     }
 
-    /// DL-76 ruling 3 (abandon mirror): the committed-EDGE reopen arm restores a
+    /// Abandon mirror: the committed-EDGE reopen arm restores a
     /// crash-swept committed edge to HEAD on the explicit-discard path too.
     #[tokio::test]
     async fn committed_edge_closed_into_working_band_is_reopened_abandon() {

@@ -183,8 +183,10 @@ claude --dangerously-load-development-channels server:hylla_board
 - After a restart, anything Claude never acknowledged is sent again, marked
   `(sent again: not yet acknowledged)`.
 - To catch up on the rest, tell Claude to read the board (`hylla_board_get`).
-  - A short read: `include_threads: false`, or `columns`, `card_ids`, `changed_since`.
-  - One card: `hylla_card_get`. Without its thread: `include_threads: false`.
+  - Both reads leave out comments, questions and outcomes unless asked:
+    `include_threads: true`.
+  - A short read: `columns`, `card_ids`, `changed_since`.
+  - One card: `hylla_card_get`. With its thread: `include_threads: true`.
   - One comment, question, answer or outcome: `hylla_board_entry_get` with its id.
   - A card's child cards, by key and title: `hylla_card_children`.
   - Put a card under another card, or take it out: `hylla_card_reparent`.

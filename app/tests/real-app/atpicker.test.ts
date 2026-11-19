@@ -15,9 +15,9 @@ import { type PagePoint, WebDriver } from "./webdriver";
 
 /**
  * "@" PICKS WHO A TEXT GOES TO, `[[` LINKS ONE KIND AT A TIME, AND A CARD'S
- * OWN RECIPIENTS CHANGE AFTER IT IS MADE, on the real desktop app (DL-681,
- * DL-687, DL-688). The keys are typed through AppKit, one trusted key each,
- * as a keyboard types them; the session told is the product's own
+ * OWN RECIPIENTS CHANGE AFTER IT IS MADE, on the real desktop app. The keys
+ * are typed through AppKit, one trusted key each, as a keyboard types them;
+ * the session told is the product's own
  * `hylla serve --board-channel`, run here as a child on the app's data dir.
  *
  * Opt-in, as every test that opens a window is (`board-send.test.ts`):
@@ -40,7 +40,10 @@ const declared =
 
 const ORCH = "realapp-orchestrator";
 const PEER = "realapp-peer";
-/** A session that asks on a card and is never told: only a name here. */
+/**
+ * A session that asks on a card: only a name, held by a live session only in
+ * the case that needs the board to offer it.
+ */
 const WRITER = "realapp-writer";
 const CHANNEL_METHOD = "notifications/claude/channel";
 const POLL_MS = 200;
@@ -107,7 +110,23 @@ class Channel {
   readonly events: ChannelEvent[] = [];
   private readonly replies = new Map<number, Record<string, unknown>>();
   private nextId = 1;
+  /** Set once the process has ended, or failed to start. */
+  private gone = false;
+  private spawnError: Error | undefined;
+  /** Settles once the process has ended, or failed to start. */
+  private readonly exited: Promise<void>;
   private constructor(private readonly child: ChildProcess) {
+    this.exited = new Promise<void>((resolve) => {
+      child.once("exit", () => {
+        this.gone = true;
+        resolve();
+      });
+      child.once("error", (e) => {
+        this.gone = true;
+        this.spawnError = e;
+        resolve();
+      });
+    });
     let buffered = "";
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (chunk: string) => {
@@ -132,6 +151,10 @@ class Channel {
     });
   }
 
+  /**
+   * Starts a session as `name`. A start that fails ends its process, and
+   * waits for it to exit, before it throws: no serve outlives the case.
+   */
   static async start(name: string): Promise<Channel> {
     const child = spawn(CLI as string, ["serve", "--board-channel", name], {
       env: cliEnv(),
@@ -150,10 +173,21 @@ class Channel {
         clientInfo: { name: "realapp-atpicker", version: "0.1.0" },
       },
     });
-    const deadline = Date.now() + 60_000;
-    while (!channel.replies.has(id)) {
-      if (Date.now() > deadline) throw new Error("initialize: no reply in 60s");
-      await new Promise((r) => setTimeout(r, 50));
+    try {
+      const deadline = Date.now() + 60_000;
+      while (!channel.replies.has(id)) {
+        if (channel.gone) throw new Error("initialize: the serve ended");
+        if (Date.now() > deadline)
+          throw new Error("initialize: no reply in 60s");
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      const reply = channel.replies.get(id) as { error?: unknown };
+      if (reply.error !== undefined)
+        throw new Error(`initialize refused: ${JSON.stringify(reply.error)}`);
+    } catch (e) {
+      await channel.stop();
+      // A serve that never started says why, not only that it gave no reply.
+      throw channel.spawnError ?? e;
     }
     channel.send({ jsonrpc: "2.0", method: "notifications/initialized" });
     return channel;
@@ -167,9 +201,13 @@ class Channel {
     return this.events.filter((e) => e.meta.card_id === cardKey);
   }
 
-  stop(): void {
-    this.child.stdin?.end();
-    this.child.kill();
+  /** Ends the session and waits until its process has exited. */
+  async stop(): Promise<void> {
+    if (!this.gone) {
+      this.child.stdin?.end();
+      this.child.kill();
+    }
+    await this.exited;
   }
 }
 
@@ -512,8 +550,11 @@ describe.skipIf(!declared)(
     }, 120_000);
 
     afterAll(async () => {
-      peer?.stop();
-      await wd?.close();
+      try {
+        await peer?.stop();
+      } finally {
+        await wd?.close();
+      }
     });
 
     it("typing @ offers who may be picked with focus kept in the box; a pick is a mention and a recipient, and the session is told once", async () => {
@@ -894,7 +935,7 @@ describe.skipIf(!declared)(
       expect(peer.about(card.key)).toHaveLength(1);
       await shot("to-3-removed");
 
-      // DL-694: a default taken off this card is not pre-ticked on its next
+      // A default taken off this card is not pre-ticked on its next
       // item; another card still starts with it.
       const toRow = () =>
         wd.run<string[] | null>(
@@ -962,7 +1003,7 @@ describe.skipIf(!declared)(
       );
     }
 
-    it("DL-694: a default taken off a card after a send kept the To row's order is not pre-ticked on its next comment", async () => {
+    it("a default taken off a card after a send kept the To row's order is not pre-ticked on its next comment", async () => {
       settingsSet("board.recipients", { default: [PEER, ORCH] });
       try {
         const made = workWrite("hylla_card_create", {
@@ -1574,20 +1615,26 @@ describe.skipIf(!declared)(
       await wd.until("the reply box", () => wd.find(`${ANSWER_FORM} textarea`));
     }
 
-    it("DL-694 in the reply box: a kept To list loses a default the card takes off after, live and reopened, and the reply goes without it", async () => {
+    it("in the reply box: a kept To list loses a default the card takes off after, live and reopened, and the reply goes without it", async () => {
       settingsSet("board.recipients", { default: [ORCH, PEER] });
+      // The asker is held for the whole case: a reply to an asker nobody
+      // holds starts from the defaults instead.
+      let writer: Channel | undefined;
       try {
+        writer = await Channel.start(WRITER);
         const card = mintAsked("reply-kept");
         await openAsked(card.id);
+        // A reply starts as whoever asked, with no default beside them.
         expect(
           await wd.until("the reply's To row", async () => {
             const r = await replyRowNow();
-            return r !== null && r.length === 3 ? r : null;
+            return r !== null && r.length > 0 ? r : null;
           }),
-        ).toEqual([WRITER, ORCH, PEER]);
-        // A pick of the person's own, kept on the device: orchestrator off,
-        // then back on, last. Its button opens on a key, as Radix wants; at
-        // a narrow width the row folds into one button, so the drawn one.
+        ).toEqual([WRITER]);
+        // A pick of the person's own, kept on the device: both defaults
+        // added from the list, orchestrator last. Its button opens on a key,
+        // as Radix wants; at a narrow width the row folds into one button, so
+        // the drawn one.
         const tickInList = async (name: string) => {
           await wd.until("the list's button focused", () =>
             wd.run<boolean | null>(
@@ -1606,7 +1653,7 @@ describe.skipIf(!declared)(
             (await wd.find('[role="menu"]')) === null ? true : null,
           );
         };
-        await tickInList(ORCH);
+        await tickInList(PEER);
         await tickInList(ORCH);
         expect(await replyRowNow()).toEqual([WRITER, PEER, ORCH]);
         await shot("reply-kept-1-picked");
@@ -1683,6 +1730,7 @@ describe.skipIf(!declared)(
         expect(answer.body).toBe("yes ship");
         expect(answer.to).toEqual([WRITER, PEER]);
       } finally {
+        await writer?.stop();
         settingsSet("board.recipients", { default: [ORCH] });
       }
     }, 240_000);
@@ -1734,6 +1782,19 @@ describe.skipIf(!declared)(
         { length: 14 },
         (_, i) => `realapp-m${String(i).padStart(2, "0")}`,
       );
+      // The @ list offers only the names an agent holds now, so each writer
+      // is a live session for the case's length.
+      const held: Channel[] = [];
+      try {
+        for (const name of many) held.push(await Channel.start(name));
+        await longListCase(many);
+      } finally {
+        await Promise.all(held.map((channel) => channel.stop()));
+      }
+    }, 240_000);
+
+    /** The long @ list case, once each of `many` is held. */
+    async function longListCase(many: string[]): Promise<void> {
       const card = mint(
         "long-list",
         ["developer"],
@@ -1785,7 +1846,7 @@ describe.skipIf(!declared)(
       );
       await shot("long-list-last-chosen");
       expect(chosen).toEqual({ text: many.at(-1), inView: true });
-    }, 240_000);
+    }
 
     it("[[ File mode offers a file in .hylla/attachments, and a comment linking it is sent and shows on the card", async () => {
       // A project as a person has one: git ignores `.hylla/`, and a file

@@ -1,6 +1,6 @@
 //! `hylla_admin_artifact_type_{list,get,create,update,delete,default_set}` and
 //! `hylla_admin_prompt_set_types_set` — the orchestrator surface over the open
-//! artifact-type registry (DL-383 item 3): the types an ingest may declare,
+//! artifact-type registry: the types an ingest may declare,
 //! which prompt sets serve each, and the user's per-type prompt set.
 //!
 //! Orch-only authority is enforced once at the shared

@@ -1,4 +1,4 @@
-//! The three ingest hosts give ONE answer to one input (DL-378 item 7): the
+//! The three ingest hosts give ONE answer to one input: the
 //! CLI binary, `hylla_ingest` over the real `hylla serve` stdio binary, and the
 //! FE contract crate's `ingest_start`, all over the same settings.db and the
 //! same repository, refuse with the same prompt-gate refusal.

@@ -9,6 +9,7 @@ use hylla_model::{
 use hylla_storage::{CasExpectation, CasIntent, RetireAnchor};
 use serde::{Deserialize, Serialize};
 
+use crate::assignment::is_duty_edge_to_its_card;
 use crate::{Author, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
 #[cfg(test)]
@@ -790,6 +791,11 @@ impl WorkGraph {
             })
             .await;
         let (_, landed) = landing?;
+        // A duty first written on a planned card since the plan opened an edge
+        // into it that this write does not close, so storage refuses the write
+        // and its own drift words are the answer; nothing is removed. A rare
+        // edge. Fix once the feature is built; card
+        // edge-a-duty-set-between-a-purges-plan-and-its-write-makes-the-purge-drift-2026-11-17.
         landed?;
         Ok(ArchivePurgeResult {
             cards_closed: plan.cards_closed,
@@ -978,6 +984,10 @@ impl WorkGraph {
             .try_collect()
             .await?;
         for edge in &all_edges {
+            // A duty's edge to its own card is the card's: it holds nothing open.
+            if is_duty_edge_to_its_card(edge) {
+                continue;
+            }
             let external = owners
                 .get(&edge.from)
                 .is_none_or(|sources| sources.iter().any(|source| !cards.contains_key(source)));
@@ -1112,7 +1122,10 @@ impl WorkGraph {
             }
         }
         for edge in &all_edges {
-            if doomed.contains(&edge.to) && !doomed.contains(&edge.from) {
+            if doomed.contains(&edge.to)
+                && !doomed.contains(&edge.from)
+                && !is_duty_edge_to_its_card(edge)
+            {
                 let rule = if edge.relation_kind.as_deref() == Some(WorkEdgeKind::ChildOf.as_str())
                 {
                     "child"
@@ -1137,9 +1150,13 @@ impl WorkGraph {
             .iter()
             .map(|id| head.row_of(id).cloned())
             .collect::<Result<Vec<_>, _>>()?;
+        // A duty's edge closes with its card; the duty itself stays open.
         plan.edges = all_edges
             .into_iter()
-            .filter(|edge| doomed.contains(&edge.from))
+            .filter(|edge| {
+                doomed.contains(&edge.from)
+                    || (doomed.contains(&edge.to) && is_duty_edge_to_its_card(edge))
+            })
             .collect();
         for (id, card) in kept {
             let private = head

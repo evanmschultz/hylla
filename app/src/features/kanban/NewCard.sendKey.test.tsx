@@ -407,7 +407,7 @@ describe.each([
     expect(d.saved.map((c) => c.body)).toEqual([FIRST, SECOND]);
     expect(alerts(form)).toEqual([]);
     await waitFor(() =>
-      expect(onCreated).toHaveBeenCalledWith(TITLE, cardOf(second)),
+      expect(onCreated).toHaveBeenCalledWith(TITLE, cardOf(second), undefined),
     );
   });
 
@@ -422,7 +422,7 @@ describe.each([
     expect(second).toBe(first);
     expect(d.saved).toHaveLength(1);
     await waitFor(() =>
-      expect(onCreated).toHaveBeenCalledWith(TITLE, cardOf(first)),
+      expect(onCreated).toHaveBeenCalledWith(TITLE, cardOf(first), undefined),
     );
     expect(alerts(form)).toEqual([]);
     // Made, the next new card starts empty.
@@ -541,7 +541,11 @@ describe("the send key follows what the card holds", () => {
     expect(second.key).toBe(first.key);
     expect(d.saved).toHaveLength(1);
     await waitFor(() =>
-      expect(onCreated).toHaveBeenCalledWith(TITLE, cardOf(first.key)),
+      expect(onCreated).toHaveBeenCalledWith(
+        TITLE,
+        cardOf(first.key),
+        undefined,
+      ),
     );
     expect(alerts(form)).toEqual([]);
   });
@@ -629,7 +633,7 @@ describe("a refusal for a card this panel never sent under that key", () => {
     expect(second).not.toBe(first);
     expect(d.saved.map((c) => c.body)).toEqual([SECOND]);
     await waitFor(() =>
-      expect(onCreated).toHaveBeenCalledWith(TITLE, cardOf(second)),
+      expect(onCreated).toHaveBeenCalledWith(TITLE, cardOf(second), undefined),
     );
   });
 });

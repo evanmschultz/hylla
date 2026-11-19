@@ -471,14 +471,14 @@ describe("KanbanPage board card", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
 
-    // Whoever asked, then the default recipients the board read declared.
+    // Whoever asked, and none of the defaults the board read declared.
     expect(d.calls("hylla_card_answer")).toEqual([
       {
         request: {
           card_id: BOARD_CARD,
           question_id: BOARD_Q,
           text: "Fjord",
-          to: ["orchestrator", "lead"],
+          to: ["orchestrator"],
         },
       },
     ]);
@@ -1336,5 +1336,51 @@ describe("KanbanPage taking a session off the list (card 28e9f4e5 item 1)", () =
       "valv is connected now, so it stays on the list. Close that session first.",
     );
     expect(sessions).toEqual(["valv"]);
+  });
+});
+
+describe("KanbanPage making a card that reaches a name nobody holds", () => {
+  // The core's two notes, as `hylla_work::NOT_HELD_NOTE` and
+  // `hylla_work::NOT_READ_NOTE` say them.
+  const NOT_HELD =
+    "nobody holds this name now; it is kept for the next agent that takes it";
+  const NOT_READ =
+    "Hylla could not check who holds these names now; the message is stored";
+
+  it.each([
+    [
+      { names: ["valv"], note: NOT_HELD },
+      `Created “Ask valv”. valv: ${NOT_HELD}`,
+    ],
+    [{ names: [], note: NOT_READ }, `Created “Ask valv”. ${NOT_READ}`],
+  ])("says what the core told, %j, where it says the card was made", async (notHeld, said) => {
+    const d = desktop({
+      hylla_kanban_board: () => ({
+        ...boardOnly(false),
+        recipients_default: ["valv"],
+        participants: ["developer", "valv"],
+      }),
+      hylla_card_create: () => ({
+        node_id: "hylla.work@main/card/new",
+        card_id: "hylla.work@main/card/new",
+        attached: 0,
+        not_held: notHeld,
+      }),
+    });
+    render(<KanbanPage client={d.client} />);
+    fireEvent.click(await screen.findByTestId("kanban-new-card-open"));
+    const form = await screen.findByTestId("kanban-new-card-form");
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "Ask valv" },
+    });
+    await act(async () => {
+      fireEvent.click(
+        within(form).getByRole("button", { name: "Create card" }),
+      );
+    });
+    // On the board's one status line, which a screen reader hears.
+    const notice = await screen.findByTestId("kanban-notice");
+    await waitFor(() => expect(notice.textContent).toBe(said));
+    expect(notice.getAttribute("role")).toBe("status");
   });
 });

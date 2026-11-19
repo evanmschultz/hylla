@@ -466,8 +466,8 @@ describe("a new file on a reply", () => {
             card_id: CARD,
             question_id: Q,
             text: "the second",
-            // Whoever asked, then the default recipients.
-            to: ["orchestrator", ...DEFAULT_TO],
+            // Whoever asked, and no default beside them.
+            to: ["orchestrator"],
             attachments: [`${FOLDER}/b.png`],
           },
         },

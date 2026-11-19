@@ -301,8 +301,8 @@ mod tests {
         assert_eq!(out.content.as_deref(), Some("the extracted page body text"));
     }
 
-    /// A node a structural-only ingest wrote says so on the read (DL-320 item
-    /// 4); one an embedding ingest wrote says it is not.
+    /// A node a structural-only ingest wrote says so on the read;
+    /// one an embedding ingest wrote says it is not.
     #[tokio::test]
     async fn hylla_node_full_states_whether_a_node_is_structural_only() {
         let artifact = artifact();
@@ -380,7 +380,7 @@ mod tests {
         ));
     }
 
-    /// DL-257: a request with no pin reads the latest — the open windows. A
+    /// A request with no pin reads the latest — the open windows. A
     /// node a later band closed is gone and its successor is there, exactly as
     /// an explicit `@LATEST` answers.
     #[tokio::test]

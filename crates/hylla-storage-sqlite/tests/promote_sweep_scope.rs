@@ -36,7 +36,7 @@
 //! the row.
 //!
 //! Raw verification reads go through a SECOND real connection on the same
-//! file and use `count(node_id)`, never `count(*)` (DL-192 misplan hazard).
+//! file and use `count(node_id)`, never `count(*)` (misplan hazard).
 
 use std::num::NonZeroU32;
 
@@ -328,8 +328,8 @@ async fn assert_seeded_orphan(
 /// Grades all THREE scope columns, one per bystander, each isolated:
 /// - S2 differs on `artifact_id` only — a predicate that lost `artifact_id`
 ///   retires it.
-/// - S3 differs on `branch` only (same artifact, a second line of development,
-///   DL-257) — a predicate that lost `branch` retires it.
+/// - S3 differs on `branch` only (same artifact, a second line of development)
+///   — a predicate that lost `branch` retires it.
 /// - S4 differs on `scope_kind` only — a predicate that lost `scope_kind`
 ///   retires it.
 ///

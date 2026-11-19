@@ -4,7 +4,6 @@
 #![cfg(target_os = "macos")]
 
 use std::io::{BufRead, BufReader};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -473,8 +472,8 @@ fn fake_cargo_dir() -> PathBuf {
     let body = format!(
         "#!/bin/sh\necho \"$@\" >> \"${{FAKE_CARGO_LOG:-/dev/null}}\"\ncase \"$1\" in\n  test)\n    for a in \"$@\"; do\n      [ \"$a\" = \"--no-run\" ] && exit 0\n    done\n    {burn}\n    echo \"burn-pid $!\"\n    wait\n    ;;\n  *) exit 0 ;;\nesac\n"
     );
-    std::fs::write(&script, body).expect("write the fake cargo");
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-        .expect("make the fake cargo executable");
+    // The watchdog starts the fake cargo under a test's own wait, so the file is started once
+    // here first; that start ends before the line that logs.
+    hylla_test_support::warm_up::write_admitted_script(&script, &body);
     dir
 }

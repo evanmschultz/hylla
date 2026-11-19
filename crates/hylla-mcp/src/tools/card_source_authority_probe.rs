@@ -1251,6 +1251,7 @@ async fn history_control_thread_reads_keep_a_comment_written_while_private() {
     let read = server
         .run_card_get(CardGetParams {
             card_id: "thread".into(),
+            include_threads: Some(true),
             ..Default::default()
         })
         .await
@@ -1343,6 +1344,7 @@ async fn card_read(server: &HyllaServer, key: &str) -> CardDto {
     server
         .run_card_get(CardGetParams {
             card_id: key.into(),
+            include_threads: Some(true),
             ..Default::default()
         })
         .await
@@ -3689,7 +3691,10 @@ async fn private_era_no_agent_route_returns_a_marked_lines_names() {
 
     // The whole board and a named card take two paths through this tool.
     let whole = orch
-        .run_board_get(BoardGetParams::default())
+        .run_board_get(BoardGetParams {
+            include_threads: Some(true),
+            ..Default::default()
+        })
         .await
         .expect("the whole board");
     assert_thread_holds_no_marked_line(
@@ -3700,6 +3705,7 @@ async fn private_era_no_agent_route_returns_a_marked_lines_names() {
     let named = orch
         .run_board_get(BoardGetParams {
             card_ids: Some(vec![WALKED.to_owned()]),
+            include_threads: Some(true),
             ..Default::default()
         })
         .await
@@ -3816,7 +3822,10 @@ async fn private_era_no_agent_route_returns_a_marked_lines_names() {
         "the card never moved"
     );
     let whole = orch
-        .run_board_get(BoardGetParams::default())
+        .run_board_get(BoardGetParams {
+            include_threads: Some(true),
+            ..Default::default()
+        })
         .await
         .expect("the whole board");
     assert_thread_holds_no_marked_line(
@@ -3827,6 +3836,7 @@ async fn private_era_no_agent_route_returns_a_marked_lines_names() {
     let named = orch
         .run_board_get(BoardGetParams {
             card_ids: Some(vec!["nomove".to_owned()]),
+            include_threads: Some(true),
             ..Default::default()
         })
         .await
@@ -5377,13 +5387,20 @@ async fn write_route_every_listed_route_refuses_without_a_private_mark() {
     }
     replies.push((
         "hylla_board_get",
-        said(orch.run_board_get(BoardGetParams::default()).await),
+        said(
+            orch.run_board_get(BoardGetParams {
+                include_threads: Some(true),
+                ..Default::default()
+            })
+            .await,
+        ),
     ));
     replies.push((
         "hylla_board_get",
         said(
             orch.run_board_get(BoardGetParams {
                 card_ids: Some(vec![private_key()]),
+                include_threads: Some(true),
                 ..Default::default()
             })
             .await,
@@ -5395,6 +5412,7 @@ async fn write_route_every_listed_route_refuses_without_a_private_mark() {
             orch.run_board_get(BoardGetParams {
                 columns: Some(vec!["drafts".to_owned(), WALK_COLUMN.to_owned()]),
                 include_archived: true,
+                include_threads: Some(true),
                 ..Default::default()
             })
             .await,
@@ -5428,6 +5446,7 @@ async fn write_route_every_listed_route_refuses_without_a_private_mark() {
         let got = orch
             .run_card_get(CardGetParams {
                 card_id: named.to_owned(),
+                include_threads: Some(true),
                 ..Default::default()
             })
             .await;
@@ -5455,6 +5474,7 @@ async fn write_route_every_listed_route_refuses_without_a_private_mark() {
             pinned
                 .run_card_get(CardGetParams {
                     card_id: private_key(),
+                    include_threads: Some(true),
                     ..Default::default()
                 })
                 .await,
@@ -7292,7 +7312,7 @@ async fn board_reads_agree(server: &HyllaServer, since: &[Option<i64>]) -> i64 {
                 Some(vec!["backlog".to_owned()]),
                 Some(vec!["secret".to_owned()]),
             ] {
-                for include_threads in [None, Some(false)] {
+                for include_threads in [Some(true), None] {
                     for changed_since in since {
                         let params = || BoardGetParams {
                             limit,
@@ -7480,6 +7500,7 @@ async fn board_get_reads_as_the_whole_graph_read_on_a_varied_board_as(format: Bo
     let every = server
         .run_board_get_whole(BoardGetParams {
             include_archived: true,
+            include_threads: Some(true),
             ..BoardGetParams::default()
         })
         .await

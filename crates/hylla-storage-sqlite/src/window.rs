@@ -1,0 +1,508 @@
+//! The one home of a row's validity window in this crate.
+//!
+//! A `nodes`, `edges` or `node_embeddings` row is current over the half-open
+//! window `[version_start, version_end)`; a NULL `version_end` means it is
+//! still open. The tests "this row is open", "this row is closed" and a
+//! reader's snapshot predicate are spelled here, once, with the working-band
+//! test. A statement that compares a window with a bound or with another row's
+//! window in its own way still writes that comparison where it is used.
+//!
+//! The text these items produce is load-bearing, byte for byte:
+//! - a partial index is used only by a query that repeats its predicate as the
+//!   index wrote it, and a query naming an index with `INDEXED BY` fails to
+//!   prepare when it no longer does;
+//! - the statement cache and the write-cost tests key on a statement's text;
+//! - the stored text of a trigger or an index is compared with the text this
+//!   crate would write, and rewritten when they differ.
+//!
+//! So an index definition and the queries that ride it take the same fragment
+//! from here, and the tests below pin each fragment to its text.
+
+use hylla_model::{Snapshot, SnapshotPredicate};
+use rusqlite::types::Value;
+
+/// The column a window starts at: the snapshot the row became current at.
+pub(crate) const START: &str = "version_start";
+
+/// The column a window ends at; NULL while the row is open.
+pub(crate) const END: &str = "version_end";
+
+/// "This row is open", as SQL text, for a `const` or a `concat!`.
+///
+/// With no argument the column is unqualified; with a literal such as `"n."`
+/// it is qualified by that table alias.
+macro_rules! window_open {
+    () => {
+        "version_end IS NULL"
+    };
+    ($qualifier:literal) => {
+        concat!($qualifier, "version_end IS NULL")
+    };
+}
+pub(crate) use window_open;
+
+/// "This row is closed", as SQL text, for a `const` or a `concat!`.
+///
+/// Takes a table alias as [`window_open`] does.
+macro_rules! window_closed {
+    () => {
+        "version_end IS NOT NULL"
+    };
+    ($qualifier:literal) => {
+        concat!($qualifier, "version_end IS NOT NULL")
+    };
+}
+pub(crate) use window_closed;
+
+/// [`window_open`] for a qualifier known only at run time, such as `NEW.` in a
+/// trigger. `qualifier` is `""` or ends in a dot.
+pub(crate) fn open(qualifier: &str) -> String {
+    format!("{qualifier}{END} IS NULL")
+}
+
+/// `true` when `s` lands in a GDD working band: at or above band 1
+/// (`>= SCALE`) and off a committed `SCALE` boundary (`% SCALE != 0`).
+///
+/// This is the only Rust arbiter of the working band. `apply` (the
+/// working-band mint reject), [`crate::advance`] (the open-mint reject and an
+/// edge's committed close) and the SQL in [`crate::reconcile`], which spells
+/// the same test as `version_start >= SCALE AND version_start % SCALE != 0`,
+/// must never disagree, or reconcile would delete rows `apply` accepted.
+///
+/// A raw band-0 snapshot (`1..SCALE-1`) is committed content, not working
+/// residue, and is excluded: the working band starts at band 1.
+pub(crate) fn is_gdd_working_band(s: Snapshot) -> bool {
+    let v = s.value();
+    v >= Snapshot::SCALE && v % Snapshot::SCALE != 0
+}
+
+/// Which rows a snapshot predicate is written against: the table, how the
+/// query names its outer row, and the columns that make one row's identity
+/// across its windows.
+///
+/// `identity_cols` are the leading columns of the table's primary key, before
+/// `version_start`, so the successor probe of [`committed_successor_exists_sql`]
+/// is covered by the primary key's own index.
+#[derive(Clone, Copy)]
+pub(crate) struct SnapshotIdentity {
+    /// The table the rows are in.
+    pub(crate) table: &'static str,
+    /// The name the query gives its outer row: the table itself, or its alias.
+    pub(crate) outer: &'static str,
+    /// What goes before a column of the outer row: `""`, or the alias and a dot.
+    pub(crate) qualifier: &'static str,
+    /// The columns that stay the same across one row's windows.
+    pub(crate) identity_cols: &'static [&'static str],
+}
+
+/// A node read against the unaliased `nodes` table.
+pub(crate) const NODE_IDENTITY: SnapshotIdentity = SnapshotIdentity {
+    table: "nodes",
+    outer: "nodes",
+    qualifier: "",
+    identity_cols: &["scope_kind", "artifact_id", "branch", "node_id"],
+};
+
+/// An edge read against the unaliased `edges` table.
+pub(crate) const EDGE_IDENTITY: SnapshotIdentity = SnapshotIdentity {
+    table: "edges",
+    outer: "edges",
+    qualifier: "",
+    identity_cols: &[
+        "scope_kind",
+        "artifact_id",
+        "branch",
+        "from_id",
+        "to_id",
+        "edge_family",
+        "relation_kind",
+    ],
+};
+
+/// A node read that joins `nodes` under the alias `n`, as the keyword search
+/// does.
+pub(crate) const ALIASED_NODE_IDENTITY: SnapshotIdentity = SnapshotIdentity {
+    table: "nodes",
+    outer: "n",
+    qualifier: "n.",
+    identity_cols: &["scope_kind", "artifact_id", "branch", "node_id"],
+};
+
+/// "A committed row of the same identity already replaced this one at or
+/// before `v`", as a correlated `EXISTS`.
+///
+/// A committed read at `v` uses it to decide whether a row closed by a working
+/// end-stamp still counts. While only an open working successor exists, that
+/// successor is not committed, the probe is empty, and the committed original
+/// stays readable during the session. Once a later committed row of the same
+/// identity starts at or before `v`, the probe finds it and the stale row stops
+/// resolving beside it.
+///
+/// The successor is defined by starting above this row's own start, not above
+/// its end: the end is a working stamp that can sit above the later committed
+/// row's start, so a test on the end would miss that row.
+///
+/// Emits two `?` placeholders, `SCALE` then `v`; the caller binds them in that
+/// order.
+fn committed_successor_exists_sql(id: SnapshotIdentity) -> String {
+    let correlate = id
+        .identity_cols
+        .iter()
+        .map(|c| format!("succ.{c} = {}.{c}", id.outer))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    format!(
+        "EXISTS (SELECT 1 FROM {table} succ WHERE {correlate} \
+           AND succ.{START} % ? = 0 \
+           AND succ.{START} > {outer}.{START} \
+           AND succ.{START} <= ?)",
+        table = id.table,
+        outer = id.outer,
+    )
+}
+
+/// Pushes the window test for `pred` onto `clauses`, and its bounds onto
+/// `params` in placeholder order.
+///
+/// `None` reads HEAD: the open row. Each comparator of [`SnapshotPredicate`]
+/// then has its own test:
+///
+/// - `At(v)` is the point-in-time read: the row whose window contains `v`,
+///   closed history included. When `v` is a working point, that is the plain
+///   half-open test, so a session reads back its own in-flight rows. When `v`
+///   is a committed point, it is a question about committed history, and two
+///   guards join it. Only a committed end-stamp closes a row; a working
+///   end-stamp is a first edit not yet promoted, and it hides the committed
+///   original only once a committed successor exists
+///   ([`committed_successor_exists_sql`]). And rows that start in a working
+///   band are left out ([`push_exclude_working_band`]), so an in-flight row
+///   never shows at a later committed point.
+/// - `Before`, `AtOrBefore`, `After` and `AtOrAfter` compare the row's start,
+///   so one identity can give several rows. Each keeps committed rows only
+///   ([`push_committed_only`]): a range read asks about released history, and
+///   an in-flight row must not leak into it or across a snapshot-bound pin.
+/// - `ClosedAfter` counts a committed close only: a working end-stamp belongs
+///   to an edit that may still be abandoned.
+///
+/// Every bound is a bound parameter, never text. The `match` is exhaustive, so
+/// a new comparator cannot fall through to HEAD.
+pub(crate) fn push_snapshot_predicate(
+    clauses: &mut Vec<String>,
+    params: &mut Vec<Value>,
+    pred: Option<SnapshotPredicate>,
+    id: SnapshotIdentity,
+) {
+    let q = id.qualifier;
+    match pred {
+        None => clauses.push(open(q)),
+        Some(SnapshotPredicate::At(v)) => {
+            clauses.push(format!("{q}{START} <= ?"));
+            params.push(Value::Integer(v.value()));
+            if v.is_committed() {
+                // The plain `end > v` arm takes committed end-stamps only. Every
+                // working end-stamp goes through the successor-guarded arm:
+                // without that split, a working close just above `v` would
+                // resolve here and show a stale row beside its committed
+                // successor at a same-band boundary.
+                let successor_exists = committed_successor_exists_sql(id);
+                clauses.push(format!(
+                    "({q}{END} IS NULL OR ({q}{END} > ? AND {q}{END} % ? = 0) \
+                       OR ({q}{END} >= ? AND {q}{END} % ? <> 0 \
+                            AND NOT {successor_exists}))"
+                ));
+                params.push(Value::Integer(v.value())); // end > ?
+                params.push(Value::Integer(Snapshot::SCALE)); // end % ? = 0
+                params.push(Value::Integer(Snapshot::SCALE)); // end >= ?
+                params.push(Value::Integer(Snapshot::SCALE)); // end % ? <> 0
+                params.push(Value::Integer(Snapshot::SCALE)); // succ start % ?
+                params.push(Value::Integer(v.value())); // succ start <= ?
+                push_exclude_working_band(clauses, params, q);
+            } else {
+                clauses.push(format!("({q}{END} IS NULL OR {q}{END} > ?)"));
+                params.push(Value::Integer(v.value()));
+            }
+        }
+        Some(SnapshotPredicate::Before(v)) => {
+            clauses.push(format!("{q}{START} < ?"));
+            params.push(Value::Integer(v.value()));
+            push_committed_only(clauses, params, q);
+        }
+        Some(SnapshotPredicate::AtOrBefore(v)) => {
+            clauses.push(format!("{q}{START} <= ?"));
+            params.push(Value::Integer(v.value()));
+            push_committed_only(clauses, params, q);
+        }
+        Some(SnapshotPredicate::After(v)) => {
+            clauses.push(format!("{q}{START} > ?"));
+            params.push(Value::Integer(v.value()));
+            push_committed_only(clauses, params, q);
+        }
+        Some(SnapshotPredicate::AtOrAfter(v)) => {
+            clauses.push(format!("{q}{START} >= ?"));
+            params.push(Value::Integer(v.value()));
+            push_committed_only(clauses, params, q);
+        }
+        Some(SnapshotPredicate::ClosedAfter(v)) => {
+            clauses.push(format!(
+                "{q}{END} IS NOT NULL AND {q}{END} > ? AND {q}{END} % ? = 0"
+            ));
+            params.push(Value::Integer(v.value()));
+            params.push(Value::Integer(Snapshot::SCALE));
+            push_committed_only(clauses, params, q);
+        }
+    }
+}
+
+/// Keeps rows that start on a committed boundary only: `start % SCALE = 0`.
+///
+/// Stricter than [`push_exclude_working_band`]: it also drops raw band-0 rows.
+/// `SCALE` is bound as a parameter like every other bound here.
+fn push_committed_only(clauses: &mut Vec<String>, params: &mut Vec<Value>, q: &str) {
+    clauses.push(format!("{q}{START} % ? = 0"));
+    params.push(Value::Integer(Snapshot::SCALE));
+}
+
+/// Drops rows that start in a working band, and nothing else:
+/// `start < SCALE OR start % SCALE = 0`.
+///
+/// It keeps committed rows and raw band-0 rows, which a committed
+/// point-in-time read must still answer from.
+fn push_exclude_working_band(clauses: &mut Vec<String>, params: &mut Vec<Value>, q: &str) {
+    clauses.push(format!("({q}{START} < ? OR {q}{START} % ? = 0)"));
+    params.push(Value::Integer(Snapshot::SCALE));
+    params.push(Value::Integer(Snapshot::SCALE));
+}
+
+/// The clause [`push_snapshot_predicate`] pushes for `At` and `AtOrBefore` on an
+/// unaliased read.
+const START_AT_OR_BEFORE: &str = "version_start <= ?";
+
+/// Returns `clause` with its start bound made unusable as an index range, when
+/// it is the start bound of an unaliased read; any other clause comes back as
+/// it was.
+///
+/// A read that seeks each row by its key wants the planner on the primary key.
+/// A usable `version_start <= ?` draws it to a range over every row opened
+/// before the pin instead. The unary `+` keeps the test and hides the column
+/// from the planner.
+pub(crate) fn without_start_seek(clause: String) -> String {
+    if clause == START_AT_OR_BEFORE {
+        format!("+{START_AT_OR_BEFORE}")
+    } else {
+        clause
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The predicate and its bounds for `pred` against `id`.
+    fn predicate(
+        pred: Option<SnapshotPredicate>,
+        id: SnapshotIdentity,
+    ) -> (Vec<String>, Vec<Value>) {
+        let mut clauses = Vec::new();
+        let mut params = Vec::new();
+        push_snapshot_predicate(&mut clauses, &mut params, pred, id);
+        (clauses, params)
+    }
+
+    fn ints(values: &[i64]) -> Vec<Value> {
+        values.iter().copied().map(Value::Integer).collect()
+    }
+
+    #[test]
+    fn the_open_and_closed_fragments_keep_their_text() {
+        assert_eq!(window_open!(), "version_end IS NULL");
+        assert_eq!(window_open!("n."), "n.version_end IS NULL");
+        assert_eq!(window_closed!(), "version_end IS NOT NULL");
+        assert_eq!(window_closed!("later."), "later.version_end IS NOT NULL");
+        assert_eq!(open(""), window_open!());
+        assert_eq!(open("NEW."), "NEW.version_end IS NULL");
+    }
+
+    #[test]
+    fn head_reads_the_open_row() {
+        assert_eq!(
+            predicate(None, NODE_IDENTITY),
+            (vec!["version_end IS NULL".to_owned()], Vec::new())
+        );
+        assert_eq!(
+            predicate(None, ALIASED_NODE_IDENTITY),
+            (vec!["n.version_end IS NULL".to_owned()], Vec::new())
+        );
+    }
+
+    #[test]
+    fn a_working_point_reads_the_plain_half_open_window() {
+        let v = Snapshot::new(2 * Snapshot::SCALE + 3);
+        assert_eq!(
+            predicate(Some(SnapshotPredicate::At(v)), EDGE_IDENTITY),
+            (
+                vec![
+                    "version_start <= ?".to_owned(),
+                    "(version_end IS NULL OR version_end > ?)".to_owned(),
+                ],
+                ints(&[v.value(), v.value()])
+            )
+        );
+        assert_eq!(
+            predicate(Some(SnapshotPredicate::At(v)), ALIASED_NODE_IDENTITY).0,
+            vec![
+                "n.version_start <= ?".to_owned(),
+                "(n.version_end IS NULL OR n.version_end > ?)".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_committed_point_keeps_its_text_for_an_unaliased_read() {
+        let v = Snapshot::new(2 * Snapshot::SCALE);
+        let scale = Snapshot::SCALE;
+        assert_eq!(
+            predicate(Some(SnapshotPredicate::At(v)), NODE_IDENTITY),
+            (
+                vec![
+                    "version_start <= ?".to_owned(),
+                    "(version_end IS NULL OR (version_end > ? AND version_end % ? = 0) \
+                     OR (version_end >= ? AND version_end % ? <> 0 \
+                     AND NOT EXISTS (SELECT 1 FROM nodes succ \
+                     WHERE succ.scope_kind = nodes.scope_kind \
+                     AND succ.artifact_id = nodes.artifact_id \
+                     AND succ.branch = nodes.branch AND succ.node_id = nodes.node_id \
+                     AND succ.version_start % ? = 0 \
+                     AND succ.version_start > nodes.version_start \
+                     AND succ.version_start <= ?)))"
+                        .to_owned(),
+                    "(version_start < ? OR version_start % ? = 0)".to_owned(),
+                ],
+                ints(&[
+                    v.value(),
+                    v.value(),
+                    scale,
+                    scale,
+                    scale,
+                    scale,
+                    v.value(),
+                    scale,
+                    scale
+                ])
+            )
+        );
+    }
+
+    #[test]
+    fn a_committed_point_keeps_its_text_for_an_aliased_read() {
+        let v = Snapshot::new(2 * Snapshot::SCALE);
+        assert_eq!(
+            predicate(Some(SnapshotPredicate::At(v)), ALIASED_NODE_IDENTITY).0,
+            vec![
+                "n.version_start <= ?".to_owned(),
+                "(n.version_end IS NULL OR (n.version_end > ? AND n.version_end % ? = 0) \
+                 OR (n.version_end >= ? AND n.version_end % ? <> 0 \
+                 AND NOT EXISTS (SELECT 1 FROM nodes succ \
+                 WHERE succ.scope_kind = n.scope_kind AND succ.artifact_id = n.artifact_id \
+                 AND succ.branch = n.branch AND succ.node_id = n.node_id \
+                 AND succ.version_start % ? = 0 \
+                 AND succ.version_start > n.version_start \
+                 AND succ.version_start <= ?)))"
+                    .to_owned(),
+                "(n.version_start < ? OR n.version_start % ? = 0)".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_edge_successor_probe_correlates_on_every_identity_column() {
+        assert_eq!(
+            committed_successor_exists_sql(EDGE_IDENTITY),
+            "EXISTS (SELECT 1 FROM edges succ WHERE succ.scope_kind = edges.scope_kind \
+             AND succ.artifact_id = edges.artifact_id AND succ.branch = edges.branch \
+             AND succ.from_id = edges.from_id AND succ.to_id = edges.to_id \
+             AND succ.edge_family = edges.edge_family \
+             AND succ.relation_kind = edges.relation_kind \
+             AND succ.version_start % ? = 0 \
+             AND succ.version_start > edges.version_start \
+             AND succ.version_start <= ?)"
+        );
+    }
+
+    #[test]
+    fn a_range_read_compares_the_start_and_keeps_committed_rows() {
+        let v = Snapshot::new(3 * Snapshot::SCALE);
+        let scale = Snapshot::SCALE;
+        let cases = [
+            (SnapshotPredicate::Before(v), "version_start < ?"),
+            (SnapshotPredicate::AtOrBefore(v), "version_start <= ?"),
+            (SnapshotPredicate::After(v), "version_start > ?"),
+            (SnapshotPredicate::AtOrAfter(v), "version_start >= ?"),
+        ];
+        for (pred, bound) in cases {
+            assert_eq!(
+                predicate(Some(pred), NODE_IDENTITY),
+                (
+                    vec![bound.to_owned(), "version_start % ? = 0".to_owned()],
+                    ints(&[v.value(), scale])
+                )
+            );
+            assert_eq!(
+                predicate(Some(pred), ALIASED_NODE_IDENTITY).0,
+                vec![format!("n.{bound}"), "n.version_start % ? = 0".to_owned()]
+            );
+        }
+    }
+
+    #[test]
+    fn closed_after_counts_a_committed_close_only() {
+        let v = Snapshot::new(3 * Snapshot::SCALE);
+        let scale = Snapshot::SCALE;
+        assert_eq!(
+            predicate(Some(SnapshotPredicate::ClosedAfter(v)), NODE_IDENTITY),
+            (
+                vec![
+                    "version_end IS NOT NULL AND version_end > ? AND version_end % ? = 0"
+                        .to_owned(),
+                    "version_start % ? = 0".to_owned(),
+                ],
+                ints(&[v.value(), scale, scale])
+            )
+        );
+        assert_eq!(
+            predicate(
+                Some(SnapshotPredicate::ClosedAfter(v)),
+                ALIASED_NODE_IDENTITY
+            )
+            .0,
+            vec![
+                "n.version_end IS NOT NULL AND n.version_end > ? AND n.version_end % ? = 0"
+                    .to_owned(),
+                "n.version_start % ? = 0".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_the_unaliased_start_bound_loses_its_seek() {
+        assert_eq!(
+            without_start_seek("version_start <= ?".to_owned()),
+            "+version_start <= ?"
+        );
+        for kept in [
+            "n.version_start <= ?",
+            "version_start < ?",
+            "version_end IS NULL",
+        ] {
+            assert_eq!(without_start_seek(kept.to_owned()), kept);
+        }
+    }
+
+    #[test]
+    fn the_working_band_starts_at_band_one_off_a_boundary() {
+        let scale = Snapshot::SCALE;
+        assert!(is_gdd_working_band(Snapshot::new(scale + 1)));
+        assert!(!is_gdd_working_band(Snapshot::new(scale)));
+        assert!(!is_gdd_working_band(Snapshot::new(scale - 1)));
+        assert!(!is_gdd_working_band(Snapshot::new(7)));
+    }
+}

@@ -1,5 +1,5 @@
 //! A marked copy is sent on a comment, in the same write as the comment, and
-//! points straight at the file it was made from (DL-585 items 1, 2 and 6).
+//! points straight at the file it was made from.
 //!
 //! Real `work.db` on disk, real files: what is checked is what a reader of
 //! the board gets back.
@@ -133,7 +133,7 @@ async fn a_copy_of_a_file_on_the_card_lands_with_its_comment_in_one_write() {
 }
 
 /// A file not yet on the card goes on the comment beside its copy, and the
-/// copy points at it (DL-585 item 6).
+/// copy points at it.
 #[tokio::test]
 async fn an_original_not_on_the_card_is_sent_beside_its_copy() {
     let data = tempfile::tempdir().expect("data");

@@ -54,7 +54,10 @@ test("a second question with the card's title is shown, and the box names which 
   if (asked.isError)
     throw new Error(`hylla_question_ask refused: ${JSON.stringify(asked)}`);
 
-  const read = workWrite("hylla_card_get", { card_id: card.key }) as {
+  const read = workWrite("hylla_card_get", {
+    card_id: card.key,
+    include_threads: true,
+  }) as {
     questions: ReadQuestion[];
   };
   const open = read.questions.filter((q) => q.answers.length === 0);

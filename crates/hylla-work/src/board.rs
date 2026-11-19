@@ -822,21 +822,6 @@ impl<'a> Board<'a> {
             .await?)
     }
 
-    /// Spends each offer a delete stopped: on work on the card or waiting on it or
-    /// on one of its questions. An agent that reads that stop goes idle, so the
-    /// write that frees the work must tell it again. A node gone frees nothing it
-    /// stopped, so each such agent is handed only its next work, by an event naming
-    /// no source, since nothing is left at a version. Every node the delete closed is
-    /// released in one write. It ends no duty: [`Self::delete_card`] does that.
-    ///
-    /// # Errors
-    /// As [`Self::release`]; a row that cannot be read, after everything else has
-    /// landed. Nothing the delete closed is undone.
-    pub async fn release_deleted(&self, deleted: &CardDeletion) -> Result<(), BoardControlError> {
-        let settled = self.settle_deleted(deleted, false).await?;
-        settled.unreadable.map_or(Ok(()), |error| Err(error.into()))
-    }
-
     /// Deletes `expected` with its thread, as [`WorkGraph::delete_card`] does, then
     /// ends the card's duties and releases what the delete stopped, as one more
     /// write. A board with no queue declared ends nothing.
@@ -866,11 +851,16 @@ impl<'a> Board<'a> {
     /// Ends the duties of the card `deleted` closed and releases what it stopped.
     /// The delete has landed, so a failure here is said beside it and undoes
     /// nothing.
+    ///
+    /// A delete stops offers: on work on the card, waiting on it or on one of its
+    /// questions. An agent that reads that stop goes idle, so this write must tell
+    /// it again. A node gone frees nothing it stopped, so each such agent is handed
+    /// only its next work, by an event naming no source.
     async fn end_deleted(&self, mut deleted: CardDeletion) -> BoardDeletion {
         // A second write: if it fails, the duties stay open on a card that is gone,
         // which the queue's defects read shows. A rare edge, card
         // edge-a-delete-whose-second-write-fails-leaves-its-duties-open-2026-11-17.
-        let queue_push_failed = match self.settle_deleted(&deleted, true).await {
+        let queue_push_failed = match self.settle_deleted(&deleted).await {
             Ok(settled) => {
                 // A duty finished before the delete is not open, so it is not left.
                 deleted
@@ -887,13 +877,12 @@ impl<'a> Board<'a> {
         }
     }
 
-    /// The queue's one write after `deleted` landed: with `end`, the card's duties
-    /// ended; what the delete closed and ended, released. A queue never declared
-    /// does nothing.
+    /// The queue's one write after `deleted` landed: the card's duties ended, and
+    /// what the delete closed and ended, released. A queue never declared does
+    /// nothing.
     async fn settle_deleted(
         &self,
         deleted: &CardDeletion,
-        end: bool,
     ) -> Result<DeletedDuties, BoardControlError> {
         let Some(queue) = self.settings.board_queue().await? else {
             return Ok(DeletedDuties::default());
@@ -909,7 +898,7 @@ impl<'a> Board<'a> {
         };
         Ok(self
             .work
-            .queue_deleted(deleted, end, &queue.writes_as, rules)
+            .queue_deleted(deleted, &queue.writes_as, rules)
             .await?)
     }
 

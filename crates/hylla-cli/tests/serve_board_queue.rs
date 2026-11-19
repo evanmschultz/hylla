@@ -361,7 +361,11 @@ fn uuid_like() -> &'static str {
 
 /// The node id of every line the queue wrote on `card`, oldest first.
 fn queue_lines(data_dir: &Path, card: &str) -> Vec<Value> {
-    ok(data_dir, "hylla_card_get", json!({"card_id": card}))["comments"]
+    ok(
+        data_dir,
+        "hylla_card_get",
+        json!({"card_id": card, "include_threads": true}),
+    )["comments"]
         .as_array()
         .expect("comments")
         .iter()
@@ -1916,8 +1920,9 @@ fn delete_card(data_dir: &Path, key: &str) {
 }
 
 /// Deletes `key` by the work graph alone, which ends none of its duties: an open
-/// duty on a gone card, as a delete whose queue step failed leaves one. No tool
-/// leaves one on purpose.
+/// duty on a gone card, as a delete whose queue step failed leaves one. It reaches
+/// the work graph directly because no tool can leave an open duty on a deleted
+/// card.
 fn delete_leaving_duties(data_dir: &Path, key: &str) {
     on_work(data_dir, async |work| {
         let id = work.id_for(WorkNodeKind::Card, key).expect("an id");
