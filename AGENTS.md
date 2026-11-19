@@ -19,9 +19,8 @@ loaded at the end, holds each rule in full.
 - Memory is the board's Memory column, never Claude Code's built-in memory, which is switched
   off. At every start, read the titles of the Memory column's cards and open the ones your work
   touches. (The launcher will put those titles into the first prompt; this line goes then.)
-  A memory card is a temporary note only. Write one rarely, name the card that will replace it,
-  and archive it when that card holds the content. Never keep a rule in memory. A lasting thing
-  found in memory moves to AGENTS.md or a constitution only with the developer's yes.
+  Write a memory card rarely. A lasting thing found in memory moves to AGENTS.md or a
+  constitution only with the developer's yes.
 - Code location: use graphify, then read the current bytes.
 - HYLLA.md and SPEC.md are deleted. Whenever you touch a file, in any crate or the front end,
   clean every citation of them in that file (`SPEC INV-…`, `SPEC §…`, `HYLLA §…`, a bare `§…`, the
@@ -39,18 +38,13 @@ loaded at the end, holds each rule in full.
 
 Developer's order, 2026-11-13. The crates are too coupled and the build is slow because of it.
 
-- Add no new debt. New core logic never goes into `hylla-cli`. Nothing new makes MCP call the
-  CLI or makes ingest depend on it. Leave a module you touch cleaner than you found it, inside
-  its own crate, with no behaviour change, in its own commit.
+- Add no new debt. Nothing new makes ingest depend on the CLI. Leave a module you touch cleaner
+  than you found it, inside its own crate, with no behaviour change, in its own commit.
 - Do not split, merge or move a crate, or move code between crates, as a side effect of other
   work. A move is its own small piece: agreed with orch first (orch knows which open branches
   touch that crate), read by a verifier, no behaviour change, the unchanged tests prove it.
 - A move and an improvement are never in one commit. An improvement brings its own test or its
   own measured time.
-- The target crate map is ruled by the developer. Until it is, bring a proposed move to orch.
-- The target, ruled 2026-11-15 (DL-773): one core daemon owns all back-end logic. MCP, the CLI,
-  the front end and the iOS app are clients that hold none and never call each other. No new
-  logic goes into a client crate; a fix of an existing rule in place is not held.
 
 ## No trash: what runs cleans up after itself
 
@@ -69,16 +63,17 @@ Developer's order, 2026-11-14.
 
 ## Meaningful work runs as Claude Code workflows
 
-Developer's order, 2026-11-15.
+Developer's order, 2026-11-15 and 2026-11-19.
 
-- Run every meaningful piece of work as a Claude Code workflow, not by hand in your own context.
-  You manage it: scout the work-list, write the workflow (workers side by side, a stage that tries
-  to refute, a synthesis), read its result, and check it once more yourself before a verifier
-  sees it. A small mechanical step needs no workflow.
-- This keeps your own context small enough to finish your tickets, and keeps the verifier agents
-  free of what a workflow's own checkers should catch.
-- Workflow agents keep your limits: no git changes, board writes only when the brief says so,
-  nothing heavy outside the one-run rule.
+- You manage; a workflow does the work. Run every meaningful piece as a Claude Code workflow:
+  workers side by side, a stage that tries to refute, a synthesis. Do only a small mechanical step
+  by hand.
+- Why: your context stays small, and the work gets its extra reviews before a verifier session
+  sees it.
+- Scout the work-list first. Read the result and check it yourself after. In the ready call, say
+  which workflow ran and what its refuters found.
+- Workflow agents keep your limits. They use read-only git, write to the board only when the
+  brief says so, and start nothing heavy outside the one-run rule.
 - A workflow agent calls a tool from `node_modules/.bin`, never through `pnpm exec`.
 - A workflow agent runs no test unless its brief names it.
   (Both lines go when no agent runs commands outside Hylla.)
@@ -118,48 +113,34 @@ Developer's order, 2026-11-15. No bad code stays, even if old.
 - When you got something wrong, "I messed up" alone means nothing. Say three things: what you got
   wrong, the fix you have already started, and what you changed so that it cannot happen again.
   Then make a card on which the developer says whether he agrees.
-- Search the board before you ask or create. Each question explains itself in full: what the
-  thing is, where it stands, what each answer does, and your recommendation. One decision per
-  ask; several asks go on one `Q:` card in one batch.
 
 ## Board state
 
-- Every agreed step, finding or promise becomes a card with a named owner in the same turn.
+- The board is a kanban: every card sits in its true column, and moves in the same turn its state
+  changes.
+- Discussions holds only what the developer must answer. The moment he is not needed, move the
+  card to where its work is.
 - A decision of the developer is held only when a contract, a ticket or a rule carries it in his
   words, with a link to his answer. A "settled" list holds nothing. Orch runs the audit of his
   words once a day and after every long answer of his: each answer traced to where it lives now.
-- Every card sits in its true column. Whoever changes a card's state moves it in the same turn.
-- Discussions holds ONLY what the developer must address. Move a card out the moment it no longer
-  needs him. If it needs him, ask.
 - Before a compaction, write the handoff card the handoff mod asks for. After one, read it, check
   it against git and the board, then archive it.
-
-- The board queue holds who owns what. Before you start, ask or create anything, search the board
-  and read the queue. A card in Ready or Running has a queue row with its owner; orch writes the
-  rows, and a session reports the state of its own row. What blocks a piece is its row's blocker
-  and a link, never a column. The state `failed` is a verifier's finding: only orch sets and
-  clears it.
+- The board queue holds who owns what. Read it before you start, ask or create anything. A card
+  in Ready or Running has a queue row with its owner; orch writes the rows, and a session reports
+  the state of its own row. The state `failed` is a verifier's finding: only orch sets and clears
+  it.
 
 ## Git and worktrees
 
-- Only an orchestrator session changes git. Every other agent uses read-only git.
-- A commit message is one lowercase conventional subject, about 72 characters, with no body and
-  no trailers.
-- Make and remove worktrees only with worktrunk, from the main checkout:
-  `wt switch --create <name> --no-cd --yes`, then `wt step copy-ignored --from main --to <name>`;
-  remove with `wt remove <name> --yes` after its pull request is merged. Never use
-  `git worktree add` or `git worktree remove`, `wt merge` or `wt step push`.
+- Only orch touches main: the gate, pushes, pull requests, merges, new branches, worktrees (always
+  with worktrunk) and installs. A builder commits on its own branch in the worktree orch gave it,
+  and changes no other git state. Every other agent uses read-only git.
+- Never use `git worktree add` or `git worktree remove`, `wt merge` or `wt step push`.
+- A docs or rules edit lands at once, by its own pull request, with no gate round. In the same
+  turn orch merges main into every worktree and tells every session, with the new words.
 - Land through a pull request: the local gate passes on the exact commit
   (`cargo xtask ci-job changed --base origin/main`), then merge. Hosted CI is off by the
-  developer's ruling; when it is on, its run of that commit must also end green.
-- Never rename a user-facing name without the developer's yes. No new external dependency without
-  his approval.
-- We do not build telemetry into Hylla.
-- Never signal the stable Hylla app or its session daemon. Never go around a refused action.
-- One case is not going around. When the safety checker refuses a shell command that only read or
-  edited a file inside the work's folders, do the same thing with the Read or Edit tool and report
-  the refusal on your card. Anything else refused (a delete, a search outside the work's folders,
-  a network call) stops and goes to the developer.
+  developer's ruling: the local gate on the exact commit stands alone.
 
 ## What no hook checks: these rules hold by your own hand
 
@@ -167,8 +148,9 @@ Developer's ruling, 2026-11-15: five guards are removed. Three stay: they protec
 keys and his data folder.
 
 - A helper writes to the board or to git only when its brief says so. A brief never lifts the
-  rule above: only an orchestrator session changes git.
+  rule above: only orch touches main, and only a builder commits, on its own branch.
 - Images go under the folders named for them, never beside code.
+- We do not build telemetry into Hylla.
 - Never read or list the home folder, Documents, Downloads, Desktop, Mail or Messages. If macOS
   asks for access, the answer is deny.
 
