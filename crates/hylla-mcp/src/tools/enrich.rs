@@ -158,7 +158,7 @@ impl From<EnrichToolError> for rmcp::ErrorData {
             // client exactly as `McpError` defines them, not flattened to a
             // generic internal error.
             EnrichToolError::Authority(inner) => inner.into(),
-            // DL-124: an ineligible TARGET is caller fault (wrong node asked
+            // An ineligible TARGET is caller fault (wrong node asked
             // about), not a server defect — `invalid_params` carrying the
             // stable machine tag, so an agent branches on the reason instead
             // of parsing an opaque internal error.
@@ -319,7 +319,7 @@ fn ineligible_reason_str(reason: hylla_enrich::IneligibleReason) -> &'static str
         hylla_enrich::IneligibleReason::GraphOnly => "graph_only",
         hylla_enrich::IneligibleReason::ExternalStub => "external_stub",
         hylla_enrich::IneligibleReason::NoContent => "no_content",
-        // DL-124 bookkeeping (`registry.SlotAnchor`). Exhaustive by design —
+        // Bookkeeping (`registry.SlotAnchor`). Exhaustive by design —
         // NO wildcard arm: a new reason must be given its own wire tag here,
         // never silently collapse into a neighbouring one.
         hylla_enrich::IneligibleReason::Bookkeeping => "bookkeeping",
@@ -425,7 +425,7 @@ pub struct EnrichmentContextOutput {
     /// module docs, an `impl` header), in source order. `None` when the node
     /// has no text of its own.
     pub content: Option<String>,
-    /// Whether the TARGET itself is a valid enrichment target (DL-124) — an
+    /// Whether the TARGET itself is a valid enrichment target — an
     /// agent must know "may I summarize THIS node", not only its children's
     /// state. A bookkeeping target never reaches this output at all (typed
     /// `target-ineligible` refusal); other ineligible kinds surface here.
@@ -492,7 +492,7 @@ pub struct SubmitSummaryParams {
     pub branch: String,
     /// The ONE node this call may write. Present, every item naming another
     /// node is refused `node-out-of-scope`. A one-node agent's mint pins it, so
-    /// the agent can neither see nor change it (DL-387 item 1).
+    /// the agent can neither see nor change it.
     #[serde(default)]
     pub node_id: Option<String>,
     /// The batch of submissions — each is independently gated, so one
@@ -522,7 +522,7 @@ pub struct SubmitOutcomeDto {
     /// an agent branches on presence, not parsed prose.
     pub hylla_error: Option<String>,
     /// The tag's typed sub-reason, when the tag has one — e.g. `bookkeeping`
-    /// for a `registry.SlotAnchor` target (DL-124). `None` otherwise.
+    /// for a `registry.SlotAnchor` target. `None` otherwise.
     pub reason: Option<String>,
 }
 
@@ -801,7 +801,7 @@ impl HyllaServer {
         let adapter = StorageAdapter(self.storage());
         let policy = self.eligibility()?;
 
-        // The scope gate precedes DL-124: the scope-visibility verdict is taken on
+        // The scope gate precedes the target verdict: the scope-visibility verdict is taken on
         // the SAME pinned row `enrichment_context` would read, BEFORE that call.
         // A hidden node must look like "not visible" whatever it is — running
         // the handler first let a hidden `registry.SlotAnchor` leak its
@@ -885,7 +885,7 @@ impl HyllaServer {
 
         // PER NODE KIND, at the moment the node is in hand — the only point
         // that knows which kind this is. A run-wide selection would hand every
-        // node one kind's body and make editing the rest pointless (DL-253).
+        // node one kind's body and make editing the rest pointless.
         let node_kind = ctx.node.core.kind.to_string();
         let node_id = ctx.node.core.id.to_string();
         let content = ctx.own_content.clone();
@@ -2549,7 +2549,7 @@ mod tests {
 
     /// The frontier holds a node back until its DEPENDENCIES carry summaries,
     /// so the grounding it waited on must reach the agent. Withholding it
-    /// spends the wait and delivers nothing (DL-351 rule: a summary uses its
+    /// spends the wait and delivers nothing (the rule: a summary uses its
     /// immediate children AND deps).
     #[tokio::test]
     async fn hylla_enrichment_context_serves_the_dependency_summary_it_waited_on() {
@@ -2945,7 +2945,7 @@ mod tests {
     #[tokio::test]
     async fn submit_summary_bound_spawn_at_ceiling_band_is_accepted() {
         use crate::authority::{AuthorityBinding, VersionPin};
-        // DL-92: the shared write-band ceiling gate is wired into
+        // The shared write-band ceiling gate is wired into
         // submit_summary too (Wm-class uniformity), so a future per-item version arg
         // cannot reopen the write-band class. A spawn bound at Snapshot(1) stamping a
         // summary on a committed band-1 leaf (== its ceiling) is ACCEPTED — the bound
@@ -3048,7 +3048,7 @@ mod tests {
         assert_eq!(ctx.children[0].summary.as_deref(), Some(prose));
     }
 
-    /// DL-124 at the wire: a `registry.SlotAnchor` target is a CALLER-fault
+    /// At the wire: a `registry.SlotAnchor` target is a CALLER-fault
     /// `invalid_params` carrying the stable `target-ineligible` tag + reason
     /// (never `internal_error`), its submit sibling gets the same stable typed
     /// per-item text, and a contentless `doc.Doc` root stays `eligible`.
@@ -3122,7 +3122,7 @@ mod tests {
         assert_eq!(ok.ineligible_reason, None);
     }
 
-    /// Visibility PRECEDES the DL-124 target verdict: a `registry.SlotAnchor`
+    /// Visibility PRECEDES the target verdict: a `registry.SlotAnchor`
     /// whose kind the binding denies is `NodeNotVisible` (it looks like not
     /// found), never the kind-revealing `target-ineligible` refusal —
     /// a hidden row must leak neither its existence-shape nor its reason.
@@ -4202,7 +4202,7 @@ mod tests {
         assert_eq!(ids_unpinned, ids_head, "no pin is the latest (DL-257)");
     }
 
-    /// DL-257 (context): no pin reads the node as of HEAD; a band-2 node a
+    /// Context: no pin reads the node as of HEAD; a band-2 node a
     /// band-1 pin cannot resolve is found.
     #[tokio::test]
     async fn context_without_a_pin_reads_the_latest() {
@@ -4490,7 +4490,7 @@ mod tests {
             out.units.iter().flat_map(|u| u.node_ids.clone()).collect()
         }
 
-        /// DL-387 item 1: a call bound to one node writes that node and is refused
+        /// A call bound to one node writes that node and is refused
         /// for any other, before anything about the other node is read.
         #[tokio::test]
         async fn a_node_bound_submit_writes_only_its_own_node() {

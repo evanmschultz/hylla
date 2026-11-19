@@ -459,6 +459,7 @@ async fn read_board_entry(
 pub(super) async fn kanban_board(
     work: &WorkGraph,
     settings: &SettingsDb,
+    sessions: Option<&std::path::Path>,
     person: Option<&Author>,
 ) -> Result<KanbanBoard, KanbanBoardError> {
     let order = hylla_work::board_order(work).await?;
@@ -522,7 +523,7 @@ pub(super) async fn kanban_board(
     let mut runs: Vec<KanbanRun> = runs.into_values().map(|(_, run)| run).collect();
     runs.sort_by(|a, b| a.run_id.cmp(&b.run_id));
     free_cards.sort_by(|a, b| a.id.cmp(&b.id));
-    let people = super::board_people(settings).await?;
+    let people = super::board_people(settings, sessions).await?;
     Ok(KanbanBoard {
         columns,
         runs,

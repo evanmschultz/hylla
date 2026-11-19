@@ -56,7 +56,9 @@ use hylla_model::{ArtifactRef, ChangeSetError, NodeError, Scope, Snapshot};
 use hylla_storage::{AbandonReport, ReconcileReport};
 use rusqlite::TransactionBehavior;
 
-use crate::window::window_closed;
+use crate::edge_rows::{DELETE_WORKING_EDGES_SQL, REOPEN_EDGE_GUARDED_SQL};
+use crate::node_rows::{DELETE_WORKING_NODES_SQL, REOPEN_GUARDED_SQL};
+use crate::window::{window_closed, window_open};
 use crate::{
     SqliteError, SqliteStorage,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
@@ -112,39 +114,16 @@ const REOPEN_ANOMALY_SQL: &str = concat!(
             WHERE later.scope_kind = ?1 AND later.artifact_id = ?2 AND later.branch = ?3
               AND later.node_id = c.node_id
               AND (
-                  (later.version_end IS NULL AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
+                  (",
+    window_open!("later."),
+    " AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
                   OR ((later.version_start % ?4 = 0 OR later.version_start < ?4) AND later.version_start > c.version_start)
-                  OR (later.version_end IS NOT NULL AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > c.version_start)
+                  OR (",
+    window_closed!("later."),
+    " AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > c.version_start)
               )
        )
      ORDER BY c.node_id"
-);
-
-/// Re-opens first-edit-closed committed originals to HEAD, guarded by `NOT
-/// EXISTS` of the conflict predicate so a candidate with conflicting later
-/// committed truth is LEFT CLOSED (reported as an anomaly, never silently
-/// resurrected — the executed P8 fix). The UPDATE target is UNALIASED (SQLite
-/// does not reliably support aliasing an UPDATE target); the correlated `later`
-/// subquery references the outer row by the bare table name `nodes`, matching
-/// [`REOPEN_ANOMALY_SQL`]'s `c`-aliased predicate arm-for-arm.
-const REOPEN_GUARDED_SQL: &str = concat!(
-    "UPDATE nodes SET version_end = NULL
-     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-       AND (version_start % ?4 = 0 OR version_start < ?4)
-       AND ",
-    window_closed!(),
-    " AND version_end >= ?4 AND version_end % ?4 != 0
-       AND NOT EXISTS (
-           SELECT 1 FROM nodes AS later
-            WHERE later.scope_kind = ?1 AND later.artifact_id = ?2 AND later.branch = ?3
-              AND later.node_id = nodes.node_id
-              AND (
-                  (later.version_end IS NULL AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
-                  OR ((later.version_start % ?4 = 0 OR later.version_start < ?4) AND later.version_start > nodes.version_start)
-                  OR (later.version_end IS NOT NULL AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > nodes.version_start)
-              )
-       )
-     RETURNING 1"
 );
 
 /// EDGE counterpart of [`REOPEN_ANOMALY_SQL`]: the DISTINCT edge
@@ -168,54 +147,17 @@ const REOPEN_EDGE_ANOMALY_SQL: &str = concat!(
               AND later.from_id = c.from_id AND later.to_id = c.to_id
               AND later.edge_family = c.edge_family AND later.relation_kind = c.relation_kind
               AND (
-                  (later.version_end IS NULL AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
+                  (",
+    window_open!("later."),
+    " AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
                   OR ((later.version_start % ?4 = 0 OR later.version_start < ?4) AND later.version_start > c.version_start)
-                  OR (later.version_end IS NOT NULL AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > c.version_start)
+                  OR (",
+    window_closed!("later."),
+    " AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > c.version_start)
               )
        )
      ORDER BY c.from_id"
 );
-
-/// EDGE counterpart of [`REOPEN_GUARDED_SQL`]: re-opens a
-/// committed incident edge a Structural-CAS+evict crash sweep closed into the
-/// working band (`version_end` at the working `batch_version`), guarded by the
-/// SAME `NOT EXISTS` conflict predicate so a committed-DELETED edge is never
-/// resurrected. UNALIASED UPDATE target (SQLite); the correlated `later` subquery
-/// references the outer row by the bare table name `edges`. Params
-/// `(scope_kind, artifact_id, branch, SCALE)`.
-const REOPEN_EDGE_GUARDED_SQL: &str = concat!(
-    "UPDATE edges SET version_end = NULL
-     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-       AND (version_start % ?4 = 0 OR version_start < ?4)
-       AND ",
-    window_closed!(),
-    " AND version_end >= ?4 AND version_end % ?4 != 0
-       AND NOT EXISTS (
-           SELECT 1 FROM edges AS later
-            WHERE later.scope_kind = ?1 AND later.artifact_id = ?2 AND later.branch = ?3
-              AND later.from_id = edges.from_id AND later.to_id = edges.to_id
-              AND later.edge_family = edges.edge_family AND later.relation_kind = edges.relation_kind
-              AND (
-                  (later.version_end IS NULL AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
-                  OR ((later.version_start % ?4 = 0 OR later.version_start < ?4) AND later.version_start > edges.version_start)
-                  OR (later.version_end IS NOT NULL AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > edges.version_start)
-              )
-       )
-     RETURNING 1"
-);
-
-/// Deletes every GDD working node row of one scope, open or closed. Params
-/// `(scope_kind, artifact_id, branch, SCALE)`.
-const DELETE_WORKING_NODES_SQL: &str = "DELETE FROM nodes
-     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-       AND version_start >= ?4 AND version_start % ?4 != 0
-     RETURNING 1";
-
-/// EDGE counterpart of [`DELETE_WORKING_NODES_SQL`].
-const DELETE_WORKING_EDGES_SQL: &str = "DELETE FROM edges
-     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-       AND version_start >= ?4 AND version_start % ?4 != 0
-     RETURNING 1";
 
 impl SqliteStorage {
     /// Sweeps stranded working-band rows for `r`, restoring committed HEAD and
@@ -590,6 +532,7 @@ mod tests {
         NodeId, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
     };
     use hylla_storage::WorkingAdvance;
+    use hylla_test_support::rows::{NodeRow, ScopeKey, Window};
     use pretty_assertions::assert_eq;
 
     use crate::SqliteStorage;
@@ -1154,15 +1097,16 @@ mod tests {
                 Snapshot::committed(3).unwrap().value(),
             ),
         ] {
+            let (aid, br, id) = (aid.to_owned(), br.to_owned(), id.as_str().to_owned());
             store
                 .conn
-                .execute(
-                    "INSERT INTO nodes
-                        (scope_kind, artifact_id, branch, node_id, kind, name,
-                         version_start, version_end)
-                     VALUES (?1, ?2, ?3, ?4, 'code.Function', 'del', ?5, ?6)",
-                    (sk, aid, br, id.as_str(), vs, ve),
-                )
+                .with_conn_once(move |conn| {
+                    NodeRow::new(ScopeKey::raw(sk, &aid, &br), &id, Window::closed(vs, ve))
+                        .kind("code.Function")
+                        .name("del")
+                        .insert(conn)?;
+                    Ok(())
+                })
                 .await
                 .expect("seed residue row");
         }
@@ -1277,15 +1221,16 @@ mod tests {
         //    fixture, never a behavioral mock.
         let scope = Scope::Artifact(a.clone());
         let (sk, aid, br) = crate::scope_columns(&scope);
+        let (aid, br, node_id) = (aid.to_owned(), br.to_owned(), id.as_str().to_owned());
         store
             .conn
-            .execute(
-                "INSERT INTO nodes
-                    (scope_kind, artifact_id, branch, node_id, kind, name,
-                     version_start, version_end)
-                 VALUES (?1, ?2, ?3, ?4, 'code.Function', 'del', 5, 7)",
-                (sk, aid, br, id.as_str()),
-            )
+            .with_conn_once(move |conn| {
+                NodeRow::new(ScopeKey::raw(sk, &aid, &br), &node_id, Window::closed(5, 7))
+                    .kind("code.Function")
+                    .name("del")
+                    .insert(conn)?;
+                Ok(())
+            })
             .await
             .expect("seed later raw deletion window");
 

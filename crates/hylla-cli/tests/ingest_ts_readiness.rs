@@ -4,7 +4,7 @@
 //! A use of a name another project file declares is asked first, so a file
 //! importing a package before a project file still opens the gate. When every
 //! imported name comes from a package the server cannot find, the ingest goes
-//! on at once (DL-567), never waiting out the 120 s ready deadline, and names
+//! on at once, never waiting out the 120 s ready deadline, and names
 //! each such import per file in its report. A server running with its private
 //! home cannot read a per-user typings cache, and one running without it can.
 //! A committed tree's ingest reaches the checkout's installed `node_modules`,

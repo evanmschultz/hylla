@@ -52,7 +52,9 @@ use hylla_model::{ChangeSetError, NodeError, NodeId, Snapshot};
 use hylla_storage::{PromoteReport, PromoteWorking};
 use rusqlite::TransactionBehavior;
 
-use crate::window::{window_closed, window_open};
+use crate::edge_rows;
+use crate::node_rows;
+use crate::window::window_closed;
 use crate::{
     SqliteError, SqliteStorage,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
@@ -303,15 +305,7 @@ impl SqliteStorage {
                 // band N+1 is a fresh committed band with no prior row.
                 let promoted_ids = returned_node_ids(
                     &tx,
-                    concat!(
-                        "UPDATE nodes SET version_start = ?1
-                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                   AND version_start > ?5 AND version_start < ?6
-                   AND ",
-                        window_open!(),
-                        "
-                 RETURNING node_id"
-                    ),
+                    node_rows::PROMOTE_OPEN_SQL,
                     (
                         next_scale,
                         scope_kind,
@@ -350,11 +344,7 @@ impl SqliteStorage {
                 // so the mandate mutation is auditable, never silent.
                 let restamped_ids = returned_node_ids(
                     &tx,
-                    "UPDATE nodes SET version_end = ?1
-                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                   AND (version_start % ?6 = 0 OR version_start < ?6)
-                   AND version_end > ?5 AND version_end < ?1
-                 RETURNING node_id",
+                    node_rows::PROMOTE_PRE_SESSION_CLOSE_SQL,
                     (
                         next_scale,
                         scope_kind,
@@ -372,15 +362,7 @@ impl SqliteStorage {
                 // never match this closed-row delete.
                 let residue_ids = returned_node_ids(
                     &tx,
-                    concat!(
-                        "DELETE FROM nodes
-                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND version_start > ?4 AND version_start < ?5
-                   AND ",
-                        window_closed!(),
-                        "
-                 RETURNING node_id"
-                    ),
+                    node_rows::DELETE_WORKING_RESIDUE_SQL,
                     (scope_kind, artifact_id, branch, band_scale, next_scale),
                 )?;
                 let residue_deleted = residue_ids.len() as u64;
@@ -424,15 +406,7 @@ impl SqliteStorage {
                 // delete below.
                 let edge_rows_promoted = returned_rows(
                     &tx,
-                    concat!(
-                        "UPDATE edges SET version_start = ?1
-                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                   AND version_start > ?5 AND version_start < ?6
-                   AND ",
-                        window_open!(),
-                        "
-                 RETURNING 1"
-                    ),
+                    edge_rows::PROMOTE_OPEN_SQL,
                     (
                         next_scale,
                         scope_kind,
@@ -452,11 +426,7 @@ impl SqliteStorage {
                 // rowcount (0 today) folds into `restamped_closes` alongside the node leg.
                 let restamped_edge_closes = returned_rows(
                     &tx,
-                    "UPDATE edges SET version_end = ?1
-                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                   AND (version_start % ?6 = 0 OR version_start < ?6)
-                   AND version_end > ?5 AND version_end < ?1
-                 RETURNING 1",
+                    edge_rows::PROMOTE_PRE_SESSION_CLOSE_SQL,
                     (
                         next_scale,
                         scope_kind,
@@ -471,15 +441,7 @@ impl SqliteStorage {
                 // create-then-delete relationship that never commits).
                 let edge_residue_deleted = returned_rows(
                     &tx,
-                    concat!(
-                        "DELETE FROM edges
-                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND version_start > ?4 AND version_start < ?5
-                   AND ",
-                        window_closed!(),
-                        "
-                 RETURNING 1"
-                    ),
+                    edge_rows::DELETE_WORKING_RESIDUE_SQL,
                     (scope_kind, artifact_id, branch, band_scale, next_scale),
                 )?;
 

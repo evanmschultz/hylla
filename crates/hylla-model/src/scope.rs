@@ -21,8 +21,7 @@ use crate::ids::{NodeId, NodeIdBuilder};
 ///
 /// Concept nodes are corpus-scoped (one global physical node per slug); the
 /// `expresses`-style edges that link an artifact's local nodes to a concept
-/// are artifact-scoped. See SPEC §4.10 / §1.1.18 for the concept-identity
-/// contract this split supports.
+/// are artifact-scoped. This split supports the concept-identity contract.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Scope {
     /// Scoped to a single artifact snapshot lineage.

@@ -1,6 +1,6 @@
 //! Integration test: spawns the real `hylla` binary running `serve` and drives
 //! a `tools/call hylla_settings_model_list` round-trip over the MCP stdio
-//! stream, proving the orch-only settings-admin family (EM4B/DL-89) is actually
+//! stream, proving the orch-only settings-admin family (EM4B) is actually
 //! WIRED on the production `build_server` path.
 //!
 //! This is the behavioral proof of finding W25A-1: `build_server` now calls

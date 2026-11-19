@@ -18,7 +18,7 @@
 //! band of `--artifact-id/--branch` (via [`ingest::next_committed_snapshot`]),
 //! forward of that band so `apply`'s forward-only guard admits it.
 //!
-//! # Matching scope (artifact-scoped — DL-46, W2)
+//! # Matching scope (artifact-scoped — W2)
 //! `--artifact-id/--branch` derive the write SNAPSHOT band AND scope which DOIs
 //! participate: the `ArtifactRef` is passed to `apply_retractions`, which
 //! matches a parsed DOI only against `doi_bindings` UNDER this artifact. A DOI
@@ -193,7 +193,7 @@ pub struct RetractionReport {
     /// DOIs bound only under a DIFFERENT artifact than this run's target (W2) —
     /// counted + surfaced, never rewritten at the wrong band.
     pub skipped_out_of_scope: Vec<String>,
-    /// DOIs FULLY idempotent for a paper root (DL-51.2 / M2 verb-aware key): the
+    /// DOIs FULLY idempotent for a paper root (M2 verb-aware key): the
     /// root already carried the winner's target `veracity` AND the winner's verb
     /// edge (notice→paper `relation_kind`) was already present at HEAD — only THEN
     /// is a re-run a true no-op (no CAS, no notice re-upsert). Veracity-equality
@@ -201,7 +201,7 @@ pub struct RetractionReport {
     /// still mint the `corrects` edge). Mirrors the ingest apply report.
     pub skipped_idempotent: Vec<String>,
     /// Paper roots whose veracity CAS observed a CONCURRENT advance to/beyond the
-    /// derived band (DL-51.1) — reported, never clobbered backward.
+    /// derived band — reported, never clobbered backward.
     pub forward_blocked: Vec<RetractionForwardConflictReport>,
     /// Matched paper roots held because HEAD sits at a NON-committed working band
     /// (M3) — reported, never clobbered into a live GDD session.

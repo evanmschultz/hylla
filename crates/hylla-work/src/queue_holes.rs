@@ -293,7 +293,7 @@ pub(crate) fn placement_from(
     at: Snapshot,
 ) -> Result<Option<LastCardPlacement>, WorkError> {
     let node = crate::decode(stored)?;
-    let Some(closed_at) = stored.version.version_end.filter(|end| *end <= at) else {
+    let Some(closed_at) = stored.version.closed_by(at) else {
         return Ok(None);
     };
     Ok(Some(LastCardPlacement {
@@ -380,7 +380,7 @@ impl WorkGraph {
                 snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::committed(0)?)),
                 ..NodeQuery::default()
             })
-            .try_filter(|row| std::future::ready(row.version.version_start <= at))
+            .try_filter(|row| std::future::ready(row.version.started_by(at)))
             .try_collect()
             .await?)
     }
@@ -598,8 +598,7 @@ fn holes_at(
             let node = crate::decode(stored).map_err(unnamed)?;
             let closed = stored
                 .version
-                .version_end
-                .filter(|end| *end <= head.at())
+                .closed_by(head.at())
                 .ok_or(QueueHolesError::LastPlacementMismatch)?;
             // A supplied public column is never authorization on its own.
             // Run-card placement also needs historical edge support.

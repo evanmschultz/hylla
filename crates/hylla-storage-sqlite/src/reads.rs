@@ -42,7 +42,8 @@ use crate::cursor::{ResumeKey, ResumeKind};
 use crate::page::build_page;
 use crate::schema::{WORK_CARD_PLACE, WORK_LIVE_END, WORK_QUESTION_IS_REQUEST};
 use crate::window::{
-    EDGE_IDENTITY, NODE_IDENTITY, push_snapshot_predicate, window_open, without_start_seek,
+    EDGE_IDENTITY, NODE_IDENTITY, push_snapshot_predicate, window_closed, window_open,
+    without_start_seek,
 };
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
@@ -58,20 +59,27 @@ const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, \
 
 fn node_pairs_sql() -> String {
     format!(
-        "SELECT {NODE_COLUMNS}, requested.key FROM json_each(?1) AS requested \
+        concat!(
+            "SELECT {NODE_COLUMNS}, requested.key FROM json_each(?1) AS requested \
          CROSS JOIN nodes WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 \
          AND node_id = json_extract(requested.value, '$[0]') \
          AND version_start <= json_extract(requested.value, '$[1]') \
          AND CASE WHEN json_extract(requested.value, '$[1]') % ?5 = 0 THEN \
            (version_start < ?5 OR version_start % ?5 = 0) AND \
-           (version_end IS NULL OR (version_end > json_extract(requested.value, '$[1]') AND version_end % ?5 = 0) \
+           (",
+            window_open!(),
+            " OR (version_end > json_extract(requested.value, '$[1]') AND version_end % ?5 = 0) \
             OR (version_end >= ?5 AND version_end % ?5 <> 0 AND NOT EXISTS \
               (SELECT 1 FROM nodes AS succ WHERE succ.scope_kind = nodes.scope_kind \
                AND succ.artifact_id = nodes.artifact_id AND succ.branch = nodes.branch \
                AND succ.node_id = nodes.node_id AND succ.version_start % ?5 = 0 \
                AND succ.version_start > nodes.version_start \
                AND succ.version_start <= json_extract(requested.value, '$[1]')))) \
-         ELSE version_end IS NULL OR version_end > json_extract(requested.value, '$[1]') END"
+         ELSE ",
+            window_open!(),
+            " OR version_end > json_extract(requested.value, '$[1]') END"
+        ),
+        NODE_COLUMNS = NODE_COLUMNS
     )
 }
 
@@ -318,17 +326,21 @@ impl SqliteStorage {
         // edge-remove-only crashed session as FRESH (`row_count = 0` while
         // `max_working` is populated), silently continuing a dead session's band.
         // The `OR` dedupes per row (a row opened AND closed in-session counts once).
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare(concat!(
             "SELECT
                      (SELECT COUNT(*) FROM nodes
                        WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                          AND ((version_start >= ?1 AND version_start % ?1 != 0)
-                              OR (version_end IS NOT NULL
+                              OR (",
+            window_closed!(),
+            "
                                    AND version_end >= ?1 AND version_end % ?1 != 0)))
                    + (SELECT COUNT(*) FROM edges
                        WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                          AND ((version_start >= ?1 AND version_start % ?1 != 0)
-                              OR (version_end IS NOT NULL
+                              OR (",
+            window_closed!(),
+            "
                                    AND version_end >= ?1 AND version_end % ?1 != 0))) AS row_count,
                      (SELECT MAX(v) FROM (
                           SELECT version_start AS v FROM nodes
@@ -337,7 +349,9 @@ impl SqliteStorage {
                           UNION ALL
                           SELECT version_end AS v FROM nodes
                            WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                             AND version_end IS NOT NULL
+                             AND ",
+            window_closed!(),
+            "
                              AND version_end >= ?1 AND version_end % ?1 != 0
                           UNION ALL
                           SELECT version_start AS v FROM edges
@@ -346,10 +360,12 @@ impl SqliteStorage {
                           UNION ALL
                           SELECT version_end AS v FROM edges
                            WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                             AND version_end IS NOT NULL
+                             AND ",
+            window_closed!(),
+            "
                              AND version_end >= ?1 AND version_end % ?1 != 0
-                     )) AS max_working",
-        )?;
+                     )) AS max_working"
+        ))?;
         let mut rows = stmt.query((scale, scope_kind, artifact_id, branch))?;
 
         // The aggregate always yields exactly one row; a missing row is a

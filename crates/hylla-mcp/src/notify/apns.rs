@@ -411,7 +411,7 @@ impl std::fmt::Debug for ApnsSender {
 
 /// The process's one sender to Apple's hosts. A server an agent harness starts
 /// may lack a variable the person's terminal exports, so a missing one is read
-/// from the login shell `SHELL` names, as the desktop app reads it (DL-588).
+/// from the login shell `SHELL` names, as the desktop app reads it.
 static APPLE: LazyLock<Arc<ApnsSender>> =
     LazyLock::new(|| Arc::new(ApnsSender::reading_login_shell(ApnsEndpoints::apple())));
 

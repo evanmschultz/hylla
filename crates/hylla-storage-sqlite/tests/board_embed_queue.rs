@@ -9,6 +9,7 @@ use hylla_storage::Storage;
 use hylla_storage_sqlite::{BoardEmbedCounts, SqliteStorage, StoreRole};
 use hylla_test_support::board_format::{BOARD_FORMATS, BoardFormat, prepare_board_file};
 use hylla_test_support::fixtures::make_node;
+use hylla_test_support::rows::{NodeRow, ScopeKey, Window};
 use rusqlite::Connection;
 
 fn artifact() -> ArtifactRef {
@@ -49,12 +50,13 @@ fn raw(path: &Path) -> Connection {
 
 /// Writes the row of `key` open at committed write `write`.
 fn insert(conn: &Connection, key: &str, kind: &str, write: i64, content: &str) {
-    conn.execute(
-        "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start, content)
-         VALUES ('artifact', 'hylla.work', 'main', ?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params![id(key), kind, key, Snapshot::SCALE * write, content],
-    )
-    .expect("insert");
+    let scope = ScopeKey::artifact("hylla.work", "main");
+    NodeRow::new(scope, &id(key), Window::open(Snapshot::SCALE * write))
+        .kind(kind)
+        .name(key)
+        .content(content)
+        .insert(conn)
+        .expect("insert");
 }
 
 const CARD: &str = r#"{"title":"a heading","body":"some text","column":"todo"}"#;
@@ -122,11 +124,16 @@ async fn each_kind_of_text_queues_one_row_and_nothing_else_queues() {
         );
         insert(&conn, "broken", "work.comment", 9, "not json {");
         insert(&conn, "receipt", "work.receipt", 10, TEXT);
-        conn.execute(
-            "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end, content)
-             VALUES ('artifact', 'hylla.work', 'main', ?1, 'work.card', 'closed', ?2, ?3, ?4)",
-            rusqlite::params![id("closed"), Snapshot::SCALE * 11, Snapshot::SCALE * 12, CARD],
+        let window = Window::closed(Snapshot::SCALE * 11, Snapshot::SCALE * 12);
+        NodeRow::new(
+            ScopeKey::artifact("hylla.work", "main"),
+            &id("closed"),
+            window,
         )
+        .kind("work.card")
+        .name("closed")
+        .content(CARD)
+        .insert(&conn)
         .expect("a closed row");
         assert_eq!(
             queued(&conn),
@@ -531,11 +538,16 @@ async fn a_file_made_before_the_queue_gains_it_at_the_next_open_with_its_rows_un
                 4,
                 r#"{"body":"moved","change":{"action":"moved"}}"#,
             );
-            conn.execute(
-                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end, content)
-                 VALUES ('artifact', 'hylla.work', 'main', ?1, 'work.card', 'closed', ?2, ?3, ?4)",
-                rusqlite::params![id("closed"), Snapshot::SCALE * 5, Snapshot::SCALE * 6, CARD],
+            let window = Window::closed(Snapshot::SCALE * 5, Snapshot::SCALE * 6);
+            NodeRow::new(
+                ScopeKey::artifact("hylla.work", "main"),
+                &id("closed"),
+                window,
             )
+            .kind("work.card")
+            .name("closed")
+            .content(CARD)
+            .insert(&conn)
             .expect("a closed row");
         }
         drop(store);

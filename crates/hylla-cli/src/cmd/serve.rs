@@ -998,6 +998,8 @@ mod tests {
     async fn a_corrupt_work_db_embedding_row_is_logged_once_at_error_by_the_serve() {
         use std::sync::{Arc, Mutex};
 
+        use hylla_test_support::rows::{EmbeddingRow, NodeRow, ScopeKey, Window};
+
         const ARTIFACT: &str = "github.com/hylla-io/serve-corrupt-vector";
         const NODE: &str = "github.com/hylla-io/serve-corrupt-vector@main/broken";
 
@@ -1047,13 +1049,12 @@ mod tests {
         let start = hylla_model::Snapshot::committed(1).expect("c1").value();
         {
             let conn = rusqlite::Connection::open(path.as_std_path()).expect("plain connection");
-            conn.execute(
-                "INSERT INTO nodes
-                    (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
-                 VALUES ('artifact', ?1, 'main', ?2, 'fn', 'broken', ?3, NULL)",
-                rusqlite::params![ARTIFACT, NODE, start],
-            )
-            .expect("the node");
+            let scope = ScopeKey::artifact(ARTIFACT, "main");
+            NodeRow::new(scope, NODE, Window::open(start))
+                .kind("fn")
+                .name("broken")
+                .insert(&conn)
+                .expect("the node");
             conn.execute(
                 "UPDATE nodes SET version_end = -1
                  WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = 'main'
@@ -1061,14 +1062,9 @@ mod tests {
                 rusqlite::params![ARTIFACT, NODE],
             )
             .expect("the corrupt close");
-            conn.execute(
-                "INSERT INTO node_embeddings
-                    (scope_kind, artifact_id, branch, node_id, facet, embedding,
-                     version_start, version_end)
-                 VALUES ('artifact', ?1, 'main', ?2, 'content', zeroblob(32), ?3, NULL)",
-                rusqlite::params![ARTIFACT, NODE, start],
-            )
-            .expect("its open vector");
+            EmbeddingRow::new(scope, NODE, "content", vec![0u8; 32], Window::open(start))
+                .insert(&conn)
+                .expect("its open vector");
         }
 
         let buf = Arc::new(Mutex::new(Vec::<u8>::new()));

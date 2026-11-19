@@ -7,6 +7,7 @@ import type {
 import { BACKEND_ADDR, BACKEND_URL } from "./backend";
 import { clearCardDrafts } from "./board-drafts";
 import { ownCard } from "./board-own-card";
+import { ownStamp } from "./board-own-column";
 import { boardTile } from "./board-tile";
 import { openPinnedBox } from "./card-box";
 import { RECOVERY_HANDLER } from "./recovery-store";
@@ -16,7 +17,12 @@ import {
   installTauriShellBridge,
   KANBAN_ROUTES,
 } from "./tauri-shell-bridge";
-import { workWrites } from "./work-writes";
+import {
+  type ConnectedSession,
+  connectSession,
+  settingsSet,
+  workWrites,
+} from "./work-writes";
 
 /**
  * A CARD'S COMMENT BOX KEEPS WHAT IS TYPED WHILE THIS DEVICE'S DRAFTS ARE
@@ -45,7 +51,11 @@ const NOT_OPENED = "Your saved drafts could not be opened";
 const NOT_OPENED_DETAIL = "What you type is not kept until they open.";
 
 const WORDS = "Typed while this device's drafts were still shut.";
-/** Who writes on the card, so the box's "To" list offers them. */
+/**
+ * The start of the name of who writes on the card: the case adds its own
+ * stamp and holds the name as a live session, so the box's "To" list offers
+ * it.
+ */
 const WRITER = "e2e-late-writer";
 /** The window property counting the page's loads of its drafts. */
 const LOAD_ASKS = "__e2eRecoveryLoadAsks";
@@ -252,6 +262,12 @@ async function addRecipient(
 }
 
 test.describe("the comment box while this device's drafts are shut (live devserver)", () => {
+  /** The sessions a case holds, ended once it is over, passed or not. */
+  const held: ConnectedSession[] = [];
+  test.afterEach(async () => {
+    await Promise.all(held.splice(0).map((s) => s.end()));
+  });
+
   test("words typed before the drafts open stay in the box, are kept once they open, and outlive a reload", async ({
     page,
     recoverySession,
@@ -352,18 +368,24 @@ test.describe("the comment box while this device's drafts are shut (live devserv
     recoverySession,
   }, testInfo) => {
     const card = makeCard(testInfo, "late-to");
+    // The "To" list offers only the names an agent holds now, and a name is
+    // held by one session at a time: this case holds a name of its own
+    // before the card is opened.
+    const writer = `${WRITER}-${ownStamp(testInfo)}`;
+    settingsSet("board.channel", { poll_interval_ms: 200 });
+    held.push(await connectSession(writer));
     workWrites(
       [
         [
           "hylla_card_comment",
           {
             card_id: card.key,
-            agent_id: WRITER,
-            body: "A comment, so the box offers its writer.",
+            agent_id: writer,
+            body: "A comment from the name the box offers.",
           },
         ],
       ],
-      { cardKey: card.key, agentId: WRITER },
+      { cardKey: card.key, agentId: writer },
     );
     const store = await holdStoreLoad(page);
     const detail = await openCard(page, card.id, true);
@@ -371,7 +393,7 @@ test.describe("the comment box while this device's drafts are shut (live devserv
       .poll(store.asked, { message: "the page asked for its drafts" })
       .toBeGreaterThan(0);
 
-    await addRecipient(page, detail, WRITER);
+    await addRecipient(page, detail, writer);
     expect(
       await commentRecord(page.request, recoverySession, card.id),
       "nothing is kept on the device while its drafts are shut",
@@ -386,11 +408,11 @@ test.describe("the comment box while this device's drafts are shut (live devserv
           ),
         { message: "the pick made while shut is kept once the drafts open" },
       )
-      .toEqual(expect.arrayContaining([WRITER]));
+      .toEqual(expect.arrayContaining([writer]));
     await expect(
       recipientsRow(detail),
       "the box still goes to the name picked",
-    ).toHaveAttribute("data-recipients", new RegExp(`"${WRITER}"`));
+    ).toHaveAttribute("data-recipients", new RegExp(`"${writer}"`));
 
     await clearCardDrafts(page.request, card.id);
   });

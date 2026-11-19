@@ -171,11 +171,15 @@ fn store_id(view: &BoardView) -> String {
 /// A `since` of 0, one past this store's latest write (a store restored from
 /// an older copy), or one from another store is answered whole, `since` 0.
 ///
+/// Whom the pickers offer is read by the board-name locks in `sessions`, as
+/// [`crate::work_board::kanban_board`] reads it.
+///
 /// # Errors
 /// A negative `since`, or as [`crate::work_board::kanban_board`].
 pub async fn kanban_board_since(
     work: &WorkGraph,
     settings: &SettingsDb,
+    sessions: Option<&std::path::Path>,
     person: Option<&Author>,
     request: &KanbanBoardSinceRequest,
 ) -> Result<KanbanBoardChanges, KanbanBoardError> {
@@ -296,7 +300,7 @@ pub async fn kanban_board_since(
     let recipients_now = fingerprint(names_fingerprint(&recipients));
     let looks = board_looks(settings).await?;
     let looks_now = fingerprint(looks_fingerprint(&looks));
-    let people = board_people(settings).await?;
+    let people = board_people(settings, sessions).await?;
     let people_now = fingerprint(people_fingerprint(&people));
 
     let differs = |held: &Option<String>, now: &String| held.as_ref() != Some(now);

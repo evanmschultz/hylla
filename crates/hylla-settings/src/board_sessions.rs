@@ -1,11 +1,15 @@
-//! Which sessions the recipient picker offers: those connected within the
-//! last `shown_days` days, as one declared `settings` row
+//! Which sessions count as recent: those connected within the last
+//! `shown_days` days, as one declared `settings` row
 //! ([`BOARD_SESSIONS_KEY`]).
 //!
+//! The window alone does not decide whom the recipient picker offers: the
+//! core offers a session only while an agent holds its name. The window says
+//! which sessions the person may remove from the list, and which sessions no
+//! agent record holds may still be offered by their lock.
+//!
 //! Shipped as seeded, editable data (`seed/board_sessions.json`), never a
-//! compiled number: how far back a session still counts as someone to send to
-//! is the user's to declare. A session older than that is still addressable by
-//! a typed `@name`; it is only left out of the list.
+//! compiled number: how far back a session still counts as recent is the
+//! user's to declare.
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -20,7 +24,7 @@ pub const BOARD_SESSIONS_KEY: &str = "board.sessions";
 
 const SEED_BOARD_SESSIONS: &str = include_str!("../seed/board_sessions.json");
 
-/// How long a session stays in the recipient picker after it last connected.
+/// How long a session counts as recent after it last connected.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BoardSessions {
@@ -124,8 +128,9 @@ impl SettingsDb {
         Ok(Some(declared))
     }
 
-    /// The sessions the recipient picker lists now, by name: each connected
-    /// within the declared window. With no session on the board there is
+    /// The sessions connected within the declared window, by name. The
+    /// person may remove each; which of them the recipient picker offers is
+    /// decided by who holds a name now. With no session on the board there is
     /// nothing to decide, so no window is needed.
     ///
     /// # Errors

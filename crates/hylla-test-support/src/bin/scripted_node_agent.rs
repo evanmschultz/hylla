@@ -253,11 +253,12 @@ fn exercise(
 
     let tools = session.request("tools/list", json!({}))?["result"]["tools"].clone();
     // A workflow step's agent uses its own card: reads it, comments on it, and reads it back.
-    // Its policy pins the card and the author, so no call names either.
+    // Its policy pins the card and the author, so no call names either. A card read leaves the
+    // thread out unless asked, and the comment is in the thread.
     if role == CARD_STEP_ROLE {
-        let read = session.call("hylla_card_get", json!({}))?;
+        let read = session.call("hylla_card_get", json!({"include_threads": true}))?;
         let comment = session.call("hylla_card_comment", json!({"body": CARD_STEP_COMMENT}))?;
-        let read_back = session.call("hylla_card_get", json!({}))?;
+        let read_back = session.call("hylla_card_get", json!({"include_threads": true}))?;
         return Ok(json!({"tools": tools, "card_step": [read, comment, read_back]}));
     }
     // The feed and the context read of the agent's own role: a one-node agent is handed its
