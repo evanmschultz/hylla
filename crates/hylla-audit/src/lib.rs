@@ -2590,6 +2590,28 @@ mod tests {
         release.join().expect("the holder released");
     }
 
+    /// A file already at this build's version is opened by reads alone, so a rival's write
+    /// lock, held for the whole open, does not refuse it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_current_file_opens_while_a_rival_holds_the_write_lock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8");
+        AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("create");
+
+        let holder = Connection::open(path.as_std_path()).expect("second handle");
+        holder
+            .execute_batch("BEGIN IMMEDIATE")
+            .expect("take the write lock");
+        let short = hylla_sqlite::LockPolicy::from_millis(10, 2, 1, 1).expect("a valid policy");
+
+        AuditDb::open(&path, short)
+            .await
+            .expect("a current file needs no write lock to open");
+        holder.execute_batch("ROLLBACK").expect("release the lock");
+    }
+
     /// Every row `sql` answers on the store's own connection, decoded.
     async fn rows<T>(
         db: &AuditDb,

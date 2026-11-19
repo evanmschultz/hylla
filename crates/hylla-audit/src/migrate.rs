@@ -828,6 +828,13 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<(), AuditError> {
     // an old version outside the lock would replay a rebuild over a newer
     // schema and stamp the file backwards. A step that fails or refuses drops
     // its transaction, which rolls it back.
+    //
+    // The first read takes no lock, so a current file is opened by reads alone.
+    let found = user_version(conn)?;
+    refuse_above_supported(found)?;
+    if found == SCHEMA_VERSION {
+        return Ok(());
+    }
     loop {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
