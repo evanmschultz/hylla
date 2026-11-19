@@ -149,6 +149,11 @@ type DraftOptions = {
 export type EditorDraft = {
   /** A kept draft awaiting the user's restore/discard choice. */
   offer: Draft | null;
+  /**
+   * The offer waits over unsaved typing: Restore would replace it, and it is
+   * not kept on the device until the person picks.
+   */
+  typedSince: boolean;
   note: (content: string) => void;
   restore: () => void;
   discard: () => void;
@@ -232,16 +237,19 @@ export function useEditorDraft({
 
   useEffect(() => {
     if (!enabled || !open || !(ready || failed)) return;
-    const draft = readDraft(path);
+    let draft = readDraft(path);
     // An offer made while the file could not be read ends once it reads
     // back as the draft's own text.
     if (draft && ready && draft.content === diskRef.current) {
       clearDraft(path);
-      setOffer(null);
-      return;
+      draft = null;
     }
+    offerRef.current = draft;
     setOffer(draft);
-  }, [enabled, open, ready, failed, path]);
+    // Edits typed while the store was shut are kept now, unless older ones
+    // wait for the person's choice; they are written only after it.
+    if (draft === null) flush();
+  }, [enabled, open, ready, failed, path, flush]);
 
   // Only after an edit this session: on load `dirty` is false before the
   // kept draft has been offered, and clearing then would lose it.
@@ -290,10 +298,13 @@ export function useEditorDraft({
     offerRef.current = null;
     setOffer(null);
     retireNotice();
-    clearDraft(pathRef.current);
-  }, []);
+    // Edits typed while the offer waited take the older ones' place.
+    if (bufferRef.current === null) clearDraft(pathRef.current);
+    else flush();
+  }, [flush]);
 
-  return { offer, note, restore, discard };
+  // `dirty`, not the noted buffer: typing undone or saved is not at stake.
+  return { offer, typedSince: offer !== null && dirty, note, restore, discard };
 }
 
 /**

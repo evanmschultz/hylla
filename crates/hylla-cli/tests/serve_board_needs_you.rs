@@ -166,7 +166,11 @@ fn move_to(data_dir: &Path, key: &str, column: &str) -> Value {
 }
 
 fn board_card(data_dir: &Path, key: &str) -> Value {
-    let board = ok(data_dir, "hylla_board_get", json!({}));
+    let board = ok(
+        data_dir,
+        "hylla_board_get",
+        json!({"include_threads": true}),
+    );
     board["cards"]
         .as_array()
         .expect("cards")
@@ -538,7 +542,11 @@ fn refusal(response: &Value) -> &Value {
 
 /// The stored card, archived or not, with its thread.
 fn stored(data_dir: &Path, key: &str) -> Value {
-    ok(data_dir, "hylla_card_get", json!({"card_id": key}))
+    ok(
+        data_dir,
+        "hylla_card_get",
+        json!({"card_id": key, "include_threads": true}),
+    )
 }
 
 /// An agent's comment tells the developer as the orchestrator's does, through

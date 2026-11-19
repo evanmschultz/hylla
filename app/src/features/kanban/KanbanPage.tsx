@@ -1,7 +1,7 @@
 /**
  * Kanban board UI, mounted in the app or by the standalone `main.tsx`. The board is a
- * projection of the work graph ({@link useKanbanBoard}, DL-336) with columns
- * taken from the declaration (DL-312); run lifecycle status comes from the
+ * projection of the work graph ({@link useKanbanBoard}) with columns
+ * taken from the declaration; run lifecycle status comes from the
  * durable event log ({@link useWorkflowEvents}), since the run node carries none.
  *
  * WHY a run selector THEN a per-run board: `step_key` is unique only WITHIN a
@@ -108,6 +108,7 @@ import { keepScroll, scrolledFromTop, scrollToTop } from "./keepScroll";
 import { BOARD_DOWN, FEED_DOWN, LoadError } from "./LoadError";
 import { UnsentMarkup } from "./markup/PhoneMarkupViews";
 import { NewCardPanel } from "./NewCard";
+import { withNotHeld } from "./notHeld";
 import { openThreadNotice, useOpenCard } from "./openCard";
 import { sentTo } from "./recipients";
 import {
@@ -298,7 +299,7 @@ function cardHolding(board: KanbanBoard, id: string) {
  *   transport (HTTP devserver in a plain browser, Tauri `invoke` in the shell).
  * @param actions what the app offers for this view (expand, minimize, move),
  *   beside the heading so the view is named once.
- * @param onOpenFile opens a file where every file in the app opens (DL-456);
+ * @param onOpenFile opens a file where every file in the app opens;
  *   absent where the board runs alone, which then says it cannot open one
  * @param shown whether the board is on screen now. A board kept behind
  *   another tab takes no back gesture: back belongs to what is in front.
@@ -457,7 +458,7 @@ export default function KanbanPage({
   const [reveal, setReveal] = useState<string | null>(null);
   if (shownId !== null && shownId !== reveal) setReveal(shownId);
 
-  // A card is shown in the board's own place (DL-460). The board stays mounted
+  // A card is shown in the board's own place. The board stays mounted
   // and hidden behind it, and its scroll is kept for the way back.
   const rootRef = useRef<HTMLDivElement | null>(null);
   const restoreScroll = useRef<
@@ -643,7 +644,7 @@ export default function KanbanPage({
     else if (next !== "best") setSort(next);
   };
 
-  // The person's own columns, and their moves (DL-531, DL-574).
+  // The person's own columns, and their moves.
   const [columnsOpen, setColumnsOpen] = useState(false);
   // Where focus goes back to when the list closes: the button that opened it,
   // or the header's Columns button when that one is gone (WCAG 2.4.3).
@@ -711,7 +712,7 @@ export default function KanbanPage({
         .map((c) => c.id);
     const position = orderPosition(order, card.id, landing.before);
     // Under any other order a placed card would seem not to move, so the
-    // board shows the person's own order (DL-574 item 2).
+    // board shows the person's own order.
     const switched = shownSort !== "board";
     if (switched) {
       if (searchOn) setSearchSort("board");
@@ -726,10 +727,9 @@ export default function KanbanPage({
       .kanbanCardMove(card.id, card.version, landing.column, position)
       .then(
         () => {
-          // A card leaving the person's own column is sent, to whom it names
-          // (DL-720 item 2). A pin keeps a card at the top and nowhere else
-          // (DL-619 item 3). Counted as the card's thread counts it, in the
-          // column's whole order.
+          // A card leaving the person's own column is sent, to whom it names.
+          // A pin keeps a card at the top and nowhere else. Counted as the
+          // card's thread counts it, in the column's whole order.
           const own = (name: string) =>
             board.columns.some((c) => c.name === name && c.private === true);
           const said =
@@ -941,7 +941,7 @@ export default function KanbanPage({
   });
 
   // The search sits folded behind a magnifier in the header row and opens in
-  // that row (DL-557 item 1). Closing it clears what it held: a filter left
+  // that row. Closing it clears what it held: a filter left
   // on with no search in sight would hide cards for no reason anyone sees.
   const [searchOpen, setSearchOpen] = useState(false);
   searchOpenNow.current = searchOpen;
@@ -1015,16 +1015,16 @@ export default function KanbanPage({
         // scroll nor a field brought above the keyboard can slide the page
         // and leave a gap under the card.
         // A card shown takes the whole place, edge to edge, under its own one
-        // bar (DL-605 item 1, DL-607): no padding or gap round it.
+        // bar: no padding or gap round it.
         className={`flex ${away ? "h-dvh overflow-clip" : "min-h-dvh overflow-x-clip"} flex-col ${
           cardShown ? "" : "gap-4 p-4 @min-[48rem]:p-6"
         }`}
       >
-        {/* The board's one header row (DL-557): "Board", New card and a
+        {/* The board's one header row: "Board", New card and a
           magnifier that opens the search in this row, with "Board" kept
-          small beside it (DL-578 item 1); with a card being made, a back
+          small beside it; with a card being made, a back
           arrow and no search. A card shown has its own one bar instead, so
-          this row is not drawn over it (DL-607). Held at the top while the
+          this row is not drawn over it. Held at the top while the
           board scrolls under it, on every size. Opaque, so no card shows
           through it. */}
         {!cardShown && (
@@ -1079,7 +1079,7 @@ export default function KanbanPage({
                     }}
                     lead={
                       // The page title at the section size while the search
-                      // shares its row, kept small beside it (DL-578 item 1):
+                      // shares its row, kept small beside it:
                       // the finder needs the room.
                       <h1 className="shrink-0 text-section">
                         {VIEW_NAME.kanban}
@@ -1090,7 +1090,7 @@ export default function KanbanPage({
                 </div>
               ) : (
                 <div className="flex min-h-11 min-w-0 flex-nowrap items-center gap-x-2">
-                  {/* The panel's title, the size of every panel's (DL-598 item 2). */}
+                  {/* The panel's title, the size of every panel's. */}
                   <h1
                     data-panel-title=""
                     className="min-w-0 truncate text-panel tracking-tight"
@@ -1280,7 +1280,7 @@ export default function KanbanPage({
           </Alert>
         )}
 
-        {/* A marked copy a kill or a "later" left on the phone (DL-585). */}
+        {/* A marked copy a kill or a "later" left on the phone. */}
         {isPhoneBuild() && !away && (
           <UnsentMarkup
             onOpenCard={(cardId) => {
@@ -1453,8 +1453,8 @@ export default function KanbanPage({
               participants={board.participants}
               aliases={board.aliases}
               onClose={() => closeNew("button")}
-              onCreated={(title) => {
-                setNotice(`Created “${title}”.`);
+              onCreated={(title, _cardId, told) => {
+                setNotice(withNotHeld(`Created “${title}”.`, told));
                 closeNew("notice");
                 refresh();
               }}

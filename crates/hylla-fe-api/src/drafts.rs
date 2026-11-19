@@ -1,4 +1,4 @@
-//! The person's comment and answer drafts on the board (DL-738), for the
+//! The person's comment and answer drafts on the board, for the
 //! desktop and, over the link, the phone and the iPad: read one, save one
 //! over the version the device read, remove one once sent.
 //!

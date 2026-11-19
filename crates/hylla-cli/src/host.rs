@@ -99,7 +99,7 @@ async fn hylla_main(args: Vec<OsString>) -> ExitCode {
             // Print first (the committed report stays visible even on a
             // reported-not-fatal failure), then let the report decide the exit
             // status — a `--doi` bind failure prints its counts yet exits
-            // non-zero (DL-46).
+            // non-zero.
             report.print(json);
             report.exit_code()
         }

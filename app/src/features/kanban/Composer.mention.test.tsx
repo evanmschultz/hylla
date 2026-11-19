@@ -88,7 +88,8 @@ function panel() {
       card={boardCard()}
       person={ME}
       recipientsDefault={["lead"]}
-      participants={["lead", "planner", "planning-bot", "valv"]}
+      // builder last: a writer is offered only as one of these.
+      participants={["lead", "planner", "planning-bot", "valv", "builder"]}
       aliases={{ orchestrator: "valv" }}
       client={d.client}
       onAnswered={vi.fn()}

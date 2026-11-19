@@ -1,6 +1,6 @@
 //! Enrichment state — the 6 flat `enrichment_*` predicates an enriched node
-//! carries, plus the summary prose itself. DES-101 designs their storage
-//! shape; what of that shape is indexed today is INV-217's, stated below.
+//! carries, plus the summary prose itself. What of their designed storage
+//! shape is indexed today is stated below.
 //!
 //! Modeled as flat scalar fields on a struct, NOT a JSON blob: the Go MVP's
 //! rejected `enrichment_metadata` JSON-blob predicate made these fields
@@ -11,9 +11,9 @@
 //! are promoted out of the stored `enrichment_json` blob into real
 //! `nodes.enrichment_status`/`review_due`/`review_pass` columns, so
 //! `WHERE enrichment_status = ?` filters at the storage layer instead of
-//! forcing a full-table blob deserialize. DES-101 designs every field Hylla
-//! schedules on as its OWN index; INV-217 records that `enrichment_status`
-//! is the only one that exists, so a `review_due` predicate still SCANS. The blob
+//! forcing a full-table blob deserialize. The design gives every field Hylla
+//! schedules on its OWN index; `enrichment_status` is the only one that
+//! exists, so a `review_due` predicate still SCANS. The blob
 //! remains the lossless source of truth for the whole struct on read; the
 //! columns are a redundant, always-co-written query surface.
 //!
@@ -37,7 +37,7 @@ use time::OffsetDateTime;
 /// enrichment (e.g. external/stdlib stub nodes, anonymous blocks).
 ///
 /// Ineligible nodes are treated identically to `Enriched` for ready-queue
-/// dispatch purposes (SPEC §7.1) — this enum exists so that equivalence is
+/// dispatch purposes — this enum exists so that equivalence is
 /// an explicit, typed fact rather than a magic sentinel string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

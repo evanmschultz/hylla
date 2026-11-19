@@ -9,7 +9,7 @@
 //! before the run tree is collected.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -29,6 +29,7 @@ use hylla_settings::{
     AgentRouteRow, ApiAuthMode, HarnessProfile as DeclaredProfile,
     OutputMode as DeclaredOutputMode, ProfileName, SettingsDb, SettingsError,
 };
+use hylla_test_support::warm_up::write_admitted_script;
 use hylla_workflow::{
     CancelToken, DEFINITION_SCHEMA_VERSION, EventEmitter, Graph, Inputs, Node, PromptKey,
     RetryPolicy, RunStatus, WorkflowDefinition,
@@ -77,23 +78,18 @@ fn pin_tools() -> Vec<ToolDef> {
 /// its argv, and its own environment, then answers.
 fn write_capture_script(dir: &str) -> String {
     let path = format!("{dir}/capture.sh");
-    std::fs::write(
-        &path,
-        format!(
+    // Started once here, so the spawn's own limit does not pay the OS's check of a new file; that
+    // start ends before the script copies or records anything.
+    write_admitted_script(
+        Path::new(&path),
+        &format!(
             "#!/bin/sh\nprev=\nfor a in \"$@\"; do\n  case \"$prev\" in\n    \
              --mcp-config) cp \"$a\" '{dir}/cap-mcp.json' ;;\n    \
              --settings) cp \"$a\" '{dir}/cap-settings.json' ;;\n  esac\n  prev=\"$a\"\ndone\n\
              printf '%s\\n' \"$@\" > '{dir}/cap-argv.txt'\nenv > '{dir}/cap-env.txt'\n\
              echo agent-ran\n"
         ),
-    )
-    .expect("write the capture script");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("make the capture script executable");
-    }
+    );
     path
 }
 

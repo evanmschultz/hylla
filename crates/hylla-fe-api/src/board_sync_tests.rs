@@ -205,7 +205,9 @@ impl Reader {
 /// The board read whole now, as a reader of changes holds it: texts withheld,
 /// the Archived lane's cards left to their own read.
 async fn whole_now(work: &WorkGraph, settings: &SettingsDb) -> KanbanBoard {
-    let mut board = kanban_board(work, settings, None).await.expect("board");
+    let mut board = kanban_board(work, settings, None, None)
+        .await
+        .expect("board");
     for card in &mut board.free_cards {
         withhold_free(card);
     }
@@ -217,7 +219,7 @@ async fn whole_now(work: &WorkGraph, settings: &SettingsDb) -> KanbanBoard {
 }
 
 async fn sync(reader: &mut Reader, work: &WorkGraph, settings: &SettingsDb) -> KanbanBoardChanges {
-    let changes = kanban_board_since(work, settings, None, &reader.ask())
+    let changes = kanban_board_since(work, settings, None, None, &reader.ask())
         .await
         .expect("changes");
     assert!(reader.apply(changes.clone()), "the digests agree");
@@ -557,7 +559,7 @@ async fn a_write_landing_during_the_read_arrives_on_the_next_ask() {
         let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
         writer.create_card(new_card("racing"), &cols).await.unwrap();
     }));
-    let during = kanban_board_since(&work, &settings, None, &reader.ask())
+    let during = kanban_board_since(&work, &settings, None, None, &reader.ask())
         .await
         .expect("changes");
     assert_eq!(
@@ -762,7 +764,7 @@ async fn a_reader_coming_back_reconciles_and_a_drifted_copy_is_caught() {
     // Positive control on the digest: one cached seq off by one is caught.
     let drifted = reader.free.keys().next().cloned().expect("a card");
     reader.free.get_mut(&drifted).expect("held").touched_seq -= 1;
-    let quiet = kanban_board_since(&work, &settings, None, &reader.ask())
+    let quiet = kanban_board_since(&work, &settings, None, None, &reader.ask())
         .await
         .expect("changes");
     assert!(!reader.apply(quiet), "a drifted copy never matches");
@@ -781,7 +783,7 @@ async fn a_reader_coming_back_reconciles_and_a_drifted_copy_is_caught() {
             ..reader.ask()
         },
     ] {
-        let whole = kanban_board_since(&work, &settings, None, &ask)
+        let whole = kanban_board_since(&work, &settings, None, None, &ask)
             .await
             .expect("whole");
         assert_eq!(
@@ -794,6 +796,7 @@ async fn a_reader_coming_back_reconciles_and_a_drifted_copy_is_caught() {
         kanban_board_since(
             &work,
             &settings,
+            None,
             None,
             &KanbanBoardSinceRequest {
                 since: -1,
@@ -983,10 +986,18 @@ async fn the_test_desktops_whole_answer_is_held_to_the_real_one() {
     .await
     .unwrap();
 
-    let board = kanban_board(&work, &settings, None).await.expect("board");
-    let changes = kanban_board_since(&work, &settings, None, &KanbanBoardSinceRequest::default())
+    let board = kanban_board(&work, &settings, None, None)
         .await
-        .expect("changes");
+        .expect("board");
+    let changes = kanban_board_since(
+        &work,
+        &settings,
+        None,
+        None,
+        &KanbanBoardSinceRequest::default(),
+    )
+    .await
+    .expect("changes");
     assert!(!changes.free_cards.is_empty() && !changes.cards.is_empty());
     let mut both = serde_json::json!({ "board": board, "changes": changes });
     steady(&mut both, &mut BTreeMap::new());
@@ -1078,13 +1089,18 @@ async fn the_light_list_at_a_working_boards_size() {
             .unwrap();
         }
     }
-    let whole = serde_json::to_vec(&kanban_board(&work, &settings, None).await.unwrap())
+    let whole = serde_json::to_vec(&kanban_board(&work, &settings, None, None).await.unwrap())
         .unwrap()
         .len();
-    let mut changes =
-        kanban_board_since(&work, &settings, None, &KanbanBoardSinceRequest::default())
-            .await
-            .unwrap();
+    let mut changes = kanban_board_since(
+        &work,
+        &settings,
+        None,
+        None,
+        &KanbanBoardSinceRequest::default(),
+    )
+    .await
+    .unwrap();
     let size = |c: &KanbanBoardChanges| serde_json::to_vec(c).unwrap().len();
     let light = size(&changes);
     // What the list would weigh without each card's own text, and then

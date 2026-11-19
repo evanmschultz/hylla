@@ -9,6 +9,7 @@ pub(crate) mod shell_init;
 
 #[cfg(test)]
 pub(crate) use session::exported_terminal_name;
+pub(crate) use session::Printed;
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -681,6 +682,17 @@ impl RemoteSession {
     /// nothing. The size is read and grown in one sizing turn, so a resize
     /// landing between the two can neither be grown over nor restored over.
     /// Blocking, as every resize is.
+    ///
+    /// The output count and the clock are both read just after the resize
+    /// call returns, still in the turn. A chunk counted later was counted
+    /// after that baseline, no more: the reader may have read it before the
+    /// call and not yet counted it, or it may have been printed at the old
+    /// size and have waited in the terminal's buffer. For a session the session daemon
+    /// holds, the call returns once the resize message is written to the
+    /// daemon, not once the daemon has applied it, so output the daemon read
+    /// before it applied the resize, and output still on its way, is counted
+    /// later too. A chunk counted between the resize call and the count read
+    /// is in the count, so it never counts as later.
     pub(crate) fn grow(&self) -> Result<Grown, String> {
         let session = self.session.upgrade().ok_or("session closed")?;
         let turn = session.sizing();
@@ -688,11 +700,24 @@ impl RemoteSession {
             .size()
             .ok_or_else(|| format!("pty {}: size unreadable", self.id))?;
         let taller = (cols, rows.checked_add(1).unwrap_or(rows - 1));
+        #[cfg(all(test, unix))]
+        held_before_grow_resize(self.id);
         resize_in(&turn, self.id, taller.0, taller.1)?;
+        let printed = session.printed.count();
+        let at = std::time::Instant::now();
         Ok(Grown {
             was: (cols, rows),
             taller,
+            printed,
+            at,
         })
+    }
+
+    /// The count of chunks the reader has read from the program; bytes handed
+    /// straight to the viewers are not counted. `None` once the session has
+    /// closed. Holding it keeps neither the session nor any output alive.
+    pub(crate) fn output(&self) -> Option<Arc<Printed>> {
+        Some(self.session.upgrade()?.printed.clone())
     }
 
     /// The second half: back to the size before [`Self::grow`]. A terminal
@@ -709,11 +734,59 @@ impl RemoteSession {
     }
 }
 
+/// What a test runs inside a grow's sizing turn, just before its resize call.
+#[cfg(all(test, unix))]
+type HeldGrow = Box<dyn FnOnce() + Send>;
+
+/// Keyed by pty id, and each test uses its own ids, so a hold set by one test
+/// never runs in another's grow.
+#[cfg(all(test, unix))]
+static GROW_HELD: Mutex<std::collections::BTreeMap<u32, HeldGrow>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+/// Runs `held` in the next [`RemoteSession::grow`] of terminal `id`, inside
+/// its sizing turn, just before its resize call. Once.
+#[cfg(all(test, unix))]
+pub(crate) fn hold_next_grow(id: u32, held: impl FnOnce() + Send + 'static) {
+    GROW_HELD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(id, Box::new(held));
+}
+
+/// Taken out before it runs, so a hold that blocks keeps no other test waiting.
+#[cfg(all(test, unix))]
+fn held_before_grow_resize(id: u32) {
+    let held = GROW_HELD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&id);
+    if let Some(held) = held {
+        held();
+    }
+}
+
 /// A terminal made a row taller to have its program redraw.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Grown {
     was: (u16, u16),
     taller: (u16, u16),
+    printed: u64,
+    at: std::time::Instant,
+}
+
+impl Grown {
+    /// The output count read just after the resize call returned. Every
+    /// chunk counted by then is in it; only a chunk counted past it was read
+    /// after the call. See [`RemoteSession::grow`] for what such a chunk can be.
+    pub(crate) fn printed(&self) -> u64 {
+        self.printed
+    }
+
+    /// Read just after the resize call returned.
+    pub(crate) fn at(&self) -> std::time::Instant {
+        self.at
+    }
 }
 
 pub(crate) struct RemoteAttach {
@@ -1826,6 +1899,17 @@ pub(crate) mod test_support {
             }
         }
 
+        /// Hands the session's viewers `chunk` as if the program printed it.
+        pub(crate) fn tell_viewers(&self, chunk: &[u8]) {
+            let fanout = self.session.fanout.as_ref().expect("a shared session");
+            fanout.publish(chunk);
+        }
+
+        /// The program's process id: this test's own child.
+        pub(crate) fn pid(&self) -> u32 {
+            self.session.shell_pid
+        }
+
         /// The session's sizing turn, as a resize under way holds it.
         pub(super) fn sizing(&self) -> session::Sizing<'_> {
             self.session.sizing()
@@ -2918,6 +3002,30 @@ mod tests {
             (mid_hold, restored, live_size(ID)),
             (Some((100, 31)), Ok(()), Some((120, 40)))
         );
+    }
+
+    /// The reader counts each chunk it reads from the program, and a grow
+    /// reports a count read after its resize call: every chunk counted before
+    /// the grow is in it, and nothing counted after the grow returned.
+    #[test]
+    fn the_output_count_rises_as_the_program_prints_and_a_grow_reports_it() {
+        const ID: u32 = 7712;
+        let (data, _exit) = quiet();
+        let _spawned = test_support::spawn(ID, cat(), data);
+        let remote = remote_attach(ID).expect("a shared session").session;
+        let output = remote.output().expect("a live session");
+        let before = output.count();
+        remote.write(b"printed\n").expect("typed");
+        wait_for("the program's output counted", || output.count() > before);
+        let risen = output.count();
+        let grown = remote.grow().expect("grown");
+        let after = output.count();
+        assert!(
+            (risen..=after).contains(&grown.printed()),
+            "{risen} <= {} <= {after}",
+            grown.printed()
+        );
+        remote.restore(grown).expect("restored");
     }
 
     /// A real session daemon, served from this process on a socket of the

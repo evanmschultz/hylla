@@ -1,7 +1,7 @@
 //! Per-model embed/judge similarity thresholds, and the one `settings.db` row
 //! that declares them ([`CONCEPT_ANALOGY_POLICY_KEY`]).
 //!
-//! §1.1.25 PER-MODEL THRESHOLDS: a universal constant threshold is
+//! PER-MODEL THRESHOLDS: a universal constant threshold is
 //! explicitly disallowed — different embedding/judge models have
 //! different score distributions, so the analogy pipeline must look up a
 //! threshold keyed by the exact model id it ran, never a shared constant.

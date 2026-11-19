@@ -1,8 +1,8 @@
 /**
- * The person makes a board card (DL-540 item 3): a title, the column it
+ * The person makes a board card: a title, the column it
  * starts in, its Details, and any files, in the one composer the answer and
- * comment boxes use. Shown in the board's own place, as an open card is
- * (DL-460), with the same way back.
+ * comment boxes use. Shown in the board's own place, as an open card is,
+ * with the same way back.
  *
  * What is typed is kept on the device until the card is saved, so leaving
  * the screen or a dropped link loses nothing.
@@ -20,7 +20,12 @@ import {
 } from "@/components/ui/select";
 import { useBack } from "@/lib/back";
 import { fieldDraftKey, useFieldDraft } from "@/lib/fieldDraft";
-import type { HyllaClient, KanbanColumn, SavedAttachment } from "@/lib/hylla";
+import type {
+  HyllaClient,
+  KanbanColumn,
+  NotHeld,
+  SavedAttachment,
+} from "@/lib/hylla";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { useTap } from "@/modules/terminal/lib/useTap";
 import { type ReactElement, useEffect, useId, useRef, useState } from "react";
@@ -34,7 +39,7 @@ import {
 } from "./Composer";
 import { HELD_SEND } from "./heldSend";
 import { useKeptLinks } from "./keptLinks";
-import { keepRecipients, readKeptRecipients } from "./keptRecipients";
+import { useKeptTo } from "./keptRecipients";
 import { linksInText } from "./LinkPicker";
 import {
   type Aliases,
@@ -66,7 +71,9 @@ function ordered(columns: readonly KanbanColumn[]): KanbanColumn[] {
  * @param columns the board's declared columns; the card starts in the first
  *   unless the person picks another
  * @param onClose the person went back to the board
- * @param onCreated the card was saved; receives its title
+ * @param onCreated the card was saved; receives its title, its id, and what
+ *   the core told of the names it reached that nobody holds, when it told
+ *   something
  */
 export function NewCardPanel({
   client,
@@ -81,12 +88,15 @@ export function NewCardPanel({
   client: HyllaClient;
   columns: readonly KanbanColumn[];
   onClose: () => void;
-  onCreated: (title: string, cardId: string) => void;
+  onCreated: (title: string, cardId: string, told: NotHeld | undefined) => void;
   /** Who the desktop writes the card as; `null` where it names no one. */
   person?: string | null;
   /** Who the card goes to unless the person picks otherwise. */
   recipientsDefault?: readonly string[];
-  /** Everyone else the person may send it to: every session the board knows. */
+  /**
+   * Who the board offers, as the core decides: each session an agent holds
+   * now, the person and the defaults.
+   */
   participants?: readonly string[];
   /** Older names and the current name each means. */
   aliases?: Aliases;
@@ -104,20 +114,17 @@ export function NewCardPanel({
   const [files, setFiles] = useState<SavedAttachment[]>([]);
   const [links, setLinks] = useKeptLinks(NEW_CARD_DETAILS);
   const names = { defaults: recipientsDefault, participants, aliases };
-  // Anyone the board knows may be picked; only the defaults start picked.
+  // Anyone the board offers may be picked; only the defaults start picked.
   const choices = recipientChoices(names, [], person);
   // Kept with the title and details, so a kept card goes to whom was picked,
-  // each by the name it goes by now.
-  const [to, setToShown] = useState<string[]>(() => {
-    const kept = readKeptRecipients(NEW_CARD_TO);
-    return kept === null
+  // each by the name it goes by now. Unknown while the drafts are shut: the
+  // defaults show, and none is kept.
+  const [kept, keepTo, toSent] = useKeptTo(NEW_CARD_TO);
+  const to =
+    kept === null || kept === undefined
       ? defaultRecipients(names, person)
-      : [...new Set(kept.map((n) => currentName(n, names)))];
-  });
-  const setTo = (names: string[]): void => {
-    keepRecipients(NEW_CARD_TO, names);
-    setToShown(names);
-  };
+      : [...new Set(kept.names.map((n) => currentName(n, names)))];
+  const setTo = (names: string[]): void => keepTo({ names, seen: null });
   const keys = useSendKeys();
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<SendFailure | null>(null);
@@ -150,6 +157,8 @@ export function NewCardPanel({
     const sentTitle = title.trim();
     const attachments = files.map((f) => f.path);
     const sentLinks = linksInText(details, links);
+    // Only an answer from the core can say it; a send found saved has none.
+    let told: NotHeld | undefined;
     try {
       const cardId = await keys.send(
         {
@@ -160,24 +169,25 @@ export function NewCardPanel({
           files: attachments,
           links: sentLinks,
         },
-        async (key) =>
-          (
-            await client.kanbanCardCreate({
-              key,
-              title: sentTitle,
-              body: details,
-              column: into,
-              to,
-              attachments,
-              links: sentLinks,
-            })
-          ).card_id,
+        async (key) => {
+          const outcome = await client.kanbanCardCreate({
+            key,
+            title: sentTitle,
+            body: details,
+            column: into,
+            to,
+            attachments,
+            links: sentLinks,
+          });
+          told = outcome.not_held;
+          return outcome.card_id;
+        },
       );
       titleSent();
       detailsSent();
       setLinks([]);
-      keepRecipients(NEW_CARD_TO, null);
-      onCreated(sentTitle, cardId);
+      toSent();
+      onCreated(sentTitle, cardId, told);
     } catch (err) {
       setFailure(sendFailure(err));
     } finally {
@@ -247,7 +257,7 @@ export function NewCardPanel({
         data-new-card-body=""
         className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4"
       >
-        {/* Back is the board header's arrow, above it (DL-557 item 3). */}
+        {/* Back is the board header's arrow, above it. */}
         <h2 id={headingId} className="text-panel text-foreground">
           New card
         </h2>

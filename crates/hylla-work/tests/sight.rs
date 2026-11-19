@@ -1,4 +1,4 @@
-//! The one access check every link passes (DL-691 item 3), on the real
+//! The one access check every link passes, on the real
 //! stores: a real `work.db` and a real `settings.db`.
 
 use camino::Utf8PathBuf;

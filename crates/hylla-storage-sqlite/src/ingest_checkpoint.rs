@@ -17,15 +17,18 @@ use rusqlite::{Connection, Row, TransactionBehavior};
 
 use crate::apply::{prevalidate_apply_batch_at, write_prevalidated_batch};
 use crate::conn::returned_rows;
+use crate::window::window_open;
 use crate::{
     SqliteError, SqliteStorage,
     artifact_mutation::{
         bump_mutation_epoch, reject_unpublished_committed_state, require_mutation_epoch,
     },
+    edge_rows, embedding_rows,
     mapping::{
         duplicate_git_hash_snapshot, record_snapshot_version_in_transaction,
         require_snapshot_version_in_transaction,
     },
+    node_rows,
 };
 
 const SELECT_CHECKPOINT: &str = "
@@ -610,47 +613,17 @@ fn invert_applied_candidate(tx: &Connection, scoped: (&str, &str, i64)) -> Resul
     // Delete candidate-opened rows BEFORE reopening candidate-closed ones:
     // a same-start restatement can leave a row that is both, and the
     // deletion is the correct outcome for it.
-    tx.execute(
-        "DELETE FROM nodes
-             WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-               AND version_start = ?3",
-        scoped,
-    )?;
-    tx.execute(
-        "DELETE FROM edges
-             WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-               AND version_start = ?3",
-        scoped,
-    )?;
-    tx.execute(
-        "UPDATE nodes SET version_end = NULL
-             WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-               AND version_end = ?3",
-        scoped,
-    )?;
-    tx.execute(
-        "UPDATE edges SET version_end = NULL
-             WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-               AND version_end = ?3",
-        scoped,
-    )?;
+    tx.execute(node_rows::DELETE_STARTED_AT_SQL, scoped)?;
+    tx.execute(edge_rows::DELETE_STARTED_AT_SQL, scoped)?;
+    tx.execute(node_rows::REOPEN_ENDED_AT_SQL, scoped)?;
+    tx.execute(edge_rows::REOPEN_ENDED_AT_SQL, scoped)?;
 
     // Probed through `tx`, independent of this handle's configured vector
     // capability: an unconfigured recovery handle must still invert history
     // another configured handle wrote. Absent table = vectorless store.
     if embedding_table_in_transaction(tx)? {
-        tx.execute(
-            "DELETE FROM node_embeddings
-                 WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                   AND version_start = ?3",
-            scoped,
-        )?;
-        tx.execute(
-            "UPDATE node_embeddings SET version_end = NULL
-                 WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                   AND version_end = ?3",
-            scoped,
-        )?;
+        tx.execute(embedding_rows::DELETE_STARTED_AT_SQL, scoped)?;
+        tx.execute(embedding_rows::REOPEN_ENDED_AT_SQL, scoped)?;
     }
 
     // The candidate was never published; its retry is made at its own time.
@@ -711,9 +684,12 @@ fn record_retained_summary_replacements(
             String,
             Option<String>,
         ) = tx.query_row(
-            "SELECT kind, name, content, locator_json, uuid, enrichment_json FROM nodes \
+            concat!(
+                "SELECT kind, name, content, locator_json, uuid, enrichment_json FROM nodes \
              WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 \
-             AND version_start=?4 AND version_end IS NULL",
+             AND version_start=?4 AND ",
+                window_open!()
+            ),
             rusqlite::params![
                 request.artifact.artifact_id.as_str(),
                 request.artifact.branch.as_str(),
@@ -1408,6 +1384,7 @@ mod tests {
         ArtifactMeta, EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, IngestCandidateApply,
         IngestFinalize, Storage, StorageError,
     };
+    use hylla_test_support::rows::{NodeRow, ScopeKey, Window};
     use rusqlite::types::Value;
 
     use super::*;
@@ -3106,18 +3083,19 @@ mod tests {
         let working = Snapshot::working(1, 3).expect("working");
         storage
             .conn
-            .execute(
-                "INSERT INTO nodes (
-                    scope_kind, artifact_id, branch, node_id, kind, name,
-                    version_start, embedding_rejected
-                 ) VALUES ('artifact', ?1, ?2, 'open-edit', 'code.Function',
-                           'open-edit', ?3, 0)",
-                (
-                    artifact().artifact_id.to_string(),
-                    artifact().branch.to_string(),
-                    working.value(),
-                ),
-            )
+            .with_conn_once(move |conn| {
+                let target = artifact();
+                NodeRow::new(
+                    ScopeKey::artifact(target.artifact_id.as_str(), target.branch.as_str()),
+                    "open-edit",
+                    Window::open(working.value()),
+                )
+                .kind("code.Function")
+                .name("open-edit")
+                .embedding_rejected(false)
+                .insert(conn)?;
+                Ok(())
+            })
             .await
             .expect("open working row");
 
@@ -3164,18 +3142,19 @@ mod tests {
         let candidate = Snapshot::committed(1).expect("c1");
         storage
             .conn
-            .execute(
-                "INSERT INTO nodes (
-                    scope_kind, artifact_id, branch, node_id, kind, name,
-                    version_start, embedding_rejected
-                 ) VALUES ('artifact', ?1, ?2, 'stranded', 'code.Function',
-                           'stranded', ?3, 0)",
-                (
-                    artifact().artifact_id.to_string(),
-                    artifact().branch.to_string(),
-                    candidate.value() + 1,
-                ),
-            )
+            .with_conn_once(move |conn| {
+                let target = artifact();
+                NodeRow::new(
+                    ScopeKey::artifact(target.artifact_id.as_str(), target.branch.as_str()),
+                    "stranded",
+                    Window::open(candidate.value() + 1),
+                )
+                .kind("code.Function")
+                .name("stranded")
+                .embedding_rejected(false)
+                .insert(conn)?;
+                Ok(())
+            })
             .await
             .expect("stranded working row");
 

@@ -1,9 +1,9 @@
-//! The one access check every link passes (DL-691 item 3): what the picker
+//! The one access check every link passes: what the picker
 //! offers, what a write resolves, and what a read shows of a link's target
 //! are each decided here, keyed on who reads, before the target is read.
 //!
 //! The board has one level today. The person sees every card; an agent sees
-//! every card outside the person's private columns (DL-574 item 3). When
+//! every card outside the person's private columns. When
 //! levels come, they change [`Sight::sees_place`] and nothing else: no
 //! picker, resolver or render path holds a visibility rule of its own.
 
@@ -156,7 +156,7 @@ impl Sight {
     /// says it is not private. [`SightHead`] refuses a subject it was not read for.
     ///
     /// # Errors
-    /// A malformed row, or an edge of a kind the work graph does not write.
+    /// A malformed row, or an edge with no kind.
     pub fn sees(
         &self,
         head: &WorkHead,

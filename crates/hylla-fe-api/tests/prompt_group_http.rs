@@ -327,7 +327,7 @@ fn a_prompt_call_must_name_an_existing_component() {
     assert_eq!(after, before, "a refused write left a row");
 }
 
-/// A component is created once, with a description (DL-383 item 2): a taken
+/// A component is created once, with a description: a taken
 /// name is a 409 naming it, a blank description a 400, and a body written into
 /// the new component lands. The refused creates made no component: a body for
 /// the undescribed name is still refused 404.

@@ -1,5 +1,5 @@
 //! Locator bundle — the byte-range + region/file-hash contract every
-//! Tier-1 (byte-addressable) node carries (SPEC §6.7.5).
+//! Tier-1 (byte-addressable) node carries.
 //!
 //! Byte range is authoritative; line/col are derived conveniences. The two
 //! file-level hashes serve different jobs in the GDD drift gate: `region_hash`
@@ -88,8 +88,8 @@ pub enum LocatorError {
     LineRangeInverted { start: u32, end: u32 },
 }
 
-/// The universal-optional locator bundle carried by every Tier-1 node
-/// (SPEC §6.7.5): where it lives in its file, plus the drift-detection
+/// The universal-optional locator bundle carried by every Tier-1 node:
+/// where it lives in its file, plus the drift-detection
 /// hashes the GDD edit leg needs to resolve an edit against a possibly
 /// -changed file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

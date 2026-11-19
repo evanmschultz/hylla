@@ -1,8 +1,8 @@
-//! The break points an artifact TYPE declares (DL-395 item 3): which of
+//! The break points an artifact TYPE declares: which of
 //! Hylla's own splitting rules cuts content over the size, and the size.
 //!
-//! The rules themselves are graph construction, so they are Hylla's and fixed
-//! (DL-402); which one a type uses, and at what size, is the type's
+//! The rules themselves are graph construction, so they are Hylla's and fixed;
+//! which one a type uses, and at what size, is the type's
 //! declaration. A name this build does not know is refused wherever it is
 //! read, never mapped to a rule it might have meant.
 
@@ -16,14 +16,14 @@ use thiserror::Error;
 ///
 /// Every rule cuts only between grapheme clusters, never grows a piece past the
 /// size, and partitions the text: the pieces concatenate to the input byte for
-/// byte, so nothing is stored twice (zero overlap, DL-386 item 3).
+/// byte, so nothing is stored twice (zero overlap).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Splitter {
     /// The last line break inside the window, then the last whitespace.
     Lines,
     /// The last blank line, then line break, then whitespace: the plain-text
-    /// route's rule (DL-386 item 1).
+    /// route's rule.
     Paragraphs,
 }
 

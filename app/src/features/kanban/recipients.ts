@@ -1,10 +1,11 @@
 /**
- * Who what the person writes goes to (DL-554), and how far it has got with
- * each of them (DL-439 item 7). Pure, so every rule is tested without a
+ * Who what the person writes goes to, and how far it has got with
+ * each of them. Pure, so every rule is tested without a
  * screen.
  *
  * Names come from the desktop's board read: the declared default
- * recipients, the card's writers and the person. None is written here, so
+ * recipients, the board's participants and the person; the card's writers
+ * only where the read does not say who is offered. None is written here, so
  * nothing about who an agent is lives in the screen's code.
  */
 
@@ -54,7 +55,7 @@ export type Aliases = Readonly<Record<string, string>>;
 const NO_ALIASES: Aliases = {};
 
 /**
- * Who the board knows, from its read (DL-438 item 5, DL-619): the declared
+ * Who the board knows, from its read: the declared
  * defaults, everyone the person may address on any card, and the older names
  * that still lead to someone.
  */
@@ -62,6 +63,27 @@ export interface BoardNames {
   defaults: readonly string[];
   participants: readonly string[];
   aliases: Aliases;
+}
+
+/**
+ * Whether the board read says who is offered. The core's `participants`
+ * always holds the person, so an empty list is a desktop that does not say,
+ * and the app then leaves no name out on its own.
+ */
+function offeredKnown(names: BoardNames): boolean {
+  return names.participants.length > 0;
+}
+
+/**
+ * Whether `name`, by its current name, is one the board offers: one of its
+ * participants or its defaults. Every name is where the read does not say.
+ */
+function isOffered(names: BoardNames, name: string): boolean {
+  if (!offeredKnown(names)) return true;
+  const current = currentName(name, names);
+  return [...names.participants, ...names.defaults].some(
+    (n) => currentName(n, names) === current,
+  );
 }
 
 /** The names a board read carries; a field it lacks is none. */
@@ -135,7 +157,7 @@ export function lastRecipientsChange(
 /**
  * The defaults taken off `card`, by current name: each a recipients change in
  * its history removed and that it does not go to now. The card's own list
- * wins for it (DL-694 item 1), so its later items start without them. With
+ * wins for it, so its later items start without them. With
  * `after`, only changes later than that entry count; one the card no longer
  * holds counts them all. `null` while the card's history is not here: no one
  * can be said to be on or off it yet.
@@ -184,7 +206,7 @@ function defaultsFor(
 /**
  * Who a new card or comment goes to when the person picks no one else: the
  * declared default recipients, less any taken off `card`, the card it is
- * written on. Every other card still has them (DL-694 item 2). `null` for a
+ * written on. Every other card still has them. `null` for a
  * card whose history is not here yet: who is off it is not known.
  */
 export function defaultRecipients(
@@ -206,11 +228,11 @@ export function defaultRecipients(
 }
 
 /**
- * Who a reply on `card` starts addressed to: the card's own recipients now,
- * by current names, never the board's defaults and never the reader. A name
- * taken off the card is not on it, so it stays off. Where that leaves no one,
- * the card's author, whom the reader can untick; on the reader's own card,
- * no one, and the reader picks (card 98ade94c item 4).
+ * Who is involved in `card`, for a comment the reader writes on it: the
+ * card's own recipients now, by current names, never the board's defaults and
+ * never the reader. A name taken off the card is not on it, so it stays off.
+ * Where that leaves no one, the card's author, whom the reader can untick; on
+ * the reader's own card, no one (card 98ade94c item 4).
  */
 export function cardRecipients(
   card: AnyCard,
@@ -223,9 +245,37 @@ export function cardRecipients(
 }
 
 /**
+ * Who a comment on `card` starts addressed to. On a board card, whoever is
+ * involved in it (`cardRecipients`) and no default beside them; on the
+ * reader's own card that names no one, no one, and the reader picks. Where
+ * the card names no one but the reader and the board no longer offers its
+ * author, because its agent has ended, the declared defaults instead, so the
+ * comment still reaches someone the board holds. The card's own recipients
+ * are its data and start as they are, held or not. A run's step card is sent
+ * to no one and has no list of its own, so a comment on it, or with no card,
+ * starts from the declared defaults, less any taken off the card. `null`
+ * where the defaults are needed and the card's history is not here yet.
+ */
+export function commentStartRecipients(
+  card: AnyCard | null | undefined,
+  names: BoardNames,
+  person: string | null,
+): string[] | null {
+  if (card === null || card === undefined || !isBoardCard(card))
+    return defaultRecipients(names, person, card);
+  const involved = cardRecipients(card, person, names.aliases);
+  const own = onceEach(card.to ?? [], person, names.aliases);
+  const authorNotOffered =
+    own.length === 0 &&
+    involved.length > 0 &&
+    !involved.every((n) => isOffered(names, n));
+  return authorNotOffered ? defaultRecipients(names, person, card) : involved;
+}
+
+/**
  * A pick kept on `card`'s box, by current names, once each, less any name a
- * recipients change the person had not seen took off the card (DL-694 item
- * 1). A name they ticked back after the change stays: that tick is theirs.
+ * recipients change the person had not seen took off the card. A name they
+ * ticked back after the change stays: that tick is theirs.
  * `null` while the card's history is not here.
  */
 export function keptOnCard(
@@ -259,10 +309,12 @@ export function nextAfterSend(
 }
 
 /**
- * Who a reply goes to when the person picks no one else: whoever asked, then
- * the declared default recipients, who receive everything (DL-554 item 1)
- * but a card that took them off (DL-694). `null` while the card's history is
- * not here.
+ * Who a reply to a question starts addressed to: whoever asked, and no one
+ * else. The declared default recipients, less any the card took off, where
+ * the person asked it themselves, or where the board no longer offers the
+ * asker because its agent has ended: the reply still reaches someone the
+ * board holds. `null` where the defaults are needed and the card's history
+ * is not here yet.
  */
 export function replyRecipients(
   asker: string,
@@ -281,16 +333,20 @@ export function replyRecipients(
   person: string | null,
   card?: AnyCard | null,
 ): string[] | null {
-  const defaults = defaultsFor(names, card);
-  if (defaults === null) return null;
-  return onceEach([asker, ...defaults], person, names.aliases);
+  const involved = onceEach([asker], person, names.aliases);
+  return involved.length > 0 && involved.every((n) => isOffered(names, n))
+    ? involved
+    : defaultRecipients(names, person, card);
 }
 
 /**
  * Everyone the person may pick, the one list every picker shows (new card,
- * comment, reply, question): the defaults, every session and person the
- * board knows, and whoever has written on this card (none on a new one). The
- * same names the desktop accepts.
+ * comment, reply, question): the defaults and the board's participants, who
+ * are each session an agent holds now and the person. The core decides who
+ * those are. A writer on this card is offered only as one of them, so an
+ * ended agent's name is hidden; a name already picked stays shown where it
+ * is picked. Only where the read does not say who is offered are the card's
+ * writers added, as the one list there is.
  */
 export function recipientChoices(
   names: BoardNames,
@@ -298,13 +354,17 @@ export function recipientChoices(
   person: string | null,
 ): string[] {
   return onceEach(
-    [...names.defaults, ...names.participants, ...writers],
+    [
+      ...names.defaults,
+      ...names.participants,
+      ...(offeredKnown(names) ? [] : writers),
+    ],
     person,
     names.aliases,
   );
 }
 
-/** Respond: exactly the entry's author (DL-555 item 3). */
+/** Respond: exactly the entry's author. */
 export function respondTo(
   author: string,
   names: { aliases: Aliases },
@@ -314,7 +374,7 @@ export function respondTo(
 
 /**
  * Respond all: everyone who has written on the card but the person, and no
- * one else (DL-555 item 3).
+ * one else.
  */
 export function respondAllTo(
   writers: readonly string[],
@@ -403,7 +463,7 @@ export function unreceived(item: Sent, aliases: Aliases = NO_ALIASES): boolean {
 }
 
 /**
- * Whether `name` is on `card` (DL-643, C5.1): its maker, anyone who wrote on
+ * Whether `name` is on `card` (C5.1): its maker, anyone who wrote on
  * it, or anyone any of it was sent to, each by the name they go by now.
  */
 export function onCard(

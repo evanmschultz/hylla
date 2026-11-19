@@ -16,7 +16,8 @@ use hylla_storage::{WorkEntryHit, WorkEntryWalk};
 use rusqlite::types::Value;
 
 use crate::board_text::PinCheck;
-use crate::search::{KeywordIndex, fts5_phrase, parse_node_id, push_snapshot_predicate};
+use crate::search::{KeywordIndex, fts5_phrase, parse_node_id};
+use crate::window::{ALIASED_NODE_IDENTITY, push_snapshot_predicate, without_start_seek};
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
 /// The node kinds that are entries in a card's thread.
@@ -245,16 +246,7 @@ fn edge_clauses(scope: &Scope, at: Snapshot) -> (String, Vec<Value>) {
         snapshot: Some(SnapshotPredicate::At(at)),
         ..EdgeQuery::default()
     });
-    let clauses: Vec<String> = clauses
-        .into_iter()
-        .map(|clause| {
-            if clause == "version_start <= ?" {
-                "+version_start <= ?".to_owned()
-            } else {
-                clause
-            }
-        })
-        .collect();
+    let clauses: Vec<String> = clauses.into_iter().map(without_start_seek).collect();
     (clauses.join(" AND "), params)
 }
 
@@ -344,6 +336,7 @@ fn ranked_hits_sql(
         &mut clauses,
         &mut node_params,
         Some(SnapshotPredicate::At(at)),
+        ALIASED_NODE_IDENTITY,
     );
     let (scope_kind, artifact_id, branch) = scope_columns(scope);
     for (column, value) in [

@@ -1,11 +1,12 @@
-//! The builders' turn beside the gate: one heavy run at a time, under one lock folder.
+//! The builders' turns beside the gate: one heavy run per slot, each slot one lock folder.
 //!
-//! The lock is the folder [`LOCK_DIR`], with the file [`HOLDER_FILE`] inside, in the folder the
-//! checkout's local, untracked [`ROOT_FILE`] declares with its one key [`ROOT_KEY`]. The place is
+//! Each slot is a folder named in [`LOCK_DIRS`], with the file [`HOLDER_FILE`] inside, in the
+//! folder the checkout's local, untracked [`ROOT_FILE`] declares with its one key [`ROOT_KEY`].
+//! A run takes the first free slot in that order. The place is
 //! declared, never inferred: nothing else is read for it, not the build folder, not
 //! `.hylla/cargo-build.toml`, not `CARGO_TARGET_DIR`. The tool refuses, and runs nothing, when
 //! that file is missing, unreadable or unparsable, has any other key, or its value is not an
-//! absolute path to an existing folder with no `..` part. Every run prints the lock path it uses.
+//! absolute path to an existing folder with no `..` part. Every run prints the lock paths it uses.
 //! A hand-made lock with those names excludes this tool and the other way round. Creating the
 //! folder is the atomic step: it fails when the folder exists.
 //!
@@ -28,8 +29,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
-/// The lock folder's name in the declared root; hand-made locks use the same name.
-pub const LOCK_DIR: &str = "fable-heavy-1.lock";
+/// The slots' lock folder names in the declared root, tried in this order; hand-made locks use
+/// the same names. One more name is one more builder run beside the gate.
+pub const LOCK_DIRS: [&str; 2] = ["fable-heavy-1.lock", "fable-heavy-2.lock"];
 
 /// The local, untracked file, relative to the workspace root, that declares the lock's root.
 pub const ROOT_FILE: &str = ".hylla/heavy-run.toml";
@@ -55,10 +57,11 @@ pub const USAGE: &str =
        cargo xtask heavy-run --status";
 
 const HELP: &str = "\
-Runs one heavy command under the builders' turn lock beside the gate.
+Runs one heavy command under a builders' turn lock beside the gate.
 
-The lock is the folder fable-heavy-1.lock, with the file holder inside, in the folder that
-this checkout's local, untracked file .hylla/heavy-run.toml declares. That file holds one key:
+There are two slots, the folders fable-heavy-1.lock and fable-heavy-2.lock, each with the file
+holder inside, in the folder that this checkout's local, untracked file .hylla/heavy-run.toml
+declares. A run takes the first free slot in that order. That file holds one key:
   lock_root = \"/Volumes/HyllaBuild\"
 Nothing else is read for the place: not the build folder, not .hylla/cargo-build.toml, not
 CARGO_TARGET_DIR. A lock made by hand with those names counts the same.
@@ -66,25 +69,26 @@ CARGO_TARGET_DIR. A lock made by hand with those names counts the same.
 The tool refuses, and runs nothing (--status too), when the file is missing, cannot be read or
 parsed, or has any key besides lock_root (so a misspelt key is not silently ignored), or when
 lock_root is missing, empty, relative, contains `..`, or is not an existing folder. A relative
-path is refused, never resolved. Every run, and --status, prints the lock path on stderr before
-it takes or reads the lock.
+path is refused, never resolved. Every run, and --status, prints the lock paths on stderr before
+it takes or reads a lock.
 
 Two checkouts whose files name different folders do not exclude each other. That is a wrong
-setting on this machine, which the printed lock path shows; the tool cannot detect it alone.
+setting on this machine, which the printed lock paths show; the tool cannot detect it alone.
 
   --holder <name>  who takes the turn; holder gets one line: the name, this process id and a
                    unique token
-  --wait           wait for the turn instead of refusing; the current holder is printed once
-  --status         print whether the lock is held and by whom; exits 0 and changes nothing
+  --wait           wait for a free slot instead of refusing; each slot's holder is printed once
+  --status         print whether each slot is held and by whom; exits 0 and changes nothing
 
-Without --wait, a held lock refuses the run with exit code 75 and prints its holder. The
+Without --wait, two held slots refuse the run with exit code 75 and print each holder. The
 program inherits stdin, stdout, stderr and the environment. The exit code is the program's
 own; a program killed by a signal gives 128 plus the signal number.
 
-The lock is released when the program ends, fails or cannot start, and only while holder
-still reads the line this run wrote. Otherwise nothing is removed and a warning names what
-holder reads. If the program started but its end could not be observed, the lock is kept and
-the error names the process id: remove the lock by hand once that process is gone.
+The slot this run took is released when the program ends, fails or cannot start, and only
+while its holder still reads the line this run wrote. The other slot is never touched.
+Otherwise nothing is removed and a warning names what holder reads. If the program started
+but its end could not be observed, the lock is kept and the error names the process id:
+remove the lock by hand once that process is gone.
 
 Ownership is cooperative. Among participants that never remove or replace a lock they do not
 hold, this tool removes only its own lock. It is no guarantee against a process that rewrites
@@ -112,9 +116,9 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
             Ok(0)
         }
         Cmd::Status => {
-            let dir = lock_dir(root)?;
-            eprintln!("heavy-run: lock {}", dir.display());
-            println!("{}", status(&dir));
+            let dirs = lock_dirs(root)?;
+            print_lock_paths(&dirs);
+            println!("{}", statuses(&dirs));
             Ok(0)
         }
         Cmd::Run {
@@ -122,12 +126,12 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
             wait,
             command,
         } => {
-            let dir = lock_dir(root)?;
-            eprintln!("heavy-run: lock {}", dir.display());
+            let dirs = lock_dirs(root)?;
+            print_lock_paths(&dirs);
             let mut sleep = || std::thread::sleep(POLL);
             let pause: &mut dyn FnMut() = &mut sleep;
             Ok(
-                match heavy_run(&dir, &holder, wait.then_some(pause), &command)? {
+                match heavy_run(&dirs, &holder, wait.then_some(pause), &command)? {
                     Outcome::Ran { code, .. } => code,
                     Outcome::Refused { .. } => REFUSED,
                 },
@@ -182,11 +186,17 @@ fn valid_name(name: &str) -> bool {
     !name.trim().is_empty() && !name.starts_with('-') && !name.contains(['\n', '\r'])
 }
 
-/// The lock folder for the checkout at `root`: [`LOCK_DIR`] in the root its [`ROOT_FILE`]
-/// declares. Nothing else is read for the place.
-fn lock_dir(root: &Path) -> Result<PathBuf> {
+/// The slots' lock folders for the checkout at `root`: each of [`LOCK_DIRS`] in the root its
+/// [`ROOT_FILE`] declares, in order. Nothing else is read for the place.
+fn lock_dirs(root: &Path) -> Result<Vec<PathBuf>> {
     let lock_root = lock_root_in(&root.join(ROOT_FILE)).map_err(anyhow::Error::msg)?;
-    Ok(lock_root.join(LOCK_DIR))
+    Ok(LOCK_DIRS.iter().map(|name| lock_root.join(name)).collect())
+}
+
+fn print_lock_paths(dirs: &[PathBuf]) {
+    for dir in dirs {
+        eprintln!("heavy-run: lock {}", dir.display());
+    }
 }
 
 /// The lock root `file` declares, once it is checked to be an existing folder. Every refusal
@@ -260,8 +270,9 @@ fn lock_root_from(text: &str) -> Result<PathBuf, String> {
 pub enum Outcome {
     /// The program ran (with the lock held) and ended with `code`.
     Ran { code: i32, release: Release },
-    /// Another holder had the lock and no wait was asked: nothing ran.
-    Refused { holder: String },
+    /// Other holders had every slot and no wait was asked: nothing ran. One holder per slot,
+    /// in slot order.
+    Refused { holders: Vec<String> },
 }
 
 /// What releasing the lock did.
@@ -404,14 +415,34 @@ pub fn status(dir: &Path) -> String {
     }
 }
 
-/// Runs `command` (a program and its arguments) while holding the lock at `dir` for `name`.
+/// One [`status`] line per slot, in slot order. It reads only.
+pub fn statuses(dirs: &[PathBuf]) -> String {
+    dirs.iter()
+        .map(|dir| status(dir))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Takes the first free slot of `dirs`, in order, for `name`, or `None` when every slot is held.
+/// Each try is [`take`]'s atomic folder creation, so two runs never take the same slot.
+fn take_any(dirs: &[PathBuf], name: &str) -> Result<Option<Lock>> {
+    for dir in dirs {
+        if let Some(lock) = take(dir, name)? {
+            return Ok(Some(lock));
+        }
+    }
+    Ok(None)
+}
+
+/// Runs `command` (a program and its arguments) while holding one slot of `dirs` for `name`.
 ///
-/// A held lock refuses the run, or with `wait` calls it between tries until the lock is free;
-/// the holder is printed once. The lock is released after the program ends or fails to start.
-/// When the program started but its end cannot be observed, the lock is kept and the error
-/// names the program's process id.
+/// The first free slot in order is taken. When every slot is held the run is refused, or with
+/// `wait` calls it between tries until a slot is free and takes whichever frees first; each
+/// slot's holder is printed once. Only the slot taken is released, after the program ends or
+/// fails to start. When the program started but its end cannot be observed, the slot is kept
+/// and the error names the program's process id.
 pub fn heavy_run(
-    dir: &Path,
+    dirs: &[PathBuf],
     name: &str,
     mut wait: Option<&mut dyn FnMut()>,
     command: &[String],
@@ -419,22 +450,31 @@ pub fn heavy_run(
     let [program, args @ ..] = command else {
         bail!("no program to run\n{USAGE}");
     };
+    if dirs.is_empty() {
+        bail!("no lock slot to take");
+    }
     let mut told = false;
     let lock = loop {
-        if let Some(lock) = take(dir, name)? {
+        if let Some(lock) = take_any(dirs, name)? {
             break lock;
         }
-        let holder = holder(dir);
+        let holders: Vec<String> = dirs.iter().map(|dir| holder(dir)).collect();
         let Some(pause) = wait.as_deref_mut() else {
-            eprintln!("heavy-run: refused: {} is held by {holder}", dir.display());
-            return Ok(Outcome::Refused { holder });
+            for (dir, holder) in dirs.iter().zip(&holders) {
+                eprintln!("heavy-run: refused: {} is held by {holder}", dir.display());
+            }
+            return Ok(Outcome::Refused { holders });
         };
         if !told {
-            eprintln!("heavy-run: waiting: {} is held by {holder}", dir.display());
+            for (dir, holder) in dirs.iter().zip(&holders) {
+                eprintln!("heavy-run: waiting: {} is held by {holder}", dir.display());
+            }
             told = true;
         }
         pause();
     };
+    let taken = lock.dir.clone();
+    let dir = taken.as_path();
     eprintln!(
         "heavy-run: {} taken: {}",
         dir.display(),
@@ -497,11 +537,11 @@ mod tests {
         c
     }
 
-    /// A temporary folder and the lock path inside it, not yet made.
-    fn volume() -> (tempfile::TempDir, PathBuf) {
+    /// A temporary folder and the slots' lock paths inside it, in slot order, not yet made.
+    fn volume() -> (tempfile::TempDir, Vec<PathBuf>) {
         let d = tempfile::tempdir().unwrap();
-        let dir = d.path().join(LOCK_DIR);
-        (d, dir)
+        let dirs = LOCK_DIRS.iter().map(|name| d.path().join(name)).collect();
+        (d, dirs)
     }
 
     /// A lock another session holds, made by hand.
@@ -511,14 +551,20 @@ mod tests {
     }
 
     #[test]
+    fn there_are_two_slots_in_order() {
+        assert_eq!(LOCK_DIRS, ["fable-heavy-1.lock", "fable-heavy-2.lock"]);
+    }
+
+    #[test]
     fn a_free_lock_is_taken_named_and_released_after_the_program() {
-        let (d, dir) = volume();
+        let (d, dirs) = volume();
+        let dir = &dirs[0];
         let seen = d.path().join("seen");
         let outcome = heavy_run(
-            &dir,
+            &dirs,
             "me",
             None,
-            &sh(r#"cat "$1/holder" > "$2""#, &[&dir, &seen]),
+            &sh(r#"cat "$1/holder" > "$2""#, &[dir, &seen]),
         )
         .unwrap();
         assert_eq!(
@@ -538,36 +584,92 @@ mod tests {
             "{line:?}"
         );
         assert!(!dir.exists(), "the lock is gone after the run");
+        assert!(!dirs[1].exists(), "the second slot was never made");
     }
 
     #[test]
-    fn a_lock_another_holds_refuses_the_run_and_stays_untouched() {
-        let (d, dir) = volume();
-        held_by(&dir, "other pid=1 token=x\n");
+    fn the_second_slot_is_taken_when_the_first_is_held_and_only_it_is_released() {
+        let (d, dirs) = volume();
+        held_by(&dirs[0], "other pid=1 token=x\n");
+        let seen = d.path().join("seen");
+        let outcome = heavy_run(
+            &dirs,
+            "me",
+            None,
+            &sh(r#"cat "$1/holder" > "$2""#, &[&dirs[1], &seen]),
+        )
+        .unwrap();
+        assert_eq!(
+            outcome,
+            Outcome::Ran {
+                code: 0,
+                release: Release::Released
+            }
+        );
+        let line = fs::read_to_string(&seen).expect("the program ran and read slot 2's holder");
+        assert!(line.starts_with("me pid="), "{line:?}");
+        assert!(
+            !dirs[1].exists(),
+            "the slot this run took is gone after the run"
+        );
+        assert_eq!(
+            fs::read_to_string(dirs[0].join(HOLDER_FILE)).unwrap(),
+            "other pid=1 token=x\n",
+            "the first slot's holder is untouched"
+        );
+    }
+
+    #[test]
+    fn releasing_the_first_slot_leaves_a_held_second_slot_untouched() {
+        let (_d, dirs) = volume();
+        held_by(&dirs[1], "other pid=2 token=y\n");
+        let outcome = heavy_run(&dirs, "me", None, &sh("exit 0", &[])).unwrap();
+        assert_eq!(
+            outcome,
+            Outcome::Ran {
+                code: 0,
+                release: Release::Released
+            }
+        );
+        assert!(!dirs[0].exists(), "the slot this run took is gone");
+        assert_eq!(
+            fs::read_to_string(dirs[1].join(HOLDER_FILE)).unwrap(),
+            "other pid=2 token=y\n",
+            "the other slot's holder is untouched"
+        );
+        assert_eq!(fs::read_dir(&dirs[1]).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn every_slot_held_refuses_the_run_names_each_holder_and_stays_untouched() {
+        let (d, dirs) = volume();
+        let lines = ["other pid=1 token=x\n", "other pid=2 token=y\n"];
+        for (dir, line) in dirs.iter().zip(lines) {
+            held_by(dir, line);
+        }
         let marker = d.path().join("ran");
-        let outcome = heavy_run(&dir, "me", None, &sh(r#"touch "$1""#, &[&marker])).unwrap();
+        let outcome = heavy_run(&dirs, "me", None, &sh(r#"touch "$1""#, &[&marker])).unwrap();
         assert_eq!(
             outcome,
             Outcome::Refused {
-                holder: "other pid=1 token=x".into()
+                holders: vec!["other pid=1 token=x".into(), "other pid=2 token=y".into()]
             }
         );
         assert!(!marker.exists(), "the program never ran");
-        assert_eq!(
-            fs::read_to_string(dir.join(HOLDER_FILE)).unwrap(),
-            "other pid=1 token=x\n"
-        );
-        assert_eq!(
-            fs::read_dir(&dir).unwrap().count(),
-            1,
-            "only the holder file"
-        );
+        for (dir, line) in dirs.iter().zip(lines) {
+            assert_eq!(fs::read_to_string(dir.join(HOLDER_FILE)).unwrap(), line);
+            assert_eq!(
+                fs::read_dir(dir).unwrap().count(),
+                1,
+                "only the holder file"
+            );
+        }
     }
 
     #[test]
     fn a_failing_program_gives_its_code_and_the_lock_is_released() {
-        let (_d, dir) = volume();
-        let outcome = heavy_run(&dir, "me", None, &sh("exit 3", &[])).unwrap();
+        let (_d, dirs) = volume();
+        let outcome = heavy_run(&dirs, "me", None, &sh("exit 3", &[])).unwrap();
         assert_eq!(
             outcome,
             Outcome::Ran {
@@ -575,16 +677,17 @@ mod tests {
                 release: Release::Released
             }
         );
-        assert!(!dir.exists());
+        assert!(!dirs[0].exists());
     }
 
     #[test]
     fn a_holder_rewritten_by_someone_else_is_left_in_place_and_reported() {
-        let (_d, dir) = volume();
+        let (_d, dirs) = volume();
+        let dir = &dirs[0];
         let script = r#"printf 'someone else\n' > "$1/holder""#;
-        let outcome = heavy_run(&dir, "me", None, &sh(script, &[&dir])).unwrap();
+        let outcome = heavy_run(&dirs, "me", None, &sh(script, &[dir])).unwrap();
         let release = Release::NotOurs("someone else\n".into());
-        let warning = release.warning(&dir).unwrap();
+        let warning = release.warning(dir).unwrap();
         assert!(warning.contains("someone else"), "{warning}");
         assert_eq!(outcome, Outcome::Ran { code: 0, release });
         assert_eq!(
@@ -596,17 +699,18 @@ mod tests {
 
     #[test]
     fn a_program_that_cannot_start_is_an_error_and_the_lock_is_released() {
-        let (d, dir) = volume();
+        let (d, dirs) = volume();
         let missing = d.path().join("no-such-program").display().to_string();
-        let err = heavy_run(&dir, "me", None, &[missing]).unwrap_err();
+        let err = heavy_run(&dirs, "me", None, &[missing]).unwrap_err();
         assert!(format!("{err:#}").contains("could not start"), "{err:#}");
-        assert!(!dir.exists(), "the lock is released");
+        assert!(!dirs[0].exists(), "the lock is released");
     }
 
     #[test]
     fn an_unobserved_end_keeps_the_lock_and_names_the_process() {
-        let (_d, dir) = volume();
-        let lock = take(&dir, "me").unwrap().expect("the lock was free");
+        let (_d, dirs) = volume();
+        let dir = &dirs[0];
+        let lock = take(dir, "me").unwrap().expect("the lock was free");
         let wait_error = std::io::Error::other("made-up wait error");
         let err = end_unobserved(lock, "prog", 4242, wait_error);
         let text = format!("{err:#}");
@@ -695,9 +799,12 @@ mod tests {
         let volume = tempfile::tempdir().unwrap();
         let d = checkout_with(&declaring(volume.path()));
         assert_eq!(
-            lock_dir(d.path()).unwrap(),
-            volume.path().join(LOCK_DIR),
-            "the lock folder stands in the declared root"
+            lock_dirs(d.path()).unwrap(),
+            LOCK_DIRS
+                .iter()
+                .map(|name| volume.path().join(name))
+                .collect::<Vec<_>>(),
+            "every slot's lock folder stands in the declared root, in order"
         );
         let a_file = volume.path().join("a-file");
         fs::write(&a_file, "").unwrap();
@@ -726,32 +833,69 @@ mod tests {
         ] {
             assert!(why.contains(part), "{part:?} missing from {why}");
         }
-        assert!(lock_dir(d.path()).is_err(), "nothing runs without the file");
+        assert!(
+            lock_dirs(d.path()).is_err(),
+            "nothing runs without the file"
+        );
     }
 
     #[test]
     fn status_names_a_free_and_a_held_lock_and_removes_nothing() {
-        let (_d, dir) = volume();
-        assert_eq!(status(&dir), format!("free: {}", dir.display()));
-        fs::create_dir(&dir).unwrap();
+        let (_d, dirs) = volume();
+        let dir = &dirs[0];
+        assert_eq!(status(dir), format!("free: {}", dir.display()));
+        fs::create_dir(dir).unwrap();
         assert_eq!(
-            status(&dir),
+            status(dir),
             format!("held: {} by no holder file", dir.display())
         );
         fs::write(dir.join(HOLDER_FILE), "other pid=1 token=x\n").unwrap();
         assert_eq!(
-            status(&dir),
+            status(dir),
             format!("held: {} by other pid=1 token=x", dir.display())
         );
         assert!(dir.join(HOLDER_FILE).is_file(), "status removed nothing");
     }
 
-    /// The pause tells a helper thread the lock was seen held; the helper then frees it the way
-    /// a person would. The wait has no timing to miss: it tries until the folder is gone.
     #[test]
-    fn wait_takes_the_lock_once_its_holder_frees_it() {
-        let (d, dir) = volume();
-        held_by(&dir, "other\n");
+    fn statuses_name_every_slot_in_order_and_remove_nothing() {
+        let (_d, dirs) = volume();
+        assert_eq!(
+            statuses(&dirs),
+            format!("free: {}\nfree: {}", dirs[0].display(), dirs[1].display())
+        );
+        held_by(&dirs[1], "other pid=2 token=y\n");
+        assert_eq!(
+            statuses(&dirs),
+            format!(
+                "free: {}\nheld: {} by other pid=2 token=y",
+                dirs[0].display(),
+                dirs[1].display()
+            )
+        );
+        held_by(&dirs[0], "other pid=1 token=x\n");
+        assert_eq!(
+            statuses(&dirs),
+            format!(
+                "held: {} by other pid=1 token=x\nheld: {} by other pid=2 token=y",
+                dirs[0].display(),
+                dirs[1].display()
+            )
+        );
+        for dir in &dirs {
+            assert!(dir.join(HOLDER_FILE).is_file(), "status removed nothing");
+        }
+    }
+
+    /// The pause tells a helper thread every slot was seen held; the helper then frees the
+    /// second slot the way a person would. The wait has no timing to miss: it tries until a
+    /// folder is gone, and takes whichever slot freed, leaving the still-held first slot alone.
+    #[test]
+    fn wait_takes_whichever_slot_frees_first() {
+        let (d, dirs) = volume();
+        held_by(&dirs[0], "first\n");
+        held_by(&dirs[1], "other\n");
+        let dir = &dirs[1];
         let (seen, seen_by_helper) = mpsc::channel::<()>();
         let helper = {
             let dir = dir.clone();
@@ -771,7 +915,8 @@ mod tests {
         };
         let pause: &mut dyn FnMut() = &mut pause_fn;
         let marker = d.path().join("ran");
-        let outcome = heavy_run(&dir, "me", Some(pause), &sh(r#"touch "$1""#, &[&marker])).unwrap();
+        let script = r#"cat "$1/holder" > "$2""#;
+        let outcome = heavy_run(&dirs, "me", Some(pause), &sh(script, &[dir, &marker])).unwrap();
         helper.join().unwrap();
         assert!(pauses >= 1, "the run waited");
         assert_eq!(
@@ -781,8 +926,17 @@ mod tests {
                 release: Release::Released
             }
         );
-        assert!(marker.exists(), "the program ran once the lock was free");
+        let line = fs::read_to_string(&marker).expect("the program ran once a slot was free");
+        assert!(
+            line.starts_with("me pid="),
+            "it ran in the freed slot: {line:?}"
+        );
         assert!(!dir.exists());
+        assert_eq!(
+            fs::read_to_string(dirs[0].join(HOLDER_FILE)).unwrap(),
+            "first\n",
+            "the still-held slot is untouched"
+        );
     }
 
     #[cfg(unix)]
