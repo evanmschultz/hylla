@@ -195,6 +195,19 @@ impl Rig {
         }
     }
 
+    /// The host initializes required rows before starting the driver.
+    /// Constructors leave them absent so startup refusal tests stay meaningful.
+    pub async fn initialize_driver_settings(&self) {
+        self.settings
+            .seed_default_board_catchup()
+            .await
+            .expect("seed board.catchup");
+        self.settings
+            .board_embed_set(&embed_row())
+            .await
+            .expect("board.embed");
+    }
+
     pub async fn plain(embed_comments: bool) -> Self {
         Self::answering("embed_a", embed_comments, Box::new(vectors)).await
     }

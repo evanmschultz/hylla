@@ -15,7 +15,7 @@ use hylla_board_embed::{
     Declared, Model, ModelFailure, PieceNow, Pieces, PortError, Prepared, TextResult, Turn, Worker,
 };
 use hylla_model::{NodeId, Snapshot};
-use hylla_settings::{BoardEmbedSettings, SettingsDb, shipped_board_embed};
+use hylla_settings::{BoardEmbedSettings, SettingsDb, SettingsError};
 use hylla_work::board_embed::{BoardEmbedStartError, DeclaredEmbedders, run_board_embed};
 use hylla_work::{WorkGraph, WorkNodeKind};
 use rig::{
@@ -369,6 +369,7 @@ fn epoch(rig: &Rig) -> i64 {
 /// Short waits, so a running worker turns fast; small batches, so a queue
 /// takes several turns.
 async fn turn_fast(rig: &Rig) {
+    rig.initialize_driver_settings().await;
     rig.settings
         .board_embed_set(&BoardEmbedSettings {
             idle_wait_ms: 10,
@@ -480,6 +481,117 @@ async fn stop_releases_the_lease() {
     );
 }
 
+/// Startup must refuse before running, even when the host is already stopping.
+async fn refused_start_preserves_settings(rig: &Rig) -> BoardEmbedStartError {
+    rig.card("c", "todo", "t", "body").await;
+    let before = rig.settings.setting_list(None).await.expect("settings");
+    let error = run_board_embed(
+        Arc::clone(&rig.work),
+        rig.settings.clone(),
+        rig.cascades(),
+        DeclaredEmbedders,
+        rig.clock(),
+        std::future::ready(()),
+    )
+    .await
+    .expect_err("invalid startup settings must refuse");
+    assert_eq!(
+        rig.settings.setting_list(None).await.expect("settings"),
+        before,
+        "a refused start must not seed or repair settings"
+    );
+    assert_eq!(rig.requests(), 0, "no provider work on a refused start");
+    error
+}
+
+#[tokio::test]
+async fn missing_catchup_refuses_start_without_seeding() {
+    let rig = Rig::plain(true).await;
+    rig.settings
+        .board_embed_set(&embed_row())
+        .await
+        .expect("valid board.embed");
+    assert!(
+        rig.settings
+            .board_catchup()
+            .await
+            .expect("catchup")
+            .is_none()
+    );
+
+    let error = refused_start_preserves_settings(&rig).await;
+
+    assert!(matches!(
+        error,
+        BoardEmbedStartError::Settings(SettingsError::Undeclared {
+            key: "board.catchup",
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn missing_embed_refuses_start_without_seeding() {
+    let rig = Rig::plain(true).await;
+    rig.settings
+        .seed_default_board_catchup()
+        .await
+        .expect("valid board.catchup");
+    assert!(rig.settings.board_embed().await.expect("embed").is_none());
+
+    let error = refused_start_preserves_settings(&rig).await;
+
+    assert!(matches!(
+        error,
+        BoardEmbedStartError::Settings(SettingsError::Undeclared {
+            key: "board.embed",
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn malformed_required_rows_refuse_start_without_repair() {
+    for key in ["board.catchup", "board.embed"] {
+        let rig = Rig::plain(true).await;
+        rig.initialize_driver_settings().await;
+        rig.settings
+            .setting_set(key, &serde_json::json!({"lease_ms": "not a number"}))
+            .await
+            .expect("store malformed declaration through the public settings API");
+
+        let error = refused_start_preserves_settings(&rig).await;
+
+        assert!(
+            matches!(
+                error,
+                BoardEmbedStartError::Settings(SettingsError::CorruptRow(_))
+            ),
+            "{key}: {error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn incompatible_required_rows_refuse_start_without_repair() {
+    let rig = Rig::plain(true).await;
+    rig.initialize_driver_settings().await;
+    rig.settings
+        .board_embed_set(&BoardEmbedSettings {
+            request_timeout_ms: 60_000,
+            ..embed_row()
+        })
+        .await
+        .expect("valid alone, but exceeds the lease less its margin");
+
+    let error = refused_start_preserves_settings(&rig).await;
+
+    assert!(matches!(
+        error,
+        BoardEmbedStartError::Limits(ref limits) if limits.field == "request_timeout_ms"
+    ));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_key_does_not_fail_the_start() {
     let rig = Rig::new(
@@ -489,35 +601,25 @@ async fn no_key_does_not_fail_the_start() {
         Provider::Answer(Box::new(vectors)),
     )
     .await;
+    turn_fast(&rig).await;
     rig.card("c", "todo", "t", "body").await;
-    assert_eq!(
-        rig.settings.board_embed().await.expect("board.embed"),
-        None,
-        "no row before the start"
-    );
-    let running = Running::start(&rig, Arc::clone(&rig.work));
-    let mut seeded = false;
-    for _ in 0..1_000 {
-        seeded = rig
-            .settings
-            .board_embed()
-            .await
-            .expect("board.embed")
-            .is_some();
-        if seeded {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    assert!(seeded, "the start seeded no board.embed row within 5 s");
-
-    running.stop().await.expect("a missing key is no failure");
+    let before = rig.settings.setting_list(None).await.expect("settings");
+    run_board_embed(
+        Arc::clone(&rig.work),
+        rig.settings.clone(),
+        rig.cascades(),
+        DeclaredEmbedders,
+        rig.clock(),
+        tokio::time::sleep(Duration::from_millis(50)),
+    )
+    .await
+    .expect("valid settings and a missing key are no startup failure");
 
     assert_eq!(rig.requests(), 0, "nothing was sent");
     assert_eq!(epoch(&rig), 0, "without a key nothing is claimed");
     assert_eq!(
-        rig.settings.board_embed().await.expect("board.embed"),
-        Some(shipped_board_embed().expect("shipped")),
-        "the start seeded the shipped row"
+        rig.settings.setting_list(None).await.expect("settings"),
+        before,
+        "starting leaves the host's settings unchanged"
     );
 }

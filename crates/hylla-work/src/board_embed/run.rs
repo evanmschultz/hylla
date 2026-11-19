@@ -50,13 +50,14 @@ pub enum BoardEmbedStartError {
 }
 
 /// Runs a worker over `graph` until `stop` completes, then gives its lease
-/// up. The `board.catchup` and `board.embed` rows are seeded if absent and
-/// read once, here. A turn's trouble is said on stderr and never ends the
+/// up. The `board.catchup` and `board.embed` rows are read once, here, and
+/// never written: the host seeds them with its other shipped rows before it
+/// starts a worker. A turn's trouble is said on stderr and never ends the
 /// run; a release that fails is said too, and the lease then ends on its
 /// own.
 ///
 /// # Errors
-/// The settings rows cannot be seeded or read, their values cannot drive a
+/// A settings row is absent or cannot be read, their values cannot drive a
 /// worker, or the graph has no board file.
 pub async fn run_board_embed<E: EmbedderSource>(
     graph: Arc<WorkGraph>,
@@ -66,8 +67,6 @@ pub async fn run_board_embed<E: EmbedderSource>(
     clock: BoardEmbedClock,
     stop: impl Future<Output = ()> + Send,
 ) -> Result<(), BoardEmbedStartError> {
-    settings.seed_default_board_catchup().await?;
-    settings.seed_default_board_embed().await?;
     let limits = worker_settings(
         &settings.require_board_catchup().await?,
         &settings.require_board_embed().await?,
