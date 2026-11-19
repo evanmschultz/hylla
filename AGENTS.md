@@ -136,6 +136,8 @@ Developer's order, 2026-11-15. No bad code stays, even if old.
   with worktrunk) and installs. A builder commits on its own branch in the worktree orch gave it,
   and changes no other git state. Every other agent uses read-only git.
 - Never use `git worktree add` or `git worktree remove`, `wt merge` or `wt step push`.
+- A docs or rules edit lands at once, by its own pull request, with no gate round. In the same
+  turn orch merges main into every worktree and tells every session, with the new words.
 - Land through a pull request: the local gate passes on the exact commit
   (`cargo xtask ci-job changed --base origin/main`), then merge. Hosted CI is off by the
   developer's ruling: the local gate on the exact commit stands alone.
