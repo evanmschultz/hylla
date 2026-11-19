@@ -7,7 +7,6 @@ import { flushDrafts } from "@/lib/flushDrafts";
 import { EditorView } from "@codemirror/view";
 import { MemoryRecoveryStore } from "@/lib/fieldDraft.test-support";
 import { ThemeProvider } from "@/modules/theme";
-import { EditorView } from "@codemirror/view";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   act,
