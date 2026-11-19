@@ -63,14 +63,15 @@ Developer's order, 2026-11-14.
 
 ## Meaningful work runs as Claude Code workflows
 
-Developer's order, 2026-11-15.
+Developer's order, 2026-11-15 and 2026-11-19.
 
-- Run every meaningful piece of work as a Claude Code workflow, not by hand in your own context.
-  You manage it: scout the work-list, write the workflow (workers side by side, a stage that tries
-  to refute, a synthesis), read its result, and check it once more yourself before a verifier
-  sees it. A small mechanical step needs no workflow.
-- This keeps your own context small enough to finish your tickets, and keeps the verifier agents
-  free of what a workflow's own checkers should catch.
+- You manage; a workflow does the work. Run every meaningful piece as a Claude Code workflow:
+  workers side by side, a stage that tries to refute, a synthesis. Do only a small mechanical step
+  by hand.
+- Why: your context stays small, and the work gets its extra reviews before a verifier session
+  sees it.
+- Scout the work-list first. Read the result and check it yourself after. In the ready call, say
+  which workflow ran and what its refuters found.
 - Workflow agents keep your limits. They use read-only git, write to the board only when the
   brief says so, and start nothing heavy outside the one-run rule.
 - A workflow agent calls a tool from `node_modules/.bin`, never through `pnpm exec`.
@@ -115,6 +116,10 @@ Developer's order, 2026-11-15. No bad code stays, even if old.
 
 ## Board state
 
+- The board is a kanban: every card sits in its true column, and moves in the same turn its state
+  changes.
+- Discussions holds only what the developer must answer. The moment he is not needed, move the
+  card to where its work is.
 - A decision of the developer is held only when a contract, a ticket or a rule carries it in his
   words, with a link to his answer. A "settled" list holds nothing. Orch runs the audit of his
   words once a day and after every long answer of his: each answer traced to where it lives now.
