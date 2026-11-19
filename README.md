@@ -225,7 +225,7 @@ hylla settings set providers.openrouter '{"base_url": "https://openrouter.ai/api
 | `providers.<p>.key_env_var` | The **name** of the environment variable holding your key. Required for `api_key`, forbidden for `none`. A missing or blank key fails. | none |
 | `providers.<p>.timeout_ms` | Total request timeout, milliseconds | none — required |
 | `providers.<p>.connect_timeout_ms` | Connection timeout, milliseconds | none — required |
-| `providers.<p>.response_format` | Your structured-output constraint as JSON text. Hylla picks no schema; a value that is not a JSON object is refused when the client is built. See the note under this table for where it is read. | none — the request carries no schema |
+| `providers.<p>.response_format` | Your structured-output constraint as JSON text. Hylla picks no schema; a value that is not a JSON object is refused when the client is built, and one that carries a key is refused where it is written and resolved. See the note under this table for where it is read. | none — the request carries no schema |
 | `providers.<p>.request_extra` | Extra JSON fields for a chat request body, such as OpenRouter's `provider` pin. Must be a JSON object and may not set a key Hylla sets itself. See the note under this table. | none — the body carries nothing extra |
 
 Algorithm ids use lowercase ASCII letters, digits and single underscores. The desktop app's model
@@ -281,7 +281,7 @@ Two sinks. Declare one or both; every alert goes to each one you declare.
   link that opens the question, so Apple never sees your text. Tap it: the phone opens the card
   and reads it over the link.
 - **`ntfy` — Deprecated.** It still works, and stays on beside `apns` until Apple push is proven
-  on the phone. Then it is removed (DL-549). Do not set it up.
+  on the phone. Then it is removed. Do not set it up.
 
 The CLI commands here and in [`docs/BOARD_SETUP.md`](docs/BOARD_SETUP.md) are for contributors who run agents on the board. Installing Hylla does not require the CLI.
 
