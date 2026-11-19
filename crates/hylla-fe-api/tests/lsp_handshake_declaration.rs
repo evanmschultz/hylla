@@ -289,7 +289,7 @@ fn located(build_dir: Option<&str>) -> LspWorkspace {
 
 /// ACCEPT: a declared project discovery runs its command in each directory
 /// asked, inside the server's workspace copy, and each distinct project gets
-/// a server of its own (DL-603 item 2), told that one project at the declared
+/// a server of its own, told that one project at the declared
 /// pointer beside the options declared with it. CONTROL is the test above:
 /// nothing declared, one server, no member sent.
 // Races its stand-in server when many tests start at once; card

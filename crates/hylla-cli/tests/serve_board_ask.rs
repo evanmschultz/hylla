@@ -215,7 +215,7 @@ fn an_unpinned_orchestrator_posts_asks_follows_up_answers_and_reads_back() {
     );
     refused(&again[0], "already-answered", "already answered");
 
-    let board = ok(config, "hylla_board_get", json!({}));
+    let board = ok(config, "hylla_board_get", json!({"include_threads": true}));
     let cards = board["cards"].as_array().expect("cards array");
     assert_eq!(cards.len(), 1, "{board}");
     let got = &cards[0];
@@ -276,7 +276,11 @@ fn an_undeclared_column_is_refused_and_writes_nothing() {
         )],
     );
     refused(&responses[0], "column-undeclared", "not-a-column");
-    let board = ok(&env.data_dir, "hylla_board_get", json!({}));
+    let board = ok(
+        &env.data_dir,
+        "hylla_board_get",
+        json!({"include_threads": true}),
+    );
     assert_eq!(board["cards"], json!([]), "{board}");
 }
 
@@ -331,7 +335,7 @@ fn malformed_refs_are_refused_and_write_nothing() {
     );
     refused(&responses[3], "ref-invalid", "not-a-uuid");
 
-    let board = ok(config, "hylla_board_get", json!({}));
+    let board = ok(config, "hylla_board_get", json!({"include_threads": true}));
     let cards = board["cards"].as_array().expect("cards");
     assert_eq!(cards.len(), 1, "only the valid card: {board}");
     assert_eq!(cards[0]["questions"], json!([]), "{board}");
@@ -367,7 +371,11 @@ fn a_card_pinned_serve_cannot_reach_the_orchestrator_board_tools() {
         let error = refused(response, "settings-admin-forbidden", tool);
         assert!(text(&error["message"]).contains(CARD), "{error}");
     }
-    let board = ok(&env.data_dir, "hylla_board_get", json!({}));
+    let board = ok(
+        &env.data_dir,
+        "hylla_board_get",
+        json!({"include_threads": true}),
+    );
     assert_eq!(
         board["cards"],
         json!([]),
@@ -475,7 +483,7 @@ fn titles_that_are_not_one_plain_line_are_refused_on_cards_and_questions() {
         refused(&responses[2 * i], "title-invalid", names);
         refused(&responses[2 * i + 1], "title-invalid", names);
     }
-    let board = ok(config, "hylla_board_get", json!({}));
+    let board = ok(config, "hylla_board_get", json!({"include_threads": true}));
     let cards = board["cards"].as_array().expect("cards");
     assert_eq!(cards.len(), 1, "{board}");
     assert_eq!(cards[0]["questions"], json!([]), "{board}");
@@ -581,7 +589,7 @@ fn sizes_over_the_declared_limits_and_empty_bodies_are_refused() {
     refused(&responses[5], "body-empty", "answer must not be empty");
     refused(&responses[6], "body-empty", "body must not be empty");
 
-    let board = ok(config, "hylla_board_get", json!({}));
+    let board = ok(config, "hylla_board_get", json!({"include_threads": true}));
     let cards = board["cards"].as_array().expect("cards");
     assert_eq!(cards.len(), 2, "the two valid cards only: {board}");
     let questions: Vec<&Value> = cards
@@ -615,7 +623,11 @@ fn bad_card_ids_are_refused() {
     refused(&responses[1], "name-invalid", "\"..\"");
     refused(&responses[2], "name-invalid", "control character");
     refused(&responses[3], "too-long", "limit is 200");
-    let board = ok(&env.data_dir, "hylla_board_get", json!({}));
+    let board = ok(
+        &env.data_dir,
+        "hylla_board_get",
+        json!({"include_threads": true}),
+    );
     assert_eq!(board["cards"], json!([]), "{board}");
 }
 
@@ -658,7 +670,7 @@ fn malformed_ref_paths_and_repeated_or_foreign_refs_are_refused() {
     refused(&responses[4], "ref-invalid", "listed twice");
     refused(&responses[5], "ref-invalid", "listed twice");
     refused(&responses[6], "ref-invalid", "not a work node id");
-    let board = ok(config, "hylla_board_get", json!({}));
+    let board = ok(config, "hylla_board_get", json!({"include_threads": true}));
     assert_eq!(board["cards"][0]["questions"], json!([]), "{board}");
 }
 
@@ -683,7 +695,7 @@ fn the_board_lists_questions_in_the_order_they_were_asked() {
             text(&out["node_id"]).to_owned()
         })
         .collect();
-    let board = ok(config, "hylla_board_get", json!({}));
+    let board = ok(config, "hylla_board_get", json!({"include_threads": true}));
     let listed: Vec<String> = board["cards"][0]["questions"]
         .as_array()
         .expect("questions")
@@ -901,7 +913,11 @@ fn a_removed_notices_row_sends_nothing_and_says_why() {
         );
     }
     assert!(log.lock().expect("log").is_empty());
-    let board = ok(&env.data_dir, "hylla_board_get", json!({}));
+    let board = ok(
+        &env.data_dir,
+        "hylla_board_get",
+        json!({"include_threads": true}),
+    );
     assert_eq!(
         board["cards"][0]["questions"][0]["node_id"],
         json!(question),
@@ -927,7 +943,11 @@ fn a_failing_sink_keeps_the_question_and_reports_the_failure() {
         );
     }
     assert_eq!(log.lock().expect("log").len(), 2);
-    let board = ok(&env.data_dir, "hylla_board_get", json!({}));
+    let board = ok(
+        &env.data_dir,
+        "hylla_board_get",
+        json!({"include_threads": true}),
+    );
     let ids: Vec<&Value> = board["cards"][0]["questions"]
         .as_array()
         .expect("questions")

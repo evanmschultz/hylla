@@ -120,6 +120,7 @@ impl World {
         server
             .run_card_get(CardGetParams {
                 card_id: CARD.into(),
+                include_threads: Some(true),
                 ..Default::default()
             })
             .await
@@ -1122,6 +1123,7 @@ async fn board_batch_items_carry_links() {
     let made = orch
         .run_card_get(CardGetParams {
             card_id: "made".into(),
+            include_threads: Some(true),
             ..Default::default()
         })
         .await

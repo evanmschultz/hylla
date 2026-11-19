@@ -183,7 +183,7 @@
         "hylla_board_get": {
           "presence": "keep",
           "description": {
-            "override": "Every kanban card with its comments, questions (and answers) and outcomes. Archived cards only with include_archived."
+            "override": "Every kanban card with the counts of its comments, questions (and answers) and outcomes; the entries themselves only with include_threads true, or one by one with hylla_board_entry_get. Archived cards only with include_archived."
           }
         },
         "hylla_board_search": {
@@ -579,7 +579,7 @@
         "hylla_card_get": {
           "presence": "keep",
           "description": {
-            "override": "Reads this step's card: its body, comments, questions and outcome. The reply's card_id is your own card's key, the one a link to your card names."
+            "override": "Reads this step's card: its body, and with include_threads true its comments, questions and outcome. The reply's card_id is your own card's key, the one a link to your card names."
           }
         },
         "hylla_card_outcome": {

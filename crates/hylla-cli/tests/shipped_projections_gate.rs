@@ -517,7 +517,7 @@ async fn check_pinned_refusals(
     fail: &mut impl FnMut(String),
 ) {
     let read = |session: &mut Gated| -> Result<Value, String> {
-        let answer = session.call("hylla_card_get", json!({}))?;
+        let answer = session.call("hylla_card_get", json!({"include_threads": true}))?;
         let card = answer["result"]["structuredContent"].clone();
         if card.is_object() {
             Ok(card)
@@ -852,7 +852,7 @@ fn probe_pinned_call(session: &mut Gated, call: &Path) {
         );
     }
     let read = session
-        .call("hylla_card_get", json!({}))
+        .call("hylla_card_get", json!({"include_threads": true}))
         .expect("the pinned card reads");
     let card = &read["result"]["structuredContent"];
     assert!(card.is_object(), "the pinned card read failed: {read}");

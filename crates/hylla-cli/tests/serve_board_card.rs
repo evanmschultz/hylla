@@ -203,7 +203,12 @@ async fn an_orchestrator_card_is_asked_answered_and_read_back_over_stdio() {
             .to_string()
     };
 
-    let board = serve_one_call(&data_dir, &[], "hylla_board_get", json!({}));
+    let board = serve_one_call(
+        &data_dir,
+        &[],
+        "hylla_board_get",
+        json!({"include_threads": true}),
+    );
 
     let free = card_in(&board, FREE_CARD);
     assert_eq!(free["title"], json!(TITLE), "{free}");
@@ -237,7 +242,7 @@ async fn an_orchestrator_card_is_asked_answered_and_read_back_over_stdio() {
         &data_dir,
         &[],
         "hylla_card_get",
-        json!({"card_id": "ka-free"}),
+        json!({"card_id": "ka-free", "include_threads": true}),
     );
     assert_eq!(one["card_id"], json!(FREE_CARD), "{one}");
     assert_eq!(one["questions"], free["questions"], "{one}");

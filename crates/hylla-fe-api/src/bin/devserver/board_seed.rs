@@ -259,7 +259,7 @@ mod tests {
         let fixture = Utf8PathBuf::from("../../fixtures/e2e-seed-board.json");
         seed_board(&work, &settings, &fixture).await.expect("seed");
 
-        let board = hylla_fe_api::work_board::kanban_board(&work, &settings, None)
+        let board = hylla_fe_api::work_board::kanban_board(&work, &settings, None, None)
             .await
             .expect("board");
         assert_eq!(board.free_cards.len(), 109, "{:?}", board.free_cards);
@@ -488,7 +488,7 @@ mod tests {
             );
         }
         // One file each, each in a folder of its own: a yes to "trust this
-        // folder?" covers the folder the file is in (DL-428, DL-677), so a
+        // folder?" covers the folder the file is in, so a
         // shared folder would let one viewport's answer reach another's test.
         // And none inside a folder the files cards' setup trusts, which would
         // open it with no question at all.
@@ -547,7 +547,7 @@ mod tests {
             .await
             .expect_err("dangling follow-up refused");
         assert!(err.to_string().contains("\"q1\""), "{err}");
-        let board = hylla_fe_api::work_board::kanban_board(&work, &settings, None)
+        let board = hylla_fe_api::work_board::kanban_board(&work, &settings, None, None)
             .await
             .expect("board");
         assert!(board.free_cards.is_empty(), "a refused seed writes nothing");
@@ -578,7 +578,7 @@ mod tests {
             .await
             .expect_err("missing file refused");
         assert!(err.to_string().contains("gone.png"), "{err}");
-        let board = hylla_fe_api::work_board::kanban_board(&work, &settings, None)
+        let board = hylla_fe_api::work_board::kanban_board(&work, &settings, None, None)
             .await
             .expect("board");
         assert!(board.free_cards.is_empty(), "a refused seed writes nothing");

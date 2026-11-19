@@ -233,10 +233,13 @@ test.describe("a new file (live devserver)", () => {
     await files
       .getByRole("textbox", { name: "Comment" })
       .fill("This is the layout I mean.");
-    // The agent's card names no one, so the reply starts with its author
-    // ticked, whom the person may untick.
+    // The agent's card names no one and its author holds no name now, so the
+    // reply starts from the board's defaults, which the person may untick.
     await expect(files.getByTestId("composer-to-none")).toHaveCount(0);
-    await expect(files.locator("[data-composer-to]")).toContainText(ORCH);
+    await expect(files.locator("[data-composer-to]")).toHaveAttribute(
+      "data-recipients",
+      JSON.stringify(["orch"]),
+    );
     await picture(page, info, "comment-with-file-before-send");
     await files.getByRole("button", { name: "Send comment" }).click();
     await expect(detail.getByTestId("kanban-answer-status")).toHaveText(
@@ -549,6 +552,7 @@ test.describe("a new file (live devserver)", () => {
         () => {
           const board = workWrite("hylla_board_get", {
             include_archived: true,
+            include_threads: true,
           }) as {
             cards: {
               node_id: string;

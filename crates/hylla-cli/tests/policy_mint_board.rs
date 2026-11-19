@@ -757,7 +757,10 @@ async fn a_builder_session_sees_its_set_and_writes_as_its_bound_name() {
     assert!(wrote.get("error").is_none(), "{wrote}");
     assert_ne!(wrote["result"]["isError"], json!(true), "{wrote}");
 
-    let read = session.call("hylla_card_get", json!({"card_id": CARD}));
+    let read = session.call(
+        "hylla_card_get",
+        json!({"card_id": CARD, "include_threads": true}),
+    );
     assert!(read.get("error").is_none(), "{read}");
     let comments = read["result"]["structuredContent"]["comments"]
         .as_array()
@@ -906,7 +909,10 @@ async fn the_app_host_serves_the_board_gate_and_channel() {
         json!({"card_key": CARD, "body": "app-host write", "author": "orch", "notify": false}),
     );
     assert!(wrote.get("error").is_none(), "{wrote}");
-    let read = session.call("hylla_card_get", json!({"card_id": CARD}));
+    let read = session.call(
+        "hylla_card_get",
+        json!({"card_id": CARD, "include_threads": true}),
+    );
     let comments = read["result"]["structuredContent"]["comments"]
         .as_array()
         .expect("comments");
@@ -1310,7 +1316,10 @@ async fn the_planner_and_board_agent_sessions_see_their_sets_and_ask_as_their_na
             json!(true),
             "{ceiling}: {asked}"
         );
-        let read = gated.call("hylla_card_get", json!({"card_id": card}));
+        let read = gated.call(
+            "hylla_card_get",
+            json!({"card_id": card, "include_threads": true}),
+        );
         assert_eq!(
             read["result"]["structuredContent"]["author"], name,
             "{ceiling}: the card is stored under the bound name: {read}"

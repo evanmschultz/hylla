@@ -7,9 +7,9 @@ import { cliEnv, serveFolder, workWrite, workWrites } from "../e2e/work-writes";
 import { WebDriver } from "./webdriver";
 
 /**
- * WHAT THE PERSON WRITES ON THE REAL DESKTOP APP REACHES WHOM THEY PICK
- * (DL-554), and the card says how far it got (DL-439 item 7). The screen is
- * the real WKWebView over real IPC; the session it reaches is the product's
+ * WHAT THE PERSON WRITES ON THE REAL DESKTOP APP REACHES WHOM THEY PICK,
+ * and the card says how far it got. The screen is the real WKWebView over
+ * real IPC; the session it reaches is the product's
  * own `hylla serve --board-channel`, started here as a long-running child on
  * the app's own data dir, as the orchestrator's session runs it.
  *
@@ -52,7 +52,23 @@ class Channel {
   readonly events: ChannelEvent[] = [];
   private readonly replies = new Map<number, Record<string, unknown>>();
   private nextId = 1;
+  /** Set once the process has ended, or failed to start. */
+  private gone = false;
+  private spawnError: Error | undefined;
+  /** Settles once the process has ended, or failed to start. */
+  private readonly exited: Promise<void>;
   private constructor(private readonly child: ChildProcess) {
+    this.exited = new Promise<void>((resolve) => {
+      child.once("exit", () => {
+        this.gone = true;
+        resolve();
+      });
+      child.once("error", (e) => {
+        this.gone = true;
+        this.spawnError = e;
+        resolve();
+      });
+    });
     let buffered = "";
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (chunk: string) => {
@@ -77,6 +93,10 @@ class Channel {
     });
   }
 
+  /**
+   * Starts a session as `name`. A start that fails ends its process, and
+   * waits for it to exit, before it throws: no serve outlives the case.
+   */
   static async start(name = ORCH): Promise<Channel> {
     const child = spawn(CLI as string, ["serve", "--board-channel", name], {
       env: cliEnv(),
@@ -84,11 +104,17 @@ class Channel {
       stdio: ["pipe", "pipe", "inherit"],
     });
     const channel = new Channel(child);
-    await channel.call("initialize", {
-      protocolVersion: "2025-11-25",
-      capabilities: {},
-      clientInfo: { name: "realapp-board-send", version: "0.1.0" },
-    });
+    try {
+      await channel.call("initialize", {
+        protocolVersion: "2025-11-25",
+        capabilities: {},
+        clientInfo: { name: "realapp-board-send", version: "0.1.0" },
+      });
+    } catch (e) {
+      await channel.stop();
+      // A serve that never started says why, not only that it gave no reply.
+      throw channel.spawnError ?? e;
+    }
     channel.send({ jsonrpc: "2.0", method: "notifications/initialized" });
     return channel;
   }
@@ -103,6 +129,7 @@ class Channel {
     this.send({ jsonrpc: "2.0", id, method, params });
     const deadline = Date.now() + 60_000;
     while (!this.replies.has(id)) {
+      if (this.gone) throw new Error(`${method}: the serve ended`);
       if (Date.now() > deadline) throw new Error(`${method}: no reply in 60s`);
       await new Promise((r) => setTimeout(r, 50));
     }
@@ -117,19 +144,18 @@ class Channel {
     return this.events.filter((e) => e.meta.card_id === cardKey);
   }
 
-  stop(): void {
-    this.child.stdin?.end();
-    this.child.kill();
+  /** Ends the session and waits until its process has exited. */
+  async stop(): Promise<void> {
+    if (!this.gone) {
+      this.child.stdin?.end();
+      this.child.kill();
+    }
+    await this.exited;
   }
 
   /** Stops the session and waits until its process has ended. */
   async ended(): Promise<void> {
-    if (this.child.exitCode !== null || this.child.signalCode !== null) return;
-    const gone = new Promise<void>((resolve) =>
-      this.child.once("exit", () => resolve()),
-    );
-    this.stop();
-    await gone;
+    await this.stop();
   }
 }
 
@@ -164,7 +190,7 @@ describe.skipIf(!declared)(
     let wd: WebDriver;
     let channel: Channel;
     const stamp = Date.now().toString(36);
-    /** Send to event, per kind, in ms: shown, never gated (DL-546 item 4). */
+    /** Send to event, per kind, in ms: shown, never gated. */
     const timings: Record<string, number> = {};
 
     async function shot(name: string): Promise<void> {
@@ -259,7 +285,7 @@ describe.skipIf(!declared)(
 
     /**
      * The board itself, as a person reaches it: a card left open is gone back
-     * from, card by card (‹ is history back, DL-607), and a search left open
+     * from, card by card (‹ is history back), and a search left open
      * is closed, so the header's row is whole.
      */
     async function showBoard(): Promise<void> {
@@ -333,7 +359,7 @@ describe.skipIf(!declared)(
         return p && !p.querySelector('[data-testid="kanban-thread-loading"], [data-testid="kanban-thread-stale"]') ? true : null;
       `),
       );
-      // Its box opens folded (DL-605 item 3): opened, as the person opens it
+      // Its box opens folded: opened, as the person opens it
       // to write.
       const fold = `[data-testid="kanban-card-detail"] [data-testid="${form}"] [data-testid="composer-fold"]`;
       const folded = await wd.until(`the ${form} fold`, () => wd.find(fold));
@@ -431,8 +457,11 @@ describe.skipIf(!declared)(
     }, 120_000);
 
     afterAll(async () => {
-      channel?.stop();
-      await wd?.close();
+      try {
+        await channel?.stop();
+      } finally {
+        await wd?.close();
+      }
       // Shown, never gated.
       console.log(`send-to-event ms: ${JSON.stringify(timings)}`);
     });
@@ -1858,7 +1887,7 @@ describe.skipIf(!declared)(
       expect(channel.about(card.key)).toHaveLength(1);
     }, 180_000);
 
-    it("sends a typed @name as plain text, refusing nothing and reaching no one it names, never even a session whose name it starts with (DL-681 item 2)", async () => {
+    it("sends a typed @name as plain text, refusing nothing and reaching no one it names, never even a session whose name it starts with", async () => {
       // A second session whose name is the first part of what is typed.
       const short = `realapp-valv${stamp}`;
       const other = await Channel.start(short);
@@ -1929,7 +1958,7 @@ describe.skipIf(!declared)(
             : null,
         );
       } finally {
-        other.stop();
+        await other.stop();
       }
     }, 180_000);
 
@@ -2260,7 +2289,7 @@ describe.skipIf(!declared)(
       timings.card = cardEvent.at - made;
       expect(cardEvent.meta.item_id).toBeTruthy();
 
-      // A question the builder asked: the reply goes to the builder, then the default.
+      // A question the builder asked: the reply goes to the builder alone.
       const key = `realapp-send-ask-${stamp}`;
       // One serve session: the card is first opened once it holds its question.
       const [asked] = workWrites([
@@ -2287,21 +2316,33 @@ describe.skipIf(!declared)(
       await openCard(asked.node_id, "kanban-answer-form");
       await wd.until("the reply's To", async () =>
         JSON.stringify(await chips("kanban-answer-form")) ===
-        JSON.stringify([BUILDER, ORCH])
+        JSON.stringify([BUILDER])
           ? true
           : null,
       );
       await shot("send-8-reply-to");
-      const REPLY = `Yes, ship it ${stamp}.`;
-      const replied = await send("kanban-answer-form", REPLY);
-      const answerEvent = await until(
-        "the reply's channel event",
-        () => channel.about(key).find((e) => e.content.includes(REPLY)) ?? null,
-      );
-      timings.answer = answerEvent.at - replied;
-      expect(answerEvent.meta.kind).toBe("answer");
-      expect(answerEvent.meta.item_id).toBeTruthy();
-      await shot("send-9-reply-sent");
+      // The reply is the builder's alone, so the builder's session hears it.
+      const asker = await Channel.start(BUILDER);
+      try {
+        const REPLY = `Yes, ship it ${stamp}.`;
+        const replied = await send("kanban-answer-form", REPLY);
+        const answerEvent = await until(
+          "the reply's channel event",
+          () => asker.about(key).find((e) => e.content.includes(REPLY)) ?? null,
+        );
+        timings.answer = answerEvent.at - replied;
+        expect(answerEvent.meta.kind).toBe("answer");
+        expect(answerEvent.meta.item_id).toBeTruthy();
+        await shot("send-9-reply-sent");
+        // Not addressed to the default's session, so it is not told. An
+        // absence, which no event shows: the channel is given several checks.
+        await new Promise((r) => setTimeout(r, 4 * POLL_MS));
+        expect(
+          channel.about(key).filter((e) => e.content.includes(REPLY)),
+        ).toEqual([]);
+      } finally {
+        await asker.ended();
+      }
     }, 180_000);
 
     it("a session that connects is in the picker once, stays while connected, and comes off once it ends (card 28e9f4e5 item 1)", async () => {
@@ -2385,6 +2426,17 @@ describe.skipIf(!declared)(
         await settled("the list closed");
         await shot("picker-2-session-connected");
 
+        // The board's own list of sessions, which an ended hold leaves as it
+        // is and only a removal changes.
+        const listed = async (): Promise<string[]> => {
+          const read = await wd.invoke("hylla_kanban_board");
+          if (!("ok" in read)) throw new Error(JSON.stringify(read));
+          const sessions = (read.ok as { sessions?: unknown }).sessions;
+          expect(Array.isArray(sessions)).toBe(true);
+          return sessions as string[];
+        };
+        expect(await listed()).toContain(name);
+
         // Once it has ended, it comes off.
         await session.ended();
         await openList();
@@ -2402,11 +2454,14 @@ describe.skipIf(!declared)(
           const shown = await offered();
           return shown !== null && !shown.includes(name) ? true : null;
         });
+        // An ended session is not offered either, so only the board's own
+        // list of sessions tells that it was taken off.
+        expect(await listed()).not.toContain(name);
         await settled("the list opened again");
         await shot("picker-4-list-after");
         await close();
       } finally {
-        session.stop();
+        await session.stop();
       }
     }, 180_000);
   },

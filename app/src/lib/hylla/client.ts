@@ -137,7 +137,7 @@ function scopeToQuery(scope: Scope | null): {
 
 /**
  * Narrows a raw trust-decision wire token to {@link TrustDecision}, fail-loud on
- * anything else. WHY validate at the seam (DL-27 F2): both trust routes return
+ * anything else. WHY validate at the seam: both trust routes return
  * `{ decision: string }` — a widened/typo'd/new backend token would otherwise
  * be `as`-cast into a bogus union member and silently mis-drive the trust gate.
  * An unexpected token is a typed `decode` {@link HyllaClientError}, never coerced.
@@ -630,7 +630,7 @@ function parseHarnessProfile(raw: HarnessProfile): HarnessProfile {
 /**
  * Narrows a raw workflow-event `name` fail-loud (never `as`-cast).
  *
- * WHY a SHAPE check and not a membership check: the registry is OPEN (DL-312),
+ * WHY a SHAPE check and not a membership check: the registry is OPEN,
  * so an unseeded name is legitimate and the seam cannot enumerate the
  * vocabulary — refusing one would refuse the user's own declaration. What it
  * CAN refuse is a name that is not a name: `null`, a number, or `""` would flow
@@ -828,7 +828,7 @@ export interface HyllaClient {
   promptList(): Promise<PromptTemplate[]>;
   /**
    * Upserts the template for `(prompt_group, node_type, action)` — the FULL
-   * three-axis key (DL-253). `template` round-trips byte-exact; there is NO
+   * three-axis key. `template` round-trips byte-exact; there is NO
    * generic fallback on read, so an unregistered key stays a
    * fail-loud miss and one profile never borrows another profile's body.
    *
@@ -847,7 +847,7 @@ export interface HyllaClient {
     nodeType: string,
     action: string,
   ): Promise<void>;
-  /** Every stored per-algo model setting, `algo_id`-keyed + fully drained (DL-41). */
+  /** Every stored per-algo model setting, `algo_id`-keyed + fully drained. */
   modelSettingsList(): Promise<ModelSettingWire[]>;
   /**
    * Upserts a per-algo model setting (upsert on `algo_id`). The backend
@@ -1143,7 +1143,7 @@ export interface HyllaClient {
   ): Promise<SavedAttachment>;
   /**
    * Saves a copy of attachment `attachmentId` beside it, as
-   * `<name>-markup`, for another app to mark up (DL-585 item 3). The file
+   * `<name>-markup`, for another app to mark up. The file
    * is read as an open reads it: trusted, and as attached. `send` is the key
    * the copy's comment is written under; a copy it never links is removed.
    */
@@ -1245,7 +1245,7 @@ export interface HyllaClient {
   /**
    * Changes a card's title, its text, or both; the earlier text stays in its
    * history (HTTP 400 a title or text the board refuses). `to`, given on
-   * its own, changes who the card goes to (DL-681 item 6): a line in the
+   * its own, changes who the card goes to: a line in the
    * thread says who changed what (HTTP 400 a name no one has). `editors`,
    * on its own, changes who besides its author may edit it: only its author
    * names them, and the person's own cards name none (HTTP 400 otherwise).
@@ -1260,7 +1260,7 @@ export interface HyllaClient {
   ): Promise<CardChangeOutcome>;
   /**
    * The person's draft of a comment on a card or an answer to a question, as
-   * every device reads it (DL-738); `null` when there is none.
+   * every device reads it; `null` when there is none.
    */
   kanbanDraftGet(target: DraftTarget): Promise<KanbanDraft | null>;
   /**
