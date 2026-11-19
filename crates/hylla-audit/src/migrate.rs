@@ -19,6 +19,7 @@
 //! every shipped `DDL_V*` block is FROZEN once released — later reshapes are new
 //! steps, never edits to an old block.
 
+use hylla_sqlite::upgrade::{self, Probe, UpgradeLeave};
 use hylla_sqlite::uuid_v4_default;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
@@ -823,25 +824,45 @@ fn refuse_above_supported(found: i64) -> Result<(), AuditError> {
 /// # Errors
 /// Driver failures, or a `user_version` above [`SCHEMA_VERSION`].
 pub(crate) fn migrate(conn: &mut Connection) -> Result<(), AuditError> {
+    upgrade::guarded(conn, probe, |conn, (), leave| {
+        apply_to(conn, SCHEMA_VERSION, leave)
+    })
+}
+
+/// Whether the file is below [`SCHEMA_VERSION`]. It takes no lock, so a
+/// current file is opened by reads alone.
+///
+/// # Errors
+/// Driver failures, or a `user_version` above [`SCHEMA_VERSION`].
+fn probe(conn: &Connection) -> Result<Probe<()>, AuditError> {
+    let found = user_version(conn)?;
+    refuse_above_supported(found)?;
+    Ok(if found == SCHEMA_VERSION {
+        Probe::Current
+    } else {
+        Probe::Due(())
+    })
+}
+
+/// Runs every step from the file's version up to `target`, which production
+/// always gives as [`SCHEMA_VERSION`]; a test gives a lower one to make a file
+/// of an earlier format.
+///
+/// # Errors
+/// Driver failures, or a `user_version` above [`SCHEMA_VERSION`].
+fn apply_to(conn: &mut Connection, target: i64, _leave: &UpgradeLeave) -> Result<(), AuditError> {
     // Several processes open one audit.db at once. Each step therefore reads
     // the version, runs, and stamps under ONE write lock: a process that read
     // an old version outside the lock would replay a rebuild over a newer
     // schema and stamp the file backwards. A step that fails or refuses drops
     // its transaction, which rolls it back.
-    //
-    // The first read takes no lock, so a current file is opened by reads alone.
-    let found = user_version(conn)?;
-    refuse_above_supported(found)?;
-    if found == SCHEMA_VERSION {
-        return Ok(());
-    }
     loop {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .seal()?;
         let v = user_version(&tx)?;
         refuse_above_supported(v)?;
-        if v == SCHEMA_VERSION {
+        if v >= target {
             tx.commit().seal()?;
             return Ok(());
         }
@@ -940,6 +961,41 @@ mod tests {
         conn.execute_batch(DDL_V4).expect("v4");
         conn.execute_batch("PRAGMA user_version = 4")
             .expect("stamp");
+    }
+
+    /// Over a made-up file of every earlier format: the probe says due; after
+    /// the apply it says current; and a second apply, on the now current file,
+    /// leaves its bytes as they were.
+    #[test]
+    fn every_earlier_format_is_due_once_and_a_current_file_is_left_alone() {
+        let leave = UpgradeLeave::for_test();
+        for format in 0..=SCHEMA_VERSION {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut conn = file_conn(dir.path());
+            apply_to(&mut conn, format, &leave).expect("make the earlier format");
+            assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), format);
+            let due = probe(&conn).expect("probe");
+            assert_eq!(
+                due == Probe::Due(()),
+                format < SCHEMA_VERSION,
+                "format {format}: the probe answered {due:?}"
+            );
+
+            migrate(&mut conn).expect("upgrade");
+            assert_eq!(
+                probe(&conn).expect("probe"),
+                Probe::Current,
+                "format {format}: still due after its apply"
+            );
+
+            let before = std::fs::read(dir.path().join("audit.db")).expect("read the file");
+            apply_to(&mut conn, SCHEMA_VERSION, &leave).expect("apply on a current file");
+            let after = std::fs::read(dir.path().join("audit.db")).expect("read the file");
+            assert!(
+                before == after,
+                "format {format}: an apply changed a current file"
+            );
+        }
     }
 
     /// A fresh file lands on the current schema, and the new lineage table is

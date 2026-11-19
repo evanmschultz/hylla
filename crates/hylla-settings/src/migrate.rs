@@ -127,6 +127,7 @@ use serde_json::Value as JsonValue;
 
 use crate::db::{Connection, Query, Transaction, TransactionBehavior, Value};
 use crate::{SealDriverError, SettingsError, retry, util};
+use hylla_sqlite::upgrade::{self, Probe, UpgradeLeave};
 
 #[cfg(test)]
 mod race_tests;
@@ -2633,7 +2634,7 @@ fn stamp_sql(version: i64) -> String {
 /// steps a file one version at a time stands for one open per version.
 #[cfg(test)]
 fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
-    apply_step_on(tx, from, from == 0)
+    apply_step_on(tx, from, from == 0, &UpgradeLeave::for_test())
 }
 
 /// Applies the ONE step that leaves `from`, inside the step's transaction.
@@ -2643,7 +2644,16 @@ fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
 /// Takes the transaction, never the connection: a step running in autocommit
 /// would commit its DDL ahead of the version stamp, and a step opening its own
 /// transaction would be a nested `BEGIN`, which is a driver error.
-fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), SettingsError> {
+///
+/// Takes the leave [`hylla_sqlite::upgrade::guarded`] makes, so production
+/// reaches a step only through the guarded upgrade; a test that runs one step
+/// alone makes its own.
+fn apply_step_on(
+    tx: &Transaction,
+    from: i64,
+    fresh: bool,
+    _leave: &UpgradeLeave,
+) -> Result<(), SettingsError> {
     match from {
         0 => {
             tx.execute_batch(DDL_V1).seal()?;
@@ -3405,20 +3415,8 @@ async fn migrate_with_stamp(
     conn.with_conn(move |conn| migrate_on(conn, stamp)).await
 }
 
-/// THE STEP RUNNER: one transaction per step, carrying that step's DDL and the
-/// `user_version` stamp that records it, so neither can be observed without the
-/// other. `stamp` is the injectable half — production passes [`stamp_sql`].
-///
-/// ONE RUN OF EACH STEP, however many connections migrate the file at once: each step reads
-/// `user_version` again under its write lock and runs the step THAT version calls for, so a
-/// rival's finished step never runs twice and the stamp never goes below the file's. The first
-/// read takes no lock, so a current file opens without one.
-///
-/// CONTENTION COST IS PER ACQUISITION, and a step has TWO: `BEGIN` through [`begin_migration_tx`]
-/// and `COMMIT` through [`commit_migration_tx`], each one budget of
-/// [`retry::LOCK_RETRY_MAX_ATTEMPTS`] attempts (63 ms of waits, plus SQLite's own wait per
-/// attempt). A lock held THROUGHOUT does not multiply: the first acquisition exhausts and the
-/// open fails loud with [`SettingsError::LockRetryExhausted`].
+/// The per-connection pragmas, then the guarded upgrade: [`probe`] reads the version with no
+/// lock, and [`apply_pending`] runs only on a file it found below [`SCHEMA_VERSION`].
 fn migrate_on(conn: &rusqlite::Connection, stamp: fn(i64) -> String) -> Result<(), SettingsError> {
     // FIRST, ahead of the version read: `secure_delete` is per-connection, so an ALREADY-CURRENT
     // file (which skips every step below) needs it just as much as an upgrading one, and it must
@@ -3426,9 +3424,57 @@ fn migrate_on(conn: &rusqlite::Connection, stamp: fn(i64) -> String) -> Result<(
     enable_secure_delete(conn)?;
     // Same reasoning, same place: per-connection, and it must hold before any route write lands.
     enable_foreign_keys(conn)?;
-    // `fresh` is fixed at this first read: right when every opener is this build. An older build
+    upgrade::guarded(conn, probe, |conn, found, leave| {
+        apply_pending(conn, found, stamp, leave)
+    })
+}
+
+/// Whether the file is below [`SCHEMA_VERSION`], and the version found. It
+/// takes no lock, so a current file opens without one.
+///
+/// # Errors
+/// Driver failures, or a `user_version` above [`SCHEMA_VERSION`].
+fn probe(conn: &rusqlite::Connection) -> Result<Probe<i64>, SettingsError> {
+    let found = user_version(conn)?;
+    if found > SCHEMA_VERSION {
+        return Err(SettingsError::UnsupportedSchemaVersion {
+            found,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    Ok(if found == SCHEMA_VERSION {
+        Probe::Current
+    } else {
+        Probe::Due(found)
+    })
+}
+
+/// THE STEP RUNNER: one transaction per step, carrying that step's DDL and the
+/// `user_version` stamp that records it, so neither can be observed without the
+/// other. `stamp` is the injectable half — production passes [`stamp_sql`].
+///
+/// ONE RUN OF EACH STEP, however many connections migrate the file at once: each step reads
+/// `user_version` again under its write lock and runs the step THAT version calls for, so a
+/// rival's finished step never runs twice and the stamp never goes below the file's. `found`
+/// is what [`probe`] read with no lock.
+///
+/// CONTENTION COST IS PER ACQUISITION, and a step has TWO: `BEGIN` through [`begin_migration_tx`]
+/// and `COMMIT` through [`commit_migration_tx`], each one budget of
+/// [`retry::LOCK_RETRY_MAX_ATTEMPTS`] attempts (63 ms of waits, plus SQLite's own wait per
+/// attempt). A lock held THROUGHOUT does not multiply: the first acquisition exhausts and the
+/// open fails loud with [`SettingsError::LockRetryExhausted`].
+///
+/// # Errors
+/// As [`migrate`].
+fn apply_pending(
+    conn: &rusqlite::Connection,
+    found: i64,
+    stamp: fn(i64) -> String,
+    leave: &UpgradeLeave,
+) -> Result<(), SettingsError> {
+    // `fresh` is fixed at the probe's read: right when every opener is this build. An older build
     // seeding in between is rare, card edge-settings-migration-freshness-mixed-builds-2026-11-14.
-    let mut v = user_version(conn)?;
+    let mut v = found;
     let fresh = v == 0;
     // Step-wise from the on-disk version to SCHEMA_VERSION, ONE TRANSACTION PER STEP: the DDL and
     // the stamp that records it commit together, so no crash and no reader can see a migrated
@@ -3445,7 +3491,7 @@ fn migrate_on(conn: &rusqlite::Connection, stamp: fn(i64) -> String) -> Result<(
         let tx = begin_migration_tx(conn)?;
         v = user_version(&tx)?;
         if v < SCHEMA_VERSION {
-            apply_step_on(&tx, v, fresh)?;
+            apply_step_on(&tx, v, fresh, leave)?;
             tx.execute_batch(&stamp(v + 1)).seal()?;
             commit_migration_tx(tx)?;
             if v == 9 {
@@ -3594,6 +3640,59 @@ mod tests {
             commit_migration_tx(tx)
         })
         .await
+    }
+
+    /// Over a made-up file of every earlier format: the probe says due; after
+    /// the apply it says current; and a second apply, on the now current file,
+    /// leaves its bytes as they were.
+    #[tokio::test]
+    async fn every_earlier_format_is_due_once_and_a_current_file_is_left_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ladder_path = dir.path().join("ladder.db");
+        let ladder = Connection::open(&ladder_path).await.expect("open");
+        for format in 0..=SCHEMA_VERSION {
+            // The ladder file is at `format` and idle, so its bytes are a whole file.
+            let path = dir.path().join(format!("format-{format}.db"));
+            if ladder_path.exists() {
+                std::fs::copy(&ladder_path, &path).expect("copy the earlier format");
+            }
+            let conn = Connection::open(&path).await.expect("open");
+            let due = conn.with_conn(probe).await.expect("probe");
+            assert_eq!(
+                due,
+                if format < SCHEMA_VERSION {
+                    Probe::Due(format)
+                } else {
+                    Probe::Current
+                },
+                "format {format}"
+            );
+
+            migrate(&conn).await.expect("upgrade");
+            assert_eq!(
+                conn.with_conn(probe).await.expect("probe"),
+                Probe::Current,
+                "format {format}: still due after its apply"
+            );
+
+            let before = std::fs::read(&path).expect("read the file");
+            conn.with_conn(move |conn| {
+                // The stale version an opener read before a rival finished the upgrade: the
+                // apply takes its write lock, reads the version again and must then write nothing.
+                apply_pending(conn, format, stamp_sql, &UpgradeLeave::for_test())
+            })
+            .await
+            .expect("apply on a current file");
+            let after = std::fs::read(&path).expect("read the file");
+            assert!(
+                before == after,
+                "format {format}: an apply changed a current file"
+            );
+
+            if format < SCHEMA_VERSION {
+                advance(&ladder, format).await.expect("the next format");
+            }
+        }
     }
 
     #[tokio::test]
